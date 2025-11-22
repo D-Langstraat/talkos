@@ -1,0 +1,25 @@
+name: 🙋 Question / Discussion
+description: Ask a general question or start a discussion about TalkOS.
+title: "[Question]: "
+labels: ["question"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Welcome! Use this template to ask questions or start a conversation
+        about the design, architecture, or direction of TalkOS.
+
+  - type: textarea
+    id: question
+    attributes:
+      label: Your Question
+      placeholder: "Write your question here."
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      placeholder: "Share any background or references."
