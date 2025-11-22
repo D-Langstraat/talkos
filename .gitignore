@@ -1,0 +1,95 @@
+# ============================
+# TalkOS Project .gitignore
+# Rust + Python + VSCode
+# ============================
+
+# ----------------------------
+# OS-level junk
+# ----------------------------
+.DS_Store
+Thumbs.db
+
+# ----------------------------
+# Rust build directories
+# ----------------------------
+/target
+**/target/
+
+# Cargo tools
+**/Cargo.lock
+
+# ----------------------------
+# Python build artifacts
+# ----------------------------
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.whl
+*.egg-info/
+.eggs/
+
+# Virtual environments
+venv/
+.env/
+.env.*
+.venv/
+venv*/
+
+# ----------------------------
+# Node / Misc future tools
+# ----------------------------
+node_modules/
+
+# ----------------------------
+# Logs
+# ----------------------------
+*.log
+logs/
+*.out
+
+# ----------------------------
+# VSCode Workspace Trash
+# ----------------------------
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+
+# VSCode Local History
+.history/
+
+# ----------------------------
+# Python Bytecode
+# ----------------------------
+**/__pycache__/
+*.pyc
+
+# ----------------------------
+# TalkOS-specific
+# ----------------------------
+
+# Temporary inference outputs
+/tmp/
+temp/
+
+# Shell session dumps
+*.swp
+*.swo
+
+# Build scripts
+build/
+dist/
+
+# ----------------------------
+# Ignore IDE/macOS/win extras
+# ----------------------------
+*.bak
+*.tmp
+*.old
+*.orig
+*.rej
+ehthumbs.db
+Icon?
+
+# Windows Shortcut Files
+*.lnk
