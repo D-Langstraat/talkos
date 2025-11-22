@@ -1,0 +1,2 @@
+// shell entry
+fn main() {}

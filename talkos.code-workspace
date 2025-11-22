@@ -1,0 +1,123 @@
+{
+    // ============================================================
+    //  TALKOS WORKSPACE STRUCTURE
+    //  Each folder is a top-level module in the OS architecture.
+    // ============================================================
+    "folders": [
+        {
+            "name": "🚀 Core",
+            "path": "talkos-core"
+            // Core kernel-adjacent logic:
+            // - inference router
+            // - intent parser
+            // - system services
+            // - hardware abstraction layers (later)
+        },
+        {
+            "name": "🎤 Shell",
+            "path": "talkos-shell"
+            // The TalkOS conversational shell:
+            // - CLI + voice-first interface
+            // - session manager
+            // - prompt stack and context manager
+        },
+        {
+            "name": "🐍 Skills Runtime",
+            "path": "talkos-skills-runtime"
+            // Node/Python skill execution environment:
+            // - sandboxed micro-skills ("apps")
+            // - permissions and capabilities
+            // - external tool bridges (browser, files, automation)
+        },
+        {
+            "name": "⚙️ Config",
+            "path": "talkos-config"
+            // Static + dynamic user/system configuration:
+            // - JSON/YAML schemas
+            // - model profiles
+            // - local vs cloud inference settings
+        },
+        {
+            "name": "📚 Docs",
+            "path": "docs"
+            // Documentation for engineers:
+            // - whitepapers
+            // - architecture descriptions
+            // - API references
+            // - design principles
+        },
+        {
+            "name": "🧱 Root Files",
+            "path": "."
+            // Root-level essentials:
+            // - Cargo workspace file
+            // - README
+            // - LICENSE
+            // - top-level scripts
+        }
+    ],
+    // ============================================================
+    //  WORKSPACE SETTINGS FOR TALKOS DEVELOPMENT
+    //  Highly opinionated defaults for fast + clean engineering.
+    // ============================================================
+    "settings": {
+        // Auto-save to avoid losing work during multi-file editing
+        "files.autoSave": "afterDelay",
+        "files.autoSaveDelay": 1000,
+        // Automatic formatting = consistent codebase across team
+        "editor.formatOnSave": true,
+        "editor.tabSize": 4,
+        // Clean file endings = reduces noisy git diffs
+        "files.trimTrailingWhitespace": true,
+        "files.insertFinalNewline": true,
+        // ===============================
+        //  RUST SETTINGS
+        //  (The heart of TalkOS Core)
+        // ===============================
+        // Use all Cargo features automatically
+        "rust-analyzer.cargo.allFeatures": true,
+        // Enable build.rs support for complex modules
+        "rust-analyzer.cargo.buildScripts.enable": true,
+        // Enable procedural macros (needed for fancy Rust crates)
+        "rust-analyzer.procMacro.enable": true,
+        // Run Clippy on save — forces clean, idiomatic Rust
+        "rust-analyzer.checkOnSave.command": "clippy",
+        // Inline hints such as parameter names and types → better readability
+        "rust-analyzer.inlayHints.enable": true,
+        // Faster file watching on some systems
+        "rust-analyzer.files.watcher": "client",
+        // ===============================
+        //  PYTHON SETTINGS
+        //  (Used in Skills Runtime)
+        // ===============================
+        // Best-performing Python language server
+        "python.languageServer": "Pylance",
+        // Light type checking — catches errors without slowing workflow
+        "python.analysis.typeCheckingMode": "basic",
+        // Enforce Black formatting everywhere (clean and consistent)
+        "python.formatting.provider": "black",
+        // Enable linting to prevent sloppy code
+        "python.linting.enabled": true,
+        // ===============================
+        //  C/C++ SETTINGS
+        //  (For future native bindings / WASM / model runtimes)
+        // ===============================
+        "C_Cpp.intelliSenseEngine": "Default",
+        "C_Cpp.default.intelliSenseMode": "gcc-x64",
+        // Include paths used by native bindings or low-level deps
+        "C_Cpp.default.includePath": [
+            "${workspaceFolder}/**",
+            "/usr/include",
+            "/usr/local/include"
+        ],
+        // ===============================
+        //  NOISE REDUCTION
+        //  (Ignore directories that trigger useless file watchers)
+        // ===============================
+        "files.watcherExclude": {
+            "**/target": true, // Rust build output
+            "**/node_modules": true, // Skills runtime deps
+            "**/__pycache__": true // Python bytecode
+        }
+    }
+}

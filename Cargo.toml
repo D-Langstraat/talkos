@@ -1,0 +1,16 @@
+[workspace]
+members = [
+    "talkos-core",
+    "talkos-shell",
+    "talkos-skills-runtime",  # (Python — ignored by Cargo)
+]
+
+# Optional: ensure all crates share common build settings
+[workspace.package]
+edition = "2021"
+
+# Optional: workspace-wide dependencies (not required)
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["full"] }
