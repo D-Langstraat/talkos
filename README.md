@@ -26,35 +26,63 @@ TalkOS aims to make computing feel more like talking to a capable assistant, and
 
 ## 📦 Project Structure (TalkOS)
 
-[`talkos/`](https://github.com/D-Langstraat/talkos)
+[`talkos/`](https://github.com/D-Langstraat/talkos)  
+Root of the entire TalkOS project. Contains both Rust and Python components, all workspace configuration, and developer tooling.
 
 ├── [`/.vscode/`](https://github.com/D-Langstraat/talkos/tree/main/.vscode)  
-│   └── Editor settings (formatting, linting)
+│   VSCode project settings for consistent formatting, linting, and editor behavior.  
+│   └── `settings.json` — Shared editor configuration (tabs, autosave, Rust analyzer, Python linting).
 
 ├── [`/docs/`](https://github.com/D-Langstraat/talkos/tree/main/docs)  
-│   └── [`ARCHITECTURE.md`](https://github.com/D-Langstraat/talkos/blob/main/docs/ARCHITECTURE.md) — Full system architecture & flow
+│   Documentation for architecture, design philosophy, and system overview.  
+│   └── [`ARCHITECTURE.md`](https://github.com/D-Langstraat/talkos/blob/main/docs/ARCHITECTURE.md)  
+│       — High-level system design, inference flow, memory model, policies, and module descriptions.
 
-├── [`/talkos-core/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-core) — Core OS logic (Rust)  
+├── [`/talkos-core/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-core)  
+│   Core backend engine written in Rust. Handles inference routing, policies, memory, and OS-level internal logic.  
 │   ├── [`src/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-core/src)  
-│   │   ├── [`core/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-core/src/core) — Inference, memory, policy, tasks  
-│   │   ├── [`ipc/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-core/src/ipc) — Message bus + data structures  
-│   │   └── [`main.rs`](https://github.com/D-Langstraat/talkos/blob/main/talkos-core/src/main.rs) — Backend routing entry point  
-│   └── [`Cargo.toml`](https://github.com/D-Langstraat/talkos/blob/main/talkos-core/Cargo.toml)
+│   │   Main Rust source code for backend services.  
+│   │   ├── [`core/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-core/src/core)  
+│   │   │   Core TalkOS modules: inference router, memory engine, task system, type definitions, policy enforcement.  
+│   │   │   ├── `inference_router.rs` — Routes user requests to the appropriate skill or model.  
+│   │   │   ├── `memory.rs` — Centralized memory manager for TalkOS sessions.  
+│   │   │   ├── `policy.rs` — Rules and constraints governing actions, inference, and safety.  
+│   │   │   ├── `tasks.rs` — Background task system and async workflows.  
+│   │   │   └── `typres.rs` — Type definitions and shared structs.  
+│   │   ├── [`ipc/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-core/src/ipc)  
+│   │   │   Inter-process communication layer for TalkOS modules.  
+│   │   │   ├── `bus.rs` — Message bus system for exchanging events and data.  
+│   │   │   ├── `messages.rs` — Definitions of message payloads and IPC schema.  
+│   │   │   └── `mod.rs` — IPC module export file.  
+│   │   └── [`main.rs`](https://github.com/D-Langstraat/talkos/blob/main/talkos-core/src/main.rs)  
+│   │       — Entry point for TalkOS backend runtime.  
+│   └── [`Cargo.toml`](https://github.com/D-Langstraat/talkos/blob/main/talkos-core/Cargo.toml)  
+│       Rust package manifest for talkos-core (dependencies, features, metadata).
 
-├── [`/talkos-shell/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-shell) — Voice/Text shell (Rust)  
+├── [`/talkos-shell/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-shell)  
+│   Rust-based voice/text shell — the user interface layer for interacting with TalkOS.  
 │   ├── [`src/main.rs`](https://github.com/D-Langstraat/talkos/blob/main/talkos-shell/src/main.rs)  
-│   └── [`Cargo.toml`](https://github.com/D-Langstraat/talkos/blob/main/talkos-shell/Cargo.toml)
+│   │   Entry point for the TalkOS shell (CLI/UI).  
+│   └── [`Cargo.toml`](https://github.com/D-Langstraat/talkos/blob/main/talkos-shell/Cargo.toml)  
+│       Shell module manifest (binary target, dependencies).
 
-├── [`/talkos-skills-runtime/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-skills-runtime) — Python “skills” engine  
-│   ├── [`skills/system/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-skills-runtime/skills/system) — Built-in system skills  
-│   ├── [`talkos_skills/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-skills-runtime/talkos_skills) — Registry + base modules  
-│   │   └── [`registry.py`](https://github.com/D-Langstraat/talkos/blob/main/talkos-skills-runtime/talkos_skills/registry.py)  
-│   └── [`pyproject.toml`](https://github.com/D-Langstraat/talkos/blob/main/talkos-skills-runtime/pyproject.toml)
+├── [`/talkos-skills-runtime/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-skills-runtime)  
+│   Python runtime responsible for loading, executing, and managing TalkOS “skills.”  
+│   ├── [`skills/system/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-skills-runtime/skills/system)  
+│   │   Built-in system-level skills shipped with TalkOS (e.g., core utilities, default behaviors).  
+│   │   └── `manifest.json` — Metadata describing available system skills.  
+│   ├── [`talkos_skills/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-skills-runtime/talkos_skills)  
+│   │   Python package implementing the skill registry + base skill APIs.  
+│   │   ├── `__init__.py` — Package initializer.  
+│   │   └── `registry.py` — Central registry for discovering, loading, and executing skills.  
+│   └── [`pyproject.toml`](https://github.com/D-Langstraat/talkos/blob/main/talkos-skills-runtime/pyproject.toml)  
+│       Python project metadata + build system configuration.
 
-├── [`Cargo.toml`](https://github.com/D-Langstraat/talkos/blob/main/Cargo.toml) — Top-level Rust workspace
+├── [`Cargo.toml`](https://github.com/D-Langstraat/talkos/blob/main/Cargo.toml)  
+│   Top-level Rust workspace file that links all Rust crates (core + shell).
 
-└── [`talkos.code-workspace`](https://github.com/D-Langstraat/talkos/blob/main/talkos.code-workspace) — VSCode multi-root workspace
-
+└── [`talkos.code-workspace`](https://github.com/D-Langstraat/talkos/blob/main/talkos.code-workspace)  
+    VSCode multi-root workspace to open all TalkOS modules at once.
 
 
 
