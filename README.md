@@ -26,33 +26,34 @@ TalkOS aims to make computing feel more like talking to a capable assistant, and
 
 ## 📦 Project Structure (TalkOS)
 
-<details>
-<summary><strong>Click to expand folder tree</strong></summary>
+[`talkos/`](https://github.com/D-Langstraat/talkos)
 
-<br>
+├── [`/.vscode/`](https://github.com/D-Langstraat/talkos/tree/main/.vscode)  
+│   └── Editor settings (formatting, linting)
 
-[`talkos/`](https://github.com/D-Langstraat/talkos)  
-├── [`/.vscode/`](https://github.com/D-Langstraat/talkos/tree/main/.vscode) — Editor settings (formatting, linting)  
 ├── [`/docs/`](https://github.com/D-Langstraat/talkos/tree/main/docs)  
-│   └── [`ARCHITECTURE.md`](https://github.com/D-Langstraat/talkos/blob/main/docs/ARCHITECTURE.md) — Full system architecture & design notes  
+│   └── [`ARCHITECTURE.md`](https://github.com/D-Langstraat/talkos/blob/main/docs/ARCHITECTURE.md) — Full system architecture & flow
+
 ├── [`/talkos-core/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-core) — Core OS logic (Rust)  
 │   ├── [`src/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-core/src)  
 │   │   ├── [`core/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-core/src/core) — Inference, memory, policy, tasks  
-│   │   ├── [`ipc/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-core/src/ipc) — Message bus & data structures  
-│   │   └── [`main.rs`](https://github.com/D-Langstraat/talkos/blob/main/talkos-core/src/main.rs) — Entry point for backend routing  
-│   └── [`Cargo.toml`](https://github.com/D-Langstraat/talkos/blob/main/talkos-core/Cargo.toml)  
+│   │   ├── [`ipc/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-core/src/ipc) — Message bus + data structures  
+│   │   └── [`main.rs`](https://github.com/D-Langstraat/talkos/blob/main/talkos-core/src/main.rs) — Backend routing entry point  
+│   └── [`Cargo.toml`](https://github.com/D-Langstraat/talkos/blob/main/talkos-core/Cargo.toml)
+
 ├── [`/talkos-shell/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-shell) — Voice/Text shell (Rust)  
 │   ├── [`src/main.rs`](https://github.com/D-Langstraat/talkos/blob/main/talkos-shell/src/main.rs)  
-│   └── [`Cargo.toml`](https://github.com/D-Langstraat/talkos/blob/main/talkos-shell/Cargo.toml)  
+│   └── [`Cargo.toml`](https://github.com/D-Langstraat/talkos/blob/main/talkos-shell/Cargo.toml)
+
 ├── [`/talkos-skills-runtime/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-skills-runtime) — Python “skills” engine  
 │   ├── [`skills/system/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-skills-runtime/skills/system) — Built-in system skills  
-│   ├── [`talkos_skills/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-skills-runtime/talkos_skills) — Skills registry & base modules  
+│   ├── [`talkos_skills/`](https://github.com/D-Langstraat/talkos/tree/main/talkos-skills-runtime/talkos_skills) — Registry + base modules  
 │   │   └── [`registry.py`](https://github.com/D-Langstraat/talkos/blob/main/talkos-skills-runtime/talkos_skills/registry.py)  
-│   └── [`pyproject.toml`](https://github.com/D-Langstraat/talkos/blob/main/talkos-skills-runtime/pyproject.toml)  
-├── [`Cargo.toml`](https://github.com/D-Langstraat/talkos/blob/main/Cargo.toml) — Top-level Rust workspace  
-└── [`talkos.code-workspace`](https://github.com/D-Langstraat/talkos/blob/main/talkos.code-workspace) — VSCode multi-folder workspace
+│   └── [`pyproject.toml`](https://github.com/D-Langstraat/talkos/blob/main/talkos-skills-runtime/pyproject.toml)
 
-</details>
+├── [`Cargo.toml`](https://github.com/D-Langstraat/talkos/blob/main/Cargo.toml) — Top-level Rust workspace
+
+└── [`talkos.code-workspace`](https://github.com/D-Langstraat/talkos/blob/main/talkos.code-workspace) — VSCode multi-root workspace
 
 
 
