@@ -7,6 +7,16 @@ TalkOS flips the model — it lets computers adapt to people.
 
 It is built for a world where **conversation is the interface** and **AI inference is a native operating-system primitive**, not an add-on.
 
+<p align="center">
+  <img src="https://img.shields.io/badge/Rust-stable-orange?logo=rust" alt="Rust">
+  <img src="https://img.shields.io/badge/Python-3.11-blue?logo=python" alt="Python">
+  <img src="https://img.shields.io/badge/License-Apache_2.0-green.svg" alt="License">
+  <img src="https://img.shields.io/badge/Status-Early_Development-yellow" alt="Status">
+  <img src="https://img.shields.io/github/actions/workflow/status/D-Langstraat/talkos/ci.yml?label=Build" alt="Build Status">
+  <img src="https://img.shields.io/github/issues/D-Langstraat/talkos" alt="Issues">
+  <img src="https://img.shields.io/github/stars/D-Langstraat/talkos" alt="Stars">
+</p>
+
 ---
 
 # 📚 Table of Contents
