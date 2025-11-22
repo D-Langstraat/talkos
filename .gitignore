@@ -1,95 +1,121 @@
-# ============================
-# TalkOS Project .gitignore
-# Rust + Python + VSCode
-# ============================
+# ============================================================
+# TALKOS PROJECT .GITIGNORE
+# This file keeps build artifacts, caches, logs, and editor 
+# noise OUT of the Git history, ensuring a clean repository.
+# ============================================================
 
-# ----------------------------
-# OS-level junk
-# ----------------------------
+
+# ------------------------------------------------------------
+# OS-LEVEL JUNK FILES
+# These are created automatically by Windows/macOS and do not
+# belong in source control.
+# ------------------------------------------------------------
 .DS_Store
 Thumbs.db
+ehthumbs.db
+Icon?
 
-# ----------------------------
-# Rust build directories
-# ----------------------------
+
+# ------------------------------------------------------------
+# RUST BUILD OUTPUT
+# Rust writes all compilation outputs into /target.
+# It can grow to hundreds of MB. Never commit it.
+# ------------------------------------------------------------
 /target
 **/target/
 
-# Cargo tools
+
+# ------------------------------------------------------------
+# CARGO LOCK FILE
+# For most Rust *library* or *workspace* projects (like TalkOS),
+# Cargo.lock should NOT be committed because dependencies differ
+# per system. Binary apps commit it, libraries do not.
+# ------------------------------------------------------------
 **/Cargo.lock
 
-# ----------------------------
-# Python build artifacts
-# ----------------------------
+
+# ------------------------------------------------------------
+# PYTHON BYTECODE + CACHE
+# Python automatically compiles code into .pyc files inside 
+# __pycache__. These files change frequently and do not belong
+# in version control.
+# ------------------------------------------------------------
 __pycache__/
-*.py[cod]
+*.pyc
 *.pyo
 *.pyd
-*.whl
+
+
+# ------------------------------------------------------------
+# PYTHON BUILD ARTIFACTS ("EGGS" AND OTHERS)
+# These appear when Python packages are built or installed.
+# They are generated files and should never be tracked.
+# ------------------------------------------------------------
+*.egg
 *.egg-info/
 .eggs/
+dist/
+build/
+*.whl
 
-# Virtual environments
-venv/
+
+# ------------------------------------------------------------
+# PYTHON VIRTUAL ENVIRONMENTS
+# These environments contain installed dependencies and should
+# be recreated by each developer locally.
+# ------------------------------------------------------------
 .env/
-.env.*
 .venv/
+venv/
 venv*/
+env/
+env*/
 
-# ----------------------------
-# Node / Misc future tools
-# ----------------------------
+
+# ------------------------------------------------------------
+# NODE / JAVASCRIPT TOOLS (FUTURE-PROOFING)
+# If TalkOS ever adds a UI or web dashboard, node_modules will 
+# appear — this folder can be gigantic and must be ignored.
+# ------------------------------------------------------------
 node_modules/
 
-# ----------------------------
-# Logs
-# ----------------------------
+
+# ------------------------------------------------------------
+# LOGS + TEMPORARY FILES
+# These do not belong in your Git history; they change often 
+# and add noise.
+# ------------------------------------------------------------
 *.log
 logs/
 *.out
+*.tmp
+*.bak
+*.old
+*.orig
+*.rej
+tmp/
+temp/
 
-# ----------------------------
-# VSCode Workspace Trash
-# ----------------------------
+
+# ------------------------------------------------------------
+# EDITOR NOISE (VS CODE)
+# VS Code stores local workspace data in .vscode. We keep 
+# settings.json so contributors share formatting/linting rules,
+# but ignore everything else.
+# ------------------------------------------------------------
 .vscode/*
 !.vscode/settings.json
 !.vscode/extensions.json
 
-# VSCode Local History
+# Local history + swap files
 .history/
-
-# ----------------------------
-# Python Bytecode
-# ----------------------------
-**/__pycache__/
-*.pyc
-
-# ----------------------------
-# TalkOS-specific
-# ----------------------------
-
-# Temporary inference outputs
-/tmp/
-temp/
-
-# Shell session dumps
 *.swp
 *.swo
 
-# Build scripts
-build/
-dist/
 
-# ----------------------------
-# Ignore IDE/macOS/win extras
-# ----------------------------
-*.bak
-*.tmp
-*.old
-*.orig
-*.rej
-ehthumbs.db
-Icon?
-
-# Windows Shortcut Files
-*.lnk
+# ------------------------------------------------------------
+# MISC BACKUPS + PATCH FILES
+# Sometimes tools generate backups or rejected patches. Ignore.
+# ------------------------------------------------------------
+*.patch
+*.diff
