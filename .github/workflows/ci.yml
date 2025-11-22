@@ -1,0 +1,86 @@
+# ============================================================
+# TalkOS Continuous Integration Workflow
+#
+# This workflow validates every change to TalkOS by:
+# - Building all Rust crates
+# - Checking Rust formatting
+# - Running Rust Clippy (linting)
+# - Running Python linting (black + flake8)
+# - Running Python tests (future)
+#
+# Triggered on:
+# - Pull requests
+# - Pushes to main
+# ============================================================
+
+name: TalkOS CI
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+
+jobs:
+
+  # ----------------------------------------------------------
+  # Rust Build + Linting
+  # ----------------------------------------------------------
+  rust:
+    name: Rust Build & Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Build workspace
+        run: cargo build --workspace --all-targets
+
+      - name: Run Rust tests (optional)
+        run: cargo test --workspace
+        continue-on-error: true
+
+
+  # ----------------------------------------------------------
+  # Python Linting + Tests
+  # ----------------------------------------------------------
+  python:
+    name: Python Lint & Tests
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: talkos-skills-runtime
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install black flake8 pytest
+
+      - name: Python formatting check
+        run: black . --check
+
+      - name: Python linting
+        run: flake8 .
+
+      - name: Run Python tests (future)
+        run: pytest
+        continue-on-error: true
