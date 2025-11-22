@@ -1,3 +1,269 @@
+FULL README WITH TABLE OF CONTENTS (COPY THIS INTO GITHUB)
+# 🚀 TalkOS — Voice-First. Inference-Native. Human-Aligned.
+
+TalkOS is a next-generation, voice-first operating environment designed by **Douglas Langstraat** under **TacoShell Technologies**.
+
+Modern computers make people adapt to machines.  
+TalkOS flips the model — it lets computers adapt to people.
+
+It is built for a world where **conversation is the interface** and **AI inference is a native operating-system primitive**, not an add-on.
+
+---
+
+# 📚 Table of Contents
+
+- [✨ Key Features](#-key-features)
+- [🧠 Core Principles](#-core-principles)
+- [🛠 Components Overview](#-components-overview)
+- [🔄 High-Level Execution Flow](#-high-level-execution-flow)
+- [📦 Project Structure](#-project-structure-talkos)
+- [🧩 Installation (Developer Mode)](#-installation-developer-mode)
+- [📘 Documentation](#-documentation)
+- [🛤 Roadmap](#-roadmap-early-draft)
+- [🤝 Contributing](#-contributing)
+- [⚖️ License](#-license)
+- [🧩 Status](#-status)
+- [🎤 Closing Note](#-closing-note)
+
+---
+
+# ✨ Key Features
+
+- Natural-language operating shell (Rust)  
+- Local + cloud inference engine  
+- Python-based skills runtime (modular & extensible)  
+- Structured IPC message system  
+- Configurable memory, policy, and task subsystems  
+- Extendable through “skills,” not apps  
+- Built with privacy, control, and clarity in mind  
+
+TalkOS aims to make computing feel like talking to a capable assistant — not navigating a machine.
+
+---
+
+# 🧠 Core Principles
+
+### 🗣 Conversation is the Interface  
+Natural language is treated as a first-class input system.
+
+### 🧠 Inference is a Primitive  
+Inference routing — whether offline or cloud — is a built-in OS concept.
+
+### 🔒 Privacy is the Default  
+Supports a **Local-Only Mode**:
+- No telemetry  
+- No cloud calls  
+- All inference stays on your machine  
+
+### 🧩 Extensible Through Python Skills  
+Skills act like modular capabilities the system can call through natural language.
+
+### ⚡ Rust Powers the Core  
+Predictable, safe, fast backend infrastructure.
+
+---
+
+# 🛠 Components Overview
+
+## 📦 talkos-core (Rust)  
+The orchestration engine responsible for:
+- Inference routing  
+- NL-syscall layer  
+- Policy enforcement  
+- Memory subsystem  
+- IPC messaging  
+
+## 🎤 talkos-shell (Rust)  
+Voice-first user shell:
+- Microphone capture  
+- STT pipeline  
+- Command dispatch  
+- TTS responses  
+- CLI-style interaction  
+
+## 🐍 talkos-skills-runtime (Python)  
+Flexible runtime powering:
+- Skills  
+- Automations  
+- Lightweight agents  
+- External APIs  
+
+Skills are defined with simple manifests and auto-registered.
+
+---
+
+# 🔄 High-Level Execution Flow
+
+1. User speaks or types  
+2. Shell captures input  
+3. STT (local Whisper.cpp or cloud) transcribes  
+4. Core engine performs:
+   - Intent parsing  
+   - NL-syscall matching  
+   - Inference routing  
+   - Policy + memory evaluation  
+5. Core returns structured action  
+6. Shell responds with voice or text  
+
+Everything is routed through a modular, inspectable pipeline.
+
+---
+
+# 📦 Project Structure (TalkOS)
+
+
+
+talkos/
+Root of the entire TalkOS project. Contains Rust + Python components, configuration, and tooling.
+
+├── /.vscode/
+│ VSCode project settings for formatting, linting, and editor behavior.
+│ └── settings.json — Shared editor configuration.
+
+├── /docs/
+│ System documentation and architecture.
+│ └── ARCHITECTURE.md — Full system design overview.
+
+├── /talkos-core/
+│ Core backend engine (Rust).
+│ ├── src/
+│ │ ├── core/ — Inference, memory, tasks, policies.
+│ │ ├── ipc/ — Message bus + IPC definitions.
+│ │ └── main.rs — Core engine entry point.
+│ └── Cargo.toml
+
+├── /talkos-shell/
+│ Voice/text shell (Rust).
+│ ├── src/main.rs — Shell entry point.
+│ └── Cargo.toml
+
+├── /talkos-skills-runtime/
+│ Python "skills" engine.
+│ ├── skills/system/ — System skills + manifest.
+│ ├── talkos_skills/ — Registry + base modules.
+│ └── pyproject.toml
+
+├── Cargo.toml — Top-level Rust workspace.
+└── talkos.code-workspace — VSCode multi-root workspace.
+
+
+---
+
+# 🧩 Installation (Developer Mode)
+
+TalkOS is early in development — expect rapid iteration.
+
+### **Install Rust**
+
+
+rustup install stable
+
+
+### **Install Python dependencies**
+
+
+pip install -r requirements.txt
+
+
+### **Run the shell**
+
+
+cargo run -p talkos-shell
+
+
+### **Run the core**
+
+
+cargo run -p talkos-core
+
+
+---
+
+# 📘 Documentation
+
+Full architecture:  
+👉 **docs/ARCHITECTURE.md**
+
+Covers:
+- Voice pipeline  
+- Inference routing  
+- Memory subsystem  
+- Skills system  
+- Security modes  
+- Roadmap  
+
+---
+
+# 🛤 Roadmap (Early Draft)
+
+### **v0.1 — Alpha**
+- Rust workspace compiles  
+- Basic inference router  
+- STT + TTS  
+- Python skills baseline  
+
+### **v0.2 — Alpha**
+- Full NL-syscall  
+- Memory subsystem  
+- Shell UX improvements  
+- Config profiles  
+
+### **v0.3 — Beta**
+- Local-only mode  
+- Cloud routing  
+- Skill marketplace prototype  
+
+### **v1.0 — Release**
+- Installer  
+- Docs site  
+- Stable voice runtime  
+
+---
+
+# 🤝 Contributing
+
+TalkOS will open to contributors soon.  
+Feel free to open issues, ask questions, or propose features.
+
+---
+
+# ⚖️ License
+
+TalkOS will be released under **Apache 2.0**.
+
+---
+
+# 🧩 Status
+
+🚧 **Early Development — Not Ready for Production**  
+This repository contains early prototypes of core components.
+
+---
+
+# 🎤 Closing Note
+
+**“Voice-first computing that works the way you think.”**  
+TalkOS is the next step in natural, AI-native computing.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 TalkOS — Voice-First. Inference-Native. Human-Aligned.
 
 TalkOS is a next-generation, voice-first operating environment designed by Douglas Langstraat under TacoShell Technologies.
