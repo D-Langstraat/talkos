@@ -1,0 +1,51 @@
+name: 🌟 Feature Request
+description: Suggest a new idea or improvement for TalkOS.
+title: "[Feature]: "
+labels: ["enhancement"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping shape the future of TalkOS.
+
+  - type: input
+    id: summary
+    attributes:
+      label: Feature Summary
+      placeholder: "Example: Add memory subsystem to support persistent user preferences."
+    validations:
+      required: true
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Why is this valuable?
+      description: Explain the motivation or use case.
+      placeholder: |
+        Example:
+        - Helps personalize TalkOS for each user
+        - Enables context continuity between sessions
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Proposed Implementation
+      description: Optional: Describe how this could be implemented.
+      placeholder: |
+        Example:
+        - Add a memory.rs module
+        - Store key-value pairs
+        - Expose memory access over IPC
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      placeholder: "If any, list alternate ways this could be done."
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional Notes
+      placeholder: "Any other context?"
