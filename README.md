@@ -184,25 +184,23 @@ This is how Rust sees the code, after mod declarations.
 
 crate (talkos_core)
 │
-├── main             ← from src/main.rs
+├── main                         ← src/main.rs
 │
-├── core             ← from src/core/mod.rs
-│   ├── inference_router
-│   ├── memory
-│   ├── policy
-│   ├── tasks
-│   └── typres
+├── core                         ← src/core/mod.rs
+│   ├── inference_router         ← src/core/inference_router.rs
+│   ├── memory                   ← src/core/memory.rs
+│   ├── policy                   ← src/core/policy.rs
+│   ├── tasks                    ← src/core/tasks.rs
+│   └── typres                   ← src/core/typres.rs
 │
-├── ipc              ← from src/ipc/mod.rs
-│   ├── bus
-│   └── messages
+├── ipc                          ← src/ipc/mod.rs
+│   ├── bus                      ← src/ipc/bus.rs
+│   └── messages                 ← src/ipc/messages.rs
 │
-├── engines          ← from src/engines/mod.rs (future)
+├── util (future)                ← src/util/*
+│   └── logging                  ← src/util/logging.rs
 │
-├── config           ← from src/config/mod.rs (future)
-│
-└── util             ← from src/util/mod.rs
-    └── logging      ← from src/util/logging.rs
+└── engines (future)             ← src/engines/*
 
 
 ### Filesystem Path → Rust Module Path
