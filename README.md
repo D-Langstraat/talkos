@@ -182,25 +182,21 @@ Root of the entire TalkOS project. Contains both Rust and Python components, all
 Rust Module Tree (The Logical Namespace)
 This is how Rust sees the code, after mod declarations.
 
-crate (talkos_core)
-│
-├── main                         ← src/main.rs
-│
-├── core                         ← src/core/mod.rs
-│   ├── inference_router         ← src/core/inference_router.rs
-│   ├── memory                   ← src/core/memory.rs
-│   ├── policy                   ← src/core/policy.rs
-│   ├── tasks                    ← src/core/tasks.rs
-│   └── typres                   ← src/core/typres.rs
-│
-├── ipc                          ← src/ipc/mod.rs
-│   ├── bus                      ← src/ipc/bus.rs
-│   └── messages                 ← src/ipc/messages.rs
-│
-├── util (future)                ← src/util/*
-│   └── logging                  ← src/util/logging.rs
-│
-└── engines (future)             ← src/engines/*
+- **crate (talkos_core)**
+  - **main** → `src/main.rs`
+  - **core** → `src/core/mod.rs`
+    - **inference_router** → `src/core/inference_router.rs`
+    - **memory** → `src/core/memory.rs`
+    - **policy** → `src/core/policy.rs`
+    - **tasks** → `src/core/tasks.rs`
+    - **typres** → `src/core/typres.rs`
+  - **ipc** → `src/ipc/mod.rs`
+    - **bus** → `src/ipc/bus.rs`
+    - **messages** → `src/ipc/messages.rs`
+  - **util** (future) → `src/util/*`
+    - **logging** → `src/util/logging.rs`
+  - **engines** (future) → `src/engines/*`
+  - **config** (future) → `src/config/*`
 
 
 ### Filesystem Path → Rust Module Path
