@@ -184,34 +184,40 @@ This is how Rust sees the code, after mod declarations.
 
 crate (talkos_core)
 │
-├── main                           ← from src/main.rs
+├── main             ← from src/main.rs
 │
-├── core                           ← from src/core/mod.rs
+├── core             ← from src/core/mod.rs
 │   ├── inference_router
 │   ├── memory
 │   ├── policy
 │   ├── tasks
 │   └── typres
 │
-├── ipc                            ← from src/ipc/mod.rs
+├── ipc              ← from src/ipc/mod.rs
 │   ├── bus
 │   └── messages
 │
-├── engines                        ← from src/engines/mod.rs (future)
+├── engines          ← from src/engines/mod.rs (future)
 │
-├── config                         ← from src/config/mod.rs (future)
+├── config           ← from src/config/mod.rs (future)
 │
-└── util                           ← from src/util/mod.rs (or files)
-    └── logging
+└── util             ← from src/util/mod.rs
+    └── logging      ← from src/util/logging.rs
 
 
-Filesystem Path                  Rust Module Path
-------------------              ------------------
-src/main.rs                     crate::main
-src/core/mod.rs                 crate::core
-src/core/memory.rs              crate::core::memory
-src/ipc/messages.rs             crate::ipc::messages
-src/util/logging.rs             crate::util::logging
+### Filesystem Path → Rust Module Path
+
+| Filesystem Path              | Rust Module Path                  |
+|------------------------------|-----------------------------------|
+| `src/main.rs`                | `crate::main`                     |
+| `src/core/mod.rs`            | `crate::core`                     |
+| `src/core/memory.rs`         | `crate::core::memory`             |
+| `src/core/inference_router.rs` | `crate::core::inference_router` |
+| `src/ipc/mod.rs`             | `crate::ipc`                      |
+| `src/ipc/messages.rs`        | `crate::ipc::messages`            |
+| `src/util/logging.rs`        | `crate::util::logging`            |
+
+
 
 
 
