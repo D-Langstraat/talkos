@@ -179,7 +179,43 @@ Root of the entire TalkOS project. Contains both Rust and Python components, all
     VSCode multi-root workspace to open all TalkOS modules at once.
 
 
----
+Rust Module Tree (The Logical Namespace)
+This is how Rust sees the code, after mod declarations.
+
+crate (talkos_core)
+│
+├── main                           ← from src/main.rs
+│
+├── core                           ← from src/core/mod.rs
+│   ├── inference_router
+│   ├── memory
+│   ├── policy
+│   ├── tasks
+│   └── typres
+│
+├── ipc                            ← from src/ipc/mod.rs
+│   ├── bus
+│   └── messages
+│
+├── engines                        ← from src/engines/mod.rs (future)
+│
+├── config                         ← from src/config/mod.rs (future)
+│
+└── util                           ← from src/util/mod.rs (or files)
+    └── logging
+
+
+Filesystem Path                  Rust Module Path
+------------------              ------------------
+src/main.rs                     crate::main
+src/core/mod.rs                 crate::core
+src/core/memory.rs              crate::core::memory
+src/ipc/messages.rs             crate::ipc::messages
+src/util/logging.rs             crate::util::logging
+
+
+
+-------------------
 
 # 🧩 Installation (Developer Mode)
 
