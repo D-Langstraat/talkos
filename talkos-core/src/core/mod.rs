@@ -21,7 +21,7 @@ pub mod policy;
 
 // The task module will handle background tasks, async operations,
 // and scheduling work for the daemon.
-pub mod task;
+pub mod tasks;
 
 // Shared data types used across the core subsystem.
 // Useful for keeping the code organized as TalkOS grows.

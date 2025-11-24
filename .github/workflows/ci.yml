@@ -1,29 +1,33 @@
 # ============================================================
 # TalkOS Continuous Integration Workflow
+# ------------------------------------------------------------
+# This workflow keeps TalkOS healthy by checking:
+#   • Rust formatting
+#   • Rust linting (Clippy)
+#   • Rust build + tests
+#   • Python formatting (Black)
+#   • Python linting (Flake8)
+#   • Python tests (pytest — optional)
 #
-# This workflow validates every change to TalkOS by:
-# - Building all Rust crates
-# - Checking Rust formatting
-# - Running Rust Clippy (linting)
-# - Running Python linting (black + flake8)
-# - Running Python tests (future)
+# It runs automatically on:
+#   • pushes to main
+#   • all pull requests
 #
-# Triggered on:
-# - Pull requests
-# - Pushes to main
+# Designed to be safe even when the skills runtime has
+# no requirements.txt file yet.
 # ============================================================
 
 name: TalkOS CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
   pull_request:
 
 jobs:
 
   # ----------------------------------------------------------
-  # Rust Build + Linting
+  # RUST: Formatting, Linting, Build, Tests
   # ----------------------------------------------------------
   rust:
     name: Rust Build & Lint
@@ -33,25 +37,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust
+      - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Check formatting
+      - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
-      - name: Run Clippy
+      - name: Run Clippy (linting)
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      - name: Build workspace
+      - name: Build all crates
         run: cargo build --workspace --all-targets
 
-      - name: Run Rust tests (optional)
+      - name: Run Rust tests
         run: cargo test --workspace
         continue-on-error: true
 
 
   # ----------------------------------------------------------
-  # Python Linting + Tests
+  # PYTHON: Formatting, Linting, Tests
   # ----------------------------------------------------------
   python:
     name: Python Lint & Tests
@@ -70,17 +74,21 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install dependencies
-        run: |
-          pip install -r requirements.txt
-          pip install black flake8 pytest
+      # Install deps only if requirements.txt exists
+      - name: Install Python dependencies
+        if: hashFiles('talkos-skills-runtime/requirements.txt') != ''
+        run: pip install -r requirements.txt
+
+      # Install tooling regardless (small + stable)
+      - name: Install linting tools
+        run: pip install black flake8 pytest
 
       - name: Python formatting check
         run: black . --check
 
-      - name: Python linting
+      - name: Python linting (flake8)
         run: flake8 .
 
-      - name: Run Python tests (future)
+      - name: Run Python tests
         run: pytest
         continue-on-error: true
