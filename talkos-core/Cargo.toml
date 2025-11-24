@@ -1,0 +1,32 @@
+# ---------------------------------------------------------
+# TalkOS Core Crate
+# ---------------------------------------------------------
+# This crate contains the backend daemon for TalkOS:
+#   • inference router
+#   • IPC subsystem
+#   • memory system
+#
+# It is a normal Rust library crate with an optional binary.
+# ---------------------------------------------------------
+
+[package]
+name = "talkos-core"
+version = "0.1.0"
+edition = "2021"
+
+# Core is a library crate and produces libtalkos_core.rlib
+[lib]
+name = "talkos_core"
+path = "src/lib.rs"
+
+# The core also contains a daemon binary (main.rs)
+[[bin]]
+name = "talkos-core"
+path = "src/main.rs"
+
+# Inherit shared workspace dependencies
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+chrono = { workspace = true }

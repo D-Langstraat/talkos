@@ -1,65 +1,89 @@
-//
+// -------------------------------------------------------------
 // core/memory.rs
-// ----------------
-// This module represents TalkOS’s lightweight memory system.
-// In the early versions of the OS, this will behave like a simple
-// key-value store for caching recent context, results, or metadata.
+// -------------------------------------------------------------
+// TalkOS Memory System (v0.1)
 //
-// Eventually, this subsystem may handle:
-//   • short-term conversational memory
-//   • storing recent inference results
-//   • small embeddings for context recall
-//   • per-session and per-task memory
-//   • caching system policies or configs
+// This subsystem provides a simple, thread-safe in-RAM memory
+// store for early versions of TalkOS. It allows the Core daemon
+// to keep short-term conversational context, temporary results,
+// or subsystem metadata.
 //
-// For now this is a STUB implementation. It compiles, integrates with
-// the rest of the core module tree, and provides a clean location for
-// real memory logic later.
+// The design goals for memory at this stage:
+//   • easy to understand
+//   • minimal moving parts
+//   • thread-safe (OS daemons often run concurrent tasks)
+//   • extendable into a richer memory engine later
 //
+// Future versions may add:
+//   • LRU caching
+//   • per-session memory buffers
+//   • embeddings for semantic recall
+//   • persistence across runs
+//   • typed value storage
+// -------------------------------------------------------------
 
-pub struct MemoryCache;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+/// A thread-safe shared memory cache.
+///
+/// Internally wrapped in `Arc<Mutex<...>>` so Core, IPC, and
+/// other subsystems can share a handle safely.
+#[derive(Clone)]
+pub struct MemoryCache {
+    inner: Arc<Mutex<HashMap<String, String>>>,
+}
 
 impl MemoryCache {
-    // Constructor — creates a new, empty memory cache.
-    // Later this might allocate RAM structures or load from disk.
+    /// Create a new, empty memory cache.
     pub fn new() -> Self {
-        MemoryCache
+        MemoryCache {
+            inner: Arc::new(Mutex::new(HashMap::new())),
+        }
     }
 
-    // Fetches a value from the memory cache by key.
-    //
-    // Parameters:
-    //   key: &str — a string identifier for the stored value.
-    //
-    // Returns:
-    //   Option<String> — None means “not found”.
-    //
-    // STUB BEHAVIOR:
-    //   Always returns None because nothing is actually stored yet.
-    pub fn get(&self, key: &str) -> Option<String> {
-        // TODO (future):
-        //   • implement key lookup
-        //   • add LRU cache behavior
-        //   • support expiration or TTL values
-        let _ = key; // avoid unused variable warning
-        None
-    }
-
-    // Stores a value into the memory cache.
-    //
-    // Parameters:
-    //   key: &str — the identifier where the value will be stored.
-    //   value: &str — the data to save.
-    //
-    // STUB BEHAVIOR:
-    //   Does nothing — placeholder for a real caching backend.
+    /// Store a key-value pair into memory.
+    ///
+    /// This uses `.to_string()` to avoid forcing the caller to
+    /// allocate Strings manually.
     pub fn set(&self, key: &str, value: &str) {
-        let _ = key;   // unused for now
-        let _ = value; // unused for now
+        if let Ok(mut map) = self.inner.lock() {
+            map.insert(key.to_string(), value.to_string());
+        } else {
+            // In practice this should never happen unless the mutex is poisoned.
+            // Later we may log this or surface an error type.
+        }
+    }
 
-        // TODO (future):
-        //   • store key-value pairs in HashMap
-        //   • implement thread-safe caching (Arc<Mutex<>>)
-        //   • allow storing typed values, not just String
+    /// Retrieve a value from memory by key.
+    pub fn get(&self, key: &str) -> Option<String> {
+        if let Ok(map) = self.inner.lock() {
+            map.get(key).cloned()
+        } else {
+            None
+        }
+    }
+
+    /// Remove a key from memory.
+    pub fn delete(&self, key: &str) {
+        if let Ok(mut map) = self.inner.lock() {
+            map.remove(key);
+        }
+    }
+
+    /// Clear all memory entries.
+    pub fn clear(&self) {
+        if let Ok(mut map) = self.inner.lock() {
+            map.clear();
+        }
+    }
+
+    /// Retrieve all keys for debugging or inspection.
+    pub fn keys(&self) -> Vec<String> {
+        if let Ok(map) = self.inner.lock() {
+            map.keys().cloned().collect()
+        } else {
+            vec![]
+        }
     }
 }
