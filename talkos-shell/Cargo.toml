@@ -1,33 +1,52 @@
-# ---------------------------------------------------------
+# ============================================================================
+# File: talkos-shell/Cargo.toml
+# ============================================================================
 # TalkOS Shell Crate
-# ---------------------------------------------------------
-# The Shell is the user-facing interface for TalkOS.
-# It will eventually support:
+# -----------------------------------------------------------------------------
+# The Shell is the user-facing interface for TalkOS. It will eventually support:
 #   • Text input (CLI)
 #   • Voice input (microphone)
 #   • Displaying system responses
 #   • Calling into talkos-core via IPC
 #
-# For now this crate is a minimal binary target so the
-# Cargo workspace builds cleanly and we have a place to
-# expand the shell implementation later.
-# ---------------------------------------------------------
+# For now, this crate is a minimal binary target so the Cargo workspace builds
+# cleanly and we have a place to expand the shell implementation over time.
+#
+# This file follows Protocol C:
+#   • Beginner-friendly clarity
+#   • Structured headers
+#   • No unnecessary verbosity
+#   • Top-level file path included
+# ============================================================================
 
 [package]
 name = "talkos-shell"
 version = "0.1.0"
 edition = "2021"
 
-# The shell is a binary crate.
+# -----------------------------------------------------------------------------
+# Binary Target
+# -----------------------------------------------------------------------------
+# The shell produces a single executable named `talkos-shell`.
+# -----------------------------------------------------------------------------
 [[bin]]
 name = "talkos-shell"
 path = "src/main.rs"
 
-# Inherit shared workspace deps (serde, tokio, etc.)
+# -----------------------------------------------------------------------------
+# Dependencies
+# -----------------------------------------------------------------------------
+# Shared workspace dependencies (serde, tokio, chrono, etc.) are inherited from
+# the workspace root to guarantee version consistency across the entire project.
+#
+# The shell depends directly on talkos-core using a relative path, ensuring both
+# are built together during workspace builds.
+# -----------------------------------------------------------------------------
 [dependencies]
-serde = { workspace = true }
-serde_json = { workspace = true }
+talkos-core = { path = "../talkos-core" }
+
+chrono = { workspace = true }
 tokio = { workspace = true }
 
-# The Shell will later communicate with talkos-core.
-# This is where we’ll add IPC client dependencies.
+serde = { workspace = true }
+serde_json = { workspace = true }
