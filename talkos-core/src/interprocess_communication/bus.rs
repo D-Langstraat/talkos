@@ -1,27 +1,31 @@
 // -------------------------------------------------------------
-// interprocess_communication/bus.rs
+// File: talkos-core/src/interprocess_communication/bus.rs
 // -------------------------------------------------------------
-// TalkOS IPC Bus (v0.3 - Error-Handled Edition)
+// TalkOS IPC Bus (v1.0 - Async-Ready)
 //
-// This module processes IPC messages between:
-//   • talkos-shell  → user requests
-//   • talkos-core   → routing + inference logic
-//   • skills runtime (future)
+// The IPC bus is the “traffic cop” between TalkOS processes.
+// It receives a top-level IpcMessage, validates direction,
+// and dispatches to appropriate handlers.
 //
-// v0.3 adds:
-//   • structured error handling (IpcError)
-//   • JSON-based codec integration
-//   • basic logging with timestamps + log levels
+// v1.0 upgrades:
+//   • Supports TalkOS IPC Protocol v1.0 message set
+//   • Preserves metadata (IpcMeta) end-to-end
+//   • Adds memory operations via IPC
+//   • Adds session control messages
+//   • Adds async-ready inference update lanes
+//   • Keeps routing stable even if memory errors occur
 //
-// This builds the foundation for real IPC transports in v0.4+.
+// NOTE ON ASYNC-READY DESIGN:
+//   Inference is still synchronous today (router returns immediately),
+//   but the bus now supports inference lifecycle messages so that
+//   streaming/local+cloud backends can plug in later without
+//   refactoring this contract.
 // -------------------------------------------------------------
 
-use crate::core::inference_router::{InferenceRouter, RouteDecision};
+use crate::core::inference_router::InferenceRouter;
 use crate::interprocess_communication::codec;
 use crate::interprocess_communication::messages::{
-    CoreToShellMessage,
-    IpcMessage,
-    ShellToCoreMessage,
+    CoreToShellMessage, IpcMessage, IpcMeta, LogLevel, MemoryOp, ShellToCoreMessage,
 };
 
 // -------------------------------------------------------------
@@ -40,6 +44,8 @@ pub type IpcResult<T> = Result<T, IpcError>;
 // -------------------------------------------------------------
 // Basic Logger (uses chrono for timestamps)
 // -------------------------------------------------------------
+// We keep this simple in v1.0.
+// Later we can route logs into a real logging subsystem.
 fn timestamp() -> String {
     use chrono::Local;
     Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
@@ -74,20 +80,22 @@ impl IpcBus {
     // ---------------------------------------------------------
     // PUBLIC: Process one IPC message safely
     // ---------------------------------------------------------
+    //
+    // Today this returns a single message, but the internals
+    // are designed so we can later fan-out streaming updates.
     pub fn process_ipc_message(
         &mut self,
         inbound: IpcMessage,
-        router: InferenceRouter,
+        router: &InferenceRouter,
     ) -> IpcMessage {
         log_debug(&format!("Inbound IPC message: {:?}", inbound));
 
         // Encode inbound for logging (JSON serialization)
         if codec::encode(&inbound).is_err() {
             log_error("Failed to encode inbound IPC message.");
-            return self.error("Codec encode failure.");
+            return self.error("Codec encode failure.", None);
         }
 
-        // Process the message depending on direction and type
         match self.handle_inbound(inbound, router) {
             Ok(response) => {
                 // Attempt to encode response (debug only)
@@ -98,31 +106,31 @@ impl IpcBus {
             }
             Err(err) => {
                 log_error(&format!("IPC error encountered: {:?}", err));
-                self.error(&format!("IPC error: {:?}", err))
+                self.error(&format!("IPC error: {:?}", err), None)
             }
         }
     }
 
     // ---------------------------------------------------------
-    // INTERNAL: Select message handler based on message type
+    // INTERNAL: Select message handler based on direction
     // ---------------------------------------------------------
     fn handle_inbound(
         &mut self,
         inbound: IpcMessage,
-        router: InferenceRouter,
+        router: &InferenceRouter,
     ) -> IpcResult<IpcMessage> {
         match inbound {
-            IpcMessage::ShellToCore(msg) => {
-                self.handle_shell_to_core(msg, router)
-            }
+            IpcMessage::ShellToCore(msg) => self.handle_shell_to_core(msg, router),
 
+            // Shell should never emit these directions.
             IpcMessage::CoreToShell(_) => Err(IpcError::InvalidDirection(
                 "Shell should not send CoreToShellMessage".into(),
             )),
-
-            IpcMessage::CoreToSkills(_) |
-            IpcMessage::SkillsToCore(_) => Err(IpcError::Unsupported(
-                "Skills IPC not implemented in v0.3".into(),
+            IpcMessage::CoreToSkills(_) => Err(IpcError::InvalidDirection(
+                "Shell should not send CoreToSkillsMessage".into(),
+            )),
+            IpcMessage::SkillsToCore(_) => Err(IpcError::InvalidDirection(
+                "Shell should not send SkillsToCoreMessage".into(),
             )),
         }
     }
@@ -133,60 +141,211 @@ impl IpcBus {
     fn handle_shell_to_core(
         &mut self,
         msg: ShellToCoreMessage,
-        router: InferenceRouter,
+        router: &InferenceRouter,
     ) -> IpcResult<IpcMessage> {
         match msg {
-            ShellToCoreMessage::UserText {
-                request_id,
-                conversation_id,
-                text,
-                meta: _,
-            } => {
+            // -------------------------------------------------
+            // User text is routed through the inference router.
+            // -------------------------------------------------
+            ShellToCoreMessage::UserText { .. } => {
                 log_info("Routing Shell → Core user text.");
 
-                // Route text through the inference router
-                let decision = router.route_shell_message(&text);
+                // Router already knows how to convert ShellToCoreMessage
+                // into a CoreToShellMessage with IDs preserved.
+                let out = router.route_shell_message(msg);
+
+                Ok(IpcMessage::CoreToShell(out))
+            }
+
+            // -------------------------------------------------
+            // Memory operations requested by the shell.
+            // -------------------------------------------------
+            ShellToCoreMessage::MemoryRequest {
+                request_id,
+                conversation_id,
+                op,
+                meta,
+            } => {
+                log_info("Handling Shell → Core memory request.");
+
+                let memory = router.memory();
+
+                match op {
+                    MemoryOp::GetKey { key } => {
+                        let value = memory.get(&key).ok().flatten();
+
+                        Ok(IpcMessage::CoreToShell(
+                            CoreToShellMessage::MemoryResponse {
+                                request_id,
+                                conversation_id,
+                                value,
+                                events_json: None,
+                                meta,
+                            },
+                        ))
+                    }
+
+                    MemoryOp::SetKey { key, value } => {
+                        let _ = memory.set(&key, &value);
+
+                        Ok(IpcMessage::CoreToShell(
+                            CoreToShellMessage::MemoryResponse {
+                                request_id,
+                                conversation_id,
+                                value: None,
+                                events_json: None,
+                                meta,
+                            },
+                        ))
+                    }
+
+                    MemoryOp::DeleteKey { key } => {
+                        let _ = memory.delete(&key);
+
+                        Ok(IpcMessage::CoreToShell(
+                            CoreToShellMessage::MemoryResponse {
+                                request_id,
+                                conversation_id,
+                                value: None,
+                                events_json: None,
+                                meta,
+                            },
+                        ))
+                    }
+
+                    MemoryOp::ClearKv => {
+                        let _ = memory.clear();
+
+                        Ok(IpcMessage::CoreToShell(
+                            CoreToShellMessage::MemoryResponse {
+                                request_id,
+                                conversation_id,
+                                value: None,
+                                events_json: None,
+                                meta,
+                            },
+                        ))
+                    }
+
+                    MemoryOp::RecentEvents { limit } => {
+                        let events = memory.recent_events(limit).unwrap_or_default();
+                        let events_json = serde_json::to_value(events).ok();
+
+                        Ok(IpcMessage::CoreToShell(
+                            CoreToShellMessage::MemoryResponse {
+                                request_id,
+                                conversation_id,
+                                value: None,
+                                events_json,
+                                meta,
+                            },
+                        ))
+                    }
+                }
+            }
+
+            // -------------------------------------------------
+            // Session / lifecycle control.
+            // -------------------------------------------------
+            ShellToCoreMessage::StartSession {
+                conversation_id,
+                meta,
+            } => {
+                log_info(&format!("StartSession: {}", conversation_id));
+
+                Ok(IpcMessage::CoreToShell(CoreToShellMessage::LogEvent {
+                    level: LogLevel::Info,
+                    message: format!("Session started: {}", conversation_id),
+                    meta,
+                }))
+            }
+
+            ShellToCoreMessage::EndSession {
+                conversation_id,
+                meta,
+            } => {
+                log_info(&format!("EndSession: {}", conversation_id));
+
+                Ok(IpcMessage::CoreToShell(CoreToShellMessage::LogEvent {
+                    level: LogLevel::Info,
+                    message: format!("Session ended: {}", conversation_id),
+                    meta,
+                }))
+            }
+
+            ShellToCoreMessage::ResetSession {
+                conversation_id,
+                meta,
+            } => {
+                log_info(&format!("ResetSession: {}", conversation_id));
+
+                // For now, reset means clearing KV memory.
+                // Later we can introduce scoped per-session buffers.
+                let _ = router.memory().clear();
+
+                Ok(IpcMessage::CoreToShell(CoreToShellMessage::LogEvent {
+                    level: LogLevel::Info,
+                    message: format!("Session reset: {}", conversation_id),
+                    meta,
+                }))
+            }
+
+            ShellToCoreMessage::ClearMemory {
+                request_id,
+                conversation_id,
+                meta,
+            } => {
+                log_warn(&format!("ClearMemory requested: {}", conversation_id));
+
+                let _ = router.memory().clear();
 
                 Ok(IpcMessage::CoreToShell(
-                    CoreToShellMessage::RouteResult {
+                    CoreToShellMessage::MemoryResponse {
                         request_id,
                         conversation_id,
-                        decision,
+                        value: None,
+                        events_json: None,
+                        meta,
                     },
                 ))
             }
 
-            ShellToCoreMessage::Shutdown { conversation_id } => Err(
-                IpcError::Unsupported(format!(
-                    "Shutdown not implemented yet. Conversation ID: {}",
-                    conversation_id
-                )),
-            ),
+            ShellToCoreMessage::Shutdown {
+                conversation_id,
+                meta,
+            } => Err(IpcError::Unsupported(format!(
+                "Shutdown not implemented yet. Conversation ID: {}. Meta: {:?}",
+                conversation_id, meta
+            ))),
         }
     }
 
     // ---------------------------------------------------------
     // Produce a structured error message for the shell
     // ---------------------------------------------------------
-    fn error(&self, message: &str) -> IpcMessage {
+    fn error(&self, message: &str, meta: Option<IpcMeta>) -> IpcMessage {
         IpcMessage::CoreToShell(CoreToShellMessage::Error {
             request_id: None,
             conversation_id: None,
             message: message.into(),
+            meta,
         })
     }
 
     // ---------------------------------------------------------
     // LEGACY: v0.1 start() demo stub
     // ---------------------------------------------------------
-    pub fn start(&mut self, router: InferenceRouter) {
+    //
+    // Kept for smoke-tests until we have a real transport loop.
+    pub fn start(&mut self, router: &InferenceRouter) {
         log_info("IPC Bus starting… (legacy v0.1 stub)");
 
         let simulated = ShellToCoreMessage::UserText {
             request_id: "req-demo".into(),
             conversation_id: "session-demo".into(),
             text: "hello from shell (stub)".into(),
-            meta: serde_json::json!({}),
+            meta: None,
+            extra: serde_json::json!({ "source": "shell" }),
         };
 
         let inbound = IpcMessage::ShellToCore(simulated);

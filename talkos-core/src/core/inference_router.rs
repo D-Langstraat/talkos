@@ -1,27 +1,26 @@
-// talkos-core/src/core/inference_router.rs
-// ------------------------------------------------------------
+// -------------------------------------------------------------
+// File: talkos-core/src/core/inference_router.rs
+// -------------------------------------------------------------
 // Inference Router
-// ------------------------------------------------------------
+// -------------------------------------------------------------
 // The router takes user requests and decides whether to:
 //   1) call a skill
 //   2) call an inference backend
 //   3) ask for clarification
 //
-// v0.1 upgrade:
-// - Adds MemoryCache so routing can use short-term context.
-// - Stores basic conversational breadcrumbs ("last_user_text").
-//
-// v0.1.1 upgrade (this file):
-// - Adds structured routing from ShellToCoreMessage.
-// - Returns CoreToShellMessage with request/session IDs preserved.
-// - Adds tiny memory-aware follow-up handling.
-// ------------------------------------------------------------
+// v1.0 upgrades:
+// - Works with IPC Protocol v1.0 message shapes.
+// - Preserves request/session IDs AND meta fields.
+// - Logs every user message as episodic memory.
+// - Breadcrumb KV memory uses Result-safe calls.
+// - Router never fails because memory fails.
+// -------------------------------------------------------------
 
 use serde::{Deserialize, Serialize};
 
 use crate::core::memory::MemoryCache;
 use crate::interprocess_communication::messages::{
-    CoreToShellMessage, ShellToCoreMessage,
+    CoreToShellMessage, IpcMeta, ShellToCoreMessage,
 };
 
 /// High-level classification of what the router decided to do.
@@ -58,14 +57,13 @@ pub enum InferenceMode {
 }
 
 /// Minimal request shape for internal routing.
-/// IPC messages get converted into this.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserRequest {
     pub text: String,
     pub meta: serde_json::Value,
 }
 
-/// The router, now with shared memory.
+/// The router, with shared persistent memory.
 pub struct InferenceRouter {
     memory: MemoryCache,
 }
@@ -77,10 +75,10 @@ impl InferenceRouter {
     }
 
     // --------------------------------------------------------
-    // NEW: Structured routing from IPC messages
+    // Structured routing from IPC messages
     // --------------------------------------------------------
     // Shell sends a ShellToCoreMessage.
-    // Router returns a CoreToShellMessage with matching IDs.
+    // Router returns a CoreToShellMessage with matching IDs + meta.
     pub fn route_shell_message(&self, msg: ShellToCoreMessage) -> CoreToShellMessage {
         match msg {
             ShellToCoreMessage::UserText {
@@ -88,20 +86,50 @@ impl InferenceRouter {
                 conversation_id,
                 text,
                 meta,
+                extra,
             } => {
-                let decision = self.route(UserRequest { text, meta });
+                // Merge IPC meta + extra into a single JSON-like blob
+                // for internal routing. This keeps UserRequest stable
+                // while letting IPC evolve.
+                let mut combined = serde_json::json!({ "extra": extra });
+
+                if let Some(ipc_meta) = &meta {
+                    // ipc_meta is Serialize, so to_value is safe.
+                    let meta_json = serde_json::to_value(ipc_meta)
+                        .unwrap_or_else(|_| serde_json::json!({}));
+                    combined["ipc_meta"] = meta_json;
+                }
+
+                let decision = self.route(UserRequest {
+                    text,
+                    meta: combined,
+                });
 
                 CoreToShellMessage::RouteResult {
                     request_id,
                     conversation_id,
                     decision,
+                    meta, // preserve original meta back to shell
                 }
             }
 
-            ShellToCoreMessage::Shutdown { conversation_id } => CoreToShellMessage::Error {
+            ShellToCoreMessage::Shutdown {
+                conversation_id,
+                meta,
+            } => CoreToShellMessage::Error {
                 request_id: None,
                 conversation_id: Some(conversation_id),
                 message: "Shutdown routing not implemented yet.".to_string(),
+                meta,
+            },
+
+            // Any new Shell→Core messages that reach the router directly
+            // are rejected here. The IPC Bus handles those.
+            other => CoreToShellMessage::Error {
+                request_id: None,
+                conversation_id: None,
+                message: format!("Router received unsupported message: {:?}", other),
+                meta: None,
             },
         }
     }
@@ -109,26 +137,39 @@ impl InferenceRouter {
     /// Main routing entry point for internal requests.
     ///
     /// This function stays "pure": request in → decision out.
+    /// Memory failures must NOT break routing.
     pub fn route(&self, req: UserRequest) -> RouteDecision {
         let raw_text = req.text.trim().to_string();
-        let mut text = raw_text.to_lowercase();
+        let text_lower = raw_text.to_lowercase();
+        let text = text_lower.as_str();
 
         // --------------------------------------------------------
-        // Memory breadcrumbs (v0.1)
+        // Episodic memory logging (v1.0)
         // --------------------------------------------------------
-        // Save last user text for follow-up handling.
-        self.memory.set("last_user_text", &raw_text);
-
-        // --------------------------------------------------------
-        // Tiny follow-up handling (memory-aware but simple)
-        // --------------------------------------------------------
-        // Example follow-ups:
-        //   "repeat that" → returns last user text as prompt
-        //   "open that again" → replays last_open_app (if stored)
+        // Every user message becomes an episodic event.
         //
-        // We keep this light until intent parsing improves.
+        // We try to extract a "source" field if present in meta.
+        let source = req
+            .meta
+            .get("extra")
+            .and_then(|v| v.get("source"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("shell");
+
+        let _ = self
+            .memory
+            .remember_event(&raw_text, &["user_utterance"], source);
+
+        // --------------------------------------------------------
+        // Memory breadcrumbs (short-term context)
+        // --------------------------------------------------------
+        let _ = self.memory.set("last_user_text", &raw_text);
+
+        // --------------------------------------------------------
+        // Tiny follow-up handling
+        // --------------------------------------------------------
         if text == "repeat that" || text == "say that again" {
-            if let Some(last) = self.memory.get("last_user_text") {
+            if let Ok(Some(last)) = self.memory.get("last_user_text") {
                 return RouteDecision::InferenceCall(InferenceCall {
                     prompt: last,
                     mode: InferenceMode::Auto,
@@ -137,7 +178,7 @@ impl InferenceRouter {
         }
 
         if text == "open that again" || text == "open that" {
-            if let Some(last_app) = self.memory.get("last_open_app") {
+            if let Ok(Some(last_app)) = self.memory.get("last_open_app") {
                 return RouteDecision::SkillCall(SkillCall {
                     skill_id: "system.open_app".to_string(),
                     args: serde_json::json!({ "app": last_app }),
@@ -146,7 +187,7 @@ impl InferenceRouter {
         }
 
         // --------------------------------------------------------
-        // 1) ultra-simple system intent detection
+        // 1) Simple system intents
         // --------------------------------------------------------
         if text == "help" || text == "what can you do" {
             return RouteDecision::SkillCall(SkillCall {
@@ -157,9 +198,7 @@ impl InferenceRouter {
 
         if text.starts_with("open ") {
             let app_name = text.trim_start_matches("open ").trim().to_string();
-
-            // Store last-opened app for follow-ups like "open that again".
-            self.memory.set("last_open_app", &app_name);
+            let _ = self.memory.set("last_open_app", &app_name);
 
             return RouteDecision::SkillCall(SkillCall {
                 skill_id: "system.open_app".to_string(),
@@ -168,7 +207,7 @@ impl InferenceRouter {
         }
 
         // --------------------------------------------------------
-        // 2) placeholder skill keyword routing
+        // 2) Placeholder skill keyword routing
         // --------------------------------------------------------
         if text.contains("weather") {
             return RouteDecision::SkillCall(SkillCall {
@@ -178,7 +217,7 @@ impl InferenceRouter {
         }
 
         // --------------------------------------------------------
-        // 3) inference fallback
+        // 3) Inference fallback
         // --------------------------------------------------------
         RouteDecision::InferenceCall(InferenceCall {
             prompt: raw_text,

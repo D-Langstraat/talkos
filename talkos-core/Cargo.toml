@@ -1,13 +1,15 @@
-# ---------------------------------------------------------
+# -------------------------------------------------------------
+# File: talkos-core/Cargo.toml
+# -------------------------------------------------------------
 # TalkOS Core Crate
-# ---------------------------------------------------------
+#
 # This crate contains the backend daemon for TalkOS:
 #   • inference router
 #   • IPC subsystem
-#   • memory system
+#   • memory system (SQLite-backed)
 #
 # It is a normal Rust library crate with an optional binary.
-# ---------------------------------------------------------
+# -------------------------------------------------------------
 
 [package]
 name = "talkos-core"
@@ -24,9 +26,17 @@ path = "src/lib.rs"
 name = "talkos-core"
 path = "src/main.rs"
 
-# Inherit shared workspace dependencies
+# -------------------------------------------------------------
+# Dependencies
+# -------------------------------------------------------------
 [dependencies]
+# Inherit shared workspace dependencies
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 chrono = { workspace = true }
+
+
+# Local dependencies needed for the SQLite-backed memory engine
+rusqlite = { version = "0.31", features = ["bundled"] }
+dirs = "5"
