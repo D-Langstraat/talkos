@@ -1,47 +1,58 @@
-// -------------------------------------------------------------
+// ============================================================================
 // File: talkos-shell/src/main.rs
-// -------------------------------------------------------------
-// TalkOS Shell (v0.4 — Interactive Loop)
-// -------------------------------------------------------------
+// Module: TalkOS Shell (Interactive Loop)
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// Developer-facing shell for TalkOS. Provides a simple text interface to
+// exercise Core end-to-end with:
 //
-// This binary acts as a very small, text-based shell for TalkOS.
-// It is NOT the final UX; it is a developer-facing REPL that lets
-// the team exercise the Core pipeline end-to-end:
+//   - Text REPL input
+//   - IPC message round-trips
+//   - Skill execution via /skill
+//   - Voice pipeline dev commands (stubbed backends only)
 //
-//   • Read input from stdin
-//   • Wrap it in a ShellToCoreMessage::UserText
-//   • Send it through the in-process IPC bus
-//   • Receive a CoreToShellMessage
-//   • Print the router’s decision in a human-readable way
-//
-// For now, everything runs in a single OS process:
-//
-//   • MemoryCache (SQLite-backed durable memory)
-//   • InferenceRouter (routing + episodic logging)
-//   • IpcBus (IPC Protocol v1.0 message hub)
-//
-// Later, this shell will evolve into:
-//
-//   • A real CLI shell (multi-session, richer commands)
-//   • A bridge to voice I/O
-//   • A test harness for skills + inference engines
-// -------------------------------------------------------------
+// This shell exists only for early dev and debugging. It is not a final UI.
+// ============================================================================
 
 use std::io::{self, Write};
+use std::sync::Arc;
 
 use talkos_core::core::inference_router::{InferenceRouter, RouteDecision};
 use talkos_core::core::memory::MemoryCache;
+use talkos_core::core::speech_pipeline::SpeechPipeline;
+use talkos_core::core::stt::StubSTTBackend;
+use talkos_core::core::voice_input::StubVoiceInputBackend;
+
+// Builtin skills
+use talkos_core::core::skills::registry::SkillRegistry;
+
+use talkos_core::core::skills::builtin::echo::EchoSkill;
+use talkos_core::core::skills::builtin::help::HelpSkill;
+use talkos_core::core::skills::builtin::open_app::OpenAppSkill;
+use talkos_core::core::skills::builtin::sys_info::SysInfoSkill;
+
+use talkos_core::core::skills::builtin::system_time::SystemTimeSkill;
+use talkos_core::core::skills::builtin::system_list_dir::ListDirSkill;
+use talkos_core::core::skills::builtin::system_calc::CalcSkill;
+use talkos_core::core::skills::builtin::system_memory_dump::MemoryDumpSkill;
+use talkos_core::core::skills::builtin::system_weather::WeatherSkill;
+
+use talkos_core::core::skills::builtin::math_eval::MathEvalSkill;
+use talkos_core::core::skills::builtin::time_now::TimeNowSkill;
+use talkos_core::core::skills::builtin::uuid::UuidSkill;
+
 use talkos_core::interprocess_communication::bus::IpcBus;
 use talkos_core::interprocess_communication::messages::{
     CoreToShellMessage, IpcMessage, IpcMeta, ShellToCoreMessage,
 };
 
-// -------------------------------------------------------------
-// Simple Shell Logger
-// -------------------------------------------------------------
-// The shell uses the same timestamped logging style as the Core
-// IPC bus so logs feel consistent when reading combined output.
-// This is intentionally minimal: it prints directly to stdout.
+// ============================================================================
+// Lightweight Logging Utilities (Protocol C)
+// ----------------------------------------------------------------------------
+// Provides small, readable logs consistent with Core output style.
+// ============================================================================
+
 fn timestamp() -> String {
     use chrono::Local;
     Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
@@ -63,18 +74,14 @@ fn log_debug(msg: &str) {
     println!("[{}][DEBUG] {}", timestamp(), msg);
 }
 
-// -------------------------------------------------------------
-// Core → Shell message printer
-// -------------------------------------------------------------
-// This helper turns strongly-typed CoreToShellMessage variants
-// into readable console output. It deliberately exposes the
-// routing decision and memory behavior so developers can see
-// how the Core is thinking without needing a debugger.
+// ============================================================================
+// Core -> Shell Output Handler
+// ----------------------------------------------------------------------------
+// Prints routed decisions, memory responses, and error messages.
+// ============================================================================
+
 fn handle_core_message(msg: CoreToShellMessage) {
     match msg {
-        // -----------------------------------------------------
-        // Router decision for a user utterance
-        // -----------------------------------------------------
         CoreToShellMessage::RouteResult {
             request_id,
             conversation_id,
@@ -113,9 +120,6 @@ fn handle_core_message(msg: CoreToShellMessage) {
             println!();
         }
 
-        // -----------------------------------------------------
-        // Memory query/command responses
-        // -----------------------------------------------------
         CoreToShellMessage::MemoryResponse {
             request_id,
             conversation_id,
@@ -125,11 +129,6 @@ fn handle_core_message(msg: CoreToShellMessage) {
         } => {
             println!();
             println!("=== Memory Response ===");
-
-            // NOTE:
-            // In the current protocol version, request_id is a plain String.
-            // If we later make it optional, this print can be updated to
-            // mirror the Error variant’s debug-style printing.
             println!("request_id:      {}", request_id);
             println!("conversation_id: {}", conversation_id);
             println!("value:           {:?}", value);
@@ -138,9 +137,6 @@ fn handle_core_message(msg: CoreToShellMessage) {
             println!();
         }
 
-        // -----------------------------------------------------
-        // Log events from Core (informational only)
-        // -----------------------------------------------------
         CoreToShellMessage::LogEvent { level, message, .. } => {
             println!();
             println!("=== Log Event from Core ===");
@@ -150,9 +146,6 @@ fn handle_core_message(msg: CoreToShellMessage) {
             println!();
         }
 
-        // -----------------------------------------------------
-        // Structured errors from Core
-        // -----------------------------------------------------
         CoreToShellMessage::Error {
             message,
             request_id,
@@ -168,71 +161,136 @@ fn handle_core_message(msg: CoreToShellMessage) {
             println!();
         }
 
-        // -----------------------------------------------------
-        // Future-proofing for new CoreToShell variants
-        // -----------------------------------------------------
         other => {
-            log_debug(&format!(
-                "Unhandled CoreToShellMessage variant: {:?}",
-                other
-            ));
+            log_debug(&format!("Unhandled CoreToShellMessage: {:?}", other));
         }
     }
 }
 
-// -------------------------------------------------------------
-// SHELL ENTRYPOINT
-// -------------------------------------------------------------
-// The main() function wires together the core subsystems and
-// then enters a simple read–eval–print loop (REPL).
-//
-// Design notes:
-//   • One fixed conversation_id for now ("conv-shell-1").
-//   • request_id increments per user message for traceability.
-//   • All errors from stdin are logged and the loop continues.
-// -------------------------------------------------------------
-fn main() {
-    log_info("TalkOS Shell starting…");
+// ============================================================================
+// Voice Path Output Handler
+// ----------------------------------------------------------------------------
+// Similar to text routing, but invoked only through SpeechPipeline.
+// ============================================================================
 
-    // ---------------------------------------------------------
-    // Core wiring:
-    //   • MemoryCache (SQLite-backed durable memory)
-//   • InferenceRouter (uses MemoryCache internally)
-//   • IpcBus (message dispatch + logging)
-// ---------------------------------------------------------
+fn handle_voice_route_decision(decision: RouteDecision) {
+    println!();
+    println!("=== Voice Route Result ===");
+
+    match decision {
+        RouteDecision::SkillCall(skill) => {
+            println!("decision:        SkillCall");
+            println!("  skill_id:      {}", skill.skill_id);
+            println!("  args:          {}", skill.args);
+        }
+        RouteDecision::InferenceCall(inf) => {
+            println!("decision:        InferenceCall");
+            println!("  mode:          {:?}", inf.mode);
+            println!("  prompt:        {}", inf.prompt);
+        }
+        RouteDecision::Unclear {
+            reason,
+            suggested_followup,
+        } => {
+            println!("decision:        Unclear");
+            println!("  reason:        {}", reason);
+            if let Some(fu) = suggested_followup {
+                println!("  suggestion:    {}", fu);
+            }
+        }
+    }
+
+    println!("==========================");
+    println!();
+}
+
+// ============================================================================
+// Shell Entrypoint
+// ----------------------------------------------------------------------------
+// Wires together:
+//   - MemoryCache
+//   - SkillRegistry (with ALL builtins)
+//   - InferenceRouter instances
+//   - SpeechPipeline (stub)
+//   - IpcBus
+//
+// Then enters a REPL.
+// ============================================================================
+
+fn main() {
+    log_info("TalkOS Shell starting...");
+
     let memory = MemoryCache::new().expect("Failed to initialize TalkOS memory");
-    let router = InferenceRouter::new(memory);
+
+    // ------------------------------------------------------------------------
+    // Register ALL built-in skills
+    // ------------------------------------------------------------------------
+    let mut skills = SkillRegistry::new();
+
+    skills.register("system.echo", Arc::new(EchoSkill));
+    skills.register("system.help", Arc::new(HelpSkill));
+    skills.register("system.open_app", Arc::new(OpenAppSkill));
+    skills.register("system.sys_info", Arc::new(SysInfoSkill));
+
+    skills.register("system.time", Arc::new(SystemTimeSkill));
+    skills.register("system.list_dir", Arc::new(ListDirSkill));
+    skills.register("system.calc", Arc::new(CalcSkill));
+    skills.register("system.memory_dump", Arc::new(MemoryDumpSkill { memory: memory.clone() }));
+    skills.register("system.weather", Arc::new(WeatherSkill));
+
+    skills.register("system.math_eval", Arc::new(MathEvalSkill));
+    skills.register("system.time_now", Arc::new(TimeNowSkill));
+    skills.register("system.uuid", Arc::new(UuidSkill));
+
+    let skills = Arc::new(skills);
+
+    // ------------------------------------------------------------------------
+    // Routers
+    // ------------------------------------------------------------------------
+    let router = InferenceRouter::new(memory.clone(), Arc::clone(&skills));
+    let voice_router = InferenceRouter::new(memory, Arc::clone(&skills));
+
+    // ------------------------------------------------------------------------
+    // Voice Pipeline (stub)
+    // ------------------------------------------------------------------------
+    let speech_pipeline = SpeechPipeline::new(
+        StubVoiceInputBackend::new(),
+        StubSTTBackend::new(),
+        voice_router,
+    );
+
+    // ------------------------------------------------------------------------
+    // IPC Bus
+    // ------------------------------------------------------------------------
     let mut bus = IpcBus::new();
 
-    // Simple single-conversation model for v0.4.
     let mut request_counter: u64 = 1;
     let conversation_id = "conv-shell-1".to_string();
 
-    log_info("Interactive shell ready. Type 'exit' or 'quit' to leave.");
+    log_info("Interactive shell ready. Try:");
+    log_info("  /skill list");
+    log_info("  /skill system.echo hello world");
+    log_info("  /voice on");
 
-    // ---------------------------------------------------------
-    // Main REPL loop
-    // ---------------------------------------------------------
+    // ------------------------------------------------------------------------
+    // REPL
+    // ------------------------------------------------------------------------
     loop {
-        // Shell prompt
         print!("talkos> ");
-        io::stdout().flush().expect("Failed to flush stdout");
+        io::stdout().flush().expect("stdout flush failed");
 
-        // Read a line from stdin
         let mut input = String::new();
         if io::stdin().read_line(&mut input).is_err() {
-            log_error("Failed to read input from stdin.");
+            log_error("Failed to read stdin.");
             continue;
         }
 
         let trimmed = input.trim();
 
-        // Ignore empty lines so the shell does not feel "noisy"
         if trimmed.is_empty() {
             continue;
         }
 
-        // Exit commands (case-insensitive)
         if trimmed.eq_ignore_ascii_case("exit")
             || trimmed.eq_ignore_ascii_case("quit")
         {
@@ -240,26 +298,109 @@ fn main() {
             break;
         }
 
-        // Build a unique request_id for this message so logs and
-        // downstream systems can correlate decisions and memory.
+        // ====================================================================
+        // Shell Commands
+        // ====================================================================
+        if trimmed.starts_with('/') {
+            let cmd = trimmed.to_lowercase();
+
+            // /skill list
+            if trimmed == "/skill list" {
+                println!();
+                println!("=== Registered Skills ===");
+                for id in skills.list_all() {
+                    println!("{}", id);
+                }
+                println!("=========================");
+                println!();
+                continue;
+            }
+
+            // /skill <id> <args?>
+            if trimmed.starts_with("/skill ") {
+                let rest = trimmed.trim_start_matches("/skill").trim();
+
+                if rest.is_empty() {
+                    log_warn("Usage: /skill <skill_id> [args]");
+                    continue;
+                }
+
+                let mut parts = rest.splitn(2, ' ');
+                let skill_id = parts.next().unwrap().to_string();
+                let arg_text = parts.next().unwrap_or("").to_string();
+
+                let args = serde_json::json!({ "raw": arg_text });
+
+                let result = router.execute_skill(&skill_id, args);
+
+                println!();
+                println!("=== Skill Execution ===");
+                println!("skill_id:      {}", skill_id);
+                println!("success:       {}", result.success);
+                println!("message:       {}", result.message);
+                println!("data:          {}", result.data);
+                println!("=======================");
+                println!();
+                continue;
+            }
+
+            // ----------------------------------------------------------------
+            // Voice Pipeline Commands
+            // ----------------------------------------------------------------
+            match cmd.as_str() {
+                "/voice on" => {
+                    if speech_pipeline.is_running() {
+                        log_warn("Voice pipeline already running.");
+                    } else {
+                        log_info("Starting voice pipeline...");
+                        match speech_pipeline.start(|d| handle_voice_route_decision(d)) {
+                            Ok(()) => log_info("Voice pipeline started."),
+                            Err(e) => log_error(&format!("Voice start error: {:?}", e)),
+                        }
+                    }
+                }
+
+                "/voice off" => {
+                    if !speech_pipeline.is_running() {
+                        log_warn("Voice pipeline not running.");
+                    } else {
+                        log_info("Stopping voice pipeline...");
+                        match speech_pipeline.stop() {
+                            Ok(()) => log_info("Voice pipeline stopped."),
+                            Err(e) => log_error(&format!("Voice stop error: {:?}", e)),
+                        }
+                    }
+                }
+
+                "/voice status" => {
+                    if speech_pipeline.is_running() {
+                        log_info("Voice pipeline status: RUNNING");
+                    } else {
+                        log_info("Voice pipeline status: STOPPED");
+                    }
+                }
+
+                _ => log_warn("Unknown command. Try '/skill list' or '/voice on'."),
+            }
+
+            continue;
+        }
+
+        // ====================================================================
+        // Normal user text -> Core routing
+        // ====================================================================
         let request_id = format!("req-{}", request_counter);
         request_counter += 1;
 
         log_debug(&format!(
-            "Preparing user message '{}' (request_id={})",
+            "Preparing user text '{}' (request_id={})",
             trimmed, request_id
         ));
 
-        // -----------------------------------------------------
-        // Construct Shell → Core message
-        // -----------------------------------------------------
         let msg = ShellToCoreMessage::UserText {
             request_id,
             conversation_id: conversation_id.clone(),
             text: trimmed.to_string(),
-
-            // IPC Protocol v1.0 meta: optional, but keeps room
-            // for device, locale, and richer routing hints.
             meta: Some(IpcMeta {
                 timestamp_utc: None,
                 source: Some("shell".into()),
@@ -267,25 +408,20 @@ fn main() {
                 device: None,
                 locale: None,
             }),
-
-            // Free-form JSON for UI/build metadata.
             extra: serde_json::json!({
                 "build": "dev",
-                "ui_surface": "shell-cli"
+                "ui_surface": "shell-cli",
             }),
         };
 
         let wrapped = IpcMessage::ShellToCore(msg);
 
-        log_info("Sending message to Core…");
-        log_debug(&format!("Shell → Core message: {:?}", wrapped));
+        log_info("Sending message to Core...");
+        log_debug(&format!("Shell -> Core: {:?}", wrapped));
 
-        // -----------------------------------------------------
-        // Run message through the in-process IPC bus
-        // -----------------------------------------------------
         let response = bus.process_ipc_message(wrapped, &router);
 
-        log_info("Received Core → Shell response.");
+        log_info("Received Core -> Shell response.");
 
         match response {
             IpcMessage::CoreToShell(core_msg) => handle_core_message(core_msg),
@@ -295,3 +431,7 @@ fn main() {
 
     log_info("TalkOS Shell shut down cleanly.");
 }
+
+// ============================================================================
+// END OF FILE
+// ============================================================================

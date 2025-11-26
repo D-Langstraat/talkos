@@ -1,36 +1,69 @@
-# -------------------------------------------------------------
-# Root Cargo.toml (Workspace Definition)
-# -------------------------------------------------------------
-# This file defines the TalkOS Cargo workspace.
-# All crates in the workspace inherit:
-#   • dependency versions
-#   • Rust edition defaults
-#   • shared tooling (tokio, serde, chrono, etc.)
+# ============================================================================
+# File: Cargo.toml
+# Module: TalkOS Workspace Definition
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# This file defines the top-level TalkOS Cargo workspace.
 #
-# resolver = "2" ensures modern Cargo behavior.
-# -------------------------------------------------------------
+# All crates inside this workspace inherit:
+#   - shared dependency versions
+#   - Rust edition defaults
+#   - unified tooling (serde, tokio, chrono, etc.)
+#
+# Keeping everything centralized ensures consistency across
+# talkos-core, talkos-shell, and future subsystems (skills runtime,
+# daemon, OS services, etc.).
+#
+# NOTES
+# -----
+# resolver = "2" enables modern Cargo dependency behavior.
+# rust-version ensures consistent compilation across machines.
+# ============================================================================
 
 [workspace]
 resolver = "2"
 
+# All crates that belong to the TalkOS workspace.
 members = [
     "talkos-core",
     "talkos-shell",
 ]
 
-# -------------------------------------------------------------
+# Enforce a minimum Rust version so that contributors always build the
+# project under compatible compiler assumptions. This protects us from
+# subtle version drift.
+rust-version = "1.81"
+
+# ============================================================================
 # Workspace-Wide Shared Dependencies
-# -------------------------------------------------------------
-# Any crate can reference these with:
-#       dep_name = { workspace = true }
+# ----------------------------------------------------------------------------
+# Any crate can reference these using:
+#
+#     dep_name = { workspace = true }
 #
 # Benefits:
-#   • one version of serde/tokio everywhere
-#   • no mismatched dependencies
-#   • upgrading versions is a single-file change
-# -------------------------------------------------------------
+#   - a single version of every library across all TalkOS crates
+#   - zero mismatch issues
+#   - easy upgrades (only change here)
+#   - consistent runtime behavior across subsystems
+#
+# These crates are chosen because TalkOS uses:
+#   - serde / serde_json for structured data exchange
+#   - tokio for async subsystems (future networking, voice IO, IPC)
+#   - chrono for timestamps and time utilities
+#   - meval for math evaluation skill
+#   - uuid for system.uuid skill
+# ============================================================================
+
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1", features = ["full"] }
 chrono = { version = "0.4", features = ["clock", "serde"] }
+meval = "0.2"
+uuid = { version = "1", features = ["v4"] }
+
+# ============================================================================
+# END OF FILE
+# ============================================================================

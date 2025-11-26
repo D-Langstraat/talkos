@@ -40,3 +40,5 @@ chrono = { workspace = true }
 # Local dependencies needed for the SQLite-backed memory engine
 rusqlite = { version = "0.31", features = ["bundled"] }
 dirs = "5"
+meval.workspace = true
+uuid.workspace = true
