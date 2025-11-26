@@ -4,22 +4,22 @@
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Exposes the internal state of the MemoryCache for debugging, developer
-// tooling, and introspection.
+// Provides a developer-facing diagnostic dump of TalkOS memory.
 //
-// Enhancements:
-//   • KV entries sorted alphabetically by key
-//   • Event list sorted by timestamp (fallback: lexicographic)
-//   • Fully Protocol C-friendly formatting
+// This skill outputs:
+//   • Sorted KV entries (alphabetical by key)
+//   • Sorted episodic events (chronological by timestamp)
+//   • Fully structured JSON for external tools (shell, dashboards)
 //
-// Returns:
-//   • sorted KV pairs
-//   • sorted episodic events (JSON)
+// Notes:
+//   • Uses MemoryCache APIs directly (no string sorting).
+//   • Sorting is done on typed Rust structures for correctness.
+//   • Output is Protocol C-friendly and easy to inspect.
 // ============================================================================
 
 use serde_json::{json, Value};
 
-use crate::core::memory::MemoryCache;
+use crate::core::memory::{EpisodicEvent, MemoryCache};
 use crate::core::skills::skill::{SkillBackend, SkillResult};
 
 // ----------------------------------------------------------------------------
@@ -50,48 +50,40 @@ impl SkillBackend for MemoryDumpSkill {
         };
 
         // Convert HashMap → Vec<(String, String)> for sorting
-        let mut kv_sorted: Vec<(String, String)> = kv_entries
-            .into_iter()
-            .collect();
+        let mut kv_sorted: Vec<(String, String)> = kv_entries.into_iter().collect();
 
-        // Sort alphabetically by key
+        // Alphabetical sort by key
         kv_sorted.sort_by(|a, b| a.0.cmp(&b.0));
 
         // -------------------------------------------------------------
-        // Retrieve episodic events
+        // Retrieve episodic events (structured)
         // -------------------------------------------------------------
-        let events_raw = match self.memory.dump_events_json() {
-            Ok(ev) => ev,
+        let mut events: Vec<EpisodicEvent> = match self.memory.recent_events(10_000) {
+            Ok(list) => list,
             Err(err) => {
                 return SkillResult::error(format!(
-                    "Failed to retrieve events: {}",
+                    "Failed to retrieve episodic events: {}",
                     err
                 ));
             }
         };
 
-        // Events come as Vec<Value>, so we sort them safely
-        let mut events_sorted = events_raw.clone();
+        // -------------------------------------------------------------
+        // Sort events by timestamp
+        // -------------------------------------------------------------
+        events.sort_by(|a, b| a.timestamp_utc.cmp(&b.timestamp_utc));
 
-        events_sorted.sort_by(|a, b| {
-            // Try timestamp sort, fallback to raw JSON string compare
-            let ta = a.get("timestamp").and_then(|v| v.as_i64());
-            let tb = b.get("timestamp").and_then(|v| v.as_i64());
-
-            match (ta, tb) {
-                (Some(x), Some(y)) => x.cmp(&y),
-                _ => format!("{:?}", a).cmp(&format!("{:?}", b)),
-            }
-        });
+        // Convert events → JSON array
+        let events_json = json!(events);
 
         // -------------------------------------------------------------
-        // Final structured and sorted result
+        // Result Structure
         // -------------------------------------------------------------
         SkillResult::ok(
             "Memory dump complete (sorted).",
             json!({
                 "kv": kv_sorted,
-                "events": events_sorted
+                "events": events_json
             }),
         )
     }

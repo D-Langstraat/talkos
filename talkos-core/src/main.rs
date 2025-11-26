@@ -58,18 +58,21 @@ fn main() {
     // ------------------------------------------------------------------------
     let mut registry = SkillRegistry::new();
 
-    registry.register(Box::new(EchoSkill));
-    registry.register(Box::new(HelpSkill));
-    registry.register(Box::new(OpenAppSkill));
-    registry.register(Box::new(SysInfoSkill));
-    registry.register(Box::new(SystemTimeSkill));
-    registry.register(Box::new(ListDirSkill));
-    registry.register(Box::new(CalcSkill));
-    registry.register(Box::new(MemoryDumpSkill { memory: memory.clone() }));
-    registry.register(Box::new(WeatherSkill));
-    registry.register(Box::new(MathEvalSkill));
-    registry.register(Box::new(TimeNowSkill));
-    registry.register(Box::new(UuidSkill));
+    use std::sync::Arc;
+
+    registry.register("echo", Arc::new(EchoSkill));
+    registry.register("help", Arc::new(HelpSkill));
+    registry.register("open_app", Arc::new(OpenAppSkill));
+    registry.register("sys_info", Arc::new(SysInfoSkill));
+    registry.register("system_time", Arc::new(SystemTimeSkill));
+    registry.register("list_dir", Arc::new(ListDirSkill));
+    registry.register("calc", Arc::new(CalcSkill));
+    registry.register("memory_dump", Arc::new(MemoryDumpSkill { memory: memory.clone() }));
+    registry.register("weather", Arc::new(WeatherSkill));
+    registry.register("math_eval", Arc::new(MathEvalSkill));
+    registry.register("time_now", Arc::new(TimeNowSkill));
+    registry.register("uuid", Arc::new(UuidSkill));
+
 
     let registry = Arc::new(registry);
 

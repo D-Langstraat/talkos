@@ -105,13 +105,12 @@ pub struct EpisodicEvent {
 // -------------------------------------------------------------
 // MemoryCache
 // -------------------------------------------------------------
-///
+
 /// MemoryCache is the main API that other parts of TalkOS use.
 ///
 /// It wraps a SQLite database file and exposes:
 ///   • timestamped KV storage
 ///   • episodic event logging
-///
 #[derive(Clone)]
 pub struct MemoryCache {
     db_path: Arc<PathBuf>,
@@ -121,10 +120,11 @@ impl MemoryCache {
     /// Construct a new MemoryCache instance and ensure that
     /// all required tables exist.
     ///
-    /// This will:
-    ///   • Resolve the OS-appropriate data directory
-    ///   • Create a "talkos" directory if missing
-    ///   • Create memory.db and tables if needed
+    /// Steps:
+    ///   • Resolve OS-appropriate data directory
+    ///   • Ensure talkos/ directory exists
+    ///   • Create memory.db if missing
+    ///   • Initialize tables
     pub fn new() -> Result<Self, MemoryError> {
         let db_path = resolve_db_path()?;
         let engine = MemoryCache {
@@ -134,6 +134,85 @@ impl MemoryCache {
         engine.init_tables()?;
         Ok(engine)
     }
+        // -------------------------------------------------------------
+    // Export: Full Episodic Memory Dump (JSON)
+    // -------------------------------------------------------------
+    //
+    // This helper returns ALL episodic memory events as a single
+    // JSON string. It is primarily used by system diagnostics,
+    // developer tools, and future admin interfaces.
+    //
+    // The JSON shape is:
+    //   [
+    //     {
+    //       "id": 1,
+    //       "timestamp_utc": "...",
+    //       "text": "...",
+    //       "tags": ["..."],
+    //       "source": "..."
+    //     },
+    //     ...
+    //   ]
+    //
+    // NOTE:
+    //   • This is intentionally a "dumb dump" — no filters,
+    //     no pagination, no compression.
+    //   • Higher layers (shell, router, skills runtime) can
+    //     decide how much to display or how to filter.
+    pub fn dump_events_json(&self) -> Result<String, MemoryError> {
+        let conn = self.open_conn()?;
+
+        let mut stmt = conn
+            .prepare(
+                r#"
+                SELECT id, timestamp_utc, text, tags_json, source
+                FROM episodic_memory
+                ORDER BY id ASC
+                "#,
+            )
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let id: i64 = row.get(0)?;
+                let timestamp_utc: String = row.get(1)?;
+                let text: String = row.get(2)?;
+                let tags_json: String = row.get(3)?;
+                let source: String = row.get(4)?;
+
+                let tags_vec: Vec<String> =
+                    serde_json::from_str(&tags_json).unwrap_or_else(|_| vec![]);
+
+                Ok(EpisodicEvent {
+                    id,
+                    timestamp_utc,
+                    text,
+                    tags: tags_vec,
+                    source,
+                })
+            })
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| MemoryError::SqlFailed(e.to_string()))?);
+        }
+
+        serde_json::to_string_pretty(&out)
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))
+    }
+
+    // -------------------------------------------------------------
+    // INTERNAL: Open SQLite connection
+    // -------------------------------------------------------------
+    //
+    // All database operations flow through this helper so we have
+    // a single consistent error path. Keeps higher-level memory
+    // functions simple and predictable.
+    fn open_conn(&self) -> Result<Connection, MemoryError> {
+        Connection::open(self.db_path.as_ref())
+            .map_err(|e| MemoryError::OpenDbFailed(e.to_string()))
+    }
 
     // ---------------------------------------------------------
     // KV MEMORY (with timestamps)
@@ -141,11 +220,13 @@ impl MemoryCache {
 
     /// Insert or update a KV record with creation + update timestamps.
     ///
-    /// Behavior:
-    ///   • If the key does not exist, it is created with both
-    ///     created_at and updated_at set to "now".
-    ///   • If the key already exists, only value + updated_at are
-    ///     overwritten; created_at is preserved.
+    /// New key:
+    ///   • created_at = now
+    ///   • updated_at = now
+    ///
+    /// Existing key:
+    ///   • created_at unchanged
+    ///   • updated_at overwritten
     pub fn set(&self, key: &str, value: &str) -> Result<(), MemoryError> {
         let conn = self.open_conn()?;
         let now = Utc::now().to_rfc3339();
@@ -166,11 +247,6 @@ impl MemoryCache {
     }
 
     /// Fetch a full KV entry including timestamps.
-    ///
-    /// Returns:
-    ///   • Ok(Some(KvEntry)) if the key exists
-    ///   • Ok(None) if the key is missing
-    ///   • Err(MemoryError) if the query fails
     pub fn get(&self, key: &str) -> Result<Option<KvEntry>, MemoryError> {
         let conn = self.open_conn()?;
 
@@ -198,28 +274,16 @@ impl MemoryCache {
     }
 
     /// Convenience: return only the value for a given key.
-    ///
-    /// This is a thin wrapper around `get()` that discards
-    /// timestamp information for callers that only care about
-    /// the string value.
     pub fn get_value(&self, key: &str) -> Result<Option<String>, MemoryError> {
         self.get(key).map(|opt| opt.map(|entry| entry.value))
     }
 
-    /// Convenience: return true if a key exists.
-    ///
-    /// This performs a normal `get()` and checks whether the
-    /// returned Option is Some(..).
+    /// Return true if a key exists.
     pub fn exists(&self, key: &str) -> Result<bool, MemoryError> {
         self.get(key).map(|opt| opt.is_some())
     }
 
-    /// Convenience: set a key ONLY if it does not exist.
-    ///
-    /// Returns:
-    ///   • Ok(true) if the key was created
-    ///   • Ok(false) if the key already existed (no change)
-    ///   • Err(MemoryError) on failure
+    /// Set only if key does not already exist.
     pub fn set_if_absent(&self, key: &str, value: &str) -> Result<bool, MemoryError> {
         if self.exists(key)? {
             return Ok(false);
@@ -229,10 +293,7 @@ impl MemoryCache {
         Ok(true)
     }
 
-    /// Return all KV entries as a HashMap of key -> value.
-    ///
-    /// This preserves the legacy interface for callers that
-    /// do not need timestamp information.
+    /// Return all KV entries (value-only version).
     pub fn all_kv(&self) -> Result<HashMap<String, String>, MemoryError> {
         let conn = self.open_conn()?;
 
@@ -258,10 +319,7 @@ impl MemoryCache {
         Ok(out)
     }
 
-    /// Return ALL KV entries with timestamps, newest first.
-    ///
-    /// This is useful for debugging, admin tools, and future
-    /// "memory inspector" features.
+    /// Dump all KV entries with timestamps, newest first.
     pub fn dump_kv_entries(&self) -> Result<Vec<KvEntry>, MemoryError> {
         let conn = self.open_conn()?;
 
@@ -298,17 +356,16 @@ impl MemoryCache {
     pub fn delete(&self, key: &str) -> Result<(), MemoryError> {
         let conn = self.open_conn()?;
 
-        conn.execute(r#"DELETE FROM kv_memory WHERE key = ?1"#, params![key])
-            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        conn.execute(
+            r#"DELETE FROM kv_memory WHERE key = ?1"#,
+            params![key],
+        )
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         Ok(())
     }
 
     /// Clear ALL KV records.
-    ///
-    /// Use with care. This is often appropriate for:
-    ///   • "Reset session" commands
-    ///   • Testing and development
     pub fn clear(&self) -> Result<(), MemoryError> {
         let conn = self.open_conn()?;
 
@@ -322,12 +379,7 @@ impl MemoryCache {
     // EPISODIC MEMORY
     // ---------------------------------------------------------
 
-    /// Store a new episodic event.
-    ///
-    /// Parameters:
-    ///   • text   — the human-readable content of the event
-    ///   • tags   — high-level labels (e.g. "user_utterance")
-    ///   • source — where this came from (e.g. "shell", "core")
+    /// Store a new episodic memory event.
     pub fn remember_event(
         &self,
         text: &str,
@@ -352,16 +404,12 @@ impl MemoryCache {
         Ok(conn.last_insert_rowid())
     }
 
-    /// Convenience: record a simple system event without tags.
-    ///
-    /// This uses:
-    ///   • tags   = ["system"]
-    ///   • source = "core"
+    /// Convenience: record a simple system event with tag "system".
     pub fn remember_system_event(&self, text: &str) -> Result<i64, MemoryError> {
         self.remember_event(text, &["system"], "core")
     }
 
-    /// Fetch the N most recent events, newest first.
+    /// Fetch N most recent episodic events.
     pub fn recent_events(&self, limit: usize) -> Result<Vec<EpisodicEvent>, MemoryError> {
         let conn = self.open_conn()?;
 
@@ -405,10 +453,7 @@ impl MemoryCache {
         Ok(out)
     }
 
-    /// Convenience: recent events filtered by source.
-    ///
-    /// Example:
-    ///   • recent_events_for_source("shell", 10)
+    /// Fetch recent events filtered by source.
     pub fn recent_events_for_source(
         &self,
         source: &str,
@@ -456,24 +501,15 @@ impl MemoryCache {
 
         Ok(out)
     }
-    
-    self.memory.dump_events_json()
 
     // ---------------------------------------------------------
     // INTERNAL DB HELPERS
     // ---------------------------------------------------------
 
-    /// Open a SQLite connection to the underlying memory.db file.
-    fn open_conn(&self) -> Result<Connection, MemoryError> {
-        Connection::open(self.db_path.as_ref())
-            .map_err(|e| MemoryError::OpenDbFailed(e.to_string()))
-    }
-
-    /// Create tables if they do not exist yet.
+    /// Initialize tables if they do not exist.
     ///
-    /// NOTE: This does not perform schema migrations. During
-    /// early development it is safe to delete memory.db and
-    /// let this function recreate it.
+    /// NOTE: No migrations yet. In early development,
+    /// deleting memory.db is safe.
     fn init_tables(&self) -> Result<(), MemoryError> {
         let conn = self.open_conn()?;
 
@@ -505,11 +541,7 @@ impl MemoryCache {
 // OS DIRECTORY HELPERS
 // -------------------------------------------------------------
 
-/// Resolve the appropriate location for memory.db based
-/// on the host operating system.
-///
-/// On Linux this maps to:
-///   ~/.local/share/talkos/memory.db
+/// Resolve filesystem path for memory.db.
 fn resolve_db_path() -> Result<PathBuf, MemoryError> {
     let base_dir = dirs::data_dir().ok_or(MemoryError::DataDirUnavailable)?;
     let talkos_dir = base_dir.join("talkos");
@@ -518,8 +550,7 @@ fn resolve_db_path() -> Result<PathBuf, MemoryError> {
     Ok(talkos_dir.join("memory.db"))
 }
 
-/// Ensure the directory at `path` exists, creating parents
-/// as needed.
+/// Ensure target directory exists, creating it if needed.
 fn ensure_dir_exists(path: &Path) -> Result<(), MemoryError> {
     if !path.exists() {
         fs::create_dir_all(path)
