@@ -1,42 +1,36 @@
-# ---------------------------------------------------------
-# TalkOS Workspace Configuration (Root Cargo.toml)
-# ---------------------------------------------------------
-# This file defines the top-level Cargo workspace for all
-# Rust components of TalkOS. Crates inside this workspace
-# share build settings, tooling, and dependency versions.
+# -------------------------------------------------------------
+# Root Cargo.toml (Workspace Definition)
+# -------------------------------------------------------------
+# This file defines the TalkOS Cargo workspace.
+# All crates in the workspace inherit:
+#   • dependency versions
+#   • Rust edition defaults
+#   • shared tooling (tokio, serde, chrono, etc.)
 #
-# Crates included:
-#   • talkos-core            – backend daemon (IPC + inference)
-#   • talkos-shell           – CLI / Voice front-end
-#   • talkos-skills-runtime  – Python skills system (not compiled)
-# ---------------------------------------------------------
+# resolver = "2" ensures modern Cargo behavior.
+# -------------------------------------------------------------
 
 [workspace]
+resolver = "2"
+
 members = [
     "talkos-core",
     "talkos-shell",
 ]
 
-# ---------------------------------------------------------
-# Workspace-wide package defaults
-# These settings apply automatically to all member crates.
-# ---------------------------------------------------------
-[workspace.package]
-edition = "2021"
-
-# ---------------------------------------------------------
-# Shared Dependencies
-# All crates can reference these with:
-#     dependency_name = { workspace = true }
+# -------------------------------------------------------------
+# Workspace-Wide Shared Dependencies
+# -------------------------------------------------------------
+# Any crate can reference these with:
+#       dep_name = { workspace = true }
 #
 # Benefits:
-#   • Version consistency across the entire project
-#   • Easy upgrades (change in only one place)
-#   • Cleaner crate-level Cargo.toml files
-# ---------------------------------------------------------
+#   • one version of serde/tokio everywhere
+#   • no mismatched dependencies
+#   • upgrading versions is a single-file change
+# -------------------------------------------------------------
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1", features = ["full"] }
 chrono = { version = "0.4", features = ["clock", "serde"] }
-

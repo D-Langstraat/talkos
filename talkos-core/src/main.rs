@@ -1,11 +1,16 @@
-// ---------------------------------------------
+// -------------------------------------------------------------
+// File: talkos-core/src/main.rs
+// -------------------------------------------------------------
 // TalkOS Core Daemon
 // Entry point for the inference-native backend.
-// ---------------------------------------------
-
-
-
-
+// -------------------------------------------------------------
+//
+// This executable bootstraps:
+//   • logging
+//   • persistent memory engine (SQLite-backed)
+//   • inference router
+//   • IPC bus simulation (v0.x)
+// -------------------------------------------------------------
 
 mod core;
 mod interprocess_communication;
@@ -20,24 +25,18 @@ use crate::interprocess_communication::bus::IpcBus;
 fn main() {
     println!("🚀 TalkOS Core Daemon Starting…");
 
-    // Initialize logging subsystem (stdout + env-based levels)
+    // Initialize logging subsystem
     util::logging::init();
 
-    // Create shared in-RAM memory (v0.1)
-    // The same memory handle will be used by the router and,
-    // in future versions, by other subsystems like tasks or policy.
-    let memory = MemoryCache::new();
+    // Persistent SQLite-backed memory engine
+    let memory = MemoryCache::new().expect("Failed to initialize TalkOS Memory");
 
-    // Create the inference router with connected memory.
-    // The router will store conversational breadcrumbs
-    // and contextual signals into this memory cache.
+    // Create inference router with connected memory
     let router = InferenceRouter::new(memory);
 
-    // Start IPC bus event loop.
-    // In early versions this is a simulated loop; later this will be
-    // async and accept real messages from talkos-shell and skills runtime.
+    // Start IPC bus (requires &router, not router)
     let mut bus = IpcBus::new();
-    bus.start(router);
+    bus.start(&router);
 
     println!("🟢 TalkOS Core Daemon Running.");
 }

@@ -4,26 +4,30 @@
 // Inference Router
 // -------------------------------------------------------------
 // The router takes user requests and decides whether to:
-//   1) call a skill
-//   2) call an inference backend
-//   3) ask for clarification
 //
-// v1.0 upgrades:
-// - Works with IPC Protocol v1.0 message shapes.
-// - Preserves request/session IDs AND meta fields.
-// - Logs every user message as episodic memory.
-// - Breadcrumb KV memory uses Result-safe calls.
-// - Router never fails because memory fails.
+//   1) Call a skill
+//   2) Call an inference backend
+//   3) Ask for clarification
+//
+// v1.1 upgrades:
+// - Compatible with timestamped KV memory (KvEntry).
+// - Fixes type mismatches caused by upgraded MemoryCache.
+// - Ensures routing never panics on missing or corrupt memory.
+// - Maintains stable request/session ID preservation.
+// - Episodic memory logging remains fully operational.
 // -------------------------------------------------------------
 
 use serde::{Deserialize, Serialize};
 
 use crate::core::memory::MemoryCache;
 use crate::interprocess_communication::messages::{
-    CoreToShellMessage, IpcMeta, ShellToCoreMessage,
+    CoreToShellMessage, ShellToCoreMessage,
 };
 
-/// High-level classification of what the router decided to do.
+// -------------------------------------------------------------
+// Route Decision Types
+// -------------------------------------------------------------
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RouteDecision {
     SkillCall(SkillCall),
@@ -34,21 +38,18 @@ pub enum RouteDecision {
     },
 }
 
-/// Describes a request to run a specific skill.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillCall {
     pub skill_id: String,
     pub args: serde_json::Value,
 }
 
-/// Describes a request to run an inference engine.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InferenceCall {
     pub prompt: String,
     pub mode: InferenceMode,
 }
 
-/// Local vs cloud inference choice.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum InferenceMode {
     Local,
@@ -56,29 +57,32 @@ pub enum InferenceMode {
     Auto,
 }
 
-/// Minimal request shape for internal routing.
+// -------------------------------------------------------------
+// Internal Request Shape
+// -------------------------------------------------------------
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserRequest {
     pub text: String,
     pub meta: serde_json::Value,
 }
 
-/// The router, with shared persistent memory.
+// -------------------------------------------------------------
+// Router Definition
+// -------------------------------------------------------------
+
 pub struct InferenceRouter {
     memory: MemoryCache,
 }
 
 impl InferenceRouter {
-    /// Construct a new router with a MemoryCache handle.
     pub fn new(memory: MemoryCache) -> Self {
         Self { memory }
     }
 
-    // --------------------------------------------------------
-    // Structured routing from IPC messages
-    // --------------------------------------------------------
-    // Shell sends a ShellToCoreMessage.
-    // Router returns a CoreToShellMessage with matching IDs + meta.
+    // ---------------------------------------------------------
+    // Shell Message Routing (IPC → Router)
+    // ---------------------------------------------------------
     pub fn route_shell_message(&self, msg: ShellToCoreMessage) -> CoreToShellMessage {
         match msg {
             ShellToCoreMessage::UserText {
@@ -88,13 +92,10 @@ impl InferenceRouter {
                 meta,
                 extra,
             } => {
-                // Merge IPC meta + extra into a single JSON-like blob
-                // for internal routing. This keeps UserRequest stable
-                // while letting IPC evolve.
+                // Combine IPC meta + extra into a single JSON object
                 let mut combined = serde_json::json!({ "extra": extra });
 
                 if let Some(ipc_meta) = &meta {
-                    // ipc_meta is Serialize, so to_value is safe.
                     let meta_json = serde_json::to_value(ipc_meta)
                         .unwrap_or_else(|_| serde_json::json!({}));
                     combined["ipc_meta"] = meta_json;
@@ -109,7 +110,7 @@ impl InferenceRouter {
                     request_id,
                     conversation_id,
                     decision,
-                    meta, // preserve original meta back to shell
+                    meta,
                 }
             }
 
@@ -123,8 +124,7 @@ impl InferenceRouter {
                 meta,
             },
 
-            // Any new Shell→Core messages that reach the router directly
-            // are rejected here. The IPC Bus handles those.
+            // Reject any direct router bypasses; IPC bus owns other types.
             other => CoreToShellMessage::Error {
                 request_id: None,
                 conversation_id: None,
@@ -134,21 +134,17 @@ impl InferenceRouter {
         }
     }
 
-    /// Main routing entry point for internal requests.
-    ///
-    /// This function stays "pure": request in → decision out.
-    /// Memory failures must NOT break routing.
+    // ---------------------------------------------------------
+    // Pure Routing Function
+    // ---------------------------------------------------------
     pub fn route(&self, req: UserRequest) -> RouteDecision {
         let raw_text = req.text.trim().to_string();
         let text_lower = raw_text.to_lowercase();
         let text = text_lower.as_str();
 
-        // --------------------------------------------------------
-        // Episodic memory logging (v1.0)
-        // --------------------------------------------------------
-        // Every user message becomes an episodic event.
-        //
-        // We try to extract a "source" field if present in meta.
+        // -----------------------------------------------------
+        // Episodic Memory Logging
+        // -----------------------------------------------------
         let source = req
             .meta
             .get("extra")
@@ -160,35 +156,38 @@ impl InferenceRouter {
             .memory
             .remember_event(&raw_text, &["user_utterance"], source);
 
-        // --------------------------------------------------------
-        // Memory breadcrumbs (short-term context)
-        // --------------------------------------------------------
+        // -----------------------------------------------------
+        // Short-Term KV Memory Breadcrumbs
+        // -----------------------------------------------------
         let _ = self.memory.set("last_user_text", &raw_text);
 
-        // --------------------------------------------------------
-        // Tiny follow-up handling
-        // --------------------------------------------------------
+        // -----------------------------------------------------
+        // Special Case: "repeat that"
+        // -----------------------------------------------------
         if text == "repeat that" || text == "say that again" {
             if let Ok(Some(last)) = self.memory.get("last_user_text") {
                 return RouteDecision::InferenceCall(InferenceCall {
-                    prompt: last,
+                    prompt: last.value, // last is KvEntry
                     mode: InferenceMode::Auto,
                 });
             }
         }
 
-        if text == "open that again" || text == "open that" {
+        // -----------------------------------------------------
+        // Special Case: "open that"
+        // -----------------------------------------------------
+        if text == "open that" || text == "open that again" {
             if let Ok(Some(last_app)) = self.memory.get("last_open_app") {
                 return RouteDecision::SkillCall(SkillCall {
                     skill_id: "system.open_app".to_string(),
-                    args: serde_json::json!({ "app": last_app }),
+                    args: serde_json::json!({ "app": last_app.value }),
                 });
             }
         }
 
-        // --------------------------------------------------------
-        // 1) Simple system intents
-        // --------------------------------------------------------
+        // -----------------------------------------------------
+        // System-Level Intents
+        // -----------------------------------------------------
         if text == "help" || text == "what can you do" {
             return RouteDecision::SkillCall(SkillCall {
                 skill_id: "system.help".to_string(),
@@ -206,9 +205,9 @@ impl InferenceRouter {
             });
         }
 
-        // --------------------------------------------------------
-        // 2) Placeholder skill keyword routing
-        // --------------------------------------------------------
+        // -----------------------------------------------------
+        // Placeholder Skill Routing (v1.0)
+        // -----------------------------------------------------
         if text.contains("weather") {
             return RouteDecision::SkillCall(SkillCall {
                 skill_id: "user.weather".to_string(),
@@ -216,16 +215,18 @@ impl InferenceRouter {
             });
         }
 
-        // --------------------------------------------------------
-        // 3) Inference fallback
-        // --------------------------------------------------------
+        // -----------------------------------------------------
+        // Default: LLM Inference Fallback
+        // -----------------------------------------------------
         RouteDecision::InferenceCall(InferenceCall {
             prompt: raw_text,
             mode: InferenceMode::Auto,
         })
     }
 
-    /// Convenience route function for plain text.
+    // ---------------------------------------------------------
+    // Convenience API
+    // ---------------------------------------------------------
     pub fn route_text(&self, text: &str) -> RouteDecision {
         self.route(UserRequest {
             text: text.to_string(),
@@ -233,7 +234,6 @@ impl InferenceRouter {
         })
     }
 
-    /// Expose memory handle for debugging/tests if needed.
     pub fn memory(&self) -> MemoryCache {
         self.memory.clone()
     }

@@ -172,7 +172,11 @@ impl IpcBus {
 
                 match op {
                     MemoryOp::GetKey { key } => {
-                        let value = memory.get(&key).ok().flatten();
+                        // v1.1: convert Option<KvEntry> → Option<String>
+                        let value = memory
+                            .get(&key)
+                            .ok()
+                            .and_then(|opt| opt.map(|entry| entry.value));
 
                         Ok(IpcMessage::CoreToShell(
                             CoreToShellMessage::MemoryResponse {

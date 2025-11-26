@@ -1,20 +1,17 @@
 // -------------------------------------------------------------
 // File: talkos-core/src/core/memory.rs
 // -------------------------------------------------------------
-// TalkOS Memory Engine (v1.0 - SQLite-backed)
+// TalkOS Memory Engine (v1.1 - Timestamped KV + SQLite-backed)
 // -------------------------------------------------------------
 //
-// SQLite-backed durable memory engine for TalkOS Core.
-//
 // This subsystem provides:
-//   • Key/value memory (prefs + state)
-//   • Episodic memory (timestamped events)
-//   • Automatic creation of memory.db in OS data directory
+//   • Timestamped key/value memory (prefs, state, config)
+//   • Episodic memory (events, logs, experiences)
+//   • Durable, local storage across restarts
 //
 // OS storage location:
-//   Windows: %APPDATA%/talkos/memory.db
-//   Linux:   ~/.local/share/talkos/memory.db
-//   macOS:   ~/Library/Application Support/talkos/memory.db
+//   Linux: ~/.local/share/talkos/memory.db
+//   Windows/macOS supported for dev environments
 //
 // -------------------------------------------------------------
 
@@ -23,11 +20,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-/// High-level memory errors.
+// -------------------------------------------------------------
+// Error Types
+// -------------------------------------------------------------
+
 #[derive(Debug)]
 pub enum MemoryError {
     OpenDbFailed(String),
@@ -47,24 +47,41 @@ impl std::fmt::Display for MemoryError {
 
 impl std::error::Error for MemoryError {}
 
-/// A single episodic memory entry.
+// -------------------------------------------------------------
+// KV Entry with Timestamps
+// -------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KvEntry {
+    pub key: String,
+    pub value: String,
+    pub created_at: String, // RFC3339 timestamp
+    pub updated_at: String, // RFC3339 timestamp
+}
+
+// -------------------------------------------------------------
+// Episodic Memory Type
+// -------------------------------------------------------------
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpisodicEvent {
     pub id: i64,
-    pub timestamp_utc: String, // STORED AS STRING FOR SERIALIZATION SAFETY
+    pub timestamp_utc: String,
     pub text: String,
     pub tags: Vec<String>,
     pub source: String,
 }
 
-/// Main memory engine type.
+// -------------------------------------------------------------
+// MemoryCache
+// -------------------------------------------------------------
+
 #[derive(Clone)]
 pub struct MemoryCache {
     db_path: Arc<PathBuf>,
 }
 
 impl MemoryCache {
-    /// Create or initialize a new memory engine.
     pub fn new() -> Result<Self, MemoryError> {
         let db_path = resolve_db_path()?;
         let engine = MemoryCache {
@@ -76,68 +93,68 @@ impl MemoryCache {
     }
 
     // ---------------------------------------------------------
-    // KV MEMORY
+    // KV MEMORY (with timestamps)
     // ---------------------------------------------------------
 
-    /// Store a KV entry.
+    /// Insert or update a KV record with timestamps.
     pub fn set(&self, key: &str, value: &str) -> Result<(), MemoryError> {
         let conn = self.open_conn()?;
+        let now = Utc::now().to_rfc3339();
 
         conn.execute(
             r#"
-            INSERT INTO kv_memory (key, value)
-            VALUES (?1, ?2)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            INSERT INTO kv_memory (key, value, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
             "#,
-            params![key, value],
+            params![key, value, now, now],
         )
         .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         Ok(())
     }
 
-    /// Get a KV entry.
-    pub fn get(&self, key: &str) -> Result<Option<String>, MemoryError> {
+    /// Fetch a full KV entry including timestamps.
+    pub fn get(&self, key: &str) -> Result<Option<KvEntry>, MemoryError> {
         let conn = self.open_conn()?;
 
-        let value: Option<String> = conn
+        let row = conn
             .query_row(
-                r#"SELECT value FROM kv_memory WHERE key = ?1"#,
+                r#"
+                SELECT key, value, created_at, updated_at
+                FROM kv_memory
+                WHERE key = ?1
+                "#,
                 params![key],
-                |row| row.get(0),
+                |row| {
+                    Ok(KvEntry {
+                        key: row.get(0)?,
+                        value: row.get(1)?,
+                        created_at: row.get(2)?,
+                        updated_at: row.get(3)?,
+                    })
+                },
             )
             .optional()
             .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
-        Ok(value)
+        Ok(row)
     }
 
-    /// Delete one key.
-    pub fn delete(&self, key: &str) -> Result<(), MemoryError> {
-        let conn = self.open_conn()?;
-
-        conn.execute(r#"DELETE FROM kv_memory WHERE key = ?1"#, params![key])
-            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
-
-        Ok(())
-    }
-
-    /// Clear all KV memory.
-    pub fn clear(&self) -> Result<(), MemoryError> {
-        let conn = self.open_conn()?;
-
-        conn.execute(r#"DELETE FROM kv_memory"#, [])
-            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
-
-        Ok(())
-    }
-
-    /// Dump all KV entries.
+    /// Return all KV entries as a HashMap of key -> value (legacy interface).
+    /// Applications needing timestamps should use `dump_kv_entries()`.
     pub fn all_kv(&self) -> Result<HashMap<String, String>, MemoryError> {
         let conn = self.open_conn()?;
 
         let mut stmt = conn
-            .prepare(r#"SELECT key, value FROM kv_memory"#)
+            .prepare(
+                r#"
+                SELECT key, value
+                FROM kv_memory
+                "#,
+            )
             .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         let rows = stmt
@@ -153,8 +170,58 @@ impl MemoryCache {
         Ok(out)
     }
 
+    /// Return ALL KV entries with timestamps.
+    pub fn dump_kv_entries(&self) -> Result<Vec<KvEntry>, MemoryError> {
+        let conn = self.open_conn()?;
+
+        let mut stmt = conn
+            .prepare(
+                r#"
+                SELECT key, value, created_at, updated_at
+                FROM kv_memory
+                ORDER BY updated_at DESC
+                "#,
+            )
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        let rows = stmt.query_map([], |row| {
+            Ok(KvEntry {
+                key: row.get(0)?,
+                value: row.get(1)?,
+                created_at: row.get(2)?,
+                updated_at: row.get(3)?,
+            })
+        })
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| MemoryError::SqlFailed(e.to_string()))?);
+        }
+
+        Ok(out)
+    }
+
+    pub fn delete(&self, key: &str) -> Result<(), MemoryError> {
+        let conn = self.open_conn()?;
+
+        conn.execute(r#"DELETE FROM kv_memory WHERE key = ?1"#, params![key])
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        Ok(())
+    }
+
+    pub fn clear(&self) -> Result<(), MemoryError> {
+        let conn = self.open_conn()?;
+
+        conn.execute(r#"DELETE FROM kv_memory"#, [])
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        Ok(())
+    }
+
     // ---------------------------------------------------------
-    // EPISODIC MEMORY (events)
+    // EPISODIC MEMORY (unchanged but compatible)
     // ---------------------------------------------------------
 
     pub fn remember_event(
@@ -195,26 +262,25 @@ impl MemoryCache {
             )
             .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
-        let rows = stmt
-            .query_map(params![limit as i64], |row| {
-                let id: i64 = row.get(0)?;
-                let timestamp_utc: String = row.get(1)?;
-                let text: String = row.get(2)?;
-                let tags_json: String = row.get(3)?;
-                let source: String = row.get(4)?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            let id: i64 = row.get(0)?;
+            let timestamp_utc: String = row.get(1)?;
+            let text: String = row.get(2)?;
+            let tags_json: String = row.get(3)?;
+            let source: String = row.get(4)?;
 
-                let tags_vec: Vec<String> =
-                    serde_json::from_str(&tags_json).unwrap_or_else(|_| vec![]);
+            let tags_vec: Vec<String> =
+                serde_json::from_str(&tags_json).unwrap_or_else(|_| vec![]);
 
-                Ok(EpisodicEvent {
-                    id,
-                    timestamp_utc,
-                    text,
-                    tags: tags_vec,
-                    source,
-                })
+            Ok(EpisodicEvent {
+                id,
+                timestamp_utc,
+                text,
+                tags: tags_vec,
+                source,
             })
-            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        })
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         let mut out = Vec::new();
         for row in rows {
@@ -225,7 +291,7 @@ impl MemoryCache {
     }
 
     // ---------------------------------------------------------
-    // INTERNAL HELPERS
+    // INTERNAL
     // ---------------------------------------------------------
 
     fn open_conn(&self) -> Result<Connection, MemoryError> {
@@ -240,7 +306,9 @@ impl MemoryCache {
             r#"
             CREATE TABLE IF NOT EXISTS kv_memory (
                 key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
+                value TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS episodic_memory (
