@@ -5,71 +5,107 @@
 // PURPOSE
 // --------
 // This file declares all submodules that make up the TalkOS Core subsystem.
-// Rust requires each module directory to contain a `mod.rs` file, which lists
-// the individual `.rs` files that belong to this namespace.
 //
-// Keeping all core modules declared in one place ensures clarity, prevents
-// forgotten files, and allows other parts of the system such as IPC, Shell,
-// and the Skills Runtime to import core functionality cleanly.
+// Rust requires each directory-based module to include a `mod.rs` file,
+// which acts as the namespace root. Keeping every core module listed here
+// ensures clarity, prevents missing submodules, and allows other subsystems
+// (Shell, IPC Bus, Skills Runtime, etc.) to import Core functionality
+// cleanly and consistently.
 // ============================================================================
 
 // ----------------------------------------------------------------------------
 // Inference Router
 // ----------------------------------------------------------------------------
-// Responsible for interpreting user text or speech and routing it to the
-// correct subsystem (skills, inference engines, or fallback logic).
+// Interprets incoming user text or speech and generates a routing decision.
+// The decision may trigger:
+//   • skill execution
+//   • inference engine calls
+//   • fallback responses
+//   • safety / policy checks
 pub mod inference_router;
 
 // ----------------------------------------------------------------------------
 // Policy Engine
 // ----------------------------------------------------------------------------
-// Centralizes permission rules, safety checks, and user-defined constraints.
+// Centralizes permission rules, safety constraints, and user-defined limits.
+// This layer executes before routing decisions propagate to skills.
 pub mod policy;
 
 // ----------------------------------------------------------------------------
 // Task System
 // ----------------------------------------------------------------------------
-// Supports background tasks, internal scheduling, and async operations that the
-// daemon will perform behind the scenes.
+// Manages internal background work such as:
+//   • cleanup routines
+//   • periodic maintenance
+//   • async job runners (future)
+// A stub implementation exists today and will expand over time.
 pub mod tasks;
 
 // ----------------------------------------------------------------------------
 // Shared Data Types
 // ----------------------------------------------------------------------------
-// Basic data structures used across Core modules.
+// Defines simple structs and enums used across Core (e.g., request/response
+// types, inference metadata, router output).
 pub mod types;
 
 // ----------------------------------------------------------------------------
 // Memory Cache
 // ----------------------------------------------------------------------------
-// Provides TalkOS with a lightweight short-term memory layer used during
-// inference, conversation, and skill routing.
+// Provides durable KV memory and episodic event logging with timestamped
+// records stored in a local SQLite database. Used heavily by routing,
+// conversation tracking, and system skills.
 pub mod memory;
 
 // ----------------------------------------------------------------------------
 // Skills Subsystem
 // ----------------------------------------------------------------------------
-// Defines the SkillBackend trait, the SkillRegistry, and built-in TalkOS
-// system skills. Skills are actionable capabilities triggered by the router.
+// Defines:
+//   • SkillBackend trait
+//   • SkillResult and SkillRegistry
+//   • All built-in TalkOS system skills
+//
+// Skills represent actionable capabilities triggered by the router or shell.
 pub mod skills;
 
 // ----------------------------------------------------------------------------
 // Voice Input Subsystem
 // ----------------------------------------------------------------------------
 // Captures microphone audio and emits normalized AudioFrame slices.
+// A stub backend exists for development; real audio capture is planned.
 pub mod voice_input;
 
 // ----------------------------------------------------------------------------
 // Speech-to-Text Backend
 // ----------------------------------------------------------------------------
-// Converts AudioFrame data into Partial and Final STT results.
+// Consumes AudioFrame data and produces Partial or Final STT results.
+// A stub backend is included and ready for integration with real models.
 pub mod stt;
 
 // ----------------------------------------------------------------------------
 // Speech Pipeline Coordinator
 // ----------------------------------------------------------------------------
-// Bridges voice input and STT backends into a unified streaming pipeline.
+// Coordinates the flow between:
+//   • Voice input backend
+//   • STT backend
+//
+// Produces streaming text that can be fed directly into the router.
 pub mod speech_pipeline;
+
+// ----------------------------------------------------------------------------
+// AI Router
+// ----------------------------------------------------------------------------
+// Provides the architecture for "inference-native" routing — an emerging part
+// of TalkOS that integrates semantic understanding directly into the Core.
+//
+// This module introduces:
+//   • AiRouterBackend trait (plug-in interface)
+//   • RuleOnly backend (safe baseline)
+//   • LlmRouterStub (placeholder for future LLM integration)
+//   • AiRouterConfig + backend selection helpers
+//
+// The AI Router does NOT override existing routing behavior yet.
+// It is scaffolding for upcoming Option D development.
+pub mod ai_router;
 
 // ============================================================================
 // END OF FILE

@@ -18,6 +18,7 @@
 pub mod skill;
 pub mod registry;
 pub mod builtin;
+pub mod metadata;
 
 // ============================================================================
 // END OF FILE
