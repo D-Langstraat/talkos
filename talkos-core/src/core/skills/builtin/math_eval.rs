@@ -1,75 +1,75 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/math_eval.rs
-// Skill: system.math_eval
+// Module: Built-in Skill - system.math_eval (v3)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
 // Evaluates a user-provided mathematical expression using the `meval` crate.
-// This enables TalkOS to answer math queries without using inference or any
-// external engine.
+//
+// This skill provides a deterministic, local-only math engine for TalkOS.
 //
 // Examples:
-//   /skill system.math_eval 2+2
-//   /skill system.math_eval "10 * (5 + 3)"
+//   system.math_eval: { "expr": "2 + 2" }
+//   system.math_eval: { "expr": "10 * (5 + 3)" }
 //
 // Safety:
-//   - Only arithmetic expressions are evaluated.
-//   - No function calls, variables, or code execution.
-//   - This provides a predictable, deterministic math engine.
+//   * Only arithmetic expressions are allowed
+//   * No variables, functions, or external evaluation
+//   * No side effects and no panics
+//
+// This makes the skill safe for routing and fully predictable.
 // ============================================================================
 
 use crate::core::skills::skill::{SkillBackend, SkillResult};
 use serde_json::{json, Value};
 
 // ----------------------------------------------------------------------------
-// Skill Implementation
+// MathEvalSkill
+// ----------------------------------------------------------------------------
+// Expected args shape:
+//     {
+//         "expr": "<math expression as string>"
+//     }
+//
+// Unsupported forms return structured, deterministic errors.
 // ----------------------------------------------------------------------------
 
 pub struct MathEvalSkill;
 
 impl SkillBackend for MathEvalSkill {
-    /// Unique identifier for this skill.
     fn id(&self) -> &'static str {
         "system.math_eval"
     }
 
-    /// Execute the math evaluation skill.
-    /// Expects:
-    ///   args = { "raw": "<expression>" }
     fn execute(&self, args: Value) -> SkillResult {
-        // Extract user expression if present.
-        let expr_raw = match args.get("raw") {
-            Some(v) => v.as_str().unwrap_or("").trim(),
-            None => "",
+        // Extract expression safely
+        let expr_raw_opt = args.get("expr").and_then(|v| v.as_str());
+
+        let expr = match expr_raw_opt {
+            Some(text) if !text.trim().is_empty() => text.trim(),
+            _ => {
+                return SkillResult::error(
+                    "Missing or empty 'expr' argument for system.math_eval"
+                );
+            }
         };
 
-        // Empty input check.
-        if expr_raw.is_empty() {
-            return SkillResult {
-                success: false,
-                message: "No math expression provided.".to_string(),
-                data: json!({}),
-            };
-        }
-
-        // Evaluate the expression using meval.
-        match meval::eval_str(expr_raw) {
-            Ok(result) => SkillResult {
-                success: true,
-                message: format!("Evaluated expression: {}", expr_raw),
-                data: json!({
-                    "expr": expr_raw,
-                    "result": result
-                }),
-            },
-
-            Err(err) => SkillResult {
-                success: false,
-                message: format!("Invalid expression: {}", err),
-                data: json!({
-                    "expr": expr_raw
-                }),
-            },
+        // Evaluate expression using meval
+        match meval::eval_str(expr) {
+            Ok(result) => {
+                SkillResult::ok(
+                    "Expression evaluated successfully",
+                    json!({
+                        "expr": expr,
+                        "result": result
+                    })
+                )
+            }
+            Err(err) => {
+                SkillResult::error(
+                    format!("Invalid mathematical expression: {}", err)
+                )
+            }
         }
     }
 }

@@ -1,0 +1,44 @@
+# ============================================================================
+# File: talkos-llm-ollama/Cargo.toml
+# Module: talkos-llm-ollama crate configuration
+# ----------------------------------------------------------------------------
+# PURPOSE
+# --------
+# Library crate that provides an Ollama-backed implementation of the LlmClient
+# trait defined in talkos-core. This crate is responsible for:
+#
+#   - Speaking HTTP/JSON to the local Ollama server (localhost:11434)
+#   - Translating between LlmRequest/LlmResponse and Ollama's /api/generate
+#   - Mapping transport and protocol errors into LlmError
+#
+# talkos-core itself stays free of HTTP and vendor-specific logic.
+# ============================================================================
+
+[package]
+name = "talkos-llm-ollama"
+version = "0.1.0"
+edition = "2021"
+description = "Ollama-based LLM client implementation for TalkOS"
+license = "MIT"
+authors = ["TalkOS Contributors"]
+repository = "https://example.com/talkos"  # replace with real repo when ready
+readme = false
+publish = false
+
+[dependencies]
+# Core library for shared types and the LlmClient / LlmRequest / LlmResponse
+# interface that this crate implements.
+talkos-core = { path = "../talkos-core" }
+
+# HTTP client used to call Ollama's local HTTP API (http://localhost:11434).
+# The "blocking" feature lets us use a simple synchronous API for now.
+reqwest = { version = "0.11", features = ["json", "blocking"] }
+
+# Serialization and deserialization for JSON payloads exchanged with Ollama.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Optional, but often helpful for logging or future extensions.
+log = "0.4"
+
+# END OF FILE

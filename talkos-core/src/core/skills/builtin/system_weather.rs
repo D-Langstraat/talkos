@@ -1,27 +1,33 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/system_weather.rs
-// Module: Builtin Skill - system.weather (Demo Stub)
+// Module: Built-in Skill - system.weather (v3.2)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Provides a deterministic, placeholder weather report. This stub allows
-// TalkOS to validate routing, UI wiring, and skill execution flow before
-// any real network/API integration is added.
+// Provides a deterministic placeholder weather report. This allows TalkOS to
+// validate routing, UI wiring, and argument extraction before integrating any
+// external weather API.
+//
+// Inputs (from arg_extract):
+//   * args["location"] : string (best-guess extracted location)
+//   * args["when"]     : optional string ("now", "today", "tomorrow", etc.)
+//   * args["unit"]     : optional string ("f" or "c")
 //
 // Behavior:
-//   • Accepts a free-text location via args["raw"]
-//   • Returns a static JSON weather payload
+//   * Always succeeds deterministically
+//   * Returns machine-friendly and user-friendly fields
+//   * No network calls, no randomness
 //
-// This preserves consistent parameter handling with other built-in skills
-// (echo, math_eval, calc, etc.).
+// This skill is intended as a stable demonstration of multi-argument parsing.
 // ============================================================================
 
 use serde_json::{json, Value};
 
 use crate::core::skills::skill::{SkillBackend, SkillResult};
 
-// Stub constants to reduce magic numbers
+// Stub constants to keep all magic values visible and editable in one place.
 const DEFAULT_TEMP_F: i32 = 72;
+const DEFAULT_TEMP_C: i32 = 22;
 const DEFAULT_HUMIDITY: i32 = 30;
 const DEFAULT_WIND_MPH: i32 = 5;
 
@@ -37,17 +43,35 @@ impl SkillBackend for WeatherSkill {
     }
 
     fn execute(&self, args: Value) -> SkillResult {
-        // Extract location: consistent with Shell's argument model
-        let query = args
-            .get("raw")
+        // Extract structured arguments from deterministic router.
+        let location = args
+            .get("location")
             .and_then(|v| v.as_str())
             .unwrap_or("Unknown Location");
 
+        let when = args
+            .get("when")
+            .and_then(|v| v.as_str())
+            .unwrap_or("now");
+
+        let unit = args
+            .get("unit")
+            .and_then(|v| v.as_str())
+            .unwrap_or("f");
+
+        // Choose temperature in correct unit.
+        let (temp_value, temp_unit) = match unit {
+            "c" => (DEFAULT_TEMP_C, "C"),
+            _ => (DEFAULT_TEMP_F, "F"),
+        };
+
         SkillResult::ok(
-            format!("Weather for {} fetched successfully.", query),
+            "Weather data (stub) returned.",
             json!({
-                "location": query,
-                "temperature_f": DEFAULT_TEMP_F,
+                "location": location,
+                "when": when,
+                "unit": temp_unit,
+                "temperature": temp_value,
                 "conditions": "Clear Skies",
                 "humidity": DEFAULT_HUMIDITY,
                 "wind_mph": DEFAULT_WIND_MPH

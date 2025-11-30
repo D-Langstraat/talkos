@@ -1,6 +1,6 @@
 // ============================================================================
 // File: talkos-core/src/core/inference_router.rs
-// Module: Inference Router
+// Module: Inference Router (v2 - Deterministic + Semantic Fusion)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
@@ -8,11 +8,16 @@
 // normalized user input and determines what the system should do next.
 //
 // The router supports:
-//   • Direct skill calls (rule-based)
-//   • Semantic skill matching (embedding router)
-//   • Semantic argument extraction
-//   • Inference calls (local/cloud/auto)
-//   • System shortcuts + deterministic logic
+//   - System shortcuts (rule-based)
+//   - Deterministic multi-argument extraction
+//   - Semantic skill matching (embeddings)
+//   - Confidence fusion (deterministic + semantic)
+//   - Inference calls (local / cloud / auto)
+//
+// Design goals:
+//   - Deterministic when possible (skills + args)
+//   - Semantic when helpful
+//   - Inference as a safe fallback
 //
 // THIS FILE IS THE ROUTING SPINE OF TALKOS.
 // Everything else connects here.
@@ -96,10 +101,38 @@ pub struct InferenceRouter {
 }
 
 impl InferenceRouter {
+    /// Create an InferenceRouter using the internal default AI configuration.
+    ///
+    /// This keeps TalkOS deterministic and rule-based by default. AI routing
+    /// can later be upgraded by using `new_with_ai` from an external crate that
+    /// owns an actual LLM client implementation.
     pub fn new(memory: MemoryCache, skills: Arc<SkillRegistry>) -> Self {
         let ai_config = ai_router::default_config();
         let ai_backend = ai_router::build_backend(ai_config.clone());
 
+        Self {
+            memory,
+            skills,
+            ai_config,
+            ai_backend,
+        }
+    }
+
+    /// Create an InferenceRouter with a caller-provided AI configuration and
+    /// backend. This is the main entry point for wiring in local or cloud LLMs
+    /// from outside talkos-core.
+    ///
+    /// Typical usage (in another crate):
+    ///
+    ///   let ai_config = AiRouterConfig { backend: AiBackendKind::LlmLocal, ... };
+    ///   let backend = build_llm_backend_with_client(ai_config.clone(), client);
+    ///   let router = InferenceRouter::new_with_ai(memory, skills, ai_config, backend);
+    pub fn new_with_ai(
+        memory: MemoryCache,
+        skills: Arc<SkillRegistry>,
+        ai_config: AiRouterConfig,
+        ai_backend: Arc<dyn AiRouterBackend>,
+    ) -> Self {
         Self {
             memory,
             skills,
@@ -174,12 +207,19 @@ impl InferenceRouter {
     }
 
     // ========================================================================
-    // Routing Logic (Deterministic + Semantic)
+    // Routing Logic (Deterministic + Semantic Fusion)
     // ========================================================================
+
     fn route_rule_based(&self, req: &UserRequest) -> RouteDecision {
         let raw_text = req.text.trim().to_string();
+        if raw_text.is_empty() {
+            return RouteDecision::InferenceCall(InferenceCall {
+                prompt: String::new(),
+                mode: InferenceMode::Auto,
+            });
+        }
+
         let text_lower = raw_text.to_lowercase();
-        let text = text_lower.as_str();
 
         // Episodic Memory
         let source = req
@@ -187,96 +227,303 @@ impl InferenceRouter {
             .get("extra")
             .and_then(|v| v.get("source"))
             .and_then(|v| v.as_str())
+            .or_else(|| req.meta.get("source").and_then(|v| v.as_str()))
             .unwrap_or("shell");
 
         let _ = self.memory.remember_event(&raw_text, &["user_utterance"], source);
 
-        // Breadcrumb Memory
+        // System shortcuts and explicit deterministic intents.
+        // Note: we do this BEFORE updating last_user_text so that
+        // shortcuts like "repeat that" refer to the previous utterance.
+        if let Some(shortcut) = self.try_system_shortcuts(&raw_text, &text_lower) {
+            return shortcut;
+        }
+
+        // Breadcrumb Memory for non-shortcut inputs.
         let _ = self.memory.set("last_user_text", &raw_text);
 
-        // System Shortcuts
-        if text == "repeat that" || text == "say that again" {
+        // Deterministic natural-language skill mapping
+        if let Some(skill_call) = self.match_skill_from_text(&raw_text, &text_lower) {
+            return RouteDecision::SkillCall(skill_call);
+        }
+
+        // Semantic skill routing with deterministic argument fusion
+        self.route_semantic(&raw_text)
+    }
+
+    // ------------------------------------------------------------------------
+    // System Shortcuts
+    // ------------------------------------------------------------------------
+
+    fn try_system_shortcuts(&self, raw_text: &str, lower: &str) -> Option<RouteDecision> {
+        // Repeat last user text as inference prompt
+        if lower == "repeat that" || lower == "say that again" {
             if let Ok(Some(last)) = self.memory.get("last_user_text") {
-                return RouteDecision::InferenceCall(InferenceCall {
+                return Some(RouteDecision::InferenceCall(InferenceCall {
                     prompt: last.value,
                     mode: InferenceMode::Auto,
-                });
+                }));
             }
         }
 
-        if text == "open that" || text == "open that again" {
+        // Re-open last application
+        if lower == "open that" || lower == "open that again" {
             if let Ok(Some(last_app)) = self.memory.get("last_open_app") {
-                return RouteDecision::SkillCall(SkillCall {
-                    skill_id: "system.open_app".to_string(),
+                return Some(RouteDecision::SkillCall(SkillCall {
+                    skill_id: "open_app".to_string(),
                     args: serde_json::json!({ "app": last_app.value }),
+                    semantic: None,
+                }));
+            }
+        }
+
+        // Explicit "open ..." phrases get a dedicated deterministic route
+        if lower.starts_with("open ")
+            || lower.starts_with("launch ")
+            || lower.starts_with("start ")
+        {
+            let ArgExtractionResult { args, confidence } =
+                extract_args("open_app", raw_text);
+
+            if confidence >= 0.30 {
+                if let Some(app_name) = args.get("app").and_then(|v| v.as_str()) {
+                    let app_name_str = app_name.to_string();
+                    let _ = self.memory.set("last_open_app", &app_name_str);
+
+                    return Some(RouteDecision::SkillCall(SkillCall {
+                        skill_id: "open_app".to_string(),
+                        args,
+                        semantic: Some(SemanticConfidence {
+                            skill_score: 1.0,
+                            arg_confidence: confidence,
+                        }),
+                    }));
+                }
+            }
+        }
+
+        None
+    }
+
+    // ------------------------------------------------------------------------
+    // Deterministic Natural-Language Skill Mapping
+    // ------------------------------------------------------------------------
+    // This layer handles very common phrases and maps them directly to
+    // concrete skills with simple argument construction. It runs before
+    // semantic routing so that obvious requests feel snappy and predictable.
+    // ------------------------------------------------------------------------
+
+    fn match_skill_from_text(&self, raw_text: &str, lower: &str) -> Option<SkillCall> {
+        // echo: "echo hello world"
+        if lower.starts_with("echo ") {
+            let msg = raw_text[5..].trim().to_string();
+            if !msg.is_empty() {
+                return Some(SkillCall {
+                    skill_id: "echo".to_string(),
+                    args: serde_json::json!({ "text": msg }),
                     semantic: None,
                 });
             }
         }
 
-        // Deterministic Intents
-        if text == "help" || text == "what can you do" {
-            return RouteDecision::SkillCall(SkillCall {
-                skill_id: "system.help".to_string(),
+        // sys_info: "show system info", "system info", "show my system"
+        if lower.contains("system info")
+            || lower.contains("system information")
+            || lower.contains("show my system")
+            || lower.contains("show system")
+            || lower.contains("your specs")
+        {
+            return Some(SkillCall {
+                skill_id: "sys_info".to_string(),
                 args: serde_json::json!({}),
                 semantic: None,
             });
         }
 
-        if text.starts_with("open ") {
-            let app_name = text.trim_start_matches("open ").trim().to_string();
-            let _ = self.memory.set("last_open_app", &app_name);
-
-            return RouteDecision::SkillCall(SkillCall {
-                skill_id: "system.open_app".to_string(),
-                args: serde_json::json!({ "app": app_name }),
+        // list_dir: "list my files", "list files", "show my files"
+        if lower.starts_with("list my files")
+            || lower.starts_with("list files")
+            || lower.contains("list the files")
+            || lower.contains("show my files")
+            || lower.contains("show files")
+            || lower.contains("list directory")
+            || lower.contains("list dir")
+        {
+            // For now, default to current working directory.
+            return Some(SkillCall {
+                skill_id: "list_dir".to_string(),
+                args: serde_json::json!({ "path": "." }),
                 semantic: None,
             });
         }
 
-        if text.contains("weather") {
-            return RouteDecision::SkillCall(SkillCall {
-                skill_id: "user.weather".to_string(),
+        // system_time: "what time is it", "time now", "current time"
+        if lower.contains("what time is it")
+            || lower.contains("current time")
+            || lower.starts_with("time now")
+            || lower.starts_with("show time")
+            || lower == "time"
+        {
+            return Some(SkillCall {
+                skill_id: "system_time".to_string(),
+                args: serde_json::json!({}),
+                semantic: None,
+            });
+        }
+
+        // calc: "calc 2+2", "calculate 3 * 7", "what is 2+2"
+        if lower.starts_with("calc ")
+            || lower.starts_with("calculate ")
+            || lower.starts_with("what is ")
+        {
+            let expr = if lower.starts_with("calc ") {
+                raw_text[5..].trim()
+            } else if lower.starts_with("calculate ") {
+                raw_text[10..].trim()
+            } else if lower.starts_with("what is ") {
+                raw_text[8..].trim()
+            } else {
+                ""
+            };
+
+            if !expr.is_empty() {
+                return Some(SkillCall {
+                    skill_id: "calc".to_string(),
+                    args: serde_json::json!({ "expression": expr }),
+                    semantic: None,
+                });
+            }
+        }
+
+        // weather: any phrase mentioning "weather"
+        if lower.contains("weather") {
+            // Basic behavior: pass the whole utterance as location query context.
+            return Some(SkillCall {
+                skill_id: "weather".to_string(),
                 args: serde_json::json!({ "query": raw_text }),
                 semantic: None,
             });
         }
 
-        // ====================================================================
-        // Semantic Skill Routing
-        // ====================================================================
-        let scored = match_skills(&raw_text);
+        // uuid: "generate uuid", "new uuid", "make a uuid"
+        if (lower.contains("uuid") || lower.contains("unique id"))
+            && (lower.contains("generate")
+                || lower.contains("new")
+                || lower.contains("make")
+                || lower.contains("create"))
+        {
+            return Some(SkillCall {
+                skill_id: "uuid".to_string(),
+                args: serde_json::json!({}),
+                semantic: None,
+            });
+        }
 
-        const SKILL_THRESHOLD: f32 = 0.48;
-        const ARG_THRESHOLD: f32 = 0.30;
+        // memory_dump: "memory dump", "dump memory"
+        if lower.contains("memory dump") || lower.contains("dump memory") {
+            return Some(SkillCall {
+                skill_id: "memory_dump".to_string(),
+                args: serde_json::json!({}),
+                semantic: None,
+            });
+        }
 
-        if let Some((best_skill_id, score)) = scored.first() {
-            if *score >= SKILL_THRESHOLD {
-                let ArgExtractionResult { args, confidence } =
-                    extract_args(best_skill_id.as_str(), &raw_text);
+        // math_eval: keep this for explicit users
+        if lower.starts_with("math ")
+            || lower.starts_with("evaluate ")
+            || lower.starts_with("eval ")
+        {
+            let expr = if lower.starts_with("math ") {
+                raw_text[5..].trim()
+            } else if lower.starts_with("evaluate ") {
+                raw_text[9..].trim()
+            } else if lower.starts_with("eval ") {
+                raw_text[5..].trim()
+            } else {
+                ""
+            };
 
-                let final_args = if confidence >= ARG_THRESHOLD {
-                    args
-                } else {
-                    serde_json::json!({ "query": raw_text })
-                };
-
-                let semantic = Some(SemanticConfidence {
-                    skill_score: *score,
-                    arg_confidence: confidence,
-                });
-
-                return RouteDecision::SkillCall(SkillCall {
-                    skill_id: best_skill_id.clone(),
-                    args: final_args,
-                    semantic,
+            if !expr.is_empty() {
+                return Some(SkillCall {
+                    skill_id: "math_eval".to_string(),
+                    args: serde_json::json!({ "expression": expr }),
+                    semantic: None,
                 });
             }
         }
 
-        // Fallback → inference
+        None
+    }
+
+    // ------------------------------------------------------------------------
+    // Semantic Skill Routing + Deterministic Argument Fusion
+    // ------------------------------------------------------------------------
+
+    fn route_semantic(&self, raw_text: &str) -> RouteDecision {
+        let scored = match_skills(raw_text);
+
+        // If we have no semantic candidates at all, fall back directly.
+        if scored.is_empty() {
+            return RouteDecision::InferenceCall(InferenceCall {
+                prompt: raw_text.to_string(),
+                mode: InferenceMode::Auto,
+            });
+        }
+
+        const SKILL_MIN: f32 = 0.30;
+        const FUSED_MIN: f32 = 0.45;
+        const ARG_TRUST_MIN: f32 = 0.45;
+
+        let mut best_skill_id: Option<String> = None;
+        let mut best_args: Option<Value> = None;
+        let mut best_semantic: Option<SemanticConfidence> = None;
+        let mut best_fused: f32 = 0.0;
+
+        for (skill_id, skill_score_raw) in scored.iter() {
+            let skill_score = clamp_01(*skill_score_raw);
+            if skill_score < SKILL_MIN {
+                continue;
+            }
+
+            let ArgExtractionResult { args, confidence: arg_conf_raw } =
+                extract_args(skill_id.as_str(), raw_text);
+            let arg_conf = clamp_01(arg_conf_raw);
+
+            let fused = fuse_scores(skill_score, arg_conf);
+            if fused < FUSED_MIN {
+                continue;
+            }
+
+            let final_args = if arg_conf >= ARG_TRUST_MIN {
+                args
+            } else {
+                serde_json::json!({ "query": raw_text })
+            };
+
+            if fused > best_fused {
+                best_fused = fused;
+                best_skill_id = Some(skill_id.clone());
+                best_args = Some(final_args);
+                best_semantic = Some(SemanticConfidence {
+                    skill_score,
+                    arg_confidence: arg_conf,
+                });
+            }
+        }
+
+        if let (Some(skill_id), Some(args), Some(semantic)) =
+            (best_skill_id, best_args, best_semantic)
+        {
+            return RouteDecision::SkillCall(SkillCall {
+                skill_id,
+                args,
+                semantic: Some(semantic),
+            });
+        }
+
+        // No candidate cleared thresholds, route to inference.
         RouteDecision::InferenceCall(InferenceCall {
-            prompt: raw_text,
+            prompt: raw_text.to_string(),
             mode: InferenceMode::Auto,
         })
     }
@@ -316,5 +563,31 @@ impl InferenceRouter {
 }
 
 // ============================================================================
+// Score Helpers
+// ----------------------------------------------------------------------------
+// These helpers keep score handling predictable and explicit.
+// ============================================================================
+
+fn clamp_01(v: f32) -> f32 {
+    if v < 0.0 {
+        0.0
+    } else if v > 1.0 {
+        1.0
+    } else {
+        v
+    }
+}
+
+fn fuse_scores(skill_score: f32, arg_confidence: f32) -> f32 {
+    // Weighted blend:
+    //   - skill_score carries most of the weight
+    //   - arg_confidence provides an additional boost when arguments are solid
+    let s = clamp_01(skill_score);
+    let a = clamp_01(arg_confidence);
+
+    0.65 * s + 0.35 * a
+}
+
+// ============================================================================
 // END OF FILE
-// ============================================================================```
+// ============================================================================

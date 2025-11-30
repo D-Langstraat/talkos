@@ -1,44 +1,94 @@
-# -------------------------------------------------------------
+# ============================================================================
 # File: talkos-core/Cargo.toml
-# -------------------------------------------------------------
-# TalkOS Core Crate
+# Module: TalkOS Core Crate Manifest
+# ----------------------------------------------------------------------------
+# PURPOSE
+# ----------------------------------------------------------------------------
+# This manifest defines the build configuration for the TalkOS Core crate.
+# The core subsystem provides:
+#   - The inference router
+#   - The IPC messaging system
+#   - The SQLite-backed memory subsystem
 #
-# This crate contains the backend daemon for TalkOS:
-#   • inference router
-#   • IPC subsystem
-#   • memory system (SQLite-backed)
-#
-# It is a normal Rust library crate with an optional binary.
-# -------------------------------------------------------------
+# The goal here is clarity, predictable dependency behavior, and consistency
+# across the TalkOS workspace.
+# ============================================================================
 
 [package]
 name = "talkos-core"
 version = "0.1.0"
 edition = "2021"
 
-# Core is a library crate and produces libtalkos_core.rlib
+# ----------------------------------------------------------------------------
+# PACKAGE METADATA
+# ----------------------------------------------------------------------------
+# Metadata helps contributors understand the crate’s purpose, ownership,
+# license, and repository location. "publish = false" ensures this crate
+# cannot be accidentally released to crates.io.
+# ----------------------------------------------------------------------------
+description = "TalkOS Core: inference router, IPC system, memory, and OS logic."
+license = "Apache-2.0"
+repository = "https://github.com/D-Langstraat/talkos"
+readme = "README.md"
+publish = false
+keywords = ["talkos", "ipc", "inference", "voice", "ai"]
+categories = ["command-line-utilities", "os", "ai"]
+
+# ----------------------------------------------------------------------------
+# FEATURES
+# ----------------------------------------------------------------------------
+# Explicit empty default features keep the crate predictable as new optional
+# components are added later in development.
+# ----------------------------------------------------------------------------
+[features]
+default = []
+
+# ----------------------------------------------------------------------------
+# LIBRARY TARGET
+# ----------------------------------------------------------------------------
+# The library target exposes the main modules used by other parts of TalkOS.
+# This includes the inference router, memory subsystem, and IPC stack.
+# ----------------------------------------------------------------------------
 [lib]
 name = "talkos_core"
 path = "src/lib.rs"
 
-# The core also contains a daemon binary (main.rs)
+# ----------------------------------------------------------------------------
+# BINARY TARGET
+# ----------------------------------------------------------------------------
+# The core daemon binary initializes memory, sets up skills, creates the
+# inference router, and launches the IPC bus.
+# ----------------------------------------------------------------------------
 [[bin]]
 name = "talkos-core"
 path = "src/main.rs"
 
-# -------------------------------------------------------------
-# Dependencies
-# -------------------------------------------------------------
+# ============================================================================
+# DEPENDENCIES
+# ============================================================================
+
 [dependencies]
-# Inherit shared workspace dependencies
+
+# ----------------------------------------------------------------------------
+# WORKSPACE-SHARED DEPENDENCIES
+# ----------------------------------------------------------------------------
+# These versions are inherited from the workspace root, ensuring consistency
+# across all TalkOS crates.
+# ----------------------------------------------------------------------------
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 chrono = { workspace = true }
-
-
-# Local dependencies needed for the SQLite-backed memory engine
-rusqlite = { version = "0.31", features = ["bundled"] }
-dirs = "5"
 meval.workspace = true
 uuid.workspace = true
+
+# ----------------------------------------------------------------------------
+# LOCAL CRATE-SPECIFIC DEPENDENCIES
+# ----------------------------------------------------------------------------
+# rusqlite (bundled) ensures reliable SQLite support on all platforms.
+# dirs is used for safe cross-platform directory resolution.
+# ----------------------------------------------------------------------------
+rusqlite = { version = "0.31", features = ["bundled"] }
+dirs = "5.0"
+
+# END OF FILE

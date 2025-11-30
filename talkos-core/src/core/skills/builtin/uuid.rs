@@ -1,24 +1,27 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/uuid.rs
-// Skill: system.uuid
+// Module: Built-in Skill - system.uuid (v3.2)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Generates a UUID v4 (random). This is useful for:
-//   - request identifiers
-//   - conversation IDs
-//   - workflow or session tracking
-//   - log correlation across subsystems
+// Generates a UUID v4 (random) using the `uuid` crate.
 //
-// The skill returns:
-//   - "uuid": a freshly generated UUID v4 as a string
+// Typical uses:
+//   * request identifiers
+//   * conversation/session IDs
+//   * workflow correlation
+//   * diagnostic labels
 //
-// This example shows a minimal, deterministic, side-effect-free skill.
+// Behavior:
+//   * No arguments required
+//   * Always returns a freshly generated UUID v4 as a string
+//   * Pure, deterministic API surface (no panics)
 // ============================================================================
 
-use crate::core::skills::skill::{SkillBackend, SkillResult};
 use serde_json::{json, Value};
 use uuid::Uuid;
+
+use crate::core::skills::skill::{SkillBackend, SkillResult};
 
 // ----------------------------------------------------------------------------
 // Skill Implementation
@@ -27,24 +30,20 @@ use uuid::Uuid;
 pub struct UuidSkill;
 
 impl SkillBackend for UuidSkill {
-    /// Unique identifier for this skill.
     fn id(&self) -> &'static str {
         "system.uuid"
     }
 
-    /// Execute the skill.
-    /// Args are ignored because UUID generation does not require input.
     fn execute(&self, _args: Value) -> SkillResult {
+        // Generate UUID v4 (random per spec).
         let id = Uuid::new_v4().to_string();
 
-        // Build a SkillResult manually (SkillResult::ok does not exist).
-        SkillResult {
-            success: true,
-            message: "Generated UUID.".to_string(),
-            data: json!({
+        SkillResult::ok(
+            "UUID generated.",
+            json!({
                 "uuid": id
             }),
-        }
+        )
     }
 }
 

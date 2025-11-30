@@ -1,33 +1,44 @@
 // ============================================================================
-// File: talkos-core/src/core/skills/builtin/system_help.rs
-// Module: Builtin Skill - system.help (Dynamic Skill List)
+// File: talkos-core/src/core/skills/builtin/help.rs
+// Module: Built-in Skill - system.help (v3)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Provides a human-readable index of all registered skills in the system.
-// Pulls data directly from the SkillRegistry at runtime, ensuring the help
-// output always reflects the current environment.
+// Provides a structured capability overview of all registered skills.
+// This skill reads the SkillRegistry at runtime and returns:
 //
-// Input:
-//   • none
+//   • list of skill ids
+//   • descriptions from metadata (if available)
+//   • example natural-language phrases
 //
-// Output:
-//   • success: true
-//   • message: "Skill index generated."
-//   • data: JSON array of skill identifiers
+// The output is clean JSON so the shell, UI layers, and future LLM prompts
+// can build a rich "help" interface.
 // ============================================================================
+
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::core::skills::registry::SkillRegistry;
 use crate::core::skills::skill::{SkillBackend, SkillResult};
+use crate::core::skills::registry::SkillRegistry;
+use crate::core::skills::metadata::SkillLibrary;
 
 // ----------------------------------------------------------------------------
-// Skill Implementation
+// HelpSkill
+// ----------------------------------------------------------------------------
+// NOTE:
+//   This skill depends on a reference to SkillRegistry so it can return
+//   accurate information about all loaded skills.
 // ----------------------------------------------------------------------------
 
 pub struct HelpSkill {
-    pub registry: std::sync::Arc<SkillRegistry>,
+    pub registry: Arc<SkillRegistry>,
+}
+
+impl HelpSkill {
+    pub fn new(registry: Arc<SkillRegistry>) -> Self {
+        Self { registry }
+    }
 }
 
 impl SkillBackend for HelpSkill {
@@ -36,15 +47,35 @@ impl SkillBackend for HelpSkill {
     }
 
     fn execute(&self, _args: Value) -> SkillResult {
-        let skill_ids = self.registry.list_all();
+        // We gather runtime skill IDs from the registry.
+        let ids = self.registry.list_all();
 
-        SkillResult {
-            success: true,
-            message: "Skill index generated.".to_string(),
-            data: json!({
-                "skills": skill_ids
-            }),
+        // We also gather metadata from the static library.
+        let meta = SkillLibrary::builtin();
+
+        // Build a structured list combining runtime ids + metadata.
+        let mut entries = Vec::new();
+
+        for spec in meta.specs {
+            if ids.iter().any(|id| id == spec.id) {
+                entries.push(json!({
+                    "id": spec.id,
+                    "description": spec.description,
+                    "sample_phrases": spec.sample_phrases,
+                    "arg_schema": spec.arg_schema
+                }));
+            }
         }
+
+        let payload = json!({
+            "skills_loaded": ids,
+            "skills_detailed": entries
+        });
+
+        SkillResult::ok(
+            "TalkOS capabilities overview",
+            payload
+        )
     }
 }
 

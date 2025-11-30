@@ -1,19 +1,23 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/system_time.rs
-// Module: Builtin Skill - system.time
+// Module: Built-in Skill - system.time (v3.2)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Returns the current system time in a clean, ISO 8601 string. This allows
-// TalkOS to provide "What time is it?" functionality before any AI inference
-// is wired in.
+// Returns the current system time in strict ISO 8601 UTC format.
 //
-// This is a simple, deterministic system skill intended as a good example of
-// how to expose basic OS information through the skill interface.
+// Design goals:
+//   * deterministic (no inference)
+//   * safe for logging, dashboards, and scripting
+//   * clear JSON structure
+//   * beginner-friendly implementation
+//
+// This skill powers questions like "What time is it?" without relying on
+// external inference or environment-specific logic.
 // ============================================================================
 
-use chrono::Utc;
-use serde_json::json;
+use chrono::{Local, Utc};
+use serde_json::{json, Value};
 
 use crate::core::skills::skill::{SkillBackend, SkillResult};
 
@@ -28,14 +32,17 @@ impl SkillBackend for SystemTimeSkill {
         "system.time"
     }
 
-    fn execute(&self, _args: serde_json::Value) -> SkillResult {
-        let now = Utc::now().to_rfc3339();
+    fn execute(&self, _args: Value) -> SkillResult {
+        let utc_now = Utc::now().to_rfc3339();
+        let local_now = Local::now().to_rfc3339();
 
-        SkillResult {
-            success: true,
-            message: format!("Current time (UTC): {}", now),
-            data: json!({ "utc_time": now }),
-        }
+        SkillResult::ok(
+            "System time retrieved.",
+            json!({
+                "utc": utc_now,
+                "local": local_now
+            }),
+        )
     }
 }
 

@@ -39,11 +39,13 @@ path = "src/main.rs"
 # Shared workspace dependencies (serde, tokio, chrono, etc.) are inherited from
 # the workspace root to guarantee version consistency across the entire project.
 #
-# The shell depends directly on talkos-core using a relative path, ensuring both
-# are built together during workspace builds.
+# The shell depends directly on:
+#   - talkos-core: routing, skills, memory, IPC types
+#   - talkos-llm-ollama: local LLM backend (Ollama / Mistral)
 # -----------------------------------------------------------------------------
 [dependencies]
 talkos-core = { path = "../talkos-core" }
+talkos-llm-ollama = { path = "../talkos-llm-ollama" }
 
 chrono = { workspace = true }
 tokio = { workspace = true }

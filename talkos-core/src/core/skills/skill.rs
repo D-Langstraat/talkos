@@ -1,15 +1,23 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/skill.rs
-// Module: Core Skill Traits + Result Types
+// Module: Core Skill Traits + Result Types (v3)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
 // Defines the core interfaces and data structures used by all TalkOS skills.
 //
-//   • SkillBackend: every skill implements this trait
-//   • SkillResult : standardized return structure for all skill executions
+// Provides:
+//   • SkillBackend    - trait implemented by every skill
+//   • SkillResult     - unified structured response
 //
-// Every builtin skill and every future dynamic skill must use these types.
+// Design goals:
+//   • deterministic
+//   • stable
+//   • safe (panic-isolated at registry layer)
+//   • predictable JSON structure
+//   • beginner-friendly for contributors
+//
+// Every builtin skill and all future skills must use these interfaces.
 // ============================================================================
 
 use serde::{Deserialize, Serialize};
@@ -18,35 +26,53 @@ use serde_json::Value;
 // ----------------------------------------------------------------------------
 // SkillBackend Trait
 // ----------------------------------------------------------------------------
-// A skill is a small unit of capability, such as:
+// A SkillBackend represents a single unit of capability.
 //
-//   system.echo        -> echo text
-//   system.help        -> list all skills
-//   system.calc        -> evaluate math
+// Skills receive structured JSON arguments and return a SkillResult.
+// No async, no panics, no I/O at this layer.
 //
-// Each skill receives structured JSON input and returns a SkillResult.
+// The SkillRegistry performs:
+//   • panic catch_unwind
+//   • lookup
+//   • initialization hook calls
+//
+// Skills remain pure, synchronous, and predictable.
 // ----------------------------------------------------------------------------
 
 pub trait SkillBackend: Send + Sync {
-    /// Unique identifier for the skill, e.g. "system.echo".
+    /// Unique, static identifier such as:
+    ///   "system.help"
+    ///   "user.weather"
+    ///   "system.open_app"
     fn id(&self) -> &'static str;
 
-    /// Execute the skill with JSON arguments.
+    /// Optional initialization hook.
+    ///
+    /// Called once when the SkillRegistry is initialized.
+    /// Must not panic. Default implementation does nothing.
+    fn init(&self) {
+        // Default no-op
+    }
+
+    /// Execute the skill with structured JSON arguments.
+    ///
+    /// This function must never panic (but the registry will guard against it
+    /// using catch_unwind for defensive stability).
     fn execute(&self, args: Value) -> SkillResult;
 }
 
 // ----------------------------------------------------------------------------
-// SkillResult Struct
+// SkillResult
 // ----------------------------------------------------------------------------
-// Encapsulates the outcome of a skill call.
+// A standardized structure representing the outcome of a skill call.
 //
 // Fields:
-//   success  -> true or false
-//   message  -> human-readable summary
-//   data     -> optional structured JSON payload
+//   success -> whether the skill completed successfully
+//   message -> human-readable summary
+//   data    -> structured payload (JSON object or null)
 //
-// Helper constructors `ok()` and `error()` make it easy to return consistent
-// results across all skills.
+// This consistent shape makes skills easy to inspect, debug, serialize,
+// and pass between layers inside TalkOS.
 // ----------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,14 +83,14 @@ pub struct SkillResult {
 }
 
 // ----------------------------------------------------------------------------
-// SkillResult Helpers (Protocol C)
+// SkillResult Helpers
 // ----------------------------------------------------------------------------
-// These convenience constructors reduce boilerplate and produce clean,
-// predictable results in every skill.
+// These helper constructors avoid boilerplate and create consistent,
+// Protocol-C-safe results across all skills.
 // ----------------------------------------------------------------------------
 
 impl SkillResult {
-    /// Create a success result with message + JSON payload.
+    /// Create a success result with human-readable message and JSON data.
     pub fn ok<M: Into<String>>(message: M, data: Value) -> Self {
         SkillResult {
             success: true,
@@ -73,10 +99,19 @@ impl SkillResult {
         }
     }
 
-    /// Create an error result with message and null payload.
+    /// Create an error result with a message and null data.
     pub fn error<M: Into<String>>(message: M) -> Self {
         SkillResult {
             success: false,
+            message: message.into(),
+            data: Value::Null,
+        }
+    }
+
+    /// Convenience: success without any data payload.
+    pub fn ok_simple<M: Into<String>>(message: M) -> Self {
+        SkillResult {
+            success: true,
             message: message.into(),
             data: Value::Null,
         }

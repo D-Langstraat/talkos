@@ -13,11 +13,26 @@
 //   - Voice pipeline dev commands (stubbed backends only)
 //
 // This shell exists only for early dev and debugging. It is not a final UI.
+//
+// LLM INTEGRATION NOTE
+// --------------------
+// When the router falls back to an InferenceCall, this shell now:
+//
+//   - Builds a concrete LlmRequest
+//   - Shows a debug preview of that request
+//   - Sends it to the Ollama-backed LLM client (talkos-llm-ollama crate)
+//   - Prints the returned text and basic timing metrics
+//
+// Flow:
+//   InferenceRouter -> InferenceCall -> LlmRequest -> OllamaClient -> LlmResponse
+//
+// This keeps the LLM wiring explicit and localized to the shell binary.
 // ============================================================================
 
 use std::io::{self, Write};
 use std::sync::Arc;
 
+use talkos_core::core::ai_router::{LlmClient, LlmRequest};
 use talkos_core::core::inference_router::{InferenceRouter, RouteDecision};
 use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::speech_pipeline::SpeechPipeline;
@@ -28,7 +43,6 @@ use talkos_core::core::voice_input::StubVoiceInputBackend;
 use talkos_core::core::skills::registry::SkillRegistry;
 
 use talkos_core::core::skills::builtin::echo::EchoSkill;
-use talkos_core::core::skills::builtin::help::HelpSkill;
 use talkos_core::core::skills::builtin::open_app::OpenAppSkill;
 use talkos_core::core::skills::builtin::sys_info::SysInfoSkill;
 
@@ -39,7 +53,6 @@ use talkos_core::core::skills::builtin::system_memory_dump::MemoryDumpSkill;
 use talkos_core::core::skills::builtin::system_weather::WeatherSkill;
 
 use talkos_core::core::skills::builtin::math_eval::MathEvalSkill;
-use talkos_core::core::skills::builtin::time_now::TimeNowSkill;
 use talkos_core::core::skills::builtin::uuid::UuidSkill;
 
 use talkos_core::interprocess_communication::bus::IpcBus;
@@ -47,10 +60,10 @@ use talkos_core::interprocess_communication::messages::{
     CoreToShellMessage, IpcMessage, IpcMeta, ShellToCoreMessage,
 };
 
+use talkos_llm_ollama::OllamaClient;
+
 // ============================================================================
-// Lightweight Logging Utilities (Protocol C)
-// ----------------------------------------------------------------------------
-// Provides small, readable logs consistent with Core output style.
+// Lightweight Logging Utilities
 // ============================================================================
 
 fn timestamp() -> String {
@@ -77,7 +90,8 @@ fn log_debug(msg: &str) {
 // ============================================================================
 // Core -> Shell Output Handler
 // ----------------------------------------------------------------------------
-// Prints routed decisions, memory responses, and error messages.
+// Used for non-routing messages (memory responses, logs, errors).
+// RouteResult with skills is handled inline in main so we can execute skills.
 // ============================================================================
 
 fn handle_core_message(msg: CoreToShellMessage) {
@@ -169,8 +183,6 @@ fn handle_core_message(msg: CoreToShellMessage) {
 
 // ============================================================================
 // Voice Path Output Handler
-// ----------------------------------------------------------------------------
-// Similar to text routing, but invoked only through SpeechPipeline.
 // ============================================================================
 
 fn handle_voice_route_decision(decision: RouteDecision) {
@@ -205,16 +217,34 @@ fn handle_voice_route_decision(decision: RouteDecision) {
 }
 
 // ============================================================================
-// Shell Entrypoint
+// LLM Request Helpers
 // ----------------------------------------------------------------------------
-// Wires together:
-//   - MemoryCache
-//   - SkillRegistry (with ALL builtins)
-//   - InferenceRouter instances
-//   - SpeechPipeline (stub)
-//   - IpcBus
-//
-// Then enters a REPL.
+// build_llm_request: construct the LlmRequest object from routing metadata.
+// preview_llm_request: pretty-print the request for debugging.
+// ============================================================================
+
+fn build_llm_request(request_id: &str, conversation_id: &str, prompt: &str) -> LlmRequest {
+    LlmRequest {
+        request_id: request_id.to_string(),
+        conversation_id: conversation_id.to_string(),
+        model: None,
+        prompt: prompt.to_string(),
+        max_tokens: None,
+        temperature: None,
+        top_p: None,
+        stop_sequences: Vec::new(),
+        stream: false,
+    }
+}
+
+fn preview_llm_request(req: &LlmRequest) {
+    println!("--- LLM Request Preview ---");
+    println!("{:#?}", req);
+    println!("---------------------------");
+}
+
+// ============================================================================
+// Shell Entrypoint
 // ============================================================================
 
 fn main() {
@@ -223,24 +253,27 @@ fn main() {
     let memory = MemoryCache::new().expect("Failed to initialize TalkOS memory");
 
     // ------------------------------------------------------------------------
-    // Register ALL built-in skills
+    // Register ALL built-in skills (MUST match Core IDs exactly)
     // ------------------------------------------------------------------------
     let mut skills = SkillRegistry::new();
 
-    skills.register("system.echo", Arc::new(EchoSkill));
-    skills.register("system.help", Arc::new(HelpSkill));
-    skills.register("system.open_app", Arc::new(OpenAppSkill));
-    skills.register("system.sys_info", Arc::new(SysInfoSkill));
+    skills.register("echo", Arc::new(EchoSkill));
+    skills.register("open_app", Arc::new(OpenAppSkill));
+    skills.register("sys_info", Arc::new(SysInfoSkill));
 
-    skills.register("system.time", Arc::new(SystemTimeSkill));
-    skills.register("system.list_dir", Arc::new(ListDirSkill));
-    skills.register("system.calc", Arc::new(CalcSkill));
-    skills.register("system.memory_dump", Arc::new(MemoryDumpSkill { memory: memory.clone() }));
-    skills.register("system.weather", Arc::new(WeatherSkill));
+    skills.register("system_time", Arc::new(SystemTimeSkill));
+    skills.register("list_dir", Arc::new(ListDirSkill));
+    skills.register("calc", Arc::new(CalcSkill));
+    skills.register(
+        "memory_dump",
+        Arc::new(MemoryDumpSkill {
+            memory: memory.clone(),
+        }),
+    );
+    skills.register("weather", Arc::new(WeatherSkill));
 
-    skills.register("system.math_eval", Arc::new(MathEvalSkill));
-    skills.register("system.time_now", Arc::new(TimeNowSkill));
-    skills.register("system.uuid", Arc::new(UuidSkill));
+    skills.register("math_eval", Arc::new(MathEvalSkill));
+    skills.register("uuid", Arc::new(UuidSkill));
 
     let skills = Arc::new(skills);
 
@@ -260,6 +293,12 @@ fn main() {
     );
 
     // ------------------------------------------------------------------------
+    // LLM Client (Ollama-backed)
+    // ------------------------------------------------------------------------
+    let llm_client = OllamaClient::new("mistral");
+    log_info("Initialized Ollama LLM client with model 'mistral'.");
+
+    // ------------------------------------------------------------------------
     // IPC Bus
     // ------------------------------------------------------------------------
     let mut bus = IpcBus::new();
@@ -269,7 +308,7 @@ fn main() {
 
     log_info("Interactive shell ready. Try:");
     log_info("  /skill list");
-    log_info("  /skill system.echo hello world");
+    log_info("  /skill echo hello world");
     log_info("  /voice on");
 
     // ------------------------------------------------------------------------
@@ -291,9 +330,7 @@ fn main() {
             continue;
         }
 
-        if trimmed.eq_ignore_ascii_case("exit")
-            || trimmed.eq_ignore_ascii_case("quit")
-        {
+        if trimmed.eq_ignore_ascii_case("exit") || trimmed.eq_ignore_ascii_case("quit") {
             log_info("Exiting TalkOS Shell.");
             break;
         }
@@ -304,7 +341,6 @@ fn main() {
         if trimmed.starts_with('/') {
             let cmd = trimmed.to_lowercase();
 
-            // /skill list
             if trimmed == "/skill list" {
                 println!();
                 println!("=== Registered Skills ===");
@@ -316,7 +352,6 @@ fn main() {
                 continue;
             }
 
-            // /skill <id> <args?>
             if trimmed.starts_with("/skill ") {
                 let rest = trimmed.trim_start_matches("/skill").trim();
 
@@ -344,9 +379,6 @@ fn main() {
                 continue;
             }
 
-            // ----------------------------------------------------------------
-            // Voice Pipeline Commands
-            // ----------------------------------------------------------------
             match cmd.as_str() {
                 "/voice on" => {
                     if speech_pipeline.is_running() {
@@ -359,7 +391,6 @@ fn main() {
                         }
                     }
                 }
-
                 "/voice off" => {
                     if !speech_pipeline.is_running() {
                         log_warn("Voice pipeline not running.");
@@ -371,7 +402,6 @@ fn main() {
                         }
                     }
                 }
-
                 "/voice status" => {
                     if speech_pipeline.is_running() {
                         log_info("Voice pipeline status: RUNNING");
@@ -379,7 +409,6 @@ fn main() {
                         log_info("Voice pipeline status: STOPPED");
                     }
                 }
-
                 _ => log_warn("Unknown command. Try '/skill list' or '/voice on'."),
             }
 
@@ -398,7 +427,7 @@ fn main() {
         ));
 
         let msg = ShellToCoreMessage::UserText {
-            request_id,
+            request_id: request_id.clone(),
             conversation_id: conversation_id.clone(),
             text: trimmed.to_string(),
             meta: Some(IpcMeta {
@@ -424,7 +453,101 @@ fn main() {
         log_info("Received Core -> Shell response.");
 
         match response {
-            IpcMessage::CoreToShell(core_msg) => handle_core_message(core_msg),
+            IpcMessage::CoreToShell(CoreToShellMessage::RouteResult {
+                request_id,
+                conversation_id,
+                decision,
+                meta: _meta,
+            }) => {
+                // First, show the routing decision (same style as handle_core_message)
+                println!();
+                println!("=== Route Result ===");
+                println!("request_id:      {}", request_id);
+                println!("conversation_id: {}", conversation_id);
+
+                match &decision {
+                    RouteDecision::SkillCall(skill) => {
+                        println!("decision:        SkillCall");
+                        println!("  skill_id:      {}", skill.skill_id);
+                        println!("  args:          {}", skill.args);
+                    }
+                    RouteDecision::InferenceCall(inf) => {
+                        println!("decision:        InferenceCall");
+                        println!("  mode:          {:?}", inf.mode);
+                        println!("  prompt:        {}", inf.prompt);
+
+                        // Build the LlmRequest, preview it, then call Ollama.
+                        let llm_request =
+                            build_llm_request(&request_id, &conversation_id, &inf.prompt);
+
+                        preview_llm_request(&llm_request);
+
+                        log_info("Calling Ollama LLM via talkos-llm-ollama...");
+
+                        match llm_client.generate(llm_request) {
+                            Ok(llm_response) => {
+                                println!("--- LLM Response (Ollama) ---");
+                                println!("model_used:      {}", llm_response.model_used);
+                                println!("text:            {}", llm_response.text);
+                                if let Some(d) = llm_response.total_duration_ms {
+                                    println!("total_duration:  {} ms", d);
+                                }
+                                if let Some(d) = llm_response.load_duration_ms {
+                                    println!("load_duration:   {} ms", d);
+                                }
+                                if let Some(d) = llm_response.eval_duration_ms {
+                                    println!("eval_duration:   {} ms", d);
+                                }
+                                if let Some(count) = llm_response.eval_count {
+                                    println!("eval_count:      {}", count);
+                                }
+                                println!("-----------------------------");
+                                println!();
+                            }
+                            Err(err) => {
+                                println!("--- LLM Error (Ollama) ---");
+                                println!("error:           {:?}", err);
+                                println!("--------------------------");
+                                println!();
+                            }
+                        }
+                    }
+                    RouteDecision::Unclear {
+                        reason,
+                        suggested_followup,
+                    } => {
+                        println!("decision:        Unclear");
+                        println!("  reason:        {}", reason);
+                        if let Some(fu) = suggested_followup {
+                            println!("  suggestion:    {}", fu);
+                        }
+                    }
+                }
+
+                println!("====================");
+                println!();
+
+                // If the router decided on a SkillCall, execute it here.
+                if let RouteDecision::SkillCall(skill) = decision {
+                    log_info(&format!("Executing routed skill '{}'...", skill.skill_id));
+
+                    let result = router.execute_skill(&skill.skill_id, skill.args.clone());
+
+                    println!("=== Skill Execution (routed) ===");
+                    println!("skill_id:      {}", skill.skill_id);
+                    println!("success:       {}", result.success);
+                    println!("message:       {}", result.message);
+                    println!("data:          {}", result.data);
+                    println!("================================");
+                    println!();
+                }
+            }
+
+            IpcMessage::CoreToShell(core_msg) => {
+                // Fallback for memory responses, log events, errors, etc.
+                handle_core_message(core_msg);
+            }
+
             other => log_error(&format!("Unexpected IPC direction: {:?}", other)),
         }
     }
@@ -432,6 +555,4 @@ fn main() {
     log_info("TalkOS Shell shut down cleanly.");
 }
 
-// ============================================================================
 // END OF FILE
-// ============================================================================

@@ -1,20 +1,21 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/system_memory_dump.rs
-// Module: Builtin Skill - system.memory_dump (Sorted Output)
+// Module: Built-in Skill - system.memory_dump (v3.2)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Provides a developer-facing diagnostic dump of TalkOS memory.
+// Provides a deterministic, developer-facing diagnostic dump of TalkOS memory.
 //
-// This skill outputs:
-//   • Sorted KV entries (alphabetical by key)
-//   • Sorted episodic events (chronological by timestamp)
-//   • Fully structured JSON for external tools (shell, dashboards)
+// Outputs:
+//   • Sorted key/value entries (alphabetical by key)
+//   • Sorted episodic events (chronological, oldest → newest)
+//   • Fully structured JSON for shells, dashboards, or logs
 //
-// Notes:
-//   • Uses MemoryCache APIs directly (no string sorting).
-//   • Sorting is done on typed Rust structures for correctness.
-//   • Output is Protocol C-friendly and easy to inspect.
+// Design rules:
+//   • No panics — all failures return structured SkillResult::error()
+//   • No inference — strictly deterministic
+//   • Fully JSON-serializable output
+//   • Beginner-friendly Protocol-C comments
 // ============================================================================
 
 use serde_json::{json, Value};
@@ -23,7 +24,7 @@ use crate::core::memory::{EpisodicEvent, MemoryCache};
 use crate::core::skills::skill::{SkillBackend, SkillResult};
 
 // ----------------------------------------------------------------------------
-// Skill Implementation
+// Skill Definition
 // ----------------------------------------------------------------------------
 
 pub struct MemoryDumpSkill {
@@ -37,52 +38,63 @@ impl SkillBackend for MemoryDumpSkill {
 
     fn execute(&self, _args: Value) -> SkillResult {
         // -------------------------------------------------------------
-        // Retrieve KV entries
+        // Retrieve KV store
         // -------------------------------------------------------------
-        let kv_entries = match self.memory.all_kv() {
-            Ok(map) => map,
+        let kv_map = match self.memory.all_kv() {
+            Ok(v) => v,
             Err(err) => {
                 return SkillResult::error(format!(
-                    "Failed to retrieve KV entries: {}",
+                    "Unable to load KV memory: {}",
                     err
                 ));
             }
         };
 
-        // Convert HashMap → Vec<(String, String)> for sorting
-        let mut kv_sorted: Vec<(String, String)> = kv_entries.into_iter().collect();
+        // Convert HashMap -> Vec<JSON> with explicit fields
+        let mut kv_list: Vec<Value> = kv_map
+            .into_iter()
+            .map(|(key, value)| {
+                json!({
+                    "key": key,
+                    "value": value
+                })
+            })
+            .collect();
 
-        // Alphabetical sort by key
-        kv_sorted.sort_by(|a, b| a.0.cmp(&b.0));
+        // Alphabetical by key
+        kv_list.sort_by(|a, b| {
+            a["key"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(b["key"].as_str().unwrap_or(""))
+        });
 
         // -------------------------------------------------------------
-        // Retrieve episodic events (structured)
+        // Retrieve episodic memory
         // -------------------------------------------------------------
         let mut events: Vec<EpisodicEvent> = match self.memory.recent_events(10_000) {
             Ok(list) => list,
             Err(err) => {
                 return SkillResult::error(format!(
-                    "Failed to retrieve episodic events: {}",
+                    "Unable to load episodic events: {}",
                     err
                 ));
             }
         };
 
-        // -------------------------------------------------------------
-        // Sort events by timestamp
-        // -------------------------------------------------------------
+        // Chronological ascending
         events.sort_by(|a, b| a.timestamp_utc.cmp(&b.timestamp_utc));
 
-        // Convert events → JSON array
+        // Convert structured events -> JSON array
         let events_json = json!(events);
 
         // -------------------------------------------------------------
-        // Result Structure
+        // Construct final response
         // -------------------------------------------------------------
         SkillResult::ok(
-            "Memory dump complete (sorted).",
+            "Memory dump complete.",
             json!({
-                "kv": kv_sorted,
+                "kv": kv_list,
                 "events": events_json
             }),
         )

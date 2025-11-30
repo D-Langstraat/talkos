@@ -1,32 +1,41 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/registry.rs
-// Module: Skill Registry
+// Module: Skill Registry (v2 - Structured Execution Layer)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
 // The SkillRegistry maps skill identifiers (such as "system.help") to concrete
 // skill implementations wrapped in Arc<dyn SkillBackend>.
 //
-// This allows TalkOS to:
-//   • look up a skill by id
-//   • execute any skill deterministically
-//   • list all registered skills for diagnostics or help
+// This enables TalkOS to:
 //
-// The registry remains static for the lifetime of the Core daemon;
-// it performs no async tasks, IO, or dynamic loading. All callers
-// share an Arc<SkillRegistry> safely.
+//   • resolve any skill by id
+//   • execute skills deterministically
+//   • provide structured failures
+//   • remain fully thread-safe via Arc<SkillRegistry>
+//
+// The registry is intentionally simple. It never performs:
+//   • async work
+//   • file IO
+//   • network calls
+//   • dynamic code loading
+//
+// All skill logic is contained inside SkillBackend implementations.
 // ============================================================================
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::skill::{SkillBackend, SkillResult};
 use serde_json::Value;
+use super::skill::{SkillBackend, SkillResult};
 
 // ----------------------------------------------------------------------------
 // SkillRegistry
 // ----------------------------------------------------------------------------
-// Maps skill_id -> Arc<dyn SkillBackend>.
+// Internal structure:
+//   skills: HashMap<skill_id, Arc<dyn SkillBackend>>
+//
+// The registry is created once and then shared immutably through Arc<SkillRegistry>.
 // ----------------------------------------------------------------------------
 
 pub struct SkillRegistry {
@@ -34,37 +43,75 @@ pub struct SkillRegistry {
 }
 
 impl SkillRegistry {
-    /// Create an empty skill registry.
+    // ------------------------------------------------------------------------
+    // Create an empty registry
+    // ------------------------------------------------------------------------
     pub fn new() -> Self {
         Self {
             skills: HashMap::new(),
         }
     }
 
-    /// Register a skill implementation.
-    ///
-    /// Example:
-    ///     registry.register("system.echo", Arc::new(EchoSkill));
+    // ------------------------------------------------------------------------
+    // Register a skill implementation
+    // ------------------------------------------------------------------------
+    //
+    // Example:
+    //     registry.register("system.help", Arc::new(HelpSkill));
+    //
+    // If the id already exists, the new backend replaces the old one.
+    // This behavior is intentional to allow testing overrides.
+    // ------------------------------------------------------------------------
     pub fn register(&mut self, id: &str, backend: Arc<dyn SkillBackend>) {
         self.skills.insert(id.to_string(), backend);
     }
 
-    /// Return an alphabetically sorted list of all skill identifiers.
+    // ------------------------------------------------------------------------
+    // List all skills (alphabetical)
+    // ------------------------------------------------------------------------
+    //
+    // Returns a Vec<String> containing all registered skill ids.
+    // Useful for debugging, help menus, and semantic introspection.
+    // ------------------------------------------------------------------------
     pub fn list_all(&self) -> Vec<String> {
         let mut ids: Vec<String> = self.skills.keys().cloned().collect();
         ids.sort();
         ids
     }
 
-    /// Execute a skill by id.
-    /// Returns a structured SkillResult.
-    ///
-    /// If the skill is not found, a standard failure result is returned.
+    // ------------------------------------------------------------------------
+    // Execute a skill by id
+    // ------------------------------------------------------------------------
+    //
+    // Input:
+    //   id   - skill identifier ("system.open_app", ...)
+    //   args - JSON arguments (already validated by router)
+    //
+    // Output:
+    //   SkillResult - structured response (success or error)
+    //
+    // Behavior:
+    //   • Missing skill → structured error
+    //   • Found skill → delegate directly to backend.execute(args)
+    //
+    // This function does not attempt to catch panics; skills are expected
+    // to behave safely and return SkillResult::error on failure.
+// ------------------------------------------------------------------------
     pub fn execute(&self, id: &str, args: Value) -> SkillResult {
         match self.skills.get(id) {
             Some(skill) => skill.execute(args),
             None => SkillResult::error(format!("Skill not found: {}", id)),
         }
+    }
+
+    // ------------------------------------------------------------------------
+    // Check whether a skill exists
+    // ------------------------------------------------------------------------
+    //
+    // Useful for diagnostics tools, future introspection, or preflight checks.
+    // ------------------------------------------------------------------------
+    pub fn contains(&self, id: &str) -> bool {
+        self.skills.contains_key(id)
     }
 }
 

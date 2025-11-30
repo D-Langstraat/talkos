@@ -1,38 +1,37 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/system_list_dir.rs
-// Module: Builtin Skill - system.list_dir
+// Module: Built-in Skill - system.list_dir (v3.1)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Lists files and directories inside a given path, returning detailed metadata.
+// Enumerates files and directories at a given filesystem path.
 //
 // Features:
-//   • file + directory entries
-//   • absolute paths
-//   • file size (for files only)
-//   • modified timestamp (RFC 3339)
-//   • optional recursion via args["recursive"] = true
+//   * file + directory entries
+//   * canonical absolute paths
+//   * size for files
+//   * RFC 3339 modified timestamps
+//   * optional recursion (args["recursive"] = true)
+//   * protection against symlink loops
 //
-// Inputs:
-//   • args["path"]   : explicit path
-//   • args["raw"]    : fallback (from /skill interface)
-//   • args["recursive"] : boolean (default false)
-//
-// Example calls:
-//   /skill system.list_dir C:/Users
-//   /skill system.list_dir {"path": ".", "recursive": true}
+// Supported args:
+//   * args["path"]       : explicit path string
+//   * args["raw"]        : alternate input path
+//   * args["recursive"]  : boolean (default false)
 // ============================================================================
 
+use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
-use serde_json::{json, Value};
+use std::path::Path;
+
 use chrono::{DateTime, Local};
+use serde_json::{json, Value};
 
 use crate::core::skills::skill::{SkillBackend, SkillResult};
 
-// ----------------------------------------------------------------------------
-// Helper: fetch metadata for a single entry
-// ----------------------------------------------------------------------------
+// ============================================================================
+// Helper: metadata for a single filesystem entry
+// ============================================================================
 
 fn entry_metadata(path: &Path) -> Value {
     let name = path
@@ -48,9 +47,8 @@ fn entry_metadata(path: &Path) -> Value {
 
     let metadata = fs::metadata(path);
 
-    // Defaults
     let mut kind = "unknown";
-    let mut size: u64 = 0;
+    let mut size = 0_u64;
     let mut modified = "unknown".to_string();
 
     if let Ok(md) = metadata {
@@ -76,35 +74,47 @@ fn entry_metadata(path: &Path) -> Value {
     })
 }
 
+// ============================================================================
+// Recursive directory walk (loop-safe)
 // ----------------------------------------------------------------------------
-// Recursive directory walk
-// ----------------------------------------------------------------------------
+// Uses visited set of canonical paths to avoid infinite loops caused by
+// symlinks or unusual directory structures.
+// ============================================================================
 
-fn walk_recursive(root: &Path, out: &mut Vec<Value>) {
-    if !root.exists() {
+fn walk_recursive(root: &Path, out: &mut Vec<Value>, visited: &mut HashSet<String>) {
+    let canonical = match root.canonicalize() {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+
+    let canon_str = canonical.to_string_lossy().to_string();
+
+    // Skip already-visited nodes (symlink loop protection)
+    if visited.contains(&canon_str) {
         return;
     }
+    visited.insert(canon_str);
 
-    let read = fs::read_dir(root);
-    if read.is_err() {
-        return;
-    }
+    let read = match fs::read_dir(&canonical) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
 
-    for entry in read.unwrap() {
-        if let Ok(entry) = entry {
+    for entry_res in read {
+        if let Ok(entry) = entry_res {
             let path = entry.path();
             out.push(entry_metadata(&path));
 
             if path.is_dir() {
-                walk_recursive(&path, out);
+                walk_recursive(&path, out, visited);
             }
         }
     }
 }
 
-// ----------------------------------------------------------------------------
+// ============================================================================
 // Skill Implementation
-// ----------------------------------------------------------------------------
+// ============================================================================
 
 pub struct ListDirSkill;
 
@@ -114,9 +124,7 @@ impl SkillBackend for ListDirSkill {
     }
 
     fn execute(&self, args: Value) -> SkillResult {
-        // -------------------------------------------------------------
-        // Extract path (args["path"] or args["raw"])
-        // -------------------------------------------------------------
+        // Extract path string
         let path_str = args
             .get("path")
             .and_then(|v| v.as_str())
@@ -135,59 +143,51 @@ impl SkillBackend for ListDirSkill {
             return SkillResult::error(format!("Path does not exist: {}", path_str));
         }
 
-        // -------------------------------------------------------------
-        // Recursive flag
-        // -------------------------------------------------------------
+        // Recursive mode
         let recursive = args
             .get("recursive")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
+        // Collect entries
         let mut entries: Vec<Value> = Vec::new();
 
-        // -------------------------------------------------------------
-        // Directory walk: recursive or flat
-        // -------------------------------------------------------------
         if recursive {
-            walk_recursive(root, &mut entries);
+            let mut visited: HashSet<String> = HashSet::new();
+            walk_recursive(root, &mut entries, &mut visited);
         } else {
-            let read = fs::read_dir(root);
-            if let Err(err) = read {
-                return SkillResult::error(format!("Failed to read directory: {}", err));
-            }
+            let read = match fs::read_dir(root) {
+                Ok(r) => r,
+                Err(err) => {
+                    return SkillResult::error(format!("Failed to read directory: {}", err));
+                }
+            };
 
-            for entry_res in read.unwrap() {
+            for entry_res in read {
                 if let Ok(entry) = entry_res {
-                    let path = entry.path();
-                    entries.push(entry_metadata(&path));
+                    entries.push(entry_metadata(&entry.path()));
                 }
             }
         }
 
-        // -------------------------------------------------------------
-        // Sort results alphabetically by name
-        // -------------------------------------------------------------
+        // Order alphabetically by name
         entries.sort_by(|a, b| {
-            a["name"]
-                .as_str()
-                .unwrap_or("")
-                .cmp(b["name"].as_str().unwrap_or(""))
+            a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or(""))
         });
 
-        // -------------------------------------------------------------
-        // Return final structured response
-        // -------------------------------------------------------------
+        let data = json!({
+            "path": path_str,
+            "recursive": recursive,
+            "entries": entries
+        });
+
         SkillResult::ok(
-            format!(
-                "Directory listing for {}{}",
-                path_str,
-                if recursive { " (recursive)" } else { "" }
-            ),
-            json!({
-                "path": path_str,
-                "recursive": recursive,
-                "entries": entries
-            }),
+            if recursive {
+                "Directory listing (recursive)."
+            } else {
+                "Directory listing."
+            },
+            data,
         )
     }
 }

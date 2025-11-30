@@ -1,61 +1,56 @@
 # ============================================================================
-# File: Cargo.toml
+# File: ./Cargo.toml (TalkOS workspace root)
 # Module: TalkOS Workspace Definition
 # ----------------------------------------------------------------------------
 # PURPOSE
-# --------
-# This file defines the top-level TalkOS Cargo workspace.
-#
-# All crates inside this workspace inherit:
+# ----------------------------------------------------------------------------
+# This file defines the top-level Cargo workspace for the TalkOS project.
+# Every Rust crate inside TalkOS inherits:
 #   - shared dependency versions
-#   - Rust edition defaults
-#   - unified tooling (serde, tokio, chrono, etc.)
+#   - common Rust edition settings
+#   - consistent toolchain requirements
 #
-# Keeping everything centralized ensures consistency across
-# talkos-core, talkos-shell, and future subsystems (skills runtime,
-# daemon, OS services, etc.).
+# This ensures that talkos-core, talkos-shell, and all future subsystems
+# behave predictably and remain aligned under one unified configuration.
 #
-# NOTES
-# -----
-# resolver = "2" enables modern Cargo dependency behavior.
-# rust-version ensures consistent compilation across machines.
+# The workspace.package section is used to define metadata that applies
+# to ALL crates in the workspace, including enforcing a minimum Rust
+# toolchain version across the entire project.
 # ============================================================================
 
 [workspace]
 resolver = "2"
 
-# All crates that belong to the TalkOS workspace.
+# All primary crates that make up the TalkOS system.
 members = [
     "talkos-core",
     "talkos-shell",
+    "talkos-llm-ollama",
 ]
 
-# Enforce a minimum Rust version so that contributors always build the
-# project under compatible compiler assumptions. This protects us from
-# subtle version drift.
+# ----------------------------------------------------------------------------
+# WORKSPACE PACKAGE METADATA (MODERN CARGO FEATURE)
+# ----------------------------------------------------------------------------
+# The rust-version key ensures every crate in TalkOS requires at least this
+# version of the compiler. This prevents version drift and guarantees
+# consistent behavior across machines.
+# ----------------------------------------------------------------------------
+[workspace.package]
 rust-version = "1.81"
 
 # ============================================================================
 # Workspace-Wide Shared Dependencies
 # ----------------------------------------------------------------------------
-# Any crate can reference these using:
+# Any crate in the workspace can reference these using:
 #
 #     dep_name = { workspace = true }
 #
-# Benefits:
-#   - a single version of every library across all TalkOS crates
-#   - zero mismatch issues
-#   - easy upgrades (only change here)
-#   - consistent runtime behavior across subsystems
-#
-# These crates are chosen because TalkOS uses:
-#   - serde / serde_json for structured data exchange
-#   - tokio for async subsystems (future networking, voice IO, IPC)
-#   - chrono for timestamps and time utilities
-#   - meval for math evaluation skill
-#   - uuid for system.uuid skill
+# This ensures:
+#   - a single version of each dependency
+#   - zero mismatch across crates
+#   - unified upgrade paths
+#   - predictable runtime behavior
 # ============================================================================
-
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

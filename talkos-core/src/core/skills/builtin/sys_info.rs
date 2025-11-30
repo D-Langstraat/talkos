@@ -1,16 +1,30 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/sys_info.rs
-// Module: Built-in Skill - system.info
+// Module: Built-in Skill - system.info (v3)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Returns basic system information (stub for now). Later this will include
-// OS name, kernel version, memory usage, and device facts.
+// Returns basic system information. This is a deterministic, safe,
+// dependency-free stub intended to provide a unified format for real
+// hardware and OS introspection in later TalkOS releases.
+//
+// Future expansion will include:
+//   * kernel version
+//   * memory usage
+//   * CPU model / core count
+//   * platform (Linux, Windows, Mac)
+//   * uptime
+//
+// This placeholder keeps the JSON schema stable while allowing the
+// implementation to evolve over time.
 // ============================================================================
 
 use crate::core::skills::skill::{SkillBackend, SkillResult};
-use serde_json::json;
-use serde_json::Value;
+use serde_json::{json, Value};
+
+// ----------------------------------------------------------------------------
+// SysInfoSkill
+// ----------------------------------------------------------------------------
 
 pub struct SysInfoSkill;
 
@@ -20,15 +34,23 @@ impl SkillBackend for SysInfoSkill {
     }
 
     fn execute(&self, _args: Value) -> SkillResult {
-        SkillResult {
-            success: true,
-            message: "system info stub".to_string(),
-            data: json!({
-                "os": "TalkOS dev environment",
+        // Stub values. All fields are intentionally static for now.
+        // They will be replaced by real OS detection in later versions.
+        let data = json!({
+            "talkos": {
+                "edition": "dev",
                 "version": "0.1.0",
-                "notes": "sys info skill is in stub mode"
-            }),
-        }
+                "status": "alpha"
+            },
+            "platform": {
+                "os_family": "unknown_stub",
+                "kernel": "unknown_stub",
+                "cpu_arch": "unknown_stub"
+            },
+            "notes": "system.info is running in stub mode; real introspection coming later"
+        });
+
+        SkillResult::ok("System information (stub)", data)
     }
 }
 
