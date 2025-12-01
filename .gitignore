@@ -1,56 +1,53 @@
 # ============================================================
-# TALKOS PROJECT .GITIGNORE
-# This file keeps build artifacts, caches, logs, and editor 
-# noise OUT of the Git history, ensuring a clean repository.
+# TALKOS PROJECT .GITIGNORE (CLEAN PUBLIC VERSION)
+# Goal: Only track source code + build manifests + LICENSE.
+# Everything else stays local and never hits Git history.
 # ============================================================
 
 
 # ------------------------------------------------------------
-# OS-LEVEL JUNK FILES
-# These are created automatically by Windows/macOS and do not
-# belong in source control.
+# 1) DEFAULT: IGNORE EVERYTHING
 # ------------------------------------------------------------
-.DS_Store
-Thumbs.db
-ehthumbs.db
-Icon?
+# Start from a deny-all posture, then explicitly allow what is
+# essential for building and understanding the codebase.
+*
+!*/
 
 
 # ------------------------------------------------------------
-# RUST BUILD OUTPUT
-# Rust writes all compilation outputs into /target.
-# It can grow to hundreds of MB. Never commit it.
+# 2) ALWAYS KEEP THESE FILES
+# ------------------------------------------------------------
+!.gitignore
+!LICENSE          # Apache 2.0 license file
+
+# Rust source + manifests
+!**/*.rs
+!**/Cargo.toml
+
+# Python source + manifests (skills runtime, tools)
+!**/*.py
+!**/pyproject.toml
+!**/requirements*.txt
+
+# (Optional) If you ever decide you want a README, uncomment:
+# !README.md
+# !**/README.md
+
+
+# ------------------------------------------------------------
+# 3) RUST BUILD OUTPUT (DOCUMENTED, BUT ALREADY COVERED)
 # ------------------------------------------------------------
 /target
 **/target/
 
 
 # ------------------------------------------------------------
-# CARGO LOCK FILE
-# For most Rust *library* or *workspace* projects (like TalkOS),
-# Cargo.lock should NOT be committed because dependencies differ
-# per system. Binary apps commit it, libraries do not.
-# ------------------------------------------------------------
-**/Cargo.lock
-
-
-# ------------------------------------------------------------
-# PYTHON BYTECODE + CACHE
-# Python automatically compiles code into .pyc files inside 
-# __pycache__. These files change frequently and do not belong
-# in version control.
+# 4) PYTHON BYTECODE + BUILD ARTEFACTS
 # ------------------------------------------------------------
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
-
-
-# ------------------------------------------------------------
-# PYTHON BUILD ARTIFACTS ("EGGS" AND OTHERS)
-# These appear when Python packages are built or installed.
-# They are generated files and should never be tracked.
-# ------------------------------------------------------------
 *.egg
 *.egg-info/
 .eggs/
@@ -60,9 +57,7 @@ build/
 
 
 # ------------------------------------------------------------
-# PYTHON VIRTUAL ENVIRONMENTS
-# These environments contain installed dependencies and should
-# be recreated by each developer locally.
+# 5) PYTHON VIRTUAL ENVIRONMENTS
 # ------------------------------------------------------------
 .env/
 .venv/
@@ -73,17 +68,13 @@ env*/
 
 
 # ------------------------------------------------------------
-# NODE / JAVASCRIPT TOOLS (FUTURE-PROOFING)
-# If TalkOS ever adds a UI or web dashboard, node_modules will 
-# appear — this folder can be gigantic and must be ignored.
+# 6) NODE / JAVASCRIPT TOOLS (FUTURE-PROOFING)
 # ------------------------------------------------------------
 node_modules/
 
 
 # ------------------------------------------------------------
-# LOGS + TEMPORARY FILES
-# These do not belong in your Git history; they change often 
-# and add noise.
+# 7) LOGS + TEMPORARY FILES
 # ------------------------------------------------------------
 *.log
 logs/
@@ -98,14 +89,17 @@ temp/
 
 
 # ------------------------------------------------------------
-# EDITOR NOISE (VS CODE)
-# VS Code stores local workspace data in .vscode. We keep 
-# settings.json so contributors share formatting/linting rules,
-# but ignore everything else.
+# 8) EDITOR / OS NOISE
 # ------------------------------------------------------------
-.vscode/*
-!.vscode/settings.json
-!.vscode/extensions.json
+# VS Code, JetBrains, OS metadata, etc.
+.vscode/
+.idea/
+*.code-workspace
+
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Icon?
 
 # Local history + swap files
 .history/
@@ -114,8 +108,7 @@ temp/
 
 
 # ------------------------------------------------------------
-# MISC BACKUPS + PATCH FILES
-# Sometimes tools generate backups or rejected patches. Ignore.
+# 9) MISC BACKUPS + PATCH FILES
 # ------------------------------------------------------------
 *.patch
 *.diff
