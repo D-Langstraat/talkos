@@ -13,13 +13,13 @@
 //   4. When adding or removing a built-in skill, update this file.
 //
 // This version reflects the current TalkOS layout:
-//   • help.rs has been replaced with system_help.rs
+//   • help.rs lists all available skills
+//   • math_eval.rs has been removed (merged into system_calc.rs)
 //   • time_now.rs has been removed
 // ============================================================================
 
 // Core debugging and utility skills
 pub mod echo;
-pub mod system_help;
 pub mod open_app;
 pub mod sys_info;
 
@@ -29,9 +29,9 @@ pub mod system_list_dir;
 pub mod system_calc;
 pub mod system_memory_dump;
 pub mod system_weather;
+pub mod help;
 
 // User-oriented or extended builtin skills
-pub mod math_eval;
 pub mod uuid;
 
 // ============================================================================

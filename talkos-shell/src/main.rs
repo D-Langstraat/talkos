@@ -52,8 +52,8 @@ use talkos_core::core::skills::builtin::system_calc::CalcSkill;
 use talkos_core::core::skills::builtin::system_memory_dump::MemoryDumpSkill;
 use talkos_core::core::skills::builtin::system_weather::WeatherSkill;
 
-use talkos_core::core::skills::builtin::math_eval::MathEvalSkill;
 use talkos_core::core::skills::builtin::uuid::UuidSkill;
+use talkos_core::core::skills::builtin::help::HelpSkill;
 
 use talkos_core::interprocess_communication::bus::IpcBus;
 use talkos_core::interprocess_communication::messages::{
@@ -272,8 +272,8 @@ fn main() {
     );
     skills.register("weather", Arc::new(WeatherSkill));
 
-    skills.register("math_eval", Arc::new(MathEvalSkill));
     skills.register("uuid", Arc::new(UuidSkill));
+    skills.register("help", Arc::new(HelpSkill));
 
     let skills = Arc::new(skills);
 
@@ -527,22 +527,73 @@ fn main() {
                 println!("====================");
                 println!();
 
-                // If the router decided on a SkillCall, execute it here.
-                if let RouteDecision::SkillCall(skill) = decision {
-                    log_info(&format!("Executing routed skill '{}'...", skill.skill_id));
+                // ============================================================================
+// Skill Execution with LLM Fallback Logic
+// ============================================================================
+// This code replaces the skill execution section in talkos-shell/src/main.rs
+// (around line 348-357 in the RouteResult handler)
+// ============================================================================
 
-                    let result = router.execute_skill(&skill.skill_id, skill.args.clone());
+if let RouteDecision::SkillCall(skill) = decision {
+    log_info(&format!("Executing routed skill '{}'...", skill.skill_id));
 
-                    println!("=== Skill Execution (routed) ===");
-                    println!("skill_id:      {}", skill.skill_id);
-                    println!("success:       {}", result.success);
-                    println!("message:       {}", result.message);
-                    println!("data:          {}", result.data);
-                    println!("================================");
-                    println!();
+    let result = router.execute_skill(&skill.skill_id, skill.args.clone());
+
+    println!("=== Skill Execution (routed) ===");
+    println!("skill_id:      {}", skill.skill_id);
+    println!("success:       {}", result.success);
+    println!("message:       {}", result.message);
+    println!("data:          {}", result.data);
+    println!("================================");
+    println!();
+    
+    // ========================================================================
+    // LLM Fallback Logic
+    // ========================================================================
+    // If the skill failed to execute successfully, fall back to LLM.
+    // This handles cases where the router was confident it should be a skill
+    // (e.g., "what's the square root of 2 plus 2" looks like math)
+    // but the skill couldn't actually parse or handle it.
+    //
+    // The LLM gets the ORIGINAL user text, not the skill's error message.
+    // ========================================================================
+    if !result.success {
+        log_warn(&format!(
+            "Skill '{}' failed to execute. Attempting LLM fallback...",
+            skill.skill_id
+        ));
+
+        // Build LLM request with the original user input
+        // Note: `trimmed` is the original user text from earlier in the loop
+        let llm_request = build_llm_request(&request_id, &conversation_id, trimmed);
+
+        preview_llm_request(&llm_request);
+
+        log_info("Calling Ollama LLM for fallback resolution...");
+
+        match llm_client.generate(llm_request) {
+            Ok(llm_response) => {
+                println!("--- LLM Fallback Response ---");
+                println!("model_used:      {}", llm_response.model_used);
+                println!("text:            {}", llm_response.text);
+                if let Some(d) = llm_response.total_duration_ms {
+                    println!("total_duration:  {} ms", d);
                 }
+                println!("-----------------------------");
+                println!();
+                log_info("LLM fallback succeeded.");
             }
-
+            Err(err) => {
+                println!("--- LLM Fallback Failed ---");
+                println!("error:           {:?}", err);
+                println!("---------------------------");
+                println!();
+                log_error("Both skill execution and LLM fallback failed.");
+            }
+        }
+    }
+}
+    }   
             IpcMessage::CoreToShell(core_msg) => {
                 // Fallback for memory responses, log events, errors, etc.
                 handle_core_message(core_msg);

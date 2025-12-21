@@ -33,7 +33,7 @@ pub struct CalcSkill;
 
 impl SkillBackend for CalcSkill {
     fn id(&self) -> &'static str {
-        "system.calc"
+        "calc"
     }
 
     fn execute(&self, args: Value) -> SkillResult {

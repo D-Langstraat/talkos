@@ -40,6 +40,47 @@ use crate::interprocess_communication::messages::{
 };
 
 // ============================================================================
+// Helper Functions
+// ============================================================================
+
+/// Detects if text looks like a math problem or calculation request.
+fn is_likely_math_expression(text: &str) -> bool {
+    let lower = text.trim().to_lowercase();
+    
+    // Math command words
+    if lower.starts_with("calc")
+        || lower.starts_with("calculate")
+        || lower.starts_with("compute")
+        || lower.starts_with("evaluate")
+        || lower.starts_with("solve")
+    {
+        return true;
+    }
+    
+    // Math operator symbols
+    let has_symbol_operator = text.contains('+') 
+        || text.contains('-') 
+        || text.contains('*') 
+        || text.contains('/') 
+        || text.contains('^')
+        || text.contains('%')
+        || text.contains('=');
+    
+    // Math operator words
+    let has_word_operator = lower.contains(" plus ")
+        || lower.contains(" minus ")
+        || lower.contains(" times ")
+        || lower.contains(" multiply")
+        || lower.contains(" divided ")
+        || lower.contains(" divide ")
+        || lower.contains(" over ")
+        || lower.contains(" squared")
+        || lower.contains(" cubed");
+    
+    has_symbol_operator || has_word_operator
+}
+
+// ============================================================================
 // Routing Output Types
 // ============================================================================
 
@@ -314,6 +355,15 @@ impl InferenceRouter {
     // ------------------------------------------------------------------------
 
     fn match_skill_from_text(&self, raw_text: &str, lower: &str) -> Option<SkillCall> {
+        // Math expressions: catches ANYTHING that looks like math
+        if is_likely_math_expression(raw_text) {
+            return Some(SkillCall {
+                skill_id: "calc".to_string(),
+                args: serde_json::json!({ "expr": raw_text }),
+                semantic: None,
+            });
+        }
+
         // echo: "echo hello world"
         if lower.starts_with("echo ") {
             let msg = raw_text[5..].trim().to_string();
@@ -348,8 +398,9 @@ impl InferenceRouter {
             || lower.contains("show files")
             || lower.contains("list directory")
             || lower.contains("list dir")
+            || lower.contains("directory")
+            || lower.contains("dir")
         {
-            // For now, default to current working directory.
             return Some(SkillCall {
                 skill_id: "list_dir".to_string(),
                 args: serde_json::json!({ "path": "." }),
@@ -371,33 +422,8 @@ impl InferenceRouter {
             });
         }
 
-        // calc: "calc 2+2", "calculate 3 * 7", "what is 2+2"
-        if lower.starts_with("calc ")
-            || lower.starts_with("calculate ")
-            || lower.starts_with("what is ")
-        {
-            let expr = if lower.starts_with("calc ") {
-                raw_text[5..].trim()
-            } else if lower.starts_with("calculate ") {
-                raw_text[10..].trim()
-            } else if lower.starts_with("what is ") {
-                raw_text[8..].trim()
-            } else {
-                ""
-            };
-
-            if !expr.is_empty() {
-                return Some(SkillCall {
-                    skill_id: "calc".to_string(),
-                    args: serde_json::json!({ "expression": expr }),
-                    semantic: None,
-                });
-            }
-        }
-
         // weather: any phrase mentioning "weather"
         if lower.contains("weather") {
-            // Basic behavior: pass the whole utterance as location query context.
             return Some(SkillCall {
                 skill_id: "weather".to_string(),
                 args: serde_json::json!({ "query": raw_text }),
@@ -406,11 +432,16 @@ impl InferenceRouter {
         }
 
         // uuid: "generate uuid", "new uuid", "make a uuid"
-        if (lower.contains("uuid") || lower.contains("unique id"))
-            && (lower.contains("generate")
-                || lower.contains("new")
-                || lower.contains("make")
-                || lower.contains("create"))
+        if lower == "uuid" 
+    || lower == "unique id"
+    || (lower.contains("uuid") && (lower.contains("generate")
+        || lower.contains("new")
+        || lower.contains("make")
+        || lower.contains("create")))
+    || (lower.contains("unique id") && (lower.contains("generate")
+        || lower.contains("new")
+        || lower.contains("make")
+        || lower.contains("create")))
         {
             return Some(SkillCall {
                 skill_id: "uuid".to_string(),
@@ -428,28 +459,18 @@ impl InferenceRouter {
             });
         }
 
-        // math_eval: keep this for explicit users
-        if lower.starts_with("math ")
-            || lower.starts_with("evaluate ")
-            || lower.starts_with("eval ")
+        // help: "help", "show skills", "what can you do"
+        if lower == "help" 
+            || lower.contains("what can you do")
+            || lower.contains("show skills")
+            || lower.contains("list skills")
+            || lower.contains("available skills")
         {
-            let expr = if lower.starts_with("math ") {
-                raw_text[5..].trim()
-            } else if lower.starts_with("evaluate ") {
-                raw_text[9..].trim()
-            } else if lower.starts_with("eval ") {
-                raw_text[5..].trim()
-            } else {
-                ""
-            };
-
-            if !expr.is_empty() {
-                return Some(SkillCall {
-                    skill_id: "math_eval".to_string(),
-                    args: serde_json::json!({ "expression": expr }),
-                    semantic: None,
-                });
-            }
+            return Some(SkillCall {
+                skill_id: "help".to_string(),
+                args: serde_json::json!({}),
+                semantic: None,
+            });
         }
 
         None

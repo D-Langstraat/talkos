@@ -120,7 +120,7 @@ pub struct ListDirSkill;
 
 impl SkillBackend for ListDirSkill {
     fn id(&self) -> &'static str {
-        "system.list_dir"
+        "list_dir"
     }
 
     fn execute(&self, args: Value) -> SkillResult {

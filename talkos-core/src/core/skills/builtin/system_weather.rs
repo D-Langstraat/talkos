@@ -47,7 +47,7 @@ impl SkillBackend for WeatherSkill {
         let location = args
             .get("location")
             .and_then(|v| v.as_str())
-            .unwrap_or("Unknown Location");
+            .unwrap_or("Denver, CO");
 
         let when = args
             .get("when")

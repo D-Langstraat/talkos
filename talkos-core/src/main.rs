@@ -51,8 +51,8 @@ use crate::core::skills::builtin::system_list_dir::ListDirSkill;
 use crate::core::skills::builtin::system_calc::CalcSkill;
 use crate::core::skills::builtin::system_memory_dump::MemoryDumpSkill;
 use crate::core::skills::builtin::system_weather::WeatherSkill;
-use crate::core::skills::builtin::math_eval::MathEvalSkill;
 use crate::core::skills::builtin::uuid::UuidSkill;
+use crate::core::skills::builtin::help::HelpSkill;
 
 use crate::interprocess_communication::bus::IpcBus;
 
@@ -85,8 +85,8 @@ fn main() {
     registry.register("calc", Arc::new(CalcSkill));
     registry.register("memory_dump", Arc::new(MemoryDumpSkill { memory: memory.clone() }));
     registry.register("weather", Arc::new(WeatherSkill));
-    registry.register("math_eval", Arc::new(MathEvalSkill));
     registry.register("uuid", Arc::new(UuidSkill));
+    registry.register("help", Arc::new(HelpSkill));
 
     // Promote registry to shared reference
     let registry = Arc::new(registry);

@@ -4,7 +4,7 @@
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// The SkillRegistry maps skill identifiers (such as "system.help") to concrete
+// The SkillRegistry maps skill identifiers to concrete
 // skill implementations wrapped in Arc<dyn SkillBackend>.
 //
 // This enables TalkOS to:
