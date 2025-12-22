@@ -1,0 +1,62 @@
+name: 🐛 Bug Report
+description: Report something that isn't working as expected.
+title: "[Bug]: "
+labels: ["bug"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time to help improve TalkOS.
+        Please provide as much detail as possible so we can reproduce the issue.
+
+  - type: input
+    id: summary
+    attributes:
+      label: Summary
+      description: A short summary of the bug.
+      placeholder: "Example: Shell fails to send IPC messages to talkos-core."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Step-by-step instructions to recreate the issue.
+      placeholder: |
+        1. Run `cargo run -p talkos-shell`
+        2. Speak command: "Open notes"
+        3. Shell crashes with error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      placeholder: "Describe what you expected to happen."
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual Behavior
+      placeholder: "Describe what actually happened."
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Error Output
+      placeholder: "Paste logs or error messages here."
+      render: shell
+
+  - type: textarea
+    id: system
+    attributes:
+      label: Environment Details
+      placeholder: |
+        OS:
+        Rust version:
+        Python version:
+        Hardware:
+        Branch / Commit:

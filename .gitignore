@@ -29,20 +29,41 @@
 !**/pyproject.toml
 !**/requirements*.txt
 
-# (Optional) If you ever decide you want a README, uncomment:
-# !README.md
-# !**/README.md
+
+# ------------------------------------------------------------
+# 3) DOCUMENTATION & PROJECT FILES
+# ------------------------------------------------------------
+!README.md
+!**/README.md
+!CONTRIBUTING.md
+!CODE_OF_CONDUCT.md
+!CHANGELOG.md
+!docs/**
+!**/*.md
+
+# Configuration files
+!.editorconfig
+!.rustfmt.toml
+!clippy.toml
+
+# GitHub workflows (if you use them)
+!.github/**/*.yml
+!.github/**/*.yaml
+
+# Whisper models directory structure (not the actual .bin files)
+!whisper-models/.gitkeep
+whisper-models/*.bin
 
 
 # ------------------------------------------------------------
-# 3) RUST BUILD OUTPUT (DOCUMENTED, BUT ALREADY COVERED)
+# 4) RUST BUILD OUTPUT (DOCUMENTED, BUT ALREADY COVERED)
 # ------------------------------------------------------------
 /target
 **/target/
 
 
 # ------------------------------------------------------------
-# 4) PYTHON BYTECODE + BUILD ARTEFACTS
+# 5) PYTHON BYTECODE + BUILD ARTEFACTS
 # ------------------------------------------------------------
 __pycache__/
 *.pyc
@@ -57,7 +78,7 @@ build/
 
 
 # ------------------------------------------------------------
-# 5) PYTHON VIRTUAL ENVIRONMENTS
+# 6) PYTHON VIRTUAL ENVIRONMENTS
 # ------------------------------------------------------------
 .env/
 .venv/
@@ -68,13 +89,13 @@ env*/
 
 
 # ------------------------------------------------------------
-# 6) NODE / JAVASCRIPT TOOLS (FUTURE-PROOFING)
+# 7) NODE / JAVASCRIPT TOOLS (FUTURE-PROOFING)
 # ------------------------------------------------------------
 node_modules/
 
 
 # ------------------------------------------------------------
-# 7) LOGS + TEMPORARY FILES
+# 8) LOGS + TEMPORARY FILES
 # ------------------------------------------------------------
 *.log
 logs/
@@ -89,7 +110,7 @@ temp/
 
 
 # ------------------------------------------------------------
-# 8) EDITOR / OS NOISE
+# 9) EDITOR / OS NOISE
 # ------------------------------------------------------------
 # VS Code, JetBrains, OS metadata, etc.
 .vscode/
@@ -108,7 +129,7 @@ Icon?
 
 
 # ------------------------------------------------------------
-# 9) MISC BACKUPS + PATCH FILES
+# 10) MISC BACKUPS + PATCH FILES
 # ------------------------------------------------------------
 *.patch
 *.diff
