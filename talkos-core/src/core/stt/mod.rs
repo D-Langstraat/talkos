@@ -154,7 +154,13 @@ impl SpeechToTextBackend for StubSTTBackend {
     fn is_active(&self) -> bool {
         self.active.load(std::sync::atomic::Ordering::SeqCst)
     }
+    
 }
+// Backend implementations
+pub mod whisper_backend;
+
+// Re-export for convenience
+pub use whisper_backend::WhisperSTTBackend;
 
 // ============================================================================
 // END OF FILE

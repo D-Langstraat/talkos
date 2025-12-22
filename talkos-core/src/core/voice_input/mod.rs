@@ -80,7 +80,7 @@ pub enum VoiceInputError {
 // The callback-based design avoids over-buffering and reduces latency,
 // which is critical for real-time speech recognition.
 //
-pub trait VoiceInputBackend: Send + Sync {
+pub trait VoiceInputBackend {
     /// Start capturing audio from the default microphone.
     ///
     /// The implementation must:
@@ -90,7 +90,7 @@ pub trait VoiceInputBackend: Send + Sync {
     ///   - Invoke the provided callback for each frame
     fn start_capture<F>(&self, on_frame: F) -> Result<(), VoiceInputError>
     where
-        F: Fn(AudioFrame) + Send + 'static;
+        F: Fn(AudioFrame) + Send + Sync + 'static;
 
     /// Stop capturing audio.
     fn stop_capture(&self) -> Result<(), VoiceInputError>;
@@ -128,7 +128,7 @@ impl StubVoiceInputBackend {
 impl VoiceInputBackend for StubVoiceInputBackend {
     fn start_capture<F>(&self, _on_frame: F) -> Result<(), VoiceInputError>
     where
-        F: Fn(AudioFrame) + Send + 'static,
+        F: Fn(AudioFrame) + Send + Sync + 'static,
     {
         self.active.store(true, std::sync::atomic::Ordering::SeqCst);
         // No-op, but system thinks audio is flowing.
@@ -144,6 +144,12 @@ impl VoiceInputBackend for StubVoiceInputBackend {
         self.active.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
+
+// Backend implementations
+pub mod cpal_backend;
+
+// Re-export for convenience
+pub use cpal_backend::CpalAudioBackend;
 
 // ============================================================================
 // END OF FILE

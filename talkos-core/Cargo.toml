@@ -82,6 +82,7 @@ chrono = { workspace = true }
 meval.workspace = true
 uuid.workspace = true
 
+
 # ----------------------------------------------------------------------------
 # LOCAL CRATE-SPECIFIC DEPENDENCIES
 # ----------------------------------------------------------------------------
@@ -90,5 +91,9 @@ uuid.workspace = true
 # ----------------------------------------------------------------------------
 rusqlite = { version = "0.31", features = ["bundled"] }
 dirs = "5.0"
+
+cpal = { workspace = true }
+whisper-rs = { workspace = true }
+rubato = { workspace = true }
 
 # END OF FILE
