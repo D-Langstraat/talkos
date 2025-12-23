@@ -80,13 +80,12 @@ pub struct SkillResult {
     pub success: bool,
     pub message: String,
     pub data: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speech_text: Option<String>,
 }
 
 // ----------------------------------------------------------------------------
 // SkillResult Helpers
-// ----------------------------------------------------------------------------
-// These helper constructors avoid boilerplate and create consistent,
-// Protocol-C-safe results across all skills.
 // ----------------------------------------------------------------------------
 
 impl SkillResult {
@@ -96,6 +95,21 @@ impl SkillResult {
             success: true,
             message: message.into(),
             data,
+            speech_text: None,
+        }
+    }
+
+    /// Create a success result with speech-friendly text for TTS.
+    pub fn ok_with_speech<M: Into<String>, S: Into<String>>(
+        message: M,
+        data: Value,
+        speech: S,
+    ) -> Self {
+        SkillResult {
+            success: true,
+            message: message.into(),
+            data,
+            speech_text: Some(speech.into()),
         }
     }
 
@@ -105,6 +119,7 @@ impl SkillResult {
             success: false,
             message: message.into(),
             data: Value::Null,
+            speech_text: None,
         }
     }
 
@@ -114,6 +129,7 @@ impl SkillResult {
             success: true,
             message: message.into(),
             data: Value::Null,
+            speech_text: None,
         }
     }
 }

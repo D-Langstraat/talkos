@@ -36,8 +36,9 @@ use talkos_core::core::ai_router::{LlmClient, LlmRequest};
 use talkos_core::core::inference_router::{InferenceRouter, RouteDecision};
 use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::speech_pipeline::SpeechPipeline;
-use talkos_core::core::stt::StubSTTBackend;
-use talkos_core::core::voice_input::StubVoiceInputBackend;
+use talkos_core::core::stt::{WhisperSTTBackend, SpeechToTextBackend};
+use talkos_core::core::voice_input::CpalAudioBackend;
+use talkos_core::core::voice_input::cpal_backend::CpalConfig;
 
 // Builtin skills
 use talkos_core::core::skills::registry::SkillRegistry;
@@ -280,22 +281,34 @@ fn main() {
     // ------------------------------------------------------------------------
     // Routers
     // ------------------------------------------------------------------------
-    let router = InferenceRouter::new(memory.clone(), Arc::clone(&skills));
-    let voice_router = InferenceRouter::new(memory, Arc::clone(&skills));
+    let router = Arc::new(InferenceRouter::new(memory.clone(), Arc::clone(&skills)));
 
     // ------------------------------------------------------------------------
-    // Voice Pipeline (stub)
+    // Voice Pipeline
     // ------------------------------------------------------------------------
-    let speech_pipeline = SpeechPipeline::new(
-        StubVoiceInputBackend::new(),
-        StubSTTBackend::new(),
-        voice_router,
-    );
+    // Initialize real audio backend (Blue Snowball: 48kHz stereo)
+let audio_config = CpalConfig {
+    sample_rate: 48000,
+    channels: 2,
+    frame_size: 1440,
+};
+let audio_backend = CpalAudioBackend::new(audio_config)
+    .expect("Failed to initialize microphone");
+
+// Initialize Whisper STT backend
+let whisper_backend = WhisperSTTBackend::with_defaults();
+whisper_backend.initialize()
+    .expect("Failed to initialize Whisper (check whisper-models/ggml-base.en.bin)");
+
+let speech_pipeline = SpeechPipeline::new(
+    audio_backend,
+    whisper_backend,
+);
 
     // ------------------------------------------------------------------------
     // LLM Client (Ollama-backed)
     // ------------------------------------------------------------------------
-    let llm_client = OllamaClient::new("mistral");
+    let llm_client = Arc::new(OllamaClient::new("mistral"));
     log_info("Initialized Ollama LLM client with model 'mistral'.");
 
     // ------------------------------------------------------------------------
@@ -374,6 +387,9 @@ fn main() {
                 println!("success:       {}", result.success);
                 println!("message:       {}", result.message);
                 println!("data:          {}", result.data);
+                if let Some(speech) = &result.speech_text {
+                println!("speech_text:   {}", speech);
+                }           
                 println!("=======================");
                 println!();
                 continue;
@@ -381,16 +397,65 @@ fn main() {
 
             match cmd.as_str() {
                 "/voice on" => {
-                    if speech_pipeline.is_running() {
-                        log_warn("Voice pipeline already running.");
-                    } else {
-                        log_info("Starting voice pipeline...");
-                        match speech_pipeline.start(|d| handle_voice_route_decision(d)) {
-                            Ok(()) => log_info("Voice pipeline started."),
-                            Err(e) => log_error(&format!("Voice start error: {:?}", e)),
+    if speech_pipeline.is_running() {
+        log_warn("Voice pipeline already running.");
+    } else {
+        log_info("Starting voice pipeline...");
+        log_info("Speak your command, then say 'voice off' to execute and stop.");
+        let router_clone = Arc::clone(&router);
+        let llm_client_clone = Arc::clone(&llm_client);
+        
+        match speech_pipeline.start(move |transcribed_text| {
+            println!("\n[VOICE] Transcribed: {}", transcribed_text);
+            
+            // Check for trigger phrase "voice off"
+            let text_lower = transcribed_text.to_lowercase();
+            if text_lower.contains("voice off") {
+                let command_text = text_lower
+                    .replace("voice off", "")
+                    .trim()
+                    .to_string();
+                
+                if !command_text.is_empty() {
+                    println!("[VOICE] Executing command: {}", command_text);
+                    let decision = router_clone.route_text(&command_text);
+                    
+                    match decision {
+                        RouteDecision::SkillCall(skill) => {
+                            let result = router_clone.execute_skill(&skill.skill_id, skill.args);
+                            println!("[VOICE] Skill: {} -> {}", skill.skill_id, result.message);
+                            println!("[VOICE] Result: {}\n", result.data);
+                        }
+                        RouteDecision::InferenceCall(inf) => {
+                            println!("[VOICE] Calling LLM...");
+                            let request = build_llm_request("voice-req", "voice-conv", &inf.prompt);
+                            match llm_client_clone.generate(request) {
+                                Ok(response) => {
+                                    println!("[VOICE] LLM Response: {}\n", response.text);
+                                }
+                                Err(e) => {
+                                    println!("[VOICE] LLM Error: {:?}\n", e);
+                                }
+                            }
+                        }
+                        RouteDecision::Unclear { reason, .. } => {
+                            println!("[VOICE] Unclear: {}\n", reason);
                         }
                     }
                 }
+                
+                println!("[VOICE] Stopping pipeline...\n");
+                return false; // STOP listening
+            } else {
+                println!("[VOICE] Waiting for 'voice off'...\n");
+                return true; // KEEP listening
+            }
+        }) {
+            Ok(()) => log_info("Voice pipeline started and completed."),
+            Err(e) => log_error(&format!("Voice start error: {:?}", e)),
+        }
+    }
+}
                 "/voice off" => {
                     if !speech_pipeline.is_running() {
                         log_warn("Voice pipeline not running.");
@@ -544,6 +609,9 @@ if let RouteDecision::SkillCall(skill) = decision {
     println!("success:       {}", result.success);
     println!("message:       {}", result.message);
     println!("data:          {}", result.data);
+    if let Some(speech) = &result.speech_text {
+    println!("speech_text:   {}", speech);
+    }
     println!("================================");
     println!();
     

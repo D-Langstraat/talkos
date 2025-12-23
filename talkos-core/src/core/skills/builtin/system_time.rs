@@ -16,7 +16,7 @@
 // external inference or environment-specific logic.
 // ============================================================================
 
-use chrono::{Local, Utc};
+use chrono::Local;
 use serde_json::{json, Value};
 
 use crate::core::skills::skill::{SkillBackend, SkillResult};
@@ -33,18 +33,24 @@ impl SkillBackend for SystemTimeSkill {
     }
 
     fn execute(&self, _args: Value) -> SkillResult {
-        let utc_now = Utc::now().to_rfc3339();
-        let local_now = Local::now().to_rfc3339();
+    let local_now = Local::now();
+    
+    // Format for speech: "The time is 7:21 PM"
+    let speech_text = format!(
+        "The time is {}",
+        local_now.format("%I:%M %p")
+    );
 
-        SkillResult::ok(
-            "System time retrieved.",
-            json!({
-                "utc": utc_now,
-                "local": local_now
-            }),
-        )
-    }
+    SkillResult::ok_with_speech(
+        "System time retrieved.",
+        json!({
+            "local": local_now.to_rfc3339()
+        }),
+        speech_text,
+    )
 }
+    }
+
 
 // ============================================================================
 // END OF FILE

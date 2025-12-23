@@ -62,6 +62,7 @@ impl SkillBackend for HelpSkill {
                 "skills": skills,
                 "formatted": skill_list
             }),
+            speech_text: None,
         }
     }
 }

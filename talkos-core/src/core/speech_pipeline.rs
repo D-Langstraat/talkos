@@ -1,24 +1,23 @@
 // ============================================================================
 // File: talkos-core/src/core/speech_pipeline.rs
-// Module: Speech Pipeline (Voice Input → STT → Router)
+// Module: Speech Pipeline (Voice Input → STT → Text)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
 // This module coordinates the flow of data from the microphone (voice input
-// backend) into the speech-to-text (STT) backend and then into the Inference
-// Router.
+// backend) into the speech-to-text (STT) backend.
 //
 // High-level flow:
 //
 //   1. Start capturing audio from the default input device.
 //   2. Stream AudioFrame values into an STT engine.
-//   3. Convert STTResult::Final text into a RouteDecision using InferenceRouter.
-//   4. Emit RouteDecision values via a callback for Shell / daemon handling.
+//   3. Emit transcribed text via callback for routing and execution.
+//   4. Callback returns bool: true to continue, false to stop.
 //
 // The implementation is backend-agnostic. It does not know whether the STT
 // engine is local (e.g., Whisper.cpp) or remote (cloud APIs). It simply
-// connects the voice input + STT layers to the router and exposes a clean,
-// minimal control interface for starting, stopping, and checking status.
+// connects the voice input + STT layers and exposes a clean, minimal control
+// interface for starting, stopping, and checking status.
 // ============================================================================
 
 use std::sync::{
@@ -28,7 +27,6 @@ use std::sync::{
 
 use std::time::SystemTime;
 
-use super::inference_router::{InferenceRouter, RouteDecision};
 use super::stt::{SpeechToTextBackend, STTError, STTResult};
 use super::voice_input::{AudioFrame, VoiceInputBackend, VoiceInputError};
 
@@ -62,14 +60,13 @@ pub enum SpeechPipelineError {
 // The SpeechPipeline type binds together:
 //   - A voice input backend (microphone, audio driver)
 //   - An STT backend (local/remote transcription engine)
-//   - An InferenceRouter instance
-//   - A callback that receives RouteDecision values
+//   - A callback that receives transcribed text strings
 //
 // It is generic over the concrete backend types so different implementations
 // can be swapped in without changing the core logic.
 //
 // NOTE:
-//  - The backends and router are stored inside Arc so they can be safely
+//  - The backends are stored inside Arc so they can be safely
 //    captured in the 'static closures required for streaming callbacks.
 //  - The pipeline itself is lightweight and can be shared across tasks.
 //
@@ -81,7 +78,6 @@ where
 {
     voice_backend: Arc<BIn>,
     stt_backend: Arc<BStt>,
-    router: Arc<InferenceRouter>,
     is_running: AtomicBool,
 }
 
@@ -90,17 +86,16 @@ where
     BIn: VoiceInputBackend + 'static,
     BStt: SpeechToTextBackend + 'static,
 {
-    /// Create a new speech pipeline from the provided backends and router.
+    /// Create a new speech pipeline from the provided backends.
     ///
     /// Typical usage:
-    ///   - Wrap real backends (e.g., ALSA + Whisper) plus a live router
+    ///   - Wrap real backends (e.g., CPAL + Whisper)
     ///   - Or use the stub backends during early development
     #[allow(dead_code)]
-    pub fn new(voice_backend: BIn, stt_backend: BStt, router: InferenceRouter) -> Self {
+    pub fn new(voice_backend: BIn, stt_backend: BStt) -> Self {
         Self {
             voice_backend: Arc::new(voice_backend),
             stt_backend: Arc::new(stt_backend),
-            router: Arc::new(router),
             is_running: AtomicBool::new(false),
         }
     }
@@ -111,17 +106,17 @@ where
     ///   1. Initialize the STT backend.
     ///   2. Start capturing audio from the voice backend.
     ///   3. For each AudioFrame, feed it into the STT engine.
-    ///   4. Convert STTResult::Final text into a RouteDecision via the router.
-    ///   5. Emit each RouteDecision to the caller-provided callback.
+    ///   4. Emit transcribed text strings via the callback.
     ///
-    /// The on_decision callback receives:
-    ///   - RouteDecision values derived from STTResult::Final text.
-    ///   - Partial results are currently ignored here but can later be used
+    /// The on_text callback receives:
+    ///   - Finalized text strings from STTResult::Final
+    ///   - Should return `true` to keep listening, `false` to stop the pipeline
+    ///   - Partial results are currently ignored but can later be used
     ///     for live UI captioning or pre-emptive hints.
     #[allow(dead_code)]
-    pub fn start<F>(&self, on_decision: F) -> Result<(), SpeechPipelineError>
+    pub fn start<F>(&self, on_text: F) -> Result<(), SpeechPipelineError>
     where
-        F: Fn(RouteDecision) + Send + Sync + 'static,
+        F: Fn(String) -> bool + Send + Sync + 'static,
     {
         // Ensure we only start once.
         if self
@@ -137,8 +132,11 @@ where
             .map_err(SpeechPipelineError::Stt)?;
 
         let stt_backend = Arc::clone(&self.stt_backend);
-        let router = Arc::clone(&self.router);
-        let on_decision_arc: Arc<dyn Fn(RouteDecision) + Send + Sync> = Arc::new(on_decision);
+        let on_text_arc: Arc<dyn Fn(String) -> bool + Send + Sync> = Arc::new(on_text);
+        
+        // Create a flag that the callback can set to request stopping
+        let should_continue = Arc::new(AtomicBool::new(true));
+        let should_continue_clone = Arc::clone(&should_continue);
 
         // Prepare a timestamp for debugging or correlation if needed later.
         let _pipeline_start_time: SystemTime = SystemTime::now();
@@ -148,23 +146,34 @@ where
 
         voice_backend
             .start_capture(move |frame: AudioFrame| {
+                // Check if we should stop
+                if !should_continue_clone.load(Ordering::SeqCst) {
+                    return; // Stop processing new frames
+                }
+                
                 let stt_backend = Arc::clone(&stt_backend);
-                let router = Arc::clone(&router);
-                let on_decision_cb = Arc::clone(&on_decision_arc);
+                let on_text_cb = Arc::clone(&on_text_arc);
+                let should_continue_inner = Arc::clone(&should_continue_clone);
 
                 // Feed each frame into the STT engine.
-                // Any error here is ignored for now, but in the future this
-                // is a natural place for logging or telemetry hooks.
                 let _ = stt_backend.feed_audio_frame(frame, move |result: STTResult| {
-                    // Only finalized STT results are routed. Partial results
-                    // can be used later for live UI feedback.
+                    // Only finalized STT results are returned as text
                     if let STTResult::Final { text, .. } = result {
-                        let decision = router.route_speech_text(&text);
-                        on_decision_cb(decision);
+                        // Call callback and check if we should continue
+                        let continue_listening = on_text_cb(text);
+                        if !continue_listening {
+                            should_continue_inner.store(false, Ordering::SeqCst);
+                        }
                     }
                 });
             })
             .map_err(SpeechPipelineError::Voice)?;
+
+        // Wait a moment to allow the stop signal to propagate, then actually stop
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if !should_continue.load(Ordering::SeqCst) {
+            let _ = self.stop();
+        }
 
         Ok(())
     }
