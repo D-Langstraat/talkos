@@ -17,7 +17,8 @@
 //
 // Backend implementations are in separate files:
 //   - espeak_backend.rs (espeak-ng/espeak external binary)
-//   - Future: piper_backend.rs, azure_backend.rs, etc.
+//   - piper_backend.rs (Piper neural TTS)
+//   - Future: azure_backend.rs, google_backend.rs, etc.
 // ============================================================================
 
 // ----------------------------------------------------------------------------
@@ -111,21 +112,40 @@ pub trait TtsBackend: Send + Sync {
 // ----------------------------------------------------------------------------
 
 pub mod espeak_backend;
+pub mod piper_backend;
 
 // Re-export for convenience
 pub use espeak_backend::EspeakTtsBackend;
+pub use piper_backend::PiperTtsBackend;
 
 // ============================================================================
-// FUTURE TTS BACKENDS
+// TTS BACKEND SELECTION GUIDE
 // ============================================================================
-// Additional backends can be added as separate files:
 //
-// • piper_backend.rs - Neural TTS, high quality, offline
-// • azure_backend.rs - Cloud TTS with SSML support
-// • google_backend.rs - Google Cloud TTS
-// • coqui_backend.rs - Local neural TTS
+// Choose the right backend for your needs:
 //
-// Each would implement the TtsBackend trait above and be re-exported here.
+// EspeakTtsBackend:
+//   ✓ Lightweight (~5MB)
+//   ✓ No model files needed
+//   ✓ Very fast
+//   ✓ Cross-platform
+//   ✗ Robotic voice quality
+//   → Best for: Development, testing, minimal installations
+//
+// PiperTtsBackend:
+//   ✓ Natural-sounding (neural TTS)
+//   ✓ Offline (no API)
+//   ✓ Multiple high-quality voices
+//   ✓ Fast CPU inference
+//   ✗ Requires model files (~60-100MB per voice)
+//   ✗ Slightly slower than espeak
+//   → Best for: Production use, better UX, natural conversation
+//
+// Future Backends:
+//   • Azure TTS - Cloud, highest quality, SSML support
+//   • Google Cloud TTS - Cloud, natural voices
+//   • Coqui TTS - Local neural TTS alternative
+//
 // ============================================================================
-
 // END OF FILE
+// ============================================================================

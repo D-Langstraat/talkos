@@ -37,7 +37,7 @@ use talkos_core::core::inference_router::{InferenceRouter, RouteDecision};
 use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::speech_pipeline::SpeechPipeline;
 use talkos_core::core::stt::{WhisperSTTBackend, SpeechToTextBackend};
-use talkos_core::core::tts::{TtsBackend, EspeakTtsBackend}; 
+use talkos_core::core::tts::{TtsBackend, PiperTtsBackend};
 use talkos_core::core::voice_input::CpalAudioBackend;
 use talkos_core::core::voice_input::cpal_backend::CpalConfig;
 
@@ -302,18 +302,20 @@ fn main() {
     // TTS Backend
     // ------------------------------------------------------------------------
     log_info("Initializing TTS engine...");
-    let tts = Arc::new(EspeakTtsBackend::new());
 
-    match tts.initialize() {
-        Ok(()) => log_info("TTS engine initialized successfully (espeak-ng)"),
-        Err(e) => {
-            log_error(&format!("TTS initialization failed: {}", e));
-            log_warn("TTS will be disabled. Install espeak-ng to enable voice output.");
-            log_warn("  Windows: choco install espeak-ng");
-            log_warn("  Linux:   sudo apt install espeak-ng");
-            log_warn("  macOS:   brew install espeak-ng");
-        }
+// Piper configuration
+let piper_exe = r"E:\TalkOSrepo\talkos\piper\piper.exe";
+let piper_model = r"E:\TalkOSrepo\talkos\piper\models\en_US-lessac-low.onnx";
+
+let tts = Arc::new(PiperTtsBackend::new(piper_exe, piper_model));
+
+match tts.initialize() {
+    Ok(()) => log_info("TTS engine initialized successfully (Piper Neural TTS)"),
+    Err(e) => {
+        log_error(&format!("TTS initialization failed: {}", e));
+        log_warn("TTS will be disabled. Check Piper installation.");
     }
+}
 
     // ------------------------------------------------------------------------
     // Voice Pipeline
