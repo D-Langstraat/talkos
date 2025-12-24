@@ -28,7 +28,7 @@ publish = false
 [dependencies]
 # Core library for shared types and the LlmClient / LlmRequest / LlmResponse
 # interface that this crate implements.
-talkos-core = { path = "../talkos-core" }
+talkos-core = { path = "../../talkos-core" }
 
 # HTTP client used to call Ollama's local HTTP API (http://localhost:11434).
 # The "blocking" feature lets us use a simple synchronous API for now.

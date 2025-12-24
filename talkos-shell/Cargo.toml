@@ -45,7 +45,7 @@ path = "src/main.rs"
 # -----------------------------------------------------------------------------
 [dependencies]
 talkos-core = { path = "../talkos-core" }
-talkos-llm-ollama = { path = "../talkos-llm-ollama" }
+talkos-llm-ollama = { path = "../llm/ollama" }
 
 chrono = { workspace = true }
 tokio = { workspace = true }
