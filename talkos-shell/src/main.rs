@@ -304,8 +304,8 @@ fn main() {
     log_info("Initializing TTS engine...");
 
 // Piper configuration
-let piper_exe = r"E:\TalkOSrepo\talkos\piper\piper.exe";
-let piper_model = r"E:\TalkOSrepo\talkos\piper\models\en_US-lessac-low.onnx";
+let piper_exe = r"E:\TalkOSrepo\talkos\models\piper\piper.exe";
+let piper_model = r"E:\TalkOSrepo\talkos\models\piper\en_US-lessac-low.onnx";
 
 let tts = Arc::new(PiperTtsBackend::new(piper_exe, piper_model));
 

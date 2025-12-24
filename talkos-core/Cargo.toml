@@ -22,10 +22,6 @@ edition = "2021"
 # ----------------------------------------------------------------------------
 # PACKAGE METADATA
 # ----------------------------------------------------------------------------
-# Metadata helps contributors understand the crate’s purpose, ownership,
-# license, and repository location. "publish = false" ensures this crate
-# cannot be accidentally released to crates.io.
-# ----------------------------------------------------------------------------
 description = "TalkOS Core: inference router, IPC system, memory, and OS logic."
 license = "Apache-2.0"
 repository = "https://github.com/D-Langstraat/talkos"
@@ -37,17 +33,11 @@ categories = ["command-line-utilities", "os", "ai"]
 # ----------------------------------------------------------------------------
 # FEATURES
 # ----------------------------------------------------------------------------
-# Explicit empty default features keep the crate predictable as new optional
-# components are added later in development.
-# ----------------------------------------------------------------------------
 [features]
 default = []
 
 # ----------------------------------------------------------------------------
 # LIBRARY TARGET
-# ----------------------------------------------------------------------------
-# The library target exposes the main modules used by other parts of TalkOS.
-# This includes the inference router, memory subsystem, and IPC stack.
 # ----------------------------------------------------------------------------
 [lib]
 name = "talkos_core"
@@ -56,9 +46,6 @@ path = "src/lib.rs"
 # ----------------------------------------------------------------------------
 # BINARY TARGET
 # ----------------------------------------------------------------------------
-# The core daemon binary initializes memory, sets up skills, creates the
-# inference router, and launches the IPC bus.
-# ----------------------------------------------------------------------------
 [[bin]]
 name = "talkos-core"
 path = "src/main.rs"
@@ -66,34 +53,35 @@ path = "src/main.rs"
 # ============================================================================
 # DEPENDENCIES
 # ============================================================================
-
 [dependencies]
 
 # ----------------------------------------------------------------------------
-# WORKSPACE-SHARED DEPENDENCIES
+# CORE DEPENDENCIES
 # ----------------------------------------------------------------------------
-# These versions are inherited from the workspace root, ensuring consistency
-# across all TalkOS crates.
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["full"] }
+chrono = { version = "0.4", features = ["clock", "serde"] }
+meval = "0.2"
+uuid = { version = "1", features = ["v4"] }
+
 # ----------------------------------------------------------------------------
-serde = { workspace = true }
-serde_json = { workspace = true }
-tokio = { workspace = true }
-chrono = { workspace = true }
-meval.workspace = true
-uuid.workspace = true
+# VOICE INPUT/OUTPUT
+# ----------------------------------------------------------------------------
+cpal = "0.15"
+whisper-rs = "0.12"
+rubato = "0.15"
+
+# ----------------------------------------------------------------------------
+# WEATHER API + HTTP CLIENT
+# ----------------------------------------------------------------------------
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 
 
 # ----------------------------------------------------------------------------
 # LOCAL CRATE-SPECIFIC DEPENDENCIES
 # ----------------------------------------------------------------------------
-# rusqlite (bundled) ensures reliable SQLite support on all platforms.
-# dirs is used for safe cross-platform directory resolution.
-# ----------------------------------------------------------------------------
 rusqlite = { version = "0.31", features = ["bundled"] }
 dirs = "5.0"
-
-cpal = { workspace = true }
-whisper-rs = { workspace = true }
-rubato = { workspace = true }
 
 # END OF FILE

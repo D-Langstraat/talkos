@@ -123,6 +123,19 @@ impl SkillResult {
         }
     }
 
+    /// Create an error result with speech-friendly text for TTS.
+    pub fn error_with_speech<M: Into<String>, S: Into<String>>(
+        message: M,
+        speech: S,
+    ) -> Self {
+        SkillResult {
+            success: false,
+            message: message.into(),
+            data: Value::Null,
+            speech_text: Some(speech.into()),
+        }
+    }
+
     /// Convenience: success without any data payload.
     pub fn ok_simple<M: Into<String>>(message: M) -> Self {
         SkillResult {

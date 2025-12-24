@@ -58,7 +58,7 @@ pub struct WhisperConfig {
 impl Default for WhisperConfig {
     fn default() -> Self {
         Self {
-            model_path: PathBuf::from("whisper-models/ggml-base.en.bin"),
+            model_path: PathBuf::from("models/whisper/ggml-base.en.bin"),
             language: Some("en".to_string()),
             use_gpu: true,
             n_threads: 4,
@@ -157,7 +157,7 @@ impl WhisperSTTBackend {
         };
         
         let mut config = WhisperConfig::default();
-        config.model_path = PathBuf::from(format!("whisper-models/{}", model_name));
+        config.model_path = PathBuf::from(format!("models/whisper/{}", model_name));
         
         Ok(Self::new(config))
     }
@@ -356,11 +356,11 @@ pub fn download_whisper_model(model_size: &str, english_only: bool) -> Result<Pa
     };
     
     let model_url = format!("{}/{}", base_url, model_name);
-    let model_path = PathBuf::from(format!("whisper-models/{}", model_name));
+    let model_path = PathBuf::from(format!("models/whisper/{}", model_name));
     
     // Create whisper-models directory if it doesn't exist
-    std::fs::create_dir_all("whisper-models")
-        .map_err(|e| format!("Failed to create whisper-models directory: {}", e))?;
+    std::fs::create_dir_all("models/whisper")
+        .map_err(|e| format!("Failed to create models/whisper directory: {}", e))?;
     
     println!("Downloading Whisper model: {}", model_name);
     println!("This may take a few minutes...");
