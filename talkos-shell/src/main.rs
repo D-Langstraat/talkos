@@ -37,6 +37,7 @@ use talkos_core::core::inference_router::{InferenceRouter, RouteDecision};
 use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::speech_pipeline::SpeechPipeline;
 use talkos_core::core::stt::{WhisperSTTBackend, SpeechToTextBackend};
+use talkos_core::core::tts::{TtsBackend, EspeakTtsBackend}; 
 use talkos_core::core::voice_input::CpalAudioBackend;
 use talkos_core::core::voice_input::cpal_backend::CpalConfig;
 
@@ -243,7 +244,21 @@ fn preview_llm_request(req: &LlmRequest) {
     println!("{:#?}", req);
     println!("---------------------------");
 }
+// ============================================================================
+// TTS Helper Function
+// ============================================================================
 
+/// Speak text using TTS if speech_text is present and TTS is initialized.
+fn speak_if_present<T: TtsBackend>(tts: &T, speech_text: &Option<String>) {
+    if let Some(text) = speech_text {
+        if tts.is_initialized() {
+            match tts.speak(text) {
+                Ok(()) => { /* TTS completed successfully */ }
+                Err(e) => log_error(&format!("TTS failed: {}", e)),
+            }
+        }
+    }
+}
 // ============================================================================
 // Shell Entrypoint
 // ============================================================================
@@ -282,6 +297,23 @@ fn main() {
     // Routers
     // ------------------------------------------------------------------------
     let router = Arc::new(InferenceRouter::new(memory.clone(), Arc::clone(&skills)));
+
+    // ------------------------------------------------------------------------
+    // TTS Backend
+    // ------------------------------------------------------------------------
+    log_info("Initializing TTS engine...");
+    let tts = Arc::new(EspeakTtsBackend::new());
+
+    match tts.initialize() {
+        Ok(()) => log_info("TTS engine initialized successfully (espeak-ng)"),
+        Err(e) => {
+            log_error(&format!("TTS initialization failed: {}", e));
+            log_warn("TTS will be disabled. Install espeak-ng to enable voice output.");
+            log_warn("  Windows: choco install espeak-ng");
+            log_warn("  Linux:   sudo apt install espeak-ng");
+            log_warn("  macOS:   brew install espeak-ng");
+        }
+    }
 
     // ------------------------------------------------------------------------
     // Voice Pipeline
@@ -392,6 +424,8 @@ let speech_pipeline = SpeechPipeline::new(
                 }           
                 println!("=======================");
                 println!();
+                // TTS: Speak the result if available
+                speak_if_present(&*tts, &result.speech_text);
                 continue;
             }
 
@@ -404,6 +438,7 @@ let speech_pipeline = SpeechPipeline::new(
         log_info("Speak your command, then say 'voice off' to execute and stop.");
         let router_clone = Arc::clone(&router);
         let llm_client_clone = Arc::clone(&llm_client);
+        let tts_clone = Arc::clone(&tts);  // Clone TTS for the closure
         
         match speech_pipeline.start(move |transcribed_text| {
             println!("\n[VOICE] Transcribed: {}", transcribed_text);
@@ -425,6 +460,8 @@ let speech_pipeline = SpeechPipeline::new(
                             let result = router_clone.execute_skill(&skill.skill_id, skill.args);
                             println!("[VOICE] Skill: {} -> {}", skill.skill_id, result.message);
                             println!("[VOICE] Result: {}\n", result.data);
+                            // TTS: Speak the result in voice mode
+                            speak_if_present(&*tts_clone, &result.speech_text);
                         }
                         RouteDecision::InferenceCall(inf) => {
                             println!("[VOICE] Calling LLM...");
@@ -432,6 +469,13 @@ let speech_pipeline = SpeechPipeline::new(
                             match llm_client_clone.generate(request) {
                                 Ok(response) => {
                                     println!("[VOICE] LLM Response: {}\n", response.text);
+                                    // TTS: Speak LLM response in voice mode
+                                    if tts_clone.is_initialized() {
+                                        match tts_clone.speak(&response.text) {
+                                            Ok(()) => { /* TTS completed */ }
+                                            Err(e) => eprintln!("TTS error: {}", e),
+                                        }
+                                    }
                                 }
                                 Err(e) => {
                                     println!("[VOICE] LLM Error: {:?}\n", e);
@@ -568,6 +612,13 @@ let speech_pipeline = SpeechPipeline::new(
                                 }
                                 println!("-----------------------------");
                                 println!();
+                                // TTS: Speak LLM response
+                                if tts.is_initialized() {
+                                    match tts.speak(&llm_response.text) {
+                                        Ok(()) => { /* TTS completed */ }
+                                        Err(e) => log_error(&format!("TTS failed: {}", e)),
+                                    }
+                                }
                             }
                             Err(err) => {
                                 println!("--- LLM Error (Ollama) ---");
@@ -592,12 +643,10 @@ let speech_pipeline = SpeechPipeline::new(
                 println!("====================");
                 println!();
 
-                // ============================================================================
+// ============================================================================
 // Skill Execution with LLM Fallback Logic
 // ============================================================================
-// This code replaces the skill execution section in talkos-shell/src/main.rs
-// (around line 348-357 in the RouteResult handler)
-// ============================================================================
+
 
 if let RouteDecision::SkillCall(skill) = decision {
     log_info(&format!("Executing routed skill '{}'...", skill.skill_id));
@@ -614,6 +663,8 @@ if let RouteDecision::SkillCall(skill) = decision {
     }
     println!("================================");
     println!();
+    // TTS: Speak the result if available
+    speak_if_present(&*tts, &result.speech_text);
     
     // ========================================================================
     // LLM Fallback Logic
@@ -649,6 +700,13 @@ if let RouteDecision::SkillCall(skill) = decision {
                 }
                 println!("-----------------------------");
                 println!();
+                 // TTS: Speak LLM fallback response
+                if tts.is_initialized() {
+                    match tts.speak(&llm_response.text) {
+                        Ok(()) => { /* TTS completed */ }
+                        Err(e) => log_error(&format!("TTS failed: {}", e)),
+                    }
+                }
                 log_info("LLM fallback succeeded.");
             }
             Err(err) => {

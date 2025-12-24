@@ -1,6 +1,6 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/system_calc.rs
-// Module: Built-in Skill - system.calc (v3)
+// Module: Built-in Skill - system.calc (v4 - TTS ENABLED)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
@@ -15,6 +15,10 @@
 //   * No variables
 //   * No code execution
 //   * Deterministic evaluation only
+//
+// TTS Support:
+//   * Provides speech-friendly result text
+//   * Example: "2 + 2" → "The answer is 4"
 //
 // This provides a stable math engine for TalkOS without depending on
 // inference or external services.
@@ -58,7 +62,15 @@ impl SkillBackend for CalcSkill {
                     "expr": expr_raw,
                     "result": result
                 });
-                SkillResult::ok("Math expression evaluated.", data)
+                
+                // Format result for speech (make it natural)
+                let speech_text = format!("The answer is {}", format_number_for_speech(result));
+                
+                SkillResult::ok_with_speech(
+                    "Math expression evaluated.",
+                    data,
+                    speech_text
+                )
             }
 
             Err(err) => {
@@ -67,6 +79,28 @@ impl SkillBackend for CalcSkill {
             }
         }
     }
+}
+
+// ----------------------------------------------------------------------------
+// Helper: Format numbers for speech
+// ----------------------------------------------------------------------------
+// Makes numbers more natural for TTS:
+//   - 4.0 → "4"
+//   - 3.14159 → "3.14" (rounded to 2 decimals)
+//   - Large numbers kept as-is for now
+// ----------------------------------------------------------------------------
+fn format_number_for_speech(num: f64) -> String {
+    // Check if it's a whole number
+    if num.fract() == 0.0 {
+        return format!("{:.0}", num);
+    }
+    
+    // Round to 2 decimal places for speech clarity
+    let rounded = (num * 100.0).round() / 100.0;
+    
+    // Remove unnecessary trailing zeros
+    let formatted = format!("{:.2}", rounded);
+    formatted.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 // ============================================================================

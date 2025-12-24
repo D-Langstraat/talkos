@@ -1,6 +1,6 @@
 // ============================================================================
 // File: talkos-core/src/core/skills/builtin/sys_info.rs
-// Module: Built-in Skill - system.info (v3)
+// Module: Built-in Skill - system.info (v4 - TTS ENABLED)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
@@ -14,6 +14,10 @@
 //   * CPU model / core count
 //   * platform (Linux, Windows, Mac)
 //   * uptime
+//
+// TTS Support:
+//   * Provides speech-friendly system information
+//   * Example: "TalkOS version 0.1.0, development edition"
 //
 // This placeholder keeps the JSON schema stable while allowing the
 // implementation to evolve over time.
@@ -50,7 +54,10 @@ impl SkillBackend for SysInfoSkill {
             "notes": "system.info is running in stub mode; real introspection coming later"
         });
 
-        SkillResult::ok("System information (stub)", data)
+        // Speech-friendly summary
+        let speech_text = "TalkOS version 0.1.0, development edition, alpha status".to_string();
+
+        SkillResult::ok_with_speech("System information (stub)", data, speech_text)
     }
 }
 

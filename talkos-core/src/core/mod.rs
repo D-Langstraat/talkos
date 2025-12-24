@@ -82,6 +82,14 @@ pub mod voice_input;
 pub mod stt;
 
 // ----------------------------------------------------------------------------
+// Text-to-Speech Backend
+// ----------------------------------------------------------------------------
+// Synthesizes spoken audio from text strings.
+// Provides TtsBackend trait and EspeakTtsBackend implementation.
+// Used for voice responses from skills and LLM results.
+pub mod tts;
+
+// ----------------------------------------------------------------------------
 // Speech Pipeline Coordinator
 // ----------------------------------------------------------------------------
 // Coordinates the flow between:
