@@ -46,6 +46,11 @@
 !.rustfmt.toml
 !clippy.toml
 
+# Environment example files (safe to commit)
+!my.env.example
+!*.env.example
+!.env.example
+
 # GitHub workflows (if you use them)
 !.github/**/*.yml
 !.github/**/*.yaml
@@ -129,8 +134,14 @@ Icon?
 
 
 # ------------------------------------------------------------
-# 10) MISC BACKUPS + PATCH FILES
+# 10) MISC BACKUPS + PATCH FILES + LOCAL SECRETS
 # ------------------------------------------------------------
 *.patch
 *.diff
+
+# Local env files (never commit real secrets)
 .env
+
+# Local engineering scratch file(s)
+.eng
+*.eng

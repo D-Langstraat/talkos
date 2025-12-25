@@ -11,6 +11,7 @@
 //   - IPC message round-trips
 //   - Skill execution via /skill
 //   - Voice pipeline dev commands (stubbed backends only)
+//   - CONVERSATION MEMORY for multi-turn LLM interactions
 //
 // This shell exists only for early dev and debugging. It is not a final UI.
 //
@@ -18,19 +19,32 @@
 // --------------------
 // When the router falls back to an InferenceCall, this shell now:
 //
-//   - Builds a concrete LlmRequest
+//   - Builds a concrete LlmRequest WITH CONVERSATION HISTORY
 //   - Shows a debug preview of that request
 //   - Sends it to the Ollama-backed LLM client (talkos-llm-ollama crate)
+//   - Stores the response in conversation history
 //   - Prints the returned text and basic timing metrics
 //
 // Flow:
-//   InferenceRouter -> InferenceCall -> LlmRequest -> OllamaClient -> LlmResponse
+//   InferenceRouter -> InferenceCall -> LlmRequest (+ history) -> OllamaClient -> LlmResponse
+//
+// CONVERSATION MEMORY
+// -------------------
+// The shell now maintains a conversation history as a vector of (role, message)
+// tuples. This history is formatted into the prompt when calling the LLM,
+// enabling multi-turn conversations where the assistant can reference earlier
+// parts of the dialogue.
+//
+// History structure:
+//   Vec<(String, String)> where first element is role ("user" or "assistant")
+//   and second element is the message content.
 //
 // This keeps the LLM wiring explicit and localized to the shell binary.
 // ============================================================================
 
 use std::io::{self, Write};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::env;
 
 
 use talkos_core::core::ai_router::{LlmClient, LlmRequest};
@@ -65,6 +79,454 @@ use talkos_core::interprocess_communication::messages::{
 };
 
 use talkos_llm_ollama::OllamaClient;
+
+/// Configuration for conversation history token limits
+#[derive(Debug, Clone)]
+pub struct ConversationConfig {
+    /// Maximum tokens to keep in conversation history
+    pub max_context_tokens: usize,
+    /// Number of recent message pairs to always preserve
+    pub min_recent_pairs: usize,
+}
+
+impl Default for ConversationConfig {
+    fn default() -> Self {
+        Self {
+            max_context_tokens: Self::get_max_tokens_from_env(),
+            min_recent_pairs: 3, // Keep at least last 3 exchanges
+        }
+    }
+}
+
+impl ConversationConfig {
+    /// Read max tokens from environment variable, with sensible default
+    fn get_max_tokens_from_env() -> usize {
+        env::var("TALKOS_MAX_CONTEXT_TOKENS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(6000) // Default: 6000 tokens (safe for 8K models)
+    }
+}
+
+/// Conversation history with token management
+#[derive(Clone)]
+pub struct ConversationHistory {
+    messages: Vec<(String, String)>, // (role, message) tuples
+    config: ConversationConfig,
+    last_prune_info: Option<PruneInfo>,
+}
+
+#[derive(Debug, Clone)]
+struct PruneInfo {
+    messages_before: usize,
+    messages_after: usize,
+    tokens_before: usize,
+    tokens_after: usize,
+}
+
+impl ConversationHistory {
+    pub fn new() -> Self {
+        Self::with_config(ConversationConfig::default())
+    }
+
+    pub fn with_config(config: ConversationConfig) -> Self {
+        Self {
+            messages: Vec::new(),
+            config,
+            last_prune_info: None,
+        }
+    }
+
+    /// Estimate token count for text using simple heuristic
+    /// Approximation: ~4 characters per token (conservative for English)
+    fn estimate_tokens(text: &str) -> usize {
+        // Using 4 chars/token is conservative and works well for English
+        // For more accuracy, could integrate tiktoken-rs in the future
+        (text.len() + 3) / 4 // Round up division
+    }
+
+    /// Get total token count of entire conversation
+    pub fn token_count(&self) -> usize {
+        self.messages
+            .iter()
+            .map(|(role, msg)| {
+                let role_tokens = Self::estimate_tokens(role);
+                let msg_tokens = Self::estimate_tokens(msg);
+                // Add 4 tokens for formatting overhead (role prefix, newlines, etc.)
+                role_tokens + msg_tokens + 4
+            })
+            .sum()
+    }
+
+    /// Get token count for a specific message pair (user + assistant)
+    fn pair_token_count(&self, user_idx: usize) -> usize {
+        if user_idx >= self.messages.len() {
+            return 0;
+        }
+
+        let mut count = 0;
+
+        // Count user message
+        let (role, msg) = &self.messages[user_idx];
+        count += Self::estimate_tokens(role) + Self::estimate_tokens(msg) + 4;
+
+        // Count assistant message if it exists
+        if user_idx + 1 < self.messages.len() {
+            let (role, msg) = &self.messages[user_idx + 1];
+            count += Self::estimate_tokens(role) + Self::estimate_tokens(msg) + 4;
+        }
+
+        count
+    }
+
+    /// Check if history needs pruning
+    pub fn needs_pruning(&self) -> bool {
+        self.token_count() > self.config.max_context_tokens
+    }
+
+    /// Prune conversation history to fit within token limit
+    /// Strategy: Keep first message (context) + recent messages, prune middle
+    pub fn prune_to_limit(&mut self) {
+        if !self.needs_pruning() {
+            return;
+        }
+
+        let tokens_before = self.token_count();
+        let messages_before = self.messages.len();
+
+        // Calculate minimum messages to keep (message pairs)
+        let min_messages_to_keep = self.config.min_recent_pairs * 2;
+
+        if self.messages.len() <= min_messages_to_keep {
+            // Too few messages to prune effectively
+            return;
+        }
+
+        // Strategy: Smart pruning that preserves conversation structure
+        // 1. Always keep first message (conversation opener/context)
+        // 2. Always keep last N pairs (recent context)
+        // 3. Remove oldest messages from the middle
+
+        let max_tokens = self.config.max_context_tokens;
+        let mut pruned_messages = Vec::new();
+
+        // Step 1: Try to keep first message if it's not too large
+        let first_msg_tokens = if !self.messages.is_empty() {
+            let (role, msg) = &self.messages[0];
+            Self::estimate_tokens(role) + Self::estimate_tokens(msg) + 4
+        } else {
+            0
+        };
+
+        let keep_first = first_msg_tokens < max_tokens / 10; // Only if < 10% of budget
+
+        if keep_first && !self.messages.is_empty() {
+            pruned_messages.push(self.messages[0].clone());
+        }
+
+        // Step 2: Calculate how many recent pairs we can keep
+        let recent_start_idx = self.messages.len().saturating_sub(min_messages_to_keep);
+        let mut recent_tokens = 0;
+
+        for i in recent_start_idx..self.messages.len() {
+            let (role, msg) = &self.messages[i];
+            recent_tokens += Self::estimate_tokens(role) + Self::estimate_tokens(msg) + 4;
+        }
+
+        // Step 3: Add middle messages if budget allows
+        let remaining_budget = max_tokens
+            .saturating_sub(if keep_first { first_msg_tokens } else { 0 })
+            .saturating_sub(recent_tokens);
+
+        let start_idx = if keep_first { 1 } else { 0 };
+        let end_idx = recent_start_idx;
+
+        if start_idx < end_idx && remaining_budget > 0 {
+            let mut middle_tokens = 0;
+
+            // Add message pairs from the middle until we hit budget
+            // Go backwards to keep more recent middle messages
+            for i in (start_idx..end_idx).rev().step_by(2) {
+                let pair_tokens = self.pair_token_count(i);
+
+                if middle_tokens + pair_tokens <= remaining_budget {
+                    middle_tokens += pair_tokens;
+                } else {
+                    break;
+                }
+            }
+
+            // Now add the messages we can afford, going forward
+            let mut accumulated = 0;
+            for i in (start_idx..end_idx).rev().step_by(2) {
+                let pair_tokens = self.pair_token_count(i);
+
+                if accumulated + pair_tokens <= remaining_budget {
+                    accumulated += pair_tokens;
+                } else {
+                    // Add remaining pairs from this point forward
+                    for j in (i + 2)..end_idx {
+                        pruned_messages.push(self.messages[j].clone());
+                    }
+                    break;
+                }
+            }
+
+            // If we can fit all middle messages
+            if accumulated < remaining_budget {
+                for i in start_idx..end_idx {
+                    pruned_messages.push(self.messages[i].clone());
+                }
+            }
+        }
+
+        // Step 4: Add recent messages
+        for i in recent_start_idx..self.messages.len() {
+            pruned_messages.push(self.messages[i].clone());
+        }
+
+        // Update messages and record prune info
+        self.messages = pruned_messages;
+
+        let tokens_after = self.token_count();
+        let messages_after = self.messages.len();
+
+        self.last_prune_info = Some(PruneInfo {
+            messages_before,
+            messages_after,
+            tokens_before,
+            tokens_after,
+        });
+
+        // Log pruning event
+        println!("[PRUNE] Conversation history pruned:");
+        println!("  Messages: {} → {}", messages_before, messages_after);
+        println!("  Tokens: {} → {} (limit: {})",
+                 tokens_before, tokens_after, max_tokens);
+        println!("  Removed: {} messages, {} tokens",
+                 messages_before - messages_after,
+                 tokens_before - tokens_after);
+    }
+
+    pub fn add_user_message(&mut self, message: String) {
+        self.messages.push(("user".to_string(), message));
+
+        // Proactively prune if needed
+        if self.needs_pruning() {
+            self.prune_to_limit();
+        }
+    }
+
+    pub fn add_assistant_message(&mut self, message: String) {
+        self.messages.push(("assistant".to_string(), message));
+
+        // Proactively prune if needed
+        if self.needs_pruning() {
+            self.prune_to_limit();
+        }
+    }
+
+    pub fn format_as_prompt(&self) -> String {
+        if self.messages.is_empty() {
+            return String::new();
+        }
+
+        let mut prompt = String::from("Previous conversation:\n\n");
+        for (role, message) in &self.messages {
+            prompt.push_str(&format!(
+                "{}: {}\n\n",
+                if role == "user" { "User" } else { "Assistant" },
+                message
+            ));
+        }
+        prompt.push_str("Current query:\n");
+        prompt
+    }
+
+    pub fn len(&self) -> usize {
+        self.messages.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.messages.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.messages.clear();
+        self.last_prune_info = None;
+    }
+
+    /// Get detailed history information for display
+    pub fn get_info(&self) -> HistoryInfo {
+        let total_tokens = self.token_count();
+        let max_tokens = self.config.max_context_tokens;
+        let usage_percent = if max_tokens > 0 {
+            (total_tokens * 100) / max_tokens
+        } else {
+            0
+        };
+
+        HistoryInfo {
+            message_count: self.messages.len(),
+            token_count: total_tokens,
+            max_tokens,
+            usage_percent,
+            needs_pruning: self.needs_pruning(),
+            last_prune: self.last_prune_info.clone(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct HistoryInfo {
+    pub message_count: usize,
+    pub token_count: usize,
+    pub max_tokens: usize,
+    pub usage_percent: usize,
+    pub needs_pruning: bool,
+    pub last_prune: Option<PruneInfo>,
+}
+
+// Example integration into shell commands
+// Add this to your shell command handler in main.rs:
+
+/*
+EXAMPLE USAGE IN SHELL COMMANDS:
+
+// In your command handler, replace the /history command with:
+
+"/history" => {
+    let info = conversation_history.get_info();
+
+    println!("\n=== Conversation History ===");
+    println!("Messages: {}", info.message_count);
+    println!("Tokens: {} / {} ({}%)",
+             info.token_count, info.max_tokens, info.usage_percent);
+
+    if info.needs_pruning {
+        println!("⚠️  WARNING: Approaching token limit! Will prune on next message.");
+    }
+
+    if let Some(ref prune) = info.last_prune {
+        println!("\nLast Prune:");
+        println!("  Messages: {} → {}", prune.messages_before, prune.messages_after);
+        println!("  Tokens: {} → {}", prune.tokens_before, prune.tokens_after);
+    }
+
+    println!("\nMessages:");
+    for (i, (role, msg)) in conversation_history.messages.iter().enumerate() {
+        let tokens = ConversationHistory::estimate_tokens(msg);
+        println!("  [{}] {} ({} tokens): {}",
+                 i + 1,
+                 if role == "user" { "User" } else { "Assistant" },
+                 tokens,
+                 if msg.len() > 60 {
+                     format!("{}...", &msg[..60])
+                 } else {
+                     msg.clone()
+                 });
+    }
+    println!("============================\n");
+}
+
+// Add a new /tokens command:
+
+"/tokens" => {
+    let info = conversation_history.get_info();
+    println!("\n=== Token Usage ===");
+    println!("Current: {} tokens", info.token_count);
+    println!("Limit: {} tokens", info.max_tokens);
+    println!("Usage: {}%", info.usage_percent);
+    println!("Status: {}", if info.needs_pruning {
+        "⚠️  WILL PRUNE"
+    } else {
+        "✓ OK"
+    });
+    println!("===================\n");
+}
+
+// Before calling build_llm_request(), add:
+
+// Ensure we're within token limits before calling LLM
+if conversation_history.needs_pruning() {
+    println!("[INFO] Pruning conversation history before LLM call...");
+    conversation_history.prune_to_limit();
+}
+
+*/
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_token_estimation() {
+        // Test basic token estimation
+        assert_eq!(ConversationHistory::estimate_tokens(""), 0);
+        assert_eq!(ConversationHistory::estimate_tokens("test"), 1);
+        assert_eq!(ConversationHistory::estimate_tokens("hello world"), 3);
+
+        // ~4 chars per token
+        let long_text = "a".repeat(400);
+        assert_eq!(ConversationHistory::estimate_tokens(&long_text), 100);
+    }
+
+    #[test]
+    fn test_conversation_token_count() {
+        let mut history = ConversationHistory::new();
+        assert_eq!(history.token_count(), 0);
+
+        history.add_user_message("Hello".to_string());
+        assert!(history.token_count() > 0);
+
+        history.add_assistant_message("Hi there!".to_string());
+        assert!(history.token_count() > 5);
+    }
+
+    #[test]
+    fn test_pruning_trigger() {
+        let config = ConversationConfig {
+            max_context_tokens: 100,
+            min_recent_pairs: 2,
+        };
+        let mut history = ConversationHistory::with_config(config);
+
+        // Add messages until we exceed limit
+        for i in 0..20 {
+            history.add_user_message(format!("User message {}", i));
+            history.add_assistant_message(format!("Assistant response {}", i));
+        }
+
+        // Should have pruned
+        assert!(history.token_count() <= 100);
+        assert!(history.last_prune_info.is_some());
+    }
+
+    #[test]
+    fn test_preserve_recent_messages() {
+        let config = ConversationConfig {
+            max_context_tokens: 200,
+            min_recent_pairs: 3,
+        };
+        let mut history = ConversationHistory::with_config(config);
+
+        // Add many messages
+        for i in 0..15 {
+            history.add_user_message(format!("Message {}", i));
+            history.add_assistant_message(format!("Response {}", i));
+        }
+
+        let msg_count = history.len();
+
+        // Should keep at least min_recent_pairs * 2 messages
+        assert!(msg_count >= config.min_recent_pairs * 2);
+
+        // Last messages should be the most recent ones
+        let last_user_msg = &history.messages[history.messages.len() - 2].1;
+        assert!(last_user_msg.contains("Message 14"));
+    }
+}
+
 
 // ============================================================================
 // Lightweight Logging Utilities
@@ -223,16 +685,29 @@ fn handle_voice_route_decision(decision: RouteDecision) {
 // ============================================================================
 // LLM Request Helpers
 // ----------------------------------------------------------------------------
-// build_llm_request: construct the LlmRequest object from routing metadata.
+// build_llm_request: construct the LlmRequest object from routing metadata
+//                    and conversation history.
 // preview_llm_request: pretty-print the request for debugging.
 // ============================================================================
 
-fn build_llm_request(request_id: &str, conversation_id: &str, prompt: &str) -> LlmRequest {
+fn build_llm_request(
+    request_id: &str,
+    conversation_id: &str,
+    prompt: &str,
+    history: &ConversationHistory,
+) -> LlmRequest {
+    // Format the full prompt with conversation history
+    let full_prompt = if history.len() > 0 {
+        format!("{}{}", history.format_as_prompt(), prompt)
+    } else {
+        prompt.to_string()
+    };
+
     LlmRequest {
         request_id: request_id.to_string(),
         conversation_id: conversation_id.to_string(),
         model: None,
-        prompt: prompt.to_string(),
+        prompt: full_prompt,
         max_tokens: None,
         temperature: None,
         top_p: None,
@@ -246,6 +721,7 @@ fn preview_llm_request(req: &LlmRequest) {
     println!("{:#?}", req);
     println!("---------------------------");
 }
+
 // ============================================================================
 // TTS Helper Function
 // ============================================================================
@@ -261,14 +737,22 @@ fn speak_if_present<T: TtsBackend>(tts: &T, speech_text: &Option<String>) {
         }
     }
 }
+
 // ============================================================================
 // Shell Entrypoint
 // ============================================================================
 
 fn main() {
     log_info("TalkOS Shell starting...");
+    log_info("Conversation memory enabled - LLM will remember context within this session");
 
     let memory = MemoryCache::new().expect("Failed to initialize TalkOS memory");
+
+    // ------------------------------------------------------------------------
+    // Conversation History Initialization
+    // ------------------------------------------------------------------------
+    let mut conversation_history = ConversationHistory::new();
+    log_info("Conversation history initialized");
 
     // ------------------------------------------------------------------------
     // Register ALL built-in skills (MUST match Core IDs exactly)
@@ -402,6 +886,8 @@ let speech_pipeline = SpeechPipeline::new(
     log_info("  /skill list");
     log_info("  /skill echo hello world");
     log_info("  /voice on");
+    log_info("  /history - show conversation history");
+    log_info("  /clear - clear conversation history");
 
     // ------------------------------------------------------------------------
     // REPL
@@ -433,6 +919,86 @@ let speech_pipeline = SpeechPipeline::new(
         if trimmed.starts_with('/') {
             let cmd = trimmed.to_lowercase();
 
+            // ----------------------------------------------------------------
+            // Conversation History Commands
+            // ----------------------------------------------------------------
+            if cmd == "/history" {
+    let info = conversation_history.get_info();
+
+    println!();
+    println!("=== Conversation History ===");
+    println!("Messages: {}", info.message_count);
+    println!("Tokens: {} / {} ({}% used)",
+             info.token_count, info.max_tokens, info.usage_percent);
+
+    if info.needs_pruning {
+        println!("⚠️  WARNING: Approaching token limit! Will prune on next message.");
+    }
+
+    if let Some(ref prune) = info.last_prune {
+        println!();
+        println!("Last Prune:");
+        println!("  Messages: {} → {}", prune.messages_before, prune.messages_after);
+        println!("  Tokens: {} → {}", prune.tokens_before, prune.tokens_after);
+    }
+
+    if info.message_count > 0 {
+        println!();
+        println!("Messages:");
+        for (i, (role, msg)) in conversation_history.messages.iter().enumerate() {
+            let tokens = ConversationHistory::estimate_tokens(msg);
+            println!("  [{}] {} ({} tokens): {}",
+                     i + 1,
+                     if role == "user" { "User" } else { "Assistant" },
+                     tokens,
+                     if msg.len() > 60 {
+                         format!("{}...", &msg[..60])
+                     } else {
+                         msg.clone()
+                     });
+                }
+            } else {
+                println!("(empty)");
+            }
+            println!("============================");
+            println!();
+            continue;
+        }
+
+            if cmd == "/clear" {
+                conversation_history.clear();
+                log_info("Conversation history cleared");
+                println!();
+                continue;
+            }
+            if cmd == "/tokens" {
+    let info = conversation_history.get_info();
+    println!();
+    println!("=== Token Usage ===");
+    println!("Current: {} tokens", info.token_count);
+    println!("Limit: {} tokens", info.max_tokens);
+    println!("Usage: {}%", info.usage_percent);
+    println!("Status: {}", if info.needs_pruning {
+        "⚠️  WILL PRUNE"
+    } else {
+        "✓ OK"
+    });
+
+    // Visual progress bar
+    let bar_width = 40;
+    let filled = (info.usage_percent * bar_width) / 100;
+    let empty = bar_width.saturating_sub(filled);
+    println!("Progress: [{}{}]",
+             "█".repeat(filled),
+             "░".repeat(empty));
+    println!("===================");
+    println!();
+    continue;
+}
+
+            // ----------------------------------------------------------------
+            // Skill Commands
+            // ----------------------------------------------------------------
             if trimmed == "/skill list" {
                 println!();
                 println!("=== Registered Skills ===");
@@ -476,6 +1042,9 @@ let speech_pipeline = SpeechPipeline::new(
                 continue;
             }
 
+            // ----------------------------------------------------------------
+            // Voice Commands
+            // ----------------------------------------------------------------
             match cmd.as_str() {
                 "/voice on" => {
     if speech_pipeline.is_running() {
@@ -485,7 +1054,8 @@ let speech_pipeline = SpeechPipeline::new(
         log_info("Speak your command, then say 'voice off' to execute and stop.");
         let router_clone = Arc::clone(&router);
         let llm_client_clone = Arc::clone(&llm_client);
-        let tts_clone = Arc::clone(&tts);  // Clone TTS for the closure
+        let tts_clone = Arc::clone(&tts);
+        let voice_history = Arc::new(Mutex::new(ConversationHistory::new())); // Use Arc<Mutex> for thread safety
 
         match speech_pipeline.start(move |transcribed_text| {
             println!("\n[VOICE] Transcribed: {}", transcribed_text);
@@ -500,6 +1070,7 @@ let speech_pipeline = SpeechPipeline::new(
 
                 if !command_text.is_empty() {
                     println!("[VOICE] Executing command: {}", command_text);
+                    voice_history.lock().unwrap().add_user_message(command_text.clone());
                     let decision = router_clone.route_text(&command_text);
 
                     match decision {
@@ -507,15 +1078,27 @@ let speech_pipeline = SpeechPipeline::new(
                             let result = router_clone.execute_skill(&skill.skill_id, skill.args);
                             println!("[VOICE] Skill: {} -> {}", skill.skill_id, result.message);
                             println!("[VOICE] Result: {}\n", result.data);
+
+                            // Add to voice history
+                            if let Some(speech) = &result.speech_text {
+                                voice_history.lock().unwrap().add_assistant_message(speech.clone());
+                            }
+
                             // TTS: Speak the result in voice mode
                             speak_if_present(&*tts_clone, &result.speech_text);
                         }
                         RouteDecision::InferenceCall(inf) => {
-                            println!("[VOICE] Calling LLM...");
-                            let request = build_llm_request("voice-req", "voice-conv", &inf.prompt);
+                            println!("[VOICE] Calling LLM with conversation context...");
+                            // Lock, read history, then release lock before calling LLM
+                            let history_snapshot = voice_history.lock().unwrap().clone();
+                            let request = build_llm_request("voice-req", "voice-conv", &inf.prompt, &history_snapshot);
                             match llm_client_clone.generate(request) {
                                 Ok(response) => {
                                     println!("[VOICE] LLM Response: {}\n", response.text);
+
+                                    // Add to voice history
+                                    voice_history.lock().unwrap().add_assistant_message(response.text.clone());
+
                                     // TTS: Speak LLM response in voice mode
                                     if tts_clone.is_initialized() {
                                         match tts_clone.speak(&response.text) {
@@ -565,7 +1148,7 @@ let speech_pipeline = SpeechPipeline::new(
                         log_info("Voice pipeline status: STOPPED");
                     }
                 }
-                _ => log_warn("Unknown command. Try '/skill list' or '/voice on'."),
+                _ => log_warn("Unknown command. Try '/skill list', '/voice on', '/history', '/tokens', or '/clear'."),
             }
 
             continue;
@@ -581,6 +1164,9 @@ let speech_pipeline = SpeechPipeline::new(
             "Preparing user text '{}' (request_id={})",
             trimmed, request_id
         ));
+
+        // Add user message to conversation history
+        conversation_history.add_user_message(trimmed.to_string());
 
         let msg = ShellToCoreMessage::UserText {
             request_id: request_id.clone(),
@@ -628,17 +1214,22 @@ let speech_pipeline = SpeechPipeline::new(
                         println!("  args:          {}", skill.args);
                     }
                     RouteDecision::InferenceCall(inf) => {
-                        println!("decision:        InferenceCall");
-                        println!("  mode:          {:?}", inf.mode);
-                        println!("  prompt:        {}", inf.prompt);
+    println!("decision:        InferenceCall");
+    println!("  mode:          {:?}", inf.mode);
+    println!("  prompt:        {}", inf.prompt);
 
-                        // Build the LlmRequest, preview it, then call Ollama.
-                        let llm_request =
-                            build_llm_request(&request_id, &conversation_id, &inf.prompt);
+    // *** NEW: Ensure we're within token limits before LLM call ***
+    if conversation_history.needs_pruning() {
+        println!("[INFO] Pruning conversation history before LLM call...");
+        conversation_history.prune_to_limit();
+    }
 
+    // Build the LlmRequest WITH CONVERSATION HISTORY, preview it, then call Ollama.
+    let llm_request =
+        build_llm_request(&request_id, &conversation_id, &inf.prompt, &conversation_history);
                         preview_llm_request(&llm_request);
 
-                        log_info("Calling Ollama LLM via talkos-llm-ollama...");
+                        log_info("Calling Ollama LLM via talkos-llm-ollama (with conversation context)...");
 
                         match llm_client.generate(llm_request) {
                             Ok(llm_response) => {
@@ -659,6 +1250,10 @@ let speech_pipeline = SpeechPipeline::new(
                                 }
                                 println!("-----------------------------");
                                 println!();
+
+                                // Add assistant response to conversation history
+                                conversation_history.add_assistant_message(llm_response.text.clone());
+
                                 // TTS: Speak LLM response
                                 if tts.is_initialized() {
                                     match tts.speak(&llm_response.text) {
@@ -710,6 +1305,16 @@ if let RouteDecision::SkillCall(skill) = decision {
     }
     println!("================================");
     println!();
+
+    // Add skill result to conversation history if successful
+    if result.success {
+        if let Some(speech) = &result.speech_text {
+            conversation_history.add_assistant_message(speech.clone());
+        } else {
+            conversation_history.add_assistant_message(result.message.clone());
+        }
+    }
+
     // TTS: Speak the result if available
     speak_if_present(&*tts, &result.speech_text);
 
@@ -721,21 +1326,27 @@ if let RouteDecision::SkillCall(skill) = decision {
     // (e.g., "what's the square root of 2 plus 2" looks like math)
     // but the skill couldn't actually parse or handle it.
     //
-    // The LLM gets the ORIGINAL user text, not the skill's error message.
+    // The LLM gets the ORIGINAL user text WITH CONVERSATION HISTORY.
     // ========================================================================
     if !result.success {
         log_warn(&format!(
-            "Skill '{}' failed to execute. Attempting LLM fallback...",
-            skill.skill_id
-        ));
+    "Skill '{}' failed to execute. Attempting LLM fallback...",
+    skill.skill_id
+));
 
-        // Build LLM request with the original user input
+//Ensure we're within token limits before fallback LLM call
+if conversation_history.needs_pruning() {
+    println!("[INFO] Pruning conversation history before fallback LLM call...");
+    conversation_history.prune_to_limit();
+}
+
+        // Build LLM request with the original user input and conversation history
         // Note: `trimmed` is the original user text from earlier in the loop
-        let llm_request = build_llm_request(&request_id, &conversation_id, trimmed);
+        let llm_request = build_llm_request(&request_id, &conversation_id, trimmed, &conversation_history);
 
         preview_llm_request(&llm_request);
 
-        log_info("Calling Ollama LLM for fallback resolution...");
+        log_info("Calling Ollama LLM for fallback resolution (with conversation context)...");
 
         match llm_client.generate(llm_request) {
             Ok(llm_response) => {
@@ -747,6 +1358,10 @@ if let RouteDecision::SkillCall(skill) = decision {
                 }
                 println!("-----------------------------");
                 println!();
+
+                // Add assistant response to conversation history
+                conversation_history.add_assistant_message(llm_response.text.clone());
+
                  // TTS: Speak LLM fallback response
                 if tts.is_initialized() {
                     match tts.speak(&llm_response.text) {
