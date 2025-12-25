@@ -54,9 +54,9 @@
 !.env.example
 !*.env.example
 
-# GitHub workflows (if you use them)
-!.github/**/*.yml
-!.github/**/*.yaml
+# GitHub metadata (workflows, templates, dependabot, etc.)
+!.github/**
+!.github/**/**
 
 # Allow ONLY Python skill manifests (do not globally allow JSON)
 !talkos-skills-runtime/skills/**/manifest.json
