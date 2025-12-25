@@ -23,6 +23,7 @@
 # Rust source + manifests
 !**/*.rs
 !**/Cargo.toml
+!Cargo.lock
 
 # Python source + manifests (skills runtime, tools)
 !**/*.py
@@ -47,13 +48,15 @@
 !clippy.toml
 
 # Environment example files (safe to commit)
-!my.env.example
-!*.env.example
 !.env.example
+!*.env.example
 
 # GitHub workflows (if you use them)
 !.github/**/*.yml
 !.github/**/*.yaml
+
+# Allow ONLY Python skill manifests (do not globally allow JSON)
+!talkos-skills-runtime/skills/**/manifest.json
 
 # Whisper models directory structure (not the actual .bin files)
 !whisper-models/.gitkeep
@@ -61,7 +64,7 @@ whisper-models/*.bin
 
 
 # ------------------------------------------------------------
-# 4) RUST BUILD OUTPUT (DOCUMENTED, BUT ALREADY COVERED)
+# 4) RUST BUILD OUTPUT
 # ------------------------------------------------------------
 /target
 **/target/
@@ -117,7 +120,6 @@ temp/
 # ------------------------------------------------------------
 # 9) EDITOR / OS NOISE
 # ------------------------------------------------------------
-# VS Code, JetBrains, OS metadata, etc.
 .vscode/
 .idea/
 *.code-workspace
@@ -127,7 +129,6 @@ Thumbs.db
 ehthumbs.db
 Icon?
 
-# Local history + swap files
 .history/
 *.swp
 *.swo
