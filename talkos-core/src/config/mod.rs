@@ -1,15 +1,29 @@
-// -------------------------------------------------------------
+// ============================================================================
 // File: talkos-core/src/config/mod.rs
-// -------------------------------------------------------------
-// Configuration System (stub)
-//
-// This module will own TalkOS Core configuration loading:
+// Module: Configuration System
+// ----------------------------------------------------------------------------
+// PURPOSE
+// --------
+// This module owns TalkOS Core configuration loading:
 //   • defaults
 //   • user config
 //   • system config
 //   • env overrides
 //
-// Stubbed for v0.x so the crate compiles.
-// -------------------------------------------------------------
+// Currently implements:
+//   • voice_config - Voice/TTS mode selection and provider settings
+//
+// Future additions:
+//   • core_config - Routing, memory, policy settings
+//   • network_config - API endpoints, timeouts, retries
+//   • ui_config - Shell, display, accessibility settings
+// ============================================================================
 
-// v0.x stub — real config loader lands here soon.
+pub mod voice_config;
+
+// Re-export for convenience
+pub use voice_config::{VoiceConfig, VoiceMode};
+
+// ============================================================================
+// END OF FILE
+// ============================================================================

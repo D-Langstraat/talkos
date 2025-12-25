@@ -32,12 +32,14 @@
 use std::io::{self, Write};
 use std::sync::Arc;
 
+
 use talkos_core::core::ai_router::{LlmClient, LlmRequest};
 use talkos_core::core::inference_router::{InferenceRouter, RouteDecision};
 use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::speech_pipeline::SpeechPipeline;
 use talkos_core::core::stt::{WhisperSTTBackend, SpeechToTextBackend};
-use talkos_core::core::tts::{TtsBackend, PiperTtsBackend};
+use talkos_core::core::tts::{TtsBackend, PiperTtsBackend, OpenAiTtsBackend, VoiceRouter};
+use talkos_core::config::VoiceConfig;
 use talkos_core::core::voice_input::CpalAudioBackend;
 use talkos_core::core::voice_input::cpal_backend::CpalConfig;
 
@@ -298,24 +300,67 @@ fn main() {
     // ------------------------------------------------------------------------
     let router = Arc::new(InferenceRouter::new(memory.clone(), Arc::clone(&skills)));
 
+   // ------------------------------------------------------------------------
+    // Voice Configuration & TTS Backend
     // ------------------------------------------------------------------------
-    // TTS Backend
-    // ------------------------------------------------------------------------
-    log_info("Initializing TTS engine...");
+    log_info("Loading voice/TTS configuration...");
 
-// Piper configuration
-let piper_exe = r"E:\TalkOSrepo\talkos\models\piper\piper.exe";
-let piper_model = r"E:\TalkOSrepo\talkos\models\piper\en_US-lessac-low.onnx";
+    let voice_config = talkos_core::config::VoiceConfig::from_env();
+    voice_config.print_summary();
 
-let tts = Arc::new(PiperTtsBackend::new(piper_exe, piper_model));
-
-match tts.initialize() {
-    Ok(()) => log_info("TTS engine initialized successfully (Piper Neural TTS)"),
-    Err(e) => {
-        log_error(&format!("TTS initialization failed: {}", e));
-        log_warn("TTS will be disabled. Check Piper installation.");
+    // Validate config and show warnings
+    let config_warnings = voice_config.validate();
+    for warning in &config_warnings {
+        log_warn(warning);
     }
-}
+
+    // Initialize Local TTS Backend (Piper - always available)
+    log_info("Initializing local TTS backend (Piper)...");
+    let piper_exe = r"E:\TalkOSrepo\talkos\models\piper\piper.exe";
+    let piper_model = r"E:\TalkOSrepo\talkos\models\piper\en_US-lessac-low.onnx";
+    let piper_backend = Arc::new(talkos_core::core::tts::PiperTtsBackend::new(
+        piper_exe,
+        piper_model,
+    )) as Arc<dyn talkos_core::core::tts::TtsBackend>;
+
+    // Initialize Cloud TTS Backend (OpenAI - conditional)
+    let cloud_backend: Option<Arc<dyn talkos_core::core::tts::TtsBackend>> =
+        if let Some(api_key) = &voice_config.openai_api_key {
+            if !voice_config.privacy_never_send_to_cloud {
+                log_info("Initializing cloud TTS backend (OpenAI)...");
+                Some(Arc::new(talkos_core::core::tts::OpenAiTtsBackend::new(
+                    api_key.clone(),
+                    voice_config.openai_model.clone(),
+                    voice_config.openai_voice.clone(),
+                    voice_config.openai_speed,
+                )))
+            } else {
+                log_info("Cloud TTS disabled (privacy setting)");
+                None
+            }
+        } else {
+            if voice_config.should_use_cloud() {
+                log_warn("Cloud TTS requested but OPENAI_API_KEY not set");
+            }
+            None
+        };
+
+    // Create VoiceRouter (smart backend selector)
+    log_info("Creating voice router...");
+    let tts = Arc::new(talkos_core::core::tts::VoiceRouter::new(
+        voice_config,
+        piper_backend,
+        cloud_backend,
+    ));
+
+    // Initialize the router (initializes both backends)
+    match tts.initialize() {
+        Ok(()) => log_info("Voice router initialized successfully"),
+        Err(e) => {
+            log_error(&format!("Voice router initialization failed: {}", e));
+            log_warn("TTS may not function correctly");
+        }
+    }
 
     // ------------------------------------------------------------------------
     // Voice Pipeline
@@ -423,7 +468,7 @@ let speech_pipeline = SpeechPipeline::new(
                 println!("data:          {}", result.data);
                 if let Some(speech) = &result.speech_text {
                 println!("speech_text:   {}", speech);
-                }           
+                }
                 println!("=======================");
                 println!();
                 // TTS: Speak the result if available
@@ -441,10 +486,10 @@ let speech_pipeline = SpeechPipeline::new(
         let router_clone = Arc::clone(&router);
         let llm_client_clone = Arc::clone(&llm_client);
         let tts_clone = Arc::clone(&tts);  // Clone TTS for the closure
-        
+
         match speech_pipeline.start(move |transcribed_text| {
             println!("\n[VOICE] Transcribed: {}", transcribed_text);
-            
+
             // Check for trigger phrase "voice off"
             let text_lower = transcribed_text.to_lowercase();
             if text_lower.contains("voice off") {
@@ -452,11 +497,11 @@ let speech_pipeline = SpeechPipeline::new(
                     .replace("voice off", "")
                     .trim()
                     .to_string();
-                
+
                 if !command_text.is_empty() {
                     println!("[VOICE] Executing command: {}", command_text);
                     let decision = router_clone.route_text(&command_text);
-                    
+
                     match decision {
                         RouteDecision::SkillCall(skill) => {
                             let result = router_clone.execute_skill(&skill.skill_id, skill.args);
@@ -489,7 +534,7 @@ let speech_pipeline = SpeechPipeline::new(
                         }
                     }
                 }
-                
+
                 println!("[VOICE] Stopping pipeline...\n");
                 return false; // STOP listening
             } else {
@@ -667,7 +712,7 @@ if let RouteDecision::SkillCall(skill) = decision {
     println!();
     // TTS: Speak the result if available
     speak_if_present(&*tts, &result.speech_text);
-    
+
     // ========================================================================
     // LLM Fallback Logic
     // ========================================================================
@@ -721,7 +766,7 @@ if let RouteDecision::SkillCall(skill) = decision {
         }
     }
 }
-    }   
+    }
             IpcMessage::CoreToShell(core_msg) => {
                 // Fallback for memory responses, log events, errors, etc.
                 handle_core_message(core_msg);

@@ -18,6 +18,7 @@
 // Backend implementations are in separate files:
 //   - espeak_backend.rs (espeak-ng/espeak external binary)
 //   - piper_backend.rs (Piper neural TTS)
+//   - openai_backend.rs (OpenAI cloud TTS)
 //   - Future: azure_backend.rs, google_backend.rs, etc.
 // ============================================================================
 
@@ -32,13 +33,13 @@
 pub enum TtsError {
     /// Backend initialization failed (missing binary, model, etc.)
     InitializationFailed(String),
-    
+
     /// Speech synthesis failed during execution
     SynthesisFailed(String),
-    
+
     /// Backend was not initialized before use
     NotInitialized,
-    
+
     /// External command execution failed
     CommandFailed(String),
 }
@@ -113,10 +114,14 @@ pub trait TtsBackend: Send + Sync {
 
 pub mod espeak_backend;
 pub mod piper_backend;
+pub mod openai_backend;
+pub mod router;
 
 // Re-export for convenience
 pub use espeak_backend::EspeakTtsBackend;
 pub use piper_backend::PiperTtsBackend;
+pub use openai_backend::OpenAiTtsBackend;
+pub use router::VoiceRouter;
 
 // ============================================================================
 // TTS BACKEND SELECTION GUIDE
@@ -141,10 +146,15 @@ pub use piper_backend::PiperTtsBackend;
 //   ✗ Slightly slower than espeak
 //   → Best for: Production use, better UX, natural conversation
 //
-// Future Backends:
-//   • Azure TTS - Cloud, highest quality, SSML support
-//   • Google Cloud TTS - Cloud, natural voices
-//   • Coqui TTS - Local neural TTS alternative
+// OpenAiTtsBackend:
+//   ✓ Highest quality (cloud neural TTS)
+//   ✓ Low latency (~1-2 seconds)
+//   ✓ Multiple premium voices (6 options)
+//   ✓ No local models needed
+//   ✗ Requires internet connection
+//   ✗ Requires OpenAI API key + credits
+//   ✗ Usage costs (~$0.015 per 1K characters)
+//   → Best for: Maximum quality, low-latency cloud deployment
 //
 // ============================================================================
 // END OF FILE
