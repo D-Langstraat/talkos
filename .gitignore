@@ -39,7 +39,10 @@
 !CONTRIBUTING.md
 !CODE_OF_CONDUCT.md
 !CHANGELOG.md
+
+# Docs folders (track contents)
 !docs/**
+!z docs/**
 !**/*.md
 
 # Configuration files
