@@ -12,6 +12,7 @@
 //   - Skill execution via /skill
 //   - Voice pipeline dev commands (stubbed backends only)
 //   - CONVERSATION MEMORY for multi-turn LLM interactions
+//   - CONVERSATION PERSISTENCE (sessions survive restarts)
 //
 // This shell exists only for early dev and debugging. It is not a final UI.
 //
@@ -38,6 +39,15 @@
 // History structure:
 //   Vec<(String, String)> where first element is role ("user" or "assistant")
 //   and second element is the message content.
+//
+// CONVERSATION PERSISTENCE (NEW)
+// -------------------------------
+// Conversations are now stored in SQLite and automatically loaded on startup.
+// - On startup: loads active conversation from database
+// - Every turn: saves user and assistant messages to database
+// - /new: archives current conversation and starts fresh
+// - /conversations: lists all conversations
+// - /delete <id>: deletes a conversation
 //
 // This keeps the LLM wiring explicit and localized to the shell binary.
 // ============================================================================
@@ -375,6 +385,47 @@ impl ConversationHistory {
             last_prune: self.last_prune_info.clone(),
         }
     }
+
+    // ========================================================================
+    // DATABASE PERSISTENCE METHODS (NEW)
+    // ========================================================================
+
+    /// Load conversation from database
+    pub fn load_from_db(
+        memory: &MemoryCache,
+        conversation_id: i64,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let messages_from_db = memory.load_conversation_messages(conversation_id)?;
+
+        let mut history = ConversationHistory::new();
+
+        for msg in messages_from_db {
+            history.messages.push((msg.role, msg.message));
+        }
+
+        println!("[INFO] Loaded {} messages from conversation #{}",
+                 history.messages.len(), conversation_id);
+
+        Ok(history)
+    }
+
+    /// Save a single message to database
+    pub fn save_message_to_db(
+        &self,
+        memory: &MemoryCache,
+        conversation_id: i64,
+        role: &str,
+        message: &str,
+    ) -> Result<i64, Box<dyn std::error::Error>> {
+        let token_count = Self::estimate_tokens(role) + Self::estimate_tokens(message) + 4;
+
+        memory.add_conversation_message(
+            conversation_id,
+            role,
+            message,
+            token_count as usize,
+        ).map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
+    }
 }
 
 #[derive(Debug)]
@@ -386,74 +437,6 @@ pub struct HistoryInfo {
     pub needs_pruning: bool,
     pub last_prune: Option<PruneInfo>,
 }
-
-// Example integration into shell commands
-// Add this to your shell command handler in main.rs:
-
-/*
-EXAMPLE USAGE IN SHELL COMMANDS:
-
-// In your command handler, replace the /history command with:
-
-"/history" => {
-    let info = conversation_history.get_info();
-
-    println!("\n=== Conversation History ===");
-    println!("Messages: {}", info.message_count);
-    println!("Tokens: {} / {} ({}%)",
-             info.token_count, info.max_tokens, info.usage_percent);
-
-    if info.needs_pruning {
-        println!("⚠️  WARNING: Approaching token limit! Will prune on next message.");
-    }
-
-    if let Some(ref prune) = info.last_prune {
-        println!("\nLast Prune:");
-        println!("  Messages: {} → {}", prune.messages_before, prune.messages_after);
-        println!("  Tokens: {} → {}", prune.tokens_before, prune.tokens_after);
-    }
-
-    println!("\nMessages:");
-    for (i, (role, msg)) in conversation_history.messages.iter().enumerate() {
-        let tokens = ConversationHistory::estimate_tokens(msg);
-        println!("  [{}] {} ({} tokens): {}",
-                 i + 1,
-                 if role == "user" { "User" } else { "Assistant" },
-                 tokens,
-                 if msg.len() > 60 {
-                     format!("{}...", &msg[..60])
-                 } else {
-                     msg.clone()
-                 });
-    }
-    println!("============================\n");
-}
-
-// Add a new /tokens command:
-
-"/tokens" => {
-    let info = conversation_history.get_info();
-    println!("\n=== Token Usage ===");
-    println!("Current: {} tokens", info.token_count);
-    println!("Limit: {} tokens", info.max_tokens);
-    println!("Usage: {}%", info.usage_percent);
-    println!("Status: {}", if info.needs_pruning {
-        "⚠️  WILL PRUNE"
-    } else {
-        "✓ OK"
-    });
-    println!("===================\n");
-}
-
-// Before calling build_llm_request(), add:
-
-// Ensure we're within token limits before calling LLM
-if conversation_history.needs_pruning() {
-    println!("[INFO] Pruning conversation history before LLM call...");
-    conversation_history.prune_to_limit();
-}
-
-*/
 
 #[cfg(test)]
 mod tests {
@@ -744,15 +727,42 @@ fn speak_if_present<T: TtsBackend>(tts: &T, speech_text: &Option<String>) {
 
 fn main() {
     log_info("TalkOS Shell starting...");
-    log_info("Conversation memory enabled - LLM will remember context within this session");
+    log_info("Conversation memory enabled - LLM will remember context across sessions");
 
     let memory = MemoryCache::new().expect("Failed to initialize TalkOS memory");
 
-    // ------------------------------------------------------------------------
-    // Conversation History Initialization
-    // ------------------------------------------------------------------------
-    let mut conversation_history = ConversationHistory::new();
-    log_info("Conversation history initialized");
+    // ========================================================================
+    // CONVERSATION PERSISTENCE: Load or Create Active Conversation
+    // ========================================================================
+    let mut conversation_id_db = match memory.get_or_create_active_conversation() {
+        Ok(id) => {
+            log_info(&format!("Using conversation #{}", id));
+            id
+        }
+        Err(e) => {
+            log_error(&format!("Failed to get active conversation: {}", e));
+            log_error("Conversation persistence disabled for this session");
+            0 // Fallback to non-persistent mode
+        }
+    };
+
+    // Load existing conversation history from database
+    let mut conversation_history = if conversation_id_db > 0 {
+        match ConversationHistory::load_from_db(&memory, conversation_id_db) {
+            Ok(history) => {
+                if !history.is_empty() {
+                    log_info(&format!("Restored previous conversation with {} messages", history.len()));
+                }
+                history
+            }
+            Err(e) => {
+                log_warn(&format!("Could not load conversation history: {}. Starting fresh.", e));
+                ConversationHistory::new()
+            }
+        }
+    } else {
+        ConversationHistory::new()
+    };
 
     // ------------------------------------------------------------------------
     // Register ALL built-in skills (MUST match Core IDs exactly)
@@ -887,7 +897,14 @@ let speech_pipeline = SpeechPipeline::new(
     log_info("  /skill echo hello world");
     log_info("  /voice on");
     log_info("  /history - show conversation history");
+    log_info("  /tokens - show token usage");
+    log_info("  /conversations - list all conversations");
+    log_info("  /new - start new conversation");
     log_info("  /clear - clear conversation history");
+    log_info("  /fork [name] - fork current conversation");
+    log_info("  /load <id> - load a conversation");
+    log_info("  /branches - show branches of current conversation");
+    log_info("  /tree - show conversation tree");
 
     // ------------------------------------------------------------------------
     // REPL
@@ -917,84 +934,327 @@ let speech_pipeline = SpeechPipeline::new(
         // Shell Commands
         // ====================================================================
         if trimmed.starts_with('/') {
-            let cmd = trimmed.to_lowercase();
+            let parts: Vec<&str> = trimmed.split_whitespace().collect();
+            let cmd = parts[0].to_lowercase();
 
             // ----------------------------------------------------------------
             // Conversation History Commands
             // ----------------------------------------------------------------
             if cmd == "/history" {
-    let info = conversation_history.get_info();
+                let info = conversation_history.get_info();
 
-    println!();
-    println!("=== Conversation History ===");
-    println!("Messages: {}", info.message_count);
-    println!("Tokens: {} / {} ({}% used)",
-             info.token_count, info.max_tokens, info.usage_percent);
+                println!();
+                println!("=== Conversation History ===");
+                println!("Messages: {}", info.message_count);
+                println!("Tokens: {} / {} ({}% used)",
+                         info.token_count, info.max_tokens, info.usage_percent);
 
-    if info.needs_pruning {
-        println!("⚠️  WARNING: Approaching token limit! Will prune on next message.");
-    }
-
-    if let Some(ref prune) = info.last_prune {
-        println!();
-        println!("Last Prune:");
-        println!("  Messages: {} → {}", prune.messages_before, prune.messages_after);
-        println!("  Tokens: {} → {}", prune.tokens_before, prune.tokens_after);
-    }
-
-    if info.message_count > 0 {
-        println!();
-        println!("Messages:");
-        for (i, (role, msg)) in conversation_history.messages.iter().enumerate() {
-            let tokens = ConversationHistory::estimate_tokens(msg);
-            println!("  [{}] {} ({} tokens): {}",
-                     i + 1,
-                     if role == "user" { "User" } else { "Assistant" },
-                     tokens,
-                     if msg.len() > 60 {
-                         format!("{}...", &msg[..60])
-                     } else {
-                         msg.clone()
-                     });
+                if info.needs_pruning {
+                    println!("⚠️  WARNING: Approaching token limit! Will prune on next message.");
                 }
-            } else {
-                println!("(empty)");
-            }
-            println!("============================");
-            println!();
-            continue;
-        }
 
-            if cmd == "/clear" {
-                conversation_history.clear();
-                log_info("Conversation history cleared");
+                if let Some(ref prune) = info.last_prune {
+                    println!();
+                    println!("Last Prune:");
+                    println!("  Messages: {} → {}", prune.messages_before, prune.messages_after);
+                    println!("  Tokens: {} → {}", prune.tokens_before, prune.tokens_after);
+                }
+
+                if info.message_count > 0 {
+                    println!();
+                    println!("Messages:");
+                    for (i, (role, msg)) in conversation_history.messages.iter().enumerate() {
+                        let tokens = ConversationHistory::estimate_tokens(msg);
+                        println!("  [{}] {} ({} tokens): {}",
+                                 i + 1,
+                                 if role == "user" { "User" } else { "Assistant" },
+                                 tokens,
+                                 if msg.len() > 60 {
+                                     format!("{}...", &msg[..60])
+                                 } else {
+                                     msg.clone()
+                                 });
+                    }
+                } else {
+                    println!("(empty)");
+                }
+                println!("============================");
                 println!();
                 continue;
             }
-            if cmd == "/tokens" {
-    let info = conversation_history.get_info();
-    println!();
-    println!("=== Token Usage ===");
-    println!("Current: {} tokens", info.token_count);
-    println!("Limit: {} tokens", info.max_tokens);
-    println!("Usage: {}%", info.usage_percent);
-    println!("Status: {}", if info.needs_pruning {
-        "⚠️  WILL PRUNE"
-    } else {
-        "✓ OK"
-    });
 
-    // Visual progress bar
-    let bar_width = 40;
-    let filled = (info.usage_percent * bar_width) / 100;
-    let empty = bar_width.saturating_sub(filled);
-    println!("Progress: [{}{}]",
-             "█".repeat(filled),
-             "░".repeat(empty));
-    println!("===================");
-    println!();
-    continue;
-}
+            if cmd == "/clear" {
+                conversation_history.clear();
+                println!("[INFO] Cleared in-memory conversation history");
+                println!("[NOTE] Database history preserved. Use /new to start a fresh conversation.");
+                println!();
+                continue;
+            }
+
+            if cmd == "/tokens" {
+                let info = conversation_history.get_info();
+                println!();
+                println!("=== Token Usage ===");
+                println!("Current: {} tokens", info.token_count);
+                println!("Limit: {} tokens", info.max_tokens);
+                println!("Usage: {}%", info.usage_percent);
+                println!("Status: {}", if info.needs_pruning {
+                    "⚠️  WILL PRUNE"
+                } else {
+                    "✓ OK"
+                });
+
+                // Visual progress bar
+                let bar_width = 40;
+                let filled = (info.usage_percent * bar_width) / 100;
+                let empty = bar_width.saturating_sub(filled);
+                println!("Progress: [{}{}]",
+                         "█".repeat(filled),
+                         "░".repeat(empty));
+                println!("===================");
+                println!();
+                continue;
+            }
+
+            // ----------------------------------------------------------------
+            // NEW: Conversation Management Commands
+            // ----------------------------------------------------------------
+            if cmd == "/conversations" {
+                match memory.list_conversations(10) {
+                    Ok(convos) => {
+                        println!();
+                        println!("=== Recent Conversations ===");
+                        if convos.is_empty() {
+                            println!("  No conversations yet.");
+                        } else {
+                            for conv in convos {
+                                let status = if conv.is_active { "ACTIVE" } else { "archived" };
+                                let title = conv.title.unwrap_or_else(|| "<untitled>".to_string());
+                                println!("  [{}] {} ({}) - {} messages",
+                                         conv.id, title, status, conv.message_count);
+                                println!("      Created: {}", conv.created_at);
+                                println!("      Updated: {}", conv.updated_at);
+                                println!();
+                            }
+                        }
+                        println!("============================");
+                        println!();
+                    }
+                    Err(e) => eprintln!("[ERROR] Failed to list conversations: {}", e),
+                }
+                continue;
+            }
+
+            if cmd == "/new" {
+                // Archive current conversation and start fresh
+                match memory.archive_active_conversation() {
+                    Ok(new_id) => {
+                        conversation_id_db = new_id;
+                        conversation_history.clear();
+                        log_info(&format!("Started new conversation #{}", conversation_id_db));
+                    }
+                    Err(e) => eprintln!("[ERROR] Failed to start new conversation: {}", e),
+                }
+                continue;
+            }
+
+            if cmd == "/delete" {
+                if parts.len() < 2 {
+                    println!("[ERROR] Usage: /delete <conversation_id>");
+                    continue;
+                }
+
+                if let Ok(id) = parts[1].parse::<i64>() {
+                    match memory.delete_conversation(id) {
+                        Ok(_) => {
+                            println!("[INFO] Deleted conversation #{}", id);
+                            // If we deleted the current conversation, start a new one
+                            if id == conversation_id_db {
+                                match memory.get_or_create_active_conversation() {
+                                    Ok(new_id) => {
+                                        conversation_id_db = new_id;
+                                        conversation_history.clear();
+                                        log_info(&format!("Started new conversation #{}", conversation_id_db));
+                                    }
+                                    Err(e) => eprintln!("[ERROR] Failed to create new conversation: {}", e),
+                                }
+                            }
+                        }
+                        Err(e) => eprintln!("[ERROR] Failed to delete conversation: {}", e),
+                    }
+                } else {
+                    println!("[ERROR] Invalid conversation ID. Usage: /delete <id>");
+                }
+                continue;
+            }
+
+
+            // ----------------------------------------------------------------
+            // CONVERSATION BRANCHING COMMANDS (NEW in v3.0)
+            // ----------------------------------------------------------------
+
+            if cmd == "/fork" {
+                let branch_name = if parts.len() > 1 {
+                    Some(parts[1..].join(" "))
+                } else {
+                    None
+                };
+
+                match memory.fork_conversation(conversation_id_db, None, branch_name) {
+                    Ok(new_id) => {
+                        conversation_id_db = new_id;
+
+                        // Reload history from new branch
+                        conversation_history =
+                            match ConversationHistory::load_from_db(&memory, new_id) {
+                                Ok(history) => history,
+                                Err(e) => {
+                                    log_warn(&format!(
+                                        "Could not load forked conversation: {}",
+                                        e
+                                    ));
+                                    ConversationHistory::new()
+                                }
+                            };
+
+                        log_info(&format!("Forked to new conversation #{}", new_id));
+                        println!(
+                            "[INFO] You can continue from this point in a new direction."
+                        );
+                    }
+                    Err(e) => eprintln!("[ERROR] Failed to fork conversation: {}", e),
+                }
+                continue;
+            }
+
+            if cmd == "/load" {
+                if parts.len() < 2 {
+                    println!("[ERROR] Usage: /load <conversation_id>");
+                    continue;
+                }
+
+                if let Ok(id) = parts[1].parse::<i64>() {
+                    match memory.switch_to_conversation(id) {
+                        Ok(()) => {
+                            conversation_id_db = id;
+
+                            // Load history from target conversation
+                            conversation_history =
+                                match ConversationHistory::load_from_db(&memory, id) {
+                                    Ok(history) => {
+                                        log_info(&format!(
+                                            "Loaded conversation #{} with {} messages",
+                                            id,
+                                            history.len()
+                                        ));
+                                        history
+                                    }
+                                    Err(e) => {
+                                        log_warn(&format!(
+                                            "Could not load conversation history: {}",
+                                            e
+                                        ));
+                                        ConversationHistory::new()
+                                    }
+                                };
+                        }
+                        Err(e) => eprintln!("[ERROR] Failed to load conversation: {}", e),
+                    }
+                } else {
+                    println!("[ERROR] Invalid conversation ID");
+                }
+                continue;
+            }
+
+            if cmd == "/branches" {
+                match memory.get_conversation_branches(conversation_id_db) {
+                    Ok(branches) => {
+                        println!();
+                        println!("=== Branches of Conversation #{} ===", conversation_id_db);
+                        if branches.is_empty() {
+                            println!("  No branches yet.");
+                            println!("  Use /fork to create a branch from this conversation.");
+                        } else {
+                            for branch in branches {
+                                let name = branch
+                                    .branch_name
+                                    .clone()
+                                    .or_else(|| branch.title.clone())
+                                    .unwrap_or_else(|| "<untitled>".to_string());
+                                let status = if branch.is_active { "ACTIVE" } else { "inactive" };
+                                println!(
+                                    "  [{}] {} ({}) - {} messages",
+                                    branch.id, name, status, branch.message_count
+                                );
+                                println!("      Created: {}", branch.created_at);
+                            }
+                            println!();
+                            println!("  Use /load <id> to switch to a branch.");
+                        }
+                        println!("=====================================");
+                        println!();
+                    }
+                    Err(e) => eprintln!("[ERROR] Failed to get branches: {}", e),
+                }
+                continue;
+            }
+
+            if cmd == "/tree" {
+                // Get root conversation
+                let root_id = match memory.get_root_conversation(conversation_id_db) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        eprintln!("[ERROR] Failed to find root conversation: {}", e);
+                        continue;
+                    }
+                };
+
+                match memory.get_conversation_tree(root_id) {
+                    Ok(tree) => {
+                        println!();
+                        println!("=== Conversation Tree (Root: #{}) ===", tree.root_id);
+
+                        for branch in &tree.branches {
+                            let indent = "  ".repeat(branch.branch_depth);
+                            let marker = if branch.conversation.id == conversation_id_db {
+                                "→ " // Current conversation
+                            } else if branch.conversation.is_active {
+                                "* " // Active
+                            } else {
+                                "  "
+                            };
+
+                            let name = branch
+                                .conversation
+                                .branch_name
+                                .clone()
+                                .or_else(|| branch.conversation.title.clone())
+                                .unwrap_or_else(|| "<untitled>".to_string());
+
+                            println!(
+                                "{}{}[{}] {} ({} msgs)",
+                                indent, marker, branch.conversation.id, name, branch.conversation.message_count
+                            );
+
+                            if !branch.children.is_empty() {
+                                println!(
+                                    "{}  └─ {} branch(es)",
+                                    indent,
+                                    branch.children.len()
+                                );
+                            }
+                        }
+
+                        println!("======================================");
+                        println!();
+                        println!("Legend: → = current, * = active");
+                        println!("Use /load <id> to switch conversations");
+                    }
+                    Err(e) => eprintln!("[ERROR] Failed to get conversation tree: {}", e),
+                }
+                continue;
+            }
+
 
             // ----------------------------------------------------------------
             // Skill Commands
@@ -1018,9 +1278,9 @@ let speech_pipeline = SpeechPipeline::new(
                     continue;
                 }
 
-                let mut parts = rest.splitn(2, ' ');
-                let skill_id = parts.next().unwrap().to_string();
-                let arg_text = parts.next().unwrap_or("").to_string();
+                let mut parts_skill = rest.splitn(2, ' ');
+                let skill_id = parts_skill.next().unwrap().to_string();
+                let arg_text = parts_skill.next().unwrap_or("").to_string();
 
                 let args = serde_json::json!({ "raw": arg_text });
 
@@ -1033,7 +1293,7 @@ let speech_pipeline = SpeechPipeline::new(
                 println!("message:       {}", result.message);
                 println!("data:          {}", result.data);
                 if let Some(speech) = &result.speech_text {
-                println!("speech_text:   {}", speech);
+                    println!("speech_text:   {}", speech);
                 }
                 println!("=======================");
                 println!();
@@ -1046,109 +1306,116 @@ let speech_pipeline = SpeechPipeline::new(
             // Voice Commands
             // ----------------------------------------------------------------
             match cmd.as_str() {
-                "/voice on" => {
-    if speech_pipeline.is_running() {
-        log_warn("Voice pipeline already running.");
-    } else {
-        log_info("Starting voice pipeline...");
-        log_info("Speak your command, then say 'voice off' to execute and stop.");
-        let router_clone = Arc::clone(&router);
-        let llm_client_clone = Arc::clone(&llm_client);
-        let tts_clone = Arc::clone(&tts);
-        let voice_history = Arc::new(Mutex::new(ConversationHistory::new())); // Use Arc<Mutex> for thread safety
+                "/voice" => {
+                    if parts.len() < 2 {
+                        log_warn("Usage: /voice on|off|status");
+                        continue;
+                    }
 
-        match speech_pipeline.start(move |transcribed_text| {
-            println!("\n[VOICE] Transcribed: {}", transcribed_text);
+                    match parts[1] {
+                        "on" => {
+                            if speech_pipeline.is_running() {
+                                log_warn("Voice pipeline already running.");
+                            } else {
+                                log_info("Starting voice pipeline...");
+                                log_info("Speak your command, then say 'voice off' to execute and stop.");
+                                let router_clone = Arc::clone(&router);
+                                let llm_client_clone = Arc::clone(&llm_client);
+                                let tts_clone = Arc::clone(&tts);
+                                let voice_history = Arc::new(Mutex::new(ConversationHistory::new()));
 
-            // Check for trigger phrase "voice off"
-            let text_lower = transcribed_text.to_lowercase();
-            if text_lower.contains("voice off") {
-                let command_text = text_lower
-                    .replace("voice off", "")
-                    .trim()
-                    .to_string();
+                                match speech_pipeline.start(move |transcribed_text| {
+                                    println!("\n[VOICE] Transcribed: {}", transcribed_text);
 
-                if !command_text.is_empty() {
-                    println!("[VOICE] Executing command: {}", command_text);
-                    voice_history.lock().unwrap().add_user_message(command_text.clone());
-                    let decision = router_clone.route_text(&command_text);
+                                    // Check for trigger phrase "voice off"
+                                    let text_lower = transcribed_text.to_lowercase();
+                                    if text_lower.contains("voice off") {
+                                        let command_text = text_lower
+                                            .replace("voice off", "")
+                                            .trim()
+                                            .to_string();
 
-                    match decision {
-                        RouteDecision::SkillCall(skill) => {
-                            let result = router_clone.execute_skill(&skill.skill_id, skill.args);
-                            println!("[VOICE] Skill: {} -> {}", skill.skill_id, result.message);
-                            println!("[VOICE] Result: {}\n", result.data);
+                                        if !command_text.is_empty() {
+                                            println!("[VOICE] Executing command: {}", command_text);
+                                            voice_history.lock().unwrap().add_user_message(command_text.clone());
+                                            let decision = router_clone.route_text(&command_text);
 
-                            // Add to voice history
-                            if let Some(speech) = &result.speech_text {
-                                voice_history.lock().unwrap().add_assistant_message(speech.clone());
-                            }
+                                            match decision {
+                                                RouteDecision::SkillCall(skill) => {
+                                                    let result = router_clone.execute_skill(&skill.skill_id, skill.args);
+                                                    println!("[VOICE] Skill: {} -> {}", skill.skill_id, result.message);
+                                                    println!("[VOICE] Result: {}\n", result.data);
 
-                            // TTS: Speak the result in voice mode
-                            speak_if_present(&*tts_clone, &result.speech_text);
-                        }
-                        RouteDecision::InferenceCall(inf) => {
-                            println!("[VOICE] Calling LLM with conversation context...");
-                            // Lock, read history, then release lock before calling LLM
-                            let history_snapshot = voice_history.lock().unwrap().clone();
-                            let request = build_llm_request("voice-req", "voice-conv", &inf.prompt, &history_snapshot);
-                            match llm_client_clone.generate(request) {
-                                Ok(response) => {
-                                    println!("[VOICE] LLM Response: {}\n", response.text);
+                                                    // Add to voice history
+                                                    if let Some(speech) = &result.speech_text {
+                                                        voice_history.lock().unwrap().add_assistant_message(speech.clone());
+                                                    }
 
-                                    // Add to voice history
-                                    voice_history.lock().unwrap().add_assistant_message(response.text.clone());
+                                                    // TTS: Speak the result in voice mode
+                                                    speak_if_present(&*tts_clone, &result.speech_text);
+                                                }
+                                                RouteDecision::InferenceCall(inf) => {
+                                                    println!("[VOICE] Calling LLM with conversation context...");
+                                                    let history_snapshot = voice_history.lock().unwrap().clone();
+                                                    let request = build_llm_request("voice-req", "voice-conv", &inf.prompt, &history_snapshot);
+                                                    match llm_client_clone.generate(request) {
+                                                        Ok(response) => {
+                                                            println!("[VOICE] LLM Response: {}\n", response.text);
+                                                            voice_history.lock().unwrap().add_assistant_message(response.text.clone());
 
-                                    // TTS: Speak LLM response in voice mode
-                                    if tts_clone.is_initialized() {
-                                        match tts_clone.speak(&response.text) {
-                                            Ok(()) => { /* TTS completed */ }
-                                            Err(e) => eprintln!("TTS error: {}", e),
+                                                            // TTS: Speak LLM response in voice mode
+                                                            if tts_clone.is_initialized() {
+                                                                match tts_clone.speak(&response.text) {
+                                                                    Ok(()) => { /* TTS completed */ }
+                                                                    Err(e) => eprintln!("TTS error: {}", e),
+                                                                }
+                                                            }
+                                                        }
+                                                        Err(e) => {
+                                                            println!("[VOICE] LLM Error: {:?}\n", e);
+                                                        }
+                                                    }
+                                                }
+                                                RouteDecision::Unclear { reason, .. } => {
+                                                    println!("[VOICE] Unclear: {}\n", reason);
+                                                }
+                                            }
                                         }
+
+                                        println!("[VOICE] Stopping pipeline...\n");
+                                        return false; // STOP listening
+                                    } else {
+                                        println!("[VOICE] Waiting for 'voice off'...\n");
+                                        return true; // KEEP listening
                                     }
-                                }
-                                Err(e) => {
-                                    println!("[VOICE] LLM Error: {:?}\n", e);
+                                }) {
+                                    Ok(()) => log_info("Voice pipeline started and completed."),
+                                    Err(e) => log_error(&format!("Voice start error: {:?}", e)),
                                 }
                             }
                         }
-                        RouteDecision::Unclear { reason, .. } => {
-                            println!("[VOICE] Unclear: {}\n", reason);
+                        "off" => {
+                            if !speech_pipeline.is_running() {
+                                log_warn("Voice pipeline not running.");
+                            } else {
+                                log_info("Stopping voice pipeline...");
+                                match speech_pipeline.stop() {
+                                    Ok(()) => log_info("Voice pipeline stopped."),
+                                    Err(e) => log_error(&format!("Voice stop error: {:?}", e)),
+                                }
+                            }
                         }
-                    }
-                }
-
-                println!("[VOICE] Stopping pipeline...\n");
-                return false; // STOP listening
-            } else {
-                println!("[VOICE] Waiting for 'voice off'...\n");
-                return true; // KEEP listening
-            }
-        }) {
-            Ok(()) => log_info("Voice pipeline started and completed."),
-            Err(e) => log_error(&format!("Voice start error: {:?}", e)),
-        }
-    }
-}
-                "/voice off" => {
-                    if !speech_pipeline.is_running() {
-                        log_warn("Voice pipeline not running.");
-                    } else {
-                        log_info("Stopping voice pipeline...");
-                        match speech_pipeline.stop() {
-                            Ok(()) => log_info("Voice pipeline stopped."),
-                            Err(e) => log_error(&format!("Voice stop error: {:?}", e)),
+                        "status" => {
+                            if speech_pipeline.is_running() {
+                                log_info("Voice pipeline status: RUNNING");
+                            } else {
+                                log_info("Voice pipeline status: STOPPED");
+                            }
                         }
+                        _ => log_warn("Unknown voice command. Try: /voice on|off|status"),
                     }
                 }
-                "/voice status" => {
-                    if speech_pipeline.is_running() {
-                        log_info("Voice pipeline status: RUNNING");
-                    } else {
-                        log_info("Voice pipeline status: STOPPED");
-                    }
-                }
-                _ => log_warn("Unknown command. Try '/skill list', '/voice on', '/history', '/tokens', or '/clear'."),
+                _ => log_warn("Unknown command. Try '/skill list', '/voice on', '/history', '/tokens', '/conversations', '/new', '/fork', '/load', '/branches', '/tree', or '/clear'."),
             }
 
             continue;
@@ -1165,8 +1432,20 @@ let speech_pipeline = SpeechPipeline::new(
             trimmed, request_id
         ));
 
-        // Add user message to conversation history
+        // Add user message to conversation history (in-memory)
         conversation_history.add_user_message(trimmed.to_string());
+
+        // Save user message to database
+        if conversation_id_db > 0 {
+            if let Err(e) = conversation_history.save_message_to_db(
+                &memory,
+                conversation_id_db,
+                "user",
+                trimmed,
+            ) {
+                log_warn(&format!("Failed to save user message to DB: {}", e));
+            }
+        }
 
         let msg = ShellToCoreMessage::UserText {
             request_id: request_id.clone(),
@@ -1201,7 +1480,7 @@ let speech_pipeline = SpeechPipeline::new(
                 decision,
                 meta: _meta,
             }) => {
-                // First, show the routing decision (same style as handle_core_message)
+                // First, show the routing decision
                 println!();
                 println!("=== Route Result ===");
                 println!("request_id:      {}", request_id);
@@ -1214,19 +1493,19 @@ let speech_pipeline = SpeechPipeline::new(
                         println!("  args:          {}", skill.args);
                     }
                     RouteDecision::InferenceCall(inf) => {
-    println!("decision:        InferenceCall");
-    println!("  mode:          {:?}", inf.mode);
-    println!("  prompt:        {}", inf.prompt);
+                        println!("decision:        InferenceCall");
+                        println!("  mode:          {:?}", inf.mode);
+                        println!("  prompt:        {}", inf.prompt);
 
-    // *** NEW: Ensure we're within token limits before LLM call ***
-    if conversation_history.needs_pruning() {
-        println!("[INFO] Pruning conversation history before LLM call...");
-        conversation_history.prune_to_limit();
-    }
+                        // Ensure we're within token limits before LLM call
+                        if conversation_history.needs_pruning() {
+                            println!("[INFO] Pruning conversation history before LLM call...");
+                            conversation_history.prune_to_limit();
+                        }
 
-    // Build the LlmRequest WITH CONVERSATION HISTORY, preview it, then call Ollama.
-    let llm_request =
-        build_llm_request(&request_id, &conversation_id, &inf.prompt, &conversation_history);
+                        // Build the LlmRequest WITH CONVERSATION HISTORY
+                        let llm_request =
+                            build_llm_request(&request_id, &conversation_id, &inf.prompt, &conversation_history);
                         preview_llm_request(&llm_request);
 
                         log_info("Calling Ollama LLM via talkos-llm-ollama (with conversation context)...");
@@ -1251,8 +1530,20 @@ let speech_pipeline = SpeechPipeline::new(
                                 println!("-----------------------------");
                                 println!();
 
-                                // Add assistant response to conversation history
+                                // Add assistant response to conversation history (in-memory)
                                 conversation_history.add_assistant_message(llm_response.text.clone());
+
+                                // Save assistant message to database
+                                if conversation_id_db > 0 {
+                                    if let Err(e) = conversation_history.save_message_to_db(
+                                        &memory,
+                                        conversation_id_db,
+                                        "assistant",
+                                        &llm_response.text,
+                                    ) {
+                                        log_warn(&format!("Failed to save assistant message to DB: {}", e));
+                                    }
+                                }
 
                                 // TTS: Speak LLM response
                                 if tts.is_initialized() {
@@ -1285,103 +1576,118 @@ let speech_pipeline = SpeechPipeline::new(
                 println!("====================");
                 println!();
 
-// ============================================================================
-// Skill Execution with LLM Fallback Logic
-// ============================================================================
+                // ============================================================
+                // Skill Execution with LLM Fallback Logic
+                // ============================================================
+                if let RouteDecision::SkillCall(skill) = decision {
+                    log_info(&format!("Executing routed skill '{}'...", skill.skill_id));
 
+                    let result = router.execute_skill(&skill.skill_id, skill.args.clone());
 
-if let RouteDecision::SkillCall(skill) = decision {
-    log_info(&format!("Executing routed skill '{}'...", skill.skill_id));
+                    println!("=== Skill Execution (routed) ===");
+                    println!("skill_id:      {}", skill.skill_id);
+                    println!("success:       {}", result.success);
+                    println!("message:       {}", result.message);
+                    println!("data:          {}", result.data);
+                    if let Some(speech) = &result.speech_text {
+                        println!("speech_text:   {}", speech);
+                    }
+                    println!("================================");
+                    println!();
 
-    let result = router.execute_skill(&skill.skill_id, skill.args.clone());
+                    // Add skill result to conversation history if successful
+                    if result.success {
+                        let response_text = if let Some(speech) = &result.speech_text {
+                            speech.clone()
+                        } else {
+                            result.message.clone()
+                        };
 
-    println!("=== Skill Execution (routed) ===");
-    println!("skill_id:      {}", skill.skill_id);
-    println!("success:       {}", result.success);
-    println!("message:       {}", result.message);
-    println!("data:          {}", result.data);
-    if let Some(speech) = &result.speech_text {
-    println!("speech_text:   {}", speech);
-    }
-    println!("================================");
-    println!();
+                        conversation_history.add_assistant_message(response_text.clone());
 
-    // Add skill result to conversation history if successful
-    if result.success {
-        if let Some(speech) = &result.speech_text {
-            conversation_history.add_assistant_message(speech.clone());
-        } else {
-            conversation_history.add_assistant_message(result.message.clone());
-        }
-    }
+                        // Save assistant message to database
+                        if conversation_id_db > 0 {
+                            if let Err(e) = conversation_history.save_message_to_db(
+                                &memory,
+                                conversation_id_db,
+                                "assistant",
+                                &response_text,
+                            ) {
+                                log_warn(&format!("Failed to save assistant message to DB: {}", e));
+                            }
+                        }
+                    }
 
-    // TTS: Speak the result if available
-    speak_if_present(&*tts, &result.speech_text);
+                    // TTS: Speak the result if available
+                    speak_if_present(&*tts, &result.speech_text);
 
-    // ========================================================================
-    // LLM Fallback Logic
-    // ========================================================================
-    // If the skill failed to execute successfully, fall back to LLM.
-    // This handles cases where the router was confident it should be a skill
-    // (e.g., "what's the square root of 2 plus 2" looks like math)
-    // but the skill couldn't actually parse or handle it.
-    //
-    // The LLM gets the ORIGINAL user text WITH CONVERSATION HISTORY.
-    // ========================================================================
-    if !result.success {
-        log_warn(&format!(
-    "Skill '{}' failed to execute. Attempting LLM fallback...",
-    skill.skill_id
-));
+                    // ========================================================
+                    // LLM Fallback Logic
+                    // ========================================================
+                    if !result.success {
+                        log_warn(&format!(
+                            "Skill '{}' failed to execute. Attempting LLM fallback...",
+                            skill.skill_id
+                        ));
 
-//Ensure we're within token limits before fallback LLM call
-if conversation_history.needs_pruning() {
-    println!("[INFO] Pruning conversation history before fallback LLM call...");
-    conversation_history.prune_to_limit();
-}
+                        // Ensure we're within token limits before fallback LLM call
+                        if conversation_history.needs_pruning() {
+                            println!("[INFO] Pruning conversation history before fallback LLM call...");
+                            conversation_history.prune_to_limit();
+                        }
 
-        // Build LLM request with the original user input and conversation history
-        // Note: `trimmed` is the original user text from earlier in the loop
-        let llm_request = build_llm_request(&request_id, &conversation_id, trimmed, &conversation_history);
+                        // Build LLM request with the original user input
+                        let llm_request = build_llm_request(&request_id, &conversation_id, trimmed, &conversation_history);
+                        preview_llm_request(&llm_request);
 
-        preview_llm_request(&llm_request);
+                        log_info("Calling Ollama LLM for fallback resolution (with conversation context)...");
 
-        log_info("Calling Ollama LLM for fallback resolution (with conversation context)...");
+                        match llm_client.generate(llm_request) {
+                            Ok(llm_response) => {
+                                println!("--- LLM Fallback Response ---");
+                                println!("model_used:      {}", llm_response.model_used);
+                                println!("text:            {}", llm_response.text);
+                                if let Some(d) = llm_response.total_duration_ms {
+                                    println!("total_duration:  {} ms", d);
+                                }
+                                println!("-----------------------------");
+                                println!();
 
-        match llm_client.generate(llm_request) {
-            Ok(llm_response) => {
-                println!("--- LLM Fallback Response ---");
-                println!("model_used:      {}", llm_response.model_used);
-                println!("text:            {}", llm_response.text);
-                if let Some(d) = llm_response.total_duration_ms {
-                    println!("total_duration:  {} ms", d);
-                }
-                println!("-----------------------------");
-                println!();
+                                // Add assistant response to conversation history (in-memory)
+                                conversation_history.add_assistant_message(llm_response.text.clone());
 
-                // Add assistant response to conversation history
-                conversation_history.add_assistant_message(llm_response.text.clone());
+                                // Save assistant message to database
+                                if conversation_id_db > 0 {
+                                    if let Err(e) = conversation_history.save_message_to_db(
+                                        &memory,
+                                        conversation_id_db,
+                                        "assistant",
+                                        &llm_response.text,
+                                    ) {
+                                        log_warn(&format!("Failed to save assistant message to DB: {}", e));
+                                    }
+                                }
 
-                 // TTS: Speak LLM fallback response
-                if tts.is_initialized() {
-                    match tts.speak(&llm_response.text) {
-                        Ok(()) => { /* TTS completed */ }
-                        Err(e) => log_error(&format!("TTS failed: {}", e)),
+                                // TTS: Speak LLM fallback response
+                                if tts.is_initialized() {
+                                    match tts.speak(&llm_response.text) {
+                                        Ok(()) => { /* TTS completed */ }
+                                        Err(e) => log_error(&format!("TTS failed: {}", e)),
+                                    }
+                                }
+                                log_info("LLM fallback succeeded.");
+                            }
+                            Err(err) => {
+                                println!("--- LLM Fallback Failed ---");
+                                println!("error:           {:?}", err);
+                                println!("---------------------------");
+                                println!();
+                                log_error("Both skill execution and LLM fallback failed.");
+                            }
+                        }
                     }
                 }
-                log_info("LLM fallback succeeded.");
             }
-            Err(err) => {
-                println!("--- LLM Fallback Failed ---");
-                println!("error:           {:?}", err);
-                println!("---------------------------");
-                println!();
-                log_error("Both skill execution and LLM fallback failed.");
-            }
-        }
-    }
-}
-    }
             IpcMessage::CoreToShell(core_msg) => {
                 // Fallback for memory responses, log events, errors, etc.
                 handle_core_message(core_msg);
