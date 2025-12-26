@@ -91,6 +91,9 @@ use talkos_core::interprocess_communication::messages::{
 
 use talkos_llm_ollama::OllamaClient;
 
+use talkos_core::core::characters::{CharacterRegistry, CharacterSettings};
+use talkos_core::core::prompt_builder::PromptBuilder;
+
 /// A single message in conversation history
 ///
 /// Replaces the previous (String, String) tuple format with a struct that
@@ -1058,13 +1061,27 @@ fn build_llm_request(
     conversation_id: &str,
     prompt: &str,
     history: &ConversationHistory,
+    character_registry: &CharacterRegistry,
+    character_settings: &CharacterSettings,
 ) -> LlmRequest {
-    // Format the full prompt with conversation history
-    let full_prompt = if history.len() > 0 {
-        format!("{}{}", history.format_as_prompt(), prompt)
+    // Get the active character
+    let character = character_registry
+        .get(&character_settings.active_character)
+        .expect("Active character not found in registry");
+
+    // Build the layered system prompt
+    let prompt_builder = PromptBuilder::new(&*character, character_settings);
+    let system_prompt = prompt_builder.build();
+
+    // Format conversation history
+    let history_prompt = if history.len() > 0 {
+        history.format_as_prompt()
     } else {
-        prompt.to_string()
+        String::new()
     };
+
+    // Assemble final prompt: system + history + current input
+    let full_prompt = format!("{}\n\n{}{}", system_prompt, history_prompt, prompt);
 
     LlmRequest {
         request_id: request_id.to_string(),
@@ -1168,6 +1185,33 @@ fn main() {
     skills.register("help", Arc::new(HelpSkill));
 
     let skills = Arc::new(skills);
+
+    // ------------------------------------------------------------------------
+    // Character System
+    // ------------------------------------------------------------------------
+    let character_registry = Arc::new(CharacterRegistry::new());
+    log_info("Character registry initialized");
+
+    // Load character settings from database
+    let mut character_settings = match memory.load_character_settings() {
+        Ok(settings) => {
+            log_info(&format!("Loaded character settings (active: {})", settings.active_character));
+            settings
+        }
+        Err(e) => {
+            log_warn(&format!("Could not load character settings: {}. Using defaults.", e));
+            CharacterSettings::default()
+        }
+    };
+
+    // Show boot greeting
+    if let Some(character) = character_registry.get(&character_settings.active_character) {
+        if let Some(greeting) = character.boot_greeting() {
+            println!();
+            println!("{}", greeting);
+            println!();
+        }
+    }
 
     // ------------------------------------------------------------------------
     // Routers
@@ -1285,6 +1329,11 @@ let speech_pipeline = SpeechPipeline::new(
     log_info("  /load <id> - load a conversation");
     log_info("  /branches - show branches of current conversation");
     log_info("  /tree - show conversation tree");
+    log_info("  /character - show current character");
+    log_info("  /character list - list available characters");
+    log_info("  /character set <id> - switch character");
+    log_info("  /no-jokes - toggle humor on/off");
+    log_info("  /serious - toggle serious mode");
 
     // ------------------------------------------------------------------------
     // REPL
@@ -1640,6 +1689,97 @@ let speech_pipeline = SpeechPipeline::new(
                 continue;
             }
 
+            // ----------------------------------------------------------------
+            // Character Commands
+            // ----------------------------------------------------------------
+            if cmd == "/character" {
+                if parts.len() == 1 {
+                    // Show current character
+                    if let Some(character) = character_registry.get(&character_settings.active_character) {
+                        println!();
+                        println!("=== Current Character ===");
+                        println!("Name: {}", character.name());
+                        println!("ID: {}", character.id());
+                        println!("Description: {}", character.description());
+                        println!();
+                        println!("Settings:");
+                        println!("  Humor: {}/5", character_settings.effective_humor(&*character));
+                        println!("  Verbosity: {}/5", character_settings.effective_verbosity(&*character));
+                        println!("  Directness: {}/5", character_settings.effective_directness(&*character));
+                        println!("  Energy: {}/5", character_settings.effective_energy(&*character));
+                        println!("  Proactivity: {}/5", character_settings.effective_proactivity(&*character));
+                        println!();
+                        println!("Modes:");
+                        println!("  No Jokes: {}", if character_settings.no_jokes { "ON" } else { "OFF" });
+                        println!("  Serious Mode: {}", if character_settings.serious_mode { "ON" } else { "OFF" });
+                        println!("========================");
+                        println!();
+                    }
+                } else {
+                    match parts[1] {
+                        "list" => {
+                            println!();
+                            println!("=== Available Characters ===");
+                            for id in character_registry.list_all() {
+                                if let Some(character) = character_registry.get(&id) {
+                                    let marker = if id == character_settings.active_character { "→ " } else { "  " };
+                                    println!("{}{} - {}", marker, character.name(), character.description());
+                                }
+                            }
+                            println!("===========================");
+                            println!();
+                            println!("Use '/character set <id>' to switch characters");
+                        }
+                        "set" => {
+                            if parts.len() < 3 {
+                                println!("[ERROR] Usage: /character set <character_id>");
+                            } else {
+                                let new_id = parts[2];
+                                if character_registry.contains(new_id) {
+                                    character_settings.active_character = new_id.to_string();
+                                    match memory.set_active_character(new_id) {
+                                        Ok(()) => {
+                                            println!("[INFO] Switched to character: {}", new_id);
+                                            if let Some(character) = character_registry.get(new_id) {
+                                                if let Some(greeting) = character.boot_greeting() {
+                                                    println!("{}", greeting);
+                                                }
+                                            }
+                                        }
+                                        Err(e) => println!("[ERROR] Failed to save character setting: {}", e),
+                                    }
+                                } else {
+                                    println!("[ERROR] Character '{}' not found. Use '/character list' to see available characters.", new_id);
+                                }
+                            }
+                        }
+                        _ => println!("[ERROR] Unknown character command. Try: /character, /character list, /character set <id>"),
+                    }
+                }
+                continue;
+            }
+
+            if cmd == "/no-jokes" {
+                match memory.toggle_no_jokes() {
+                    Ok(new_state) => {
+                        character_settings.no_jokes = new_state;
+                        println!("[INFO] No jokes mode: {}", if new_state { "ON" } else { "OFF" });
+                    }
+                    Err(e) => println!("[ERROR] Failed to toggle no jokes mode: {}", e),
+                }
+                continue;
+            }
+
+            if cmd == "/serious" {
+                match memory.toggle_serious_mode() {
+                    Ok(new_state) => {
+                        character_settings.serious_mode = new_state;
+                        println!("[INFO] Serious mode: {}", if new_state { "ON" } else { "OFF" });
+                    }
+                    Err(e) => println!("[ERROR] Failed to toggle serious mode: {}", e),
+                }
+                continue;
+            }
 
             // ----------------------------------------------------------------
             // Skill Commands
@@ -1708,6 +1848,8 @@ let speech_pipeline = SpeechPipeline::new(
                                 let llm_client_clone = Arc::clone(&llm_client);
                                 let tts_clone = Arc::clone(&tts);
                                 let voice_history = Arc::new(Mutex::new(ConversationHistory::new()));
+                                let character_registry_clone = Arc::clone(&character_registry);
+                                let character_settings_clone = character_settings.clone();
 
                                 match speech_pipeline.start(move |transcribed_text| {
                                     println!("\n[VOICE] Transcribed: {}", transcribed_text);
@@ -1742,7 +1884,14 @@ let speech_pipeline = SpeechPipeline::new(
                                                 RouteDecision::InferenceCall(inf) => {
                                                     println!("[VOICE] Calling LLM with conversation context...");
                                                     let history_snapshot = voice_history.lock().unwrap().clone();
-                                                    let request = build_llm_request("voice-req", "voice-conv", &inf.prompt, &history_snapshot);
+                                                    let request = build_llm_request(
+                                                        "voice-req",
+                                                        "voice-conv",
+                                                        &inf.prompt,
+                                                        &history_snapshot,
+                                                        &character_registry_clone,
+                                                        &character_settings_clone,
+                                                    );
                                                     match llm_client_clone.generate(request) {
                                                         Ok(response) => {
                                                             println!("[VOICE] LLM Response: {}\n", response.text);
@@ -1894,8 +2043,14 @@ let speech_pipeline = SpeechPipeline::new(
                         }
 
                         // Build the LlmRequest WITH CONVERSATION HISTORY
-                        let llm_request =
-                            build_llm_request(&request_id, &conversation_id, &inf.prompt, &conversation_history);
+                        let llm_request = build_llm_request(
+                            &request_id,
+                            &conversation_id,
+                            &inf.prompt,
+                            &conversation_history,
+                            &character_registry,
+                            &character_settings,
+                        );
                         preview_llm_request(&llm_request);
 
                         log_info("Calling Ollama LLM via talkos-llm-ollama (with conversation context)...");
@@ -2035,7 +2190,14 @@ let speech_pipeline = SpeechPipeline::new(
                         }
 
                         // Build LLM request with the original user input
-                        let llm_request = build_llm_request(&request_id, &conversation_id, trimmed, &conversation_history);
+                        let llm_request = build_llm_request(
+                            &request_id,
+                            &conversation_id,
+                            trimmed,
+                            &conversation_history,
+                            &character_registry,
+                            &character_settings,
+                        );
                         preview_llm_request(&llm_request);
 
                         log_info("Calling Ollama LLM for fallback resolution (with conversation context)...");

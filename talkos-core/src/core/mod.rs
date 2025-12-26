@@ -115,6 +115,21 @@ pub mod speech_pipeline;
 // It is scaffolding for upcoming Option D development.
 pub mod ai_router;
 
+// ----------------------------------------------------------------------------
+// Character System
+// ----------------------------------------------------------------------------
+// Defines character personalities that control LLM tone and behavior while
+// maintaining core safety and capability guarantees. Characters are Rust
+// modules that provide layered system prompts.
+pub mod characters;
+
+// ----------------------------------------------------------------------------
+// Prompt Builder
+// ----------------------------------------------------------------------------
+// Assembles layered system prompts from kernel rules, product behavior,
+// character personality, and user customizations.
+pub mod prompt_builder;
+
 // ============================================================================
 // END OF FILE
 // ============================================================================

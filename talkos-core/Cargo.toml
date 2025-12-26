@@ -71,6 +71,7 @@ uuid = { version = "1", features = ["v4"] }
 cpal = "0.15"
 whisper-rs = "0.12"
 rubato = "0.15"
+rand = "0.8"
 
 # ----------------------------------------------------------------------------
 # WEATHER API + HTTP CLIENT

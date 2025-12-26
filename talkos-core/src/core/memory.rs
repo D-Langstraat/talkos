@@ -1089,6 +1089,144 @@ impl MemoryCache {
     }
 
     // ---------------------------------------------------------
+    // CHARACTER SETTINGS
+    // ---------------------------------------------------------
+
+    /// Load character settings from database
+    pub fn load_character_settings(&self) -> Result<crate::core::characters::CharacterSettings, MemoryError> {
+        let conn = self.open_conn()?;
+
+        let result = conn.query_row(
+            r#"
+            SELECT active_character, humor_override, verbosity_override,
+                   directness_override, energy_override, proactivity_override,
+                   no_jokes, serious_mode, temp_instructions
+            FROM character_settings
+            WHERE user_id = 1
+            "#,
+            [],
+            |row| {
+                Ok(crate::core::characters::CharacterSettings {
+                    active_character: row.get(0)?,
+                    humor_override: row.get(1)?,
+                    verbosity_override: row.get(2)?,
+                    directness_override: row.get(3)?,
+                    energy_override: row.get(4)?,
+                    proactivity_override: row.get(5)?,
+                    no_jokes: row.get::<_, i64>(6)? != 0,
+                    serious_mode: row.get::<_, i64>(7)? != 0,
+                    temp_instructions: row.get(8)?,
+                })
+            },
+        ).optional()
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        Ok(result.unwrap_or_default())
+    }
+
+    /// Save character settings to database
+    pub fn save_character_settings(&self, settings: &crate::core::characters::CharacterSettings) -> Result<(), MemoryError> {
+        let conn = self.open_conn()?;
+        let now = chrono::Utc::now().to_rfc3339();
+
+        conn.execute(
+            r#"
+            UPDATE character_settings
+            SET active_character = ?1,
+                humor_override = ?2,
+                verbosity_override = ?3,
+                directness_override = ?4,
+                energy_override = ?5,
+                proactivity_override = ?6,
+                no_jokes = ?7,
+                serious_mode = ?8,
+                temp_instructions = ?9,
+                updated_at = ?10
+            WHERE user_id = 1
+            "#,
+            params![
+                &settings.active_character,
+                settings.humor_override,
+                settings.verbosity_override,
+                settings.directness_override,
+                settings.energy_override,
+                settings.proactivity_override,
+                if settings.no_jokes { 1 } else { 0 },
+                if settings.serious_mode { 1 } else { 0 },
+                &settings.temp_instructions,
+                now,
+            ],
+        )
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        Ok(())
+    }
+
+    /// Set active character
+    pub fn set_active_character(&self, character_id: &str) -> Result<(), MemoryError> {
+        let conn = self.open_conn()?;
+        let now = chrono::Utc::now().to_rfc3339();
+
+        conn.execute(
+            "UPDATE character_settings SET active_character = ?1, updated_at = ?2 WHERE user_id = 1",
+            params![character_id, now],
+        )
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        Ok(())
+    }
+
+    /// Toggle no_jokes mode
+    pub fn toggle_no_jokes(&self) -> Result<bool, MemoryError> {
+        let conn = self.open_conn()?;
+        let now = chrono::Utc::now().to_rfc3339();
+
+        // Get current value
+        let current: bool = conn
+            .query_row(
+                "SELECT no_jokes FROM character_settings WHERE user_id = 1",
+                [],
+                |row| Ok(row.get::<_, i64>(0)? != 0),
+            )
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        // Toggle it
+        let new_value = !current;
+        conn.execute(
+            "UPDATE character_settings SET no_jokes = ?1, updated_at = ?2 WHERE user_id = 1",
+            params![if new_value { 1 } else { 0 }, now],
+        )
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        Ok(new_value)
+    }
+
+    /// Toggle serious_mode
+    pub fn toggle_serious_mode(&self) -> Result<bool, MemoryError> {
+        let conn = self.open_conn()?;
+        let now = chrono::Utc::now().to_rfc3339();
+
+        // Get current value
+        let current: bool = conn
+            .query_row(
+                "SELECT serious_mode FROM character_settings WHERE user_id = 1",
+                [],
+                |row| Ok(row.get::<_, i64>(0)? != 0),
+            )
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        // Toggle it
+        let new_value = !current;
+        conn.execute(
+            "UPDATE character_settings SET serious_mode = ?1, updated_at = ?2 WHERE user_id = 1",
+            params![if new_value { 1 } else { 0 }, now],
+        )
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        Ok(new_value)
+    }
+
+    // ---------------------------------------------------------
     // INTERNAL DB HELPERS
     // ---------------------------------------------------------
 
@@ -1139,6 +1277,27 @@ impl MemoryCache {
                 token_count INTEGER NOT NULL,
                 FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS character_settings (
+                user_id INTEGER PRIMARY KEY DEFAULT 1,
+                active_character TEXT NOT NULL DEFAULT 'paco',
+
+                humor_override INTEGER,
+                verbosity_override INTEGER,
+                directness_override INTEGER,
+                energy_override INTEGER,
+                proactivity_override INTEGER,
+
+                no_jokes INTEGER NOT NULL DEFAULT 0,
+                serious_mode INTEGER NOT NULL DEFAULT 0,
+
+                temp_instructions TEXT,
+
+                updated_at TEXT NOT NULL
+            );
+
+            INSERT OR IGNORE INTO character_settings (user_id, active_character, updated_at)
+            VALUES (1, 'paco', datetime('now'));
 
             CREATE INDEX IF NOT EXISTS idx_messages_conversation
             ON conversation_messages(conversation_id, id);
