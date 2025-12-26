@@ -1,12 +1,14 @@
 // -------------------------------------------------------------
 // File: talkos-core/src/core/memory.rs
 // -------------------------------------------------------------
-// TalkOS Memory Engine (v1.1 - Timestamped KV + SQLite-backed)
+// TalkOS Memory Engine (v3.0 - With Conversation Branching)
 // -------------------------------------------------------------
 //
 // This subsystem provides:
 //   • Timestamped key/value memory (prefs, state, config)
 //   • Episodic memory (events, logs, experiences)
+//   • CONVERSATION PERSISTENCE (sessions & messages)
+//   • CONVERSATION BRANCHING (fork, tree navigation)
 //   • Durable, local storage across restarts
 //
 // Design goals:
@@ -18,6 +20,18 @@
 //   • Linux:   ~/.local/share/talkos/memory.db
 //   • Windows: %APPDATA%/talkos/memory.db
 //   • macOS:   ~/Library/Application Support/talkos/memory.db
+//
+// CONVERSATION PERSISTENCE:
+//   • conversations table: tracks conversation sessions
+//   • conversation_messages table: stores individual messages
+//   • Automatic title generation from first user message
+//   • Active/archived conversation tracking
+//
+// CONVERSATION BRANCHING (NEW in v3.0):
+//   • Fork conversations to explore alternatives
+//   • Parent-child relationship tracking
+//   • Conversation tree navigation
+//   • Branch naming and organization
 //
 // NOTE:
 //   This engine is intentionally synchronous and simple. Higher
@@ -103,6 +117,55 @@ pub struct EpisodicEvent {
 }
 
 // -------------------------------------------------------------
+// Conversation Types
+// -------------------------------------------------------------
+
+/// A conversation session
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Conversation {
+    pub id: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    pub is_active: bool,
+    pub title: Option<String>,
+    pub message_count: i64,
+    // Branching fields (NEW in v3.0)
+    pub parent_id: Option<i64>,
+    pub branch_point_message_id: Option<i64>,
+    pub branch_name: Option<String>,
+}
+
+/// A single message in a conversation
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationMessage {
+    pub id: i64,
+    pub conversation_id: i64,
+    pub role: String,  // "user" or "assistant"
+    pub message: String,
+    pub timestamp: String,
+    pub token_count: i64,
+}
+
+// -------------------------------------------------------------
+// Conversation Branching Types (NEW in v3.0)
+// -------------------------------------------------------------
+
+/// A branch in the conversation tree
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationBranch {
+    pub conversation: Conversation,
+    pub branch_depth: usize,
+    pub children: Vec<i64>, // IDs of child branches
+}
+
+/// A complete conversation tree
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationTree {
+    pub root_id: i64,
+    pub branches: Vec<ConversationBranch>,
+}
+
+// -------------------------------------------------------------
 // MemoryCache
 // -------------------------------------------------------------
 
@@ -111,6 +174,8 @@ pub struct EpisodicEvent {
 /// It wraps a SQLite database file and exposes:
 ///   • timestamped KV storage
 ///   • episodic event logging
+///   • conversation persistence
+///   • conversation branching (NEW in v3.0)
 #[derive(Clone)]
 pub struct MemoryCache {
     db_path: Arc<PathBuf>,
@@ -503,6 +568,527 @@ impl MemoryCache {
     }
 
     // ---------------------------------------------------------
+    // CONVERSATION PERSISTENCE
+    // ---------------------------------------------------------
+
+    /// Create a new conversation session
+    pub fn create_conversation(&self) -> Result<i64, MemoryError> {
+        let conn = self.open_conn()?;
+        let now = Utc::now().to_rfc3339();
+
+        conn.execute(
+            r#"
+            INSERT INTO conversations
+            (created_at, updated_at, is_active, message_count, parent_id, branch_point_message_id, branch_name)
+            VALUES (?1, ?2, 1, 0, NULL, NULL, NULL)
+            "#,
+            params![now, now],
+        )
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// Get the active conversation, or create one if none exists
+    pub fn get_or_create_active_conversation(&self) -> Result<i64, MemoryError> {
+        let conn = self.open_conn()?;
+
+        // Try to find active conversation
+        let active_id: Option<i64> = conn
+            .query_row(
+                r#"
+                SELECT id FROM conversations
+                WHERE is_active = 1
+                ORDER BY updated_at DESC
+                LIMIT 1
+                "#,
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        match active_id {
+            Some(id) => Ok(id),
+            None => self.create_conversation(),
+        }
+    }
+
+    /// Add a message to a conversation
+    pub fn add_conversation_message(
+        &self,
+        conversation_id: i64,
+        role: &str,
+        message: &str,
+        token_count: usize,
+    ) -> Result<i64, MemoryError> {
+        let conn = self.open_conn()?;
+        let now = Utc::now().to_rfc3339();
+
+        // Insert message
+        conn.execute(
+            r#"
+            INSERT INTO conversation_messages
+            (conversation_id, role, message, timestamp, token_count)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            "#,
+            params![conversation_id, role, message, now, token_count as i64],
+        )
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        let message_id = conn.last_insert_rowid();
+
+        // Update conversation metadata
+        conn.execute(
+            r#"
+            UPDATE conversations
+            SET updated_at = ?1,
+                message_count = message_count + 1
+            WHERE id = ?2
+            "#,
+            params![now, conversation_id],
+        )
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        // Auto-generate title from first user message if needed
+        if role == "user" {
+            self.maybe_set_conversation_title(conversation_id)?;
+        }
+
+        Ok(message_id)
+    }
+
+    /// Load all messages for a conversation
+    pub fn load_conversation_messages(
+        &self,
+        conversation_id: i64,
+    ) -> Result<Vec<ConversationMessage>, MemoryError> {
+        let conn = self.open_conn()?;
+
+        let mut stmt = conn
+            .prepare(
+                r#"
+                SELECT id, conversation_id, role, message, timestamp, token_count
+                FROM conversation_messages
+                WHERE conversation_id = ?1
+                ORDER BY id ASC
+                "#,
+            )
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        let rows = stmt
+            .query_map(params![conversation_id], |row| {
+                Ok(ConversationMessage {
+                    id: row.get(0)?,
+                    conversation_id: row.get(1)?,
+                    role: row.get(2)?,
+                    message: row.get(3)?,
+                    timestamp: row.get(4)?,
+                    token_count: row.get(5)?,
+                })
+            })
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        let mut messages = Vec::new();
+        for row in rows {
+            messages.push(row.map_err(|e| MemoryError::SqlFailed(e.to_string()))?);
+        }
+
+        Ok(messages)
+    }
+
+    /// Archive the current active conversation and start a new one
+    pub fn archive_active_conversation(&self) -> Result<i64, MemoryError> {
+        let conn = self.open_conn()?;
+
+        // Mark all active conversations as inactive
+        conn.execute(
+            r#"UPDATE conversations SET is_active = 0 WHERE is_active = 1"#,
+            [],
+        )
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        // Create new conversation
+        self.create_conversation()
+    }
+
+    /// Get conversation metadata
+    pub fn get_conversation(&self, conversation_id: i64) -> Result<Option<Conversation>, MemoryError> {
+        let conn = self.open_conn()?;
+
+        let result = conn
+            .query_row(
+                r#"
+                SELECT id, created_at, updated_at, is_active, title, message_count,
+                       parent_id, branch_point_message_id, branch_name
+                FROM conversations
+                WHERE id = ?1
+                "#,
+                params![conversation_id],
+                |row| {
+                    Ok(Conversation {
+                        id: row.get(0)?,
+                        created_at: row.get(1)?,
+                        updated_at: row.get(2)?,
+                        is_active: row.get::<_, i64>(3)? == 1,
+                        title: row.get(4)?,
+                        message_count: row.get(5)?,
+                        parent_id: row.get(6)?,
+                        branch_point_message_id: row.get(7)?,
+                        branch_name: row.get(8)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        Ok(result)
+    }
+
+    /// List recent conversations
+    pub fn list_conversations(&self, limit: usize) -> Result<Vec<Conversation>, MemoryError> {
+        let conn = self.open_conn()?;
+
+        let mut stmt = conn
+            .prepare(
+                r#"
+                SELECT id, created_at, updated_at, is_active, title, message_count,
+                       parent_id, branch_point_message_id, branch_name
+                FROM conversations
+                ORDER BY updated_at DESC
+                LIMIT ?1
+                "#,
+            )
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        let rows = stmt
+            .query_map(params![limit as i64], |row| {
+                Ok(Conversation {
+                    id: row.get(0)?,
+                    created_at: row.get(1)?,
+                    updated_at: row.get(2)?,
+                    is_active: row.get::<_, i64>(3)? == 1,
+                    title: row.get(4)?,
+                    message_count: row.get(5)?,
+                    parent_id: row.get(6)?,
+                    branch_point_message_id: row.get(7)?,
+                    branch_name: row.get(8)?,
+                })
+            })
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        let mut conversations = Vec::new();
+        for row in rows {
+            conversations.push(row.map_err(|e| MemoryError::SqlFailed(e.to_string()))?);
+        }
+
+        Ok(conversations)
+    }
+
+    /// Delete a conversation and all its messages
+    pub fn delete_conversation(&self, conversation_id: i64) -> Result<(), MemoryError> {
+        let conn = self.open_conn()?;
+
+        // CASCADE delete will handle messages automatically
+        conn.execute(
+            r#"DELETE FROM conversations WHERE id = ?1"#,
+            params![conversation_id],
+        )
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        Ok(())
+    }
+
+    /// Auto-generate conversation title from first user message
+    fn maybe_set_conversation_title(&self, conversation_id: i64) -> Result<(), MemoryError> {
+        let conn = self.open_conn()?;
+
+        // Check if title already set
+        let has_title: bool = conn
+            .query_row(
+                r#"SELECT title IS NOT NULL FROM conversations WHERE id = ?1"#,
+                params![conversation_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        if has_title {
+            return Ok(());
+        }
+
+        // Get first user message
+        let first_message: Option<String> = conn
+            .query_row(
+                r#"
+                SELECT message FROM conversation_messages
+                WHERE conversation_id = ?1 AND role = 'user'
+                ORDER BY id ASC
+                LIMIT 1
+                "#,
+                params![conversation_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        if let Some(msg) = first_message {
+            // Truncate to 60 chars for title
+            let title = if msg.len() > 60 {
+                format!("{}...", &msg[..60])
+            } else {
+                msg
+            };
+
+            conn.execute(
+                r#"UPDATE conversations SET title = ?1 WHERE id = ?2"#,
+                params![title, conversation_id],
+            )
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        }
+
+        Ok(())
+    }
+
+    // ---------------------------------------------------------
+    // CONVERSATION BRANCHING (NEW in v3.0)
+    // ---------------------------------------------------------
+
+    /// Fork a conversation from a specific message point
+    /// Creates a new branch with messages copied up to the fork point
+    pub fn fork_conversation(
+        &self,
+        parent_conversation_id: i64,
+        branch_from_message_id: Option<i64>,
+        branch_name: Option<String>,
+    ) -> Result<i64, MemoryError> {
+        let conn = self.open_conn()?;
+        let now = Utc::now().to_rfc3339();
+
+        // Get the branch point (last message if not specified)
+        let branch_point = match branch_from_message_id {
+            Some(id) => id,
+            None => {
+                // Get last message ID from parent conversation
+                conn.query_row(
+                    "SELECT id FROM conversation_messages
+                     WHERE conversation_id = ?1
+                     ORDER BY id DESC LIMIT 1",
+                    params![parent_conversation_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| MemoryError::SqlFailed(e.to_string()))?
+                .unwrap_or(0)
+            }
+        };
+
+        // Deactivate all conversations
+        conn.execute("UPDATE conversations SET is_active = 0", [])
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        // Create new conversation as a branch
+        conn.execute(
+            r#"
+            INSERT INTO conversations
+            (created_at, updated_at, is_active, parent_id, branch_point_message_id, branch_name, message_count, title)
+            VALUES (?1, ?2, 1, ?3, ?4, ?5, 0, NULL)
+            "#,
+            params![now, now, parent_conversation_id, branch_point, branch_name],
+        )
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        let new_conversation_id = conn.last_insert_rowid();
+
+        // Copy messages up to branch point
+        if branch_point > 0 {
+            conn.execute(
+                r#"
+                INSERT INTO conversation_messages (conversation_id, role, message, timestamp, token_count)
+                SELECT ?1, role, message, ?2, token_count
+                FROM conversation_messages
+                WHERE conversation_id = ?3 AND id <= ?4
+                ORDER BY id
+                "#,
+                params![new_conversation_id, now, parent_conversation_id, branch_point],
+            )
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+            // Update message count
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = ?1",
+                    params![new_conversation_id],
+                    |row| row.get(0),
+                )
+                .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+            conn.execute(
+                "UPDATE conversations SET message_count = ?1 WHERE id = ?2",
+                params![count, new_conversation_id],
+            )
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        }
+
+        Ok(new_conversation_id)
+    }
+
+    /// Switch active conversation (deactivate current, activate target)
+    pub fn switch_to_conversation(&self, conversation_id: i64) -> Result<(), MemoryError> {
+        let conn = self.open_conn()?;
+        let now = Utc::now().to_rfc3339();
+
+        // Verify conversation exists
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1)",
+                params![conversation_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        if !exists {
+            return Err(MemoryError::SqlFailed(format!(
+                "Conversation {} does not exist",
+                conversation_id
+            )));
+        }
+
+        // Deactivate all conversations
+        conn.execute("UPDATE conversations SET is_active = 0", [])
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        // Activate target conversation and update timestamp
+        conn.execute(
+            "UPDATE conversations SET is_active = 1, updated_at = ?1 WHERE id = ?2",
+            params![now, conversation_id],
+        )
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        Ok(())
+    }
+
+    /// Get all child branches of a conversation
+    pub fn get_conversation_branches(
+        &self,
+        parent_id: i64,
+    ) -> Result<Vec<Conversation>, MemoryError> {
+        let conn = self.open_conn()?;
+
+        let mut stmt = conn
+            .prepare(
+                r#"
+                SELECT id, created_at, updated_at, is_active, title, message_count,
+                       parent_id, branch_point_message_id, branch_name
+                FROM conversations
+                WHERE parent_id = ?1
+                ORDER BY created_at DESC
+                "#,
+            )
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        let rows = stmt
+            .query_map(params![parent_id], |row| {
+                Ok(Conversation {
+                    id: row.get(0)?,
+                    created_at: row.get(1)?,
+                    updated_at: row.get(2)?,
+                    is_active: row.get::<_, i64>(3)? == 1,
+                    title: row.get(4)?,
+                    message_count: row.get(5)?,
+                    parent_id: row.get(6)?,
+                    branch_point_message_id: row.get(7)?,
+                    branch_name: row.get(8)?,
+                })
+            })
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        let mut branches = Vec::new();
+        for row in rows {
+            branches.push(row.map_err(|e| MemoryError::SqlFailed(e.to_string()))?);
+        }
+
+        Ok(branches)
+    }
+
+    /// Get the root conversation (traverse up the parent chain)
+    pub fn get_root_conversation(&self, conversation_id: i64) -> Result<i64, MemoryError> {
+        let conn = self.open_conn()?;
+
+        let mut current_id = conversation_id;
+        let mut depth = 0;
+        const MAX_DEPTH: usize = 100; // Prevent infinite loops
+
+        loop {
+            if depth >= MAX_DEPTH {
+                return Err(MemoryError::SqlFailed(
+                    "Max tree depth exceeded".to_string(),
+                ));
+            }
+
+            let parent_id: Option<i64> = conn
+                .query_row(
+                    "SELECT parent_id FROM conversations WHERE id = ?1",
+                    params![current_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| MemoryError::SqlFailed(e.to_string()))?
+                .flatten();
+
+            match parent_id {
+                Some(parent) => {
+                    current_id = parent;
+                    depth += 1;
+                }
+                None => return Ok(current_id),
+            }
+        }
+    }
+
+    /// Get the entire conversation tree starting from a root conversation
+    pub fn get_conversation_tree(&self, root_id: i64) -> Result<ConversationTree, MemoryError> {
+        let mut branches = Vec::new();
+
+        // Recursive helper function
+        fn collect_branches(
+            cache: &MemoryCache,
+            conversation_id: i64,
+            depth: usize,
+            branches: &mut Vec<ConversationBranch>,
+        ) -> Result<(), MemoryError> {
+            const MAX_DEPTH: usize = 50;
+            if depth >= MAX_DEPTH {
+                return Err(MemoryError::SqlFailed(
+                    "Max tree depth exceeded".to_string(),
+                ));
+            }
+
+            let conversation = cache
+                .get_conversation(conversation_id)?
+                .ok_or_else(|| MemoryError::SqlFailed("Conversation not found".to_string()))?;
+
+            let children_convos = cache.get_conversation_branches(conversation_id)?;
+            let child_ids: Vec<i64> = children_convos.iter().map(|c| c.id).collect();
+
+            branches.push(ConversationBranch {
+                conversation,
+                branch_depth: depth,
+                children: child_ids.clone(),
+            });
+
+            for child_id in child_ids {
+                collect_branches(cache, child_id, depth + 1, branches)?;
+            }
+
+            Ok(())
+        }
+
+        collect_branches(self, root_id, 0, &mut branches)?;
+
+        Ok(ConversationTree { root_id, branches })
+    }
+
+    // ---------------------------------------------------------
     // INTERNAL DB HELPERS
     // ---------------------------------------------------------
 
@@ -529,6 +1115,36 @@ impl MemoryCache {
                 tags_json     TEXT NOT NULL,
                 source        TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS conversations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                title TEXT,
+                message_count INTEGER NOT NULL DEFAULT 0,
+                parent_id INTEGER DEFAULT NULL,
+                branch_point_message_id INTEGER DEFAULT NULL,
+                branch_name TEXT DEFAULT NULL,
+                FOREIGN KEY (parent_id) REFERENCES conversations(id) ON DELETE SET NULL,
+                FOREIGN KEY (branch_point_message_id) REFERENCES conversation_messages(id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS conversation_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                conversation_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                message TEXT NOT NULL,
+                timestamp TEXT NOT NULL,
+                token_count INTEGER NOT NULL,
+                FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_messages_conversation
+            ON conversation_messages(conversation_id, id);
+
+            CREATE INDEX IF NOT EXISTS idx_active_conversation
+            ON conversations(is_active, updated_at DESC);
             "#,
         )
         .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
