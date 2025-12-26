@@ -55,6 +55,7 @@
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use std::env;
+use chrono::Utc; // For timestamps in summarization
 
 
 use talkos_core::core::ai_router::{LlmClient, LlmRequest};
@@ -194,9 +195,88 @@ impl ConversationHistory {
         self.token_count() > self.config.max_context_tokens
     }
 
-    /// Prune conversation history to fit within token limit
-    /// Strategy: Keep first message (context) + recent messages, prune middle
-    pub fn prune_to_limit(&mut self) {
+    /// Summarize messages that would be pruned, replacing them with a concise summary.
+    /// This preserves context while dramatically reducing token usage.
+    ///
+    /// Returns the summary text on success, or an error if summarization fails.
+    fn summarize_messages(
+        &self,
+        start_idx: usize,
+        end_idx: usize,
+        llm_client: &dyn LlmClient,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        if start_idx >= end_idx || end_idx > self.messages.len() {
+            return Err("Invalid message range for summarization".into());
+        }
+
+        // Extract messages to be summarized
+        let messages_to_summarize = &self.messages[start_idx..end_idx];
+
+        if messages_to_summarize.is_empty() {
+            return Err("No messages to summarize".into());
+        }
+
+        // Format messages for the LLM
+        let mut formatted_messages = String::new();
+        for (role, content) in messages_to_summarize {
+            formatted_messages.push_str(&format!(
+                "{}: {}\n\n",
+                if role == "user" { "User" } else { "Assistant" },
+                content
+            ));
+        }
+
+        // Build summarization prompt
+        let summary_prompt = format!(
+            "Please provide a concise summary of the following conversation. \
+             Focus on key information, decisions, and context that would be \
+             important to remember. Keep the summary brief (2-4 sentences).\n\n\
+             Conversation to summarize:\n\n{}",
+            formatted_messages
+        );
+
+        // Create LLM request for summarization
+        let request = LlmRequest {
+            request_id: format!("summarize-{}", Utc::now().timestamp()),
+            conversation_id: "summarization".to_string(),
+            model: None, // Use default model
+            prompt: summary_prompt,
+            max_tokens: Some(200), // Keep summaries concise
+            temperature: Some(0.3), // Lower temperature for more consistent summaries
+            top_p: None,
+            stop_sequences: Vec::new(),
+            stream: false,
+        };
+
+        // Call LLM to generate summary
+        log_info("Generating conversation summary...");
+        let response = llm_client.generate(request)
+            .map_err(|e| format!("LLM summarization failed: {}", e))?;
+
+        log_info(&format!(
+            "Summary generated ({} tokens estimated)",
+            Self::estimate_tokens(&response.text)
+        ));
+
+        Ok(response.text)
+    }
+
+    /// Prune conversation history with optional smart summarization.
+    ///
+    /// When an LLM client is provided, messages that would be deleted are
+    /// instead summarized and replaced with a concise summary message.
+    /// This preserves important context while staying within token limits.
+    ///
+    /// Strategy:
+    /// 1. Keep first message (if small enough)
+    /// 2. Keep last N pairs (recent context)
+    /// 3. If pruning middle messages:
+    ///    - WITH LLM: Summarize middle messages into a single message
+    ///    - WITHOUT LLM: Delete middle messages (old behavior)
+    pub fn prune_to_limit_with_summary(
+        &mut self,
+        llm_client: Option<&dyn LlmClient>,
+    ) {
         if !self.needs_pruning() {
             return;
         }
@@ -211,11 +291,6 @@ impl ConversationHistory {
             // Too few messages to prune effectively
             return;
         }
-
-        // Strategy: Smart pruning that preserves conversation structure
-        // 1. Always keep first message (conversation opener/context)
-        // 2. Always keep last N pairs (recent context)
-        // 3. Remove oldest messages from the middle
 
         let max_tokens = self.config.max_context_tokens;
         let mut pruned_messages = Vec::new();
@@ -234,7 +309,7 @@ impl ConversationHistory {
             pruned_messages.push(self.messages[0].clone());
         }
 
-        // Step 2: Calculate how many recent pairs we can keep
+        // Step 2: Calculate indices for recent messages to preserve
         let recent_start_idx = self.messages.len().saturating_sub(min_messages_to_keep);
         let mut recent_tokens = 0;
 
@@ -243,50 +318,82 @@ impl ConversationHistory {
             recent_tokens += Self::estimate_tokens(role) + Self::estimate_tokens(msg) + 4;
         }
 
-        // Step 3: Add middle messages if budget allows
-        let remaining_budget = max_tokens
-            .saturating_sub(if keep_first { first_msg_tokens } else { 0 })
-            .saturating_sub(recent_tokens);
-
+        // Step 3: Handle middle messages - SUMMARIZE if LLM available
         let start_idx = if keep_first { 1 } else { 0 };
         let end_idx = recent_start_idx;
 
-        if start_idx < end_idx && remaining_budget > 0 {
-            let mut middle_tokens = 0;
+        if start_idx < end_idx {
+            // We have middle messages that need handling
 
-            // Add message pairs from the middle until we hit budget
-            // Go backwards to keep more recent middle messages
-            for i in (start_idx..end_idx).rev().step_by(2) {
-                let pair_tokens = self.pair_token_count(i);
+            if let Some(llm) = llm_client {
+                // SMART SUMMARIZATION PATH
+                log_info(&format!(
+                    "Summarizing {} middle messages to preserve context...",
+                    end_idx - start_idx
+                ));
 
-                if middle_tokens + pair_tokens <= remaining_budget {
-                    middle_tokens += pair_tokens;
-                } else {
-                    break;
-                }
-            }
+                match self.summarize_messages(start_idx, end_idx, llm) {
+                    Ok(summary) => {
+                        // Add summary as a system-style message
+                        let summary_msg = format!(
+                            "[Earlier conversation summary: {}]",
+                            summary.trim()
+                        );
 
-            // Now add the messages we can afford, going forward
-            let mut accumulated = 0;
-            for i in (start_idx..end_idx).rev().step_by(2) {
-                let pair_tokens = self.pair_token_count(i);
+                        let summary_tokens = Self::estimate_tokens("assistant")
+                            + Self::estimate_tokens(&summary_msg) + 4;
 
-                if accumulated + pair_tokens <= remaining_budget {
-                    accumulated += pair_tokens;
-                } else {
-                    // Add remaining pairs from this point forward
-                    for j in (i + 2)..end_idx {
-                        pruned_messages.push(self.messages[j].clone());
+                        // Check if summary fits in budget
+                        let total_kept = if keep_first { first_msg_tokens } else { 0 }
+                            + summary_tokens
+                            + recent_tokens;
+
+                        if total_kept <= max_tokens {
+                            pruned_messages.push(("assistant".to_string(), summary_msg));
+                            log_info(&format!(
+                                "Summary added ({} tokens), replaced {} messages",
+                                summary_tokens,
+                                end_idx - start_idx
+                            ));
+                        } else {
+                            log_warn("Summary too large for budget, falling back to deletion");
+                            // Fall through to keep some middle messages if possible
+                            self.add_middle_messages_by_budget(
+                                &mut pruned_messages,
+                                start_idx,
+                                end_idx,
+                                max_tokens
+                                    .saturating_sub(if keep_first { first_msg_tokens } else { 0 })
+                                    .saturating_sub(recent_tokens),
+                            );
+                        }
                     }
-                    break;
+                    Err(e) => {
+                        log_warn(&format!(
+                            "Summarization failed: {}. Falling back to deletion.",
+                            e
+                        ));
+                        // Fall back to keeping some middle messages by budget
+                        self.add_middle_messages_by_budget(
+                            &mut pruned_messages,
+                            start_idx,
+                            end_idx,
+                            max_tokens
+                                .saturating_sub(if keep_first { first_msg_tokens } else { 0 })
+                                .saturating_sub(recent_tokens),
+                        );
+                    }
                 }
-            }
-
-            // If we can fit all middle messages
-            if accumulated < remaining_budget {
-                for i in start_idx..end_idx {
-                    pruned_messages.push(self.messages[i].clone());
-                }
+            } else {
+                // NO LLM - Original deletion behavior
+                self.add_middle_messages_by_budget(
+                    &mut pruned_messages,
+                    start_idx,
+                    end_idx,
+                    max_tokens
+                        .saturating_sub(if keep_first { first_msg_tokens } else { 0 })
+                        .saturating_sub(recent_tokens),
+                );
             }
         }
 
@@ -309,13 +416,90 @@ impl ConversationHistory {
         });
 
         // Log pruning event
-        println!("[PRUNE] Conversation history pruned:");
+        let prune_type = if llm_client.is_some() {
+            "SMART PRUNE (with summarization)"
+        } else {
+            "PRUNE (deletion)"
+        };
+
+        println!("[{}] Conversation history pruned:", prune_type);
         println!("  Messages: {} → {}", messages_before, messages_after);
         println!("  Tokens: {} → {} (limit: {})",
                  tokens_before, tokens_after, max_tokens);
         println!("  Removed: {} messages, {} tokens",
                  messages_before - messages_after,
                  tokens_before - tokens_after);
+    }
+
+    /// Helper: Add middle messages that fit within remaining budget (old behavior)
+    fn add_middle_messages_by_budget(
+        &self,
+        pruned_messages: &mut Vec<(String, String)>,
+        start_idx: usize,
+        end_idx: usize,
+        remaining_budget: usize,
+    ) {
+        if start_idx >= end_idx || remaining_budget == 0 {
+            return;
+        }
+
+        // Add message pairs from the middle until we hit budget
+        // Go backwards to keep more recent middle messages
+        let mut accumulated = 0;
+        let mut messages_to_add = Vec::new();
+
+        for i in (start_idx..end_idx).rev().step_by(2) {
+            let pair_tokens = self.pair_token_count(i);
+
+            if accumulated + pair_tokens <= remaining_budget {
+                accumulated += pair_tokens;
+                // Collect in reverse order
+                if i + 1 < end_idx {
+                    messages_to_add.push(self.messages[i + 1].clone());
+                }
+                messages_to_add.push(self.messages[i].clone());
+            } else {
+                break;
+            }
+        }
+
+        // Add them in correct order (they were collected in reverse)
+        messages_to_add.reverse();
+        pruned_messages.extend(messages_to_add);
+    }
+
+    /// Convenience method that uses old deletion-only behavior
+    /// (for backward compatibility)
+    pub fn prune_to_limit(&mut self) {
+        self.prune_to_limit_with_summary(None);
+    }
+
+    /// Update add_user_message to accept optional LLM client for smart pruning
+    pub fn add_user_message_with_llm(
+        &mut self,
+        message: String,
+        llm_client: Option<&dyn LlmClient>,
+    ) {
+        self.messages.push(("user".to_string(), message));
+
+        // Proactively prune if needed
+        if self.needs_pruning() {
+            self.prune_to_limit_with_summary(llm_client);
+        }
+    }
+
+    /// Update add_assistant_message to accept optional LLM client for smart pruning
+    pub fn add_assistant_message_with_llm(
+        &mut self,
+        message: String,
+        llm_client: Option<&dyn LlmClient>,
+    ) {
+        self.messages.push(("assistant".to_string(), message));
+
+        // Proactively prune if needed
+        if self.needs_pruning() {
+            self.prune_to_limit_with_summary(llm_client);
+        }
     }
 
     pub fn add_user_message(&mut self, message: String) {
@@ -1432,8 +1616,11 @@ let speech_pipeline = SpeechPipeline::new(
             trimmed, request_id
         ));
 
-        // Add user message to conversation history (in-memory)
-        conversation_history.add_user_message(trimmed.to_string());
+        // Add user message to conversation history (in-memory) with smart pruning
+        conversation_history.add_user_message_with_llm(
+            trimmed.to_string(),
+            Some(&*llm_client as &dyn LlmClient)
+        );
 
         // Save user message to database
         if conversation_id_db > 0 {
@@ -1500,7 +1687,9 @@ let speech_pipeline = SpeechPipeline::new(
                         // Ensure we're within token limits before LLM call
                         if conversation_history.needs_pruning() {
                             println!("[INFO] Pruning conversation history before LLM call...");
-                            conversation_history.prune_to_limit();
+                            conversation_history.prune_to_limit_with_summary(
+                                Some(&*llm_client as &dyn LlmClient)
+                            );
                         }
 
                         // Build the LlmRequest WITH CONVERSATION HISTORY
@@ -1530,8 +1719,11 @@ let speech_pipeline = SpeechPipeline::new(
                                 println!("-----------------------------");
                                 println!();
 
-                                // Add assistant response to conversation history (in-memory)
-                                conversation_history.add_assistant_message(llm_response.text.clone());
+                                // Add assistant response to conversation history (in-memory) with smart pruning
+                                conversation_history.add_assistant_message_with_llm(
+                                    llm_response.text.clone(),
+                                    Some(&*llm_client as &dyn LlmClient)
+                                );
 
                                 // Save assistant message to database
                                 if conversation_id_db > 0 {
@@ -1603,7 +1795,10 @@ let speech_pipeline = SpeechPipeline::new(
                             result.message.clone()
                         };
 
-                        conversation_history.add_assistant_message(response_text.clone());
+                        conversation_history.add_assistant_message_with_llm(
+                            response_text.clone(),
+                            Some(&*llm_client as &dyn LlmClient)
+                        );
 
                         // Save assistant message to database
                         if conversation_id_db > 0 {
@@ -1633,7 +1828,9 @@ let speech_pipeline = SpeechPipeline::new(
                         // Ensure we're within token limits before fallback LLM call
                         if conversation_history.needs_pruning() {
                             println!("[INFO] Pruning conversation history before fallback LLM call...");
-                            conversation_history.prune_to_limit();
+                            conversation_history.prune_to_limit_with_summary(
+                                Some(&*llm_client as &dyn LlmClient)
+                            );
                         }
 
                         // Build LLM request with the original user input
@@ -1653,8 +1850,11 @@ let speech_pipeline = SpeechPipeline::new(
                                 println!("-----------------------------");
                                 println!();
 
-                                // Add assistant response to conversation history (in-memory)
-                                conversation_history.add_assistant_message(llm_response.text.clone());
+                                // Add assistant response to conversation history (in-memory) with smart pruning
+                                conversation_history.add_assistant_message_with_llm(
+                                    llm_response.text.clone(),
+                                    Some(&*llm_client as &dyn LlmClient)
+                                );
 
                                 // Save assistant message to database
                                 if conversation_id_db > 0 {
