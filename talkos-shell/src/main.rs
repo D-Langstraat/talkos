@@ -91,6 +91,68 @@ use talkos_core::interprocess_communication::messages::{
 
 use talkos_llm_ollama::OllamaClient;
 
+/// A single message in conversation history
+///
+/// Replaces the previous (String, String) tuple format with a struct that
+/// can track whether a message is original or a summary, and at what tier.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    /// Role: "user" or "assistant"
+    pub role: String,
+
+    /// Message content
+    pub content: String,
+
+    /// Summary tier level:
+    /// - 0: Original message (not a summary)
+    /// - 1: First-tier summary (summarizes original messages)
+    /// - 2: Second-tier summary (summarizes tier-1 summaries + messages)
+    /// - 3: Third-tier summary (summarizes tier-2 summaries + messages)
+    /// - etc.
+    pub summary_tier: u8,
+}
+
+impl Message {
+    /// Create a new original (non-summary) message
+    pub fn new(role: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            content: content.into(),
+            summary_tier: 0,
+        }
+    }
+
+    /// Create a new summary message at specified tier
+    pub fn new_summary(role: impl Into<String>, content: impl Into<String>, tier: u8) -> Self {
+        Self {
+            role: role.into(),
+            content: content.into(),
+            summary_tier: tier,
+        }
+    }
+
+    /// Check if this message is a summary (any tier > 0)
+    pub fn is_summary(&self) -> bool {
+        self.summary_tier > 0
+    }
+
+    /// Check if this is an original message
+    pub fn is_original(&self) -> bool {
+        self.summary_tier == 0
+    }
+
+    /// Get a display badge for this message tier
+    pub fn tier_badge(&self) -> &'static str {
+        match self.summary_tier {
+            0 => "",        // No badge for original messages
+            1 => "📝",      // Single summary
+            2 => "📚",      // Super-summary
+            3 => "🏛️",      // Meta-summary
+            _ => "⚠️",      // Unexpected tier
+        }
+    }
+}
+
 /// Configuration for conversation history token limits
 #[derive(Debug, Clone)]
 pub struct ConversationConfig {
@@ -98,6 +160,8 @@ pub struct ConversationConfig {
     pub max_context_tokens: usize,
     /// Number of recent message pairs to always preserve
     pub min_recent_pairs: usize,
+    /// Maximum summary tier depth (1-5, default: 3)
+    pub max_summary_tier: u8,
 }
 
 impl Default for ConversationConfig {
@@ -105,6 +169,7 @@ impl Default for ConversationConfig {
         Self {
             max_context_tokens: Self::get_max_tokens_from_env(),
             min_recent_pairs: 3, // Keep at least last 3 exchanges
+            max_summary_tier: Self::get_max_tier_from_env(),
         }
     }
 }
@@ -117,12 +182,20 @@ impl ConversationConfig {
             .and_then(|s| s.parse().ok())
             .unwrap_or(6000) // Default: 6000 tokens (safe for 8K models)
     }
+
+    fn get_max_tier_from_env() -> u8 {
+        env::var("TALKOS_MAX_SUMMARY_TIER")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(3)
+            .clamp(1, 5)  // Enforce reasonable limits
+    }
 }
 
-/// Conversation history with token management
+/// Conversation history with multi-tier token management
 #[derive(Clone)]
 pub struct ConversationHistory {
-    messages: Vec<(String, String)>, // (role, message) tuples
+    messages: Vec<Message>,  // Changed from Vec<(String, String)>
     config: ConversationConfig,
     last_prune_info: Option<PruneInfo>,
 }
@@ -133,6 +206,7 @@ struct PruneInfo {
     messages_after: usize,
     tokens_before: usize,
     tokens_after: usize,
+    tier_created: Option<u8>,  // NEW: Track which tier was created
 }
 
 impl ConversationHistory {
@@ -160,11 +234,10 @@ impl ConversationHistory {
     pub fn token_count(&self) -> usize {
         self.messages
             .iter()
-            .map(|(role, msg)| {
-                let role_tokens = Self::estimate_tokens(role);
-                let msg_tokens = Self::estimate_tokens(msg);
-                // Add 4 tokens for formatting overhead (role prefix, newlines, etc.)
-                role_tokens + msg_tokens + 4
+            .map(|msg| {
+                let role_tokens = Self::estimate_tokens(&msg.role);
+                let content_tokens = Self::estimate_tokens(&msg.content);
+                role_tokens + content_tokens + 4
             })
             .sum()
     }
@@ -176,15 +249,12 @@ impl ConversationHistory {
         }
 
         let mut count = 0;
+        let msg = &self.messages[user_idx];
+        count += Self::estimate_tokens(&msg.role) + Self::estimate_tokens(&msg.content) + 4;
 
-        // Count user message
-        let (role, msg) = &self.messages[user_idx];
-        count += Self::estimate_tokens(role) + Self::estimate_tokens(msg) + 4;
-
-        // Count assistant message if it exists
         if user_idx + 1 < self.messages.len() {
-            let (role, msg) = &self.messages[user_idx + 1];
-            count += Self::estimate_tokens(role) + Self::estimate_tokens(msg) + 4;
+            let msg = &self.messages[user_idx + 1];
+            count += Self::estimate_tokens(&msg.role) + Self::estimate_tokens(&msg.content) + 4;
         }
 
         count
@@ -195,84 +265,108 @@ impl ConversationHistory {
         self.token_count() > self.config.max_context_tokens
     }
 
-    /// Summarize messages that would be pruned, replacing them with a concise summary.
-    /// This preserves context while dramatically reducing token usage.
+    /// Create a summary at specified tier
     ///
-    /// Returns the summary text on success, or an error if summarization fails.
-    fn summarize_messages(
+    /// This method is tier-aware and adjusts the prompt based on whether
+    /// it's summarizing original messages or existing summaries.
+    fn summarize_messages_multi_tier(
         &self,
         start_idx: usize,
         end_idx: usize,
         llm_client: &dyn LlmClient,
+        tier: u8,
     ) -> Result<String, Box<dyn std::error::Error>> {
         if start_idx >= end_idx || end_idx > self.messages.len() {
             return Err("Invalid message range for summarization".into());
         }
 
-        // Extract messages to be summarized
         let messages_to_summarize = &self.messages[start_idx..end_idx];
-
         if messages_to_summarize.is_empty() {
             return Err("No messages to summarize".into());
         }
 
-        // Format messages for the LLM
+        // Analyze what we're summarizing
+        let summary_count = messages_to_summarize.iter().filter(|m| m.is_summary()).count();
+        let original_count = messages_to_summarize.len() - summary_count;
+        let max_tier = messages_to_summarize.iter().map(|m| m.summary_tier).max().unwrap_or(0);
+
+        // Format messages for LLM
         let mut formatted_messages = String::new();
-        for (role, content) in messages_to_summarize {
-            formatted_messages.push_str(&format!(
-                "{}: {}\n\n",
-                if role == "user" { "User" } else { "Assistant" },
-                content
-            ));
+        for msg in messages_to_summarize {
+            let prefix = if msg.is_summary() {
+                format!("[Previously Summarized - Tier {}]", msg.summary_tier)
+            } else {
+                if msg.role == "user" { "User".to_string() } else { "Assistant".to_string() }
+            };
+            formatted_messages.push_str(&format!("{}: {}\n\n", prefix, msg.content));
         }
 
-        // Build summarization prompt
-        let summary_prompt = format!(
-            "Please provide a concise summary of the following conversation. \
-             Focus on key information, decisions, and context that would be \
-             important to remember. Keep the summary brief (2-4 sentences).\n\n\
-             Conversation to summarize:\n\n{}",
-            formatted_messages
-        );
+        // Tier-aware prompt
+        let prompt = if tier > 1 {
+            // Higher-tier summary: more aggressive compression
+            format!(
+                "Create a BRIEF meta-summary of this conversation.\n\n\
+                 Context: This includes {} previously summarized segments (up to tier {}) \
+                 and {} original messages.\n\n\
+                 Task: Condense ALL of this into 2-3 concise sentences that capture \
+                 the essential context. Focus on key decisions, topics, and information \
+                 that would be important to remember.\n\n\
+                 Conversation:\n\n{}",
+                summary_count,
+                max_tier,
+                original_count,
+                formatted_messages
+            )
+        } else {
+            // Tier-1 summary: standard compression
+            format!(
+                "Please provide a concise summary of the following conversation. \
+                 Focus on key information, decisions, and context that would be \
+                 important to remember. Keep the summary brief (2-4 sentences).\n\n\
+                 Conversation to summarize:\n\n{}",
+                formatted_messages
+            )
+        };
 
-        // Create LLM request for summarization
+        // Token budget: decrease for higher tiers
+        let max_tokens = match tier {
+            1 => 200,
+            2 => 150,
+            _ => 120,
+        };
+
         let request = LlmRequest {
-            request_id: format!("summarize-{}", Utc::now().timestamp()),
+            request_id: format!("summarize-tier{}-{}", tier, Utc::now().timestamp()),
             conversation_id: "summarization".to_string(),
-            model: None, // Use default model
-            prompt: summary_prompt,
-            max_tokens: Some(200), // Keep summaries concise
-            temperature: Some(0.3), // Lower temperature for more consistent summaries
+            model: None,
+            prompt,
+            max_tokens: Some(max_tokens),
+            temperature: Some(0.3),
             top_p: None,
             stop_sequences: Vec::new(),
             stream: false,
         };
 
-        // Call LLM to generate summary
-        log_info("Generating conversation summary...");
+        log_info(&format!("Generating tier-{} summary...", tier));
         let response = llm_client.generate(request)
-            .map_err(|e| format!("LLM summarization failed: {}", e))?;
+            .map_err(|e| format!("LLM tier-{} summarization failed: {}", tier, e))?;
 
         log_info(&format!(
-            "Summary generated ({} tokens estimated)",
+            "Tier-{} summary generated ({} tokens estimated)",
+            tier,
             Self::estimate_tokens(&response.text)
         ));
 
         Ok(response.text)
     }
 
-    /// Prune conversation history with optional smart summarization.
-    ///
-    /// When an LLM client is provided, messages that would be deleted are
-    /// instead summarized and replaced with a concise summary message.
-    /// This preserves important context while staying within token limits.
+    /// Main pruning entry point with multi-tier support
     ///
     /// Strategy:
-    /// 1. Keep first message (if small enough)
-    /// 2. Keep last N pairs (recent context)
-    /// 3. If pruning middle messages:
-    ///    - WITH LLM: Summarize middle messages into a single message
-    ///    - WITHOUT LLM: Delete middle messages (old behavior)
+    /// 1. Determine if we're pruning any existing summaries
+    /// 2. If yes → create higher-tier summary (multi-tier path)
+    /// 3. If no → create tier-1 summary (single-tier path)
+    /// 4. If no LLM → delete (fallback path)
     pub fn prune_to_limit_with_summary(
         &mut self,
         llm_client: Option<&dyn LlmClient>,
@@ -283,109 +377,72 @@ impl ConversationHistory {
 
         let tokens_before = self.token_count();
         let messages_before = self.messages.len();
-
-        // Calculate minimum messages to keep (message pairs)
         let min_messages_to_keep = self.config.min_recent_pairs * 2;
 
         if self.messages.len() <= min_messages_to_keep {
-            // Too few messages to prune effectively
             return;
         }
 
         let max_tokens = self.config.max_context_tokens;
         let mut pruned_messages = Vec::new();
 
-        // Step 1: Try to keep first message if it's not too large
+        // Step 1: Analyze first message
         let first_msg_tokens = if !self.messages.is_empty() {
-            let (role, msg) = &self.messages[0];
-            Self::estimate_tokens(role) + Self::estimate_tokens(msg) + 4
+            let msg = &self.messages[0];
+            Self::estimate_tokens(&msg.role) + Self::estimate_tokens(&msg.content) + 4
         } else {
             0
         };
-
-        let keep_first = first_msg_tokens < max_tokens / 10; // Only if < 10% of budget
+        let keep_first = first_msg_tokens < max_tokens / 10;
 
         if keep_first && !self.messages.is_empty() {
             pruned_messages.push(self.messages[0].clone());
         }
 
-        // Step 2: Calculate indices for recent messages to preserve
+        // Step 2: Calculate recent messages
         let recent_start_idx = self.messages.len().saturating_sub(min_messages_to_keep);
         let mut recent_tokens = 0;
-
         for i in recent_start_idx..self.messages.len() {
-            let (role, msg) = &self.messages[i];
-            recent_tokens += Self::estimate_tokens(role) + Self::estimate_tokens(msg) + 4;
+            let msg = &self.messages[i];
+            recent_tokens += Self::estimate_tokens(&msg.role) + Self::estimate_tokens(&msg.content) + 4;
         }
 
-        // Step 3: Handle middle messages - SUMMARIZE if LLM available
+        // Step 3: Handle middle messages
         let start_idx = if keep_first { 1 } else { 0 };
         let end_idx = recent_start_idx;
 
         if start_idx < end_idx {
-            // We have middle messages that need handling
-
             if let Some(llm) = llm_client {
-                // SMART SUMMARIZATION PATH
-                log_info(&format!(
-                    "Summarizing {} middle messages to preserve context...",
-                    end_idx - start_idx
-                ));
+                // Check if we're pruning any summaries (multi-tier trigger)
+                let has_summaries = self.messages[start_idx..end_idx]
+                    .iter()
+                    .any(|m| m.is_summary());
 
-                match self.summarize_messages(start_idx, end_idx, llm) {
-                    Ok(summary) => {
-                        // Add summary as a system-style message
-                        let summary_msg = format!(
-                            "[Earlier conversation summary: {}]",
-                            summary.trim()
-                        );
-
-                        let summary_tokens = Self::estimate_tokens("assistant")
-                            + Self::estimate_tokens(&summary_msg) + 4;
-
-                        // Check if summary fits in budget
-                        let total_kept = if keep_first { first_msg_tokens } else { 0 }
-                            + summary_tokens
-                            + recent_tokens;
-
-                        if total_kept <= max_tokens {
-                            pruned_messages.push(("assistant".to_string(), summary_msg));
-                            log_info(&format!(
-                                "Summary added ({} tokens), replaced {} messages",
-                                summary_tokens,
-                                end_idx - start_idx
-                            ));
-                        } else {
-                            log_warn("Summary too large for budget, falling back to deletion");
-                            // Fall through to keep some middle messages if possible
-                            self.add_middle_messages_by_budget(
-                                &mut pruned_messages,
-                                start_idx,
-                                end_idx,
-                                max_tokens
-                                    .saturating_sub(if keep_first { first_msg_tokens } else { 0 })
-                                    .saturating_sub(recent_tokens),
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        log_warn(&format!(
-                            "Summarization failed: {}. Falling back to deletion.",
-                            e
-                        ));
-                        // Fall back to keeping some middle messages by budget
-                        self.add_middle_messages_by_budget(
-                            &mut pruned_messages,
-                            start_idx,
-                            end_idx,
-                            max_tokens
-                                .saturating_sub(if keep_first { first_msg_tokens } else { 0 })
-                                .saturating_sub(recent_tokens),
-                        );
-                    }
+                if has_summaries {
+                    // MULTI-TIER PATH
+                    self.create_multi_tier_summary(
+                        &mut pruned_messages,
+                        start_idx,
+                        end_idx,
+                        llm,
+                        max_tokens,
+                        if keep_first { first_msg_tokens } else { 0 },
+                        recent_tokens,
+                    );
+                } else {
+                    // SINGLE-TIER PATH
+                    self.create_single_tier_summary(
+                        &mut pruned_messages,
+                        start_idx,
+                        end_idx,
+                        llm,
+                        max_tokens,
+                        if keep_first { first_msg_tokens } else { 0 },
+                        recent_tokens,
+                    );
                 }
             } else {
-                // NO LLM - Original deletion behavior
+                // NO LLM - Deletion fallback
                 self.add_middle_messages_by_budget(
                     &mut pruned_messages,
                     start_idx,
@@ -402,39 +459,186 @@ impl ConversationHistory {
             pruned_messages.push(self.messages[i].clone());
         }
 
-        // Update messages and record prune info
+        // Update and log
         self.messages = pruned_messages;
-
         let tokens_after = self.token_count();
         let messages_after = self.messages.len();
+
+        let tier_created = self.messages.iter()
+            .filter(|m| m.is_summary())
+            .map(|m| m.summary_tier)
+            .max();
 
         self.last_prune_info = Some(PruneInfo {
             messages_before,
             messages_after,
             tokens_before,
             tokens_after,
+            tier_created,
         });
 
-        // Log pruning event
         let prune_type = if llm_client.is_some() {
-            "SMART PRUNE (with summarization)"
+            if let Some(tier) = tier_created {
+                format!("SMART PRUNE (tier-{} summarization)", tier)
+            } else {
+                "SMART PRUNE (with summarization)".to_string()
+            }
         } else {
-            "PRUNE (deletion)"
+            "PRUNE (deletion)".to_string()
         };
 
         println!("[{}] Conversation history pruned:", prune_type);
         println!("  Messages: {} → {}", messages_before, messages_after);
-        println!("  Tokens: {} → {} (limit: {})",
-                 tokens_before, tokens_after, max_tokens);
+        println!("  Tokens: {} → {} (limit: {})", tokens_before, tokens_after, max_tokens);
         println!("  Removed: {} messages, {} tokens",
                  messages_before - messages_after,
                  tokens_before - tokens_after);
     }
 
-    /// Helper: Add middle messages that fit within remaining budget (old behavior)
+    /// Create a single-tier (tier-1) summary
+    fn create_single_tier_summary(
+        &self,
+        pruned_messages: &mut Vec<Message>,
+        start_idx: usize,
+        end_idx: usize,
+        llm: &dyn LlmClient,
+        max_tokens: usize,
+        first_tokens: usize,
+        recent_tokens: usize,
+    ) {
+        log_info(&format!("Summarizing {} middle messages to preserve context...", end_idx - start_idx));
+
+        match self.summarize_messages_multi_tier(start_idx, end_idx, llm, 1) {
+            Ok(summary_text) => {
+                let summary_msg = Message::new_summary(
+                    "assistant",
+                    format!("[Summary: {}]", summary_text.trim()),
+                    1
+                );
+
+                let summary_tokens = Self::estimate_tokens(&summary_msg.role)
+                    + Self::estimate_tokens(&summary_msg.content) + 4;
+
+                let total_kept = first_tokens + summary_tokens + recent_tokens;
+
+                if total_kept <= max_tokens {
+                    pruned_messages.push(summary_msg);
+                    log_info(&format!(
+                        "Tier-1 summary added ({} tokens), replaced {} messages",
+                        summary_tokens,
+                        end_idx - start_idx
+                    ));
+                } else {
+                    log_warn("Summary too large for budget, falling back to deletion");
+                    self.add_middle_messages_by_budget(
+                        pruned_messages,
+                        start_idx,
+                        end_idx,
+                        max_tokens.saturating_sub(first_tokens).saturating_sub(recent_tokens),
+                    );
+                }
+            }
+            Err(e) => {
+                log_warn(&format!("Summarization failed: {}. Falling back to deletion.", e));
+                self.add_middle_messages_by_budget(
+                    pruned_messages,
+                    start_idx,
+                    end_idx,
+                    max_tokens.saturating_sub(first_tokens).saturating_sub(recent_tokens),
+                );
+            }
+        }
+    }
+
+    /// Create a multi-tier (tier 2+) summary
+    fn create_multi_tier_summary(
+        &self,
+        pruned_messages: &mut Vec<Message>,
+        start_idx: usize,
+        end_idx: usize,
+        llm: &dyn LlmClient,
+        max_tokens: usize,
+        first_tokens: usize,
+        recent_tokens: usize,
+    ) {
+        // Find the highest tier in the range
+        let max_tier = self.messages[start_idx..end_idx]
+            .iter()
+            .map(|m| m.summary_tier)
+            .max()
+            .unwrap_or(0);
+
+        let new_tier = max_tier + 1;
+
+        // Check tier limit
+        if new_tier > self.config.max_summary_tier {
+            log_warn(&format!(
+                "Maximum summary tier reached ({}), falling back to deletion",
+                self.config.max_summary_tier
+            ));
+            self.add_middle_messages_by_budget(
+                pruned_messages,
+                start_idx,
+                end_idx,
+                max_tokens.saturating_sub(first_tokens).saturating_sub(recent_tokens),
+            );
+            return;
+        }
+
+        log_info(&format!(
+            "Creating tier-{} summary from {} messages (includes tier-{} summaries)...",
+            new_tier,
+            end_idx - start_idx,
+            max_tier
+        ));
+
+        match self.summarize_messages_multi_tier(start_idx, end_idx, llm, new_tier) {
+            Ok(summary_text) => {
+                let summary_msg = Message::new_summary(
+                    "assistant",
+                    format!("[Tier-{} Summary: {}]", new_tier, summary_text.trim()),
+                    new_tier
+                );
+
+                let summary_tokens = Self::estimate_tokens(&summary_msg.role)
+                    + Self::estimate_tokens(&summary_msg.content) + 4;
+
+                let total_kept = first_tokens + summary_tokens + recent_tokens;
+
+                if total_kept <= max_tokens {
+                    pruned_messages.push(summary_msg);
+                    log_info(&format!(
+                        "Tier-{} summary added ({} tokens), replaced {} messages",
+                        new_tier,
+                        summary_tokens,
+                        end_idx - start_idx
+                    ));
+                } else {
+                    log_warn("Multi-tier summary too large, falling back to deletion");
+                    self.add_middle_messages_by_budget(
+                        pruned_messages,
+                        start_idx,
+                        end_idx,
+                        max_tokens.saturating_sub(first_tokens).saturating_sub(recent_tokens),
+                    );
+                }
+            }
+            Err(e) => {
+                log_warn(&format!("Multi-tier summarization failed: {}. Falling back to deletion.", e));
+                self.add_middle_messages_by_budget(
+                    pruned_messages,
+                    start_idx,
+                    end_idx,
+                    max_tokens.saturating_sub(first_tokens).saturating_sub(recent_tokens),
+                );
+            }
+        }
+    }
+
+    /// Helper: Add middle messages that fit within remaining budget (deletion fallback)
     fn add_middle_messages_by_budget(
         &self,
-        pruned_messages: &mut Vec<(String, String)>,
+        pruned_messages: &mut Vec<Message>,
         start_idx: usize,
         end_idx: usize,
         remaining_budget: usize,
@@ -443,8 +647,6 @@ impl ConversationHistory {
             return;
         }
 
-        // Add message pairs from the middle until we hit budget
-        // Go backwards to keep more recent middle messages
         let mut accumulated = 0;
         let mut messages_to_add = Vec::new();
 
@@ -453,7 +655,6 @@ impl ConversationHistory {
 
             if accumulated + pair_tokens <= remaining_budget {
                 accumulated += pair_tokens;
-                // Collect in reverse order
                 if i + 1 < end_idx {
                     messages_to_add.push(self.messages[i + 1].clone());
                 }
@@ -463,7 +664,6 @@ impl ConversationHistory {
             }
         }
 
-        // Add them in correct order (they were collected in reverse)
         messages_to_add.reverse();
         pruned_messages.extend(messages_to_add);
     }
@@ -474,47 +674,41 @@ impl ConversationHistory {
         self.prune_to_limit_with_summary(None);
     }
 
-    /// Update add_user_message to accept optional LLM client for smart pruning
     pub fn add_user_message_with_llm(
         &mut self,
         message: String,
         llm_client: Option<&dyn LlmClient>,
     ) {
-        self.messages.push(("user".to_string(), message));
+        self.messages.push(Message::new("user", message));
 
-        // Proactively prune if needed
         if self.needs_pruning() {
             self.prune_to_limit_with_summary(llm_client);
         }
     }
 
-    /// Update add_assistant_message to accept optional LLM client for smart pruning
     pub fn add_assistant_message_with_llm(
         &mut self,
         message: String,
         llm_client: Option<&dyn LlmClient>,
     ) {
-        self.messages.push(("assistant".to_string(), message));
+        self.messages.push(Message::new("assistant", message));
 
-        // Proactively prune if needed
         if self.needs_pruning() {
             self.prune_to_limit_with_summary(llm_client);
         }
     }
 
     pub fn add_user_message(&mut self, message: String) {
-        self.messages.push(("user".to_string(), message));
+        self.messages.push(Message::new("user", message));
 
-        // Proactively prune if needed
         if self.needs_pruning() {
             self.prune_to_limit();
         }
     }
 
     pub fn add_assistant_message(&mut self, message: String) {
-        self.messages.push(("assistant".to_string(), message));
+        self.messages.push(Message::new("assistant", message));
 
-        // Proactively prune if needed
         if self.needs_pruning() {
             self.prune_to_limit();
         }
@@ -526,11 +720,11 @@ impl ConversationHistory {
         }
 
         let mut prompt = String::from("Previous conversation:\n\n");
-        for (role, message) in &self.messages {
+        for msg in &self.messages {
             prompt.push_str(&format!(
                 "{}: {}\n\n",
-                if role == "user" { "User" } else { "Assistant" },
-                message
+                if msg.role == "user" { "User" } else { "Assistant" },
+                msg.content
             ));
         }
         prompt.push_str("Current query:\n");
@@ -584,7 +778,7 @@ impl ConversationHistory {
         let mut history = ConversationHistory::new();
 
         for msg in messages_from_db {
-            history.messages.push((msg.role, msg.message));
+            history.messages.push(Message::new(msg.role, msg.message));
         }
 
         println!("[INFO] Loaded {} messages from conversation #{}",
@@ -655,6 +849,7 @@ mod tests {
         let config = ConversationConfig {
             max_context_tokens: 100,
             min_recent_pairs: 2,
+            max_summary_tier: 3,
         };
         let mut history = ConversationHistory::with_config(config);
 
@@ -674,6 +869,7 @@ mod tests {
         let config = ConversationConfig {
             max_context_tokens: 200,
             min_recent_pairs: 3,
+            max_summary_tier: 3,
         };
         let mut history = ConversationHistory::with_config(config);
 
@@ -689,7 +885,7 @@ mod tests {
         assert!(msg_count >= config.min_recent_pairs * 2);
 
         // Last messages should be the most recent ones
-        let last_user_msg = &history.messages[history.messages.len() - 2].1;
+        let last_user_msg = &history.messages[history.messages.len() - 2].content;
         assert!(last_user_msg.contains("Message 14"));
     }
 }
@@ -1142,21 +1338,26 @@ let speech_pipeline = SpeechPipeline::new(
                     println!("Last Prune:");
                     println!("  Messages: {} → {}", prune.messages_before, prune.messages_after);
                     println!("  Tokens: {} → {}", prune.tokens_before, prune.tokens_after);
+                    if let Some(tier) = prune.tier_created {
+                        println!("  Tier: {} created", tier);
+                    }
                 }
 
                 if info.message_count > 0 {
                     println!();
                     println!("Messages:");
-                    for (i, (role, msg)) in conversation_history.messages.iter().enumerate() {
-                        let tokens = ConversationHistory::estimate_tokens(msg);
-                        println!("  [{}] {} ({} tokens): {}",
+                    for (i, msg) in conversation_history.messages.iter().enumerate() {
+                        let tokens = ConversationHistory::estimate_tokens(&msg.content);
+                        let tier_badge = msg.tier_badge();
+                        println!("  [{}] {} {} ({} tokens): {}",
                                  i + 1,
-                                 if role == "user" { "User" } else { "Assistant" },
+                                 tier_badge,
+                                 if msg.role == "user" { "User" } else { "Assistant" },
                                  tokens,
-                                 if msg.len() > 60 {
-                                     format!("{}...", &msg[..60])
+                                 if msg.content.len() > 60 {
+                                     format!("{}...", &msg.content[..60])
                                  } else {
-                                     msg.clone()
+                                     msg.content.clone()
                                  });
                     }
                 } else {
