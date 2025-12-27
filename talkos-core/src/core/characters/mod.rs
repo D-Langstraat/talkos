@@ -30,6 +30,9 @@ pub mod intent;
 // Re-export intent type for convenience
 pub use intent::CompletionIntent;
 
+// Import canon types for character trait
+use crate::core::canon::CharacterCanon;
+
 // ----------------------------------------------------------------------------
 // Character Trait
 // ----------------------------------------------------------------------------
@@ -45,6 +48,10 @@ pub use intent::CompletionIntent;
 ///   • Safety rules (handled by kernel layer)
 ///   • Skill availability (handled by registry)
 ///   • Memory or persistence (handled by memory system)
+///
+/// Note: Trait and implementations are scaffolded for future character switching.
+/// PacoCharacter exists but is not yet integrated into the shell's LLM flow.
+#[allow(dead_code)]
 pub trait Character: Send + Sync {
     /// Unique identifier for this character (e.g., "paco", "cortex")
     fn id(&self) -> &str;
@@ -94,6 +101,19 @@ pub trait Character: Send + Sync {
     fn default_proactivity(&self) -> u8 {
         3
     }
+
+    /// Character-specific canonical responses.
+    ///
+    /// This defines facts about the character's personality, preferences,
+    /// and identity that should always return deterministic answers.
+    ///
+    /// Examples:
+    ///   • "How much do you like tacos?" → Character-specific answer
+    ///   • "What's your favorite color?" → Different per character
+    ///
+    /// Note: Character canon NEVER contradicts OS canon. OS-level truths
+    /// about TalkOS itself are handled by the OS canon layer.
+    fn character_canon(&self) -> &CharacterCanon;
 }
 
 // ----------------------------------------------------------------------------
@@ -106,6 +126,9 @@ pub trait Character: Send + Sync {
 ///   • Character lookup by id
 ///   • List all available characters
 ///   • Thread-safe access via Arc<CharacterRegistry>
+///
+/// Note: Will be used when character switching UI is implemented.
+#[allow(dead_code)]
 pub struct CharacterRegistry {
     characters: HashMap<String, Arc<dyn Character>>,
 }
@@ -118,7 +141,7 @@ impl CharacterRegistry {
         };
 
         // Register built-in characters
-        registry.register("paco", Arc::new(paco::PacoCharacter));
+        registry.register("paco", Arc::new(paco::PacoCharacter::new()));
 
         // Future characters:
         // registry.register("cortex", Arc::new(cortex::CortexCharacter));
@@ -163,6 +186,9 @@ impl Default for CharacterRegistry {
 /// User customizations for character behavior, loaded from database.
 ///
 /// These override the character's defaults and allow per-user tuning.
+///
+/// Note: Will be loaded from SQL when character customization UI is added.
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct CharacterSettings {
     /// Currently active character id

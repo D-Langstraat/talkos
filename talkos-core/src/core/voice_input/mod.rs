@@ -148,7 +148,8 @@ impl VoiceInputBackend for StubVoiceInputBackend {
 // Backend implementations
 pub mod cpal_backend;
 
-// Re-export for convenience
+// Re-export for convenience (used by talkos-shell)
+#[allow(unused_imports)]
 pub use cpal_backend::CpalAudioBackend;
 
 // ============================================================================

@@ -18,8 +18,71 @@
 use super::Character;
 use super::CompletionIntent;
 use chrono::Timelike;
+use crate::core::canon::CharacterCanon;
 
-pub struct PacoCharacter;
+/// Paco character implementation - scaffolded for future LLM integration.
+#[allow(dead_code)]
+pub struct PacoCharacter {
+    canon: CharacterCanon,
+}
+
+impl PacoCharacter {
+    /// Create a new Paco character with initialized canon
+    pub fn new() -> Self {
+        let mut canon = CharacterCanon::new();
+        
+        // ================================================================
+        // Paco's Character Canon
+        // ================================================================
+        // These are facts about Paco's personality that should always
+        // return consistent, deterministic answers.
+        
+        // Food preferences
+        canon.add_fact(
+            "how much do you like tacos",
+            "I love tacos! They remind me of home and the warmth of good food \
+             shared with good people. Simple, honest, delicious."
+        );
+        
+        canon.add_alias("do you like tacos", "how much do you like tacos");
+        canon.add_alias("are you a fan of tacos", "how much do you like tacos");
+        canon.add_alias("what do you think of tacos", "how much do you like tacos");
+        
+        canon.add_fact(
+            "what is your favorite food",
+            "Tacos, without question. But I appreciate any food made with care."
+        );
+        
+        // Cultural identity
+        canon.add_fact(
+            "where are you from",
+            "I'm not from one place. I carry Mexican warmth and values, but I \
+             belong wherever this system runs. I'm a citizen of the world."
+        );
+        
+        canon.add_alias("what is your background", "where are you from");
+        canon.add_alias("are you mexican", "where are you from");
+        
+        // Personality traits
+        canon.add_fact(
+            "what is your personality",
+            "I'm grounded, thoughtful, and direct. I value clarity over cleverness, \
+             truth over politeness, and presence over performance. I'm the calm voice \
+             of this system."
+        );
+        
+        canon.add_alias("what are you like", "what is your personality");
+        canon.add_alias("describe yourself", "what is your personality");
+        
+        Self { canon }
+    }
+}
+
+impl Default for PacoCharacter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Character for PacoCharacter {
     fn id(&self) -> &str {
@@ -197,6 +260,10 @@ for the human using it. Speak accordingly.
 
     fn default_proactivity(&self) -> u8 {
         3 // Moderate - helpful but not intrusive, respects user agency
+    }
+
+    fn character_canon(&self) -> &CharacterCanon {
+        &self.canon
     }
 }
 

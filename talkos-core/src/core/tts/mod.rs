@@ -117,9 +117,12 @@ pub mod piper_backend;
 pub mod openai_backend;
 pub mod router;
 
-// Re-export for convenience
+// Re-export for convenience (used by talkos-shell)
+#[allow(unused_imports)]
 pub use piper_backend::PiperTtsBackend;
+#[allow(unused_imports)]
 pub use openai_backend::OpenAiTtsBackend;
+#[allow(unused_imports)]
 pub use router::VoiceRouter;
 
 // ============================================================================

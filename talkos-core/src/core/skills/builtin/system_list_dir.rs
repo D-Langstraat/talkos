@@ -32,7 +32,8 @@ use crate::core::skills::skill::{SkillBackend, SkillResult};
 // ============================================================================
 // Helper: metadata for a single filesystem entry
 // ============================================================================
-
+// Note: Scaffolded for future detailed file metadata feature, not currently used
+#[allow(dead_code)]
 fn entry_metadata(path: &Path) -> Value {
     let name = path
         .file_name()
@@ -80,7 +81,8 @@ fn entry_metadata(path: &Path) -> Value {
 // Uses visited set of canonical paths to avoid infinite loops caused by
 // symlinks or unusual directory structures.
 // ============================================================================
-
+// Note: Scaffolded for future recursive listing feature, not currently used
+#[allow(dead_code)]
 fn walk_recursive(root: &Path, out: &mut Vec<Value>, visited: &mut HashSet<String>) {
     let canonical = match root.canonicalize() {
         Ok(p) => p,

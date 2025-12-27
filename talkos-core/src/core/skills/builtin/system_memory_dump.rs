@@ -28,6 +28,9 @@ use crate::core::skills::skill::{SkillBackend, SkillResult};
 // ----------------------------------------------------------------------------
 
 pub struct MemoryDumpSkill {
+    // Note: Field stored but not currently accessed. May be used in future for
+    // incremental dumps or filtering. Suppressing warning for now.
+    #[allow(dead_code)]
     pub memory: MemoryCache,
 }
 

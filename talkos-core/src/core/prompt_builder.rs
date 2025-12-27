@@ -25,6 +25,9 @@ use super::characters::{Character, CharacterSettings, kernel_rules::KERNEL_RULES
 ///
 /// This layer ensures TalkOS behaves like a capable, trustworthy OS assistant
 /// regardless of personality.
+///
+/// Note: Will be used by PromptBuilder when integrated into LLM flow.
+#[allow(dead_code)]
 const PRODUCT_BEHAVIOR: &str = r#"
 # TalkOS Product Behavior
 
@@ -69,6 +72,9 @@ These behaviors apply across all characters and ensure TalkOS feels reliable and
 /// let builder = PromptBuilder::new(&character, &settings);
 /// let system_prompt = builder.build();
 /// ```
+///
+/// Note: Scaffolded for future LLM integration with character system.
+#[allow(dead_code)]
 pub struct PromptBuilder<'a> {
     character: &'a dyn Character,
     settings: &'a CharacterSettings,

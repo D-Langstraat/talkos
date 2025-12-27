@@ -124,6 +124,18 @@ pub mod ai_router;
 pub mod characters;
 
 // ----------------------------------------------------------------------------
+// Canon System
+// ----------------------------------------------------------------------------
+// Provides deterministic, authoritative answers to identity and character
+// questions through a hierarchical canon system:
+//   • OS Canon (Layer 1) - Universal truths about TalkOS
+//   • Character Canon (Layer 2) - Character-specific facts
+//
+// Canon questions are resolved BEFORE routing to skills or LLM, ensuring
+// consistent, non-hallucinated responses to foundational questions.
+pub mod canon;
+
+// ----------------------------------------------------------------------------
 // Prompt Builder
 // ----------------------------------------------------------------------------
 // Assembles layered system prompts from kernel rules, product behavior,

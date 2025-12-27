@@ -19,6 +19,10 @@
 /// This enum allows characters to provide context-appropriate acknowledgments
 /// without fragile string matching. The calling code determines what actually
 /// happened and passes the appropriate intent.
+///
+/// Note: Implemented and ready for use. Will be called when success_flavor is
+/// integrated into the shell's completion flow.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompletionIntent {
     /// User searched for or located something

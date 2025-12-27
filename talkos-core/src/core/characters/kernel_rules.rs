@@ -19,6 +19,9 @@
 ///
 /// This is prepended to every LLM request before character personality or
 /// user customizations are applied.
+///
+/// Note: Will be used by PromptBuilder when integrated into LLM flow.
+#[allow(dead_code)]
 pub const KERNEL_RULES: &str = r#"
 # TalkOS Kernel Rules
 

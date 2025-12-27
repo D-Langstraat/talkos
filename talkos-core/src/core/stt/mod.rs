@@ -159,7 +159,8 @@ impl SpeechToTextBackend for StubSTTBackend {
 // Backend implementations
 pub mod whisper_backend;
 
-// Re-export for convenience
+// Re-export for convenience (used by talkos-shell)
+#[allow(unused_imports)]
 pub use whisper_backend::WhisperSTTBackend;
 
 // ============================================================================

@@ -38,6 +38,8 @@ use crate::interprocess_communication::messages::{
     CoreToShellMessage,
     ShellToCoreMessage,
 };
+use crate::core::canon::CanonResolver;
+use crate::core::characters::CharacterRegistry;
 
 // ============================================================================
 // Helper Functions
@@ -84,10 +86,68 @@ fn is_likely_math_expression(text: &str) -> bool {
 // Routing Output Types
 // ============================================================================
 
+/// Canon source identifies which layer of the canon hierarchy answered.
+///
+/// This enables diagnostics and future features like "why did you say that?"
+/// 
+/// Hierarchy (highest authority first):
+///   1. OsCanon - Universal truths about TalkOS
+///   2. CharacterCanon - Character-specific personality facts
+///   3. UserCorrection - Explicit user corrections (future)
+///   4. PinnedMemory - User-confirmed persistent facts (future)
+///   5. Memory - Non-pinned conversational memory (future)
+///   6. Context - Recent conversation context (future)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum CanonSource {
+    /// Layer 1: OS-level universal truths (highest authority)
+    OsCanon,
+    
+    /// Layer 2: Character-specific personality facts
+    CharacterCanon,
+    
+    /// Layer 3: Explicit user corrections (session-scoped) - FUTURE
+    #[allow(dead_code)]
+    UserCorrection,
+    
+    /// Layer 4: User-confirmed persistent (pinned) memory - FUTURE
+    #[allow(dead_code)]
+    PinnedMemory,
+    
+    /// Layer 5: Non-pinned conversational memory - FUTURE
+    #[allow(dead_code)]
+    Memory,
+    
+    /// Layer 6: Recent conversation context - FUTURE
+    #[allow(dead_code)]
+    Context,
+}
+
+/// Canonical response from the truth hierarchy.
+///
+/// When a question has a deterministic, authoritative answer in the canon
+/// system, this variant is returned. The shell MUST return this answer
+/// directly without calling the LLM.
+///
+/// This is the foundation of TalkOS's anti-hallucination system.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CanonResponse {
+    /// The deterministic answer to return
+    pub answer: String,
+    
+    /// Which canon layer provided this answer
+    pub source: CanonSource,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RouteDecision {
     SkillCall(SkillCall),
+    
+    /// Canon response - deterministic answer from truth hierarchy.
+    /// MUST be returned directly without LLM involvement.
+    CanonResponse(CanonResponse),
+    
     InferenceCall(InferenceCall),
+    
     Unclear {
         reason: String,
         suggested_followup: Option<String>,
@@ -139,6 +199,8 @@ pub struct InferenceRouter {
     skills: Arc<SkillRegistry>,
     ai_config: AiRouterConfig,
     ai_backend: Arc<dyn AiRouterBackend>,
+    canon_resolver: CanonResolver,
+    character_registry: Arc<CharacterRegistry>,
 }
 
 impl InferenceRouter {
@@ -156,6 +218,8 @@ impl InferenceRouter {
             skills,
             ai_config,
             ai_backend,
+            canon_resolver: CanonResolver::new(),
+            character_registry: Arc::new(CharacterRegistry::new()),
         }
     }
 
@@ -179,6 +243,8 @@ impl InferenceRouter {
             skills,
             ai_config,
             ai_backend,
+            canon_resolver: CanonResolver::new(),
+            character_registry: Arc::new(CharacterRegistry::new()),
         }
     }
 
@@ -239,8 +305,16 @@ impl InferenceRouter {
     pub fn route(&self, req: UserRequest) -> RouteDecision {
         let baseline = self.route_rule_based(&req);
 
+        // Canon responses are deterministic and MUST NOT be re-routed!
+        // Only InferenceCall decisions can be enhanced by AI routing.
         match baseline {
+            RouteDecision::CanonResponse(_) => {
+                // Canon response - return immediately, never re-route
+                eprintln!("[CANON DEBUG] 🛑 Canon response bypassing AI routing");
+                baseline
+            }
             RouteDecision::InferenceCall(_) if self.ai_config.enabled => {
+                // Normal inference request - route through AI backend
                 self.ai_backend.route(&req, &self.memory, &self.skills)
             }
             other => other,
@@ -261,6 +335,57 @@ impl InferenceRouter {
         }
 
         let text_lower = raw_text.to_lowercase();
+
+        // ====================================================================
+        // CANON RESOLUTION (Layer 1: OS Canon → Layer 2: Character Canon)
+        // ====================================================================
+        // Certain questions must return deterministic, authoritative answers
+        // without LLM involvement. This prevents hallucination of foundational
+        // truths about TalkOS and character identity.
+        //
+        // Resolution order:
+        //   1. OS Canon (universal truths, highest authority)
+        //   2. Character Canon (personality-specific facts)
+        //   3. None (continue to normal routing)
+        // ====================================================================
+
+        eprintln!("[CANON DEBUG] Checking canon for: '{}'", raw_text);
+
+        // Get active character ID from memory (default to "paco" if not set)
+        let active_character_id = self.memory
+            .get("active_character")
+            .ok()
+            .flatten()
+            .map(|entry| entry.value)
+            .unwrap_or_else(|| "paco".to_string());
+
+        eprintln!("[CANON DEBUG] Active character ID: '{}'", active_character_id);
+
+        // Get the character from registry
+        if let Some(character) = self.character_registry.get(&active_character_id) {
+            eprintln!("[CANON DEBUG] Character found: {}", character.name());
+            
+            // Resolve through canon hierarchy with source tracking
+            if let Some((canon_answer, canon_source)) = self.canon_resolver.resolve_with_source(
+                &raw_text,
+                character.character_canon(),
+            ) {
+                eprintln!("[CANON DEBUG] ✅ CANON MATCH! Source: {:?}, Answer: '{}'", canon_source, canon_answer);
+                // Canon match! Return deterministic answer immediately.
+                // This bypasses all skill matching and LLM calls.
+                return RouteDecision::CanonResponse(CanonResponse {
+                    answer: canon_answer,
+                    source: canon_source,
+                });
+            } else {
+                eprintln!("[CANON DEBUG] ❌ No canon match for this question");
+            }
+        } else {
+            eprintln!("[CANON DEBUG] ⚠️ Character '{}' not found in registry!", active_character_id);
+        }
+
+        // No canon match - proceed with normal routing logic
+        eprintln!("[CANON DEBUG] Proceeding to normal routing\n");
 
         // Episodic Memory
         let source = req

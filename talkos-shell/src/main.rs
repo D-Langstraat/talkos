@@ -944,6 +944,11 @@ fn handle_core_message(msg: CoreToShellMessage) {
                     println!("  skill_id:      {}", skill.skill_id);
                     println!("  args:          {}", skill.args);
                 }
+                RouteDecision::CanonResponse(canon) => {
+                    println!("decision:        CanonResponse");
+                    println!("  source:        {:?}", canon.source);
+                    println!("  answer:        {}", canon.answer);
+                }
                 RouteDecision::InferenceCall(inf) => {
                     println!("decision:        InferenceCall");
                     println!("  mode:          {:?}", inf.mode);
@@ -1010,41 +1015,6 @@ fn handle_core_message(msg: CoreToShellMessage) {
             log_debug(&format!("Unhandled CoreToShellMessage: {:?}", other));
         }
     }
-}
-
-// ============================================================================
-// Voice Path Output Handler
-// ============================================================================
-
-fn handle_voice_route_decision(decision: RouteDecision) {
-    println!();
-    println!("=== Voice Route Result ===");
-
-    match decision {
-        RouteDecision::SkillCall(skill) => {
-            println!("decision:        SkillCall");
-            println!("  skill_id:      {}", skill.skill_id);
-            println!("  args:          {}", skill.args);
-        }
-        RouteDecision::InferenceCall(inf) => {
-            println!("decision:        InferenceCall");
-            println!("  mode:          {:?}", inf.mode);
-            println!("  prompt:        {}", inf.prompt);
-        }
-        RouteDecision::Unclear {
-            reason,
-            suggested_followup,
-        } => {
-            println!("decision:        Unclear");
-            println!("  reason:        {}", reason);
-            if let Some(fu) = suggested_followup {
-                println!("  suggestion:    {}", fu);
-            }
-        }
-    }
-
-    println!("==========================");
-    println!();
 }
 
 // ============================================================================
@@ -1867,6 +1837,20 @@ let speech_pipeline = SpeechPipeline::new(
                                             let decision = router_clone.route_text(&command_text);
 
                                             match decision {
+                                                RouteDecision::CanonResponse(canon) => {
+                                                    println!("[VOICE] Canon: {:?} -> {}\n", canon.source, canon.answer);
+                                                    
+                                                    // Add canon answer to voice history
+                                                    voice_history.lock().unwrap().add_assistant_message(canon.answer.clone());
+                                                    
+                                                    // TTS: Speak the canon answer in voice mode
+                                                    if tts_clone.is_initialized() {
+                                                        match tts_clone.speak(&canon.answer) {
+                                                            Ok(()) => { /* TTS completed */ }
+                                                            Err(e) => eprintln!("TTS error: {}", e),
+                                                        }
+                                                    }
+                                                }
                                                 RouteDecision::SkillCall(skill) => {
                                                     let result = router_clone.execute_skill(&skill.skill_id, skill.args);
                                                     println!("[VOICE] Skill: {} -> {}", skill.skill_id, result.message);
@@ -2027,6 +2011,45 @@ let speech_pipeline = SpeechPipeline::new(
                         println!("decision:        SkillCall");
                         println!("  skill_id:      {}", skill.skill_id);
                         println!("  args:          {}", skill.args);
+                    }
+                    RouteDecision::CanonResponse(canon) => {
+                        println!("decision:        CanonResponse");
+                        println!("  source:        {:?}", canon.source);
+                        println!("  answer:        {}", canon.answer);
+                        println!();
+                        
+                        // CRITICAL: Canon responses bypass LLM entirely!
+                        // Add to conversation history and database, then return.
+                        conversation_history.add_assistant_message_with_llm(
+                            canon.answer.clone(),
+                            Some(&*llm_client as &dyn LlmClient)
+                        );
+
+                        // Save to database
+                        if conversation_id_db > 0 {
+                            if let Err(e) = conversation_history.save_message_to_db(
+                                &memory,
+                                conversation_id_db,
+                                "assistant",
+                                &canon.answer,
+                            ) {
+                                log_warn(&format!("Failed to save canon response to DB: {}", e));
+                            }
+                        }
+
+                        // TTS: Speak the canon answer
+                        if tts.is_initialized() {
+                            match tts.speak(&canon.answer) {
+                                Ok(()) => { /* TTS completed */ }
+                                Err(e) => log_error(&format!("TTS failed: {}", e)),
+                            }
+                        }
+                        
+                        println!("====================");
+                        println!();
+                        
+                        // IMPORTANT: Skip all LLM processing - canon is the final answer!
+                        continue;
                     }
                     RouteDecision::InferenceCall(inf) => {
                         println!("decision:        InferenceCall");

@@ -89,6 +89,8 @@ impl SkillBackend for CalcSkill {
 //   - 3.14159 → "3.14" (rounded to 2 decimals)
 //   - Large numbers kept as-is for now
 // ----------------------------------------------------------------------------
+// Note: Scaffolded for TTS integration, not currently used
+#[allow(dead_code)]
 fn format_number_for_speech(num: f64) -> String {
     // Check if it's a whole number
     if num.fract() == 0.0 {

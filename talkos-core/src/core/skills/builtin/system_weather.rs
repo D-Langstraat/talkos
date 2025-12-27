@@ -28,7 +28,13 @@
 // That breaks geocoding.
 //
 // We fix that by stripping trailing time/unit words from the inferred location.
+//
+// NOTE: Contains scaffolded helper functions from initial ambitious design.
+// These helpers were written but never used in the final simpler implementation.
+// Suppressing warnings since this skill is considered feature-complete.
 // ============================================================================
+
+#![allow(dead_code)]
 
 use serde::Deserialize;
 use serde_json::{json, Value};
