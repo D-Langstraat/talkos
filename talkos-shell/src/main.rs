@@ -64,7 +64,6 @@ use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::speech_pipeline::SpeechPipeline;
 use talkos_core::core::stt::{WhisperSTTBackend, SpeechToTextBackend};
 use talkos_core::core::tts::{TtsBackend, PiperTtsBackend, OpenAiTtsBackend, VoiceRouter};
-use talkos_core::config::VoiceConfig;
 use talkos_core::core::voice_input::CpalAudioBackend;
 use talkos_core::core::voice_input::cpal_backend::CpalConfig;
 
@@ -204,7 +203,7 @@ pub struct ConversationHistory {
 }
 
 #[derive(Debug, Clone)]
-struct PruneInfo {
+pub struct PruneInfo {
     messages_before: usize,
     messages_after: usize,
     tokens_before: usize,

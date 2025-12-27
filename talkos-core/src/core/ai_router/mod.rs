@@ -41,7 +41,8 @@ pub mod arg_extract;
 pub mod llm_client;
 
 // Re-export convenience for external callers.
-pub use arg_extract::{extract_args, ArgExtractionResult};
+// Commented out - currently unused
+// pub use arg_extract::{extract_args, ArgExtractionResult};
 pub use llm_client::{LlmClient, LlmError, LlmRequest, LlmResponse};
 
 // ============================================================================

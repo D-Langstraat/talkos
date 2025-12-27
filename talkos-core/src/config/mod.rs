@@ -22,7 +22,8 @@
 pub mod voice_config;
 
 // Re-export for convenience
-pub use voice_config::{VoiceConfig, VoiceMode};
+// VoiceMode is currently unused
+pub use voice_config::VoiceConfig;
 
 // ============================================================================
 // END OF FILE

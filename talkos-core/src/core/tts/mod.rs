@@ -118,7 +118,6 @@ pub mod openai_backend;
 pub mod router;
 
 // Re-export for convenience
-pub use espeak_backend::EspeakTtsBackend;
 pub use piper_backend::PiperTtsBackend;
 pub use openai_backend::OpenAiTtsBackend;
 pub use router::VoiceRouter;
