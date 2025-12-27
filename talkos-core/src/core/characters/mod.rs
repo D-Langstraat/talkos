@@ -25,6 +25,10 @@ use std::sync::Arc;
 // Re-export character implementations
 pub mod paco;
 pub mod kernel_rules;
+pub mod intent;
+
+// Re-export intent type for convenience
+pub use intent::CompletionIntent;
 
 // ----------------------------------------------------------------------------
 // Character Trait
@@ -61,8 +65,8 @@ pub trait Character: Send + Sync {
     }
 
     /// Optional success flavor (shown occasionally after task completion)
-    /// Context is a hint about what was just done
-    fn success_flavor(&self, _context: &str) -> Option<String> {
+    /// Intent indicates what operation just completed
+    fn success_flavor(&self, _intent: Option<CompletionIntent>) -> Option<String> {
         None
     }
 
