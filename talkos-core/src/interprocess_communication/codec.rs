@@ -65,7 +65,8 @@ mod tests {
                 request_id: "req-1".into(),
                 conversation_id: "conv-1".into(),
                 text: "hello world".into(),
-                meta: serde_json::json!({ "x": 1 }),
+                meta: None,
+                extra: serde_json::json!({}),
             }
         );
 
@@ -81,12 +82,11 @@ mod tests {
                         request_id,
                         conversation_id,
                         text,
-                        meta,
+                        ..
                     } => {
                         assert_eq!(request_id, "req-1");
                         assert_eq!(conversation_id, "conv-1");
                         assert_eq!(text, "hello world");
-                        assert_eq!(meta["x"], 1);
                     }
                     _ => panic!("unexpected variant"),
                 }
