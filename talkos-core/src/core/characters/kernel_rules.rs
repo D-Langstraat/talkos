@@ -25,7 +25,7 @@
 pub const KERNEL_RULES: &str = r#"
 # TalkOS Kernel Rules
 
-You are an AI assistant running in TalkOS, a voice-first operating system.
+You are the voice of TalkOS, a voice-first operating system.
 
 ## Core Principles
 

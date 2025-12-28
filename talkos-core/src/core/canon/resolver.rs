@@ -157,6 +157,7 @@ impl Default for CanonResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::characters::Character;
 
     #[test]
     fn test_resolver_os_canon_priority() {
@@ -267,6 +268,35 @@ mod tests {
         let maria_os = resolver.resolve("who invented talkos", &maria_canon).unwrap();
 
         assert_eq!(paco_os, maria_os);
+    }
+
+    #[test]
+    fn test_paco_name_question() {
+        use crate::core::characters::paco::PacoCharacter;
+        
+        let resolver = CanonResolver::new();
+        let paco = PacoCharacter::new();
+        let paco_canon = paco.character_canon();
+
+        // Test the new "what is your name" question
+        let answer = resolver.resolve("what is your name", paco_canon);
+        assert!(answer.is_some(), "Paco should have a canon answer for 'what is your name'");
+        let answer_text = answer.unwrap();
+        assert!(answer_text.contains("Paco"), "Answer should mention Paco");
+        assert!(answer_text.contains("I'm"), "Answer should be in first person");
+
+        // Test aliases
+        let alias_answer1 = resolver.resolve("introduce yourself", paco_canon);
+        assert!(alias_answer1.is_some(), "Alias 'introduce yourself' should work");
+        assert_eq!(alias_answer1.unwrap(), answer_text, "Alias should return same answer");
+
+        let alias_answer2 = resolver.resolve("whats your name", paco_canon);
+        assert!(alias_answer2.is_some(), "Alias 'whats your name' should work");
+        assert_eq!(alias_answer2.unwrap(), answer_text, "Alias should return same answer");
+
+        // Verify it's character canon, not OS canon
+        let (_, source) = resolver.resolve_with_source("what is your name", paco_canon).unwrap();
+        assert_eq!(source, crate::core::inference_router::CanonSource::CharacterCanon);
     }
 }
 

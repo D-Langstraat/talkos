@@ -149,3 +149,6 @@ Icon?
 # Local engineering scratch file(s)
 .eng
 *.eng
+
+# Local Claude workspace (root folder)
+claude/
