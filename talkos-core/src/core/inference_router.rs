@@ -552,9 +552,16 @@ impl InferenceRouter {
                 eprintln!("[CANON DEBUG] [STOP] Canon response bypassing AI routing");
                 baseline
             }
-            RouteDecision::InferenceCall(_) if self.ai_config.enabled => {
-                // Normal inference request - route through AI backend
-                self.ai_backend.route(&req, &self.memory, &self.skills)
+            RouteDecision::InferenceCall(inf_call) if self.ai_config.enabled => {
+                // Preserve InferenceCalls with system notes (e.g., from action detection)
+                // These contain critical context that must not be discarded
+                if inf_call.prompt.starts_with("System note:") {
+                    eprintln!("[ROUTING DEBUG] Preserving InferenceCall with system note");
+                    RouteDecision::InferenceCall(inf_call)
+                } else {
+                    // Normal inference - can be enhanced by AI routing
+                    self.ai_backend.route(&req, &self.memory, &self.skills)
+                }
             }
             other => other,
         }
@@ -807,7 +814,7 @@ impl InferenceRouter {
             || lower.starts_with("start ")
         {
             let ArgExtractionResult { args, confidence } =
-                extract_args("open_app", raw_text);
+                extract_args("system.open_app", raw_text);
 
             if confidence >= 0.30 {
                 if let Some(app_name) = args.get("app").and_then(|v| v.as_str()) {
