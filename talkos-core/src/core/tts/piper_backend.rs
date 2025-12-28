@@ -7,21 +7,21 @@
 // Implements TtsBackend trait using Piper (neural TTS) as external binary.
 //
 // Piper is a fast, local, neural text-to-speech system:
-//   • High-quality natural-sounding voices
-//   • Runs completely offline (no API calls)
-//   • Fast CPU inference using ONNX
-//   • Multiple language support
-//   • Much better quality than espeak-ng
+//   - High-quality natural-sounding voices
+//   - Runs completely offline (no API calls)
+//   - Fast CPU inference using ONNX
+//   - Multiple language support
+//   - Much better quality than espeak-ng
 //
 // Requirements:
-//   • piper executable in PATH or specified location
-//   • ONNX voice model file (.onnx)
-//   • ONNX model config file (.onnx.json)
-//   • Audio player (Windows: built-in, Linux: aplay)
+//   - piper executable in PATH or specified location
+//   - ONNX voice model file (.onnx)
+//   - ONNX model config file (.onnx.json)
+//   - Audio player (Windows: built-in, Linux: aplay)
 //
 // Download:
-//   • Binary: https://github.com/rhasspy/piper/releases
-//   • Models: https://github.com/rhasspy/piper/releases/tag/2023.11.14-2
+//   - Binary: https://github.com/rhasspy/piper/releases
+//   - Models: https://github.com/rhasspy/piper/releases/tag/2023.11.14-2
 // ============================================================================
 
 use std::process::{Command, Stdio};
@@ -39,17 +39,17 @@ use super::{TtsBackend, TtsError};
 // Neural TTS backend using Piper ONNX models.
 //
 // Features:
-//   • Natural-sounding speech (neural network)
-//   • Runs completely offline
-//   • Fast CPU inference (ONNX Runtime)
-//   • Multiple voices/languages available
-//   • High quality (~22kHz audio)
+//   - Natural-sounding speech (neural network)
+//   - Runs completely offline
+//   - Fast CPU inference (ONNX Runtime)
+//   - Multiple voices/languages available
+//   - High quality (~22kHz audio)
 //
 // Implementation Details:
-//   • Pipes text to piper via stdin
-//   • Piper outputs WAV file
-//   • Plays WAV using platform audio player
-//   • Cleans up temporary WAV files
+//   - Pipes text to piper via stdin
+//   - Piper outputs WAV file
+//   - Plays WAV using platform audio player
+//   - Cleans up temporary WAV files
 //
 // Workflow:
 //   1. echo "text" | piper --model model.onnx --output_file temp.wav
@@ -57,9 +57,9 @@ use super::{TtsBackend, TtsError};
 //   3. Delete temp.wav
 //
 // Limitations:
-//   • Requires ONNX model files (~50-100MB per voice)
-//   • Slightly slower than espeak (neural inference)
-//   • Must have piper binary available
+//   - Requires ONNX model files (~50-100MB per voice)
+//   - Slightly slower than espeak (neural inference)
+//   - Must have piper binary available
 //
 // ----------------------------------------------------------------------------
 
@@ -106,7 +106,7 @@ impl PiperTtsBackend {
     /// Derive config path from model path.
     ///
     /// Config files are always named the same as the model with .json appended.
-    /// e.g., "model.onnx" → "model.onnx.json"
+    /// e.g., "model.onnx" -> "model.onnx.json"
     fn derive_config_path(model_path: &Path) -> PathBuf {
         let mut config = model_path.as_os_str().to_owned();
         config.push(".json");
@@ -409,20 +409,20 @@ impl TtsBackend for PiperTtsBackend {
 // ============================================================================
 //
 // High Quality (English):
-//   • en_US-lessac-medium.onnx (male, clear, ~63MB)
-//   • en_US-amy-medium.onnx (female, natural, ~63MB)
-//   • en_GB-alan-medium.onnx (British male, ~63MB)
+//   - en_US-lessac-medium.onnx (male, clear, ~63MB)
+//   - en_US-amy-medium.onnx (female, natural, ~63MB)
+//   - en_GB-alan-medium.onnx (British male, ~63MB)
 //
 // Fast/Lightweight:
-//   • en_US-lessac-low.onnx (male, faster, ~28MB)
-//   • en_US-amy-low.onnx (female, faster, ~28MB)
+//   - en_US-lessac-low.onnx (male, faster, ~28MB)
+//   - en_US-amy-low.onnx (female, faster, ~28MB)
 //
 // Download models from:
 //   https://github.com/rhasspy/piper/releases/tag/2023.11.14-2
 //
 // Each model requires both files:
-//   • model_name.onnx (neural network)
-//   • model_name.onnx.json (configuration)
+//   - model_name.onnx (neural network)
+//   - model_name.onnx.json (configuration)
 //
 // ============================================================================
 // END OF FILE

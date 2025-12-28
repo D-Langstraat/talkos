@@ -9,16 +9,16 @@
 //
 // It is the bridge between:
 //
-//   • "I think this is a call to system.open_app"
+//   - "I think this is a call to system.open_app"
 //
 // and a fully-formed, machine-usable instruction:
 //
-//   • { "app": "chrome" }
+//   - { "app": "chrome" }
 //
 // The goal is to keep extraction:
-//   • deterministic
-//   • lightweight (no external models)
-//   • easy to extend as more skills appear
+//   - deterministic
+//   - lightweight (no external models)
+//   - easy to extend as more skills appear
 //
 // NOTE:
 //   This module does NOT decide *which* skill to call. That is the job of
@@ -51,8 +51,8 @@ pub struct ArgExtraction {
 /// Attempt to extract arguments for a given skill ID from user text.
 ///
 /// Returns:
-///   • Some(ArgExtraction) on success
-///   • None if the extractor has no idea what to do
+///   - Some(ArgExtraction) on success
+///   - None if the extractor has no idea what to do
 ///
 /// This function is intentionally conservative: it only returns Some when
 /// it has a reasonably clear interpretation of the text.

@@ -8,7 +8,7 @@
 // microphone and preparing it for speech-to-text (STT) inference. The goal of
 // the voice input subsystem is simple:
 //
-//      Capture → Normalize → Buffer → Emit AudioFrames
+//      Capture -> Normalize -> Buffer -> Emit AudioFrames
 //
 // The rest of the system (skills runtime, router, memory layer) should not
 // need to know anything about hardware details. They only receive clean,

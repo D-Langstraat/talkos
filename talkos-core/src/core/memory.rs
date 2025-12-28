@@ -5,33 +5,33 @@
 // -------------------------------------------------------------
 //
 // This subsystem provides:
-//   • Timestamped key/value memory (prefs, state, config)
-//   • Episodic memory (events, logs, experiences)
-//   • CONVERSATION PERSISTENCE (sessions & messages)
-//   • CONVERSATION BRANCHING (fork, tree navigation)
-//   • Durable, local storage across restarts
+//   - Timestamped key/value memory (prefs, state, config)
+//   - Episodic memory (events, logs, experiences)
+//   - CONVERSATION PERSISTENCE (sessions & messages)
+//   - CONVERSATION BRANCHING (fork, tree navigation)
+//   - Durable, local storage across restarts
 //
 // Design goals:
-//   • Small, predictable API surface
-//   • Easy to call from the router, shell, and skills runtime
-//   • All failures bubble up as MemoryError (never panic)
+//   - Small, predictable API surface
+//   - Easy to call from the router, shell, and skills runtime
+//   - All failures bubble up as MemoryError (never panic)
 //
 // OS storage location (dev targets):
-//   • Linux:   ~/.local/share/talkos/memory.db
-//   • Windows: %APPDATA%/talkos/memory.db
-//   • macOS:   ~/Library/Application Support/talkos/memory.db
+//   - Linux:   ~/.local/share/talkos/memory.db
+//   - Windows: %APPDATA%/talkos/memory.db
+//   - macOS:   ~/Library/Application Support/talkos/memory.db
 //
 // CONVERSATION PERSISTENCE:
-//   • conversations table: tracks conversation sessions
-//   • conversation_messages table: stores individual messages
-//   • Automatic title generation from first user message
-//   • Active/archived conversation tracking
+//   - conversations table: tracks conversation sessions
+//   - conversation_messages table: stores individual messages
+//   - Automatic title generation from first user message
+//   - Active/archived conversation tracking
 //
 // CONVERSATION BRANCHING (NEW in v3.0):
-//   • Fork conversations to explore alternatives
-//   • Parent-child relationship tracking
-//   • Conversation tree navigation
-//   • Branch naming and organization
+//   - Fork conversations to explore alternatives
+//   - Parent-child relationship tracking
+//   - Conversation tree navigation
+//   - Branch naming and organization
 //
 // NOTE:
 //   This engine is intentionally synchronous and simple. Higher
@@ -104,9 +104,9 @@ pub struct KvEntry {
 /// A single episodic memory event.
 ///
 /// Examples:
-///   • User utterances
-///   • System log breadcrumbs
-///   • Important state changes
+///   - User utterances
+///   - System log breadcrumbs
+///   - Important state changes
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpisodicEvent {
     pub id: i64,
@@ -172,10 +172,10 @@ pub struct ConversationTree {
 /// MemoryCache is the main API that other parts of TalkOS use.
 ///
 /// It wraps a SQLite database file and exposes:
-///   • timestamped KV storage
-///   • episodic event logging
-///   • conversation persistence
-///   • conversation branching (NEW in v3.0)
+///   - timestamped KV storage
+///   - episodic event logging
+///   - conversation persistence
+///   - conversation branching (NEW in v3.0)
 #[derive(Clone)]
 pub struct MemoryCache {
     db_path: Arc<PathBuf>,
@@ -186,10 +186,10 @@ impl MemoryCache {
     /// all required tables exist.
     ///
     /// Steps:
-    ///   • Resolve OS-appropriate data directory
-    ///   • Ensure talkos/ directory exists
-    ///   • Create memory.db if missing
-    ///   • Initialize tables
+    ///   - Resolve OS-appropriate data directory
+    ///   - Ensure talkos/ directory exists
+    ///   - Create memory.db if missing
+    ///   - Initialize tables
     pub fn new() -> Result<Self, MemoryError> {
         let db_path = resolve_db_path()?;
         let engine = MemoryCache {
@@ -220,9 +220,9 @@ impl MemoryCache {
     //   ]
     //
     // NOTE:
-    //   • This is intentionally a "dumb dump" — no filters,
+    //   - This is intentionally a "dumb dump" - no filters,
     //     no pagination, no compression.
-    //   • Higher layers (shell, router, skills runtime) can
+    //   - Higher layers (shell, router, skills runtime) can
     //     decide how much to display or how to filter.
     pub fn dump_events_json(&self) -> Result<String, MemoryError> {
         let conn = self.open_conn()?;
@@ -286,12 +286,12 @@ impl MemoryCache {
     /// Insert or update a KV record with creation + update timestamps.
     ///
     /// New key:
-    ///   • created_at = now
-    ///   • updated_at = now
+    ///   - created_at = now
+    ///   - updated_at = now
     ///
     /// Existing key:
-    ///   • created_at unchanged
-    ///   • updated_at overwritten
+    ///   - created_at unchanged
+    ///   - updated_at overwritten
     pub fn set(&self, key: &str, value: &str) -> Result<(), MemoryError> {
         let conn = self.open_conn()?;
         let now = Utc::now().to_rfc3339();

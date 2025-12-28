@@ -18,7 +18,7 @@
 //
 // TTS Support:
 //   * Provides speech-friendly result text
-//   * Example: "2 + 2" → "The answer is 4"
+//   * Example: "2 + 2" -> "The answer is 4"
 //
 // This provides a stable math engine for TalkOS without depending on
 // inference or external services.
@@ -85,8 +85,8 @@ impl SkillBackend for CalcSkill {
 // Helper: Format numbers for speech
 // ----------------------------------------------------------------------------
 // Makes numbers more natural for TTS:
-//   - 4.0 → "4"
-//   - 3.14159 → "3.14" (rounded to 2 decimals)
+//   - 4.0 -> "4"
+//   - 3.14159 -> "3.14" (rounded to 2 decimals)
 //   - Large numbers kept as-is for now
 // ----------------------------------------------------------------------------
 // Note: Scaffolded for TTS integration, not currently used

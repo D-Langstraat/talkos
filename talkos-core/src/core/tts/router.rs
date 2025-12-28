@@ -215,7 +215,7 @@ impl TtsBackend for VoiceRouter {
     fn name(&self) -> &str {
         // Return name based on what we're actually using
         if self.config.should_use_cloud() && self.cloud_backend.is_some() {
-            "VoiceRouter(Cloud→Local)"
+            "VoiceRouter(Cloud->Local)"
         } else {
             "VoiceRouter(Local)"
         }

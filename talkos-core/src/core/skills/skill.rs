@@ -7,15 +7,15 @@
 // Defines the core interfaces and data structures used by all TalkOS skills.
 //
 // Provides:
-//   • SkillBackend    - trait implemented by every skill
-//   • SkillResult     - unified structured response
+//   - SkillBackend    - trait implemented by every skill
+//   - SkillResult     - unified structured response
 //
 // Design goals:
-//   • deterministic
-//   • stable
-//   • safe (panic-isolated at registry layer)
-//   • predictable JSON structure
-//   • beginner-friendly for contributors
+//   - deterministic
+//   - stable
+//   - safe (panic-isolated at registry layer)
+//   - predictable JSON structure
+//   - beginner-friendly for contributors
 //
 // Every builtin skill and all future skills must use these interfaces.
 // ============================================================================
@@ -32,9 +32,9 @@ use serde_json::Value;
 // No async, no panics, no I/O at this layer.
 //
 // The SkillRegistry performs:
-//   • panic catch_unwind
-//   • lookup
-//   • initialization hook calls
+//   - panic catch_unwind
+//   - lookup
+//   - initialization hook calls
 //
 // Skills remain pure, synchronous, and predictable.
 // ----------------------------------------------------------------------------

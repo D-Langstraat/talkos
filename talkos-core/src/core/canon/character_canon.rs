@@ -10,22 +10,22 @@
 //   Facts that define who a character IS, not what TalkOS is.
 //
 // Examples:
-//   • "How much do you like tacos?" 
-//     → Paco: enthusiastic
-//     → Maria: dismissive
-//     → Cortex: irrelevant
+//   - "How much do you like tacos?" 
+//     -> Paco: enthusiastic
+//     -> Maria: dismissive
+//     -> Cortex: irrelevant
 //
-//   • "What's your favorite color?"
-//     → Different per character
+//   - "What's your favorite color?"
+//     -> Different per character
 //
 // Storage:
-//   • Phase 1 (now): Rust-defined, hardcoded
-//   • Phase 2 (future): SQL-backed overrides for custom characters
+//   - Phase 1 (now): Rust-defined, hardcoded
+//   - Phase 2 (future): SQL-backed overrides for custom characters
 //
 // Design:
-//   • Character canon NEVER contradicts OS canon
-//   • Personality-specific stable facts
-//   • Deterministic responses (same question = same answer)
+//   - Character canon NEVER contradicts OS canon
+//   - Personality-specific stable facts
+//   - Deterministic responses (same question = same answer)
 // ============================================================================
 
 use std::collections::HashMap;
@@ -41,7 +41,7 @@ use super::matcher::AliasMatcher;
 /// that reflect their unique personality and preferences.
 #[derive(Clone)]
 pub struct CharacterCanon {
-    /// Direct fact mappings: question → answer
+    /// Direct fact mappings: question -> answer
     facts: HashMap<String, String>,
     
     /// Alias resolver for this character's canon

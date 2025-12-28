@@ -7,11 +7,11 @@
 // This module defines a machine-readable catalog of all built-in TalkOS
 // skills. Each skill is represented as a metadata struct that describes:
 //
-//   • unique skill ID
-//   • natural-language description
-//   • alias keywords (for semantic routing)
-//   • argument schema (future use)
-//   • example user utterances
+//   - unique skill ID
+//   - natural-language description
+//   - alias keywords (for semantic routing)
+//   - argument schema (future use)
+//   - example user utterances
 //
 // WHY THIS MATTERS
 // ----------------
@@ -20,13 +20,13 @@
 // capabilities of TalkOS.
 //
 // The router can:
-//   • rank skills semantically
-//   • choose skills without hard-coded rules
-//   • expose skills to inference engines safely
+//   - rank skills semantically
+//   - choose skills without hard-coded rules
+//   - expose skills to inference engines safely
 //
 // The shell can:
-//   • render dynamic help menus
-//   • introspect capabilities at runtime
+//   - render dynamic help menus
+//   - introspect capabilities at runtime
 //
 // Future development will allow dynamic skill registration and fully
 // self-describing skill systems.
@@ -43,9 +43,9 @@ use std::collections::HashMap;
 /// Represents static, structured data about a single skill.
 ///
 /// This metadata does NOT execute the skill. It only describes:
-///   • what the skill *is*
-///   • how it should be used
-///   • how it should be recognized semantically
+///   - what the skill *is*
+///   - how it should be used
+///   - how it should be recognized semantically
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillSpec {
     /// Skill identifier used internally by the router + registry.
@@ -71,9 +71,9 @@ pub struct SkillSpec {
 /// Return a static list of all built-in skill metadata.
 ///
 /// IMPORTANT:
-///   • This does not load or execute skills.
-///   • Registry handles the actual skill instances.
-///   • This metadata powers semantic routing and documentation.
+///   - This does not load or execute skills.
+///   - Registry handles the actual skill instances.
+///   - This metadata powers semantic routing and documentation.
 pub fn builtin_skills() -> Vec<SkillSpec> {
     vec![
         SkillSpec {
@@ -180,10 +180,10 @@ pub fn builtin_skills() -> Vec<SkillSpec> {
 // ----------------------------------------------------------------------------
 // Useful for:
 //
-//   • feeding into semantic router
-//   • exporting for help systems
-//   • debugging
-//   • eventual inference integrations
+//   - feeding into semantic router
+//   - exporting for help systems
+//   - debugging
+//   - eventual inference integrations
 // ============================================================================
 pub fn builtin_skills_json() -> Value {
     serde_json::json!({
@@ -192,7 +192,7 @@ pub fn builtin_skills_json() -> Value {
 }
 
 // ============================================================================
-// Convenience Map: ID → SkillSpec
+// Convenience Map: ID -> SkillSpec
 // ============================================================================
 
 pub fn builtin_skill_map() -> HashMap<String, SkillSpec> {

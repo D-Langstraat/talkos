@@ -19,7 +19,7 @@
 // TTS Support:
 //   * Extracts text from "text" or "raw" argument
 //   * Speaks the text back to the user
-//   * Example: /skill echo hello world → speaks "hello world"
+//   * Example: /skill echo hello world -> speaks "hello world"
 // ============================================================================
 
 use crate::core::skills::skill::{SkillBackend, SkillResult};

@@ -9,7 +9,7 @@
 // that mirrors the STT (Speech-to-Text) architecture.
 //
 // Architecture Flow:
-//   Skill/LLM → speech_text → TTS Backend → Audio Output
+//   Skill/LLM -> speech_text -> TTS Backend -> Audio Output
 //
 // This module contains:
 //   - TtsError (error types)
@@ -61,7 +61,7 @@ impl std::error::Error for TtsError {}
 // TtsBackend Trait
 // ----------------------------------------------------------------------------
 //
-// Every TTS engine—local or cloud—must implement this trait. It creates a
+// Every TTS engine-local or cloud-must implement this trait. It creates a
 // consistent contract for the rest of TalkOS.
 //
 // The lifecycle is simple:
@@ -70,10 +70,10 @@ impl std::error::Error for TtsError {}
 //   3. is_initialized() - check readiness
 //
 // Design principles:
-//   • Synchronous blocking API (wrap in async if needed)
-//   • No panics - returns Result types
-//   • Thread-safe (Send + Sync)
-//   • Clean separation from voice pipeline
+//   - Synchronous blocking API (wrap in async if needed)
+//   - No panics - returns Result types
+//   - Thread-safe (Send + Sync)
+//   - Clean separation from voice pipeline
 //
 pub trait TtsBackend: Send + Sync {
     /// Initialize the TTS engine.
@@ -132,31 +132,31 @@ pub use router::VoiceRouter;
 // Choose the right backend for your needs:
 //
 // EspeakTtsBackend:
-//   ✓ Lightweight (~5MB)
-//   ✓ No model files needed
-//   ✓ Very fast
-//   ✓ Cross-platform
-//   ✗ Robotic voice quality
-//   → Best for: Development, testing, minimal installations
+//   [OK] Lightweight (~5MB)
+//   [OK] No model files needed
+//   [OK] Very fast
+//   [OK] Cross-platform
+//   [X] Robotic voice quality
+//   -> Best for: Development, testing, minimal installations
 //
 // PiperTtsBackend:
-//   ✓ Natural-sounding (neural TTS)
-//   ✓ Offline (no API)
-//   ✓ Multiple high-quality voices
-//   ✓ Fast CPU inference
-//   ✗ Requires model files (~60-100MB per voice)
-//   ✗ Slightly slower than espeak
-//   → Best for: Production use, better UX, natural conversation
+//   [OK] Natural-sounding (neural TTS)
+//   [OK] Offline (no API)
+//   [OK] Multiple high-quality voices
+//   [OK] Fast CPU inference
+//   [X] Requires model files (~60-100MB per voice)
+//   [X] Slightly slower than espeak
+//   -> Best for: Production use, better UX, natural conversation
 //
 // OpenAiTtsBackend:
-//   ✓ Highest quality (cloud neural TTS)
-//   ✓ Low latency (~1-2 seconds)
-//   ✓ Multiple premium voices (6 options)
-//   ✓ No local models needed
-//   ✗ Requires internet connection
-//   ✗ Requires OpenAI API key + credits
-//   ✗ Usage costs (~$0.015 per 1K characters)
-//   → Best for: Maximum quality, low-latency cloud deployment
+//   [OK] Highest quality (cloud neural TTS)
+//   [OK] Low latency (~1-2 seconds)
+//   [OK] Multiple premium voices (6 options)
+//   [OK] No local models needed
+//   [X] Requires internet connection
+//   [X] Requires OpenAI API key + credits
+//   [X] Usage costs (~$0.015 per 1K characters)
+//   -> Best for: Maximum quality, low-latency cloud deployment
 //
 // ============================================================================
 // END OF FILE

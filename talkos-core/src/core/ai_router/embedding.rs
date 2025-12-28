@@ -6,10 +6,10 @@
 // ----------------------------------------------------------------------------
 // This module implements a lightweight, local semantic router that helps the
 // inference engine estimate which skill best matches a user's input. It uses:
-//   • Tokenization
-//   • Stopword filtering
-//   • TF-IDF style scoring
-//   • Schema-based semantic boosting
+//   - Tokenization
+//   - Stopword filtering
+//   - TF-IDF style scoring
+//   - Schema-based semantic boosting
 //
 // The resulting system provides fast, deterministic, offline-friendly semantic
 // ranking that supplements the larger inference router.

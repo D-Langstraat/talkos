@@ -5,18 +5,18 @@
 // PURPOSE
 // --------
 // This module owns TalkOS Core configuration loading:
-//   • defaults
-//   • user config
-//   • system config
-//   • env overrides
+//   - defaults
+//   - user config
+//   - system config
+//   - env overrides
 //
 // Currently implements:
-//   • voice_config - Voice/TTS mode selection and provider settings
+//   - voice_config - Voice/TTS mode selection and provider settings
 //
 // Future additions:
-//   • core_config - Routing, memory, policy settings
-//   • network_config - API endpoints, timeouts, retries
-//   • ui_config - Shell, display, accessibility settings
+//   - core_config - Routing, memory, policy settings
+//   - network_config - API endpoints, timeouts, retries
+//   - ui_config - Shell, display, accessibility settings
 // ============================================================================
 
 pub mod voice_config;

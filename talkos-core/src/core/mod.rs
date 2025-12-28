@@ -18,10 +18,10 @@
 // ----------------------------------------------------------------------------
 // Interprets incoming user text or speech and generates a routing decision.
 // The decision may trigger:
-//   • skill execution
-//   • inference engine calls
-//   • fallback responses
-//   • safety / policy checks
+//   - skill execution
+//   - inference engine calls
+//   - fallback responses
+//   - safety / policy checks
 pub mod inference_router;
 
 // ----------------------------------------------------------------------------
@@ -35,9 +35,9 @@ pub mod policy;
 // Task System
 // ----------------------------------------------------------------------------
 // Manages internal background work such as:
-//   • cleanup routines
-//   • periodic maintenance
-//   • async job runners (future)
+//   - cleanup routines
+//   - periodic maintenance
+//   - async job runners (future)
 // A stub implementation exists today and will expand over time.
 pub mod tasks;
 
@@ -60,9 +60,9 @@ pub mod memory;
 // Skills Subsystem
 // ----------------------------------------------------------------------------
 // Defines:
-//   • SkillBackend trait
-//   • SkillResult and SkillRegistry
-//   • All built-in TalkOS system skills
+//   - SkillBackend trait
+//   - SkillResult and SkillRegistry
+//   - All built-in TalkOS system skills
 //
 // Skills represent actionable capabilities triggered by the router or shell.
 pub mod skills;
@@ -93,8 +93,8 @@ pub mod tts;
 // Speech Pipeline Coordinator
 // ----------------------------------------------------------------------------
 // Coordinates the flow between:
-//   • Voice input backend
-//   • STT backend
+//   - Voice input backend
+//   - STT backend
 //
 // Produces streaming text that can be fed directly into the router.
 pub mod speech_pipeline;
@@ -102,14 +102,14 @@ pub mod speech_pipeline;
 // ----------------------------------------------------------------------------
 // AI Router
 // ----------------------------------------------------------------------------
-// Provides the architecture for "inference-native" routing — an emerging part
+// Provides the architecture for inference-native routing - an emerging part
 // of TalkOS that integrates semantic understanding directly into the Core.
 //
 // This module introduces:
-//   • AiRouterBackend trait (plug-in interface)
-//   • RuleOnly backend (safe baseline)
-//   • LlmRouterStub (placeholder for future LLM integration)
-//   • AiRouterConfig + backend selection helpers
+//   - AiRouterBackend trait (plug-in interface)
+//   - RuleOnly backend (safe baseline)
+//   - LlmRouterStub (placeholder for future LLM integration)
+//   - AiRouterConfig + backend selection helpers
 //
 // The AI Router does NOT override existing routing behavior yet.
 // It is scaffolding for upcoming Option D development.
@@ -128,8 +128,8 @@ pub mod characters;
 // ----------------------------------------------------------------------------
 // Provides deterministic, authoritative answers to identity and character
 // questions through a hierarchical canon system:
-//   • OS Canon (Layer 1) - Universal truths about TalkOS
-//   • Character Canon (Layer 2) - Character-specific facts
+//   - OS Canon (Layer 1) - Universal truths about TalkOS
+//   - Character Canon (Layer 2) - Character-specific facts
 //
 // Canon questions are resolved BEFORE routing to skills or LLM, ensuring
 // consistent, non-hallucinated responses to foundational questions.

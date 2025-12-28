@@ -7,21 +7,21 @@
 // Provides deterministic text normalization and matching for canon resolution.
 //
 // This module handles:
-//   • Text normalization (lowercase, trim, punctuation removal)
-//   • Conversational filler removal (tell me, can you, etc.)
-//   • Contraction expansion (what's → what is)
-//   • Exact matching
-//   • Alias matching (multiple phrasings for same question)
+//   - Text normalization (lowercase, trim, punctuation removal)
+//   - Conversational filler removal (tell me, can you, etc.)
+//   - Contraction expansion (what's -> what is)
+//   - Exact matching
+//   - Alias matching (multiple phrasings for same question)
 //
 // Design principles:
-//   • Deterministic (same input always produces same match)
-//   • Debuggable (no embeddings, no ML)
-//   • Fast (simple string operations)
+//   - Deterministic (same input always produces same match)
+//   - Debuggable (no embeddings, no ML)
+//   - Fast (simple string operations)
 //
 // Examples:
-//   "Tell me who invented TalkOS?" → "who invented talkos"
-//   "What's TalkOS?"               → "what is talkos"
-//   "Can you tell me about talk os" → "tell me about talkos"
+//   "Tell me who invented TalkOS?" -> "who invented talkos"
+//   "What's TalkOS?"               -> "what is talkos"
+//   "Can you tell me about talk os" -> "tell me about talkos"
 // ============================================================================
 
 use std::collections::HashMap;
@@ -34,8 +34,8 @@ use std::collections::HashMap;
 ///
 /// Steps:
 ///   1. Convert to lowercase
-///   2. Expand contractions (what's → what is)
-///   3. Normalize "talk os" → "talkos"
+///   2. Expand contractions (what's -> what is)
+///   3. Normalize "talk os" -> "talkos"
 ///   4. Remove common punctuation
 ///   5. Strip leading conversational filler (tell me, can you, etc.)
 ///   6. Strip trailing filler (right, please, etc.)
@@ -286,11 +286,11 @@ fn strip_trailing_filler(text: &str) -> String {
 /// to the same canon entry.
 ///
 /// Example:
-///   "who made talkos" → "who invented talkos"
-///   "who created talkos" → "who invented talkos"
+///   "who made talkos" -> "who invented talkos"
+///   "who created talkos" -> "who invented talkos"
 #[derive(Clone)]
 pub struct AliasMatcher {
-    /// Maps alias → canonical form
+    /// Maps alias -> canonical form
     aliases: HashMap<String, String>,
 }
 

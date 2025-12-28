@@ -4,7 +4,7 @@
 // TalkOS Core subsystem. As the system grows, keeping common types
 // in one location helps maintain clarity and consistency.
 //
-// These structs act as the “data shapes” for communication between
+// These structs act as the data shapes for communication between
 // modules such as the router, IPC bus, skills runtime, memory cache,
 // and later even the shell and cloud services.
 //

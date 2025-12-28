@@ -50,7 +50,7 @@ impl SkillBackend for HelpSkill {
         let mut skill_list = String::from("=== Registered Skills ===\n");
         
         for id in &skills {
-            skill_list.push_str(&format!("  • {}\n", id));
+            skill_list.push_str(&format!("  - {}\n", id));
         }
         
         skill_list.push_str("=========================");

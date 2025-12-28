@@ -17,9 +17,9 @@
 //     - Emits text segments to the downstream inference router
 //
 // We define only an abstraction here. Real implementations might include:
-//   • Local Whisper.cpp backend (CPU / GPU)
-//   • Remote server inference backend
-//   • Hybrid offline-first configurations
+//   - Local Whisper.cpp backend (CPU / GPU)
+//   - Remote server inference backend
+//   - Hybrid offline-first configurations
 //
 // This file contains:
 //   - STTError
@@ -80,7 +80,7 @@ pub enum STTError {
 // SpeechToTextBackend Trait
 // ----------------------------------------------------------------------------
 //
-// Every STT engine—local or cloud—must implement this trait. It creates a
+// Every STT engine-local or cloud-must implement this trait. It creates a
 // consistent contract for the rest of TalkOS and for the dispatcher.
 //
 // The lifecycle is simple:

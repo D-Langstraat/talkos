@@ -19,10 +19,10 @@
 //   7. Summarized historical context (LLM handles)
 //
 // Design Principles:
-//   • Lower authority NEVER overrides higher authority
-//   • Deterministic (same question = same answer)
-//   • Fast (O(1) hash lookups)
-//   • Debuggable (clear resolution path)
+//   - Lower authority NEVER overrides higher authority
+//   - Deterministic (same question = same answer)
+//   - Fast (O(1) hash lookups)
+//   - Debuggable (clear resolution path)
 // ============================================================================
 
 use super::os_canon::OsCanon;
@@ -35,7 +35,7 @@ use super::character_canon::CharacterCanon;
 /// Central canon resolution engine.
 ///
 /// Resolves questions through the canon hierarchy:
-///   OS Canon → Character Canon → None
+///   OS Canon -> Character Canon -> None
 pub struct CanonResolver {
     /// OS-level canon (Layer 1 - highest authority)
     os_canon: OsCanon,
@@ -60,8 +60,8 @@ impl CanonResolver {
     ///   None if the question should proceed to normal routing
     ///
     /// Resolution order:
-    ///   1. Check OS canon (universal truths) → OsCanon
-    ///   2. Check character canon (personality facts) → CharacterCanon
+    ///   1. Check OS canon (universal truths) -> OsCanon
+    ///   2. Check character canon (personality facts) -> CharacterCanon
     ///   3. Return None (not in canon)
     pub fn resolve_with_source(
         &self,

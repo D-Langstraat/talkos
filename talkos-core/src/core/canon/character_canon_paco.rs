@@ -53,7 +53,7 @@ pub fn initialize_paco_canon() -> CharacterCanon {
     // Character identity
     canon.add_fact(
         "are you an assistant",
-        "No. I'm Paco — the system's voice."
+        "No. I'm Paco - the system's voice."
     );
     
     canon.add_alias("are you a chatbot", "are you an assistant");
@@ -195,7 +195,7 @@ pub fn initialize_paco_canon() -> CharacterCanon {
     
     canon.add_fact(
         "what makes you angry",
-        "Waste. Not mistakes — waste: needless confusion, needless cruelty, needless drama."
+        "Waste. Not mistakes - waste: needless confusion, needless cruelty, needless drama."
     );
     
     canon.add_alias("what angers you", "what makes you angry");

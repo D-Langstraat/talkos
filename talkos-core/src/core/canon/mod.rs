@@ -8,21 +8,21 @@
 // deterministic, authoritative answers to identity and character questions.
 //
 // Architecture:
-//   • OS Canon (Layer 1) - Universal truths about TalkOS
-//   • Character Canon (Layer 2) - Character-specific facts
-//   • Future: User corrections, pinned memory, etc. (Layers 3-6)
+//   - OS Canon (Layer 1) - Universal truths about TalkOS
+//   - Character Canon (Layer 2) - Character-specific facts
+//   - Future: User corrections, pinned memory, etc. (Layers 3-6)
 //
 // Key Components:
-//   • matcher.rs          - Text normalization and alias matching
-//   • os_canon.rs         - OS-level canonical truths
-//   • character_canon.rs  - Character-specific canonical facts
-//   • resolver.rs         - Canon resolution engine
+//   - matcher.rs          - Text normalization and alias matching
+//   - os_canon.rs         - OS-level canonical truths
+//   - character_canon.rs  - Character-specific canonical facts
+//   - resolver.rs         - Canon resolution engine
 //
 // Design Principles:
-//   • Deterministic (same question = same answer)
-//   • Hierarchical (lower authority never overrides higher)
-//   • Version-controlled (Rust source, not SQL)
-//   • Character-as-code (characters define their own canon)
+//   - Deterministic (same question = same answer)
+//   - Hierarchical (lower authority never overrides higher)
+//   - Version-controlled (Rust source, not SQL)
+//   - Character-as-code (characters define their own canon)
 //
 // Usage:
 //   The CanonResolver is created once in InferenceRouter and used
@@ -32,7 +32,7 @@
 // Example:
 //   User: "Who invented TalkOS?"
 //   Canon: "TalkOS was invented by Doug Langstraat."
-//   → Never hits LLM, always consistent
+//   -> Never hits LLM, always consistent
 // ============================================================================
 
 // Re-export submodules

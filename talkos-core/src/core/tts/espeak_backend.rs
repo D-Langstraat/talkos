@@ -7,15 +7,15 @@
 // Implements TtsBackend trait using espeak-ng (or espeak) as external binary.
 //
 // This backend calls espeak-ng via std::process::Command, making it:
-//   • Simple - no FFI bindings needed
-//   • Cross-platform - works wherever espeak-ng is installed
-//   • Lightweight - minimal dependencies
+//   - Simple - no FFI bindings needed
+//   - Cross-platform - works wherever espeak-ng is installed
+//   - Lightweight - minimal dependencies
 //
 // Requirements:
-//   • espeak-ng (recommended) or espeak must be in PATH
-//   • Windows: choco install espeak-ng
-//   • Linux: sudo apt install espeak-ng
-//   • macOS: brew install espeak-ng
+//   - espeak-ng (recommended) or espeak must be in PATH
+//   - Windows: choco install espeak-ng
+//   - Linux: sudo apt install espeak-ng
+//   - macOS: brew install espeak-ng
 // ============================================================================
 
 use std::process::Command;
@@ -30,23 +30,23 @@ use super::{TtsBackend, TtsError};
 // Simple TTS backend using espeak-ng (or espeak) command-line tool.
 //
 // Features:
-//   • Cross-platform
-//   • Actively maintained (espeak-ng)
-//   • Lightweight (~5MB)
-//   • No model files needed
-//   • Adjustable speed, pitch, voice
+//   - Cross-platform
+//   - Actively maintained (espeak-ng)
+//   - Lightweight (~5MB)
+//   - No model files needed
+//   - Adjustable speed, pitch, voice
 //
 // Implementation Details:
-//   • Prefers espeak-ng (newer, better quality, actively maintained)
-//   • Falls back to espeak (legacy, but still works)
-//   • Calls external binary via std::process::Command
-//   • Blocks until speech completes
+//   - Prefers espeak-ng (newer, better quality, actively maintained)
+//   - Falls back to espeak (legacy, but still works)
+//   - Calls external binary via std::process::Command
+//   - Blocks until speech completes
 //
 // Limitations:
-//   • Robotic voice quality (compared to neural TTS)
-//   • No GPU acceleration
-//   • Blocking playback (can wrap in async if needed)
-//   • External process overhead (~50-100ms)
+//   - Robotic voice quality (compared to neural TTS)
+//   - No GPU acceleration
+//   - Blocking playback (can wrap in async if needed)
+//   - External process overhead (~50-100ms)
 //
 // ----------------------------------------------------------------------------
 

@@ -549,7 +549,7 @@ impl InferenceRouter {
         match baseline {
             RouteDecision::CanonResponse(_) => {
                 // Canon response - return immediately, never re-route
-                eprintln!("[CANON DEBUG] 🛑 Canon response bypassing AI routing");
+                eprintln!("[CANON DEBUG] [STOP] Canon response bypassing AI routing");
                 baseline
             }
             RouteDecision::InferenceCall(_) if self.ai_config.enabled => {
@@ -647,7 +647,7 @@ impl InferenceRouter {
         // Per docs: "ACTION INTENT CHECK RUNS FIRST, BEFORE CANON"
         // ====================================================================
         if let Some(action_intent) = self.detect_action_intent(&raw_text) {
-            eprintln!("[ACTION DEBUG] 🚨 Action intent detected: {:?}", action_intent);
+            eprintln!("[ACTION DEBUG] [ALERT] Action intent detected: {:?}", action_intent);
 
             if action_intent.is_destructive {
                 // Destructive action - store as pending and return preview
@@ -695,7 +695,7 @@ impl InferenceRouter {
         }
 
         // ====================================================================
-        // CANON RESOLUTION (Layer 1: OS Canon → Layer 2: Character Canon)
+        // CANON RESOLUTION (Layer 1: OS Canon -> Layer 2: Character Canon)
         // ====================================================================
         // Certain questions must return deterministic, authoritative answers
         // without LLM involvement. This prevents hallucination of foundational
@@ -728,7 +728,7 @@ impl InferenceRouter {
                 &raw_text,
                 character.character_canon(),
             ) {
-                eprintln!("[CANON DEBUG] ✅ CANON MATCH! Source: {:?}, Answer: '{}'", canon_source, canon_answer);
+                eprintln!("[CANON DEBUG] [OK] CANON MATCH! Source: {:?}, Answer: '{}'", canon_source, canon_answer);
                 // Canon match! Return deterministic answer immediately.
                 // This bypasses all skill matching and LLM calls.
                 return RouteDecision::CanonResponse(CanonResponse {
@@ -736,10 +736,10 @@ impl InferenceRouter {
                     source: canon_source,
                 });
             } else {
-                eprintln!("[CANON DEBUG] ❌ No canon match for this question");
+                eprintln!("[CANON DEBUG] [FAIL] No canon match for this question");
             }
         } else {
-            eprintln!("[CANON DEBUG] ⚠️ Character '{}' not found in registry!", active_character_id);
+            eprintln!("[CANON DEBUG] [WARN] Character '{}' not found in registry!", active_character_id);
         }
 
         // No canon match - proceed with normal routing logic

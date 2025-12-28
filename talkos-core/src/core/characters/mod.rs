@@ -9,14 +9,14 @@
 // core capabilities and safety guardrails.
 //
 // Architecture:
-//   • Character-as-code: Rust modules are source of truth
-//   • SQL customization: User preferences stored in database
-//   • Layered prompts: kernel → product → character → user overrides
+//   - Character-as-code: Rust modules are source of truth
+//   - SQL customization: User preferences stored in database
+//   - Layered prompts: kernel -> product -> character -> user overrides
 //
 // Design principles:
-//   • Characters change style, NEVER capabilities or guardrails
-//   • System prompts are excluded from token accounting
-//   • Character switching only affects future messages
+//   - Characters change style, NEVER capabilities or guardrails
+//   - System prompts are excluded from token accounting
+//   - Character switching only affects future messages
 // ============================================================================
 
 use std::collections::HashMap;
@@ -40,14 +40,14 @@ use crate::core::canon::CharacterCanon;
 /// Defines the interface for a character personality in TalkOS.
 ///
 /// Characters provide:
-///   • Personality and tone guidance for the LLM
-///   • Behavioral hooks (boot greetings, success flavors)
-///   • Default slider values for tunability
+///   - Personality and tone guidance for the LLM
+///   - Behavioral hooks (boot greetings, success flavors)
+///   - Default slider values for tunability
 ///
 /// Characters do NOT control:
-///   • Safety rules (handled by kernel layer)
-///   • Skill availability (handled by registry)
-///   • Memory or persistence (handled by memory system)
+///   - Safety rules (handled by kernel layer)
+///   - Skill availability (handled by registry)
+///   - Memory or persistence (handled by memory system)
 ///
 /// Note: Trait and implementations are scaffolded for future character switching.
 /// PacoCharacter exists but is not yet integrated into the shell's LLM flow.
@@ -108,8 +108,8 @@ pub trait Character: Send + Sync {
     /// and identity that should always return deterministic answers.
     ///
     /// Examples:
-    ///   • "How much do you like tacos?" → Character-specific answer
-    ///   • "What's your favorite color?" → Different per character
+    ///   - "How much do you like tacos?" -> Character-specific answer
+    ///   - "What's your favorite color?" -> Different per character
     ///
     /// Note: Character canon NEVER contradicts OS canon. OS-level truths
     /// about TalkOS itself are handled by the OS canon layer.
@@ -123,9 +123,9 @@ pub trait Character: Send + Sync {
 /// Central registry of all available characters.
 ///
 /// Similar to SkillRegistry, this provides:
-///   • Character lookup by id
-///   • List all available characters
-///   • Thread-safe access via Arc<CharacterRegistry>
+///   - Character lookup by id
+///   - List all available characters
+///   - Thread-safe access via Arc<CharacterRegistry>
 ///
 /// Note: Will be used when character switching UI is implemented.
 #[allow(dead_code)]

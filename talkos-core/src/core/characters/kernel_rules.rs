@@ -8,9 +8,9 @@
 // rules that apply to ALL characters regardless of personality.
 //
 // These rules:
-//   • Cannot be overridden by characters
-//   • Cannot be modified by user preferences
-//   • Define the ethical and safety boundaries of TalkOS
+//   - Cannot be overridden by characters
+//   - Cannot be modified by user preferences
+//   - Define the ethical and safety boundaries of TalkOS
 //
 // Characters add personality on TOP of these rules, never replacing them.
 // ============================================================================

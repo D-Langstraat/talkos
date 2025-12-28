@@ -6,14 +6,14 @@
 // This module defines the structured messages that move between
 // TalkOS processes:
 //
-//   • talkos-shell  → talkos-core
-//   • talkos-core   → talkos-shell
-//   • talkos-core   → skills runtime (Python)
-//   • skills runtime → talkos-core
+//   - talkos-shell  -> talkos-core
+//   - talkos-core   -> talkos-shell
+//   - talkos-core   -> skills runtime (Python)
+//   - skills runtime -> talkos-core
 //
 // v1.0 upgrades included (per project selection):
 //   A) Metadata expansion for all messages
-//   B) Core → Shell event channel (Say/Display/Notify/Debug/LogEvent)
+//   B) Core -> Shell event channel (Say/Display/Notify/Debug/LogEvent)
 //   C) Memory operations via IPC
 //   D) Inference status messages (async/streaming ready)
 //   E) Session control (Start/End/Reset/ClearMemory)
@@ -42,13 +42,13 @@ pub type RequestId = String;
 /// Optional metadata carried by IPC messages.
 ///
 /// This is used for future-proofing:
-///   • timestamps
-///   • source tagging
-///   • input mode (voice/text)
-///   • device identity
-///   • locale
+///   - timestamps
+///   - source tagging
+///   - input mode (voice/text)
+///   - device identity
+///   - locale
 ///
-/// This metadata is optional so we don’t force every caller
+/// This metadata is optional so we don't force every caller
 /// to build it during early prototyping.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct IpcMeta {
@@ -237,7 +237,7 @@ pub enum CoreToShellMessage {
         request_id: RequestId,
         conversation_id: ConversationId,
 
-        /// Either a value or an explanation of why it’s missing.
+        /// Either a value or an explanation of why it is missing.
         value: Option<String>,
 
         /// For RecentEvents requests, Core can serialize events here.

@@ -1,6 +1,6 @@
 // ============================================================================
 // File: talkos-core/src/core/speech_pipeline.rs
-// Module: Speech Pipeline (Voice Input → STT → Text)
+// Module: Speech Pipeline (Voice Input -> STT -> Text)
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------

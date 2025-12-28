@@ -5,9 +5,9 @@
 //
 // Shared helpers used across TalkOS Core.
 // Examples later:
-//   • logging
-//   • parsing
-//   • id generation
+//   - logging
+//   - parsing
+//   - id generation
 //
 // Stubbed for v0.x so the crate compiles.
 // -------------------------------------------------------------
@@ -20,5 +20,5 @@
 
 pub mod logging;
 
-// v0.x stub — helpers land here soon.
+// v0.x stub - helpers land here soon.
 

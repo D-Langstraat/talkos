@@ -8,9 +8,9 @@
 // from stub behavior to real JSON serialization using `serde`.
 //
 // Why JSON?
-//   • Human-readable for debugging
-//   • Cross-language (Python skills runtime compatible)
-//   • Works with sockets, pipes, stdin/stdout, etc.
+//   - Human-readable for debugging
+//   - Cross-language (Python skills runtime compatible)
+//   - Works with sockets, pipes, stdin/stdout, etc.
 //
 // Later versions may support binary formats (e.g., MessagePack,
 // CBOR, or custom framing), but JSON keeps v0.3 fast to build
@@ -26,8 +26,8 @@ pub type CodecResult<T> = Result<T, String>;
 /// Encode an IpcMessage into UTF-8 JSON bytes.
 ///
 /// Returns:
-///   Ok(Vec<u8>)  → serialized message
-///   Err(String)  → JSON serialization failed
+///   Ok(Vec<u8>)  -> serialized message
+///   Err(String)  -> JSON serialization failed
 ///
 /// Used by: IPC Bus, future shell/core transport layers.
 pub fn encode(msg: &IpcMessage) -> CodecResult<Vec<u8>> {
@@ -40,8 +40,8 @@ pub fn encode(msg: &IpcMessage) -> CodecResult<Vec<u8>> {
 /// Decode UTF-8 JSON bytes into an IpcMessage.
 ///
 /// Returns:
-///   Ok(IpcMessage) → valid inbound IPC message
-///   Err(String)    → parse error, malformed JSON, wrong structure
+///   Ok(IpcMessage) -> valid inbound IPC message
+///   Err(String)    -> parse error, malformed JSON, wrong structure
 ///
 /// This will become essential once real IPC uses sockets/pipes.
 pub fn decode(bytes: &[u8]) -> CodecResult<IpcMessage> {

@@ -4,7 +4,7 @@
 // TalkOS IPC Bus (v1.0 - Async-Ready)
 // -------------------------------------------------------------
 //
-// The IPC bus is the “traffic cop” between TalkOS processes.
+// The IPC bus is the traffic cop between TalkOS processes.
 //
 // It receives a top-level `IpcMessage`, validates the direction
 // (who is allowed to talk to whom), and then dispatches the
@@ -15,16 +15,16 @@
 // IPC transport later (sockets, pipes, shared memory, etc.).
 //
 // Responsibilities:
-//   • Validate IPC message direction (Shell/Core/Skills)
-//   • Invoke the InferenceRouter for text routing
-//   • Provide a memory API via `MemoryOp` messages
-//   • Handle basic session lifecycle messages
-//   • Emit structured CoreToShell errors on failure
+//   - Validate IPC message direction (Shell/Core/Skills)
+//   - Invoke the InferenceRouter for text routing
+//   - Provide a memory API via `MemoryOp` messages
+//   - Handle basic session lifecycle messages
+//   - Emit structured CoreToShell errors on failure
 //
 // Async-ready design notes:
-//   • Today, message handling is synchronous: one inbound
-//     `IpcMessage` → one outbound `IpcMessage`.
-//   • The structure, however, already anticipates future streaming
+//   - Today, message handling is synchronous: one inbound
+//     `IpcMessage` -> one outbound `IpcMessage`.
+//   - The structure, however, already anticipates future streaming
 //     updates (partial inference results, progress, etc.).
 // -------------------------------------------------------------
 
@@ -98,9 +98,9 @@ fn log_debug(msg: &str) {
 //
 // The bus currently has no internal state, but is implemented
 // as a struct so it can later hold:
-//   • transport handles
-//   • connection pools
-//   • metrics / tracing hooks
+//   - transport handles
+//   - connection pools
+//   - metrics / tracing hooks
 // -------------------------------------------------------------
 pub struct IpcBus;
 
@@ -131,7 +131,7 @@ impl IpcBus {
         log_debug(&format!("Inbound IPC message: {:?}", inbound));
 
         // Attempt to encode inbound message for debug validation.
-        // Failure here should NOT crash the process — we log and
+        // Failure here should NOT crash the process - we log and
         // return a protocol error message instead.
         if codec::encode(&inbound).is_err() {
             log_error("Failed to encode inbound IPC message.");
@@ -158,13 +158,13 @@ impl IpcBus {
     // ---------------------------------------------------------
     //
     // `IpcMessage` is a top-level enum that distinguishes:
-    //   • ShellToCore
-    //   • CoreToShell
-    //   • CoreToSkills
-    //   • SkillsToCore
+    //   - ShellToCore
+    //   - CoreToShell
+    //   - CoreToSkills
+    //   - SkillsToCore
     //
     // From the bus perspective, only SOME directions are valid
-    // for a given entrypoint. In this in-process Shell → Core
+    // for a given entrypoint. In this in-process Shell -> Core
     // usage, we expect only ShellToCore inbound.
 // ---------------------------------------------------------
     fn handle_inbound(
@@ -190,7 +190,7 @@ impl IpcBus {
     }
 
     // ---------------------------------------------------------
-    // INTERNAL: Handle Shell → Core flow
+    // INTERNAL: Handle Shell -> Core flow
     // ---------------------------------------------------------
     //
     // All valid ShellToCore messages are handled here. This is
@@ -204,7 +204,7 @@ impl IpcBus {
     ) -> IpcResult<IpcMessage> {
         match msg {
             // -------------------------------------------------
-            // User text — the main inference entrypoint.
+            // User text - the main inference entrypoint.
             //
             // Shell sends a structured user message, which is
             // then routed via InferenceRouter. The router
@@ -212,21 +212,21 @@ impl IpcBus {
             // `CoreToShellMessage::RouteResult`.
             // -------------------------------------------------
             ShellToCoreMessage::UserText { .. } => {
-                log_info("Routing Shell → Core user text.");
+                log_info("Routing Shell -> Core user text.");
 
                 let out = router.route_shell_message(msg);
                 Ok(IpcMessage::CoreToShell(out))
             }
 
             // -------------------------------------------------
-            // Memory operations (Shell → Core → MemoryCache).
+            // Memory operations (Shell -> Core -> MemoryCache).
             //
             // The shell can use this to:
-            //   • get/set/delete KV memory
-            //   • clear all KV entries
-            //   • query recent episodic events
+            //   - get/set/delete KV memory
+            //   - clear all KV entries
+            //   - query recent episodic events
             //
-            // All operations are *best-effort* — failures in the
+            // All operations are *best-effort* - failures in the
             // memory layer never crash the bus. Instead, we
             // return empty / None values when errors occur.
             // -------------------------------------------------
@@ -236,14 +236,14 @@ impl IpcBus {
                 op,
                 meta,
             } => {
-                log_info("Handling Shell → Core memory request.");
+                log_info("Handling Shell -> Core memory request.");
 
                 let memory = router.memory();
 
                 match op {
                     MemoryOp::GetKey { key } => {
                         // MemoryCache::get now returns Result<Option<KvEntry>, _>
-                        // We map KvEntry → String while swallowing errors.
+                        // We map KvEntry -> String while swallowing errors.
                         let value = memory
                             .get(&key)
                             .ok()
@@ -303,7 +303,7 @@ impl IpcBus {
                     }
 
                     MemoryOp::RecentEvents { limit } => {
-                        // episodic_memory → Vec<EpisodicEvent> → JSON
+                        // episodic_memory -> Vec<EpisodicEvent> -> JSON
                         let events = memory.recent_events(limit).unwrap_or_default();
                         let events_json = serde_json::to_value(events).ok();
 
@@ -431,7 +431,7 @@ impl IpcBus {
     // the bus, and logs the result.
 // ---------------------------------------------------------
     pub fn start(&mut self, router: &InferenceRouter) {
-        log_info("IPC Bus starting… (legacy v0.1 stub)");
+        log_info("IPC Bus starting... (legacy v0.1 stub)");
 
         let simulated = ShellToCoreMessage::UserText {
             request_id: "req-demo".into(),

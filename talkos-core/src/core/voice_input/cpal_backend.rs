@@ -278,7 +278,7 @@ pub fn list_audio_devices() -> Result<(), VoiceInputError> {
     let host = cpal::default_host();
     
     println!("Available audio input devices:");
-    println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
+    println!("================================================");
     
     let devices = host
         .input_devices()
@@ -294,7 +294,7 @@ pub fn list_audio_devices() -> Result<(), VoiceInputError> {
         // Show supported configurations
         if let Ok(configs) = device.supported_input_configs() {
             for config in configs {
-                println!("     • {} channels, {}-{} Hz",
+                println!("     - {} channels, {}-{} Hz",
                     config.channels(),
                     config.min_sample_rate().0,
                     config.max_sample_rate().0
@@ -303,14 +303,14 @@ pub fn list_audio_devices() -> Result<(), VoiceInputError> {
         }
     }
     
-    println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
+    println!("================================================");
     
     // Show default device
     if let Some(device) = host.default_input_device() {
         let name = device
             .name()
             .unwrap_or_else(|_| "Unknown".to_string());
-        println!("\n✓ Default input device: {}", name);
+        println!("\n[OK] Default input device: {}", name);
     }
     
     Ok(())

@@ -7,14 +7,14 @@
 // This module provides structured metadata describing each skill available
 // in TalkOS. It is used by the AI Router to understand:
 //
-//   • what skills exist
-//   • what they do
-//   • natural-language phrases associated with each skill
-//   • argument schema (JSON) for each skill's input parameters
+//   - what skills exist
+//   - what they do
+//   - natural-language phrases associated with each skill
+//   - argument schema (JSON) for each skill's input parameters
 //
 // This metadata allows semantic routing, LLM-based routing, and hybrid
 // inference systems to perform intent classification and parameter extraction.
-// Nothing here executes skills — it simply describes them.
+// Nothing here executes skills - it simply describes them.
 // ============================================================================
 
 use serde::Serialize;

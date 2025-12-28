@@ -9,16 +9,16 @@
 //
 // This enables TalkOS to:
 //
-//   • resolve any skill by id
-//   • execute skills deterministically
-//   • provide structured failures
-//   • remain fully thread-safe via Arc<SkillRegistry>
+//   - resolve any skill by id
+//   - execute skills deterministically
+//   - provide structured failures
+//   - remain fully thread-safe via Arc<SkillRegistry>
 //
 // The registry is intentionally simple. It never performs:
-//   • async work
-//   • file IO
-//   • network calls
-//   • dynamic code loading
+//   - async work
+//   - file IO
+//   - network calls
+//   - dynamic code loading
 //
 // All skill logic is contained inside SkillBackend implementations.
 // ============================================================================
@@ -91,8 +91,8 @@ impl SkillRegistry {
     //   SkillResult - structured response (success or error)
     //
     // Behavior:
-    //   • Missing skill → structured error
-    //   • Found skill → delegate directly to backend.execute(args)
+    //   - Missing skill -> structured error
+    //   - Found skill -> delegate directly to backend.execute(args)
     //
     // This function does not attempt to catch panics; skills are expected
     // to behave safely and return SkillResult::error on failure.

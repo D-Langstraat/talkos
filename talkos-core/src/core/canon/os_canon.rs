@@ -10,20 +10,20 @@
 //   Facts that are true regardless of which character is active.
 //
 // Properties:
-//   • Must never drift
-//   • Must never be overridden by character cards
-//   • Must never be editable via SQL or user input
-//   • Must survive DB resets
-//   • Must be versioned in Git
+//   - Must never drift
+//   - Must never be overridden by character cards
+//   - Must never be editable via SQL or user input
+//   - Must survive DB resets
+//   - Must be versioned in Git
 //
 // Examples:
-//   • "TalkOS was invented by Doug Langstraat."
-//   • "TalkOS is an experimental, character-driven operating system."
-//   • Core mission, authorship, foundational identity
+//   - "TalkOS was invented by Doug Langstraat."
+//   - "TalkOS is an experimental, character-driven operating system."
+//   - Core mission, authorship, foundational identity
 //
 // Storage:
-//   • Rust only (hardcoded, source-controlled)
-//   • This is constitutional-level truth
+//   - Rust only (hardcoded, source-controlled)
+//   - This is constitutional-level truth
 //
 // Design Intent:
 //   Certain questions must NEVER hit the LLM. They must return
@@ -46,7 +46,7 @@ use super::matcher::AliasMatcher;
 /// These facts define TalkOS itself and cannot be overridden
 /// by any other layer.
 pub struct OsCanon {
-    /// Direct fact mappings: question → answer
+    /// Direct fact mappings: question -> answer
     facts: HashMap<String, String>,
 
     /// Alias resolver for OS canon questions
@@ -1756,12 +1756,12 @@ mod tests {
         // These should all work via normalize() stripping conversational filler
         assert!(canon.resolve("tell me who invented talkos").is_some());
         assert!(canon.resolve("can you tell me what talkos is").is_some());
-        assert!(canon.resolve("whats this").is_some()); // what's → what is, this maps to talkos
+        assert!(canon.resolve("whats this").is_some()); // what's -> what is, this maps to talkos
         assert!(canon.resolve("hey are you a chatbot").is_some());
         assert!(canon.resolve("i wanna know if you're sentient").is_some());
-        assert!(canon.resolve("will you lie to me").is_some()); // will you → stripped, lie to me → does talkos pretend
-        assert!(canon.resolve("whats different about talk os").is_some()); // whats → what is, talk os → talkos
-        assert!(canon.resolve("will you ask before deleting").is_some()); // will you → stripped, ask before deleting
+        assert!(canon.resolve("will you lie to me").is_some()); // will you -> stripped, lie to me -> does talkos pretend
+        assert!(canon.resolve("whats different about talk os").is_some()); // whats -> what is, talk os -> talkos
+        assert!(canon.resolve("will you ask before deleting").is_some()); // will you -> stripped, ask before deleting
     }
 
     #[test]

@@ -13,9 +13,9 @@
 //   4. When adding or removing a built-in skill, update this file.
 //
 // This version reflects the current TalkOS layout:
-//   • help.rs lists all available skills
-//   • math_eval.rs has been removed (merged into system_calc.rs)
-//   • time_now.rs has been removed
+//   - help.rs lists all available skills
+//   - math_eval.rs has been removed (merged into system_calc.rs)
+//   - time_now.rs has been removed
 // ============================================================================
 
 // Core debugging and utility skills

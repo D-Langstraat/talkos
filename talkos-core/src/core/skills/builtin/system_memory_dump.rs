@@ -7,15 +7,15 @@
 // Provides a deterministic, developer-facing diagnostic dump of TalkOS memory.
 //
 // Outputs:
-//   • Sorted key/value entries (alphabetical by key)
-//   • Sorted episodic events (chronological, oldest → newest)
-//   • Fully structured JSON for shells, dashboards, or logs
+//   - Sorted key/value entries (alphabetical by key)
+//   - Sorted episodic events (chronological, oldest -> newest)
+//   - Fully structured JSON for shells, dashboards, or logs
 //
 // Design rules:
-//   • No panics — all failures return structured SkillResult::error()
-//   • No inference — strictly deterministic
-//   • Fully JSON-serializable output
-//   • Beginner-friendly Protocol-C comments
+//   - No panics - all failures return structured SkillResult::error()
+//   - No inference - strictly deterministic
+//   - Fully JSON-serializable output
+//   - Beginner-friendly Protocol-C comments
 // ============================================================================
 
 use serde_json::{json, Value};
