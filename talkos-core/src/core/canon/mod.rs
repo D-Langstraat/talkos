@@ -39,7 +39,11 @@
 pub mod matcher;
 pub mod os_canon;
 pub mod character_canon;
+pub mod character_canon_paco;
 pub mod resolver;
+
+#[cfg(test)]
+mod test_paco_canon_validation;
 
 // Re-export main types for convenience
 pub use os_canon::OsCanon;
