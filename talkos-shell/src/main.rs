@@ -1159,12 +1159,10 @@ fn main() {
     // Character System
     // ------------------------------------------------------------------------
     let character_registry = Arc::new(CharacterRegistry::new());
-    log_info("Character registry initialized");
 
     // Load character settings from database
     let mut character_settings = match memory.load_character_settings() {
         Ok(settings) => {
-            log_info(&format!("Loaded character settings (active: {})", settings.active_character));
             settings
         }
         Err(e) => {
@@ -1172,6 +1170,16 @@ fn main() {
             CharacterSettings::default()
         }
     };
+
+    // Get character name from registry to show friendly messages
+    let character_name = character_registry
+        .get(&character_settings.active_character)
+        .map(|c| c.name().to_string())
+        .unwrap_or_else(|| character_settings.active_character.clone());
+    
+    log_info(&format!("Waking {}", character_name));
+    log_info(&format!("Giving {} coffee", character_name));
+    log_info(&format!("{} is here", character_name));
 
     // Show boot greeting
     if let Some(character) = character_registry.get(&character_settings.active_character) {

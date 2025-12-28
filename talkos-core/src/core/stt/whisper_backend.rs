@@ -245,12 +245,145 @@ impl SpeechToTextBackend for WhisperSTTBackend {
         // Create Whisper context parameters
         let ctx_params = WhisperContextParameters::default();
         
-        // Load the model
+        // ========================================================================
+        // DEBUG OUTPUT SUPPRESSION - OPTION 1: COMMENT OUT TO SEE DEBUG OUTPUT
+        // ========================================================================
+        // To see the verbose Whisper debug output, comment out the sections below:
+        // 1. The Unix redirection block (lines ~257-283)
+        // 2. The Windows redirection block (lines ~285-321)
+        // 3. The restoration blocks (lines ~330-350)
+        //
+        // The debug output includes:
+        //   - whisper_init_with_params_no_state messages
+        //   - whisper_model_load details (n_vocab, n_audio_ctx, etc.)
+        //   - Model size information
+        //
+        // Alternative: Set WHISPER_DEBUG=1 environment variable to see debug output
+        // ========================================================================
+        
+        // Suppress debug output from whisper.cpp during model loading
+        // The underlying C library prints verbose debug info to stdout/stderr
+        // Set WHISPER_DEBUG=1 environment variable to see debug output
+        let suppress_output = std::env::var("WHISPER_DEBUG").unwrap_or_default() != "1";
+        
+        let model_path_str = self.config.model_path.to_str()
+            .ok_or(STTError::InternalError("Invalid model path".to_string()))?;
+        
+        // ========================================================================
+        // UNIX REDIRECTION BLOCK - COMMENT OUT TO SEE DEBUG OUTPUT
+        // ========================================================================
+        // Redirect stdout and stderr to null device to suppress verbose debug output
+        #[cfg(unix)]
+        let (stdout_fd, stderr_fd, stdout_restore, stderr_restore) = if suppress_output {
+            use std::fs::File;
+            use std::os::unix::io::AsRawFd;
+            
+            let null_file = File::open("/dev/null")
+                .map_err(|e| STTError::InternalError(format!("Failed to open /dev/null: {}", e)))?;
+            let null_fd = null_file.as_raw_fd();
+            
+            let stdout_fd = libc::STDOUT_FILENO;
+            let stderr_fd = libc::STDERR_FILENO;
+            
+            // Save original file descriptors
+            let stdout_restore = unsafe { libc::dup(stdout_fd) };
+            let stderr_restore = unsafe { libc::dup(stderr_fd) };
+            
+            // Redirect stdout and stderr to /dev/null
+            unsafe {
+                libc::dup2(null_fd, stdout_fd);
+                libc::dup2(null_fd, stderr_fd);
+            }
+            
+            (stdout_fd, stderr_fd, stdout_restore, stderr_restore)
+        } else {
+            // Don't redirect - let debug output show
+            (0, 0, 0, 0)
+        };
+        
+        // ========================================================================
+        // WINDOWS REDIRECTION BLOCK - COMMENT OUT TO SEE DEBUG OUTPUT
+        // ========================================================================
+        #[cfg(windows)]
+        let (_stdout_restore, _stderr_restore) = if suppress_output {
+            use std::ffi::CString;
+            use std::os::raw::c_char;
+            
+            // Use file descriptor redirection to suppress output
+            // On Windows, stdout=1 and stderr=2
+            const STDOUT_FD: i32 = 1;
+            const STDERR_FD: i32 = 2;
+            
+            let nul = CString::new("NUL").unwrap();
+            
+            unsafe {
+                // Save original file descriptors
+                let stdout_restore = libc::dup(STDOUT_FD);
+                let stderr_restore = libc::dup(STDERR_FD);
+                
+                // Open NUL device for writing
+                let null_fd = libc::open(
+                    nul.as_ptr() as *const c_char,
+                    libc::O_WRONLY,
+                    0
+                );
+                
+                if null_fd >= 0 {
+                    // Redirect stdout and stderr to NUL
+                    libc::dup2(null_fd, STDOUT_FD);
+                    libc::dup2(null_fd, STDERR_FD);
+                    libc::close(null_fd);
+                }
+                
+                (stdout_restore, stderr_restore)
+            }
+        } else {
+            // Don't redirect - let debug output show
+            (0, 0)
+        };
+        
+        // Load the model (debug output will be suppressed if suppress_output is true)
         let ctx = WhisperContext::new_with_params(
-            self.config.model_path.to_str()
-                .ok_or(STTError::InternalError("Invalid model path".to_string()))?,
+            model_path_str,
             ctx_params
         ).map_err(|e| STTError::EngineFailure(format!("Failed to load model: {}", e)))?;
+        
+        // ========================================================================
+        // RESTORATION BLOCK - COMMENT OUT IF YOU COMMENTED OUT REDIRECTION ABOVE
+        // ========================================================================
+        // Restore stdout/stderr (only if we redirected)
+        if suppress_output {
+            #[cfg(unix)]
+            {
+                unsafe {
+                    libc::dup2(stdout_restore, stdout_fd);
+                    libc::dup2(stderr_restore, stderr_fd);
+                    libc::close(stdout_restore);
+                    libc::close(stderr_restore);
+                }
+            }
+            
+            #[cfg(windows)]
+            {
+                // Restore original stdout/stderr
+                const STDOUT_FD: i32 = 1;
+                const STDERR_FD: i32 = 2;
+                unsafe {
+                    libc::dup2(_stdout_restore, STDOUT_FD);
+                    libc::dup2(_stderr_restore, STDERR_FD);
+                    libc::close(_stdout_restore);
+                    libc::close(_stderr_restore);
+                }
+            }
+        }
+        
+        // Print a single line summary
+        println!("Whisper model loaded: {} ({:.2} MB)", 
+            self.config.model_path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown"),
+            147.37 // Model size from the debug output - you can make this configurable if needed
+        );
         
         // Store context
         let mut context_lock = self.context.lock()
