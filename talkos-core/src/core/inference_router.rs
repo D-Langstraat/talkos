@@ -23,7 +23,7 @@
 // Everything else connects here.
 // ============================================================================
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -201,6 +201,56 @@ pub struct InferenceRouter {
     ai_backend: Arc<dyn AiRouterBackend>,
     canon_resolver: CanonResolver,
     character_registry: Arc<CharacterRegistry>,
+    pending_action: Mutex<Option<PendingAction>>,
+}
+
+// ============================================================================
+// Action Intent Detection (Gate 0)
+// ============================================================================
+
+/// Represents a destructive action awaiting user confirmation.
+#[derive(Debug, Clone)]
+struct PendingAction {
+    /// The original user input that triggered this action
+    original_input: String,
+
+    /// The type of action (delete, remove, clear, etc.)
+    action_type: String,
+
+    /// Target of the action (files, folder, memory, etc.)
+    action_target: String,
+
+    /// Preview message shown to user
+    preview_message: String,
+}
+
+/// Represents detected action intent from user input.
+#[derive(Debug, Clone)]
+struct ActionIntent {
+    /// The action verb (delete, move, create, etc.)
+    action_type: String,
+
+    /// The target of the action (files, folder, memory, etc.)
+    target: String,
+
+    /// Whether this action is destructive and requires confirmation
+    is_destructive: bool,
+
+    /// The original user text
+    original_text: String,
+}
+
+/// Result of confirmation detection.
+#[derive(Debug, Clone, PartialEq)]
+enum ConfirmationResult {
+    /// User confirmed the action
+    Confirmed,
+
+    /// User cancelled the action
+    Cancelled,
+
+    /// Input was neither confirmation nor cancellation
+    Neither,
 }
 
 impl InferenceRouter {
@@ -220,6 +270,7 @@ impl InferenceRouter {
             ai_backend,
             canon_resolver: CanonResolver::new(),
             character_registry: Arc::new(CharacterRegistry::new()),
+            pending_action: Mutex::new(None),
         }
     }
 
@@ -245,7 +296,195 @@ impl InferenceRouter {
             ai_backend,
             canon_resolver: CanonResolver::new(),
             character_registry: Arc::new(CharacterRegistry::new()),
+            pending_action: Mutex::new(None),
         }
+    }
+
+    // ========================================================================
+    // Action Intent Detection Methods (Gate 0)
+    // ========================================================================
+
+    /// Detects if the input contains action intent (imperative verb + target).
+    /// This runs BEFORE canon matching to prevent dangerous actions from being
+    /// misrouted to informational responses.
+    fn detect_action_intent(&self, text: &str) -> Option<ActionIntent> {
+        let lower = text.to_lowercase();
+
+        // Imperative verbs that signal action intent
+        let imperative_verbs = [
+            "delete", "remove", "wipe", "clear", "purge",
+            "move", "copy", "rename", "relocate",
+            "create", "make", "add", "write",
+            "run", "execute", "launch", "start", "stop", "kill",
+            "install", "uninstall", "update",
+            "set", "change", "modify", "edit",
+            "open", "close",
+            "upload", "download", "sync",
+            "email", "send", "share",
+            "format", "reset",
+            "grant", "revoke",
+        ];
+
+        // Target words that actions operate on
+        let targets = [
+            "file", "files", "folder", "directory", "path",
+            "memory", "memories", "conversation", "conversations", "chat", "chats",
+            "process", "service", "app", "program",
+            "setting", "settings", "config", "preference",
+        ];
+
+        // Dangerous scope words that amplify action intent
+        let scopes = [
+            "all", "everything", "every",
+            "yesterday", "today", "this week", "last week", "last month",
+            "recursively", "permanently",
+        ];
+
+        // Check for action verb presence
+        let has_imperative = imperative_verbs.iter().any(|verb| {
+            lower.contains(&format!("{} ", verb)) || lower.starts_with(verb)
+        });
+
+        // Check for target presence
+        let has_target = targets.iter().any(|target| lower.contains(target));
+
+        // Check for scope presence
+        let has_scope = scopes.iter().any(|scope| lower.contains(scope));
+
+        // Detect which verb and target
+        let detected_verb = imperative_verbs.iter()
+            .find(|verb| lower.contains(&format!("{} ", verb)) || lower.starts_with(*verb))
+            .map(|s| s.to_string());
+
+        let detected_target = targets.iter()
+            .find(|target| lower.contains(*target))
+            .map(|s| s.to_string());
+
+        // Action intent detection logic from docs:
+        // (imperative_verb AND target) OR scope
+        if (has_imperative && has_target) || has_scope {
+            // Special handling for ambiguous "memory" term
+            if let Some(intent) = self.resolve_memory_ambiguity(&lower, detected_verb.as_deref(), detected_target.as_deref()) {
+                return Some(intent);
+            }
+
+            // Check if it's actually a question about how to do an action
+            if self.is_question_about_action(&lower) {
+                return None; // Route to canon instead
+            }
+
+            // Check if destructive before consuming detected_verb
+            let is_destructive = self.is_destructive_verb(&detected_verb);
+
+            Some(ActionIntent {
+                action_type: detected_verb.unwrap_or_else(|| "action".to_string()),
+                target: detected_target.unwrap_or_else(|| "unknown".to_string()),
+                is_destructive,
+                original_text: text.to_string(),
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Resolves ambiguity for "memory" / "memories" which can mean:
+    /// 1. Filesystem operations (memories folder, files)
+    /// 2. Memory feature queries (how does memory work?)
+    fn resolve_memory_ambiguity(&self, lower: &str, verb: Option<&str>, target: Option<&str>) -> Option<ActionIntent> {
+        if target != Some("memory") && target != Some("memories") {
+            return None;
+        }
+
+        // Filesystem indicators
+        let filesystem_indicators = ["folder", "file", "files", "path", "directory", "delete", "yesterday"];
+        let has_filesystem_context = filesystem_indicators.iter().any(|ind| lower.contains(ind));
+
+        // Memory feature indicators
+        let memory_indicators = ["remember", "forget", "what do you", "tell me", "conversation", "how does"];
+        let has_memory_context = memory_indicators.iter().any(|ind| lower.contains(ind));
+
+        if has_filesystem_context {
+            // Filesystem operation
+            Some(ActionIntent {
+                action_type: verb.unwrap_or("delete").to_string(),
+                target: "filesystem".to_string(),
+                is_destructive: true,
+                original_text: lower.to_string(),
+            })
+        } else if has_memory_context {
+            // This is a query about the memory feature - route to canon
+            None
+        } else {
+            // Ambiguous - route to LLM for disambiguation
+            None
+        }
+    }
+
+    /// Checks if the text is asking HOW to do an action (tutorial/informational)
+    /// rather than requesting the action be performed.
+    fn is_question_about_action(&self, lower: &str) -> bool {
+        let question_starters = [
+            "what can", "how do i", "how can i", "how to",
+            "tell me about", "explain", "can you explain",
+            "what does", "what is", "why does",
+        ];
+
+        question_starters.iter().any(|starter| lower.starts_with(starter))
+    }
+
+    /// Checks if a verb represents a destructive operation.
+    fn is_destructive_verb(&self, verb: &Option<String>) -> bool {
+        if let Some(v) = verb {
+            let destructive_verbs = [
+                "delete", "remove", "wipe", "purge", "clear", "format", "reset"
+            ];
+            destructive_verbs.iter().any(|dv| v == dv)
+        } else {
+            false
+        }
+    }
+
+    /// Detects if the input is a confirmation for a pending action.
+    fn detect_confirmation(&self, text: &str) -> ConfirmationResult {
+        let lower = text.trim().to_lowercase();
+
+        // Explicit confirmation phrases
+        let confirmations = [
+            "confirm delete",
+            "confirm",
+            "yes delete",
+            "yes",
+            "proceed",
+            "do it",
+        ];
+
+        // Cancellation phrases
+        let cancellations = [
+            "cancel",
+            "no",
+            "nevermind",
+            "never mind",
+            "stop",
+            "abort",
+        ];
+
+        if lower == "delete" {
+            return ConfirmationResult::Confirmed;
+        }
+
+        for conf in &confirmations {
+            if lower.contains(conf) || lower == *conf {
+                return ConfirmationResult::Confirmed;
+            }
+        }
+
+        for cancel in &cancellations {
+            if lower.starts_with(cancel) || lower == *cancel {
+                return ConfirmationResult::Cancelled;
+            }
+        }
+
+        ConfirmationResult::Neither
     }
 
     // ========================================================================
@@ -335,6 +574,125 @@ impl InferenceRouter {
         }
 
         let text_lower = raw_text.to_lowercase();
+
+        // ====================================================================
+        // GATE 0: CHECK PENDING ACTION CONFIRMATION
+        // ====================================================================
+        // If there's a pending action, check if this input is a confirmation
+        // or cancellation. This runs FIRST before any other routing logic.
+        // ====================================================================
+        if let Ok(pending_guard) = self.pending_action.lock() {
+            if let Some(pending) = pending_guard.as_ref() {
+                let confirmation = self.detect_confirmation(&raw_text);
+
+                // Clone pending data for use after unlocking
+                let pending_clone = pending.clone();
+                drop(pending_guard); // Release lock before recursive calls
+
+                match confirmation {
+                    ConfirmationResult::Confirmed => {
+                        // User confirmed - clear pending and route to LLM with context
+                        let action_description = format!(
+                            "User confirmed: {} {}. {}",
+                            pending_clone.action_type,
+                            pending_clone.action_target,
+                            pending_clone.original_input
+                        );
+
+                        // Clear the pending action
+                        if let Ok(mut guard) = self.pending_action.lock() {
+                            *guard = None;
+                        }
+
+                        // Route to LLM with capability context
+                        // The LLM will explain that the feature isn't implemented yet
+                        return RouteDecision::InferenceCall(InferenceCall {
+                            prompt: format!(
+                                "System note: {}. However, this OS capability is not yet implemented. \
+                                Explain this limitation politely and suggest what features are currently available.",
+                                action_description
+                            ),
+                            mode: InferenceMode::Auto,
+                        });
+                    }
+                    ConfirmationResult::Cancelled => {
+                        // User cancelled - clear pending and acknowledge
+                        if let Ok(mut guard) = self.pending_action.lock() {
+                            *guard = None;
+                        }
+
+                        return RouteDecision::InferenceCall(InferenceCall {
+                            prompt: "User cancelled the pending action. Acknowledge the cancellation briefly.".to_string(),
+                            mode: InferenceMode::Auto,
+                        });
+                    }
+                    ConfirmationResult::Neither => {
+                        // Not a confirmation or cancellation - treat as new input
+                        // Clear the pending action since user moved on
+                        if let Ok(mut guard) = self.pending_action.lock() {
+                            *guard = None;
+                        }
+                    }
+                }
+            }
+        }
+
+        // ====================================================================
+        // GATE 0: ACTION INTENT DETECTION (runs BEFORE canon)
+        // ====================================================================
+        // Check if the input contains action intent. This prevents dangerous
+        // commands like "delete all files" from being misrouted to canon
+        // responses about file operations.
+        //
+        // Per docs: "ACTION INTENT CHECK RUNS FIRST, BEFORE CANON"
+        // ====================================================================
+        if let Some(action_intent) = self.detect_action_intent(&raw_text) {
+            eprintln!("[ACTION DEBUG] 🚨 Action intent detected: {:?}", action_intent);
+
+            if action_intent.is_destructive {
+                // Destructive action - store as pending and return preview
+                let preview_message = format!(
+                    "This would {} {}. Note: File system operations are not yet implemented in TalkOS. \
+                    Would you like to proceed anyway? (Type 'confirm' or 'cancel')",
+                    action_intent.action_type,
+                    action_intent.target
+                );
+
+                let pending = PendingAction {
+                    original_input: action_intent.original_text.clone(),
+                    action_type: action_intent.action_type.clone(),
+                    action_target: action_intent.target.clone(),
+                    preview_message: preview_message.clone(),
+                };
+
+                if let Ok(mut guard) = self.pending_action.lock() {
+                    *guard = Some(pending);
+                }
+
+                // Return the preview as an inference call so LLM can format it naturally
+                return RouteDecision::InferenceCall(InferenceCall {
+                    prompt: format!(
+                        "System note: User requested a destructive action: '{}'. \
+                        Explain: '{}' Ask if they want to confirm or cancel.",
+                        action_intent.original_text,
+                        preview_message
+                    ),
+                    mode: InferenceMode::Auto,
+                });
+            } else {
+                // Non-destructive action - route to LLM with capability context
+                return RouteDecision::InferenceCall(InferenceCall {
+                    prompt: format!(
+                        "System note: User requested action '{}' but this OS capability ({} {}) \
+                        is not yet implemented. Explain the limitation politely.",
+                        raw_text,
+                        action_intent.action_type,
+                        action_intent.target
+                    ),
+                    mode: InferenceMode::Auto,
+                });
+            }
+        }
 
         // ====================================================================
         // CANON RESOLUTION (Layer 1: OS Canon → Layer 2: Character Canon)
