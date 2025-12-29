@@ -407,8 +407,13 @@ impl SpeechToTextBackend for WhisperSTTBackend {
         }
         
         // Step 1: Convert stereo to mono if needed
-        let mono_samples = if frame.samples.len() % 2 == 0 && frame.samples.len() > 1 {
-            // Assume stereo if we have an even number of samples
+        // CPAL provides interleaved stereo samples (L, R, L, R, ...)
+        // If we have an even number of samples and the frame size suggests stereo,
+        // convert to mono by averaging left and right channels
+        let mono_samples = if frame.samples.len() % 2 == 0 && frame.samples.len() >= 2 {
+            // For stereo at 48kHz: 1440 samples = 720 samples per channel
+            // This is a reasonable heuristic - if we have an even number of samples
+            // and it's a substantial frame, assume it's interleaved stereo
             stereo_to_mono(&frame.samples)
         } else {
             frame.samples

@@ -115,9 +115,14 @@ impl CpalAudioBackend {
             .collect()
     }
     
-    /// Convert samples from f32 to normalized range
+    /// Normalize f32 samples to ensure they're in the range [-1.0, 1.0]
+    /// CPAL on Linux provides f32 samples that should already be normalized,
+    /// but we ensure proper clamping to prevent clipping/distortion
     fn normalize_f32(samples: &[f32]) -> Vec<f32> {
-        samples.to_vec() // Already normalized in most cases
+        samples
+            .iter()
+            .map(|&s| s.clamp(-1.0, 1.0))
+            .collect()
     }
 }
 
@@ -130,19 +135,43 @@ impl VoiceInputBackend for CpalAudioBackend {
         let device = self.get_input_device()?;
         
         // Get supported config
-       let mut supported_configs = device
-    .supported_input_configs()
-    .map_err(|e| VoiceInputError::HardwareFailure(e.to_string()))?;
+        let mut supported_configs: Vec<_> = device
+            .supported_input_configs()
+            .map_err(|e| VoiceInputError::HardwareFailure(e.to_string()))?
+            .collect();
 
-// Find a config with a supported format (I16 or F32)
-let supported_config = supported_configs
-    .find(|c| {
-        matches!(c.sample_format(), cpal::SampleFormat::I16 | cpal::SampleFormat::F32)
-    })
-    .ok_or(VoiceInputError::HardwareFailure("No supported sample format found".to_string()))?
-    .with_sample_rate(cpal::SampleRate(self.config.sample_rate));
+        // Prefer F32 format on Linux for better quality, fallback to I16
+        // F32 samples are already normalized and don't need conversion
+        let supported_config = supported_configs
+            .iter()
+            .find(|c| {
+                c.sample_format() == cpal::SampleFormat::F32 
+                && c.channels() == self.config.channels
+            })
+            .or_else(|| {
+                supported_configs.iter().find(|c| {
+                    c.sample_format() == cpal::SampleFormat::F32
+                })
+            })
+            .or_else(|| {
+                supported_configs.iter().find(|c| {
+                    c.sample_format() == cpal::SampleFormat::I16
+                    && c.channels() == self.config.channels
+                })
+            })
+            .or_else(|| {
+                supported_configs.iter().find(|c| {
+                    c.sample_format() == cpal::SampleFormat::I16
+                })
+            })
+            .ok_or(VoiceInputError::HardwareFailure("No supported sample format (F32 or I16) found".to_string()))?
+            .with_sample_rate(cpal::SampleRate(self.config.sample_rate));
         
         let sample_format = supported_config.sample_format();
+        let actual_channels = supported_config.channels();
+        eprintln!("[AUDIO] Selected sample format: {:?} at {} Hz, {} channels (requested: {})", 
+                 sample_format, self.config.sample_rate, actual_channels, self.config.channels);
+        
         let stream_config: StreamConfig = supported_config.into();
         
         // Prepare callback data
@@ -165,6 +194,18 @@ let supported_config = supported_configs
                 device.build_input_stream(
                     &stream_config,
                     move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                        // Debug: log sample range for first few callbacks
+                        static mut CALLBACK_COUNT: usize = 0;
+                        unsafe {
+                            if CALLBACK_COUNT < 3 {
+                                let min = data.iter().fold(f32::INFINITY, |a, &b| a.min(b));
+                                let max = data.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+                                eprintln!("[AUDIO DEBUG] Callback {}: {} samples, range [{:.6}, {:.6}]", 
+                                         CALLBACK_COUNT, data.len(), min, max);
+                                CALLBACK_COUNT += 1;
+                            }
+                        }
+                        
                         let normalized = Self::normalize_f32(data);
                         
                         // Add to buffer

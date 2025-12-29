@@ -152,3 +152,6 @@ Icon?
 
 # Local Claude workspace (root folder)
 claude/
+
+# Binary tools (download separately)
+tools/

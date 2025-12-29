@@ -74,19 +74,18 @@ rubato = "0.15"
 rand = "0.8"
 libc = "0.2"
 
-[target.'cfg(windows)'.dependencies]
-winapi = { version = "0.3", features = ["processenv", "handleapi", "winbase", "fileapi", "winnt"] }
-
 # ----------------------------------------------------------------------------
 # WEATHER API + HTTP CLIENT
 # ----------------------------------------------------------------------------
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-
 
 # ----------------------------------------------------------------------------
 # LOCAL CRATE-SPECIFIC DEPENDENCIES
 # ----------------------------------------------------------------------------
 rusqlite = { version = "0.31", features = ["bundled"] }
 dirs = "5.0"
+
+[target.'cfg(windows)'.dependencies]
+winapi = { version = "0.3", features = ["processenv", "handleapi", "winbase", "fileapi", "winnt"] }
 
 # END OF FILE
