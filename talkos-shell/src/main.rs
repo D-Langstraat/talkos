@@ -1211,8 +1211,12 @@ fn main() {
 
     // Initialize Local TTS Backend (Piper - always available)
     log_info("Initializing local TTS backend (Piper)...");
-    let piper_exe = r"E:\TalkOSrepo\talkos\models\piper\piper.exe";
-    let piper_model = r"E:\TalkOSrepo\talkos\models\piper\en_US-lessac-low.onnx";
+    // Use cross-platform relative paths (works from project root)
+    #[cfg(target_os = "windows")]
+    let piper_exe = "models/piper/piper.exe";
+    #[cfg(not(target_os = "windows"))]
+    let piper_exe = "models/piper/piper";
+    let piper_model = "models/piper/en_US-lessac-low.onnx";
     let piper_backend = Arc::new(talkos_core::core::tts::PiperTtsBackend::new(
         piper_exe,
         piper_model,

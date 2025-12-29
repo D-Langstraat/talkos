@@ -83,8 +83,8 @@ impl PiperTtsBackend {
     /// Example:
     /// ```
     /// let tts = PiperTtsBackend::new(
-    ///     "piper",  // or "C:/piper/piper.exe"
-    ///     "models/en_US-lessac-medium.onnx"
+    ///     "models/piper/piper",  // or "models/piper/piper.exe" on Windows
+    ///     "models/piper/en_US-lessac-medium.onnx"
     /// );
     /// ```
     pub fn new<P: AsRef<Path>>(piper_path: P, model_path: P) -> Self {
@@ -388,8 +388,8 @@ impl TtsBackend for PiperTtsBackend {
 // Custom piper path:
 // ```
 // let tts = PiperTtsBackend::new(
-//     "C:/TalkOS/piper/piper.exe",
-//     "C:/TalkOS/piper/models/en_US-amy-medium.onnx"
+//     "models/piper/piper",  // or "models/piper/piper.exe" on Windows
+//     "models/piper/en_US-amy-medium.onnx"
 // );
 // tts.initialize()?;
 // tts.speak("This sounds much better than espeak!")?;

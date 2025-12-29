@@ -235,7 +235,7 @@ impl TtsBackend for VoiceRouter {
 //
 // // Local backend (always available)
 // let piper = Arc::new(PiperTtsBackend::new(
-//     "models/piper/piper.exe",
+//     "models/piper/piper",  // or "models/piper/piper.exe" on Windows
 //     "models/piper/en_US-lessac-low.onnx"
 // ));
 //
