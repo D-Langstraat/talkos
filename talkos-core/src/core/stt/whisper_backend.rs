@@ -376,10 +376,7 @@ impl SpeechToTextBackend for WhisperSTTBackend {
                 }
             }
         }
-        
-        // Print a single line summary
-        println!("Initializing local STT (Whisper)...");
-        
+
         // Store context
         let mut context_lock = self.context.lock()
             .map_err(|_| STTError::InternalError("Context lock failed".to_string()))?;

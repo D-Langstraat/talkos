@@ -1090,7 +1090,7 @@ fn speak_if_present<T: TtsBackend>(tts: &T, speech_text: &Option<String>) {
 
 fn main() {
     println!();
-    println!("TalkOS Shell starting...");
+    println!("Warming TalkOS Shell...");
 
     let memory = MemoryCache::new().expect("Failed to initialize TalkOS memory");
 
@@ -1106,19 +1106,16 @@ fn main() {
         .unwrap_or_else(|| character_settings.active_character.clone());
 
     println!();
-    println!("Waking {}", character_name);
+    println!("{} yawns. Que onda, Doug.", character_name);
     println!();
-    println!("Initializing LLM 'mistral'");
+    println!("LLM online: mistral");
 
     // ========================================================================
     // CONVERSATION PERSISTENCE: Load or Create Active Conversation
     // ========================================================================
     let mut conversation_id_db = match memory.get_or_create_active_conversation() {
         Ok(id) => {
-            println!("Conversation memory enabled");
-            println!();
-            println!("Giving {} coffee", character_name);
-            println!();
+            println!("Memory: awake and listening");
             id
         }
         Err(e) => {
@@ -1178,11 +1175,15 @@ fn main() {
     // ------------------------------------------------------------------------
     let voice_config = talkos_core::config::VoiceConfig::from_env();
 
-    println!("Initializing voice router...");
-    println!("Initializing voice/TTS configuration");
-    println!("Initializing local TTS (Piper)...");
-    println!("Initializing cloud TTS (OpenAI)...");
-    voice_config.print_summary();
+    println!("Voice router: up");
+    println!("Voice/TTS config: set");
+    println!("Coffee for {}: poured.", character_name);
+    println!("TTS local: Piper");
+    println!("TTS cloud: OpenAI");
+    println!("TTS chosen: {}",
+        if voice_config.should_use_cloud() { "Cloud (OpenAI)" } else { "Local (Piper)" }
+    );
+    println!("STT local: Whisper");
 
     // Validate config and show warnings
     let config_warnings = voice_config.validate();
@@ -1276,18 +1277,18 @@ let speech_pipeline = SpeechPipeline::new(
     let mut request_counter: u64 = 1;
     let conversation_id = "conv-shell-1".to_string();
 
+    println!("TalkOS Shell, Listo.");
+    println!();
+    println!("{} is here.", character_name);
+
     // Show boot greeting
     if let Some(character) = character_registry.get(&character_settings.active_character) {
-        println!();
-        println!("{} is here", character.name());
-        println!();
         if let Some(greeting) = character.boot_greeting() {
-            println!("{}", greeting);
             println!();
+            println!("{}", greeting);
         }
     }
-
-    println!("Shell ready");
+    println!();
 
     // ------------------------------------------------------------------------
     // REPL
