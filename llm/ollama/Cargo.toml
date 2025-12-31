@@ -7,7 +7,7 @@
 # Library crate that provides an Ollama-backed implementation of the LlmClient
 # trait defined in talkos-core. This crate is responsible for:
 #
-#   - Speaking HTTP/JSON to the local Ollama server (localhost:11434)
+#   - Speaking HTTP/JSON to the local Ollama server (localhost:11435)
 #   - Translating between LlmRequest/LlmResponse and Ollama's /api/generate
 #   - Mapping transport and protocol errors into LlmError
 #
@@ -30,7 +30,7 @@ publish = false
 # interface that this crate implements.
 talkos-core = { path = "../../talkos-core" }
 
-# HTTP client used to call Ollama's local HTTP API (http://localhost:11434).
+# HTTP client used to call Ollama's local HTTP API (http://localhost:11435).
 # The "blocking" feature lets us use a simple synchronous API for now.
 reqwest = { version = "0.11", features = ["json", "blocking"] }
 
