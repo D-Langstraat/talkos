@@ -783,9 +783,6 @@ impl ConversationHistory {
             history.messages.push(Message::new(msg.role, msg.message));
         }
 
-        println!("[INFO] Loaded {} messages from conversation #{}",
-                 history.messages.len(), conversation_id);
-
         Ok(history)
     }
 
@@ -1092,17 +1089,36 @@ fn speak_if_present<T: TtsBackend>(tts: &T, speech_text: &Option<String>) {
 // ============================================================================
 
 fn main() {
-    log_info("TalkOS Shell starting...");
-    log_info("Conversation memory enabled - LLM will remember context across sessions");
+    println!();
+    println!("TalkOS Shell starting...");
 
     let memory = MemoryCache::new().expect("Failed to initialize TalkOS memory");
+
+    // Load character settings early to show friendly wake-up messages
+    let character_registry = Arc::new(CharacterRegistry::new());
+    let mut character_settings = match memory.load_character_settings() {
+        Ok(settings) => settings,
+        Err(_) => CharacterSettings::default()
+    };
+    let character_name = character_registry
+        .get(&character_settings.active_character)
+        .map(|c| c.name().to_string())
+        .unwrap_or_else(|| character_settings.active_character.clone());
+
+    println!();
+    println!("Waking {}", character_name);
+    println!();
+    println!("Initializing LLM 'mistral'");
 
     // ========================================================================
     // CONVERSATION PERSISTENCE: Load or Create Active Conversation
     // ========================================================================
     let mut conversation_id_db = match memory.get_or_create_active_conversation() {
         Ok(id) => {
-            log_info(&format!("Using conversation #{}", id));
+            println!("Conversation memory enabled");
+            println!();
+            println!("Giving {} coffee", character_name);
+            println!();
             id
         }
         Err(e) => {
@@ -1116,9 +1132,6 @@ fn main() {
     let mut conversation_history = if conversation_id_db > 0 {
         match ConversationHistory::load_from_db(&memory, conversation_id_db) {
             Ok(history) => {
-                if !history.is_empty() {
-                    log_info(&format!("Restored previous conversation with {} messages", history.len()));
-                }
                 history
             }
             Err(e) => {
@@ -1156,41 +1169,6 @@ fn main() {
     let skills = Arc::new(skills);
 
     // ------------------------------------------------------------------------
-    // Character System
-    // ------------------------------------------------------------------------
-    let character_registry = Arc::new(CharacterRegistry::new());
-
-    // Load character settings from database
-    let mut character_settings = match memory.load_character_settings() {
-        Ok(settings) => {
-            settings
-        }
-        Err(e) => {
-            log_warn(&format!("Could not load character settings: {}. Using defaults.", e));
-            CharacterSettings::default()
-        }
-    };
-
-    // Get character name from registry to show friendly messages
-    let character_name = character_registry
-        .get(&character_settings.active_character)
-        .map(|c| c.name().to_string())
-        .unwrap_or_else(|| character_settings.active_character.clone());
-    
-    log_info(&format!("Waking {}", character_name));
-    log_info(&format!("Giving {} coffee", character_name));
-    log_info(&format!("{} is here", character_name));
-
-    // Show boot greeting
-    if let Some(character) = character_registry.get(&character_settings.active_character) {
-        if let Some(greeting) = character.boot_greeting() {
-            println!();
-            println!("{}", greeting);
-            println!();
-        }
-    }
-
-    // ------------------------------------------------------------------------
     // Routers
     // ------------------------------------------------------------------------
     let router = Arc::new(InferenceRouter::new(memory.clone(), Arc::clone(&skills)));
@@ -1198,9 +1176,12 @@ fn main() {
    // ------------------------------------------------------------------------
     // Voice Configuration & TTS Backend
     // ------------------------------------------------------------------------
-    log_info("Loading voice/TTS configuration...");
-
     let voice_config = talkos_core::config::VoiceConfig::from_env();
+
+    println!("Initializing voice router...");
+    println!("Initializing voice/TTS configuration");
+    println!("Initializing local TTS (Piper)...");
+    println!("Initializing cloud TTS (OpenAI)...");
     voice_config.print_summary();
 
     // Validate config and show warnings
@@ -1210,7 +1191,6 @@ fn main() {
     }
 
     // Initialize Local TTS Backend (Piper - always available)
-    log_info("Initializing local TTS backend (Piper)...");
     // Use cross-platform relative paths (works from project root)
     #[cfg(target_os = "windows")]
     let piper_exe = "models/piper/piper.exe";
@@ -1226,7 +1206,6 @@ fn main() {
     let cloud_backend: Option<Arc<dyn talkos_core::core::tts::TtsBackend>> =
         if let Some(api_key) = &voice_config.openai_api_key {
             if !voice_config.privacy_never_send_to_cloud {
-                log_info("Initializing cloud TTS backend (OpenAI)...");
                 Some(Arc::new(talkos_core::core::tts::OpenAiTtsBackend::new(
                     api_key.clone(),
                     voice_config.openai_model.clone(),
@@ -1245,7 +1224,6 @@ fn main() {
         };
 
     // Create VoiceRouter (smart backend selector)
-    log_info("Creating voice router...");
     let tts = Arc::new(talkos_core::core::tts::VoiceRouter::new(
         voice_config,
         piper_backend,
@@ -1254,7 +1232,9 @@ fn main() {
 
     // Initialize the router (initializes both backends)
     match tts.initialize() {
-        Ok(()) => log_info("Voice router initialized successfully"),
+        Ok(()) => {
+            // Initialization successful, no output needed
+        }
         Err(e) => {
             log_error(&format!("Voice router initialization failed: {}", e));
             log_warn("TTS may not function correctly");
@@ -1287,7 +1267,6 @@ let speech_pipeline = SpeechPipeline::new(
     // LLM Client (Ollama-backed)
     // ------------------------------------------------------------------------
     let llm_client = Arc::new(OllamaClient::new("mistral"));
-    log_info("Initialized Ollama LLM client with model 'mistral'.");
 
     // ------------------------------------------------------------------------
     // IPC Bus
@@ -1297,24 +1276,18 @@ let speech_pipeline = SpeechPipeline::new(
     let mut request_counter: u64 = 1;
     let conversation_id = "conv-shell-1".to_string();
 
-    log_info("Interactive shell ready. Try:");
-    log_info("  /skill list");
-    log_info("  /skill echo hello world");
-    log_info("  /voice on");
-    log_info("  /history - show conversation history");
-    log_info("  /tokens - show token usage");
-    log_info("  /conversations - list all conversations");
-    log_info("  /new - start new conversation");
-    log_info("  /clear - clear conversation history");
-    log_info("  /fork [name] - fork current conversation");
-    log_info("  /load <id> - load a conversation");
-    log_info("  /branches - show branches of current conversation");
-    log_info("  /tree - show conversation tree");
-    log_info("  /character - show current character");
-    log_info("  /character list - list available characters");
-    log_info("  /character set <id> - switch character");
-    log_info("  /no-jokes - toggle humor on/off");
-    log_info("  /serious - toggle serious mode");
+    // Show boot greeting
+    if let Some(character) = character_registry.get(&character_settings.active_character) {
+        println!();
+        println!("{} is here", character.name());
+        println!();
+        if let Some(greeting) = character.boot_greeting() {
+            println!("{}", greeting);
+            println!();
+        }
+    }
+
+    println!("Shell ready");
 
     // ------------------------------------------------------------------------
     // REPL

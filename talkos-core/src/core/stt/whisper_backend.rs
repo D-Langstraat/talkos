@@ -378,12 +378,7 @@ impl SpeechToTextBackend for WhisperSTTBackend {
         }
         
         // Print a single line summary
-        println!("Whisper model loaded: {} ({:.2} MB)", 
-            self.config.model_path.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("unknown"),
-            147.37 // Model size from the debug output - you can make this configurable if needed
-        );
+        println!("Initializing local STT (Whisper)...");
         
         // Store context
         let mut context_lock = self.context.lock()

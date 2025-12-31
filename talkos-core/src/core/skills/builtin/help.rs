@@ -4,15 +4,16 @@
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// The Help skill lists all registered skills in the TalkOS system.
-// This provides the same output as the shell's `/skill list` command,
-// but can be triggered through natural language routing.
+// The Help skill lists all available TalkOS shell commands and registered skills.
+// This provides a comprehensive reference for users to discover available
+// functionality in the system.
 //
 // Examples:
 //   - "help"
 //   - "what skills do you have"
 //   - "show me available skills"
 //   - "list skills"
+//   - "/skill help"
 // ============================================================================
 
 use serde_json::{json, Value};
@@ -31,38 +32,65 @@ impl SkillBackend for HelpSkill {
     }
 
     fn execute(&self, _args: Value) -> SkillResult {
-        // Hardcode the skill list for now - this matches what the registry contains
+        // Available shell commands
+        let commands = vec![
+            "/skill list - list all available skills",
+            "/skill echo hello world - echo text back",
+            "/voice on - enable voice input/output",
+            "/history - show conversation history",
+            "/tokens - show token usage",
+            "/conversations - list all conversations",
+            "/new - start new conversation",
+            "/clear - clear conversation history",
+            "/fork [name] - fork current conversation",
+            "/load <id> - load a conversation",
+            "/branches - show branches of current conversation",
+            "/tree - show conversation tree",
+            "/character - show current character",
+            "/character list - list available characters",
+            "/character set <id> - switch character",
+            "/no-jokes - toggle humor on/off",
+            "/serious - toggle serious mode",
+        ];
+
+        // Registered skills (matches what's in the registry)
         let skills = vec![
+            "calc",
             "echo",
+            "help",
+            "list_dir",
+            "memory_dump",
             "open_app",
             "sys_info",
             "system_time",
-            "list_dir",
-            "calc",
-            "memory_dump",
-            "weather",
-            "math_eval",
             "uuid",
-            "help",
+            "weather",
         ];
 
-        // Format the list as a nice message
-        let mut skill_list = String::from("=== Registered Skills ===\n");
-        
-        for id in &skills {
-            skill_list.push_str(&format!("  - {}\n", id));
+        // Format output with commands section
+        let mut output = String::from("\n=== Available Commands ===\n");
+        for cmd in &commands {
+            output.push_str("  ");
+            output.push_str(cmd);
+            output.push('\n');
         }
-        
-        skill_list.push_str("=========================");
+        output.push_str("==========================\n\n");
 
-        SkillResult {
-            success: true,
-            message: skill_list.clone(),
-            data: json!({
-                "skills": skills,
-                "formatted": skill_list
-            }),
-            speech_text: None,
+        // Add registered skills section
+        output.push_str("=== Registered Skills ===\n");
+        for skill in &skills {
+            output.push_str(skill);
+            output.push('\n');
         }
+        output.push_str("=========================\n");
+
+        SkillResult::ok_with_speech(
+            &output,
+            json!({
+                "commands": commands,
+                "skills": skills,
+            }),
+            "Here are all available commands and skills".to_string()
+        )
     }
 }

@@ -212,21 +212,13 @@ impl VoiceConfig {
 
     /// Print current configuration (for debugging/startup logs).
     pub fn print_summary(&self) {
-        println!("=== Voice/TTS Configuration ===");
-        println!("Mode:                 {:?}", self.mode);
-        println!("Privacy (never cloud): {}", self.privacy_never_send_to_cloud);
-        println!("Cloud available:      {}", self.is_cloud_available());
-        println!("Effective backend:    {}",
+        println!("Effective backend: {}",
             if self.should_use_cloud() { "Cloud (OpenAI)" } else { "Local (Piper)" }
         );
 
         if self.is_cloud_available() {
-            println!("OpenAI model:         {}", self.openai_model);
-            println!("OpenAI voice:         {}", self.openai_voice);
-            println!("OpenAI speed:         {}", self.openai_speed);
+            // println!("Model/Voice:          {}/{}", self.openai_model, self.openai_voice);
         }
-
-        println!("================================");
     }
 }
 
