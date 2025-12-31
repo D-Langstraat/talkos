@@ -155,3 +155,13 @@ claude/
 
 # Binary tools (download separately)
 tools/
+
+
+# ------------------------------------------------------------
+# 11) TALKOS SEMANTIC SEARCH INDEX
+# ------------------------------------------------------------
+# Index is user-specific (different embeddings models, configs)
+# Index is rebuild-able (not source of truth)
+# Index can be large (avoid bloating git)
+# Secrets might accidentally be indexed (defense in depth)
+.talkos/

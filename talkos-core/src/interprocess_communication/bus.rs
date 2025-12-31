@@ -28,7 +28,10 @@
 //     updates (partial inference results, progress, etc.).
 // -------------------------------------------------------------
 
+use std::sync::Arc;
+
 use crate::core::inference_router::InferenceRouter;
+use crate::core::semantic_search::SemanticSearchService;
 use crate::interprocess_communication::codec;
 use crate::interprocess_communication::messages::{
     CoreToShellMessage, IpcMessage, IpcMeta, LogLevel, MemoryOp, ShellToCoreMessage,
@@ -96,18 +99,23 @@ fn log_debug(msg: &str) {
 // IPC Bus Type
 // -------------------------------------------------------------
 //
-// The bus currently has no internal state, but is implemented
-// as a struct so it can later hold:
-//   - transport handles
-//   - connection pools
-//   - metrics / tracing hooks
+// The bus holds shared services that handle IPC messages:
+//   - semantic_search: Semantic search service (ST-0103)
+//   - Future: transport handles, connection pools, metrics / tracing hooks
 // -------------------------------------------------------------
-pub struct IpcBus;
+pub struct IpcBus {
+    /// Semantic search service (shared via Arc for thread safety)
+    pub semantic_search: Arc<SemanticSearchService>,
+}
 
 impl IpcBus {
     /// Construct a new IPC bus instance.
+    ///
+    /// Creates a shared SemanticSearchService instance that will be
+    /// used for the lifetime of the bus.
     pub fn new() -> Self {
-        IpcBus
+        let semantic_search = Arc::new(SemanticSearchService::new());
+        IpcBus { semantic_search }
     }
 
     // ---------------------------------------------------------
@@ -401,6 +409,36 @@ impl IpcBus {
                 "Shutdown not implemented yet. Conversation ID: {}. Meta: {:?}",
                 conversation_id, meta
             ))),
+
+            // -------------------------------------------------
+            // Semantic Search Request (ST-0103)
+            //
+            // Shell requests a semantic search over the codebase.
+            // The bus routes this to SemanticSearchService which
+            // owns the search behavior.
+            // -------------------------------------------------
+            ShellToCoreMessage::SemanticSearchRequest {
+                request_id,
+                conversation_id,
+                query,
+                scope,
+                options,
+                meta,
+            } => {
+                log_info("Handling Shell -> Core semantic search request.");
+
+                // Route to SemanticSearchService
+                let results = self.semantic_search.query(&query, &scope, &options);
+
+                Ok(IpcMessage::CoreToShell(
+                    CoreToShellMessage::SemanticSearchResults {
+                        request_id,
+                        conversation_id,
+                        results,
+                        meta,
+                    },
+                ))
+            }
         }
     }
 

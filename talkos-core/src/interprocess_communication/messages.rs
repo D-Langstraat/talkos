@@ -116,6 +116,98 @@ pub enum InferenceStatus {
     Failed { message: String },
 }
 
+// -------------------------------------------------------------
+// Semantic Search Types (ST-0102)
+// -------------------------------------------------------------
+
+/// Source type for semantic search results.
+///
+/// Future-proof enum to support searching across different data sources.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SearchSource {
+    /// Source code files (.rs, .py, .ts, etc.)
+    Code,
+
+    /// Documentation files (.md, .txt, etc.)
+    Docs,
+
+    /// System logs and debug output
+    Logs,
+
+    /// Conversation history and past interactions
+    History,
+}
+
+/// Scope configuration for semantic search queries.
+///
+/// All fields optional - None means "no filter" (search everything).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SearchScope {
+    /// Filter by source types (e.g., only Code, or Code + Docs).
+    /// None or empty = search all sources.
+    pub sources: Option<Vec<SearchSource>>,
+
+    /// Optional workspace identifier (future: multi-workspace support).
+    /// None = search all workspaces.
+    pub workspace: Option<String>,
+
+    /// Optional path prefix filter (e.g., "talkos-core/").
+    /// None = no path filtering.
+    pub path_prefix: Option<String>,
+}
+
+/// Options for semantic search behavior.
+///
+/// Controls ranking and filtering of search results.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchOptions {
+    /// Maximum number of results to return (default: 10).
+    pub top_k: usize,
+
+    /// Optional minimum relevance score threshold (0.0-1.0).
+    /// None = no score filtering.
+    pub min_score: Option<f32>,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self {
+            top_k: 10,
+            min_score: None,
+        }
+    }
+}
+
+/// A single search result.
+///
+/// Represents a matched code snippet, doc section, log entry, or history item.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchResult {
+    /// Source type (Code, Docs, Logs, History).
+    /// RECOMMENDED: prevents future API breakage when adding new sources.
+    pub source: SearchSource,
+
+    /// File path relative to repository root (for Code/Docs).
+    /// For Logs/History, this may be a synthetic identifier.
+    pub path: String,
+
+    /// Optional workspace identifier (e.g., "talkos-core").
+    /// None = default workspace or global scope.
+    pub workspace: Option<String>,
+
+    /// Starting line number (1-indexed).
+    pub start_line: u32,
+
+    /// Ending line number (1-indexed).
+    pub end_line: u32,
+
+    /// Relevance score (0.0-1.0, higher is better).
+    pub score: f32,
+
+    /// The matched code snippet or text excerpt.
+    pub snippet: String,
+}
+
 /// Messages sent **to** TalkOS Core from the Shell.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ShellToCoreMessage {
@@ -168,6 +260,16 @@ pub enum ShellToCoreMessage {
     /// Shell is signaling that the user/session is done.
     Shutdown {
         conversation_id: ConversationId,
+        meta: Option<IpcMeta>,
+    },
+
+    /// Shell requests semantic search over the codebase (ST-0102).
+    SemanticSearchRequest {
+        request_id: RequestId,
+        conversation_id: ConversationId,
+        query: String,
+        scope: SearchScope,
+        options: SearchOptions,
         meta: Option<IpcMeta>,
     },
 }
@@ -259,6 +361,14 @@ pub enum CoreToShellMessage {
         request_id: Option<RequestId>,
         conversation_id: Option<ConversationId>,
         message: String,
+        meta: Option<IpcMeta>,
+    },
+
+    /// Response to semantic search request (ST-0102).
+    SemanticSearchResults {
+        request_id: RequestId,
+        conversation_id: ConversationId,
+        results: Vec<SearchResult>,
         meta: Option<IpcMeta>,
     },
 }

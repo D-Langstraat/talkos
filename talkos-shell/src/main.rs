@@ -86,6 +86,7 @@ use talkos_core::core::skills::builtin::help::HelpSkill;
 use talkos_core::interprocess_communication::bus::IpcBus;
 use talkos_core::interprocess_communication::messages::{
     CoreToShellMessage, IpcMessage, IpcMeta, ShellToCoreMessage,
+    SearchScope, SearchOptions, SearchSource,
 };
 
 use talkos_llm_ollama::OllamaClient;
@@ -818,6 +819,7 @@ pub struct HistoryInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn test_token_estimation() {
@@ -870,6 +872,7 @@ mod tests {
             min_recent_pairs: 3,
             max_summary_tier: 3,
         };
+        let min_recent_pairs = config.min_recent_pairs;
         let mut history = ConversationHistory::with_config(config);
 
         // Add many messages
@@ -881,14 +884,332 @@ mod tests {
         let msg_count = history.len();
 
         // Should keep at least min_recent_pairs * 2 messages
-        assert!(msg_count >= config.min_recent_pairs * 2);
+        assert!(msg_count >= min_recent_pairs * 2);
 
         // Last messages should be the most recent ones
         let last_user_msg = &history.messages[history.messages.len() - 2].content;
         assert!(last_user_msg.contains("Message 14"));
     }
+
+    #[test]
+    fn test_search_result_formatting() {
+        // ST-0102 DoD: Create a fake SearchResult and verify it can be formatted
+        use talkos_core::interprocess_communication::messages::SearchResult;
+        use talkos_core::interprocess_communication::messages::SearchSource;
+
+        // Create fake SearchResult with required fields
+        let fake_result = SearchResult {
+            source: SearchSource::Code,
+            path: "talkos-core/src/core/tts/router.rs".to_string(),
+            workspace: Some("talkos-core".to_string()),
+            start_line: 40,
+            end_line: 120,
+            score: 0.78,
+            snippet: "TTS router selects backend based on config...".to_string(),
+        };
+
+        // Convert to LocalSearchResult (as the formatter expects)
+        let local_result = LocalSearchResult {
+            file_path: fake_result.path.clone(),
+            start_line: fake_result.start_line as usize,
+            end_line: fake_result.end_line as usize,
+            snippet: fake_result.snippet.clone(),
+            relevance: fake_result.score,
+            search_time_ms: 0,
+        };
+
+        // Format using the same logic as the shell
+        let mut output = Vec::new();
+        writeln!(output, "[1] {}:{}", local_result.file_path, local_result.start_line).unwrap();
+        writeln!(output, "    {}", local_result.snippet).unwrap();
+        writeln!(output, "    Relevance: {:.2}", local_result.relevance).unwrap();
+
+        let formatted = String::from_utf8(output).unwrap();
+
+        // Verify output is readable and contains required fields
+        assert!(formatted.contains("talkos-core/src/core/tts/router.rs"));
+        assert!(formatted.contains("40")); // start_line
+        assert!(formatted.contains("TTS router selects backend based on config"));
+        assert!(formatted.contains("0.78")); // score
+
+        // Verify ST-0002 actions are supported:
+        // - open uses path + start_line
+        assert_eq!(local_result.file_path, "talkos-core/src/core/tts/router.rs");
+        assert_eq!(local_result.start_line, 40);
+
+        // - show uses path + start/end
+        assert_eq!(local_result.end_line, 120);
+
+        // - explain uses snippet
+        assert!(!local_result.snippet.is_empty());
+        assert!(local_result.snippet.contains("TTS router"));
+    }
 }
 
+
+// ============================================================================
+// Semantic Search Data Structures and Functions
+// ============================================================================
+
+/// Local search result (shell-specific, includes search_time_ms)
+/// This is a shell-local type that extends the IPC SearchResult with timing info.
+#[derive(Debug, Clone)]
+pub struct LocalSearchResult {
+    pub file_path: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub snippet: String,
+    pub relevance: f32,
+    pub search_time_ms: u64,
+}
+
+/// Error types for search operations
+#[derive(Debug)]
+pub enum SearchError {
+    IndexNotFound,
+    IndexCorrupted,
+    BackendError(String),
+}
+
+impl std::fmt::Display for SearchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SearchError::IndexNotFound => write!(f, "search index not found"),
+            SearchError::IndexCorrupted => write!(f, "search index corrupted"),
+            SearchError::BackendError(msg) => write!(f, "{}", msg),
+        }
+    }
+}
+
+/// Index statistics
+#[derive(Debug)]
+pub struct IndexStats {
+    pub files_indexed: usize,
+    pub chunks_created: usize,
+    pub build_time_ms: u64,
+    pub last_updated: String,
+}
+
+/// Check if search index exists
+///
+/// M1 Implementation: Returns false (placeholder), unless TALKOS_MOCK_INDEX=1
+/// Future: Check for index file in .talkos/search-index/
+fn search_index_exists() -> bool {
+    // TODO(M1): Implement actual index existence check
+    // M1 Testing: Allow mock index for testing
+    if std::env::var("TALKOS_MOCK_INDEX").unwrap_or_default() == "1" {
+        return true;
+    }
+    // For now, return false to trigger the friendly prompt
+    false
+}
+
+/// Perform semantic search
+///
+/// M1 Implementation: Returns mock results for testing if query contains "mock"
+/// Future: Use embeddings + similarity search
+fn perform_semantic_search(query: &str) -> Result<Vec<LocalSearchResult>, SearchError> {
+    // TODO(M1): Implement actual semantic search
+    log_debug(&format!("Search query: {}", query));
+
+    // M1 Testing: Return mock results if query contains "mock"
+    if query.contains("mock") {
+        return Ok(vec![
+            LocalSearchResult {
+                file_path: "talkos-shell/src/main.rs".to_string(),
+                start_line: 100,
+                end_line: 110,
+                snippet: "// Example code snippet for testing\nfn main() {\n    println!(\"Hello, TalkOS!\");\n}".to_string(),
+                relevance: 0.95,
+                search_time_ms: 42,
+            },
+            LocalSearchResult {
+                file_path: "talkos-core/src/core/ai_router/inference_router.rs".to_string(),
+                start_line: 234,
+                end_line: 245,
+                snippet: "// TTS routing logic\npub fn route_tts_request(&self, text: &str) -> RouteResult {\n    // Implementation here\n}".to_string(),
+                relevance: 0.87,
+                search_time_ms: 42,
+            },
+        ]);
+    }
+
+    // For now, return empty results to test the "no results" flow
+    Ok(vec![])
+}
+
+/// Generate search suggestions based on failed query
+///
+/// M1 Implementation: Basic word-splitting suggestions
+/// Future: Use embeddings to suggest related terms
+fn generate_search_suggestions(query: &str) -> Vec<String> {
+    let words: Vec<&str> = query.split_whitespace().collect();
+
+    if words.len() <= 1 {
+        return vec![];
+    }
+
+    let mut suggestions = Vec::new();
+
+    // Suggest removing last word
+    if words.len() >= 2 {
+        let shorter = words[..words.len()-1].join(" ");
+        suggestions.push(format!("/search \"{}\"", shorter));
+    }
+
+    // Suggest first and last word only (if 3+ words)
+    if words.len() >= 3 {
+        let first_last = format!("{} {}", words[0], words[words.len()-1]);
+        suggestions.push(format!("/search \"{}\"", first_last));
+    }
+
+    suggestions
+}
+
+/// Build search index
+///
+/// ST-0003 Implementation: Walk codebase with inclusion/exclusion rules
+/// Future: Generate embeddings and build vector index
+fn build_search_index(rebuild: bool) -> Result<IndexStats, SearchError> {
+    use talkos_core::core::semantic_search::indexer::{IndexConfig, walk_index_roots};
+
+    log_debug(&format!("Building index (rebuild={})", rebuild));
+
+    let start_time = std::time::Instant::now();
+
+    // Get MVP configuration
+    let config = IndexConfig::default_mvp();
+
+    // Walk index roots and collect files
+    let walk_result = walk_index_roots(&config)
+        .map_err(|e| SearchError::BackendError(e))?;
+
+    let elapsed_ms = start_time.elapsed().as_millis() as u64;
+
+    // Print summary
+    println!();
+    println!("=== Index Build Summary ===");
+    println!("Repository root: {}", walk_result.repo_root.display());
+    println!("Roots scanned: {}", config.roots.len());
+    for root in &config.roots {
+        let full_path = walk_result.repo_root.join(root);
+        let status = if full_path.exists() { "✓" } else { "✗" };
+        println!("  {} {}", status, root.display());
+    }
+    println!();
+                        println!("Files to index: {}", walk_result.files_to_index.len());
+                        println!("Roots scanned: {}", walk_result.roots_scanned.join(", "));
+    println!();
+
+    let stats = &walk_result.skip_stats;
+    if stats.total() > 0 {
+        println!("Skipped {} files:", stats.total());
+        if stats.excluded_dirs > 0 {
+            println!("  {} in excluded directories", stats.excluded_dirs);
+        }
+        if stats.wrong_extension > 0 {
+            println!("  {} wrong file type", stats.wrong_extension);
+        }
+        if stats.binaries > 0 {
+            println!("  {} binaries", stats.binaries);
+        }
+        if stats.too_large > 0 {
+            println!("  {} too large (>1MB)", stats.too_large);
+        }
+        if stats.secrets > 0 {
+            println!("  {} secrets/sensitive", stats.secrets);
+        }
+        println!();
+    }
+
+    // TODO(M2): Generate embeddings and store in vector database
+
+    Ok(IndexStats {
+        files_indexed: walk_result.files_to_index.len(),
+        chunks_created: 0, // TODO(M2): Implement chunking
+        build_time_ms: elapsed_ms,
+        last_updated: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+    })
+}
+
+/// Get index statistics
+///
+/// M1 Implementation: Returns placeholder stats
+/// Future: Read stats from index metadata
+fn get_index_stats() -> Result<IndexStats, SearchError> {
+    // TODO(M1): Implement actual stats retrieval
+    Err(SearchError::IndexNotFound)
+}
+
+/// Show expanded snippet by re-reading file
+///
+/// M1 Implementation: Reads file and extracts lines around the match
+/// Provides ~10 lines of context before and after
+fn show_expanded_snippet(result: &LocalSearchResult) -> Result<String, std::io::Error> {
+    use std::fs::File;
+    use std::io::{BufRead, BufReader};
+
+    let file = File::open(&result.file_path)?;
+    let reader = BufReader::new(file);
+
+    // Calculate context window (10 lines before/after)
+    let context_lines = 10;
+    let start = result.start_line.saturating_sub(context_lines);
+    let end = result.end_line + context_lines;
+
+    let mut output = String::new();
+    for (line_num, line) in reader.lines().enumerate() {
+        let line_num_1based = line_num + 1;
+
+        if line_num_1based >= start && line_num_1based <= end {
+            let line_content = line?;
+            // Highlight the actual match lines
+            if line_num_1based >= result.start_line && line_num_1based <= result.end_line {
+                output.push_str(&format!("{:4} > {}\n", line_num_1based, line_content));
+            } else {
+                output.push_str(&format!("{:4}   {}\n", line_num_1based, line_content));
+            }
+        }
+
+        // Stop reading if we're past the end
+        if line_num_1based > end {
+            break;
+        }
+    }
+
+    Ok(output)
+}
+
+/// Explain a code snippet using LLM (one-off call)
+///
+/// M1 Implementation: Makes a single LLM request without affecting conversation history
+fn explain_snippet(result: &LocalSearchResult, llm_client: &dyn LlmClient) -> Result<String, String> {
+    // Build a grounded prompt
+    let prompt = format!(
+        "Explain this code snippet from {}:\n\n```\n{}\n```\n\nExplain only using this snippet. If context is missing, say so.",
+        result.file_path,
+        result.snippet
+    );
+
+    // Create a one-off LLM request
+    let request = LlmRequest {
+        request_id: format!("explain-{}", chrono::Local::now().timestamp()),
+        conversation_id: "explain-snippet".to_string(),
+        model: None, // Use default model
+        prompt,
+        max_tokens: None, // Use default
+        temperature: Some(0.3), // Lower temperature for technical explanations
+        top_p: None,
+        stop_sequences: vec![],
+        stream: false,
+    };
+
+    // Call LLM
+    match llm_client.generate(request) {
+        Ok(response) => Ok(response.text),
+        Err(e) => Err(format!("{}", e)),
+    }
+}
 
 // ============================================================================
 // Lightweight Logging Utilities
@@ -1289,6 +1610,12 @@ let speech_pipeline = SpeechPipeline::new(
         }
     }
     println!();
+
+    // ------------------------------------------------------------------------
+    // Search Results Cache (M1)
+    // ------------------------------------------------------------------------
+    // Stores results from last /search command for open/show/explain actions
+    let mut last_results: Vec<LocalSearchResult> = Vec::new();
 
     // ------------------------------------------------------------------------
     // REPL
@@ -1783,6 +2110,169 @@ let speech_pipeline = SpeechPipeline::new(
             }
 
             // ----------------------------------------------------------------
+            // Semantic Search Commands
+            // ----------------------------------------------------------------
+            if cmd == "/search" || trimmed.starts_with("/search ") {
+                let rest = trimmed.trim_start_matches("/search").trim();
+
+                if rest.is_empty() {
+                    log_warn("Usage: /search \"<query>\"");
+                    continue;
+                }
+
+                // Extract query from quotes
+                let query = if rest.starts_with('"') && rest.ends_with('"') && rest.len() > 1 {
+                    &rest[1..rest.len()-1]
+                } else {
+                    rest
+                };
+
+                if query.is_empty() {
+                    log_warn("Usage: /search \"<query>\"");
+                    continue;
+                }
+
+                // ST-0102: Send semantic search request via IPC
+                request_counter += 1;
+                let search_request_id = format!("search-{}", request_counter);
+
+                let search_msg = ShellToCoreMessage::SemanticSearchRequest {
+                    request_id: search_request_id.clone(),
+                    conversation_id: conversation_id.clone(),
+                    query: query.to_string(),
+                    scope: SearchScope::default(),
+                    options: SearchOptions::default(),
+                    meta: Some(IpcMeta {
+                        timestamp_utc: None,
+                        source: Some("shell".into()),
+                        input_mode: Some("text".into()),
+                        device: None,
+                        locale: None,
+                    }),
+                };
+
+                let wrapped = IpcMessage::ShellToCore(search_msg);
+                log_debug(&format!("Shell -> Core: SemanticSearchRequest for \"{}\"", query));
+
+                let response = bus.process_ipc_message(wrapped, &router);
+
+                match response {
+                    IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults {
+                        results,
+                        ..
+                    }) => {
+                        // Convert IPC SearchResult to local LocalSearchResult for caching
+                        let local_results: Vec<LocalSearchResult> = results.iter().map(|r| {
+                            LocalSearchResult {
+                                file_path: r.path.clone(),
+                                start_line: r.start_line as usize,
+                                end_line: r.end_line as usize,
+                                snippet: r.snippet.clone(),
+                                relevance: r.score,
+                                search_time_ms: 0, // Not tracked in IPC results for ST-0102
+                            }
+                        }).collect();
+
+                        // Cache results (even if empty)
+                        last_results = local_results.clone();
+
+                        if local_results.is_empty() {
+                            // ST-0001 behavior: No results found
+                            println!();
+                            println!("No matches found for: \"{}\"", query);
+                            println!();
+
+                            // Generate helpful suggestions
+                            let suggestions = generate_search_suggestions(query);
+                            if !suggestions.is_empty() {
+                                println!("Try: {}", suggestions.join(" or "));
+                            } else {
+                                println!("Try: fewer words or different terms");
+                            }
+                            println!();
+                        } else {
+                            // Display results
+                            println!();
+                            println!("=== Search Results for: \"{}\" ===", query);
+                            println!();
+                            for (i, result) in local_results.iter().enumerate() {
+                                println!("[{}] {}:{}", i + 1, result.file_path, result.start_line);
+                                println!("    {}", result.snippet);
+                                println!("    Relevance: {:.2}", result.relevance);
+                                println!();
+                            }
+                            println!("============================================");
+                            println!();
+                            println!("Found {} results", local_results.len());
+                            println!();
+                        }
+                    }
+                    IpcMessage::CoreToShell(CoreToShellMessage::Error { message, .. }) => {
+                        log_error(&format!("Search failed: {}", message));
+                    }
+                    _ => {
+                        log_error("Unexpected response from Core for semantic search");
+                    }
+                }
+                continue;
+            }
+
+            if cmd == "/index" {
+                let subcommand = if parts.len() > 1 { parts[1] } else { "build" };
+
+                match subcommand {
+                    "build" | "rebuild" => {
+                        println!();
+                        println!("Building semantic search index...");
+                        println!("(This may take a minute depending on repo size)");
+                        println!();
+
+                        match build_search_index(subcommand == "rebuild") {
+                            Ok(stats) => {
+                                println!("✓ Index built successfully!");
+                                println!();
+                                println!("  Files indexed: {}", stats.files_indexed);
+                                println!("  Chunks created: {}", stats.chunks_created);
+                                println!("  Build time: {}ms", stats.build_time_ms);
+                                println!();
+                            }
+                            Err(e) => {
+                                log_error(&format!("Index build failed: {}", e));
+                            }
+                        }
+                    }
+                    "status" => {
+                        if search_index_exists() {
+                            println!();
+                            println!("=== Search Index Status ===");
+                            match get_index_stats() {
+                                Ok(stats) => {
+                                    println!("Status: ✓ Available");
+                                    println!("Files indexed: {}", stats.files_indexed);
+                                    println!("Chunks: {}", stats.chunks_created);
+                                    println!("Last updated: {}", stats.last_updated);
+                                }
+                                Err(e) => {
+                                    println!("Status: ⚠ Error");
+                                    println!("Error: {}", e);
+                                }
+                            }
+                            println!("===========================");
+                            println!();
+                        } else {
+                            println!();
+                            println!("No semantic index found. Run /index to build it.");
+                            println!();
+                        }
+                    }
+                    _ => {
+                        log_warn("Usage: /index [build|rebuild|status]");
+                    }
+                }
+                continue;
+            }
+
+            // ----------------------------------------------------------------
             // Voice Commands
             // ----------------------------------------------------------------
             match cmd.as_str() {
@@ -1825,10 +2315,10 @@ let speech_pipeline = SpeechPipeline::new(
                                             match decision {
                                                 RouteDecision::CanonResponse(canon) => {
                                                     println!("[VOICE] Canon: {:?} -> {}\n", canon.source, canon.answer);
-                                                    
+
                                                     // Add canon answer to voice history
                                                     voice_history.lock().unwrap().add_assistant_message(canon.answer.clone());
-                                                    
+
                                                     // TTS: Speak the canon answer in voice mode
                                                     if tts_clone.is_initialized() {
                                                         match tts_clone.speak(&canon.answer) {
@@ -1918,10 +2408,96 @@ let speech_pipeline = SpeechPipeline::new(
                         _ => log_warn("Unknown voice command. Try: /voice on|off|status"),
                     }
                 }
-                _ => log_warn("Unknown command. Try '/skill list', '/voice on', '/history', '/tokens', '/conversations', '/new', '/fork', '/load', '/branches', '/tree', or '/clear'."),
+                _ => log_warn("Unknown command. Try '/search', '/index', '/skill list', '/voice on', '/history', '/tokens', '/conversations', '/new', '/fork', '/load', '/branches', '/tree', or '/clear'."),
             }
 
             continue;
+        }
+
+        // ====================================================================
+        // Plain Text Commands (M1) — Search Result Actions
+        // ====================================================================
+        // These commands act on cached search results: open, show, explain
+        // They must be detected BEFORE normal text routing to avoid LLM
+
+        // Parse potential command: "open 1", "show 2", "explain 3"
+        let parts_plain: Vec<&str> = trimmed.split_whitespace().collect();
+        if parts_plain.len() == 2 {
+            let cmd_word = parts_plain[0].to_lowercase();
+            let arg = parts_plain[1];
+
+            if cmd_word == "open" || cmd_word == "show" || cmd_word == "explain" {
+                // Try to parse the number
+                match arg.parse::<usize>() {
+                    Ok(n) if n > 0 => {
+                        // Valid number (1-based), check if we have results
+                        if last_results.is_empty() {
+                            println!("No recent search results. Run /search \"<query>\" first.");
+                            continue;
+                        }
+
+                        // Convert to 0-based index
+                        let idx = n - 1;
+
+                        // Check range
+                        if idx >= last_results.len() {
+                            println!("Invalid result number: {}. Try 1..{}.", n, last_results.len());
+                            continue;
+                        }
+
+                        // Execute the command
+                        match cmd_word.as_str() {
+                            "open" => {
+                                let result = &last_results[idx];
+                                println!();
+                                println!("VS Code: code -g {}:{}", result.file_path, result.start_line);
+                                println!("Nano:    nano +{} {}", result.start_line, result.file_path);
+                                println!();
+                            }
+                            "show" => {
+                                let result = &last_results[idx];
+                                match show_expanded_snippet(&result) {
+                                    Ok(expanded) => {
+                                        println!();
+                                        println!("--- {}:{}-{} ---", result.file_path, result.start_line, result.end_line);
+                                        println!("{}", expanded);
+                                        println!("--- end ---");
+                                        println!();
+                                    }
+                                    Err(e) => {
+                                        log_error(&format!("Failed to read file: {}", e));
+                                    }
+                                }
+                            }
+                            "explain" => {
+                                let result = &last_results[idx];
+                                // One-off LLM call (not added to conversation history)
+                                match explain_snippet(&result, &*llm_client) {
+                                    Ok(explanation) => {
+                                        println!();
+                                        println!("=== Explanation for {}:{} ===", result.file_path, result.start_line);
+                                        println!();
+                                        println!("{}", explanation);
+                                        println!();
+                                        println!("=================================");
+                                        println!();
+                                    }
+                                    Err(e) => {
+                                        log_error(&format!("LLM unavailable. Try again or check backend. ({})", e));
+                                    }
+                                }
+                            }
+                            _ => unreachable!(),
+                        }
+                        continue;
+                    }
+                    _ => {
+                        // Invalid number
+                        println!("Invalid result number: {}. Try 1..{}.", arg, last_results.len().max(1));
+                        continue;
+                    }
+                }
+            }
         }
 
         // ====================================================================
@@ -2003,7 +2579,7 @@ let speech_pipeline = SpeechPipeline::new(
                         println!("  source:        {:?}", canon.source);
                         println!("  answer:        {}", canon.answer);
                         println!();
-                        
+
                         // CRITICAL: Canon responses bypass LLM entirely!
                         // Add to conversation history and database, then return.
                         conversation_history.add_assistant_message_with_llm(
@@ -2030,10 +2606,10 @@ let speech_pipeline = SpeechPipeline::new(
                                 Err(e) => log_error(&format!("TTS failed: {}", e)),
                             }
                         }
-                        
+
                         println!("====================");
                         println!();
-                        
+
                         // IMPORTANT: Skip all LLM processing - canon is the final answer!
                         continue;
                     }

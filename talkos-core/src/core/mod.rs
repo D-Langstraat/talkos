@@ -142,6 +142,15 @@ pub mod canon;
 // character personality, and user customizations.
 pub mod prompt_builder;
 
+// ----------------------------------------------------------------------------
+// Semantic Search
+// ----------------------------------------------------------------------------
+// Provides semantic search capabilities for the TalkOS codebase, including:
+//   - File walking with inclusion/exclusion rules (ST-0003)
+//   - Code chunking and embedding generation (future)
+//   - Vector similarity search (future)
+pub mod semantic_search;
+
 // ============================================================================
 // END OF FILE
 // ============================================================================
