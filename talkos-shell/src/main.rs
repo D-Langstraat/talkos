@@ -2227,13 +2227,39 @@ let speech_pipeline = SpeechPipeline::new(
                         println!("(This may take a minute depending on repo size)");
                         println!();
 
-                        match build_search_index(subcommand == "rebuild") {
-                            Ok(stats) => {
-                                println!("✓ Index built successfully!");
+                        use talkos_core::core::semantic_search::{SemanticSearchService, indexer::find_repo_root};
+
+                        let repo_root = match find_repo_root() {
+                            Ok(root) => root,
+                            Err(e) => {
+                                log_error(&format!("Failed to find repo root: {}", e));
+                                continue;
+                            }
+                        };
+
+                        let service = SemanticSearchService::new();
+                        match service.build_index(&repo_root) {
+                            Ok(summary) => {
                                 println!();
-                                println!("  Files indexed: {}", stats.files_indexed);
-                                println!("  Chunks created: {}", stats.chunks_created);
-                                println!("  Build time: {}ms", stats.build_time_ms);
+                                println!("Index built at: .talkos/semantic_index/semantic_search.sqlite");
+                                println!("Files discovered: {}", summary.files_discovered);
+                                println!("Files processed (changed/new): {}", summary.files_processed);
+                                println!("Files skipped unchanged: {}", summary.files_skipped_unchanged);
+                                println!("Files skipped: {}", summary.files_skipped);
+                                println!("Files removed (cleaned): {}", summary.files_removed);
+                                println!("Chunks generated: {}", summary.chunks_generated);
+                                println!("Chunks upserted: {}", summary.chunks_upserted);
+                                println!("Chunks deleted (stale): {}", summary.chunks_deleted_stale);
+                                println!("Vectors upserted: {}", summary.vectors_upserted);
+
+                                if !summary.skip_reasons.is_empty() {
+                                    println!();
+                                    let mut reasons: Vec<_> = summary.skip_reasons.iter().collect();
+                                    reasons.sort_by_key(|(reason, _)| *reason);
+                                    for (reason, count) in reasons {
+                                        println!("skip: {} ({})", reason, count);
+                                    }
+                                }
                                 println!();
                             }
                             Err(e) => {
@@ -2241,32 +2267,63 @@ let speech_pipeline = SpeechPipeline::new(
                             }
                         }
                     }
-                    "status" => {
-                        if search_index_exists() {
-                            println!();
-                            println!("=== Search Index Status ===");
-                            match get_index_stats() {
-                                Ok(stats) => {
-                                    println!("Status: ✓ Available");
-                                    println!("Files indexed: {}", stats.files_indexed);
-                                    println!("Chunks: {}", stats.chunks_created);
-                                    println!("Last updated: {}", stats.last_updated);
-                                }
-                                Err(e) => {
-                                    println!("Status: ⚠ Error");
-                                    println!("Error: {}", e);
+                    "status" | "stats" => {
+                        use talkos_core::core::semantic_search::database;
+
+                        match database::open_database() {
+                            Ok(conn) => {
+                                match (database::count_chunks(&conn), database::count_vectors(&conn)) {
+                                    (Ok(chunks), Ok(vectors)) => {
+                                        println!();
+                                        println!("=== Search Index Status ===");
+                                        println!("Status: ✓ Available");
+                                        println!("Chunks: {}", chunks);
+                                        println!("Vectors: {}", vectors);
+                                        println!("===========================");
+                                        println!();
+                                    }
+                                    _ => {
+                                        println!();
+                                        println!("Status: ⚠ Error reading index");
+                                        println!();
+                                    }
                                 }
                             }
-                            println!("===========================");
-                            println!();
-                        } else {
-                            println!();
-                            println!("No semantic index found. Run /index to build it.");
-                            println!();
+                            Err(_) => {
+                                println!();
+                                println!("No semantic index found. Run /index to build it.");
+                                println!();
+                            }
                         }
                     }
                     _ => {
-                        log_warn("Usage: /index [build|rebuild|status]");
+                        log_warn("Usage: /index [build|rebuild|status|stats]");
+                    }
+                }
+                continue;
+            }
+
+            if cmd == "/index_stats" {
+                use talkos_core::core::semantic_search::database;
+
+                match database::open_database() {
+                    Ok(conn) => {
+                        match (database::count_chunks(&conn), database::count_vectors(&conn)) {
+                            (Ok(chunks), Ok(vectors)) => {
+                                println!();
+                                println!("=== Index Statistics ===");
+                                println!("Chunks: {}", chunks);
+                                println!("Vectors: {}", vectors);
+                                println!("========================");
+                                println!();
+                            }
+                            _ => {
+                                log_error("Failed to read index statistics");
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        log_error(&format!("Failed to open index: {}", e));
                     }
                 }
                 continue;

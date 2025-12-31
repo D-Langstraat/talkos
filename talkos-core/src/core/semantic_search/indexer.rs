@@ -171,8 +171,10 @@ pub struct FileToIndex {
     pub abs_path: PathBuf,
     /// File size in bytes
     pub size_bytes: u64,
-    /// File modification time in milliseconds since epoch
+    /// File modification time in milliseconds since epoch (legacy, kept for compatibility)
     pub modified_ms: u64,
+    /// File modification time in nanoseconds since UNIX_EPOCH (for ST-0207 incremental reindex)
+    pub mtime_ns: i64,
 }
 
 /// Result of walking index roots
@@ -354,12 +356,20 @@ fn walk_directory(
                         .to_string_lossy()
                         .replace('\\', "/"); // Normalize to forward slashes
 
-                    // Get modification time
+                    // Get modification time (milliseconds for legacy compatibility)
                     let modified_ms = metadata
                         .modified()
                         .ok()
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                         .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+
+                    // Get modification time in nanoseconds (for ST-0207 incremental reindex)
+                    let mtime_ns = metadata
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_nanos() as i64)
                         .unwrap_or(0);
 
                     files.push(FileToIndex {
@@ -369,6 +379,7 @@ fn walk_directory(
                         abs_path: path.clone(),
                         size_bytes: metadata.len(),
                         modified_ms,
+                        mtime_ns,
                     });
                 }
                 Ok(false) => {

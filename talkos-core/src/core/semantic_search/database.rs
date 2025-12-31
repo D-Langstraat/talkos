@@ -14,7 +14,7 @@
 // ============================================================================
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use blake3;
 use rusqlite::{params, Connection, OptionalExtension, Result as SqlResult};
@@ -27,7 +27,7 @@ use crate::interprocess_communication::messages::SearchSource;
 // ============================================================================
 
 /// Current schema version
-const CURRENT_SCHEMA_VERSION: u32 = 1;
+const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// Chunker version constant for deterministic IDs
 const CHUNKER_VERSION: &str = "mvp_line_v1";
@@ -104,6 +104,15 @@ pub fn open_database() -> Result<Connection, DatabaseError> {
     conn.execute("PRAGMA foreign_keys = ON", [])
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to enable foreign keys: {}", e)))?;
 
+    // Enable WAL mode for better concurrency (PRAGMA returns a value, so use query_row)
+    let _journal_mode: String = conn
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to set WAL mode: {}", e)))?;
+
+    // Set synchronous mode (NORMAL is safe with WAL) - setting doesn't return a value, use execute
+    conn.execute("PRAGMA synchronous=NORMAL", [])
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to set synchronous mode: {}", e)))?;
+
     // Check schema version and migrate if needed
     ensure_schema(&conn)?;
 
@@ -116,19 +125,27 @@ fn ensure_schema(conn: &Connection) -> Result<(), DatabaseError> {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to read schema version: {}", e)))?;
 
-    match version {
+        match version {
         0 => {
-            // Fresh database - create schema v1
-            create_schema_v1(conn)?;
+            // Fresh database - create schema v2
+            create_schema_v2(conn)?;
+            Ok(())
+        }
+        1 => {
+            // Migrate from v1 to v2: add files table
+            migrate_v1_to_v2(conn)?;
             Ok(())
         }
         v if v < CURRENT_SCHEMA_VERSION => {
             // Future: run migrations sequentially
-            // For now, we only have v1, so this shouldn't happen
             Err(DatabaseError::SqlFailed(format!(
                 "Database schema version {} is older than current {}, but migrations not implemented yet",
                 v, CURRENT_SCHEMA_VERSION
             )))
+        }
+        2 => {
+            // Schema is up to date (v2)
+            Ok(())
         }
         v if v == CURRENT_SCHEMA_VERSION => {
             // Schema is up to date
@@ -203,6 +220,66 @@ fn create_schema_v1(conn: &Connection) -> Result<(), DatabaseError> {
     Ok(())
 }
 
+/// Migrate schema from version 1 to version 2.
+///
+/// Adds the files table for tracking file metadata (mtime-based incremental reindex).
+fn migrate_v1_to_v2(conn: &Connection) -> Result<(), DatabaseError> {
+    conn.execute_batch(
+        r#"
+        -- Files table: tracks file metadata for incremental reindexing
+        CREATE TABLE IF NOT EXISTS files (
+            source TEXT NOT NULL,
+            workspace TEXT NOT NULL,
+            path TEXT NOT NULL,
+            mtime_ns INTEGER NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (source, workspace, path)
+        );
+
+        -- Index for path lookups
+        CREATE INDEX IF NOT EXISTS idx_files_path ON files(path);
+
+        -- Set schema version
+        PRAGMA user_version = 2;
+        "#,
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to migrate to v2: {}", e)))?;
+
+    Ok(())
+}
+
+/// Create schema version 2 (includes files table from the start).
+fn create_schema_v2(conn: &Connection) -> Result<(), DatabaseError> {
+    // First create v1 schema
+    create_schema_v1(conn)?;
+
+    // Then add v2 additions
+    conn.execute_batch(
+        r#"
+        -- Files table: tracks file metadata for incremental reindexing
+        CREATE TABLE IF NOT EXISTS files (
+            source TEXT NOT NULL,
+            workspace TEXT NOT NULL,
+            path TEXT NOT NULL,
+            mtime_ns INTEGER NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (source, workspace, path)
+        );
+
+        -- Index for path lookups
+        CREATE INDEX IF NOT EXISTS idx_files_path ON files(path);
+
+        -- Set schema version
+        PRAGMA user_version = 2;
+        "#,
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to create v2 schema: {}", e)))?;
+
+    Ok(())
+}
+
 // ============================================================================
 // Chunk ID Generation
 // ============================================================================
@@ -262,8 +339,16 @@ pub fn insert_chunk(
 
     conn.execute(
         r#"
-        INSERT OR REPLACE INTO chunks (id, source, workspace, path, start_line, end_line, text, updated_at)
+        INSERT INTO chunks (id, source, workspace, path, start_line, end_line, text, updated_at)
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        ON CONFLICT(id) DO UPDATE SET
+            source=excluded.source,
+            workspace=excluded.workspace,
+            path=excluded.path,
+            start_line=excluded.start_line,
+            end_line=excluded.end_line,
+            text=excluded.text,
+            updated_at=excluded.updated_at
         "#,
         params![
             chunk_id,
@@ -276,7 +361,7 @@ pub fn insert_chunk(
             updated_at
         ],
     )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to insert chunk: {}", e)))?;
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to upsert chunk: {}", e)))?;
 
     Ok(chunk_id)
 }
@@ -308,12 +393,17 @@ pub fn insert_vector(
 
     conn.execute(
         r#"
-        INSERT OR REPLACE INTO vectors (chunk_id, dims, vector, version, updated_at)
+        INSERT INTO vectors (chunk_id, dims, vector, version, updated_at)
         VALUES (?1, ?2, ?3, ?4, ?5)
+        ON CONFLICT(chunk_id, version) DO UPDATE SET
+            dims=excluded.dims,
+            vector=excluded.vector,
+            version=excluded.version,
+            updated_at=excluded.updated_at
         "#,
         params![chunk_id, dims as i64, bytes, version as i64, updated_at],
     )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to insert vector: {}", e)))?;
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to upsert vector: {}", e)))?;
 
     Ok(())
 }
@@ -376,6 +466,236 @@ pub fn delete_chunk(conn: &Connection, chunk_id: &str) -> Result<(), DatabaseErr
     conn.execute("DELETE FROM chunks WHERE id = ?1", [chunk_id])
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to delete chunk: {}", e)))?;
     Ok(())
+}
+
+/// Delete stale chunks for a file (chunks not in the provided new_chunk_ids list).
+///
+/// This is used for targeted stale deletion per file during indexing.
+/// Vectors are automatically cascade deleted via FK constraint.
+///
+/// # Arguments
+/// * `conn` - Database connection
+/// * `source` - Source type (Code, Docs, etc.)
+/// * `workspace` - Workspace name
+/// * `path` - Repository-relative path
+/// * `new_chunk_ids` - List of chunk IDs that should be kept
+///
+/// # Returns
+/// Number of chunks deleted
+pub fn delete_stale_chunks_for_file(
+    conn: &Connection,
+    source: &SearchSource,
+    workspace: &str,
+    path: &str,
+    new_chunk_ids: &[String],
+) -> Result<usize, DatabaseError> {
+    let source_str = match source {
+        SearchSource::Code => "code",
+        SearchSource::Docs => "docs",
+        SearchSource::Logs => "logs",
+        SearchSource::History => "history",
+    };
+
+    if new_chunk_ids.is_empty() {
+        // Delete all chunks for this file
+        let deleted = conn.execute(
+            "DELETE FROM chunks WHERE source = ?1 AND workspace = ?2 AND path = ?3",
+            params![source_str, workspace, path],
+        )
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to delete stale chunks: {}", e)))?;
+        Ok(deleted)
+    } else {
+        // Use a temporary table approach for better scalability
+        conn.execute("CREATE TEMP TABLE IF NOT EXISTS temp_new_ids (id TEXT PRIMARY KEY)", [])
+            .map_err(|e| DatabaseError::SqlFailed(format!("Failed to create temp table: {}", e)))?;
+
+        // Insert new chunk IDs into temp table
+        for chunk_id in new_chunk_ids {
+            conn.execute("INSERT OR IGNORE INTO temp_new_ids (id) VALUES (?1)", [chunk_id])
+                .map_err(|e| DatabaseError::SqlFailed(format!("Failed to insert temp id: {}", e)))?;
+        }
+
+        // Delete chunks not in temp table
+        let deleted = conn.execute(
+            r#"
+            DELETE FROM chunks
+            WHERE source = ?1 AND workspace = ?2 AND path = ?3
+            AND id NOT IN (SELECT id FROM temp_new_ids)
+            "#,
+            params![source_str, workspace, path],
+        )
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to delete stale chunks: {}", e)))?;
+
+        // Clean up temp table
+        conn.execute("DROP TABLE IF EXISTS temp_new_ids", [])
+            .map_err(|e| DatabaseError::SqlFailed(format!("Failed to drop temp table: {}", e)))?;
+
+        Ok(deleted)
+    }
+}
+
+/// Get count of chunks in the database.
+pub fn count_chunks(conn: &Connection) -> Result<usize, DatabaseError> {
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM chunks", [], |row| row.get(0))
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to count chunks: {}", e)))?;
+    Ok(count as usize)
+}
+
+/// Get count of vectors in the database.
+pub fn count_vectors(conn: &Connection) -> Result<usize, DatabaseError> {
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM vectors", [], |row| row.get(0))
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to count vectors: {}", e)))?;
+    Ok(count as usize)
+}
+
+/// Check if a file is unchanged (same mtime_ns and size_bytes).
+///
+/// Returns Some((mtime_ns, size_bytes)) if file exists and matches, None if new/changed.
+pub fn check_file_unchanged(
+    conn: &Connection,
+    source: &SearchSource,
+    workspace: &str,
+    path: &str,
+    current_mtime_ns: i64,
+    current_size_bytes: u64,
+) -> SqlResult<Option<(i64, u64)>> {
+    let source_str = match source {
+        SearchSource::Code => "code",
+        SearchSource::Docs => "docs",
+        SearchSource::Logs => "logs",
+        SearchSource::History => "history",
+    };
+
+    conn.query_row(
+        "SELECT mtime_ns, size_bytes FROM files WHERE source = ?1 AND workspace = ?2 AND path = ?3",
+        params![source_str, workspace, path],
+        |row| {
+            let stored_mtime_ns: i64 = row.get(0)?;
+            let stored_size_bytes: i64 = row.get(1)?;
+            Ok((stored_mtime_ns, stored_size_bytes as u64))
+        },
+    )
+    .optional()
+    .map(|opt| {
+        opt.and_then(|(stored_mtime_ns, stored_size_bytes)| {
+            if stored_mtime_ns == current_mtime_ns && stored_size_bytes == current_size_bytes {
+                Some((stored_mtime_ns, stored_size_bytes))
+            } else {
+                None // Changed
+            }
+        })
+    })
+}
+
+/// Upsert file metadata in the files table.
+pub fn upsert_file_metadata(
+    conn: &Connection,
+    source: &SearchSource,
+    workspace: &str,
+    path: &str,
+    mtime_ns: i64,
+    size_bytes: u64,
+) -> Result<(), DatabaseError> {
+    let source_str = match source {
+        SearchSource::Code => "code",
+        SearchSource::Docs => "docs",
+        SearchSource::Logs => "logs",
+        SearchSource::History => "history",
+    };
+
+    let updated_at = chrono::Utc::now().timestamp();
+
+    conn.execute(
+        r#"
+        INSERT INTO files (source, workspace, path, mtime_ns, size_bytes, updated_at)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        ON CONFLICT(source, workspace, path) DO UPDATE SET
+            mtime_ns=excluded.mtime_ns,
+            size_bytes=excluded.size_bytes,
+            updated_at=excluded.updated_at
+        "#,
+        params![source_str, workspace, path, mtime_ns, size_bytes as i64, updated_at],
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to upsert file metadata: {}", e)))?;
+
+    Ok(())
+}
+
+/// Clean up deleted files using temp-table set diff (Approach B).
+///
+/// Removes chunks, vectors, and file metadata for files that no longer exist.
+/// Returns the number of files removed.
+pub fn cleanup_deleted_files(
+    conn: &mut Connection,
+    current_files: &[(SearchSource, String, String)], // (source, workspace, path)
+) -> Result<usize, DatabaseError> {
+    let tx = conn.transaction()
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to start transaction: {}", e)))?;
+
+    // Create temp table
+    tx.execute(
+        "CREATE TEMP TABLE IF NOT EXISTS temp_current_files (source TEXT NOT NULL, workspace TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (source, workspace, path))",
+        [],
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to create temp table: {}", e)))?;
+
+    // Bulk insert current file keys
+    for (source, workspace, path) in current_files {
+        let source_str = match source {
+            SearchSource::Code => "code",
+            SearchSource::Docs => "docs",
+            SearchSource::Logs => "logs",
+            SearchSource::History => "history",
+        };
+
+        tx.execute(
+            "INSERT OR IGNORE INTO temp_current_files (source, workspace, path) VALUES (?1, ?2, ?3)",
+            params![source_str, workspace, path],
+        )
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to insert temp file key: {}", e)))?;
+    }
+
+    // Delete chunks for missing files (vectors cascade automatically)
+    tx.execute(
+        r#"
+        DELETE FROM chunks
+        WHERE NOT EXISTS (
+            SELECT 1 FROM temp_current_files t
+            WHERE t.source = chunks.source
+            AND t.workspace = chunks.workspace
+            AND t.path = chunks.path
+        )
+        "#,
+        [],
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to delete chunks for removed files: {}", e)))?;
+
+    // Delete file metadata for missing files
+    let files_removed = tx.execute(
+        r#"
+        DELETE FROM files
+        WHERE NOT EXISTS (
+            SELECT 1 FROM temp_current_files t
+            WHERE t.source = files.source
+            AND t.workspace = files.workspace
+            AND t.path = files.path
+        )
+        "#,
+        [],
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to delete file metadata: {}", e)))?;
+
+    // Drop temp table (optional, but clean)
+    tx.execute("DROP TABLE IF EXISTS temp_current_files", [])
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to drop temp table: {}", e)))?;
+
+    // Commit transaction
+    tx.commit()
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to commit cleanup transaction: {}", e)))?;
+
+    Ok(files_removed)
 }
 
 // ============================================================================

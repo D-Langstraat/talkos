@@ -217,6 +217,12 @@ mod tests {
         modified_ms: u64,
     ) -> FileToIndex {
         let metadata = std::fs::metadata(abs_path).expect("Failed to get file metadata");
+        let mtime_ns = metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as i64)
+            .unwrap_or(0);
         FileToIndex {
             workspace: workspace.to_string(),
             source,
@@ -224,6 +230,7 @@ mod tests {
             abs_path: abs_path.to_path_buf(),
             size_bytes: metadata.len(),
             modified_ms,
+            mtime_ns,
         }
     }
 
