@@ -550,6 +550,204 @@ pub fn count_vectors(conn: &Connection) -> Result<usize, DatabaseError> {
     Ok(count as usize)
 }
 
+/// Fetch candidate chunks with vectors that match the search scope (ST-0301).
+///
+/// Filters candidates by workspace, source, and path_prefix before cosine similarity ranking.
+/// Returns candidates ordered deterministically for stable tests/debugging.
+///
+/// # Arguments
+/// * `conn` - Database connection
+/// * `scope` - Search scope filters (workspace, sources, path_prefix)
+/// * `vector_version` - Vector version to fetch (typically 1)
+///
+/// # Returns
+/// Tuple of (candidate rows with chunk metadata and decoded vectors, count of skipped invalid vectors)
+/// ST-0304F: Returns skipped count for log throttling
+pub fn fetch_candidates(
+    conn: &Connection,
+    scope: &crate::interprocess_communication::messages::SearchScope,
+    vector_version: u32,
+) -> Result<(Vec<CandidateRow>, u32), DatabaseError> {
+    use crate::interprocess_communication::messages::SearchSource;
+
+    // Build SQL query incrementally
+    let mut sql = String::from(
+        r#"
+        SELECT c.id, c.source, c.workspace, c.path, c.start_line, c.end_line, c.text, v.dims, v.vector
+        FROM chunks c
+        JOIN vectors v ON v.chunk_id = c.id
+        WHERE v.version = ?1
+        "#,
+    );
+
+    // Track parameter index
+    let mut param_idx = 2;
+
+    // Add workspace filter if present
+    if let Some(ref workspace) = scope.workspace {
+        sql.push_str(&format!(" AND c.workspace = ?{}", param_idx));
+        param_idx += 1;
+    }
+
+    // Add source filter if present and non-empty
+    let source_strings: Option<Vec<String>> = if let Some(ref sources) = scope.sources {
+        if !sources.is_empty() {
+            // Convert SearchSource enum to DB strings
+            let strings: Vec<String> = sources
+                .iter()
+                .map(|s| match s {
+                    SearchSource::Code => "code".to_string(),
+                    SearchSource::Docs => "docs".to_string(),
+                    SearchSource::Logs => "logs".to_string(),
+                    SearchSource::History => "history".to_string(),
+                })
+                .collect();
+
+            // Build IN clause with placeholders
+            let placeholders: Vec<String> = (0..strings.len())
+                .map(|i| format!("?{}", param_idx + i))
+                .collect();
+            sql.push_str(&format!(" AND c.source IN ({})", placeholders.join(", ")));
+            param_idx += strings.len();
+
+            Some(strings)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // Add path_prefix filter if present
+    let like_pattern: Option<String> = if let Some(ref path_prefix) = scope.path_prefix {
+        // Normalize prefix (ST-0304E):
+        // - Remove leading "./"
+        // - Remove leading "/"
+        // - Convert backslashes to forward slashes
+        let mut normalized = path_prefix.trim_start_matches("./").trim_start_matches('/').to_string();
+        normalized = normalized.replace('\\', "/");
+
+        // Ensure it ends with / for directory prefix matching
+        if !normalized.ends_with('/') && !normalized.is_empty() {
+            normalized.push('/');
+        }
+
+        // Escape LIKE meta characters (ST-0304E):
+        // - '\' becomes '\\'
+        // - '%' becomes '\%'
+        // - '_' becomes '\_'
+        let escaped: String = normalized
+            .chars()
+            .flat_map(|c| match c {
+                '\\' => vec!['\\', '\\'],
+                '%' => vec!['\\', '%'],
+                '_' => vec!['\\', '_'],
+                other => vec![other],
+            })
+            .collect();
+
+        sql.push_str(&format!(" AND c.path LIKE ?{} ESCAPE '\\'", param_idx));
+        param_idx += 1;
+
+        // Bind the escaped prefix with % wildcard
+        Some(format!("{}%", escaped))
+    } else {
+        None
+    };
+
+    // Add deterministic ordering
+    sql.push_str(" ORDER BY c.path ASC, c.start_line ASC");
+
+    // Execute query - build params vector with owned values
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to prepare query: {}", e)))?;
+
+    // Build params vector with owned values to avoid lifetime issues
+    let mut param_values: Vec<rusqlite::types::Value> = vec![rusqlite::types::Value::Integer(vector_version as i64)];
+
+    if let Some(ref workspace) = scope.workspace {
+        param_values.push(rusqlite::types::Value::Text(workspace.clone()));
+    }
+
+    if let Some(ref source_strings) = source_strings {
+        for source_str in source_strings {
+            param_values.push(rusqlite::types::Value::Text(source_str.clone()));
+        }
+    }
+
+    if let Some(ref like_pattern) = like_pattern {
+        param_values.push(rusqlite::types::Value::Text(like_pattern.clone()));
+    }
+
+    // Convert to references for query_map
+    let param_refs: Vec<&dyn rusqlite::ToSql> = param_values.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
+
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(param_refs.iter()), |row| {
+            let chunk_id: String = row.get(0)?;
+            let source: String = row.get(1)?;
+            let workspace: String = row.get(2)?;
+            let path: String = row.get(3)?;
+            let start_line: i64 = row.get(4)?;
+            let end_line: i64 = row.get(5)?;
+            let text: String = row.get(6)?;
+            let dims: i64 = row.get(7)?;
+            let vector_bytes: Vec<u8> = row.get(8)?;
+
+            // Decode vector from bytes
+            let mut vector = Vec::with_capacity(dims as usize);
+            for chunk in vector_bytes.chunks_exact(4) {
+                let val = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                vector.push(val);
+            }
+
+            Ok(CandidateRow {
+                chunk_id,
+                source,
+                workspace,
+                path,
+                start_line,
+                end_line,
+                text,
+                dims: dims as usize,
+                vector,
+            })
+        })
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to execute query: {}", e)))?;
+
+    // Collect results with dims/version sanity checks (ST-0304F: count skipped invalid vectors)
+    use crate::core::semantic_search::vectorizer::VECTOR_DIMS;
+    let mut candidates = Vec::new();
+    let mut skipped_invalid_vectors: u32 = 0;
+
+    for row_result in rows {
+        let row = row_result.map_err(|e| {
+            DatabaseError::SqlFailed(format!("Failed to read candidate row: {}", e))
+        })?;
+
+        // Guard: Skip candidates with wrong dims or version (sanity check)
+        // Note: version is already filtered in SQL, but we double-check dims here
+        if row.dims != VECTOR_DIMS {
+            // Skip this candidate (don't crash, don't log per-row - ST-0304F)
+            skipped_invalid_vectors += 1;
+            continue;
+        }
+
+        // Verify vector length matches dims
+        if row.vector.len() != VECTOR_DIMS {
+            // Skip this candidate (don't crash, don't log per-row - ST-0304F)
+            skipped_invalid_vectors += 1;
+            continue;
+        }
+
+        candidates.push(row);
+    }
+
+    // Return candidates and skipped count
+    Ok((candidates, skipped_invalid_vectors))
+}
+
 /// Check if a file is unchanged (same mtime_ns and size_bytes).
 ///
 /// Returns Some((mtime_ns, size_bytes)) if file exists and matches, None if new/changed.
@@ -723,6 +921,31 @@ pub struct VectorRow {
     pub vector: Vec<f32>,
     pub version: i64,
     pub updated_at: i64,
+}
+
+/// Candidate row for semantic search (ST-0301)
+///
+/// Represents a chunk with its vector, ready for cosine similarity ranking.
+#[derive(Debug, Clone)]
+pub struct CandidateRow {
+    /// Chunk ID (primary key)
+    pub chunk_id: String,
+    /// Source type (code, docs, logs, history)
+    pub source: String,
+    /// Workspace name (e.g., "talkos-core")
+    pub workspace: String,
+    /// Repository-relative path
+    pub path: String,
+    /// Starting line number (1-based)
+    pub start_line: i64,
+    /// Ending line number (1-based)
+    pub end_line: i64,
+    /// Chunk text content
+    pub text: String,
+    /// Vector dimensions
+    pub dims: usize,
+    /// Decoded vector (f32 values)
+    pub vector: Vec<f32>,
 }
 
 // ============================================================================
@@ -975,6 +1198,181 @@ mod tests {
 
         let result = insert_vector(&conn, &chunk_id, dims, &vector, 1);
         assert!(result.is_err(), "Should fail when vector length doesn't match dims");
+    }
+
+    #[test]
+    fn test_fetch_candidates_workspace_filter() {
+        use crate::interprocess_communication::messages::SearchScope;
+
+        let (conn, _temp_dir) = create_test_db();
+
+        // Insert chunks from different workspaces
+        let source = SearchSource::Code;
+        let chunk1_id = insert_chunk(&conn, &source, "talkos-core", "talkos-core/src/main.rs", 1, 5, "code1")
+            .expect("Failed to insert chunk");
+        let chunk2_id = insert_chunk(&conn, &source, "talkos-shell", "talkos-shell/src/main.rs", 1, 5, "code2")
+            .expect("Failed to insert chunk");
+
+        // Insert vectors (use VECTOR_DIMS to avoid being skipped)
+        use crate::core::semantic_search::vectorizer::VECTOR_DIMS;
+        let vector = vec![0.1; VECTOR_DIMS];
+        insert_vector(&conn, &chunk1_id, VECTOR_DIMS, &vector, 1).expect("Failed to insert vector");
+        insert_vector(&conn, &chunk2_id, VECTOR_DIMS, &vector, 1).expect("Failed to insert vector");
+
+        // Test workspace filter
+        let scope = SearchScope {
+            workspace: Some("talkos-core".to_string()),
+            sources: None,
+            path_prefix: None,
+        };
+
+        let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
+
+        assert_eq!(candidates.len(), 1, "Should return only talkos-core candidates");
+        assert_eq!(candidates[0].workspace, "talkos-core");
+        assert_eq!(candidates[0].chunk_id, chunk1_id);
+    }
+
+    #[test]
+    fn test_fetch_candidates_source_filter() {
+        use crate::interprocess_communication::messages::SearchScope;
+
+        let (conn, _temp_dir) = create_test_db();
+
+        // Insert chunks from different sources
+        let chunk1_id = insert_chunk(&conn, &SearchSource::Code, "talkos-core", "test.rs", 1, 5, "code")
+            .expect("Failed to insert chunk");
+        let chunk2_id = insert_chunk(&conn, &SearchSource::Docs, "talkos-core", "test.md", 1, 5, "docs")
+            .expect("Failed to insert chunk");
+
+        // Insert vectors (use VECTOR_DIMS to avoid being skipped)
+        use crate::core::semantic_search::vectorizer::VECTOR_DIMS;
+        let vector = vec![0.1; VECTOR_DIMS];
+        insert_vector(&conn, &chunk1_id, VECTOR_DIMS, &vector, 1).expect("Failed to insert vector");
+        insert_vector(&conn, &chunk2_id, VECTOR_DIMS, &vector, 1).expect("Failed to insert vector");
+
+        // Test source filter (Docs only)
+        let scope = SearchScope {
+            workspace: None,
+            sources: Some(vec![SearchSource::Docs]),
+            path_prefix: None,
+        };
+
+        let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
+
+        assert_eq!(candidates.len(), 1, "Should return only Docs candidates");
+        assert_eq!(candidates[0].source, "docs");
+        assert_eq!(candidates[0].chunk_id, chunk2_id);
+    }
+
+    #[test]
+    fn test_fetch_candidates_path_prefix_filter() {
+        use crate::interprocess_communication::messages::SearchScope;
+
+        let (conn, _temp_dir) = create_test_db();
+
+        // Insert chunks with different paths
+        let source = SearchSource::Code;
+        let chunk1_id = insert_chunk(&conn, &source, "talkos-core", "talkos-core/src/main.rs", 1, 5, "code1")
+            .expect("Failed to insert chunk");
+        let chunk2_id = insert_chunk(&conn, &source, "talkos-core", "talkos-core/tests/test.rs", 1, 5, "code2")
+            .expect("Failed to insert chunk");
+
+        // Insert vectors (use VECTOR_DIMS to avoid being skipped)
+        use crate::core::semantic_search::vectorizer::VECTOR_DIMS;
+        let vector = vec![0.1; VECTOR_DIMS];
+        insert_vector(&conn, &chunk1_id, VECTOR_DIMS, &vector, 1).expect("Failed to insert vector");
+        insert_vector(&conn, &chunk2_id, VECTOR_DIMS, &vector, 1).expect("Failed to insert vector");
+
+        // Test path_prefix filter
+        let scope = SearchScope {
+            workspace: None,
+            sources: None,
+            path_prefix: Some("talkos-core/src/".to_string()),
+        };
+
+        let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
+
+        assert_eq!(candidates.len(), 1, "Should return only src/ candidates");
+        assert!(candidates[0].path.starts_with("talkos-core/src/"));
+        assert_eq!(candidates[0].chunk_id, chunk1_id);
+    }
+
+    #[test]
+    fn test_fetch_candidates_combined_filters() {
+        use crate::interprocess_communication::messages::SearchScope;
+
+        let (conn, _temp_dir) = create_test_db();
+
+        // Insert chunks with various combinations
+        let chunk1_id = insert_chunk(&conn, &SearchSource::Code, "talkos-core", "talkos-core/src/main.rs", 1, 5, "code1")
+            .expect("Failed to insert chunk");
+        let chunk2_id = insert_chunk(&conn, &SearchSource::Docs, "talkos-core", "talkos-core/src/README.md", 1, 5, "docs1")
+            .expect("Failed to insert chunk");
+        let chunk3_id = insert_chunk(&conn, &SearchSource::Code, "talkos-shell", "talkos-shell/src/main.rs", 1, 5, "code2")
+            .expect("Failed to insert chunk");
+
+        // Insert vectors (use VECTOR_DIMS to avoid being skipped)
+        use crate::core::semantic_search::vectorizer::VECTOR_DIMS;
+        let vector = vec![0.1; VECTOR_DIMS];
+        insert_vector(&conn, &chunk1_id, VECTOR_DIMS, &vector, 1).expect("Failed to insert vector");
+        insert_vector(&conn, &chunk2_id, VECTOR_DIMS, &vector, 1).expect("Failed to insert vector");
+        insert_vector(&conn, &chunk3_id, VECTOR_DIMS, &vector, 1).expect("Failed to insert vector");
+
+        // Test combined filters: workspace + source + path_prefix
+        let scope = SearchScope {
+            workspace: Some("talkos-core".to_string()),
+            sources: Some(vec![SearchSource::Code]),
+            path_prefix: Some("talkos-core/src/".to_string()),
+        };
+
+        let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
+
+        assert_eq!(candidates.len(), 1, "Should return only matching candidate");
+        assert_eq!(candidates[0].workspace, "talkos-core");
+        assert_eq!(candidates[0].source, "code");
+        assert!(candidates[0].path.starts_with("talkos-core/src/"));
+        assert_eq!(candidates[0].chunk_id, chunk1_id);
+    }
+
+    #[test]
+    fn test_fetch_candidates_deterministic_ordering() {
+        use crate::interprocess_communication::messages::SearchScope;
+
+        let (conn, _temp_dir) = create_test_db();
+
+        // Insert multiple chunks with same workspace/source
+        let source = SearchSource::Code;
+        let paths = vec![
+            ("talkos-core/src/b.rs", 1, 5),
+            ("talkos-core/src/a.rs", 1, 5),
+            ("talkos-core/src/a.rs", 10, 15),
+        ];
+
+        let mut chunk_ids = Vec::new();
+        // Use VECTOR_DIMS to avoid being skipped
+        use crate::core::semantic_search::vectorizer::VECTOR_DIMS;
+        let vector = vec![0.1; VECTOR_DIMS];
+
+        for (path, start, end) in paths {
+            let chunk_id = insert_chunk(&conn, &source, "talkos-core", path, start, end, "code")
+                .expect("Failed to insert chunk");
+            insert_vector(&conn, &chunk_id, VECTOR_DIMS, &vector, 1).expect("Failed to insert vector");
+            chunk_ids.push((chunk_id, path.to_string(), start));
+        }
+
+        // Fetch candidates (no filters)
+        let scope = SearchScope::default();
+        let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
+
+        // Should be ordered by path, then start_line
+        assert_eq!(candidates.len(), 3);
+        assert_eq!(candidates[0].path, "talkos-core/src/a.rs");
+        assert_eq!(candidates[0].start_line, 1);
+        assert_eq!(candidates[1].path, "talkos-core/src/a.rs");
+        assert_eq!(candidates[1].start_line, 10);
+        assert_eq!(candidates[2].path, "talkos-core/src/b.rs");
+        assert_eq!(candidates[2].start_line, 1);
     }
 }
 

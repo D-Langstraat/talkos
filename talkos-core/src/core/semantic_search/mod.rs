@@ -34,15 +34,14 @@ pub use indexer::{
 };
 
 pub use chunker::{chunk_file, verify_chunk_lines, Chunk};
-pub use service::{SemanticSearchService, IndexSummary, IndexError};
+pub use service::{SemanticSearchService, format_snippet};
 pub use tokenizer::tokenize;
-pub use database::{count_chunks, count_vectors, get_db_path};
 pub use vectorizer::{
     vectorize_tokens,
     vectorize_text,
     cosine,
     serialize_f32_le,
     deserialize_f32_le,
-    DIMS,
+    VECTOR_DIMS,
     VECTOR_VERSION,
 };
