@@ -1474,17 +1474,24 @@ fn get_index_stats() -> Result<IndexStats, SearchError> {
 ///
 /// M1 Implementation: Reads file and extracts lines around the match
 /// Provides ~10 lines of context before and after
-fn show_expanded_snippet(result: &LocalSearchResult) -> Result<String, std::io::Error> {
+fn show_expanded_snippet(result: &SearchResult) -> Result<String, std::io::Error> {
     use std::fs::File;
     use std::io::{BufRead, BufReader};
 
-    let file = File::open(&result.file_path)?;
+    // Build file path: workspace/path if workspace exists, else just path
+    let file_path = if let Some(ref workspace) = result.workspace {
+        format!("{}/{}", workspace, result.path)
+    } else {
+        result.path.clone()
+    };
+
+    let file = File::open(&file_path)?;
     let reader = BufReader::new(file);
 
     // Calculate context window (10 lines before/after)
     let context_lines = 10;
-    let start = result.start_line.saturating_sub(context_lines);
-    let end = result.end_line + context_lines;
+    let start = (result.start_line as usize).saturating_sub(context_lines);
+    let end = (result.end_line as usize) + context_lines;
 
     let mut output = String::new();
     for (line_num, line) in reader.lines().enumerate() {
@@ -1493,7 +1500,7 @@ fn show_expanded_snippet(result: &LocalSearchResult) -> Result<String, std::io::
         if line_num_1based >= start && line_num_1based <= end {
             let line_content = line?;
             // Highlight the actual match lines
-            if line_num_1based >= result.start_line && line_num_1based <= result.end_line {
+            if line_num_1based >= (result.start_line as usize) && line_num_1based <= (result.end_line as usize) {
                 output.push_str(&format!("{:4} > {}\n", line_num_1based, line_content));
             } else {
                 output.push_str(&format!("{:4}   {}\n", line_num_1based, line_content));
@@ -1512,11 +1519,18 @@ fn show_expanded_snippet(result: &LocalSearchResult) -> Result<String, std::io::
 /// Explain a code snippet using LLM (one-off call)
 ///
 /// M1 Implementation: Makes a single LLM request without affecting conversation history
-fn explain_snippet(result: &LocalSearchResult, llm_client: &dyn LlmClient) -> Result<String, String> {
+fn explain_snippet(result: &SearchResult, llm_client: &dyn LlmClient) -> Result<String, String> {
+    // Build file path: workspace/path if workspace exists, else just path
+    let file_path = if let Some(ref workspace) = result.workspace {
+        format!("{}/{}", workspace, result.path)
+    } else {
+        result.path.clone()
+    };
+
     // Build a grounded prompt
     let prompt = format!(
         "Explain this code snippet from {}:\n\n```\n{}\n```\n\nExplain only using this snippet. If context is missing, say so.",
-        result.file_path,
+        file_path,
         result.snippet
     );
 
@@ -1941,10 +1955,14 @@ let speech_pipeline = SpeechPipeline::new(
     println!();
 
     // ------------------------------------------------------------------------
-    // Search Results Cache (M1)
+    // Search Results Cache (ST-0501)
     // ------------------------------------------------------------------------
-    // Stores results from last /search command for open/show/explain actions
-    let mut last_results: Vec<LocalSearchResult> = Vec::new();
+    // Stores the last successful search query and results for open/show/explain actions
+    struct LastSearchCache {
+        query: String,
+        results: Vec<SearchResult>,
+    }
+    let mut last_search_cache: Option<LastSearchCache> = None;
 
     // ------------------------------------------------------------------------
     // REPL
@@ -2446,7 +2464,7 @@ let speech_pipeline = SpeechPipeline::new(
                 let query = match parse_search_query(trimmed) {
                     Ok(q) => q,
                     Err(_) => {
-                        println!("Usage: /search \"<query>\"");
+                        println!("No cached search. Run /search with your query");
                         continue;
                     }
                 };
@@ -2493,6 +2511,12 @@ let speech_pipeline = SpeechPipeline::new(
                         results,
                         ..
                     }) => {
+                        // ST-0501: Update cache after successful response (including 0 results)
+                        last_search_cache = Some(LastSearchCache {
+                            query: query.clone(),
+                            results: results.clone(),
+                        });
+
                         // ST-0401: Empty results message
                         if results.is_empty() {
                             println!("0 results (run /index to build the search index)");
@@ -2503,9 +2527,11 @@ let speech_pipeline = SpeechPipeline::new(
                     }
                     IpcMessage::CoreToShell(CoreToShellMessage::Error { message, .. }) => {
                         log_error(&format!("Search failed: {}", message));
+                        // ST-0501: Do not update cache on IPC failure/timeouts
                     }
                     _ => {
                         log_error("Unexpected response from Core for semantic search");
+                        // ST-0501: Do not update cache on unexpected responses
                     }
                 }
                 continue;
@@ -2769,10 +2795,11 @@ let speech_pipeline = SpeechPipeline::new(
         }
 
         // ====================================================================
-        // Plain Text Commands (M1) — Search Result Actions
+        // Plain Text Commands (ST-0501) — Search Result Actions
         // ====================================================================
         // These commands act on cached search results: open, show, explain
         // They must be detected BEFORE normal text routing to avoid LLM
+        // Only intercept when argument parses as a positive integer
 
         // Parse potential command: "open 1", "show 2", "explain 3"
         let parts_plain: Vec<&str> = trimmed.split_whitespace().collect();
@@ -2781,39 +2808,61 @@ let speech_pipeline = SpeechPipeline::new(
             let arg = parts_plain[1];
 
             if cmd_word == "open" || cmd_word == "show" || cmd_word == "explain" {
-                // Try to parse the number
+                // ST-0501: Only intercept when argument parses as an integer
                 match arg.parse::<usize>() {
-                    Ok(n) if n > 0 => {
-                        // Valid number (1-based), check if we have results
-                        if last_results.is_empty() {
-                            println!("No recent search results. Run /search \"<query>\" first.");
+                    Ok(n) => {
+                        // ST-0501: No-cache must take precedence - check cache FIRST
+                        let cache = match &last_search_cache {
+                            Some(c) => c,
+                            None => {
+                                println!("No cached search. Run /search with your query");
+                                continue;
+                            }
+                        };
+
+                        // Compute valid range string
+                        let max = cache.results.len();
+                        let valid_range_str = if max == 0 {
+                            "none".to_string()
+                        } else {
+                            format!("1-{}", max)
+                        };
+
+                        // ST-0501: Validate N (after cache check)
+                        if n == 0 {
+                            println!("Invalid result number: 0. Valid range: {}.", valid_range_str);
                             continue;
                         }
 
-                        // Convert to 0-based index
+                        if n > max {
+                            println!("Invalid result number: {}. Valid range: {}.", n, valid_range_str);
+                            continue;
+                        }
+
+                        // Valid N: convert to 0-based index and proceed
                         let idx = n - 1;
+                        let result = &cache.results[idx];
 
-                        // Check range
-                        if idx >= last_results.len() {
-                            println!("Invalid result number: {}. Try 1..{}.", n, last_results.len());
-                            continue;
-                        }
+                        // Build file path for display
+                        let file_path = if let Some(ref workspace) = result.workspace {
+                            format!("{}/{}", workspace, result.path)
+                        } else {
+                            result.path.clone()
+                        };
 
                         // Execute the command
                         match cmd_word.as_str() {
                             "open" => {
-                                let result = &last_results[idx];
                                 println!();
-                                println!("VS Code: code -g {}:{}", result.file_path, result.start_line);
-                                println!("Nano:    nano +{} {}", result.start_line, result.file_path);
+                                println!("VS Code: code -g {}:{}", file_path, result.start_line);
+                                println!("Nano:    nano +{} {}", result.start_line, file_path);
                                 println!();
                             }
                             "show" => {
-                                let result = &last_results[idx];
-                                match show_expanded_snippet(&result) {
+                                match show_expanded_snippet(result) {
                                     Ok(expanded) => {
                                         println!();
-                                        println!("--- {}:{}-{} ---", result.file_path, result.start_line, result.end_line);
+                                        println!("--- {}:{}-{} ---", file_path, result.start_line, result.end_line);
                                         println!("{}", expanded);
                                         println!("--- end ---");
                                         println!();
@@ -2824,12 +2873,11 @@ let speech_pipeline = SpeechPipeline::new(
                                 }
                             }
                             "explain" => {
-                                let result = &last_results[idx];
                                 // One-off LLM call (not added to conversation history)
-                                match explain_snippet(&result, &*llm_client) {
+                                match explain_snippet(result, &*llm_client) {
                                     Ok(explanation) => {
                                         println!();
-                                        println!("=== Explanation for {}:{} ===", result.file_path, result.start_line);
+                                        println!("=== Explanation for {}:{} ===", file_path, result.start_line);
                                         println!();
                                         println!("{}", explanation);
                                         println!();
@@ -2845,10 +2893,9 @@ let speech_pipeline = SpeechPipeline::new(
                         }
                         continue;
                     }
-                    _ => {
-                        // Invalid number
-                        println!("Invalid result number: {}. Try 1..{}.", arg, last_results.len().max(1));
-                        continue;
+                    Err(_) => {
+                        // Non-numeric argument - fall through to normal routing
+                        // (e.g., "open notepad" should not be intercepted)
                     }
                 }
             }
