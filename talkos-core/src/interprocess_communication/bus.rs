@@ -34,7 +34,7 @@ use crate::core::inference_router::InferenceRouter;
 use crate::core::semantic_search::SemanticSearchService;
 use crate::interprocess_communication::codec;
 use crate::interprocess_communication::messages::{
-    CoreToShellMessage, IpcMessage, IpcMeta, LogLevel, MemoryOp, ShellToCoreMessage,
+    CoreToShellMessage, IpcMessage, IpcMeta, IndexStatus, LogLevel, MemoryOp, ShellToCoreMessage,
 };
 
 // -------------------------------------------------------------
@@ -470,6 +470,88 @@ impl IpcBus {
                         request_id,
                         conversation_id,
                         results,
+                        meta,
+                    },
+                ))
+            }
+
+            ShellToCoreMessage::SemanticIndexRequest {
+                request_id,
+                conversation_id,
+                meta,
+            } => {
+                // Log request (ST-0403)
+                log_info(&format!(
+                    "Semantic index request: request_id={}",
+                    request_id
+                ));
+
+                // Route to SemanticSearchService::build_index with panic protection
+                let start_time = std::time::Instant::now();
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    // Get repo root (default to current directory for now)
+                    let repo_root = std::env::current_dir()
+                        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+                    self.semantic_search.build_index(&repo_root)
+                }));
+
+                let (status, files_indexed, chunks_written, vectors_written) = match result {
+                    Ok(Ok(summary)) => {
+                        let duration_ms = start_time.elapsed().as_millis() as u64;
+                        log_info(&format!(
+                            "Semantic index response: request_id={}, files_processed={}, chunks_upserted={}, vectors_upserted={}, duration_ms={}",
+                            request_id,
+                            summary.files_processed,
+                            summary.chunks_upserted,
+                            summary.vectors_upserted,
+                            duration_ms
+                        ));
+                        (
+                            IndexStatus::Ok,
+                            summary.files_processed,
+                            summary.chunks_upserted,
+                            summary.vectors_upserted,
+                        )
+                    }
+                    Ok(Err(e)) => {
+                        let error_msg = format!("{}", e);
+                        log_error(&format!(
+                            "Semantic index failed: request_id={}, error={}",
+                            request_id, error_msg
+                        ));
+                        (
+                            IndexStatus::Err(error_msg),
+                            0,
+                            0,
+                            0,
+                        )
+                    }
+                    Err(_) => {
+                        let error_msg = "Indexing panicked".to_string();
+                        log_error(&format!(
+                            "Semantic index panicked: request_id={}",
+                            request_id
+                        ));
+                        (
+                            IndexStatus::Err(error_msg),
+                            0,
+                            0,
+                            0,
+                        )
+                    }
+                };
+
+                let duration_ms = start_time.elapsed().as_millis() as u64;
+
+                Ok(IpcMessage::CoreToShell(
+                    CoreToShellMessage::SemanticIndexResults {
+                        request_id,
+                        conversation_id,
+                        status,
+                        files_indexed,
+                        chunks_written,
+                        vectors_written,
+                        duration_ms,
                         meta,
                     },
                 ))
@@ -1062,5 +1144,180 @@ mod tests {
             );
             assert_eq!(r1.snippet, r2.snippet, "After serde, result {} snippets should match", i);
         }
+    }
+
+    // ST-0490B: Self-Contained M1 Acceptance Test
+    //
+    // This test validates that semantic search reliably finds correct files
+    // for real "where is X" queries. The test is fully self-contained:
+    // it builds its own index in a temp directory, then runs acceptance queries.
+    //
+    // Expected file locations (using ends_with matching):
+    // 1. "SemanticSearchService" -> service.rs
+    // 2. "build_index" -> service.rs
+    // 3. "SemanticSearchRequest" -> messages.rs
+    // 4. "SemanticSearchResults" -> messages.rs
+    // 5. "SearchScope" -> messages.rs
+    // 6. "SearchOptions" -> messages.rs
+    // 7. "fetch_candidates" -> database.rs
+    // 8. "vectorize_text" -> vectorizer.rs
+    // 9. "format_snippet" -> service.rs
+    // 10. "SemanticIndexRequest" -> messages.rs
+    #[test]
+    #[ignore] // Ignored by default - run manually with: cargo test -- --ignored
+    fn test_m1_acceptance_repo_docs_search() {
+        use tempfile::TempDir;
+        use crate::core::semantic_search::SemanticSearchService;
+        use crate::core::semantic_search::indexer::find_repo_root;
+
+        // Step 1: Create temp directory for index DB
+        let temp_dir = TempDir::new().expect("Failed to create temp directory");
+        let temp_db_path = temp_dir.path().join("semantic_search.sqlite");
+
+        // Use TestDbPathGuard to manage environment variable (cleans up on drop, even on panic)
+        // Note: TestDbPathGuard is in #[cfg(test)] in database.rs, so we access it directly
+        // from within our test module
+        use crate::core::semantic_search::database::tests::TestDbPathGuard;
+        let _guard = TestDbPathGuard::new(&temp_db_path);
+
+        // Step 2: Run indexing at the start of the test
+        let repo_root = find_repo_root().expect("Failed to find repo root");
+        let service = SemanticSearchService::new();
+
+        let index_start = std::time::Instant::now();
+        let index_result = service.build_index(&repo_root);
+        let index_duration_ms = index_start.elapsed().as_millis() as u64;
+
+        // Assert indexing succeeded
+        let (files_indexed, chunks_written, vectors_written) = match index_result {
+            Ok(summary) => {
+                assert!(summary.files_processed > 0, "Index should process at least one file");
+                assert!(summary.chunks_upserted > 0, "Index should create at least one chunk");
+                assert!(summary.vectors_upserted > 0, "Index should create at least one vector");
+
+                // Print index summary
+                eprintln!("INDEX: files={} chunks={} vectors={} time={}ms",
+                    summary.files_processed,
+                    summary.chunks_upserted,
+                    summary.vectors_upserted,
+                    index_duration_ms
+                );
+
+                (summary.files_processed, summary.chunks_upserted, summary.vectors_upserted)
+            }
+            Err(e) => {
+                panic!("Index build failed: {}", e);
+            }
+        };
+
+        // Step 3: Run the 10 acceptance queries against the fresh index
+        let mut bus = IpcBus::new();
+        let router = create_test_router();
+
+        // Define acceptance queries with expected file suffixes (using ends_with matching)
+        let acceptance_queries: Vec<(&str, &str)> = vec![
+            ("SemanticSearchService", "service.rs"),
+            ("build_index", "service.rs"),
+            ("SemanticSearchRequest", "messages.rs"),
+            ("SemanticSearchResults", "messages.rs"),
+            ("SearchScope", "messages.rs"),
+            ("SearchOptions", "messages.rs"),
+            ("fetch_candidates", "database.rs"),
+            ("vectorize_text", "vectorizer.rs"),
+            ("format_snippet", "service.rs"),
+            ("SemanticIndexRequest", "messages.rs"),
+        ];
+
+        // Track results
+        let mut pass_count = 0;
+        let mut results: Vec<(String, bool, Option<usize>, String)> = Vec::new();
+
+        // Run each acceptance query
+        for (query, expected_suffix) in &acceptance_queries {
+            let request_id = format!("acceptance-{}", query);
+            let conversation_id = "acceptance-test".to_string();
+
+            let search_request = ShellToCoreMessage::SemanticSearchRequest {
+                request_id: request_id.clone(),
+                conversation_id: conversation_id.clone(),
+                query: query.to_string(),
+                scope: SearchScope::default(),
+                options: SearchOptions {
+                    top_k: 5, // Check top 5 results
+                    min_score: Some(0.0),
+                },
+                meta: None,
+            };
+
+            let search_response = bus.process_ipc_message(
+                IpcMessage::ShellToCore(search_request),
+                &router
+            );
+
+            // Check if correct file appears in top 5 (using ends_with matching)
+            let mut found = false;
+            let mut best_rank: Option<usize> = None;
+            let mut best_path = String::new();
+
+            match search_response {
+                IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults { results: search_results, .. }) => {
+                    for (idx, result) in search_results.iter().take(5).enumerate() {
+                        if result.path.ends_with(expected_suffix) {
+                            found = true;
+                            best_rank = Some(idx + 1);
+                            best_path = result.path.clone();
+                            break;
+                        }
+                    }
+
+                    // If not found in top 5, record the top result path for debugging
+                    if !found && !search_results.is_empty() {
+                        best_path = search_results[0].path.clone();
+                    }
+                }
+                _ => {
+                    // Unexpected response type
+                }
+            }
+
+            if found {
+                pass_count += 1;
+            }
+
+            results.push((
+                query.to_string(),
+                found,
+                best_rank,
+                best_path,
+            ));
+        }
+
+        // Step 4: Score threshold and print compact report
+        let threshold = 7;
+        let passed = pass_count >= threshold;
+
+        // Print compact report
+        eprintln!("\n=== ST-0490B M1 Acceptance Test Results ===");
+        eprintln!("Pass threshold: {}/10", threshold);
+        eprintln!("Actual pass count: {}/10", pass_count);
+        eprintln!("Status: {}\n", if passed { "PASS" } else { "FAIL" });
+
+        for (query, found, rank_opt, path) in &results {
+            if *found {
+                eprintln!("PASS {} rank={} path={}", query, rank_opt.unwrap(), path);
+            } else {
+                eprintln!("FAIL {} top1={}", query, path);
+            }
+        }
+        eprintln!("==========================================\n");
+
+        // Assert pass threshold
+        // Note: TestDbPathGuard will clean up environment variable on drop
+        assert!(
+            passed,
+            "M1 Acceptance Test failed: {}/10 queries passed (threshold: {}/10)",
+            pass_count,
+            threshold
+        );
     }
 }

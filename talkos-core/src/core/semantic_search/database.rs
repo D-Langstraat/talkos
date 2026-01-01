@@ -76,7 +76,23 @@ impl std::error::Error for DatabaseError {}
 /// Get the path to the semantic search database file.
 ///
 /// Returns: `<repo_root>/.talkos/semantic_index/semantic_search.sqlite`
+///
+/// For testing: If `TALKOS_TEST_DB_PATH` environment variable is set,
+/// use that path directly (useful for self-contained tests).
 pub fn get_db_path() -> Result<PathBuf, DatabaseError> {
+    // Test override: allow tests to specify a custom DB path
+    if let Ok(test_db_path) = std::env::var("TALKOS_TEST_DB_PATH") {
+        let path = PathBuf::from(test_db_path);
+        // Ensure parent directory exists
+        if let Some(parent) = path.parent() {
+            if !parent.exists() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| DatabaseError::DirectoryCreationFailed(e.to_string()))?;
+            }
+        }
+        return Ok(path);
+    }
+
     let repo_root = find_repo_root().map_err(|e| DatabaseError::RepoRootNotFound(e))?;
     let index_dir = repo_root.join(".talkos").join("semantic_index");
 
@@ -953,10 +969,57 @@ pub struct CandidateRow {
 // ============================================================================
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::fs;
+    use std::path::Path;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+    use std::time::Duration;
     use tempfile::TempDir;
+
+    // Global lock for test environment variable access
+    static TEST_ENV_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+    /// Helper function to get the test environment lock
+    fn test_env_lock() -> &'static std::sync::Mutex<()> {
+        TEST_ENV_LOCK.get_or_init(|| std::sync::Mutex::new(()))
+    }
+
+    /// RAII guard for test database path environment variable
+    ///
+    /// This guard ensures that the TALKOS_TEST_DB_PATH environment variable
+    /// is properly set during tests and cleaned up afterward, even on panic.
+    pub struct TestDbPathGuard {
+        prev: Option<String>,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl TestDbPathGuard {
+        /// Create a new guard that sets TALKOS_TEST_DB_PATH to the given path
+        ///
+        /// The previous value (if any) is saved and will be restored on drop.
+        pub fn new(path: &Path) -> Self {
+            // Handle poison errors gracefully - if mutex is poisoned, recover from it
+            let lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+            let prev = std::env::var("TALKOS_TEST_DB_PATH").ok();
+            std::env::set_var("TALKOS_TEST_DB_PATH", path.to_string_lossy().to_string());
+            TestDbPathGuard {
+                prev,
+                _lock: lock,
+            }
+        }
+    }
+
+    impl Drop for TestDbPathGuard {
+        fn drop(&mut self) {
+            if let Some(ref prev) = self.prev {
+                std::env::set_var("TALKOS_TEST_DB_PATH", prev);
+            } else {
+                std::env::remove_var("TALKOS_TEST_DB_PATH");
+            }
+        }
+    }
 
     /// Helper to create a test database in a temporary directory
     fn create_test_db() -> (Connection, TempDir) {
@@ -1373,6 +1436,96 @@ mod tests {
         assert_eq!(candidates[1].start_line, 10);
         assert_eq!(candidates[2].path, "talkos-core/src/b.rs");
         assert_eq!(candidates[2].start_line, 1);
+    }
+
+    #[test]
+    fn test_test_db_path_guard_clears_on_panic() {
+        // Ensure env var is removed first
+        std::env::remove_var("TALKOS_TEST_DB_PATH");
+
+        let result = std::panic::catch_unwind(|| {
+            let temp_path = Path::new("/tmp/test_panic_db.sqlite");
+            let _g = TestDbPathGuard::new(temp_path);
+            panic!("boom");
+        });
+
+        // Assert panic was caught
+        assert!(result.is_err());
+
+        // Assert env var is cleaned up after panic
+        assert!(std::env::var("TALKOS_TEST_DB_PATH").is_err());
+    }
+
+    #[test]
+    fn test_env_lock_is_exclusive() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        // Main thread acquires the global env mutex
+        // Handle poison errors gracefully
+        let _main_lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+
+        // Channel for thread B to signal when it acquires the lock
+        let (tx, rx) = mpsc::channel();
+
+        // Spawn thread B that attempts to lock the mutex
+        let handle_b = thread::spawn(move || {
+            // This will block until main thread releases the lock
+            // Handle poison errors gracefully
+            let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+            // Send message AFTER acquiring the lock
+            tx.send(()).unwrap();
+        });
+
+        // While main still holds the lock, assert recv_timeout(50ms) times out
+        // (B must NOT acquire)
+        assert!(
+            rx.recv_timeout(Duration::from_millis(50)).is_err(),
+            "Thread B should NOT acquire lock while main thread holds it"
+        );
+
+        // Drop the main lock
+        drop(_main_lock);
+
+        // Assert recv_timeout(250ms) succeeds (B must acquire after release)
+        assert!(
+            rx.recv_timeout(Duration::from_millis(250)).is_ok(),
+            "Thread B should acquire lock after main thread releases it"
+        );
+
+        // Wait for thread B to complete
+        handle_b.join().unwrap();
+    }
+
+    #[test]
+    fn test_get_db_path_defaults_when_env_unset() {
+        // Remove env var
+        std::env::remove_var("TALKOS_TEST_DB_PATH");
+
+        // Call get_db_path()
+        let db_path = get_db_path().expect("get_db_path should succeed");
+        let db_path_str = db_path.to_string_lossy().to_string();
+
+        // Assert returned path string contains .talkos/semantic_index/
+        assert!(
+            db_path_str.contains(".talkos/semantic_index"),
+            "Path should contain .talkos/semantic_index, got: {}",
+            db_path_str
+        );
+
+        // Assert it ends with the DB filename
+        assert!(
+            db_path_str.ends_with("semantic_search.sqlite"),
+            "Path should end with semantic_search.sqlite, got: {}",
+            db_path_str
+        );
+
+        // Assert it is not equal to a temp override path
+        let temp_path = "/tmp/test_override.sqlite";
+        assert_ne!(
+            db_path_str, temp_path,
+            "Default path should not equal temp override path"
+        );
     }
 }
 

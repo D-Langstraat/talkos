@@ -86,7 +86,7 @@ use talkos_core::core::skills::builtin::help::HelpSkill;
 use talkos_core::interprocess_communication::bus::IpcBus;
 use talkos_core::interprocess_communication::messages::{
     CoreToShellMessage, IpcMessage, IpcMeta, ShellToCoreMessage,
-    SearchScope, SearchOptions, SearchSource,
+    SearchScope, SearchOptions, SearchSource, SearchResult, IndexStatus,
 };
 
 use talkos_llm_ollama::OllamaClient;
@@ -865,6 +865,32 @@ mod tests {
         assert!(history.last_prune_info.is_some());
     }
 
+    // ST-0401: Tests for /search query parsing
+    #[test]
+    fn test_parse_search_query_quoted() {
+        // Test A: Quoted queries
+        assert_eq!(parse_search_query("/search \"tts backend\""), Ok("tts backend".to_string()));
+        assert_eq!(parse_search_query("/search \"some query\""), Ok("some query".to_string()));
+        assert_eq!(parse_search_query("/search \"test\""), Ok("test".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_query_unquoted() {
+        // Test A: Unquoted queries
+        assert_eq!(parse_search_query("/search tts backend"), Ok("tts backend".to_string()));
+        assert_eq!(parse_search_query("/search some query"), Ok("some query".to_string()));
+        assert_eq!(parse_search_query("/search test"), Ok("test".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_query_empty() {
+        // Test A: Empty/invalid queries
+        assert_eq!(parse_search_query("/search"), Err(()));
+        assert_eq!(parse_search_query("/search \"\""), Err(()));
+        assert_eq!(parse_search_query("/search "), Err(()));
+        assert_eq!(parse_search_query("/search   "), Err(()));
+    }
+
     #[test]
     fn test_preserve_recent_messages() {
         let config = ConversationConfig {
@@ -943,6 +969,195 @@ mod tests {
         // - explain uses snippet
         assert!(!local_result.snippet.is_empty());
         assert!(local_result.snippet.contains("TTS router"));
+    }
+
+    // ST-0402: Tests for render_search_results
+    #[test]
+    fn test_render_search_results_format() {
+        use talkos_core::interprocess_communication::messages::SearchResult;
+        use talkos_core::interprocess_communication::messages::SearchSource;
+
+        // Create 2 fake results
+        let results = vec![
+            SearchResult {
+                source: SearchSource::Code,
+                path: "src/main.rs".to_string(),
+                workspace: None,
+                start_line: 10,
+                end_line: 20,
+                score: 0.123,
+                snippet: "fn main() {".to_string(),
+            },
+            SearchResult {
+                source: SearchSource::Docs,
+                path: "docs/readme.md".to_string(),
+                workspace: None,
+                start_line: 5,
+                end_line: 15,
+                score: 0.456,
+                snippet: "This is documentation".to_string(),
+            },
+        ];
+
+        let output = render_search_results(&results);
+
+        // Assert output contains:
+        // - Header with count
+        assert!(output.contains("2 results:"));
+
+        // - 1) and 2)
+        assert!(output.contains("1)"));
+        assert!(output.contains("2)"));
+
+        // - L10-20 (line range format)
+        assert!(output.contains("L10-20"));
+        assert!(output.contains("L5-15"));
+
+        // - Score with 3 decimals
+        assert!(output.contains("0.123"));
+        assert!(output.contains("0.456"));
+    }
+
+    #[test]
+    fn test_render_search_results_snippet_single_line() {
+        use talkos_core::interprocess_communication::messages::SearchResult;
+        use talkos_core::interprocess_communication::messages::SearchSource;
+
+        // Create result with snippet containing \n
+        let results = vec![SearchResult {
+            source: SearchSource::Code,
+            path: "src/test.rs".to_string(),
+            workspace: None,
+            start_line: 1,
+            end_line: 3,
+            score: 0.789,
+            snippet: "line1\nline2\nline3".to_string(),
+        }];
+
+        let output = render_search_results(&results);
+
+        // Assert rendered output has the snippet with no newline
+        assert!(output.contains("line1 line2 line3"));
+        assert!(!output.contains("line1\nline2"));
+    }
+
+    #[test]
+    fn test_render_search_results_workspace_prefix() {
+        use talkos_core::interprocess_communication::messages::SearchResult;
+        use talkos_core::interprocess_communication::messages::SearchSource;
+
+        // Create result with workspace set
+        let results = vec![SearchResult {
+            source: SearchSource::Code,
+            path: "src/main.rs".to_string(),
+            workspace: Some("talkos-core".to_string()),
+            start_line: 1,
+            end_line: 10,
+            score: 0.999,
+            snippet: "test snippet".to_string(),
+        }];
+
+        let output = render_search_results(&results);
+
+        // Assert output contains workspace/path
+        assert!(output.contains("talkos-core/src/main.rs"));
+    }
+
+    #[test]
+    fn test_render_search_results_empty_snippet() {
+        use talkos_core::interprocess_communication::messages::SearchResult;
+        use talkos_core::interprocess_communication::messages::SearchSource;
+
+        // Create result with empty snippet
+        let results = vec![SearchResult {
+            source: SearchSource::Code,
+            path: "src/test.rs".to_string(),
+            workspace: None,
+            start_line: 1,
+            end_line: 5,
+            score: 0.500,
+            snippet: "".to_string(),
+        }];
+
+        let output = render_search_results(&results);
+
+        // Assert output contains "(no snippet)"
+        assert!(output.contains("(no snippet)"));
+    }
+
+    // ST-0402: High-signal tests from user specification
+    #[test]
+    fn test_basic_formatting_and_numbering() {
+        use talkos_core::interprocess_communication::messages::SearchResult;
+        use talkos_core::interprocess_communication::messages::SearchSource;
+
+        // Build 2 fake SearchResults
+        let results = vec![
+            SearchResult {
+                source: SearchSource::Code,
+                path: "src/main.rs".to_string(),
+                workspace: Some("talkos-core".to_string()),
+                start_line: 10,
+                end_line: 20,
+                score: 0.74219,
+                snippet: "hello".to_string(),
+            },
+            SearchResult {
+                source: SearchSource::Docs,
+                path: "docs/readme.md".to_string(),
+                workspace: None,
+                start_line: 1,
+                end_line: 3,
+                score: 0.1,
+                snippet: "world".to_string(),
+            },
+        ];
+
+        let output = render_search_results(&results);
+
+        // Assert output contains:
+        assert!(output.contains("2 results:"));
+        assert!(output.contains("1) talkos-core/src/main.rs L10-20 0.742 hello"));
+        assert!(output.contains("2) docs/readme.md L1-3 0.100 world"));
+    }
+
+    #[test]
+    fn test_snippet_single_line_and_empty_fallback() {
+        use talkos_core::interprocess_communication::messages::SearchResult;
+        use talkos_core::interprocess_communication::messages::SearchSource;
+
+        // Build 2 fake SearchResults
+        let results = vec![
+            SearchResult {
+                source: SearchSource::Code,
+                path: "src/test.rs".to_string(),
+                workspace: None,
+                start_line: 1,
+                end_line: 5,
+                score: 0.500,
+                snippet: "line1\nline2\r\nline3".to_string(),
+            },
+            SearchResult {
+                source: SearchSource::Docs,
+                path: "docs/test.md".to_string(),
+                workspace: None,
+                start_line: 1,
+                end_line: 2,
+                score: 0.300,
+                snippet: "".to_string(),
+            },
+        ];
+
+        let output = render_search_results(&results);
+
+        // Assert rendered output does not contain \n or \r in snippet text (newline replaced with spaces)
+        // The output should contain the full formatted line, so check for the snippet within it
+        assert!(output.contains("line1 line2 line3"), "Output should contain 'line1 line2 line3', got: {}", output);
+        assert!(!output.contains("line1\nline2"));
+        assert!(!output.contains("line1\r\nline2"));
+
+        // Assert second row contains (no snippet)
+        assert!(output.contains("(no snippet)"));
     }
 }
 
@@ -1036,6 +1251,120 @@ fn perform_semantic_search(query: &str) -> Result<Vec<LocalSearchResult>, Search
 
     // For now, return empty results to test the "no results" flow
     Ok(vec![])
+}
+
+/// Parse search query from command line (ST-0401)
+///
+/// Handles both quoted and unquoted queries:
+/// - /search "some query" -> "some query"
+/// - /search some query -> "some query"
+/// - /search "" or /search -> Error
+///
+/// # Arguments
+/// * `line` - The full command line (e.g., "/search \"tts backend\"")
+///
+/// # Returns
+/// Ok(query_string) if valid, Err(()) if invalid/empty
+fn parse_search_query(line: &str) -> Result<String, ()> {
+    // Trim leading/trailing whitespace
+    let trimmed = line.trim();
+
+    // Remove the /search prefix (handle both "/search " and "/search")
+    let rest = if trimmed.starts_with("/search ") {
+        trimmed.trim_start_matches("/search ").trim()
+    } else if trimmed == "/search" {
+        return Err(()); // Empty query
+    } else {
+        return Err(()); // Not a search command
+    };
+
+    if rest.is_empty() {
+        return Err(()); // Empty query
+    }
+
+    // Check if it starts with a quote
+    if rest.starts_with('"') {
+        // Find the closing quote (no escape processing in M1)
+        if let Some(end_quote_pos) = rest[1..].find('"') {
+            // end_quote_pos is relative to rest[1..], so the query is rest[1..end_quote_pos+1]
+            let query = &rest[1..end_quote_pos + 1];
+            let query = query.trim();
+            if query.is_empty() {
+                return Err(()); // Empty quoted query
+            }
+            return Ok(query.to_string());
+        } else {
+            // No closing quote found - treat as unquoted
+            let query = rest.trim();
+            if query.is_empty() {
+                return Err(());
+            }
+            return Ok(query.to_string());
+        }
+    } else {
+        // Unquoted: use the remainder as the query
+        let query = rest.trim();
+        if query.is_empty() {
+            return Err(());
+        }
+        return Ok(query.to_string());
+    }
+}
+
+/// Render search results as a formatted string (ST-0402)
+///
+/// Formats results according to ST-0402 specification:
+/// - Index (1-based numbering)
+/// - Path (workspace/path if workspace exists, else just path)
+/// - Line range (L<start>-L<end>)
+/// - Score (3 decimals)
+/// - Snippet (single-line, trimmed, or "(no snippet)" if empty)
+///
+/// # Arguments
+/// * `results` - Slice of SearchResult to render
+///
+/// # Returns
+/// Formatted string with header and numbered list
+fn render_search_results(results: &[SearchResult]) -> String {
+    if results.is_empty() {
+        return String::new();
+    }
+
+    let mut output = format!("{} results:\n", results.len());
+
+    for (i, result) in results.iter().enumerate() {
+        let idx = i + 1;
+
+        // Format line range: L<start>-<end>
+        let loc = format!("L{}-{}", result.start_line, result.end_line);
+
+        // Format score: 3 decimals
+        let score_str = format!("{:.3}", result.score);
+
+        // Format path: workspace/path if workspace exists, else just path
+        let where_str = if let Some(ref workspace) = result.workspace {
+            format!("{}/{}", workspace, result.path)
+        } else {
+            result.path.clone()
+        };
+
+        // Format snippet: single-line (replace \n with spaces), trim, or "(no snippet)" if empty
+        let snippet = if result.snippet.is_empty() {
+            "(no snippet)".to_string()
+        } else {
+            result.snippet
+                .replace("\r\n", " ")  // Replace \r\n first to avoid double spaces
+                .replace('\n', " ")
+                .replace('\r', " ")
+                .trim()
+                .to_string()
+        };
+
+        // Line format: {idx}) {where_str} {loc} {score} {snippet}
+        output.push_str(&format!("{}) {} {} {} {}\n", idx, where_str, loc, score_str, snippet));
+    }
+
+    output
 }
 
 /// Generate search suggestions based on failed query
@@ -2110,38 +2439,41 @@ let speech_pipeline = SpeechPipeline::new(
             }
 
             // ----------------------------------------------------------------
-            // Semantic Search Commands
+            // Semantic Search Commands (ST-0401)
             // ----------------------------------------------------------------
-            if cmd == "/search" || trimmed.starts_with("/search ") {
-                let rest = trimmed.trim_start_matches("/search").trim();
-
-                if rest.is_empty() {
-                    log_warn("Usage: /search \"<query>\"");
-                    continue;
-                }
-
-                // Extract query from quotes
-                let query = if rest.starts_with('"') && rest.ends_with('"') && rest.len() > 1 {
-                    &rest[1..rest.len()-1]
-                } else {
-                    rest
+            if trimmed.starts_with("/search") {
+                // Parse query (handles both quoted and unquoted)
+                let query = match parse_search_query(trimmed) {
+                    Ok(q) => q,
+                    Err(_) => {
+                        println!("Usage: /search \"<query>\"");
+                        continue;
+                    }
                 };
 
-                if query.is_empty() {
-                    log_warn("Usage: /search \"<query>\"");
-                    continue;
-                }
-
-                // ST-0102: Send semantic search request via IPC
+                // ST-0401: Send semantic search request via IPC with locked defaults
                 request_counter += 1;
                 let search_request_id = format!("search-{}", request_counter);
+
+                // ST-0401 defaults: sources = Code + Docs, workspace = None, path_prefix = None
+                let scope = SearchScope {
+                    sources: Some(vec![SearchSource::Code, SearchSource::Docs]),
+                    workspace: None,
+                    path_prefix: None,
+                };
+
+                // ST-0401 defaults: top_k = 5, min_score = 0.0
+                let options = SearchOptions {
+                    top_k: 5,
+                    min_score: Some(0.0),
+                };
 
                 let search_msg = ShellToCoreMessage::SemanticSearchRequest {
                     request_id: search_request_id.clone(),
                     conversation_id: conversation_id.clone(),
-                    query: query.to_string(),
-                    scope: SearchScope::default(),
-                    options: SearchOptions::default(),
+                    query: query.clone(),
+                    scope,
+                    options,
                     meta: Some(IpcMeta {
                         timestamp_utc: None,
                         source: Some("shell".into()),
@@ -2161,50 +2493,12 @@ let speech_pipeline = SpeechPipeline::new(
                         results,
                         ..
                     }) => {
-                        // Convert IPC SearchResult to local LocalSearchResult for caching
-                        let local_results: Vec<LocalSearchResult> = results.iter().map(|r| {
-                            LocalSearchResult {
-                                file_path: r.path.clone(),
-                                start_line: r.start_line as usize,
-                                end_line: r.end_line as usize,
-                                snippet: r.snippet.clone(),
-                                relevance: r.score,
-                                search_time_ms: 0, // Not tracked in IPC results for ST-0102
-                            }
-                        }).collect();
-
-                        // Cache results (even if empty)
-                        last_results = local_results.clone();
-
-                        if local_results.is_empty() {
-                            // ST-0001 behavior: No results found
-                            println!();
-                            println!("No matches found for: \"{}\"", query);
-                            println!();
-
-                            // Generate helpful suggestions
-                            let suggestions = generate_search_suggestions(query);
-                            if !suggestions.is_empty() {
-                                println!("Try: {}", suggestions.join(" or "));
-                            } else {
-                                println!("Try: fewer words or different terms");
-                            }
-                            println!();
+                        // ST-0401: Empty results message
+                        if results.is_empty() {
+                            println!("0 results (run /index to build the search index)");
                         } else {
-                            // Display results
-                            println!();
-                            println!("=== Search Results for: \"{}\" ===", query);
-                            println!();
-                            for (i, result) in local_results.iter().enumerate() {
-                                println!("[{}] {}:{}", i + 1, result.file_path, result.start_line);
-                                println!("    {}", result.snippet);
-                                println!("    Relevance: {:.2}", result.relevance);
-                                println!();
-                            }
-                            println!("============================================");
-                            println!();
-                            println!("Found {} results", local_results.len());
-                            println!();
+                            // ST-0402: Display ranked results cleanly
+                            print!("{}", render_search_results(&results));
                         }
                     }
                     IpcMessage::CoreToShell(CoreToShellMessage::Error { message, .. }) => {
@@ -2217,87 +2511,90 @@ let speech_pipeline = SpeechPipeline::new(
                 continue;
             }
 
-            if cmd == "/index" {
-                let subcommand = if parts.len() > 1 { parts[1] } else { "build" };
+            // ----------------------------------------------------------------
+            // Index Commands (ST-0403)
+            // ----------------------------------------------------------------
+            if cmd == "/index" || (trimmed.starts_with("/index ") && parts.len() == 2 && (parts[1] == "build" || parts[1] == "rebuild")) {
+                // ST-0403: Send semantic index request via IPC
+                request_counter += 1;
+                let index_request_id = format!("index-{}", request_counter);
 
-                match subcommand {
-                    "build" | "rebuild" => {
-                        println!();
-                        println!("Building semantic search index...");
-                        println!("(This may take a minute depending on repo size)");
-                        println!();
+                println!("Indexing...");
 
-                        use talkos_core::core::semantic_search::{SemanticSearchService, indexer::find_repo_root};
+                let index_msg = ShellToCoreMessage::SemanticIndexRequest {
+                    request_id: index_request_id.clone(),
+                    conversation_id: conversation_id.clone(),
+                    meta: Some(IpcMeta {
+                        timestamp_utc: None,
+                        source: Some("shell".into()),
+                        input_mode: Some("text".into()),
+                        device: None,
+                        locale: None,
+                    }),
+                };
 
-                        let repo_root = match find_repo_root() {
-                            Ok(root) => root,
-                            Err(e) => {
-                                log_error(&format!("Failed to find repo root: {}", e));
-                                continue;
+                let wrapped = IpcMessage::ShellToCore(index_msg);
+                log_debug(&format!("Shell -> Core: SemanticIndexRequest for request_id={}", index_request_id));
+
+                let response = bus.process_ipc_message(wrapped, &router);
+
+                match response {
+                    IpcMessage::CoreToShell(CoreToShellMessage::SemanticIndexResults {
+                        request_id: resp_request_id,
+                        status,
+                        files_indexed,
+                        chunks_written,
+                        vectors_written,
+                        duration_ms,
+                        ..
+                    }) => {
+                        assert_eq!(resp_request_id, index_request_id); // Sanity check
+
+                        match status {
+                            IndexStatus::Ok => {
+                                // ST-0403: Print compact summary
+                                println!("Index complete: files={} chunks={} vectors={} time={}ms",
+                                    files_indexed, chunks_written, vectors_written, duration_ms);
                             }
-                        };
-
-                        let service = SemanticSearchService::new();
-                        match service.build_index(&repo_root) {
-                            Ok(summary) => {
-                                println!();
-                                println!("Index built at: .talkos/semantic_index/semantic_search.sqlite");
-                                println!("Files discovered: {}", summary.files_discovered);
-                                println!("Files processed (changed/new): {}", summary.files_processed);
-                                println!("Files skipped unchanged: {}", summary.files_skipped_unchanged);
-                                println!("Files skipped: {}", summary.files_skipped);
-                                println!("Files removed (cleaned): {}", summary.files_removed);
-                                println!("Chunks generated: {}", summary.chunks_generated);
-                                println!("Chunks upserted: {}", summary.chunks_upserted);
-                                println!("Chunks deleted (stale): {}", summary.chunks_deleted_stale);
-                                println!("Vectors upserted: {}", summary.vectors_upserted);
-
-                                if !summary.skip_reasons.is_empty() {
-                                    println!();
-                                    let mut reasons: Vec<_> = summary.skip_reasons.iter().collect();
-                                    reasons.sort_by_key(|(reason, _)| *reason);
-                                    for (reason, count) in reasons {
-                                        println!("skip: {} ({})", reason, count);
-                                    }
-                                }
-                                println!();
-                            }
-                            Err(e) => {
-                                log_error(&format!("Index build failed: {}", e));
+                            IndexStatus::Err(error_msg) => {
+                                // ST-0403: Print error
+                                println!("Index failed: {}", error_msg);
                             }
                         }
                     }
-                    "status" | "stats" => {
-                        use talkos_core::core::semantic_search::database;
-
-                        match database::open_database() {
-                            Ok(conn) => {
-                                match (database::count_chunks(&conn), database::count_vectors(&conn)) {
-                                    (Ok(chunks), Ok(vectors)) => {
-                                        println!();
-                                        println!("=== Search Index Status ===");
-                                        println!("Status: ✓ Available");
-                                        println!("Chunks: {}", chunks);
-                                        println!("Vectors: {}", vectors);
-                                        println!("===========================");
-                                        println!();
-                                    }
-                                    _ => {
-                                        println!();
-                                        println!("Status: ⚠ Error reading index");
-                                        println!();
-                                    }
-                                }
-                            }
-                            Err(_) => {
-                                println!();
-                                println!("No semantic index found. Run /index to build it.");
-                                println!();
-                            }
-                        }
+                    IpcMessage::CoreToShell(CoreToShellMessage::Error { message, .. }) => {
+                        log_error(&format!("Index failed: {}", message));
                     }
                     _ => {
-                        log_warn("Usage: /index [build|rebuild|status|stats]");
+                        log_error("Unexpected response from Core for semantic index");
+                    }
+                }
+                continue;
+            }
+
+            // Legacy /index status/stats subcommands (kept for backward compatibility)
+            if cmd == "/index" && parts.len() > 1 && (parts[1] == "status" || parts[1] == "stats") {
+                use talkos_core::core::semantic_search::database;
+
+                match database::open_database() {
+                    Ok(conn) => {
+                        match (database::count_chunks(&conn), database::count_vectors(&conn)) {
+                            (Ok(chunks), Ok(vectors)) => {
+                                println!();
+                                println!("=== Index Statistics ===");
+                                println!("Chunks: {}", chunks);
+                                println!("Vectors: {}", vectors);
+                                println!("========================");
+                                println!();
+                            }
+                            _ => {
+                                log_error("Failed to read index statistics");
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        println!("No semantic index found. Run /index to build it.");
+                        println!();
                     }
                 }
                 continue;

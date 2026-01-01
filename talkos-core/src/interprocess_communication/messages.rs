@@ -272,6 +272,13 @@ pub enum ShellToCoreMessage {
         options: SearchOptions,
         meta: Option<IpcMeta>,
     },
+
+    /// Request to build or update the semantic search index (ST-0403).
+    SemanticIndexRequest {
+        request_id: RequestId,
+        conversation_id: ConversationId,
+        meta: Option<IpcMeta>,
+    },
 }
 
 /// Messages sent **from** TalkOS Core back to the Shell.
@@ -371,6 +378,27 @@ pub enum CoreToShellMessage {
         results: Vec<SearchResult>,
         meta: Option<IpcMeta>,
     },
+
+    /// Results from building or updating the semantic search index (ST-0403).
+    SemanticIndexResults {
+        request_id: RequestId,
+        conversation_id: ConversationId,
+        status: IndexStatus,
+        files_indexed: usize,
+        chunks_written: usize,
+        vectors_written: usize,
+        duration_ms: u64,
+        meta: Option<IpcMeta>,
+    },
+}
+
+/// Status of an indexing operation (ST-0403).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum IndexStatus {
+    /// Indexing completed successfully.
+    Ok,
+    /// Indexing failed with an error message.
+    Err(String),
 }
 
 /// Messages Core sends to the Python skills runtime.
