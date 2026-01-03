@@ -9,7 +9,7 @@
 //
 // Responsibilities:
 //   - Translate LlmRequest into Ollama's /api/generate JSON payload.
-//   - Perform a blocking HTTP POST to http://localhost:11435.
+//   - Perform a blocking HTTP POST to http://localhost:11434.
 //   - Parse the JSON response into LlmResponse.
 //   - Map network and protocol failures into LlmError.
 //
@@ -32,12 +32,12 @@ use talkos_core::core::ai_router::{LlmClient, LlmError, LlmRequest, LlmResponse}
 
 /// Configuration and HTTP client for talking to a local Ollama instance.
 ///
-/// By default, Ollama listens on http://localhost:11435, but a custom
+/// By default, Ollama listens on http://localhost:11434, but a custom
 /// endpoint can be provided if needed (for example when running inside a
 /// container or behind a reverse proxy).
 pub struct OllamaClient {
     /// Base URL for the Ollama server, for example:
-    ///   "http://localhost:11435"
+    ///   "http://localhost:11434"
     endpoint: String,
 
     /// Default model name to use when LlmRequest::model is None.
@@ -65,7 +65,7 @@ impl OllamaClient {
     ///
     pub fn new(default_model: impl Into<String>) -> Self {
         Self::with_endpoint(
-            "http://localhost:11435",
+            "http://localhost:11434",
             default_model,
             256,
             0.0,
