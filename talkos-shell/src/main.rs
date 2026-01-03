@@ -1341,12 +1341,8 @@ fn render_search_results(results: &[SearchResult]) -> String {
         // Format score: 3 decimals
         let score_str = format!("{:.3}", result.score);
 
-        // Format path: workspace/path if workspace exists, else just path
-        let where_str = if let Some(ref workspace) = result.workspace {
-            format!("{}/{}", workspace, result.path)
-        } else {
-            result.path.clone()
-        };
+        // Use repository-relative path directly (shell runs from repo root)
+        let where_str = result.path.clone();
 
         // Format snippet: single-line (replace \n with spaces), trim, or "(no snippet)" if empty
         let snippet = if result.snippet.is_empty() {
@@ -1478,12 +1474,8 @@ fn show_expanded_snippet(result: &SearchResult) -> Result<String, std::io::Error
     use std::fs::File;
     use std::io::{BufRead, BufReader};
 
-    // Build file path: workspace/path if workspace exists, else just path
-    let file_path = if let Some(ref workspace) = result.workspace {
-        format!("{}/{}", workspace, result.path)
-    } else {
-        result.path.clone()
-    };
+    // Use repository-relative path directly (shell runs from repo root)
+    let file_path = result.path.clone();
 
     let file = File::open(&file_path)?;
     let reader = BufReader::new(file);
@@ -1520,12 +1512,8 @@ fn show_expanded_snippet(result: &SearchResult) -> Result<String, std::io::Error
 ///
 /// M1 Implementation: Makes a single LLM request without affecting conversation history
 fn explain_snippet(result: &SearchResult, llm_client: &dyn LlmClient) -> Result<String, String> {
-    // Build file path: workspace/path if workspace exists, else just path
-    let file_path = if let Some(ref workspace) = result.workspace {
-        format!("{}/{}", workspace, result.path)
-    } else {
-        result.path.clone()
-    };
+    // Use repository-relative path directly for display
+    let file_path = result.path.clone();
 
     // Build a grounded prompt
     let prompt = format!(
@@ -2843,12 +2831,8 @@ let speech_pipeline = SpeechPipeline::new(
                         let idx = n - 1;
                         let result = &cache.results[idx];
 
-                        // Build file path for display
-                        let file_path = if let Some(ref workspace) = result.workspace {
-                            format!("{}/{}", workspace, result.path)
-                        } else {
-                            result.path.clone()
-                        };
+                        // Use repository-relative path directly (shell runs from repo root)
+                        let file_path = result.path.clone();
 
                         // Execute the command
                         match cmd_word.as_str() {
