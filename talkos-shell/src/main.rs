@@ -866,30 +866,67 @@ mod tests {
         assert!(history.last_prune_info.is_some());
     }
 
-    // ST-0401: Tests for /search query parsing
+    // ST-0601: Tests for /search parsing with scopes
     #[test]
-    fn test_parse_search_query_quoted() {
-        // Test A: Quoted queries
-        assert_eq!(parse_search_query("/search \"tts backend\""), Ok("tts backend".to_string()));
-        assert_eq!(parse_search_query("/search \"some query\""), Ok("some query".to_string()));
-        assert_eq!(parse_search_query("/search \"test\""), Ok("test".to_string()));
+    fn test_parse_search_docs_only() {
+        let parsed = parse_search_command("/search docs:\"tts backend\"").unwrap();
+        assert_eq!(parsed.query, "tts backend");
+        assert_eq!(parsed.sources, Some(vec![SearchSource::Docs]));
     }
 
     #[test]
-    fn test_parse_search_query_unquoted() {
-        // Test A: Unquoted queries
-        assert_eq!(parse_search_query("/search tts backend"), Ok("tts backend".to_string()));
-        assert_eq!(parse_search_query("/search some query"), Ok("some query".to_string()));
-        assert_eq!(parse_search_query("/search test"), Ok("test".to_string()));
+    fn test_parse_search_code_only() {
+        let parsed = parse_search_command("/search code:\"repo_root\"").unwrap();
+        assert_eq!(parsed.query, "repo_root");
+        assert_eq!(parsed.sources, Some(vec![SearchSource::Code]));
     }
 
     #[test]
-    fn test_parse_search_query_empty() {
-        // Test A: Empty/invalid queries
-        assert_eq!(parse_search_query("/search"), Err(()));
-        assert_eq!(parse_search_query("/search \"\""), Err(()));
-        assert_eq!(parse_search_query("/search "), Err(()));
-        assert_eq!(parse_search_query("/search   "), Err(()));
+    fn test_parse_search_multi_source() {
+        let parsed = parse_search_command("/search code+docs:\"search\"").unwrap();
+        let sources = parsed.sources.unwrap();
+        assert_eq!(sources.len(), 2);
+        assert!(sources.contains(&SearchSource::Code));
+        assert!(sources.contains(&SearchSource::Docs));
+    }
+
+    #[test]
+    fn test_parse_search_default_scope() {
+        let parsed = parse_search_command("/search \"query\"").unwrap();
+        assert_eq!(parsed.query, "query");
+        assert_eq!(parsed.sources, None);
+    }
+
+    #[test]
+    fn test_parse_search_case_insensitive() {
+        let parsed = parse_search_command("/search DOCS:\"query\"").unwrap();
+        assert_eq!(parsed.sources, Some(vec![SearchSource::Docs]));
+    }
+
+    #[test]
+    fn test_parse_search_invalid_source() {
+        let result = parse_search_command("/search unknown:\"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_lowercase().contains("invalid source"));
+    }
+
+    #[test]
+    fn test_parse_search_empty_query() {
+        assert!(parse_search_command("/search docs:").is_err());
+        assert!(parse_search_command("/search docs:\"\"").is_err());
+    }
+
+    #[test]
+    fn test_parse_search_dedup_and_order() {
+        let parsed = parse_search_command("/search docs+code+docs:\"q\"").unwrap();
+        let sources = parsed.sources.unwrap();
+        assert_eq!(sources, vec![SearchSource::Docs, SearchSource::Code]);
+    }
+
+    #[test]
+    fn test_parse_search_whitespace_and_unclosed_quote_error() {
+        let err = parse_search_command("/search  code + docs :\"q").unwrap_err();
+        assert!(err.to_lowercase().contains("quote"));
     }
 
     #[test]
@@ -1254,62 +1291,114 @@ fn perform_semantic_search(query: &str) -> Result<Vec<LocalSearchResult>, Search
     Ok(vec![])
 }
 
-/// Parse search query from command line (ST-0401)
+/// Parsed search query with optional scope filter (ST-0601)
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedSearchQuery {
+    query: String,
+    sources: Option<Vec<SearchSource>>,
+}
+
+/// Parse `/search` command into query text + optional sources.
 ///
-/// Handles both quoted and unquoted queries:
-/// - /search "some query" -> "some query"
-/// - /search some query -> "some query"
-/// - /search "" or /search -> Error
-///
-/// # Arguments
-/// * `line` - The full command line (e.g., "/search \"tts backend\"")
-///
-/// # Returns
-/// Ok(query_string) if valid, Err(()) if invalid/empty
-fn parse_search_query(line: &str) -> Result<String, ()> {
-    // Trim leading/trailing whitespace
+/// Supports:
+/// - `/search docs:"query text"` → sources=[Docs], query="query text"
+/// - `/search code+docs:"query"` → sources=[Code, Docs], query="query"
+/// - `/search "query"` → sources=None (defaults applied later)
+/// - `/search query` → sources=None
+fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
     let trimmed = line.trim();
+    if !trimmed.starts_with("/search") {
+        return Err("not a search command".to_string());
+    }
 
-    // Remove the /search prefix (handle both "/search " and "/search")
-    let rest = if trimmed.starts_with("/search ") {
-        trimmed.trim_start_matches("/search ").trim()
-    } else if trimmed == "/search" {
-        return Err(()); // Empty query
-    } else {
-        return Err(()); // Not a search command
-    };
-
+    let rest = trimmed.trim_start_matches("/search").trim_start();
     if rest.is_empty() {
-        return Err(()); // Empty query
+        return Err("empty search query".to_string());
     }
 
-    // Check if it starts with a quote
-    if rest.starts_with('"') {
-        // Find the closing quote (no escape processing in M1)
-        if let Some(end_quote_pos) = rest[1..].find('"') {
-            // end_quote_pos is relative to rest[1..], so the query is rest[1..end_quote_pos+1]
-            let query = &rest[1..end_quote_pos + 1];
-            let query = query.trim();
-            if query.is_empty() {
-                return Err(()); // Empty quoted query
+    // Helper to parse the query text (quoted or unquoted)
+    fn parse_query_text(raw: &str) -> Result<String, String> {
+        let candidate = raw.trim();
+        if candidate.is_empty() {
+            return Err("empty search query".to_string());
+        }
+
+        if candidate.starts_with('"') {
+            if let Some(end) = candidate[1..].find('"') {
+                let inner = candidate[1..1 + end].trim();
+                if inner.is_empty() {
+                    return Err("empty search query".to_string());
+                }
+                Ok(inner.to_string())
+            } else {
+                Err("unclosed quote in search query".to_string())
             }
-            return Ok(query.to_string());
         } else {
-            // No closing quote found - treat as unquoted
-            let query = rest.trim();
-            if query.is_empty() {
-                return Err(());
+            // Reject unquoted queries that include ':' to avoid scope ambiguity
+            if candidate.contains(':') {
+                return Err("colon in query requires quotes (e.g., /search docs:\"path:src\")".to_string());
             }
-            return Ok(query.to_string());
+            Ok(candidate.to_string())
         }
-    } else {
-        // Unquoted: use the remainder as the query
-        let query = rest.trim();
-        if query.is_empty() {
-            return Err(());
-        }
-        return Ok(query.to_string());
     }
+
+    // Helper to parse scope prefix into sources vector
+    fn parse_scope_prefix(prefix: &str) -> Result<Vec<SearchSource>, String> {
+        if prefix.is_empty() {
+            return Err("missing source scope before ':'".to_string());
+        }
+
+        let mut sources: Vec<SearchSource> = Vec::new();
+
+        for token in prefix.split('+') {
+            let name = token.trim();
+            if name.is_empty() {
+                return Err("invalid source scope syntax".to_string());
+            }
+
+            let source = match name.to_ascii_lowercase().as_str() {
+                "code" => SearchSource::Code,
+                "docs" => SearchSource::Docs,
+                "logs" => return Err("source \"logs\" is not supported yet (coming in M5)".to_string()),
+                "history" => return Err("source \"history\" is not supported yet (coming in M5)".to_string()),
+                other => return Err(format!("invalid source \"{}\"", other)),
+            };
+
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+        }
+
+        if sources.is_empty() {
+            return Err("no valid sources provided".to_string());
+        }
+
+        Ok(sources)
+    }
+
+    // If the rest starts with a quote, there is no scope prefix.
+    if rest.starts_with('"') {
+        let query = parse_query_text(rest)?;
+        return Ok(ParsedSearchQuery { query, sources: None });
+    }
+
+    // Attempt to split on the first ':' to detect a scope prefix.
+    if let Some(colon_idx) = rest.find(':') {
+        let (prefix, query_part) = rest.split_at(colon_idx);
+        let query_part = query_part.trim_start_matches(':').trim_start();
+
+        let sources = parse_scope_prefix(prefix.trim())?;
+        let query = parse_query_text(query_part)?;
+
+        return Ok(ParsedSearchQuery {
+            query,
+            sources: Some(sources),
+        });
+    }
+
+    // No scope prefix: treat entire remainder as query
+    let query = parse_query_text(rest)?;
+    Ok(ParsedSearchQuery { query, sources: None })
 }
 
 /// Render search results as a formatted string (ST-0402)
@@ -1342,6 +1431,14 @@ fn render_search_results(results: &[SearchResult]) -> String {
         // Format score: 3 decimals
         let score_str = format!("{:.3}", result.score);
 
+        // Source tag for visibility
+        let source_tag = match result.source {
+            SearchSource::Code => "[Code]",
+            SearchSource::Docs => "[Docs]",
+            SearchSource::Logs => "[Logs]",
+            SearchSource::History => "[History]",
+        };
+
         // Use repository-relative path directly (shell runs from repo root)
         let where_str = result.path.clone();
 
@@ -1358,7 +1455,10 @@ fn render_search_results(results: &[SearchResult]) -> String {
         };
 
         // Line format: {idx}) {where_str} {loc} {score} {snippet}
-        output.push_str(&format!("{}) {} {} {} {}\n", idx, where_str, loc, score_str, snippet));
+        output.push_str(&format!(
+            "{}) {} {} {} {} {}\n",
+            idx, source_tag, where_str, loc, score_str, snippet
+        ));
     }
 
     output
@@ -2449,11 +2549,13 @@ let speech_pipeline = SpeechPipeline::new(
             // Semantic Search Commands (ST-0401)
             // ----------------------------------------------------------------
             if trimmed.starts_with("/search") {
-                // Parse query (handles both quoted and unquoted)
-                let query = match parse_search_query(trimmed) {
+                // ST-0601: Parse query with optional scope filter
+                let parsed = match parse_search_command(trimmed) {
                     Ok(q) => q,
-                    Err(_) => {
-                        println!("No cached search. Run /search with your query");
+                    Err(msg) => {
+                        println!("Invalid search query: {}", msg);
+                        println!("Syntax: /search [source:]\"query\"");
+                        println!("Sources: code, docs (default: code+docs). logs/history coming in M5");
                         continue;
                     }
                 };
@@ -2462,12 +2564,35 @@ let speech_pipeline = SpeechPipeline::new(
                 request_counter += 1;
                 let search_request_id = format!("search-{}", request_counter);
 
-                // ST-0401 defaults: sources = Code + Docs, workspace = None, path_prefix = None
+                // ST-0601: Use parsed sources or default to Code + Docs, workspace = None, path_prefix = None
+                let defaulted_scope = parsed.sources.is_none();
+                let sources = parsed
+                    .sources
+                    .unwrap_or_else(|| vec![SearchSource::Code, SearchSource::Docs]);
                 let scope = SearchScope {
-                    sources: Some(vec![SearchSource::Code, SearchSource::Docs]),
+                    sources: Some(sources.clone()),
                     workspace: None,
                     path_prefix: None,
                 };
+
+                // Surface scope and query to the user
+                let source_labels: Vec<&str> = sources
+                    .iter()
+                    .map(|s| match s {
+                        SearchSource::Code => "Code",
+                        SearchSource::Docs => "Docs",
+                        SearchSource::Logs => "Logs",
+                        SearchSource::History => "History",
+                    })
+                    .collect();
+                if defaulted_scope {
+                    log_debug("Defaulting search scope to Code + Docs");
+                }
+                println!(
+                    "Searching [{}] for \"{}\"...",
+                    source_labels.join(" + "),
+                    parsed.query
+                );
 
                 // ST-0401 defaults: top_k = 5, min_score = 0.0
                 let options = SearchOptions {
@@ -2478,7 +2603,7 @@ let speech_pipeline = SpeechPipeline::new(
                 let search_msg = ShellToCoreMessage::SemanticSearchRequest {
                     request_id: search_request_id.clone(),
                     conversation_id: conversation_id.clone(),
-                    query: query.clone(),
+                    query: parsed.query.clone(),
                     scope,
                     options,
                     meta: Some(IpcMeta {
@@ -2491,7 +2616,10 @@ let speech_pipeline = SpeechPipeline::new(
                 };
 
                 let wrapped = IpcMessage::ShellToCore(search_msg);
-                log_debug(&format!("Shell -> Core: SemanticSearchRequest for \"{}\"", query));
+                log_debug(&format!(
+                    "Shell -> Core: SemanticSearchRequest for \"{}\" with sources {:?}",
+                    parsed.query, sources
+                ));
 
                 let response = bus.process_ipc_message(wrapped, &router);
 
@@ -2502,7 +2630,7 @@ let speech_pipeline = SpeechPipeline::new(
                     }) => {
                         // ST-0501: Update cache after successful response (including 0 results)
                         last_search_cache = Some(LastSearchCache {
-                            query: query.clone(),
+                            query: parsed.query.clone(),
                             results: results.clone(),
                         });
 
