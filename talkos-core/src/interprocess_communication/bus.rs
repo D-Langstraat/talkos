@@ -32,6 +32,7 @@ use std::sync::Arc;
 
 use crate::core::inference_router::InferenceRouter;
 use crate::core::semantic_search::SemanticSearchService;
+use crate::core::fs::repo_root::repo_root;
 use crate::interprocess_communication::codec;
 use crate::interprocess_communication::messages::{
     CoreToShellMessage, IpcMessage, IpcMeta, IndexStatus, LogLevel, MemoryOp, ShellToCoreMessage,
@@ -489,10 +490,9 @@ impl IpcBus {
                 // Route to SemanticSearchService::build_index with panic protection
                 let start_time = std::time::Instant::now();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    // Get repo root (default to current directory for now)
-                    let repo_root = std::env::current_dir()
-                        .unwrap_or_else(|_| std::path::PathBuf::from("."));
-                    self.semantic_search.build_index(&repo_root)
+                    // ST-0595: Use centralized repo_root resolution
+                    let repo_root_path = repo_root();
+                    self.semantic_search.build_index(&repo_root_path)
                 }));
 
                 let (status, files_indexed, chunks_written, vectors_written) = match result {
@@ -1168,7 +1168,7 @@ mod tests {
     fn test_m1_acceptance_repo_docs_search() {
         use tempfile::TempDir;
         use crate::core::semantic_search::SemanticSearchService;
-        use crate::core::semantic_search::indexer::find_repo_root;
+        use crate::core::fs::repo_root::repo_root;
 
         // Step 1: Create temp directory for index DB
         let temp_dir = TempDir::new().expect("Failed to create temp directory");
@@ -1180,12 +1180,12 @@ mod tests {
         use crate::core::semantic_search::database::tests::TestDbPathGuard;
         let _guard = TestDbPathGuard::new(&temp_db_path);
 
-        // Step 2: Run indexing at the start of the test
-        let repo_root = find_repo_root().expect("Failed to find repo root");
+        // Step 2: Run indexing at the start of the test (ST-0595: use centralized repo_root)
+        let repo_root_path = repo_root();
         let service = SemanticSearchService::new();
 
         let index_start = std::time::Instant::now();
-        let index_result = service.build_index(&repo_root);
+        let index_result = service.build_index(&repo_root_path);
         let index_duration_ms = index_start.elapsed().as_millis() as u64;
 
         // Assert indexing succeeded

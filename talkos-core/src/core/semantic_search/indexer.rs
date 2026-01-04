@@ -20,6 +20,7 @@
 use std::path::{Path, PathBuf};
 use std::fs;
 use crate::interprocess_communication::messages::SearchSource;
+use crate::core::fs::repo_root::repo_root;
 
 // ============================================================================
 // Constants (MVP Defaults)
@@ -217,8 +218,8 @@ pub fn get_index_dir(repo_root: &Path) -> PathBuf {
 /// Returns deterministically sorted list of files with metadata, plus skip statistics.
 /// Same roots + same rules => same file list (deterministic).
 pub fn walk_index_roots(config: &IndexConfig) -> Result<FileWalkResult, String> {
-    // Find repository root
-    let repo_root = find_repo_root()?;
+    // ST-0595: Use centralized repo_root with caching and env override
+    let repo_root_path = repo_root();
 
     let mut files_to_index = Vec::new();
     let mut skip_stats = SkipStats::default();
@@ -226,7 +227,7 @@ pub fn walk_index_roots(config: &IndexConfig) -> Result<FileWalkResult, String> 
 
     // Walk each root
     for root in &config.roots {
-        let root_path = repo_root.join(root);
+        let root_path = repo_root_path.join(root);
 
         if !root_path.exists() {
             eprintln!("[WARN] Root does not exist: {}", root_path.display());
@@ -249,7 +250,7 @@ pub fn walk_index_roots(config: &IndexConfig) -> Result<FileWalkResult, String> 
 
         walk_directory(
             &root_path,
-            &repo_root,
+            &repo_root_path,
             &workspace,
             config,
             &mut files_to_index,
@@ -285,7 +286,7 @@ pub fn walk_index_roots(config: &IndexConfig) -> Result<FileWalkResult, String> 
     Ok(FileWalkResult {
         files_to_index,
         skip_stats,
-        repo_root,
+        repo_root: repo_root_path,
         roots_scanned,
     })
 }

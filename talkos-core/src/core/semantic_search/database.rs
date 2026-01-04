@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use blake3;
 use rusqlite::{params, Connection, OptionalExtension, Result as SqlResult};
 
-use crate::core::semantic_search::indexer::find_repo_root;
+use crate::core::fs::repo_root::repo_root;
 use crate::interprocess_communication::messages::SearchSource;
 
 // ============================================================================
@@ -93,8 +93,9 @@ pub fn get_db_path() -> Result<PathBuf, DatabaseError> {
         return Ok(path);
     }
 
-    let repo_root = find_repo_root().map_err(|e| DatabaseError::RepoRootNotFound(e))?;
-    let index_dir = repo_root.join(".talkos").join("semantic_index");
+    // ST-0595: Use centralized repo_root with caching and env override
+    let repo_root_path = repo_root();
+    let index_dir = repo_root_path.join(".talkos").join("semantic_index");
 
     // Ensure directory exists
     if !index_dir.exists() {

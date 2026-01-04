@@ -474,10 +474,11 @@ mod tests {
     fn test_chunk_real_file() {
         // Test with a real file from the codebase (ST-0203 DoD)
         // Use talkos-core/src/core/tts/router.rs which has ~301 lines
-        use crate::core::semantic_search::indexer::{find_repo_root, walk_index_roots, IndexConfig};
+        use crate::core::semantic_search::indexer::{walk_index_roots, IndexConfig};
+        use crate::core::fs::repo_root::repo_root;
 
-        let repo_root = find_repo_root().expect("Should find repo root");
-        let test_file_path = repo_root.join("talkos-core/src/core/tts/router.rs");
+        let repo_root_path = repo_root();
+        let test_file_path = repo_root_path.join("talkos-core/src/core/tts/router.rs");
 
         if !test_file_path.exists() {
             eprintln!("Skipping test: {} does not exist", test_file_path.display());
