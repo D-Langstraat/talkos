@@ -21,6 +21,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
+use crate::core::fs::repo_root::repo_root;
 
 use whisper_rs::{WhisperContext, WhisperContextParameters, FullParams, SamplingStrategy};
 use rubato::{
@@ -58,7 +59,7 @@ pub struct WhisperConfig {
 impl Default for WhisperConfig {
     fn default() -> Self {
         Self {
-            model_path: PathBuf::from("models/whisper/ggml-base.en.bin"),
+            model_path: repo_root().join("models/whisper/ggml-base.en.bin"),
             language: Some("en".to_string()),
             use_gpu: true,
             n_threads: 4,

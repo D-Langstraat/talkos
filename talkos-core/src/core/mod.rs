@@ -151,6 +151,14 @@ pub mod prompt_builder;
 //   - Vector similarity search (future)
 pub mod semantic_search;
 
+// ----------------------------------------------------------------------------
+// Filesystem Utilities
+// ----------------------------------------------------------------------------
+// Provides filesystem-related utilities for TalkOS Core, including:
+//   - Repository root discovery and path resolution
+//   - Safe path joining with security checks
+pub mod fs;
+
 // ============================================================================
 // END OF FILE
 // ============================================================================

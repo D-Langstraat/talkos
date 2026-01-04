@@ -93,6 +93,7 @@ use talkos_llm_ollama::OllamaClient;
 
 use talkos_core::core::characters::{CharacterRegistry, CharacterSettings};
 use talkos_core::core::prompt_builder::PromptBuilder;
+use talkos_core::{repo_root, resolve_repo_path};
 
 /// A single message in conversation history
 ///
@@ -1474,10 +1475,11 @@ fn show_expanded_snippet(result: &SearchResult) -> Result<String, std::io::Error
     use std::fs::File;
     use std::io::{BufRead, BufReader};
 
-    // Use repository-relative path directly (shell runs from repo root)
-    let file_path = result.path.clone();
+    // Resolve repository-relative path to absolute path
+    let abs_path = resolve_repo_path(result.workspace.as_deref(), &result.path)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("Invalid path: {}", e)))?;
 
-    let file = File::open(&file_path)?;
+    let file = File::open(&abs_path)?;
     let reader = BufReader::new(file);
 
     // Calculate context window (10 lines before/after)
@@ -1844,22 +1846,19 @@ fn main() {
     }
 
     // Initialize Local TTS Backend (Piper - always available)
-    // Use cross-platform relative paths (works from project root)
+    // Use repo-root-based absolute paths so shell can run from any directory
     #[cfg(target_os = "windows")]
-    let piper_exe = "models/piper/piper.exe";
+    let piper_exe = repo_root().join("models/piper/piper.exe");
     #[cfg(not(target_os = "windows"))]
-    let piper_exe = "models/piper/piper";
-    let piper_model = "models/piper/en_US-lessac-low.onnx";
-    let piper_backend = Arc::new(talkos_core::core::tts::PiperTtsBackend::new(
-        piper_exe,
-        piper_model,
-    )) as Arc<dyn talkos_core::core::tts::TtsBackend>;
+    let piper_exe = repo_root().join("models/piper/piper");
+    let piper_model = repo_root().join("models/piper/en_US-lessac-low.onnx");
+    let piper_backend = Arc::new(PiperTtsBackend::new(&piper_exe, &piper_model)) as Arc<dyn TtsBackend>;
 
     // Initialize Cloud TTS Backend (OpenAI - conditional)
     let cloud_backend: Option<Arc<dyn talkos_core::core::tts::TtsBackend>> =
         if let Some(api_key) = &voice_config.openai_api_key {
             if !voice_config.privacy_never_send_to_cloud {
-                Some(Arc::new(talkos_core::core::tts::OpenAiTtsBackend::new(
+                Some(Arc::new(OpenAiTtsBackend::new(
                     api_key.clone(),
                     voice_config.openai_model.clone(),
                     voice_config.openai_voice.clone(),
@@ -1877,7 +1876,7 @@ fn main() {
         };
 
     // Create VoiceRouter (smart backend selector)
-    let tts = Arc::new(talkos_core::core::tts::VoiceRouter::new(
+    let tts = Arc::new(VoiceRouter::new(
         voice_config,
         piper_backend,
         cloud_backend,
@@ -1908,8 +1907,10 @@ let audio_backend = CpalAudioBackend::new(audio_config)
 
 // Initialize Whisper STT backend
 let whisper_backend = WhisperSTTBackend::with_defaults();
-whisper_backend.initialize()
-    .expect("Failed to initialize Whisper (check whisper-models/ggml-base.en.bin)");
+whisper_backend.initialize().unwrap_or_else(|e| {
+    let model_path = repo_root().join("models/whisper/ggml-base.en.bin");
+    panic!("Failed to initialize Whisper (check {}): {:?}", model_path.display(), e);
+});
 
 let speech_pipeline = SpeechPipeline::new(
     audio_backend,
@@ -2837,10 +2838,19 @@ let speech_pipeline = SpeechPipeline::new(
                         // Execute the command
                         match cmd_word.as_str() {
                             "open" => {
-                                println!();
-                                println!("VS Code: code -g {}:{}", file_path, result.start_line);
-                                println!("Nano:    nano +{} {}", result.start_line, file_path);
-                                println!();
+                                // ST-0590: open must output absolute paths
+                                match resolve_repo_path(result.workspace.as_deref(), &result.path) {
+                                    Ok(abs_path) => {
+                                        let abs_path_str = abs_path.display().to_string();
+                                        println!();
+                                        println!("VS Code: code -g {}:{}", abs_path_str, result.start_line);
+                                        println!("Nano:    nano +{} {}", result.start_line, abs_path_str);
+                                        println!();
+                                    }
+                                    Err(e) => {
+                                        log_error(&format!("Invalid path: {}", e));
+                                    }
+                                }
                             }
                             "show" => {
                                 match show_expanded_snippet(result) {

@@ -114,6 +114,14 @@ pub mod util;
 
 
 // ============================================================================
+// PUBLIC API RE-EXPORTS
+// ============================================================================
+// Re-export commonly used types and functions for convenience.
+
+// Repository root path resolution (ST-0595)
+pub use core::fs::repo_root::{repo_root, resolve_repo_path, RepoPathError};
+
+// ============================================================================
 // END OF TALKOS CORE LIBRARY ENTRY
 // ============================================================================
 //
@@ -124,5 +132,6 @@ pub mod util;
 // Any crate that depends on talkos-core can now write:
 //
 //     use talkos_core::core::inference_router::InferenceRouter;
+//     use talkos_core::{resolve_repo_path, RepoPathError};
 //
 // ============================================================================
