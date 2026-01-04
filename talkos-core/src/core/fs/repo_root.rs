@@ -2,7 +2,7 @@
 // File: talkos-core/src/core/fs/repo_root.rs
 // Module: Repository Root Path Resolution
 // ----------------------------------------------------------------------------
-// PURPOSE
+// PURPOSE v2
 // --------
 // Provides centralized repository root discovery and safe path resolution
 // for search actions (show/open/explain) regardless of current working directory.

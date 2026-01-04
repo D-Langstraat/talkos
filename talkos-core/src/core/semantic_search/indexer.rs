@@ -420,8 +420,8 @@ fn should_index_file(path: &Path, config: &IndexConfig) -> Result<bool, SkipReas
         if filename_lower.contains(&pattern.to_lowercase()) {
             // Allow .rs and .md files even if they contain secret words
             // (e.g., token_manager.rs is OK, but something.token is not)
-            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                if config.include_extensions.iter().any(|inc| inc == ext) {
+            if let Some(ext) = path.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()) {
+                if config.include_extensions.iter().any(|inc| inc == &ext) {
                     // It's an included extension, allow it
                     continue;
                 }
@@ -430,19 +430,20 @@ fn should_index_file(path: &Path, config: &IndexConfig) -> Result<bool, SkipReas
         }
     }
 
-    // Check file extension
+    // Check file extension (normalize to lowercase for case-insensitive matching)
     let extension = path
         .extension()
         .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
         .ok_or(SkipReason::WrongExtension)?;
 
-    // Check if extension is excluded (binary)
-    if config.exclude_extensions.iter().any(|exc| exc == extension) {
+    // Check if extension is excluded (binary) - also normalize exclude extensions for comparison
+    if config.exclude_extensions.iter().any(|exc| exc.to_lowercase() == extension) {
         return Err(SkipReason::Binary);
     }
 
     // Check if extension is included
-    if !config.include_extensions.iter().any(|inc| inc == extension) {
+    if !config.include_extensions.iter().any(|inc| inc == &extension) {
         return Err(SkipReason::WrongExtension);
     }
 

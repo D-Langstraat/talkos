@@ -929,6 +929,265 @@ mod tests {
         assert!(err.to_lowercase().contains("quote"));
     }
 
+    // ST-0602: Tests for workspace scoping
+    #[test]
+    fn test_parse_search_workspace_only() {
+        let parsed = parse_search_command("/search in:talkos-core \"query\"").unwrap();
+        assert_eq!(parsed.query, "query");
+        assert_eq!(parsed.sources, None); // defaults to Code+Docs
+        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_workspace_alternative_syntax() {
+        let parsed = parse_search_command("/search workspace:talkos-shell \"query\"").unwrap();
+        assert_eq!(parsed.workspace, Some("talkos-shell".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_source_and_workspace() {
+        let parsed = parse_search_command("/search code:in:talkos-core \"query\"").unwrap();
+        assert_eq!(parsed.query, "query");
+        assert_eq!(parsed.sources, Some(vec![SearchSource::Code]));
+        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_multi_source_and_workspace() {
+        let parsed = parse_search_command("/search code+docs:in:talkos-core \"query\"").unwrap();
+        assert_eq!(parsed.sources.as_ref().unwrap().len(), 2);
+        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_workspace_before_source_not_supported() {
+        // Phase 1: Order-dependent only (sources:in:workspace)
+        let result = parse_search_command("/search in:talkos-shell code:\"query\"");
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(err.contains("wrong order") || err.contains("malformed"));
+    }
+
+    #[test]
+    fn test_parse_search_workspace_case_sensitive() {
+        let parsed = parse_search_command("/search in:TALKOS-CORE \"query\"").unwrap();
+        assert_eq!(parsed.workspace, Some("TALKOS-CORE".to_string())); // Literal
+    }
+
+    #[test]
+    fn test_parse_search_workspace_with_hyphen() {
+        let parsed = parse_search_command("/search in:talkos-core \"query\"").unwrap();
+        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_workspace_empty() {
+        let result = parse_search_command("/search in: \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("workspace name required"));
+    }
+
+    #[test]
+    fn test_parse_search_workspace_invalid_slash() {
+        let result = parse_search_command("/search in:talkos/core \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("invalid workspace"));
+    }
+
+    #[test]
+    fn test_parse_search_workspace_invalid_parent() {
+        let result = parse_search_command("/search in:.. \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("invalid workspace"));
+    }
+
+    #[test]
+    fn test_parse_search_workspace_duplicate_same_keyword() {
+        let result = parse_search_command("/search in:ws1 in:ws2 \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("duplicate workspace"));
+    }
+
+    #[test]
+    fn test_parse_search_workspace_duplicate_different_keywords() {
+        // Test both "in:" and "workspace:" forms reject duplicates
+        let result = parse_search_command("/search workspace:ws1 in:ws2 \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("duplicate workspace"));
+    }
+
+    #[test]
+    fn test_parse_search_workspace_unquoted_query() {
+        let parsed = parse_search_command("/search in:talkos-core query").unwrap();
+        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
+        assert_eq!(parsed.query, "query");
+    }
+
+    #[test]
+    fn test_parse_search_backward_compatible_no_workspace() {
+        let parsed = parse_search_command("/search \"query\"").unwrap();
+        assert_eq!(parsed.workspace, None);
+        assert_eq!(parsed.query, "query");
+    }
+
+    #[test]
+    fn test_parse_search_workspace_with_code_source() {
+        let parsed = parse_search_command("/search code:workspace:talkos-shell \"main\"").unwrap();
+        assert_eq!(parsed.sources, Some(vec![SearchSource::Code]));
+        assert_eq!(parsed.workspace, Some("talkos-shell".to_string()));
+        assert_eq!(parsed.query, "main");
+    }
+
+    // ST-0603: Tests for path prefix scoping
+    #[test]
+    fn test_parse_search_path_only() {
+        let parsed = parse_search_command("/search path:src/core \"query\"").unwrap();
+        assert_eq!(parsed.query, "query");
+        assert_eq!(parsed.sources, None); // defaults to Code+Docs
+        assert_eq!(parsed.workspace, None);
+        assert_eq!(parsed.path_prefix, Some("src/core".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_source_and_path() {
+        let parsed = parse_search_command("/search code:path:src/core \"query\"").unwrap();
+        assert_eq!(parsed.sources, Some(vec![SearchSource::Code]));
+        assert_eq!(parsed.path_prefix, Some("src/core".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_workspace_and_path() {
+        let parsed = parse_search_command("/search in:talkos-core path:src \"query\"").unwrap();
+        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
+        assert_eq!(parsed.path_prefix, Some("src".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_all_three_filters() {
+        let parsed = parse_search_command("/search code:in:talkos-core path:src/core/tts \"query\"").unwrap();
+        assert_eq!(parsed.sources, Some(vec![SearchSource::Code]));
+        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
+        assert_eq!(parsed.path_prefix, Some("src/core/tts".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_path_normalization_dot_slash() {
+        let parsed = parse_search_command("/search path:./src/core \"query\"").unwrap();
+        assert_eq!(parsed.path_prefix, Some("src/core".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_path_normalization_leading_slash() {
+        let parsed = parse_search_command("/search path:/src/core \"query\"").unwrap();
+        assert_eq!(parsed.path_prefix, Some("src/core".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_path_normalization_backslash() {
+        let parsed = parse_search_command("/search path:src\\core \"query\"").unwrap();
+        assert_eq!(parsed.path_prefix, Some("src/core".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_path_with_trailing_slash() {
+        let parsed = parse_search_command("/search path:src/core/ \"query\"").unwrap();
+        assert_eq!(parsed.path_prefix, Some("src/core/".to_string())); // Keep trailing slash (backend adds / if needed)
+    }
+
+    #[test]
+    fn test_parse_search_path_empty() {
+        let result = parse_search_command("/search path: \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("path prefix required"));
+    }
+
+    #[test]
+    fn test_parse_search_path_empty_after_normalization() {
+        // path:/ or path:./ should error after normalization
+        let result = parse_search_command("/search path:/ \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("path prefix required"));
+
+        let result = parse_search_command("/search path:./ \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("path prefix required"));
+    }
+
+    #[test]
+    fn test_parse_search_path_empty_segments() {
+        let result = parse_search_command("/search path:/// \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("empty segments"));
+    }
+
+    #[test]
+    fn test_parse_search_path_invalid_parent() {
+        let result = parse_search_command("/search path:.. \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains(".."));
+    }
+
+    #[test]
+    fn test_parse_search_path_invalid_parent_in_middle() {
+        let result = parse_search_command("/search path:src/../core \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains(".."));
+    }
+
+    #[test]
+    fn test_parse_search_path_before_workspace_not_supported() {
+        // Phase 1: Order-dependent only
+        let result = parse_search_command("/search path:src in:talkos-core \"query\"");
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(err.contains("wrong order") || err.contains("malformed"));
+    }
+
+    #[test]
+    fn test_parse_search_path_before_source_not_supported() {
+        let result = parse_search_command("/search path:src code:\"query\"");
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(err.contains("wrong order") || err.contains("malformed"));
+    }
+
+    #[test]
+    fn test_parse_search_path_duplicate() {
+        let result = parse_search_command("/search path:src path:docs \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("duplicate path"));
+    }
+
+    #[test]
+    fn test_parse_search_path_duplicate_mixed_forms() {
+        // Test duplicate path with mixed forms: code:path:src path:docs
+        let result = parse_search_command("/search code:path:src path:docs \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("duplicate path"));
+    }
+
+    #[test]
+    fn test_parse_search_path_in_quoted_query() {
+        // "path:" inside quoted query should be treated as query text, not a modifier
+        let parsed = parse_search_command("/search path:src \"contains path: in text\"").unwrap();
+        assert_eq!(parsed.path_prefix, Some("src".to_string()));
+        assert_eq!(parsed.query, "contains path: in text");
+    }
+
+    #[test]
+    fn test_parse_search_unquoted_query_with_colon_rejected() {
+        // Unquoted queries with : should be rejected (existing behavior)
+        let result = parse_search_command("/search unquoted:query");
+        assert!(result.is_err());
+        // Error message should mention quotes or malformed syntax
+    }
+
+    #[test]
+    fn test_parse_search_backward_compatible_no_path() {
+        let parsed = parse_search_command("/search \"query\"").unwrap();
+        assert_eq!(parsed.path_prefix, None);
+    }
+
     #[test]
     fn test_preserve_recent_messages() {
         let config = ConversationConfig {
@@ -1291,20 +1550,29 @@ fn perform_semantic_search(query: &str) -> Result<Vec<LocalSearchResult>, Search
     Ok(vec![])
 }
 
-/// Parsed search query with optional scope filter (ST-0601)
+/// Parsed search query with optional scope filter (ST-0601, ST-0602, ST-0603)
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParsedSearchQuery {
     query: String,
     sources: Option<Vec<SearchSource>>,
+    workspace: Option<String>,
+    path_prefix: Option<String>,
 }
 
-/// Parse `/search` command into query text + optional sources.
+/// Parse `/search` command into query text + optional sources + optional workspace + optional path.
 ///
 /// Supports:
-/// - `/search docs:"query text"` → sources=[Docs], query="query text"
-/// - `/search code+docs:"query"` → sources=[Code, Docs], query="query"
-/// - `/search "query"` → sources=None (defaults applied later)
-/// - `/search query` → sources=None
+/// - `/search docs:"query text"` → sources=[Docs], query="query text", workspace=None, path=None
+/// - `/search code+docs:"query"` → sources=[Code, Docs], query="query", workspace=None, path=None
+/// - `/search in:talkos-core "query"` → sources=None, query="query", workspace=Some("talkos-core"), path=None
+/// - `/search workspace:talkos-shell "query"` → sources=None, query="query", workspace=Some("talkos-shell"), path=None
+/// - `/search code:in:talkos-core "query"` → sources=[Code], query="query", workspace=Some("talkos-core"), path=None
+/// - `/search path:src/core "query"` → sources=None, workspace=None, path=Some("src/core"), query="query"
+/// - `/search code:path:src "query"` → sources=[Code], workspace=None, path=Some("src"), query="query"
+/// - `/search in:talkos-core path:src "query"` → sources=None, workspace=Some("talkos-core"), path=Some("src"), query="query"
+/// - `/search code:in:talkos-core path:src/core "query"` → all three filters
+/// - `/search "query"` → sources=None, workspace=None, path=None (defaults applied later)
+/// - `/search query` → sources=None, workspace=None, path=None
 fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
     let trimmed = line.trim();
     if !trimmed.starts_with("/search") {
@@ -1376,10 +1644,321 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
         Ok(sources)
     }
 
+    // Helper to validate workspace name
+    fn validate_workspace_name(name: &str) -> Result<(), String> {
+        if name.is_empty() {
+            return Err("workspace name required".to_string());
+        }
+        if name.contains('/') || name.contains('\\') {
+            return Err(format!("invalid workspace \"{}\" (must not contain / or \\)", name));
+        }
+        if name.contains("..") {
+            return Err(format!("invalid workspace \"{}\" (must not contain ..)", name));
+        }
+        Ok(())
+    }
+
+    // Helper to validate and normalize path prefix (ST-0603)
+    fn validate_path_prefix(prefix: &str) -> Result<String, String> {
+        if prefix.is_empty() {
+            return Err("path prefix required".to_string());
+        }
+
+        // Reject dangerous patterns
+        if prefix.contains("..") {
+            return Err("path prefix must not contain '..'".to_string());
+        }
+
+        // Normalize slashes to forward slashes
+        let normalized = prefix.replace('\\', "/");
+
+        // Reject empty segments (e.g., path:///foo) - check before trimming
+        if normalized.contains("//") {
+            return Err("path prefix must not contain empty segments (//)".to_string());
+        }
+
+        // Remove leading ./ or /
+        let trimmed = normalized.trim_start_matches("./").trim_start_matches('/');
+
+        if trimmed.is_empty() {
+            return Err("path prefix required after normalization (e.g., path:/ or path:./ are invalid)".to_string());
+        }
+
+        // Return normalized path (backend will add trailing / if needed)
+        // Backend handles SQL LIKE escaping (%, _, \)
+        Ok(trimmed.to_string())
+    }
+
+    // ST-0603: Check for path modifiers first (path comes after sources/workspace)
+    // Look for "path:" in the prefix (before query)
+    // IMPORTANT: Only detect "path:" in the modifier prefix, not inside quoted query text
+    // If rest starts with a quote, skip path parsing (no modifiers)
+    if !rest.starts_with('"') {
+        // Count "path:" occurrences, but only before the first quote
+        let quote_pos = rest.find('"');
+        let search_range = if let Some(qp) = quote_pos {
+            &rest[..qp]
+        } else {
+            rest
+        };
+
+        let path_count = search_range.matches("path:").count();
+
+        // Check for duplicate path modifiers
+        if path_count > 1 {
+            return Err("duplicate path modifier (use only one 'path:' modifier)".to_string());
+        }
+
+        // If path modifier found, parse it
+        if let Some(path_pos) = search_range.find("path:") {
+            // Split into: [sources_and_workspace_part, path_and_query]
+            let before_path = &rest[..path_pos].trim();
+            let after_path_keyword = &rest[path_pos + 5..]; // "path:" is 5 chars
+            // Parse sources and workspace from before_path (if any)
+            let (sources, workspace) = if before_path.is_empty() {
+                (None, None)
+            } else {
+                // Recursively parse the part before "path:" for sources and workspace
+                // We can reuse the workspace parsing logic
+                let in_count = before_path.matches("in:").count();
+                let workspace_count = before_path.matches("workspace:").count();
+
+                // Check for duplicate workspace modifiers
+                if (in_count > 0 && workspace_count > 0) || in_count > 1 || workspace_count > 1 {
+                    return Err("duplicate workspace modifier (use only 'in:' or 'workspace:', not both)".to_string());
+                }
+
+                let (parsed_sources, parsed_workspace) = if let Some(pos) = before_path.find("in:").or_else(|| before_path.find("workspace:")) {
+                    // Has workspace modifier
+                    let before_workspace = &before_path[..pos].trim();
+                    let after_workspace_keyword = &before_path[pos..];
+
+                    let (_workspace_keyword, workspace_and_rest) = if after_workspace_keyword.starts_with("in:") {
+                        ("in:", &after_workspace_keyword[3..])
+                    } else if after_workspace_keyword.starts_with("workspace:") {
+                        ("workspace:", &after_workspace_keyword[10..])
+                    } else {
+                        return Err("malformed workspace modifier".to_string());
+                    };
+
+                    // Parse sources (if any) before workspace
+                    let srcs = if before_workspace.is_empty() {
+                        None
+                    } else {
+                        if before_workspace.ends_with(':') {
+                            let prefix = before_workspace.trim_end_matches(':');
+                            Some(parse_scope_prefix(prefix)?)
+                        } else {
+                            return Err("wrong order: use [sources:]in:workspace:path:prefix \"query\" (sources must come before workspace)".to_string());
+                        }
+                    };
+
+                    // Parse workspace name (everything after workspace keyword, up to end)
+                    let workspace_name = workspace_and_rest.trim();
+                    if workspace_name.is_empty() {
+                        return Err("workspace name required".to_string());
+                    }
+                    validate_workspace_name(workspace_name)?;
+
+                    (srcs, Some(workspace_name.to_string()))
+                } else {
+                    // No workspace, check for sources only
+                    if let Some(colon_idx) = before_path.find(':') {
+                        let prefix = before_path[..colon_idx].trim();
+                        let sources = parse_scope_prefix(prefix)?;
+                        (Some(sources), None)
+                    } else {
+                        // No modifiers before path
+                        (None, None)
+                    }
+                };
+
+                (parsed_sources, parsed_workspace)
+            };
+
+            // Parse path prefix and query from after_path_keyword
+            let path_and_query = after_path_keyword.trim();
+            if path_and_query.is_empty() {
+                return Err("path prefix required".to_string());
+            }
+
+            // Find where path prefix ends (space or quote or colon for query)
+            let mut path_end = path_and_query.len();
+            let mut found_separator = false;
+            for (i, ch) in path_and_query.char_indices() {
+                if ch.is_whitespace() || ch == '"' {
+                    path_end = i;
+                    found_separator = true;
+                    break;
+                }
+            }
+
+            let (path_prefix_raw, query_part) = if found_separator {
+                let path_raw = path_and_query[..path_end].trim();
+                let q_part = path_and_query[path_end..].trim_start();
+                (path_raw, q_part)
+            } else {
+                // No space: try colon-separated format (path:prefix:query)
+                if let Some(colon_idx) = path_and_query.find(':') {
+                    let path_raw = path_and_query[..colon_idx].trim();
+                    let q_part = path_and_query[colon_idx + 1..].trim_start();
+                    (path_raw, q_part)
+                } else {
+                    // No separator - entire thing is path (invalid, need query)
+                    return Err("empty search query".to_string());
+                }
+            };
+
+            // Validate and normalize path prefix
+            let path_prefix = validate_path_prefix(path_prefix_raw)?;
+
+            // Check for wrong order - if query starts with source/workspace scope, reject
+            let query_part_lower = query_part.to_ascii_lowercase();
+            if query_part_lower.starts_with("code:") || query_part_lower.starts_with("docs:") ||
+               query_part_lower.starts_with("in:") || query_part_lower.starts_with("workspace:") {
+                return Err("wrong order: use [sources:][in:workspace:]path:prefix \"query\" (path must come after sources and workspace)".to_string());
+            }
+
+            let query = parse_query_text(query_part)?;
+
+            return Ok(ParsedSearchQuery {
+                query,
+                sources,
+                workspace,
+                path_prefix: Some(path_prefix),
+            });
+        }
+    }
+
+    // ST-0602: Check for workspace modifiers (in: or workspace:)
+    // Look for "in:" or "workspace:" patterns
+    let in_count = rest.matches("in:").count();
+    let workspace_count = rest.matches("workspace:").count();
+
+    // Check for duplicate workspace modifiers
+    if (in_count > 0 && workspace_count > 0) || in_count > 1 || workspace_count > 1 {
+        return Err("duplicate workspace modifier (use only 'in:' or 'workspace:', not both)".to_string());
+    }
+
+    // If workspace modifier found, parse it
+    if let Some(pos) = rest.find("in:").or_else(|| rest.find("workspace:")) {
+        // Split into: [sources_part, workspace_and_query]
+        let before_workspace = &rest[..pos].trim();
+        let after_workspace_keyword = &rest[pos..];
+
+        // Determine which keyword was found
+        let (_workspace_keyword, workspace_and_query) = if after_workspace_keyword.starts_with("in:") {
+            ("in:", &after_workspace_keyword[3..])
+        } else if after_workspace_keyword.starts_with("workspace:") {
+            ("workspace:", &after_workspace_keyword[10..])
+        } else {
+            // Should not happen, but handle gracefully
+            return Err("malformed workspace modifier".to_string());
+        };
+
+        // Phase 1: Order-dependent - check if there's a source scope after workspace (wrong order)
+        // After parsing workspace, if the query part starts with "code:" or "docs:", it's wrong order
+        // We'll check this after we extract the workspace name
+
+        // Parse sources part (if any) - before workspace modifier
+        let sources = if before_workspace.is_empty() {
+            None
+        } else {
+            // Check if it ends with ':' (source:in:workspace format)
+            if before_workspace.ends_with(':') {
+                let prefix = before_workspace.trim_end_matches(':');
+                Some(parse_scope_prefix(prefix)?)
+            } else {
+                // Phase 1: Order-dependent only - sources must come before workspace
+                // If there's text before workspace but no ':', it's malformed
+                return Err("wrong order: use [sources:]in:workspace:\"query\" (sources must come before workspace)".to_string());
+            }
+        };
+
+        // Parse workspace name and query
+        // Format: workspace_name "query" (space-separated) or workspace_name:query (colon-separated)
+        let workspace_and_query = workspace_and_query.trim();
+        if workspace_and_query.is_empty() {
+            return Err("workspace name required".to_string());
+        }
+
+        // Try space-separated format first (in:workspace "query")
+        // Find first whitespace or quote
+        let mut workspace_end = workspace_and_query.len();
+        let mut found_space = false;
+        for (i, ch) in workspace_and_query.char_indices() {
+            if ch.is_whitespace() || ch == '"' {
+                workspace_end = i;
+                found_space = true;
+                break;
+            }
+        }
+
+        let (workspace_name, query_part) = if found_space {
+            // Space-separated format
+            let ws_name = workspace_and_query[..workspace_end].trim();
+            if ws_name.is_empty() {
+                return Err("workspace name required".to_string());
+            }
+            validate_workspace_name(ws_name)?;
+
+            let q_part = workspace_and_query[workspace_end..].trim_start();
+            if q_part.is_empty() {
+                return Err("empty search query".to_string());
+            }
+
+            // Phase 1: Check for wrong order - if query starts with source scope, reject
+            let q_part_lower = q_part.to_ascii_lowercase();
+            if q_part_lower.starts_with("code:") || q_part_lower.starts_with("docs:") {
+                return Err("wrong order: use [sources:]in:workspace \"query\" (sources must come before workspace)".to_string());
+            }
+
+            (ws_name, q_part)
+        } else {
+            // No space: try colon-separated format (in:workspace:query)
+            // But only if there's exactly one colon after the workspace name
+            if let Some(colon_idx) = workspace_and_query.find(':') {
+                let ws_name = workspace_and_query[..colon_idx].trim();
+                if ws_name.is_empty() {
+                    return Err("workspace name required".to_string());
+                }
+                validate_workspace_name(ws_name)?;
+
+                let q_part = workspace_and_query[colon_idx + 1..].trim_start();
+
+                // Phase 1: Check for wrong order - if query starts with source scope, reject
+                let q_part_lower = q_part.to_ascii_lowercase();
+                if q_part_lower.starts_with("code:") || q_part_lower.starts_with("docs:") {
+                    return Err("wrong order: use [sources:]in:workspace \"query\" (sources must come before workspace)".to_string());
+                }
+
+                (ws_name, q_part)
+            } else {
+                // No space and no colon - entire thing is workspace name (invalid)
+                return Err("workspace name required".to_string());
+            }
+        };
+
+        let query = parse_query_text(query_part)?;
+
+        return Ok(ParsedSearchQuery {
+            query,
+            sources,
+            workspace: Some(workspace_name.to_string()),
+            path_prefix: None,
+        });
+    }
+
+    // No workspace modifier: use existing ST-0601 logic
     // If the rest starts with a quote, there is no scope prefix.
     if rest.starts_with('"') {
         let query = parse_query_text(rest)?;
-        return Ok(ParsedSearchQuery { query, sources: None });
+        return Ok(ParsedSearchQuery {
+            query,
+            sources: None,
+            workspace: None,
+            path_prefix: None,
+        });
     }
 
     // Attempt to split on the first ':' to detect a scope prefix.
@@ -1393,12 +1972,19 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
         return Ok(ParsedSearchQuery {
             query,
             sources: Some(sources),
+            workspace: None,
+            path_prefix: None,
         });
     }
 
     // No scope prefix: treat entire remainder as query
     let query = parse_query_text(rest)?;
-    Ok(ParsedSearchQuery { query, sources: None })
+    Ok(ParsedSearchQuery {
+        query,
+        sources: None,
+        workspace: None,
+        path_prefix: None,
+    })
 }
 
 /// Render search results as a formatted string (ST-0402)
@@ -1439,8 +2025,12 @@ fn render_search_results(results: &[SearchResult]) -> String {
             SearchSource::History => "[History]",
         };
 
-        // Use repository-relative path directly (shell runs from repo root)
-        let where_str = result.path.clone();
+        // Include workspace prefix when present for clarity
+        let where_str = if let Some(ref ws) = result.workspace {
+            format!("{}/{}", ws, result.path)
+        } else {
+            result.path.clone()
+        };
 
         // Format snippet: single-line (replace \n with spaces), trim, or "(no snippet)" if empty
         let snippet = if result.snippet.is_empty() {
@@ -2554,7 +3144,7 @@ let speech_pipeline = SpeechPipeline::new(
                     Ok(q) => q,
                     Err(msg) => {
                         println!("Invalid search query: {}", msg);
-                        println!("Syntax: /search [source:]\"query\"");
+                        println!("Syntax: /search [source:][in:workspace:]path:prefix \"query\"");
                         println!("Sources: code, docs (default: code+docs). logs/history coming in M5");
                         continue;
                     }
@@ -2564,16 +3154,24 @@ let speech_pipeline = SpeechPipeline::new(
                 request_counter += 1;
                 let search_request_id = format!("search-{}", request_counter);
 
-                // ST-0601: Use parsed sources or default to Code + Docs, workspace = None, path_prefix = None
+                // ST-0601, ST-0602, ST-0603: Use parsed sources or default to Code + Docs, use parsed workspace and path_prefix
                 let defaulted_scope = parsed.sources.is_none();
                 let sources = parsed
                     .sources
                     .unwrap_or_else(|| vec![SearchSource::Code, SearchSource::Docs]);
                 let scope = SearchScope {
                     sources: Some(sources.clone()),
-                    workspace: None,
-                    path_prefix: None,
+                    workspace: parsed.workspace.clone(),
+                    path_prefix: parsed.path_prefix.clone(),
                 };
+
+                // Log workspace and path scope for debugging
+                if let Some(ref ws) = parsed.workspace {
+                    log_debug(&format!("Search workspace: {}", ws));
+                }
+                if let Some(ref pp) = parsed.path_prefix {
+                    log_debug(&format!("Search path_prefix: {}", pp));
+                }
 
                 // Surface scope and query to the user
                 let source_labels: Vec<&str> = sources
@@ -2588,11 +3186,42 @@ let speech_pipeline = SpeechPipeline::new(
                 if defaulted_scope {
                     log_debug("Defaulting search scope to Code + Docs");
                 }
-                println!(
-                    "Searching [{}] for \"{}\"...",
-                    source_labels.join(" + "),
-                    parsed.query
-                );
+                // ST-0602, ST-0603: Include workspace and path in search message when present
+                let scope_str = match (&parsed.workspace, &parsed.path_prefix) {
+                    (Some(ws), Some(pp)) => {
+                        format!(
+                            "Searching [{}] in {} under {} for \"{}\"...",
+                            source_labels.join(" + "),
+                            ws,
+                            pp,
+                            parsed.query
+                        )
+                    }
+                    (Some(ws), None) => {
+                        format!(
+                            "Searching [{}] in {} for \"{}\"...",
+                            source_labels.join(" + "),
+                            ws,
+                            parsed.query
+                        )
+                    }
+                    (None, Some(pp)) => {
+                        format!(
+                            "Searching [{}] under {} for \"{}\"...",
+                            source_labels.join(" + "),
+                            pp,
+                            parsed.query
+                        )
+                    }
+                    (None, None) => {
+                        format!(
+                            "Searching [{}] for \"{}\"...",
+                            source_labels.join(" + "),
+                            parsed.query
+                        )
+                    }
+                };
+                println!("{}", scope_str);
 
                 // ST-0401 defaults: top_k = 5, min_score = 0.0
                 let options = SearchOptions {

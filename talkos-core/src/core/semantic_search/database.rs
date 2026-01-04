@@ -644,9 +644,25 @@ pub fn fetch_candidates(
         let mut normalized = path_prefix.trim_start_matches("./").trim_start_matches('/').to_string();
         normalized = normalized.replace('\\', "/");
 
-        // Ensure it ends with / for directory prefix matching
+        // ST-0603: If workspace filter is present, ensure prefix is workspace-prefixed.
+        if let Some(ref ws) = scope.workspace {
+            let ws_prefix = format!("{}/", ws);
+            if !normalized.starts_with(&ws_prefix) {
+                normalized = format!("{}{}", ws_prefix, normalized);
+            }
+        }
+
+        // Ensure it ends with / for directory prefix matching, but allow file-style prefixes
         if !normalized.ends_with('/') && !normalized.is_empty() {
-            normalized.push('/');
+            // Heuristic: if the last segment contains a '.', treat it as a file and do NOT append '/'
+            let last_segment = normalized
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .last()
+                .unwrap_or(&normalized);
+            if !last_segment.contains('.') {
+                normalized.push('/');
+            }
         }
 
         // Escape LIKE meta characters (ST-0304E):
@@ -666,8 +682,17 @@ pub fn fetch_candidates(
         sql.push_str(&format!(" AND c.path LIKE ?{} ESCAPE '\\'", param_idx));
         param_idx += 1;
 
-        // Bind the escaped prefix with % wildcard
-        Some(format!("{}%", escaped))
+        // ST-0603 (Option B): If no workspace filter, allow any leading workspace segment.
+        let pattern = if scope.workspace.is_some() {
+            // Workspace-scoped: anchor at start of path
+            format!("{}%", escaped)
+        } else {
+            // No workspace scope: allow prefix to appear anywhere (e.g., after any workspace segment)
+            format!("%{}%", escaped)
+        };
+
+        // Bind the escaped prefix with wildcard(s)
+        Some(pattern)
     } else {
         None
     };
@@ -1387,7 +1412,8 @@ pub mod tests {
         let scope = SearchScope {
             workspace: Some("talkos-core".to_string()),
             sources: Some(vec![SearchSource::Code]),
-            path_prefix: Some("talkos-core/src/".to_string()),
+            // Path prefix without workspace should be augmented by workspace filter
+            path_prefix: Some("src/".to_string()),
         };
 
         let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
@@ -1397,6 +1423,38 @@ pub mod tests {
         assert_eq!(candidates[0].source, "code");
         assert!(candidates[0].path.starts_with("talkos-core/src/"));
         assert_eq!(candidates[0].chunk_id, chunk1_id);
+    }
+
+    #[test]
+    fn test_fetch_candidates_path_prefix_cross_workspace() {
+        use crate::interprocess_communication::messages::SearchScope;
+
+        let (conn, _temp_dir) = create_test_db();
+
+        // Insert chunks across workspaces
+        let source = SearchSource::Code;
+        let chunk_core = insert_chunk(&conn, &source, "talkos-core", "talkos-core/src/main.rs", 1, 5, "code1")
+            .expect("Failed to insert chunk");
+        let chunk_shell = insert_chunk(&conn, &source, "talkos-shell", "talkos-shell/src/main.rs", 1, 5, "code2")
+            .expect("Failed to insert chunk");
+
+        use crate::core::semantic_search::vectorizer::VECTOR_DIMS;
+        let vector = vec![0.1; VECTOR_DIMS];
+        insert_vector(&conn, &chunk_core, VECTOR_DIMS, &vector, 1).expect("Failed to insert vector");
+        insert_vector(&conn, &chunk_shell, VECTOR_DIMS, &vector, 1).expect("Failed to insert vector");
+
+        // No workspace filter; path prefix should match both workspaces
+        let scope = SearchScope {
+            workspace: None,
+            sources: None,
+            path_prefix: Some("src/".to_string()),
+        };
+
+        let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
+
+        assert_eq!(candidates.len(), 2, "Should return both workspaces for src/ prefix");
+        assert!(candidates.iter().any(|c| c.chunk_id == chunk_core));
+        assert!(candidates.iter().any(|c| c.chunk_id == chunk_shell));
     }
 
     #[test]
