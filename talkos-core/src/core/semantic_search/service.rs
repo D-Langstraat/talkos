@@ -700,12 +700,16 @@ impl SemanticSearchService {
             // Upsert chunk
             let chunk_id = database::insert_chunk(
                 &tx,
+                &chunk.id,  // Pre-computed ID
                 &chunk.source,
                 &chunk.workspace,
                 &chunk.path,
                 chunk.start_line,
                 chunk.end_line,
                 &chunk.text,
+                chunk.symbol_kind.as_deref(),  // Metadata
+                chunk.symbol_name.as_deref(),  // Metadata
+                chunk.module_path.as_deref(),  // Metadata
             )
             .map_err(|e| IndexError::Database(format!("Failed to upsert chunk: {}", e)))?;
 

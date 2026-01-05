@@ -16,6 +16,7 @@
 //   - Focusing on Rust code and documentation
 // ============================================================================
 
+pub mod ast_chunker;
 pub mod chunker;
 pub mod database;
 pub mod indexer;

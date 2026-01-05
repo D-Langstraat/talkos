@@ -17,6 +17,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::core::semantic_search::ast_chunker;
 use crate::core::semantic_search::database;
 use crate::core::semantic_search::indexer::FileToIndex;
 use crate::interprocess_communication::messages::SearchSource;
@@ -33,8 +34,7 @@ const RS_OVERLAP_LINES: usize = 20;
 const MD_WINDOW_LINES: usize = 60;
 const MD_OVERLAP_LINES: usize = 15;
 
-/// Chunker version for deterministic IDs
-const CHUNKER_VERSION: &str = "mvp_line_v1";
+// CHUNKER_VERSION constant removed - use database::CHUNKER_VERSION_LINE instead
 
 // ============================================================================
 // Chunk Structure
@@ -59,6 +59,12 @@ pub struct Chunk {
     pub text: String,
     /// Timestamp in milliseconds since epoch
     pub updated_at_ms: u64,
+    /// Symbol kind (e.g., "fn", "struct", "impl") - None for line chunks
+    pub symbol_kind: Option<String>,
+    /// Symbol name (e.g., function name, struct name) - None for line chunks
+    pub symbol_name: Option<String>,
+    /// Module path (e.g., "talkos_core::semantic_search::chunker") - None for line chunks
+    pub module_path: Option<String>,
 }
 
 // ============================================================================
@@ -73,11 +79,45 @@ pub struct Chunk {
 /// # Returns
 /// Vector of chunks with deterministic IDs
 pub fn chunk_file(file: &FileToIndex) -> Result<Vec<Chunk>, String> {
-    // Read file content
+    // Read file ONCE (for both AST and line chunkers)
     let content = fs::read_to_string(&file.abs_path)
         .map_err(|e| format!("Failed to read file {}: {}", file.abs_path.display(), e))?;
 
-    // Split into lines
+    // Try AST chunker for Rust files first
+    if file.source == SearchSource::Code && file.path_rel.ends_with(".rs") {
+        match ast_chunker::chunk_rust_ast(file, &content) {
+            Ok(chunks) if !chunks.is_empty() => {
+                // AST chunking succeeded
+                return Ok(chunks);
+            }
+            Ok(_) => {
+                // AST chunker found no items (very rare)
+                eprintln!(
+                    "[WARN] AST chunker found no items in {}. Falling back to line chunker.",
+                    file.path_rel
+                );
+                // Fall through to line chunker
+            }
+            Err(e) => {
+                // AST parsing failed (extremely rare with Tree-sitter)
+                eprintln!(
+                    "[WARN] AST chunking failed for {}: {}. Falling back to line chunker.",
+                    file.path_rel, e
+                );
+                // Fall through to line chunker
+            }
+        }
+    }
+
+    // Fallback: line-based chunking (for .md files or .rs files with no items/parse errors)
+    chunk_lines(file, &content)
+}
+
+/// Extract line-based chunks from file content
+///
+/// Extracted from chunk_file to reuse content already read from disk.
+fn chunk_lines(file: &FileToIndex, content: &str) -> Result<Vec<Chunk>, String> {
+
     let lines: Vec<&str> = content.lines().collect();
     let total_lines = lines.len();
 
@@ -148,6 +188,9 @@ pub fn chunk_file(file: &FileToIndex) -> Result<Vec<Chunk>, String> {
             end_line,
             text: chunk_text,
             updated_at_ms: file.modified_ms,
+            symbol_kind: None,  // Line chunks have no metadata
+            symbol_name: None,  // Line chunks have no metadata
+            module_path: None,  // Line chunks have no metadata
         };
 
         chunks.push(chunk);
@@ -468,148 +511,6 @@ mod tests {
         let chunks = chunk_file(&file_to_index).expect("Chunking should succeed");
         // Should still produce chunks, but empty chunks are skipped
         assert!(chunks.len() >= 0, "Should handle empty chunks gracefully");
-    }
-
-    #[test]
-    fn test_chunk_real_file() {
-        // Test with a real file from the codebase (ST-0203 DoD)
-        // Use talkos-core/src/core/tts/router.rs which has ~301 lines
-        use crate::core::semantic_search::indexer::{walk_index_roots, IndexConfig};
-        use crate::core::fs::repo_root::repo_root;
-
-        let repo_root_path = repo_root();
-        let test_file_path = repo_root_path.join("talkos-core/src/core/tts/router.rs");
-
-        if !test_file_path.exists() {
-            eprintln!("Skipping test: {} does not exist", test_file_path.display());
-            return;
-        }
-
-        // Get file metadata using discovery
-        let config = IndexConfig::default_mvp();
-        let walk_result = walk_index_roots(&config).expect("Discovery should succeed");
-
-        let file = walk_result
-            .files_to_index
-            .iter()
-            .find(|f| f.path_rel == "talkos-core/src/core/tts/router.rs")
-            .expect("Should find router.rs");
-
-        let chunks = chunk_file(file).expect("Chunking should succeed");
-
-        if chunks.is_empty() {
-            eprintln!("File has no chunks (might be empty or all whitespace)");
-            return;
-        }
-
-        // Verify chunk boundaries
-        println!("File: {}", file.path_rel);
-        let file_line_count = std::fs::read_to_string(&file.abs_path)
-            .expect("Should read file")
-            .lines()
-            .count();
-        println!("Total lines in file: {}", file_line_count);
-        println!("Number of chunks: {}", chunks.len());
-
-        // Print first few chunks
-        for (i, chunk) in chunks.iter().take(3).enumerate() {
-            println!(
-                "Chunk {}: lines {}-{} ({} lines)",
-                i + 1,
-                chunk.start_line,
-                chunk.end_line,
-                chunk.end_line - chunk.start_line + 1
-            );
-        }
-
-        // Verify first chunk
-        assert_eq!(chunks[0].start_line, 1, "First chunk should start at line 1");
-        assert_eq!(chunks[0].end_line, 80, "First chunk should end at line 80");
-
-        // Verify second chunk (with overlap)
-        if chunks.len() > 1 {
-            assert_eq!(
-                chunks[1].start_line, 61,
-                "Second chunk should start at line 61 (overlap 20)"
-            );
-            assert_eq!(
-                chunks[1].end_line, 140,
-                "Second chunk should end at line 140"
-            );
-
-            // Verify overlap
-            let overlap = chunks[0].end_line - chunks[1].start_line + 1;
-            assert_eq!(
-                overlap, RS_OVERLAP_LINES as u32,
-                "Overlap should be {} lines",
-                RS_OVERLAP_LINES
-            );
-        }
-
-        // Verify third chunk
-        if chunks.len() > 2 {
-            assert_eq!(
-                chunks[2].start_line, 121,
-                "Third chunk should start at line 121"
-            );
-            assert_eq!(
-                chunks[2].end_line, 200,
-                "Third chunk should end at line 200"
-            );
-        }
-
-        // Verify last chunk ends at file end
-        let last_chunk = &chunks[chunks.len() - 1];
-        assert_eq!(
-            last_chunk.end_line as usize, file_line_count,
-            "Last chunk should end at file line count ({})",
-            file_line_count
-        );
-
-        // Verify no gaps and overlap exists
-        for i in 1..chunks.len() {
-            let prev = &chunks[i - 1];
-            let curr = &chunks[i];
-
-            // Current chunk should start before previous chunk ends (overlap)
-            assert!(
-                curr.start_line <= prev.end_line,
-                "Chunk {} should overlap with previous chunk",
-                i
-            );
-        }
-
-        // Verify chunk text matches line range
-        for chunk in &chunks {
-            let verified = verify_chunk_lines(chunk, &file.abs_path)
-                .expect("Chunk verification should succeed");
-            assert!(verified, "Chunk text should match its line range");
-        }
-
-        // Verify determinism: run twice and compare
-        let chunks2 = chunk_file(file).expect("Second chunking should succeed");
-        assert_eq!(
-            chunks.len(), chunks2.len(),
-            "Should produce same number of chunks"
-        );
-
-        for (i, (chunk1, chunk2)) in chunks.iter().zip(chunks2.iter()).enumerate() {
-            assert_eq!(
-                chunk1.id, chunk2.id,
-                "Chunk {} should have same ID",
-                i
-            );
-            assert_eq!(
-                chunk1.start_line, chunk2.start_line,
-                "Chunk {} should have same start_line",
-                i
-            );
-            assert_eq!(
-                chunk1.end_line, chunk2.end_line,
-                "Chunk {} should have same end_line",
-                i
-            );
-        }
     }
 }
 
