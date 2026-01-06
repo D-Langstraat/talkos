@@ -6,6 +6,7 @@
 // --------
 // Provides reindexing functionality for Rust code files using AST chunker.
 // Implements ST-0703 Order 1: Core Reindex Implementation
+// Implements ST-0703 Order 2: Determinism & Acceptance Tests
 // ============================================================================
 
 use crate::core::semantic_search::database;
@@ -172,5 +173,72 @@ fn delete_rust_chunks(conn: &Connection) -> Result<usize, String> {
         .map_err(|e| format!("Failed to delete Rust chunks: {}", e))?;
 
     Ok(deleted)
+}
+
+/// Verify deterministic reindex (for testing)
+///
+/// Runs reindex twice and verifies that both runs produce identical results.
+/// This ensures that the reindexing process is deterministic.
+pub fn verify_deterministic_reindex() -> Result<(), String> {
+    // Run reindex twice
+    let stats1 = reindex_rust_code()?;
+    let ids1 = fetch_chunk_fingerprint()?;
+
+    let stats2 = reindex_rust_code()?;
+    let ids2 = fetch_chunk_fingerprint()?;
+
+    // Compare stats
+    if stats1.chunks_created != stats2.chunks_created {
+        return Err(format!(
+            "Non-deterministic: first run created {} chunks, second run created {}",
+            stats1.chunks_created, stats2.chunks_created
+        ));
+    }
+
+    // Compare fingerprints (id already includes chunker_version via hash)
+    if ids1 != ids2 {
+        return Err("Non-deterministic: chunk fingerprints differ between runs".to_string());
+    }
+
+    println!("✅ Determinism check passed: {} chunks", ids1.len());
+    Ok(())
+}
+
+/// Fetch chunk fingerprint for determinism checks
+///
+/// Returns: Vec<(id, path, start_line, end_line, symbol_kind, symbol_name, module_path)>
+/// Ordered by id for consistent comparison.
+fn fetch_chunk_fingerprint() -> Result<Vec<(String, String, u32, u32, Option<String>, Option<String>, Option<String>)>, String> {
+    let conn = database::open_database()
+        .map_err(|e| format!("Failed to open database: {}", e))?;
+
+    let mut stmt = conn
+        .prepare(
+            r#"
+            SELECT id, path, start_line, end_line, symbol_kind, symbol_name, module_path
+            FROM chunks
+            WHERE source = 'code' AND path LIKE '%.rs'
+            ORDER BY id
+            "#,
+        )
+        .map_err(|e| format!("Failed to prepare query: {}", e))?;
+
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)? as u32,
+                row.get::<_, i64>(3)? as u32,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+            ))
+        })
+        .map_err(|e| format!("Failed to query chunks: {}", e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Failed to collect chunk fingerprints: {}", e))?;
+
+    Ok(rows)
 }
 

@@ -1,19 +1,22 @@
 # ST-0703 Order 2: Determinism & Acceptance Tests
 
-**Status**: Blocked on Order 1
-**Goal**: Add determinism verification and acceptance test suite
+**Status**: Ready to Implement
+**Goal**: Add determinism verification and edge case testing
 **Deliverable**: Production-ready reindex with comprehensive testing
-**Size**: S (4-6 hours)
-**Prerequisites**: ✅ Order 1 complete (core reindex working)
+**Size**: XS (2-3 hours)
+**Prerequisites**: ✅ Order 1 complete (core reindex working, acceptance tests already passing)
 
 ---
 
 ## Overview
 
-Order 1 delivered working `--reindex-code`. Now we add:
+Order 1 delivered working `--reindex-code` with acceptance tests (✅ 10/10 path hits, 97% metadata coverage).
+
+Order 2 adds:
 - Determinism verification (same input → same output)
-- Acceptance test suite (quality metrics)
-- Edge case testing
+- Edge case testing (empty DB, idempotent reindex, .md preservation)
+
+**Note**: Acceptance test suite was already implemented in Order 1 and is passing.
 
 ---
 
@@ -23,13 +26,16 @@ Order 1 delivered working `--reindex-code`. Now we add:
 Ensure reindex produces identical results when run multiple times.
 
 ### Tasks:
-- [ ] Implement `verify_deterministic_reindex()` function
+- [ ] Implement `verify_deterministic_reindex()` function in `reindex.rs`
 - [ ] Implement `fetch_chunk_fingerprint()` helper
+- [ ] Create ignored test that calls `verify_deterministic_reindex()`
 - [ ] Test: run reindex twice, compare fingerprints
 
 ### Implementation:
 
 **File**: `talkos-core/src/core/semantic_search/reindex.rs` (add)
+
+**Note**: Place these helpers in `reindex.rs` next to `reindex_rust_code()` and reuse the existing `database` import from Order 1.
 
 ```rust
 /// Verify deterministic reindex (for testing)
@@ -59,15 +65,15 @@ pub fn verify_deterministic_reindex() -> Result<(), String> {
 }
 
 /// Fetch chunk fingerprint for determinism checks
-/// Returns: Vec<(id, start_line, end_line, symbol_kind, symbol_name, module_path)>
-fn fetch_chunk_fingerprint() -> Result<Vec<(String, u32, u32, Option<String>, Option<String>, Option<String>)>, String> {
+/// Returns: Vec<(id, path, start_line, end_line, symbol_kind, symbol_name, module_path)>
+fn fetch_chunk_fingerprint() -> Result<Vec<(String, String, u32, u32, Option<String>, Option<String>, Option<String>)>, String> {
     let conn = database::open_database()
         .map_err(|e| format!("Failed to open database: {}", e))?;
 
     let mut stmt = conn
         .prepare(
             r#"
-            SELECT id, start_line, end_line, symbol_kind, symbol_name, module_path
+            SELECT id, path, start_line, end_line, symbol_kind, symbol_name, module_path
             FROM chunks
             WHERE source = 'code' AND path LIKE '%.rs'
             ORDER BY id
@@ -79,11 +85,12 @@ fn fetch_chunk_fingerprint() -> Result<Vec<(String, u32, u32, Option<String>, Op
         .query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)? as u32,
+                row.get::<_, String>(1)?,
                 row.get::<_, i64>(2)? as u32,
-                row.get::<_, Option<String>>(3)?,
+                row.get::<_, i64>(3)? as u32,
                 row.get::<_, Option<String>>(4)?,
                 row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
             ))
         })
         .map_err(|e| format!("Failed to query chunks: {}", e))?
@@ -96,155 +103,73 @@ fn fetch_chunk_fingerprint() -> Result<Vec<(String, u32, u32, Option<String>, Op
 
 ### Test:
 
-```bash
-# In talkos-shell/src/main.rs, add hidden flag for testing:
-#[arg(long, hide = true)]
-verify_determinism: bool,
+**File**: `talkos-core/tests/st_0703_determinism.rs` (create new test file)
 
-if cli.verify_determinism {
-    use talkos_core::core::semantic_search::reindex::verify_deterministic_reindex;
+```rust
+//! ST-0703 determinism test (ignored by default).
+//! Verifies that reindex produces identical results when run twice.
+//!
+//! How to run:
+//!   cargo test -p talkos-core st_0703_determinism -- --ignored --nocapture
+
+use talkos_core::core::semantic_search::reindex::verify_deterministic_reindex;
+
+#[test]
+#[ignore]
+fn st_0703_verify_determinism() {
     match verify_deterministic_reindex() {
         Ok(_) => {
-            println!("✅ Determinism verified");
-            std::process::exit(0);
+            println!("✅ Determinism check passed");
         }
         Err(e) => {
-            eprintln!("❌ Determinism check failed: {}", e);
-            std::process::exit(1);
+            panic!("❌ Determinism check failed: {}", e);
         }
     }
 }
 ```
 
+**Run test**:
 ```bash
-# Run test
-./target/debug/talkos-shell --verify-determinism
+cargo test -p talkos-core st_0703_determinism -- --ignored --nocapture
 ```
+
+**Note**: No CLI flag needed - this is dev-only verification, so keep it test-only.
 
 ---
 
-## Phase 5: Acceptance Tests
+## Phase 5: Acceptance Tests ✅ COMPLETE (from Order 1)
 
-### Goal
-Verify symbol-seeking searches return better results after reindex.
+**Status**: ✅ Already implemented and passing in Order 1
 
-### Tasks:
-- [ ] Create `tests/fixtures/st_0703_symbols.json` fixture
-- [ ] Implement acceptance test in `tests/st_0703_reindex_acceptance.rs`
-- [ ] Test: record before/after metrics
-- [ ] Verify 8/10 path hits + ≥90% DB coverage
+The acceptance test suite was implemented in Order 1 and is already passing with 10/10 path hits and 97% metadata coverage.
 
-### Fixture File:
+### Existing Files (Order 1):
 
-**File**: `tests/fixtures/st_0703_symbols.json` (create)
-
-Use repo-relative paths to match actual test implementation:
+**File**: `talkos-core/tests/fixtures/st_0703_symbols.json` ✅ EXISTS
 
 ```json
 [
-  {"symbol": "chunk_file", "path": "talkos-core/src/core/semantic_search/chunker.rs"},
-  {"symbol": "open_database", "path": "talkos-core/src/core/semantic_search/database.rs"},
-  {"symbol": "SemanticSearchService", "path": "talkos-core/src/core/semantic_search/service.rs"},
-  {"symbol": "vectorize_text", "path": "talkos-core/src/core/semantic_search/vectorizer.rs"},
-  {"symbol": "walk_index_roots", "path": "talkos-core/src/core/semantic_search/indexer.rs"},
-  {"symbol": "FileToIndex", "path": "talkos-core/src/core/semantic_search/indexer.rs"},
-  {"symbol": "SearchScope", "path": "talkos-core/src/interprocess_communication/messages.rs"},
-  {"symbol": "repo_root", "path": "talkos-core/src/core/fs/repo_root.rs"},
-  {"symbol": "fetch_candidates", "path": "talkos-core/src/core/semantic_search/database.rs"},
-  {"symbol": "Chunk", "path": "talkos-core/src/core/semantic_search/chunker.rs"}
+  { "symbol": "chunk_file", "expected_path": "talkos-core/src/core/semantic_search/chunker.rs" },
+  { "symbol": "open_database", "expected_path": "talkos-core/src/core/semantic_search/database.rs" },
+  { "symbol": "SemanticSearchService", "expected_path": "talkos-core/src/core/semantic_search/service.rs" },
+  { "symbol": "insert_chunk", "expected_path": "talkos-core/src/core/semantic_search/database.rs" },
+  { "symbol": "generate_chunk_id_with_version", "expected_path": "talkos-core/src/core/semantic_search/database.rs" },
+  { "symbol": "walk_index_roots", "expected_path": "talkos-core/src/core/semantic_search/indexer.rs" },
+  { "symbol": "vectorize_text", "expected_path": "talkos-core/src/core/semantic_search/vectorizer.rs" },
+  { "symbol": "SearchSource", "expected_path": "talkos-core/src/interprocess_communication/messages.rs" },
+  { "symbol": "chunk_rust_ast", "expected_path": "talkos-core/src/core/semantic_search/ast_chunker.rs" },
+  { "symbol": "ensure_schema", "expected_path": "talkos-core/src/core/semantic_search/database.rs" }
 ]
 ```
 
-### Test File:
+**File**: `talkos-core/tests/st_0703_reindex_acceptance.rs` ✅ EXISTS
 
-**File**: `talkos-core/tests/st_0703_reindex_acceptance.rs` (create)
-
-```rust
-#[cfg(test)]
-#[ignore] // Only run explicitly after --reindex-code
-mod st_0703_acceptance {
-    use talkos_core::core::semantic_search::service::SemanticSearchService;
-    use talkos_core::core::semantic_search::database;
-    use talkos_core::interprocess_communication::messages::{SearchScope, SearchOptions, SearchSource};
-    use serde::Deserialize;
-
-    #[derive(Deserialize)]
-    struct TestSymbol {
-        symbol: String,
-        path: String,
-    }
-
-    #[test]
-    fn test_reindex_acceptance() {
-        // Load fixture
-        let fixture_path = "tests/fixtures/st_0703_symbols.json";
-        let fixture_data = std::fs::read_to_string(fixture_path)
-            .expect("Failed to read fixture");
-        let test_symbols: Vec<TestSymbol> = serde_json::from_str(&fixture_data)
-            .expect("Failed to parse fixture");
-
-        let service = SemanticSearchService::new();
-        let scope = SearchScope {
-            sources: Some(vec![SearchSource::Code]),
-            ..Default::default()
-        };
-        let options = SearchOptions {
-            top_k: 5,
-            min_score: None,
-        };
-
-        let mut path_hits = 0;
-
-        // Test each symbol
-        for test_symbol in &test_symbols {
-            let results = service.query(&test_symbol.symbol, &scope, &options);
-
-            // Check if top 3 results include expected path
-            let has_path = results
-                .iter()
-                .take(3)
-                .any(|r| r.path.contains(&test_symbol.path));
-
-            if has_path {
-                path_hits += 1;
-                println!("✅ {}: found in top 3", test_symbol.symbol);
-            } else {
-                println!("❌ {}: NOT in top 3", test_symbol.symbol);
-            }
-        }
-
-        // Check DB coverage
-        let conn = database::open_database().expect("Failed to open DB");
-        let total_chunks: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM chunks WHERE source = 'code' AND path LIKE '%.rs'",
-                [],
-                |row| row.get(0)
-            )
-            .expect("Failed to count chunks");
-
-        let chunks_with_metadata: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM chunks WHERE source = 'code' AND path LIKE '%.rs' AND (symbol_kind IS NOT NULL OR symbol_name IS NOT NULL OR module_path IS NOT NULL)",
-                [],
-                |row| row.get(0)
-            )
-            .expect("Failed to count metadata chunks");
-
-        let coverage_percent = (chunks_with_metadata as f64 / total_chunks as f64) * 100.0;
-
-        println!("\n=== Acceptance Results ===");
-        println!("Path hits: {}/{} ({:.1}%)", path_hits, test_symbols.len(), (path_hits as f64 / test_symbols.len() as f64) * 100.0);
-        println!("DB coverage: {:.1}% ({}/{})", coverage_percent, chunks_with_metadata, total_chunks);
-
-        // Success criteria
-        assert!(path_hits >= 8, "Expected 8/10 path hits, got {}/10", path_hits);
-        assert!(coverage_percent >= 90.0, "Expected ≥90% coverage, got {:.1}%", coverage_percent);
-
-        println!("✅ Acceptance tests PASSED");
-    }
-}
-```
+Key features of actual implementation:
+- Function name: `st_0703_acceptance_top3_exact_path()` (not `test_reindex_acceptance`)
+- Struct name: `SymbolCase` with fields `symbol` and `expected_path` (not `TestSymbol` with `path`)
+- Uses `normalize_path()` for exact path matching (not `.contains()`)
+- Verifies ≥90% metadata coverage: `(symbol_kind IS NOT NULL OR symbol_name IS NOT NULL OR module_path IS NOT NULL)`
+- Threshold: 8/10 path hits minimum
 
 ### Run Test:
 
@@ -253,8 +178,10 @@ mod st_0703_acceptance {
 ./target/debug/talkos-shell --reindex-code
 
 # Then run acceptance test
-cargo test --test st_0703_reindex_acceptance -- --ignored --nocapture
+cargo test -p talkos-core st_0703 -- --ignored --nocapture
 ```
+
+**Order 1 Results**: ✅ 10/10 path hits, 97% metadata coverage (457/471 chunks)
 
 ---
 
@@ -323,7 +250,7 @@ rm talkos-core/src/test_broken.rs
 ## Success Criteria (Order 2)
 
 - ✅ Determinism check passes (run twice, identical results)
-- ✅ Acceptance tests pass (8/10 path hits + ≥90% coverage)
+- ✅ Acceptance tests pass (already ✅ from Order 1: 10/10 path hits + 97% coverage)
 - ✅ Edge cases handled gracefully
 - ✅ `.md` chunks remain unchanged
 - ✅ Syntax errors handled (Tree-sitter tolerance or fallback)
@@ -335,13 +262,13 @@ rm talkos-core/src/test_broken.rs
 Once all tests pass, commit with message:
 
 ```
-ST-0703 Order 2: Add determinism checks and acceptance tests
+ST-0703 Order 2: Add determinism checks and edge case testing
 
 - Implement verify_deterministic_reindex() with fingerprint comparison
-- Add acceptance test suite with pinned fixture
-- Test criteria: 8/10 path hits + ≥90% DB metadata coverage
+- Add ignored determinism test (dev-only, no CLI flag needed)
 - Edge case testing: empty DB, mixed-era, idempotent, .md preservation
-- All tests passing
+- All determinism and edge case tests passing
+- Acceptance tests already passing from Order 1 (10/10 hits, 97% coverage)
 
 ST-0703 complete and production-ready.
 ```
