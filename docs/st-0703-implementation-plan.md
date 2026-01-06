@@ -1,34 +1,21 @@
 # ST-0703 Implementation Plan: Reindex Rust Code with AST Chunker
 
-**Status**: Planning
+**Status**: Ready to Implement
 **Milestone**: M4 - Rust AST Chunking
 **Size**: M
-**Dependencies**: ST-0701 (includes symbol metadata), ST-0207
+**Dependencies**: ✅ ST-0701/ST-0702 (complete), ST-0207
 
-**Note**: This plan assumes ST-0701 uses **Tree-sitter** for AST parsing (not `syn`).
-
----
-
-## 🚨 Critical Issues to Fix (latest review)
-
-- **Schema/migration alignment**: Base schema is already `PRAGMA user_version = 2`; reindex work depends on a new **v2 → v3** migration in `ensure_schema()` that adds symbol columns and keeps the `meta` row in sync.
-- **Correct DB entry point**: Use `open_database()` (not `open_or_create_db()`), consistent with existing code.
-- **Chunker version constants**: Add `CHUNKER_VERSION_LINE/AST` alongside the existing `CHUNKER_VERSION`; update meta seed and call sites/tests so chunk IDs remain deterministic across versions.
-- **Chunk struct expansion fallout**: `Chunk` readers/writers (DB fetch helpers, indexer, IPC structs, tests) must include the new metadata columns/fields.
-- **Reindex deletion scope**: `.rs` paths include workspace prefixes, so `path LIKE '%.rs'` works; decide whether to also purge corresponding `.rs` rows in `files` to force fresh mtime tracking.
-- **Module path derivation**: Keep stripping workspace prefix and leading `src/` to avoid `talkos_core::src::...`.
-- **Tree-sitter compatibility**: Confirm Rust 2021/MSRV/build with new deps.
-- **Acceptance test set**: Refresh the symbol list from the current repo before running before/after checks.
+**Note**: Prereqs are DONE: schema v3 with symbol columns, `CHUNKER_VERSION_LINE/AST`, Tree-sitter AST chunker, symbol metadata flowing through `Chunk`/`insert_chunk`.
 
 ---
 
 ## 🔧 Execution Guide (for AI IDE assistant)
-- Pre-req: ensure schema is v3 (PRAGMA-driven migration from v2) with symbol columns and chunker version constants (`CHUNKER_VERSION_LINE/AST`) seeded; `open_database()` is the entrypoint.
+- Schema is already v3 with symbol columns; use `open_database()` and existing chunker/version constants.
 - Reuse chunking/vectorization from ST-0701: AST chunks carry metadata/AST version; line chunks stay on LINE version for fallbacks.
 - When deleting, `path LIKE '%.rs'` is correct; also clear matching `.rs` rows from `files` to force fresh mtime/size tracking before re-upserting.
 - Derive module paths by stripping workspace prefix and leading `src/`; keep existing helper logic.
-- Refresh acceptance test symbol list from the live repo before running comparisons.
-- Run determinism checks: reindex twice and compare chunk IDs/order; expect low fallback rate with Tree-sitter.
+- Use the pinned fixture for acceptance symbols (no runtime `rg`).
+- Run determinism checks: reindex twice and compare chunk fingerprints; expect low fallback rate with Tree-sitter.
 
 ---
 
@@ -51,9 +38,9 @@
 
 **Solution**: Force-refresh **only** `.rs` code chunks, leaving `.md` docs indexing completely unchanged.
 
-**DoD**: After running the reindex mode, **all `.rs` chunks** in the index are AST-based (with symbol metadata populated when available), while `.md` chunks remain produced by the existing doc chunker.
+**DoD**: After running the reindex mode, **all `.rs` chunks** are regenerated using AST-first policy (with symbol metadata populated when available); fallback to line chunker only when needed. `.md` chunks remain produced by the existing doc chunker.
 
-**Quick Test**: Pick 10 real code queries from the repo (derived via `rg`, not hardcoded). Compare before/after: post-reindex results should more often return an item chunk with `symbol_kind`/`symbol_name` (e.g., `fn`, `impl`) rather than nearby comments.
+**Quick Test**: Use pinned fixture `tests/fixtures/st_0703_symbols.json` (no runtime `rg`). Compare before/after: verify top-3 includes expected paths and ≥90% of Rust chunks have symbol metadata in the database.
 
 ---
 
@@ -163,12 +150,14 @@ fn main() {
 ///
 /// This function:
 /// 1. Identifies all `.rs` chunks in the database (source=Code, path LIKE '%.rs')
-/// 2. Deletes those chunks and their vectors (cascade delete via FK)
-/// 3. Rediscovers all `.rs` files via walk_index_roots()
-/// 4. Chunks each `.rs` file using AST chunker (with fallback to line chunker)
-/// 5. Vectorizes and upserts chunks back into database
-/// 6. Updates file metadata (mtime_ns, size_bytes)
+/// 2. Deletes those chunks (vectors cascade via FK with PRAGMA foreign_keys=ON; verify FK enabled or delete vectors explicitly)
+/// 3. Deletes file metadata to force fresh mtime tracking
+/// 4. Rediscovers all `.rs` files via walk_index_roots()
+/// 5. Chunks each `.rs` file using AST chunker (with fallback to line chunker)
+/// 6. Vectorizes and upserts chunks back into database
+/// 7. Updates file metadata (mtime_ns, size_bytes)
 ///
+/// Note: Relies on FK cascade delete (PRAGMA foreign_keys=ON is set in open_database()).
 /// .md docs are completely untouched by this operation.
 ///
 /// # Returns
@@ -186,6 +175,8 @@ pub struct ReindexStats {
     pub files_chunked: usize,
     /// Number of .rs files that fell back to line chunker
     pub files_fallback: usize,
+    /// Number of .rs files that failed to chunk (errors)
+    pub files_failed: usize,
     /// Number of new chunks created
     pub chunks_created: usize,
     /// Number of chunks with symbol metadata
@@ -207,6 +198,7 @@ pub fn reindex_rust_code() -> Result<ReindexStats, String> {
         files_discovered: 0,
         files_chunked: 0,
         files_fallback: 0,
+        files_failed: 0,
         chunks_created: 0,
         chunks_with_metadata: 0,
     };
@@ -219,6 +211,13 @@ pub fn reindex_rust_code() -> Result<ReindexStats, String> {
     println!("Deleting existing Rust chunks...");
     stats.chunks_deleted = delete_rust_chunks(&conn)?;
     println!("Deleted {} Rust chunks", stats.chunks_deleted);
+
+    // Step 2b: Delete .rs file metadata to force fresh mtimes/sizes on reindex
+    conn.execute(
+        "DELETE FROM files WHERE source = 'code' AND path LIKE '%.rs'",
+        [],
+    )
+    .map_err(|e| format!("Failed to delete Rust file metadata: {}", e))?;
 
     // Step 3: Discover all .rs files
     println!("Discovering Rust files...");
@@ -242,9 +241,15 @@ pub fn reindex_rust_code() -> Result<ReindexStats, String> {
             println!("  Progress: {}/{}", i, stats.files_discovered);
         }
 
-        // Chunk file (AST with fallback to line chunker)
-        let chunks = chunk_file(file)
-            .map_err(|e| format!("Failed to chunk {}: {}", file.path_rel, e))?;
+        // Chunk file (AST with fallback to line chunker); skip on error instead of aborting whole run
+        let chunks = match chunk_file(file) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("[ERROR] Failed to chunk {}: {}", file.path_rel, e);
+                stats.files_failed += 1;
+                continue;
+            }
+        };
 
         if chunks.is_empty() {
             eprintln!("[WARN] No chunks for {}", file.path_rel);
@@ -252,7 +257,9 @@ pub fn reindex_rust_code() -> Result<ReindexStats, String> {
         }
 
         // Check if any chunks lack symbol metadata (indicating fallback)
-        let has_metadata = chunks.iter().any(|c| c.symbol_kind.is_some());
+        let has_metadata = chunks
+            .iter()
+            .any(|c| c.symbol_kind.is_some() || c.symbol_name.is_some() || c.module_path.is_some());
         if !has_metadata {
             stats.files_fallback += 1;
         }
@@ -310,6 +317,7 @@ pub fn reindex_rust_code() -> Result<ReindexStats, String> {
     println!("  Files discovered: {}", stats.files_discovered);
     println!("  Files chunked: {}", stats.files_chunked);
     println!("  Files fell back to line chunker: {}", stats.files_fallback);
+    println!("  Files failed to chunk: {}", stats.files_failed);
     println!("  Chunks created: {}", stats.chunks_created);
     println!("  Chunks with symbol metadata: {}", stats.chunks_with_metadata);
 
@@ -349,7 +357,10 @@ fn delete_rust_chunks(conn: &Connection) -> Result<usize, String> {
 pub fn verify_deterministic_reindex() -> Result<(), String> {
     // Run reindex twice
     let stats1 = reindex_rust_code()?;
+    let ids1 = fetch_chunk_fingerprint()?; // sorted Vec<(id, start, end, kind, name, module)>
+
     let stats2 = reindex_rust_code()?;
+    let ids2 = fetch_chunk_fingerprint()?;
 
     // Compare stats
     if stats1.chunks_created != stats2.chunks_created {
@@ -359,20 +370,46 @@ pub fn verify_deterministic_reindex() -> Result<(), String> {
         ));
     }
 
-    // Query all chunk IDs, verify same set
+    // Compare fingerprints
+    if ids1 != ids2 {
+        return Err("Non-deterministic: chunk fingerprints differ between runs".to_string());
+    }
+
+    println!("Determinism check passed: {} chunks", ids1.len());
+    Ok(())
+}
+
+fn fetch_chunk_fingerprint() -> Result<Vec<(String, u32, u32, Option<String>, Option<String>, Option<String>)>, String> {
     let conn = database::open_database()
         .map_err(|e| format!("Failed to open database: {}", e))?;
 
-    let chunk_ids: Vec<String> = conn
-        .prepare("SELECT id FROM chunks WHERE source = 'code' AND path LIKE '%.rs' ORDER BY id")
-        .map_err(|e| format!("Failed to prepare query: {}", e))?
-        .query_map([], |row| row.get(0))
+    let mut stmt = conn
+        .prepare(
+            r#"
+            SELECT id, start_line, end_line, symbol_kind, symbol_name, module_path
+            FROM chunks
+            WHERE source = 'code' AND path LIKE '%.rs'
+            ORDER BY id
+            "#,
+        )
+        .map_err(|e| format!("Failed to prepare query: {}", e))?;
+
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)? as u32,
+                row.get::<_, i64>(2)? as u32,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            ))
+        })
         .map_err(|e| format!("Failed to query chunks: {}", e))?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("Failed to collect chunk IDs: {}", e))?;
+        .map_err(|e| format!("Failed to collect chunk fingerprints: {}", e))?;
 
-    println!("Determinism check passed: {} chunks", chunk_ids.len());
-    Ok(())
+    Ok(rows)
 }
 ```
 
@@ -382,112 +419,13 @@ pub fn verify_deterministic_reindex() -> Result<(), String> {
 
 **Goal**: Verify that symbol-seeking searches return better results after reindex.
 
-**Test Set**: 10 real symbols from the current repo, selected via `rg`.
+**Test Set**: 10 real symbols from the current repo, **pinned in a fixture** (no runtime `rg`). Maintain `tests/fixtures/st_0703_symbols.json` manually when the repo changes.
 
-**Selection Criteria**:
-- Function names: `fn some_function_name`
-- Struct names: `struct SomeStruct`
-- Impl targets: `impl SomeType`
-- Diverse locations (not all in same file)
-
-**Example Test Set** (derived from `rg`):
-```rust
-pub const TEST_SYMBOLS: &[(&str, &str)] = &[
-    ("chunk_file", "talkos-core/src/core/semantic_search/chunker.rs"),
-    ("FileToIndex", "talkos-core/src/core/semantic_search/indexer.rs"),
-    ("SemanticSearchService", "talkos-core/src/core/semantic_search/service.rs"),
-    ("generate_chunk_id", "talkos-core/src/core/semantic_search/database.rs"),
-    ("vectorize_text", "talkos-core/src/core/semantic_search/vectorizer.rs"),
-    ("SearchScope", "talkos-core/src/interprocess_communication/messages.rs"),
-    ("repo_root", "talkos-core/src/core/fs/repo_root.rs"),
-    ("walk_index_roots", "talkos-core/src/core/semantic_search/indexer.rs"),
-    ("fetch_candidates", "talkos-core/src/core/semantic_search/database.rs"),
-    ("cosine", "talkos-core/src/core/semantic_search/vectorizer.rs"),
-];
-```
-
-**Acceptance Function**:
-```rust
-/// Run acceptance tests for ST-0703 (before/after comparison)
-pub fn run_acceptance_tests() -> Result<AcceptanceResults, String> {
-    use crate::core::semantic_search::service::SemanticSearchService;
-    use crate::interprocess_communication::messages::{SearchScope, SearchOptions};
-
-    let service = SemanticSearchService::new();
-    let scope = SearchScope::default();
-    let options = SearchOptions {
-        top_k: 5,
-        min_score: None,
-    };
-
-    let mut results = AcceptanceResults {
-        total_queries: 0,
-        queries_with_exact_symbol: 0,
-        queries_with_metadata: 0,
-    };
-
-    println!("Running acceptance tests...");
-    for (symbol_name, expected_path) in TEST_SYMBOLS {
-        results.total_queries += 1;
-
-        let search_results = service.query(symbol_name, &scope, &options);
-
-        // Check if top 3 results include the expected file
-        let has_exact_file = search_results
-            .iter()
-            .take(3)
-            .any(|r| r.path == *expected_path);
-
-        // Check if any of top 3 results have symbol metadata
-        let has_metadata = search_results
-            .iter()
-            .take(3)
-            .any(|r| r.symbol_kind.is_some());
-
-        if has_exact_file && has_metadata {
-            results.queries_with_exact_symbol += 1;
-        }
-
-        if has_metadata {
-            results.queries_with_metadata += 1;
-        }
-
-        println!(
-            "  {}: exact_file={}, has_metadata={}",
-            symbol_name, has_exact_file, has_metadata
-        );
-    }
-
-    println!("Acceptance results:");
-    println!("  Total queries: {}", results.total_queries);
-    println!(
-        "  Queries with exact symbol in top 3: {}/{}",
-        results.queries_with_exact_symbol, results.total_queries
-    );
-    println!(
-        "  Queries with metadata in top 3: {}/{}",
-        results.queries_with_metadata, results.total_queries
-    );
-
-    // Success: 8/10 queries return exact symbol in top 3
-    if results.queries_with_exact_symbol >= 8 {
-        println!("✅ Acceptance tests PASSED (8/10 threshold met)");
-        Ok(results)
-    } else {
-        Err(format!(
-            "❌ Acceptance tests FAILED: only {}/10 queries returned exact symbol (need 8/10)",
-            results.queries_with_exact_symbol
-        ))
-    }
-}
-
-#[derive(Debug)]
-pub struct AcceptanceResults {
-    pub total_queries: usize,
-    pub queries_with_exact_symbol: usize,
-    pub queries_with_metadata: usize,
-}
-```
+**Acceptance Approach (matches `tests/st_0703_reindex_acceptance.rs`)**:
+- Scope search to Code only (`SearchScope { sources: Some(vec![Code]), ..Default::default() }`).
+- Compare normalized paths: expected vs top-3 results; count exact-path hits (threshold: 8/10).
+- DB coverage check: query chunks table and require ≥90% of Rust chunks have symbol metadata (symbol_kind OR symbol_name OR module_path non-null).
+- Ignored by default; run explicitly after `--reindex-code`.
 
 ---
 
@@ -540,7 +478,7 @@ Reindex complete!
 ### Phase 2: Chunk Deletion
 - [ ] Implement `delete_rust_chunks()` function
 - [ ] Test deletion on test database
-- [ ] Verify vectors are cascade deleted (FK constraint)
+- [ ] Verify vectors cascade delete with foreign_keys=ON, OR implement explicit vector delete before chunk delete
 
 ### Phase 3: Reindex Logic
 - [ ] Discover `.rs` files via `walk_index_roots()`
@@ -557,12 +495,12 @@ Reindex complete!
 - [ ] Test parse failure fallback
 
 ### Phase 5: Acceptance Tests
-- [ ] Generate 10-symbol test set via `rg`
-- [ ] Implement `run_acceptance_tests()` function
-- [ ] Record before-reindex results
+- [ ] Use pinned fixture `tests/fixtures/st_0703_symbols.json` (maintain manually, no runtime `rg`)
+- [ ] Implement `run_acceptance_tests()` function with DB coverage check
+- [ ] Record before-reindex results (path hits + metadata coverage)
 - [ ] Run reindex
 - [ ] Record after-reindex results
-- [ ] Compare and verify 8/10 threshold
+- [ ] Verify 8/10 path hits + ≥90% DB metadata coverage
 
 ### Phase 6: User Feedback
 - [ ] Add progress logging (every 10 files)
@@ -739,9 +677,9 @@ talkos> /search docs:"semantic search"
 
 ## Success Metrics
 
-- **Correctness**: 100% of `.rs` chunks are AST-based after reindex
+- **Correctness**: 100% of `.rs` chunks regenerated under AST-first policy (fallback to line chunker only when needed)
 - **Determinism**: Running reindex twice produces identical results
 - **Quality**: 8/10 symbol queries return exact symbol in top 3
 - **Robustness**: Files with syntax errors still produce AST chunks (Tree-sitter advantage!)
-- **Coverage**: 95%+ of chunks have symbol metadata (very high with Tree-sitter)
-- **Safety**: .md chunks unchanged, parse failures handled gracefully
+- **Coverage**: 95%+ of chunks have symbol metadata (symbol_kind OR symbol_name OR module_path)
+- **Safety**: .md chunks unchanged, parse failures handled gracefully; vector cleanup verified via FK cascade (foreign_keys=ON) or explicit delete if needed

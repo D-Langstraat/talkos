@@ -20,6 +20,7 @@ pub mod ast_chunker;
 pub mod chunker;
 pub mod database;
 pub mod indexer;
+pub mod reindex;
 pub mod service;
 pub mod tokenizer;
 pub mod vectorizer;

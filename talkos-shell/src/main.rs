@@ -56,6 +56,7 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use std::env;
 use chrono::Utc; // For timestamps in summarization
+use clap::Parser;
 
 
 use talkos_core::core::ai_router::{LlmClient, LlmRequest};
@@ -2432,7 +2433,39 @@ fn speak_if_present<T: TtsBackend>(tts: &T, speech_text: &Option<String>) {
 // Shell Entrypoint
 // ============================================================================
 
+#[derive(Parser)]
+#[command(name = "talkos-shell")]
+#[command(about = "TalkOS Smart Terminal")]
+struct Cli {
+    /// Reindex all Rust code using AST chunker (ST-0703)
+    #[arg(long)]
+    reindex_code: bool,
+}
+
 fn main() {
+    let cli = Cli::parse();
+
+    if cli.reindex_code {
+        println!("Reindexing Rust code with AST chunker...");
+
+        use talkos_core::core::semantic_search::reindex::reindex_rust_code;
+
+        match reindex_rust_code() {
+            Ok(stats) => {
+                println!("✅ Reindex complete!");
+                println!("  Chunks deleted: {}", stats.chunks_deleted);
+                println!("  Files chunked: {}", stats.files_chunked);
+                println!("  Chunks created: {}", stats.chunks_created);
+                println!("  Chunks with metadata: {}", stats.chunks_with_metadata);
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("❌ Reindex failed: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+
     println!();
     println!("Warming TalkOS Shell...");
 
