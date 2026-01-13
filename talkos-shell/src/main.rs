@@ -46,6 +46,7 @@
 // - On startup: loads active conversation from database
 // - Every turn: saves user and assistant messages to database
 // - /new: archives current conversation and starts fresh
+// - /nuke: deletes memory.db entirely and exits (requires confirmation)
 // - /conversations: lists all conversations
 // - /delete <id>: deletes a conversation
 //
@@ -2839,6 +2840,73 @@ let speech_pipeline = SpeechPipeline::new(
                 continue;
             }
 
+            if cmd == "/nuke" {
+                println!();
+                println!("WARNING: This will permanently delete all TalkOS data");
+                println!("    All conversations, settings, and saved information will be lost.");
+                println!("    The code search index will also be deleted.");
+                println!();
+                print!("Type 'yes' to confirm: ");
+                std::io::stdout().flush().unwrap();
+
+                let mut confirmation = String::new();
+                std::io::stdin().read_line(&mut confirmation).unwrap();
+
+                if confirmation.trim().to_lowercase() == "yes" {
+                    let mut deleted_any = false;
+
+                    // Get the path to memory.db
+                    let memory_db_path = match dirs::data_dir() {
+                        Some(base_dir) => base_dir.join("talkos").join("memory.db"),
+                        None => {
+                            eprintln!("[ERROR] Could not determine data directory");
+                            continue;
+                        }
+                    };
+
+                    // Delete memory.db
+                    if memory_db_path.exists() {
+                        match std::fs::remove_file(&memory_db_path) {
+                            Ok(_) => {
+                                println!("[INFO] Successfully deleted memory.db at {:?}", memory_db_path);
+                                deleted_any = true;
+                            }
+                            Err(e) => eprintln!("[ERROR] Failed to delete memory.db: {}", e),
+                        }
+                    } else {
+                        println!("[INFO] memory.db does not exist at {:?}", memory_db_path);
+                    }
+
+                    // Get the path to semantic_search.sqlite
+                    let search_db_path = repo_root().join(".talkos").join("semantic_index").join("semantic_search.sqlite");
+
+                    // Delete semantic_search.sqlite
+                    if search_db_path.exists() {
+                        match std::fs::remove_file(&search_db_path) {
+                            Ok(_) => {
+                                println!("[INFO] Successfully deleted semantic_search.sqlite at {:?}", search_db_path);
+                                deleted_any = true;
+                            }
+                            Err(e) => eprintln!("[ERROR] Failed to delete semantic_search.sqlite: {}", e),
+                        }
+                    } else {
+                        println!("[INFO] semantic_search.sqlite does not exist at {:?}", search_db_path);
+                    }
+
+                    if deleted_any {
+                        println!();
+                        println!("[INFO] Please restart TalkOS Shell to start fresh.");
+                        println!("[INFO] After restart, run '/index' to rebuild the code search index.");
+                        println!();
+                        std::process::exit(0);
+                    }
+                } else {
+                    println!("[INFO] Nuke cancelled.");
+                }
+                println!();
+                continue;
+            }
+
             if cmd == "/delete" {
                 if parts.len() < 2 {
                     println!("[ERROR] Usage: /delete <conversation_id>");
@@ -3689,7 +3757,7 @@ let speech_pipeline = SpeechPipeline::new(
                         _ => log_warn("Unknown voice command. Try: /voice on|off|status"),
                     }
                 }
-                _ => log_warn("Unknown command. Try '/search', '/index', '/skill list', '/voice on', '/history', '/tokens', '/conversations', '/new', '/fork', '/load', '/branches', '/tree', or '/clear'."),
+                _ => log_warn("Unknown command. Try '/search', '/index', '/skill list', '/voice on', '/history', '/tokens', '/conversations', '/new', '/nuke', '/fork', '/load', '/branches', '/tree', or '/clear'."),
             }
 
             continue;
