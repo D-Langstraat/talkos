@@ -193,7 +193,4 @@ pub fn match_skills(text: &str) -> Vec<(String, f32)> {
 pub fn debug_scores(text: &str) -> HashMap<String, f32> {
     match_skills(text).into_iter().collect()
 }
-
-// ============================================================================
 // END OF FILE
-// ============================================================================

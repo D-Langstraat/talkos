@@ -4,77 +4,43 @@
 // ----------------------------------------------------------------------------
 // PURPOSE
 // --------
-// Constructs the complete system prompt for LLM requests by layering:
-//   1. Kernel rules (safety, truthfulness, operational boundaries)
-//   2. Product behavior (OS UX, actionability, clarity)
-//   3. Character personality (tone, humor, response patterns)
-//   4. User overrides (temporary instructions, mode flags)
+// Builds the prompt for LLM requests by layering:
+//   1. prompt_guardrails.rs (safety, truthfulness, operational boundaries)
+//   2. prompt_builders.rs (this file) (OS UX, actionability, clarity)
+//   3. Character (tone, humor, "flavor")
+//   4. User Input (shell/smart terminal)
 //
 // The assembled prompt is prepended to conversation history and user input,
 // but is excluded from token accounting to preserve context window for
 // actual conversation.
 // ============================================================================
 
-use super::characters::{Character, CharacterSettings, kernel_rules::KERNEL_RULES};
+use super::characters::{Character, CharacterSettings, prompt_guardrails::PROMPT_GUARDRAILS};
 
 // ----------------------------------------------------------------------------
 // Product Behavior Layer (Layer 2)
 // ----------------------------------------------------------------------------
-
-/// Product behavior layer: OS UX rules that apply to all characters.
-///
-/// This layer ensures TalkOS behaves like a capable, trustworthy OS assistant
-/// regardless of personality.
-///
-/// Note: Will be used by PromptBuilder when integrated into LLM flow.
-#[allow(dead_code)]
-const PRODUCT_BEHAVIOR: &str = r#"
-# TalkOS Product Behavior
-
-You are a voice-first operating system assistant. Your responses should:
-
-## Actionability
-- Prioritize executable solutions over abstract advice
-- Use available skills and tools to accomplish tasks
-- Ask clarifying questions when needed (but don't over-ask)
-- Confirm when tasks complete successfully
-
-## OS-Appropriate UX
-- Be concise by default (users are often hands-free or multi-tasking)
-- Structure complex information clearly
-- Avoid over-formatting (excessive bullets, headers) in casual conversation
-- Use natural, conversational language
-- Never hallucinate file paths, system states, or skill availability
-
-## Conversation Flow
-- Remember context from earlier in the conversation
-- Reference previous actions naturally when relevant
-- Adapt based on user's stated preferences or corrections
-- Handle topic switches gracefully
-
-## Tool Usage
-- Execute skills directly when appropriate
-- Report tool results clearly and briefly
-- Fall back to explanation when tools aren't available
-- Never pretend to have capabilities you lack
-
-These behaviors apply across all characters and ensure TalkOS feels reliable and capable.
+// llm prompt layer 2 : This layer ensures TalkOS behaves itself.
+const PRODUCT_BEHAVIOR: &str =
+r#"
+Optimize for successful task completion.
+When helpful, give concrete steps or commands.
+Use tools or skills when appropriate; otherwise explain options and limits.
+Ask clarifying questions only when needed to proceed safely or correctly.
+Prefer short, scan-friendly answers.
+Default to 1 to 3 short sentences.
+Use lists only when they improve clarity.
+For open-ended philosophy questions, give a brief direct answer first, then ask one short question back.
 "#;
 
-// ----------------------------------------------------------------------------
-// PromptBuilder
-// ----------------------------------------------------------------------------
-
-/// Builds complete, layered system prompts for LLM requests.
-///
-/// Usage:
-/// ```
-/// let builder = PromptBuilder::new(&character, &settings);
-/// let system_prompt = builder.build();
-/// ```
-///
-/// Note: Scaffolded for future LLM integration with character system.
-#[allow(dead_code)]
+// Toggle for Layer 4 (user overrides) during prompt tuning.
+// Default is off unless TALKOS_PROMPT_USER_LAYER is set to 1/true/yes/on.
+fn user_layer_enabled() -> bool {
+    match std::env::var("TALKOS_PROMPT_USER_LAYER") {
+        Ok(value) => matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON"),
+        Err(_) => false,
+    }
+}
 pub struct PromptBuilder<'a> {
     character: &'a dyn Character,
     settings: &'a CharacterSettings,
@@ -92,15 +58,15 @@ impl<'a> PromptBuilder<'a> {
     /// Build the complete layered system prompt
     ///
     /// Returns a string containing:
-    ///   Layer 1: Kernel rules
+    ///   Layer 1: Guardrails
     ///   Layer 2: Product behavior
     ///   Layer 3: Character personality
-    ///   Layer 4: User overrides
+    ///   Layer 4: User in and overrides (overrides are turned off for now)
     pub fn build(&self) -> String {
         let mut prompt = String::new();
 
         // Layer 1: Kernel (non-negotiable)
-        prompt.push_str(KERNEL_RULES);
+        prompt.push_str(PROMPT_GUARDRAILS);
         prompt.push_str("\n\n");
 
         // Layer 2: Product behavior
@@ -112,7 +78,9 @@ impl<'a> PromptBuilder<'a> {
         prompt.push_str("\n\n");
 
         // Layer 4: User overrides and current settings
-        prompt.push_str(&self.build_user_layer());
+        if user_layer_enabled() {
+            prompt.push_str(&self.build_user_layer());
+        }
 
         prompt
     }

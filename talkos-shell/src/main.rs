@@ -2485,7 +2485,7 @@ fn main() {
     println!();
     println!("{} yawns. Que onda, Doug.", character_name);
     println!();
-    println!("LLM online: mistral");
+    println!("LLM online: gemma3:12b");
 
     // ========================================================================
     // CONVERSATION PERSISTENCE: Load or Create Active Conversation
@@ -2643,7 +2643,7 @@ let speech_pipeline = SpeechPipeline::new(
     // ------------------------------------------------------------------------
     // LLM Client (Ollama-backed)
     // ------------------------------------------------------------------------
-    let llm_client = Arc::new(OllamaClient::new("mistral"));
+    let llm_client = Arc::new(OllamaClient::new("gemma3:12b"));
 
     // ------------------------------------------------------------------------
     // IPC Bus

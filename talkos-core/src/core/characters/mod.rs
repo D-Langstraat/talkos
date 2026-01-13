@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 // Re-export character implementations
 pub mod paco;
-pub mod kernel_rules;
+pub mod prompt_guardrails;
 pub mod intent;
 
 // Re-export intent type for convenience
