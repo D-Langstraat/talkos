@@ -2842,9 +2842,47 @@ let speech_pipeline = SpeechPipeline::new(
 
             if cmd == "/nuke" {
                 println!();
-                println!("WARNING: This will permanently delete all TalkOS data");
-                println!("    All conversations, settings, and saved information will be lost.");
-                println!("    The code search index will also be deleted.");
+                println!("What would you like to delete?");
+                println!("  1. Conversations and settings (memory.db)");
+                println!("  2. Search index (semantic_search.sqlite)");
+                println!("  3. Full reset (both databases)");
+                println!();
+                print!("Enter your choice (1/2/3): ");
+                std::io::stdout().flush().unwrap();
+
+                let mut choice = String::new();
+                std::io::stdin().read_line(&mut choice).unwrap();
+
+                let delete_memory;
+                let delete_search;
+
+                match choice.trim() {
+                    "1" => {
+                        delete_memory = true;
+                        delete_search = false;
+                        println!();
+                        println!("WARNING: This will permanently delete all conversations, settings, and saved information.");
+                    }
+                    "2" => {
+                        delete_memory = false;
+                        delete_search = true;
+                        println!();
+                        println!("WARNING: This will permanently delete the search index.");
+                    }
+                    "3" => {
+                        delete_memory = true;
+                        delete_search = true;
+                        println!();
+                        println!("WARNING: This will permanently delete all TalkOS data.");
+                        println!("    All conversations, settings, and the search index will be lost.");
+                    }
+                    _ => {
+                        println!("[ERROR] Invalid choice. Cancelled.");
+                        println!();
+                        continue;
+                    }
+                }
+
                 println!();
                 print!("Type 'yes' to confirm: ");
                 std::io::stdout().flush().unwrap();
@@ -2854,51 +2892,63 @@ let speech_pipeline = SpeechPipeline::new(
 
                 if confirmation.trim().to_lowercase() == "yes" {
                     let mut deleted_any = false;
+                    let mut needs_restart = false;
 
-                    // Get the path to memory.db
-                    let memory_db_path = match dirs::data_dir() {
-                        Some(base_dir) => base_dir.join("talkos").join("memory.db"),
-                        None => {
-                            eprintln!("[ERROR] Could not determine data directory");
-                            continue;
-                        }
-                    };
-
-                    // Delete memory.db
-                    if memory_db_path.exists() {
-                        match std::fs::remove_file(&memory_db_path) {
-                            Ok(_) => {
-                                println!("[INFO] Successfully deleted memory.db at {:?}", memory_db_path);
-                                deleted_any = true;
+                    if delete_memory {
+                        // Get the path to memory.db
+                        let memory_db_path = match dirs::data_dir() {
+                            Some(base_dir) => base_dir.join("talkos").join("memory.db"),
+                            None => {
+                                eprintln!("[ERROR] Could not determine data directory");
+                                continue;
                             }
-                            Err(e) => eprintln!("[ERROR] Failed to delete memory.db: {}", e),
+                        };
+
+                        // Delete memory.db
+                        if memory_db_path.exists() {
+                            match std::fs::remove_file(&memory_db_path) {
+                                Ok(_) => {
+                                    println!("[INFO] Successfully deleted memory.db at {:?}", memory_db_path);
+                                    deleted_any = true;
+                                    needs_restart = true;
+                                }
+                                Err(e) => eprintln!("[ERROR] Failed to delete memory.db: {}", e),
+                            }
+                        } else {
+                            println!("[INFO] memory.db does not exist at {:?}", memory_db_path);
                         }
-                    } else {
-                        println!("[INFO] memory.db does not exist at {:?}", memory_db_path);
                     }
 
-                    // Get the path to semantic_search.sqlite
-                    let search_db_path = repo_root().join(".talkos").join("semantic_index").join("semantic_search.sqlite");
+                    if delete_search {
+                        // Get the path to semantic_search.sqlite
+                        let search_db_path = repo_root().join(".talkos").join("semantic_index").join("semantic_search.sqlite");
 
-                    // Delete semantic_search.sqlite
-                    if search_db_path.exists() {
-                        match std::fs::remove_file(&search_db_path) {
-                            Ok(_) => {
-                                println!("[INFO] Successfully deleted semantic_search.sqlite at {:?}", search_db_path);
-                                deleted_any = true;
+                        // Delete semantic_search.sqlite
+                        if search_db_path.exists() {
+                            match std::fs::remove_file(&search_db_path) {
+                                Ok(_) => {
+                                    println!("[INFO] Successfully deleted semantic_search.sqlite at {:?}", search_db_path);
+                                    deleted_any = true;
+                                }
+                                Err(e) => eprintln!("[ERROR] Failed to delete semantic_search.sqlite: {}", e),
                             }
-                            Err(e) => eprintln!("[ERROR] Failed to delete semantic_search.sqlite: {}", e),
+                        } else {
+                            println!("[INFO] semantic_search.sqlite does not exist at {:?}", search_db_path);
                         }
-                    } else {
-                        println!("[INFO] semantic_search.sqlite does not exist at {:?}", search_db_path);
                     }
 
                     if deleted_any {
                         println!();
-                        println!("[INFO] Please restart TalkOS Shell to start fresh.");
-                        println!("[INFO] After restart, run '/index' to rebuild the code search index.");
+                        if needs_restart {
+                            println!("[INFO] Please restart TalkOS Shell to start fresh.");
+                        }
+                        if delete_search {
+                            println!("[INFO] Run '/index' to rebuild the code search index.");
+                        }
                         println!();
-                        std::process::exit(0);
+                        if needs_restart {
+                            std::process::exit(0);
+                        }
                     }
                 } else {
                     println!("[INFO] Nuke cancelled.");
