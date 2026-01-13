@@ -91,19 +91,25 @@ pub fn chunk_file(file: &FileToIndex) -> Result<Vec<Chunk>, String> {
                 return Ok(chunks);
             }
             Ok(_) => {
-                // AST chunker found no items (very rare)
-                eprintln!(
-                    "[WARN] AST chunker found no items in {}. Falling back to line chunker.",
-                    file.path_rel
-                );
+                // AST chunker found no items (common for mod.rs and lib.rs files)
+                // Only warn if it's not a module declaration file
+                if !file.path_rel.ends_with("mod.rs") && !file.path_rel.ends_with("lib.rs") {
+                    eprintln!(
+                        "[WARN] AST chunker found no items in {}. Falling back to line chunker.",
+                        file.path_rel
+                    );
+                }
                 // Fall through to line chunker
             }
             Err(e) => {
                 // AST parsing failed (extremely rare with Tree-sitter)
-                eprintln!(
-                    "[WARN] AST chunking failed for {}: {}. Falling back to line chunker.",
-                    file.path_rel, e
-                );
+                // Only warn if it's not a module declaration file
+                if !file.path_rel.ends_with("mod.rs") && !file.path_rel.ends_with("lib.rs") {
+                    eprintln!(
+                        "[WARN] AST chunking failed for {}: {}. Falling back to line chunker.",
+                        file.path_rel, e
+                    );
+                }
                 // Fall through to line chunker
             }
         }
