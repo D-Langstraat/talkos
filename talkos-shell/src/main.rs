@@ -2485,7 +2485,6 @@ fn main() {
     println!();
     println!("{} yawns. Que onda, Doug.", character_name);
     println!();
-    println!("LLM online: gemma3:12b");
 
     // ========================================================================
     // CONVERSATION PERSISTENCE: Load or Create Active Conversation
@@ -2643,7 +2642,12 @@ let speech_pipeline = SpeechPipeline::new(
     // ------------------------------------------------------------------------
     // LLM Client (Ollama-backed)
     // ------------------------------------------------------------------------
-    let llm_client = Arc::new(OllamaClient::new("gemma3:12b"));
+    let active_model = memory
+        .get_value("llm.active_model")
+        .unwrap_or(None)
+        .unwrap_or_else(|| "gemma3:12b".to_string());
+
+    let llm_client = Arc::new(OllamaClient::new(&active_model));
 
     // ------------------------------------------------------------------------
     // IPC Bus
@@ -2653,6 +2657,8 @@ let speech_pipeline = SpeechPipeline::new(
     let mut request_counter: u64 = 1;
     let conversation_id = "conv-shell-1".to_string();
 
+    println!("LLM Local: {}", active_model);
+    println!();
     println!("TalkOS Shell, Listo.");
     println!();
     println!("{} is here.", character_name);
@@ -3428,6 +3434,122 @@ let speech_pipeline = SpeechPipeline::new(
                         log_error(&format!("Failed to open index: {}", e));
                     }
                 }
+                continue;
+            }
+
+            // ----------------------------------------------------------------
+            // Model Selection Command
+            // ----------------------------------------------------------------
+            let trimmed_lower = trimmed.to_lowercase();
+
+            if cmd == "/model" || cmd == "/models" || cmd == "/llm" || trimmed_lower == "model" {
+                // Show current active model
+                let current_model = memory
+                    .get_value("llm.active_model")
+                    .unwrap_or(None)
+                    .unwrap_or_else(|| "gemma3:12b".to_string());
+
+                println!("\nCurrent active model: {}", current_model);
+                println!("Fetching available models from Ollama...");
+
+                // Try to fetch models from Ollama
+                let models = match llm_client.list_models() {
+                    Ok(m) => m,
+                    Err(_) => {
+                        // Try to start Ollama
+                        println!("Ollama not responding. Attempting to start...");
+                        let _ = std::process::Command::new("ollama")
+                            .arg("serve")
+                            .spawn();
+
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+
+                        // Retry
+                        match llm_client.list_models() {
+                            Ok(m) => m,
+                            Err(e) => {
+                                eprintln!("\nError: Could not connect to Ollama.");
+                                eprintln!("Details: {}", e);
+                                eprintln!("\nTry running: ollama serve");
+                                continue;
+                            }
+                        }
+                    }
+                };
+
+                if models.is_empty() {
+                    println!("\nNo models found in Ollama.");
+                    println!("Download a model first: ollama pull gemma3:12b");
+                    continue;
+                }
+
+                // Sort with current model first
+                let mut sorted_models = models.clone();
+                sorted_models.sort_by(|a, b| {
+                    if a == &current_model { std::cmp::Ordering::Less }
+                    else if b == &current_model { std::cmp::Ordering::Greater }
+                    else { a.cmp(b) }
+                });
+
+                // Show numbered list
+                println!("\nAvailable Models:");
+                for (i, model) in sorted_models.iter().enumerate() {
+                    let current_marker = if model == &current_model { " [current]" } else { "" };
+                    println!("  {}. {}{}", i + 1, model, current_marker);
+                }
+
+                // Get user selection
+                print!("\nSelect (1-{}) or 'q' to cancel: ", models.len());
+                std::io::stdout().flush().unwrap();
+
+                let mut choice = String::new();
+                std::io::stdin().read_line(&mut choice).unwrap();
+                let choice = choice.trim();
+
+                if choice == "q" || choice.is_empty() {
+                    println!("Cancelled.");
+                    continue;
+                }
+
+                // Parse and validate selection
+                if let Ok(idx) = choice.parse::<usize>() {
+                    if idx > 0 && idx <= sorted_models.len() {
+                        let selected = sorted_models[idx - 1].clone();
+
+                        // Save to KV store
+                        memory.set("llm.active_model", &selected)
+                            .expect("Failed to save model selection");
+
+                        println!("\n✓ Saved: {}", selected);
+                        println!("Takes effect on restart.");
+
+                        // Ask if user wants to restart now
+                        print!("\nRestart now? (y/n): ");
+                        std::io::stdout().flush().unwrap();
+
+                        let mut restart_choice = String::new();
+                        std::io::stdin().read_line(&mut restart_choice).unwrap();
+
+                        if restart_choice.trim().to_lowercase() == "y" {
+                            println!("Restarting shell...\n");
+
+                            // Use exec to replace current process with run.sh
+                            // This avoids stdin conflicts
+                            use std::os::unix::process::CommandExt;
+                            let err = std::process::Command::new("./run.sh")
+                                .exec();
+
+                            // exec only returns if it fails
+                            eprintln!("Failed to restart: {}", err);
+                            std::process::exit(1);
+                        }
+                    } else {
+                        println!("Invalid selection.");
+                    }
+                } else {
+                    println!("Invalid input.");
+                }
+
                 continue;
             }
 

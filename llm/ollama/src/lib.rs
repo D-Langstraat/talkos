@@ -247,6 +247,50 @@ impl OllamaClient {
 
         Ok(response)
     }
+
+    /// List all models available in the local Ollama instance.
+    ///
+    /// Returns a sorted list of model names that can be used with the
+    /// OllamaClient.
+    pub fn list_models(&self) -> Result<Vec<String>, LlmError> {
+        let url = format!("{}/api/tags", self.endpoint.trim_end_matches('/'));
+        debug!("OllamaClient fetching model list from {}", url);
+
+        let response = self
+            .http_client
+            .get(&url)
+            .send()
+            .map_err(|err| {
+                error!("OllamaClient failed to fetch models: {}", err);
+                LlmError::Transport(format!("failed to fetch models from Ollama: {}", err))
+            })?;
+
+        let status = response.status();
+
+        if !status.is_success() {
+            let status_code = status.as_u16();
+            let text = response.text().unwrap_or_default();
+            error!(
+                "OllamaClient /api/tags returned status {} with body: {}",
+                status_code, text
+            );
+            return Err(LlmError::Transport(format!(
+                "Ollama returned status {}: {}",
+                status_code, text
+            )));
+        }
+
+        let parsed: OllamaTagsResponse = response.json().map_err(|err| {
+            error!("OllamaClient failed to parse /api/tags JSON: {}", err);
+            LlmError::Protocol(format!("invalid JSON from Ollama /api/tags: {}", err))
+        })?;
+
+        let mut models: Vec<String> = parsed.models.into_iter().map(|m| m.name).collect();
+        models.sort();
+
+        debug!("OllamaClient found {} models", models.len());
+        Ok(models)
+    }
 }
 
 // ============================================================================
@@ -327,6 +371,18 @@ struct OllamaGenerateResponse {
     /// Number of tokens evaluated during generation.
     #[serde(default)]
     eval_count: Option<u32>,
+}
+
+/// Response from Ollama's /api/tags endpoint listing available models.
+#[derive(Debug, Deserialize)]
+struct OllamaTagsResponse {
+    models: Vec<OllamaModelInfo>,
+}
+
+/// Information about a single model from /api/tags.
+#[derive(Debug, Deserialize)]
+struct OllamaModelInfo {
+    name: String,
 }
 
 // END OF FILE
