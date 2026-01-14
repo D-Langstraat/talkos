@@ -329,8 +329,8 @@ impl InferenceRouter {
         let targets = [
             "file", "files", "folder", "directory", "path",
             "memory", "memories", "conversation", "conversations", "chat", "chats",
-            "process", "service", "app", "program",
-            "setting", "settings", "config", "preference",
+            "process", "service", "program",
+            "config", "preference",
         ];
 
         // Dangerous scope words that amplify action intent
@@ -812,6 +812,7 @@ impl InferenceRouter {
         if lower.starts_with("open ")
             || lower.starts_with("launch ")
             || lower.starts_with("start ")
+            || lower.starts_with("run ")
         {
             let ArgExtractionResult { args, confidence } =
                 extract_args("system.open_app", raw_text);

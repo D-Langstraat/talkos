@@ -15,10 +15,27 @@
 // Supported apps:
 //   - notepad → gedit (text editor)
 //   - calculator → gnome-calculator
+//   - calendar/planner → gnome-calendar
+//   - clocks/alarm/stopwatch/timer → gnome-clocks (with specific tabs)
+//   - appstore/store → snap-store (Ubuntu App Center)
+//   - settings → gnome-control-center (Ubuntu Settings)
+//   - wifi/network/bluetooth/displays/sound/power/etc → specific settings panels
 //   - browser → firefox or google-chrome (if available)
+//   - brave → brave-browser (Chromium-based browser)
 //   - terminal → gnome-terminal
 //   - files/explorer → nautilus (file manager)
-//   - vscode/code → code (VS Code)
+//   - home → home directory
+//   - recent → recent files
+//   - starred/star → starred files
+//   - desktop → desktop folder
+//   - documents → documents folder
+//   - downloads → downloads folder
+//   - music → music folder
+//   - pictures → pictures folder
+//   - videos/video → videos folder
+//   - trash/recycle/garbage → trash folder
+//   - cursor/code → cursor (Cursor editor)
+//   - vscode → code (VS Code)
 //
 // Usage:
 //   User: "open notepad"
@@ -41,6 +58,8 @@ struct AppLaunchInfo {
     use_xdg: bool,
     /// Optional target for xdg-open (URL, file path, etc.)
     xdg_target: String,
+    /// Optional arguments to pass to the executable
+    args: Vec<String>,
 }
 
 impl AppLaunchInfo {
@@ -49,6 +68,25 @@ impl AppLaunchInfo {
             executable,
             use_xdg: false,
             xdg_target: String::new(),
+            args: Vec::new(),
+        }
+    }
+
+    fn new_xdg(target: String) -> Self {
+        Self {
+            executable: String::new(),
+            use_xdg: true,
+            xdg_target: target,
+            args: Vec::new(),
+        }
+    }
+
+    fn new_with_args(executable: String, args: Vec<String>) -> Self {
+        Self {
+            executable,
+            use_xdg: false,
+            xdg_target: String::new(),
+            args,
         }
     }
 }
@@ -66,27 +104,140 @@ impl OpenAppSkill {
         
         match name_lower.as_str() {
             // Text editors
-            "notepad" | "gedit" => Some(AppLaunchInfo::new("gedit".to_string())),
+            "notepad" | "gedit" | "text editor" => Some(AppLaunchInfo::new("gedit".to_string())),
             "nano" => Some(AppLaunchInfo::new("nano".to_string())),
-            "vim" => Some(AppLaunchInfo::new("vim".to_string())),
+            "vim" | "vim editor" => Some(AppLaunchInfo::new("vim".to_string())),
             
             // Calculator
             "calculator" | "calc" => Some(AppLaunchInfo::new("gnome-calculator".to_string())),
-            
+
+            // Calendar
+            "calendar" | "planner" => Some(AppLaunchInfo::new("gnome-calendar".to_string())),
+
+            // Clocks
+            "clocks" | "alarm" | "alarms" | "stopwatch" | "timer" => Some(AppLaunchInfo::new("gnome-clocks".to_string())),
+
+            // App Store
+            "appstore" | "app-store" | "store" | "ubuntu-store" => Some(AppLaunchInfo::new("snap-store".to_string())),
+
+            // Settings
+            "settings" | "ubuntu settings" => Some(AppLaunchInfo::new("gnome-control-center".to_string())),
+
+            // Settings panels
+            "wifi" | "wi-fi" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["wifi".to_string()])),
+            "network" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["network".to_string()])),
+            "bluetooth" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["bluetooth".to_string()])),
+            "displays" | "display" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["display".to_string()])),
+            "sound" | "audio" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["sound".to_string()])),
+            "power" | "battery" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["power".to_string()])),
+            "multitasking" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["multitasking".to_string()])),
+            "appearance" | "themes" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["appearance".to_string()])),
+            "notifications" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["notifications".to_string()])),
+            "search" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["search".to_string()])),
+            "online accounts" | "accounts" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["online-accounts".to_string()])),
+            "sharing" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["sharing".to_string()])),
+            "mouse" | "touchpad" | "mouse & touchpad" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["mouse".to_string()])),
+            "keyboard" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["keyboard".to_string()])),
+            "color" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["color".to_string()])),
+            "printers" | "printer" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["printers".to_string()])),
+            "accessibility" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["universal-access".to_string()])),
+            "privacy" | "security" | "privacy & security" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["privacy".to_string()])),
+            "system" => Some(AppLaunchInfo::new_with_args("gnome-control-center".to_string(), vec!["system".to_string()])),
+
             // File manager
             "explorer" | "files" | "filemanager" => Some(AppLaunchInfo::new("nautilus".to_string())),
-            
+            "home" => {
+                let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/home/user".to_string());
+                Some(AppLaunchInfo::new_xdg(home_dir))
+            }
+            "recent" => Some(AppLaunchInfo::new_with_args("nautilus".to_string(), vec!["recent:///".to_string()])),
+            "starred" | "star" => Some(AppLaunchInfo::new_with_args("nautilus".to_string(), vec!["starred:///".to_string()])),
+            "desktop" => {
+                let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/home/user".to_string());
+                Some(AppLaunchInfo::new_xdg(format!("{}/Desktop", home_dir)))
+            }
+            "documents" => {
+                let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/home/user".to_string());
+                Some(AppLaunchInfo::new_xdg(format!("{}/Documents", home_dir)))
+            }
+            "downloads" => {
+                let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/home/user".to_string());
+                Some(AppLaunchInfo::new_xdg(format!("{}/Downloads", home_dir)))
+            }
+            "music" => {
+                let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/home/user".to_string());
+                Some(AppLaunchInfo::new_xdg(format!("{}/Music", home_dir)))
+            }
+            "pictures" => {
+                let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/home/user".to_string());
+                Some(AppLaunchInfo::new_xdg(format!("{}/Pictures", home_dir)))
+            }
+            "videos" | "video" => {
+                let home_dir = std::env::var("HOME").unwrap_or_else(|_| "/home/user".to_string());
+                Some(AppLaunchInfo::new_xdg(format!("{}/Videos", home_dir)))
+            }
+
+            // Trash
+            "trash" | "recycle bin" | "recyclebin" | "recycle" | "garbage" => Some(AppLaunchInfo::new_xdg("trash:///".to_string())),
+
             // Browsers
             "chrome" | "google-chrome" => Some(AppLaunchInfo::new("google-chrome".to_string())),
             "firefox" => Some(AppLaunchInfo::new("firefox".to_string())),
+            "brave" | "brave-browser" => Some(AppLaunchInfo::new("brave".to_string())),
             "browser" => Some(AppLaunchInfo::new("firefox".to_string())),
             
             // Terminal
             "terminal" | "term" => Some(AppLaunchInfo::new("gnome-terminal".to_string())),
             
             // Code editors
-            "vscode" | "code" => Some(AppLaunchInfo::new("code".to_string())),
-            
+            "cursor" | "code" => Some(AppLaunchInfo::new("cursor".to_string())),
+            "vscode" | "vs code" => Some(AppLaunchInfo::new("code".to_string())),
+
+            // Utilities
+            "drivers" | "hardware drivers" | "additional drivers" => Some(AppLaunchInfo::new("software-properties-gtk".to_string())),
+            "backup" | "backups" | "backup tool" => Some(AppLaunchInfo::new("deja-dup".to_string())),
+            "camera" | "webcam" | "cheese" => Some(AppLaunchInfo::new("cheese".to_string())),
+            "characters" | "character map" | "symbols" => Some(AppLaunchInfo::new("gnome-characters".to_string())),
+            "disks" | "disk utility" | "storage manager" => Some(AppLaunchInfo::new("gnome-disks".to_string())),
+            "disk analyzer" | "disk usage" | "storage analyzer" => Some(AppLaunchInfo::new("baobab".to_string())),
+            "scanner" | "scan documents" | "document scanner" => Some(AppLaunchInfo::new("simple-scan".to_string())),
+            "archive manager" | "file roller" | "zip tool" => Some(AppLaunchInfo::new("file-roller".to_string())),
+            "fonts" | "font manager" => Some(AppLaunchInfo::new("gnome-font-viewer".to_string())),
+            "help" | "help center" | "documentation" => Some(AppLaunchInfo::new("yelp".to_string())),
+            "image viewer" | "photo viewer" => Some(AppLaunchInfo::new("eog".to_string())),
+            "logs" | "log viewer" | "system logs" => Some(AppLaunchInfo::new("gnome-logs".to_string())),
+            "passwords" | "keyring" | "password manager" => Some(AppLaunchInfo::new("seahorse".to_string())),
+            "screenshot" | "screen capture" | "flameshot" => Some(AppLaunchInfo::new("gnome-screenshot".to_string())),
+            "monitor" | "system monitor" | "system check" => Some(AppLaunchInfo::new("gnome-system-monitor".to_string())),
+            "startup applications" | "startup manager" | "autostart" => Some(AppLaunchInfo::new("gnome-session-properties".to_string())),
+            "updates" | "software updater" | "update manager" => Some(AppLaunchInfo::new("update-manager".to_string())),
+            "software updates" | "software sources" | "update settings" => Some(AppLaunchInfo::new("software-properties-gtk".to_string())),
+
+            // Media apps
+            "music player" | "rhythmbox" | "audio player" => Some(AppLaunchInfo::new("rhythmbox".to_string())),
+            "photo manager" | "shotwell" | "gallery" => Some(AppLaunchInfo::new("shotwell".to_string())),
+            "video player" | "videos" | "media player" => Some(AppLaunchInfo::new("totem".to_string())),
+
+            // Communication
+            "email" | "mail" | "thunderbird" => Some(AppLaunchInfo::new("thunderbird".to_string())),
+
+            // Other browsers (Chromium)
+            "chromium" | "chromium browser" => Some(AppLaunchInfo::new("chromium-browser".to_string())),
+
+            // Office apps
+            "libreoffice" | "office suite" => Some(AppLaunchInfo::new("libreoffice".to_string())),
+            "writer" | "word processor" | "document editor" => Some(AppLaunchInfo::new("libreoffice".to_string())),
+            "calc" | "spreadsheet" | "excel" => Some(AppLaunchInfo::new("localc".to_string())),
+            "impress" | "presentation" | "slides" => Some(AppLaunchInfo::new("loimpress".to_string())),
+            "draw" | "drawing tool" | "diagram editor" => Some(AppLaunchInfo::new("lodraw".to_string())),
+
+            // Gaming
+            "steam" | "steam client" | "game launcher" => Some(AppLaunchInfo::new("steam".to_string())),
+
+            // Network
+            "remote desktop" | "remmina" | "rdp client" => Some(AppLaunchInfo::new("remmina".to_string())),
+            "torrent" | "transmission" | "bittorrent" => Some(AppLaunchInfo::new("transmission-gtk".to_string())),
+
             // Try as-is (might be a valid command)
             _ => Some(AppLaunchInfo::new(friendly_name.to_string())),
         }
@@ -98,6 +249,14 @@ impl OpenAppSkill {
             // Use xdg-open for desktop integration (URLs, files, etc.)
             Command::new("xdg-open")
                 .arg(&app_info.xdg_target)
+                .spawn()
+        } else if !app_info.args.is_empty() {
+            // Launch executable with arguments
+            Command::new(&app_info.executable)
+                .args(&app_info.args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .spawn()
         } else {
             // Launch executable directly
