@@ -1,57 +1,6 @@
-// ============================================================================
-// File: talkos-shell/src/main.rs
-// Module: TalkOS Shell (Interactive Loop)
-// ----------------------------------------------------------------------------
-// PURPOSE
-// --------
-// Developer-facing shell for TalkOS. Provides a simple text interface to
-// exercise Core end-to-end with:
-//
-//   - Text REPL input
-//   - IPC message round-trips
-//   - Skill execution via /skill
-//   - Voice pipeline dev commands (stubbed backends only)
-//   - CONVERSATION MEMORY for multi-turn LLM interactions
-//   - CONVERSATION PERSISTENCE (sessions survive restarts)
-//
-// This shell exists only for early dev and debugging. It is not a final UI.
-//
-// LLM INTEGRATION NOTE
-// --------------------
-// When the router falls back to an InferenceCall, this shell now:
-//
-//   - Builds a concrete LlmRequest WITH CONVERSATION HISTORY
-//   - Shows a debug preview of that request
-//   - Sends it to the Ollama-backed LLM client (talkos-llm-ollama crate)
-//   - Stores the response in conversation history
-//   - Prints the returned text and basic timing metrics
-//
-// Flow:
-//   InferenceRouter -> InferenceCall -> LlmRequest (+ history) -> OllamaClient -> LlmResponse
-//
-// CONVERSATION MEMORY
-// -------------------
-// The shell now maintains a conversation history as a vector of (role, message)
-// tuples. This history is formatted into the prompt when calling the LLM,
-// enabling multi-turn conversations where the assistant can reference earlier
-// parts of the dialogue.
-//
-// History structure:
-//   Vec<(String, String)> where first element is role ("user" or "assistant")
-//   and second element is the message content.
-//
-// CONVERSATION PERSISTENCE (NEW)
-// -------------------------------
-// Conversations are now stored in SQLite and automatically loaded on startup.
-// - On startup: loads active conversation from database
-// - Every turn: saves user and assistant messages to database
-// - /new: archives current conversation and starts fresh
-// - /nuke: deletes memory.db entirely and exits (requires confirmation)
-// - /conversations: lists all conversations
-// - /delete <id>: deletes a conversation
-//
-// This keeps the LLM wiring explicit and localized to the shell binary.
-// ============================================================================
+// TalkOS Shell - Interactive REPL for development and debugging
+// Features: Text REPL, IPC, skills, voice pipeline, conversation memory/persistence
+// Flow: InferenceRouter -> InferenceCall -> LlmRequest -> OllamaClient -> LlmResponse
 
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
@@ -92,6 +41,9 @@ use talkos_core::interprocess_communication::messages::{
 };
 
 use talkos_llm_ollama::OllamaClient;
+
+mod speech_controller;
+use speech_controller::SpeechController;
 
 use talkos_core::core::characters::{CharacterRegistry, CharacterSettings};
 use talkos_core::core::prompt_builder::PromptBuilder;
@@ -770,9 +722,7 @@ impl ConversationHistory {
         }
     }
 
-    // ========================================================================
-    // DATABASE PERSISTENCE METHODS (NEW)
-    // ========================================================================
+    // --- Database Persistence ---
 
     /// Load conversation from database
     pub fn load_from_db(
@@ -819,651 +769,7 @@ pub struct HistoryInfo {
     pub last_prune: Option<PruneInfo>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-
-    #[test]
-    fn test_token_estimation() {
-        // Test basic token estimation
-        assert_eq!(ConversationHistory::estimate_tokens(""), 0);
-        assert_eq!(ConversationHistory::estimate_tokens("test"), 1);
-        assert_eq!(ConversationHistory::estimate_tokens("hello world"), 3);
-
-        // ~4 chars per token
-        let long_text = "a".repeat(400);
-        assert_eq!(ConversationHistory::estimate_tokens(&long_text), 100);
-    }
-
-    #[test]
-    fn test_conversation_token_count() {
-        let mut history = ConversationHistory::new();
-        assert_eq!(history.token_count(), 0);
-
-        history.add_user_message("Hello".to_string());
-        assert!(history.token_count() > 0);
-
-        history.add_assistant_message("Hi there!".to_string());
-        assert!(history.token_count() > 5);
-    }
-
-    #[test]
-    fn test_pruning_trigger() {
-        let config = ConversationConfig {
-            max_context_tokens: 100,
-            min_recent_pairs: 2,
-            max_summary_tier: 3,
-        };
-        let mut history = ConversationHistory::with_config(config);
-
-        // Add messages until we exceed limit
-        for i in 0..20 {
-            history.add_user_message(format!("User message {}", i));
-            history.add_assistant_message(format!("Assistant response {}", i));
-        }
-
-        // Should have pruned
-        assert!(history.token_count() <= 100);
-        assert!(history.last_prune_info.is_some());
-    }
-
-    // ST-0601: Tests for /search parsing with scopes
-    #[test]
-    fn test_parse_search_docs_only() {
-        let parsed = parse_search_command("/search docs:\"tts backend\"").unwrap();
-        assert_eq!(parsed.query, "tts backend");
-        assert_eq!(parsed.sources, Some(vec![SearchSource::Docs]));
-    }
-
-    #[test]
-    fn test_parse_search_code_only() {
-        let parsed = parse_search_command("/search code:\"repo_root\"").unwrap();
-        assert_eq!(parsed.query, "repo_root");
-        assert_eq!(parsed.sources, Some(vec![SearchSource::Code]));
-    }
-
-    #[test]
-    fn test_parse_search_multi_source() {
-        let parsed = parse_search_command("/search code+docs:\"search\"").unwrap();
-        let sources = parsed.sources.unwrap();
-        assert_eq!(sources.len(), 2);
-        assert!(sources.contains(&SearchSource::Code));
-        assert!(sources.contains(&SearchSource::Docs));
-    }
-
-    #[test]
-    fn test_parse_search_default_scope() {
-        let parsed = parse_search_command("/search \"query\"").unwrap();
-        assert_eq!(parsed.query, "query");
-        assert_eq!(parsed.sources, None);
-    }
-
-    #[test]
-    fn test_parse_search_case_insensitive() {
-        let parsed = parse_search_command("/search DOCS:\"query\"").unwrap();
-        assert_eq!(parsed.sources, Some(vec![SearchSource::Docs]));
-    }
-
-    #[test]
-    fn test_parse_search_invalid_source() {
-        let result = parse_search_command("/search unknown:\"query\"");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_lowercase().contains("invalid source"));
-    }
-
-    #[test]
-    fn test_parse_search_empty_query() {
-        assert!(parse_search_command("/search docs:").is_err());
-        assert!(parse_search_command("/search docs:\"\"").is_err());
-    }
-
-    #[test]
-    fn test_parse_search_dedup_and_order() {
-        let parsed = parse_search_command("/search docs+code+docs:\"q\"").unwrap();
-        let sources = parsed.sources.unwrap();
-        assert_eq!(sources, vec![SearchSource::Docs, SearchSource::Code]);
-    }
-
-    #[test]
-    fn test_parse_search_whitespace_and_unclosed_quote_error() {
-        let err = parse_search_command("/search  code + docs :\"q").unwrap_err();
-        assert!(err.to_lowercase().contains("quote"));
-    }
-
-    // ST-0602: Tests for workspace scoping
-    #[test]
-    fn test_parse_search_workspace_only() {
-        let parsed = parse_search_command("/search in:talkos-core \"query\"").unwrap();
-        assert_eq!(parsed.query, "query");
-        assert_eq!(parsed.sources, None); // defaults to Code+Docs
-        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
-    }
-
-    #[test]
-    fn test_parse_search_workspace_alternative_syntax() {
-        let parsed = parse_search_command("/search workspace:talkos-shell \"query\"").unwrap();
-        assert_eq!(parsed.workspace, Some("talkos-shell".to_string()));
-    }
-
-    #[test]
-    fn test_parse_search_source_and_workspace() {
-        let parsed = parse_search_command("/search code:in:talkos-core \"query\"").unwrap();
-        assert_eq!(parsed.query, "query");
-        assert_eq!(parsed.sources, Some(vec![SearchSource::Code]));
-        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
-    }
-
-    #[test]
-    fn test_parse_search_multi_source_and_workspace() {
-        let parsed = parse_search_command("/search code+docs:in:talkos-core \"query\"").unwrap();
-        assert_eq!(parsed.sources.as_ref().unwrap().len(), 2);
-        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
-    }
-
-    #[test]
-    fn test_parse_search_workspace_before_source_not_supported() {
-        // Phase 1: Order-dependent only (sources:in:workspace)
-        let result = parse_search_command("/search in:talkos-shell code:\"query\"");
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.contains("wrong order") || err.contains("malformed"));
-    }
-
-    #[test]
-    fn test_parse_search_workspace_case_sensitive() {
-        let parsed = parse_search_command("/search in:TALKOS-CORE \"query\"").unwrap();
-        assert_eq!(parsed.workspace, Some("TALKOS-CORE".to_string())); // Literal
-    }
-
-    #[test]
-    fn test_parse_search_workspace_with_hyphen() {
-        let parsed = parse_search_command("/search in:talkos-core \"query\"").unwrap();
-        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
-    }
-
-    #[test]
-    fn test_parse_search_workspace_empty() {
-        let result = parse_search_command("/search in: \"query\"");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("workspace name required"));
-    }
-
-    #[test]
-    fn test_parse_search_workspace_invalid_slash() {
-        let result = parse_search_command("/search in:talkos/core \"query\"");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("invalid workspace"));
-    }
-
-    #[test]
-    fn test_parse_search_workspace_invalid_parent() {
-        let result = parse_search_command("/search in:.. \"query\"");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("invalid workspace"));
-    }
-
-    #[test]
-    fn test_parse_search_workspace_duplicate_same_keyword() {
-        let result = parse_search_command("/search in:ws1 in:ws2 \"query\"");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("duplicate workspace"));
-    }
-
-    #[test]
-    fn test_parse_search_workspace_duplicate_different_keywords() {
-        // Test both "in:" and "workspace:" forms reject duplicates
-        let result = parse_search_command("/search workspace:ws1 in:ws2 \"query\"");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("duplicate workspace"));
-    }
-
-    #[test]
-    fn test_parse_search_workspace_unquoted_query() {
-        let parsed = parse_search_command("/search in:talkos-core query").unwrap();
-        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
-        assert_eq!(parsed.query, "query");
-    }
-
-    #[test]
-    fn test_parse_search_backward_compatible_no_workspace() {
-        let parsed = parse_search_command("/search \"query\"").unwrap();
-        assert_eq!(parsed.workspace, None);
-        assert_eq!(parsed.query, "query");
-    }
-
-    #[test]
-    fn test_parse_search_workspace_with_code_source() {
-        let parsed = parse_search_command("/search code:workspace:talkos-shell \"main\"").unwrap();
-        assert_eq!(parsed.sources, Some(vec![SearchSource::Code]));
-        assert_eq!(parsed.workspace, Some("talkos-shell".to_string()));
-        assert_eq!(parsed.query, "main");
-    }
-
-    // ST-0603: Tests for path prefix scoping
-    #[test]
-    fn test_parse_search_path_only() {
-        let parsed = parse_search_command("/search path:src/core \"query\"").unwrap();
-        assert_eq!(parsed.query, "query");
-        assert_eq!(parsed.sources, None); // defaults to Code+Docs
-        assert_eq!(parsed.workspace, None);
-        assert_eq!(parsed.path_prefix, Some("src/core".to_string()));
-    }
-
-    #[test]
-    fn test_parse_search_source_and_path() {
-        let parsed = parse_search_command("/search code:path:src/core \"query\"").unwrap();
-        assert_eq!(parsed.sources, Some(vec![SearchSource::Code]));
-        assert_eq!(parsed.path_prefix, Some("src/core".to_string()));
-    }
-
-    #[test]
-    fn test_parse_search_workspace_and_path() {
-        let parsed = parse_search_command("/search in:talkos-core path:src \"query\"").unwrap();
-        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
-        assert_eq!(parsed.path_prefix, Some("src".to_string()));
-    }
-
-    #[test]
-    fn test_parse_search_all_three_filters() {
-        let parsed = parse_search_command("/search code:in:talkos-core path:src/core/tts \"query\"").unwrap();
-        assert_eq!(parsed.sources, Some(vec![SearchSource::Code]));
-        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
-        assert_eq!(parsed.path_prefix, Some("src/core/tts".to_string()));
-    }
-
-    #[test]
-    fn test_parse_search_path_normalization_dot_slash() {
-        let parsed = parse_search_command("/search path:./src/core \"query\"").unwrap();
-        assert_eq!(parsed.path_prefix, Some("src/core".to_string()));
-    }
-
-    #[test]
-    fn test_parse_search_path_normalization_leading_slash() {
-        let parsed = parse_search_command("/search path:/src/core \"query\"").unwrap();
-        assert_eq!(parsed.path_prefix, Some("src/core".to_string()));
-    }
-
-    #[test]
-    fn test_parse_search_path_normalization_backslash() {
-        let parsed = parse_search_command("/search path:src\\core \"query\"").unwrap();
-        assert_eq!(parsed.path_prefix, Some("src/core".to_string()));
-    }
-
-    #[test]
-    fn test_parse_search_path_with_trailing_slash() {
-        let parsed = parse_search_command("/search path:src/core/ \"query\"").unwrap();
-        assert_eq!(parsed.path_prefix, Some("src/core/".to_string())); // Keep trailing slash (backend adds / if needed)
-    }
-
-    #[test]
-    fn test_parse_search_path_empty() {
-        let result = parse_search_command("/search path: \"query\"");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("path prefix required"));
-    }
-
-    #[test]
-    fn test_parse_search_path_empty_after_normalization() {
-        // path:/ or path:./ should error after normalization
-        let result = parse_search_command("/search path:/ \"query\"");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("path prefix required"));
-
-        let result = parse_search_command("/search path:./ \"query\"");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("path prefix required"));
-    }
-
-    #[test]
-    fn test_parse_search_path_empty_segments() {
-        let result = parse_search_command("/search path:/// \"query\"");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("empty segments"));
-    }
-
-    #[test]
-    fn test_parse_search_path_invalid_parent() {
-        let result = parse_search_command("/search path:.. \"query\"");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains(".."));
-    }
-
-    #[test]
-    fn test_parse_search_path_invalid_parent_in_middle() {
-        let result = parse_search_command("/search path:src/../core \"query\"");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains(".."));
-    }
-
-    #[test]
-    fn test_parse_search_path_before_workspace_not_supported() {
-        // Phase 1: Order-dependent only
-        let result = parse_search_command("/search path:src in:talkos-core \"query\"");
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.contains("wrong order") || err.contains("malformed"));
-    }
-
-    #[test]
-    fn test_parse_search_path_before_source_not_supported() {
-        let result = parse_search_command("/search path:src code:\"query\"");
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(err.contains("wrong order") || err.contains("malformed"));
-    }
-
-    #[test]
-    fn test_parse_search_path_duplicate() {
-        let result = parse_search_command("/search path:src path:docs \"query\"");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("duplicate path"));
-    }
-
-    #[test]
-    fn test_parse_search_path_duplicate_mixed_forms() {
-        // Test duplicate path with mixed forms: code:path:src path:docs
-        let result = parse_search_command("/search code:path:src path:docs \"query\"");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("duplicate path"));
-    }
-
-    #[test]
-    fn test_parse_search_path_in_quoted_query() {
-        // "path:" inside quoted query should be treated as query text, not a modifier
-        let parsed = parse_search_command("/search path:src \"contains path: in text\"").unwrap();
-        assert_eq!(parsed.path_prefix, Some("src".to_string()));
-        assert_eq!(parsed.query, "contains path: in text");
-    }
-
-    #[test]
-    fn test_parse_search_unquoted_query_with_colon_rejected() {
-        // Unquoted queries with : should be rejected (existing behavior)
-        let result = parse_search_command("/search unquoted:query");
-        assert!(result.is_err());
-        // Error message should mention quotes or malformed syntax
-    }
-
-    #[test]
-    fn test_parse_search_backward_compatible_no_path() {
-        let parsed = parse_search_command("/search \"query\"").unwrap();
-        assert_eq!(parsed.path_prefix, None);
-    }
-
-    #[test]
-    fn test_preserve_recent_messages() {
-        let config = ConversationConfig {
-            max_context_tokens: 200,
-            min_recent_pairs: 3,
-            max_summary_tier: 3,
-        };
-        let min_recent_pairs = config.min_recent_pairs;
-        let mut history = ConversationHistory::with_config(config);
-
-        // Add many messages
-        for i in 0..15 {
-            history.add_user_message(format!("Message {}", i));
-            history.add_assistant_message(format!("Response {}", i));
-        }
-
-        let msg_count = history.len();
-
-        // Should keep at least min_recent_pairs * 2 messages
-        assert!(msg_count >= min_recent_pairs * 2);
-
-        // Last messages should be the most recent ones
-        let last_user_msg = &history.messages[history.messages.len() - 2].content;
-        assert!(last_user_msg.contains("Message 14"));
-    }
-
-    #[test]
-    fn test_search_result_formatting() {
-        // ST-0102 DoD: Create a fake SearchResult and verify it can be formatted
-        use talkos_core::interprocess_communication::messages::SearchResult;
-        use talkos_core::interprocess_communication::messages::SearchSource;
-
-        // Create fake SearchResult with required fields
-        let fake_result = SearchResult {
-            source: SearchSource::Code,
-            path: "talkos-core/src/core/tts/router.rs".to_string(),
-            workspace: Some("talkos-core".to_string()),
-            start_line: 40,
-            end_line: 120,
-            score: 0.78,
-            snippet: "TTS router selects backend based on config...".to_string(),
-        };
-
-        // Convert to LocalSearchResult (as the formatter expects)
-        let local_result = LocalSearchResult {
-            file_path: fake_result.path.clone(),
-            start_line: fake_result.start_line as usize,
-            end_line: fake_result.end_line as usize,
-            snippet: fake_result.snippet.clone(),
-            relevance: fake_result.score,
-            search_time_ms: 0,
-        };
-
-        // Format using the same logic as the shell
-        let mut output = Vec::new();
-        writeln!(output, "[1] {}:{}", local_result.file_path, local_result.start_line).unwrap();
-        writeln!(output, "    {}", local_result.snippet).unwrap();
-        writeln!(output, "    Relevance: {:.2}", local_result.relevance).unwrap();
-
-        let formatted = String::from_utf8(output).unwrap();
-
-        // Verify output is readable and contains required fields
-        assert!(formatted.contains("talkos-core/src/core/tts/router.rs"));
-        assert!(formatted.contains("40")); // start_line
-        assert!(formatted.contains("TTS router selects backend based on config"));
-        assert!(formatted.contains("0.78")); // score
-
-        // Verify ST-0002 actions are supported:
-        // - open uses path + start_line
-        assert_eq!(local_result.file_path, "talkos-core/src/core/tts/router.rs");
-        assert_eq!(local_result.start_line, 40);
-
-        // - show uses path + start/end
-        assert_eq!(local_result.end_line, 120);
-
-        // - explain uses snippet
-        assert!(!local_result.snippet.is_empty());
-        assert!(local_result.snippet.contains("TTS router"));
-    }
-
-    // ST-0402: Tests for render_search_results
-    #[test]
-    fn test_render_search_results_format() {
-        use talkos_core::interprocess_communication::messages::SearchResult;
-        use talkos_core::interprocess_communication::messages::SearchSource;
-
-        // Create 2 fake results
-        let results = vec![
-            SearchResult {
-                source: SearchSource::Code,
-                path: "src/main.rs".to_string(),
-                workspace: None,
-                start_line: 10,
-                end_line: 20,
-                score: 0.123,
-                snippet: "fn main() {".to_string(),
-            },
-            SearchResult {
-                source: SearchSource::Docs,
-                path: "docs/readme.md".to_string(),
-                workspace: None,
-                start_line: 5,
-                end_line: 15,
-                score: 0.456,
-                snippet: "This is documentation".to_string(),
-            },
-        ];
-
-        let output = render_search_results(&results);
-
-        // Assert output contains:
-        // - Header with count
-        assert!(output.contains("2 results:"));
-
-        // - 1) and 2)
-        assert!(output.contains("1)"));
-        assert!(output.contains("2)"));
-
-        // - L10-20 (line range format)
-        assert!(output.contains("L10-20"));
-        assert!(output.contains("L5-15"));
-
-        // - Score with 3 decimals
-        assert!(output.contains("0.123"));
-        assert!(output.contains("0.456"));
-    }
-
-    #[test]
-    fn test_render_search_results_snippet_single_line() {
-        use talkos_core::interprocess_communication::messages::SearchResult;
-        use talkos_core::interprocess_communication::messages::SearchSource;
-
-        // Create result with snippet containing \n
-        let results = vec![SearchResult {
-            source: SearchSource::Code,
-            path: "src/test.rs".to_string(),
-            workspace: None,
-            start_line: 1,
-            end_line: 3,
-            score: 0.789,
-            snippet: "line1\nline2\nline3".to_string(),
-        }];
-
-        let output = render_search_results(&results);
-
-        // Assert rendered output has the snippet with no newline
-        assert!(output.contains("line1 line2 line3"));
-        assert!(!output.contains("line1\nline2"));
-    }
-
-    #[test]
-    fn test_render_search_results_workspace_prefix() {
-        use talkos_core::interprocess_communication::messages::SearchResult;
-        use talkos_core::interprocess_communication::messages::SearchSource;
-
-        // Create result with workspace set
-        let results = vec![SearchResult {
-            source: SearchSource::Code,
-            path: "src/main.rs".to_string(),
-            workspace: Some("talkos-core".to_string()),
-            start_line: 1,
-            end_line: 10,
-            score: 0.999,
-            snippet: "test snippet".to_string(),
-        }];
-
-        let output = render_search_results(&results);
-
-        // Assert output contains workspace/path
-        assert!(output.contains("talkos-core/src/main.rs"));
-    }
-
-    #[test]
-    fn test_render_search_results_empty_snippet() {
-        use talkos_core::interprocess_communication::messages::SearchResult;
-        use talkos_core::interprocess_communication::messages::SearchSource;
-
-        // Create result with empty snippet
-        let results = vec![SearchResult {
-            source: SearchSource::Code,
-            path: "src/test.rs".to_string(),
-            workspace: None,
-            start_line: 1,
-            end_line: 5,
-            score: 0.500,
-            snippet: "".to_string(),
-        }];
-
-        let output = render_search_results(&results);
-
-        // Assert output contains "(no snippet)"
-        assert!(output.contains("(no snippet)"));
-    }
-
-    // ST-0402: High-signal tests from user specification
-    #[test]
-    fn test_basic_formatting_and_numbering() {
-        use talkos_core::interprocess_communication::messages::SearchResult;
-        use talkos_core::interprocess_communication::messages::SearchSource;
-
-        // Build 2 fake SearchResults
-        let results = vec![
-            SearchResult {
-                source: SearchSource::Code,
-                path: "src/main.rs".to_string(),
-                workspace: Some("talkos-core".to_string()),
-                start_line: 10,
-                end_line: 20,
-                score: 0.74219,
-                snippet: "hello".to_string(),
-            },
-            SearchResult {
-                source: SearchSource::Docs,
-                path: "docs/readme.md".to_string(),
-                workspace: None,
-                start_line: 1,
-                end_line: 3,
-                score: 0.1,
-                snippet: "world".to_string(),
-            },
-        ];
-
-        let output = render_search_results(&results);
-
-        // Assert output contains:
-        assert!(output.contains("2 results:"));
-        assert!(output.contains("1) talkos-core/src/main.rs L10-20 0.742 hello"));
-        assert!(output.contains("2) docs/readme.md L1-3 0.100 world"));
-    }
-
-    #[test]
-    fn test_snippet_single_line_and_empty_fallback() {
-        use talkos_core::interprocess_communication::messages::SearchResult;
-        use talkos_core::interprocess_communication::messages::SearchSource;
-
-        // Build 2 fake SearchResults
-        let results = vec![
-            SearchResult {
-                source: SearchSource::Code,
-                path: "src/test.rs".to_string(),
-                workspace: None,
-                start_line: 1,
-                end_line: 5,
-                score: 0.500,
-                snippet: "line1\nline2\r\nline3".to_string(),
-            },
-            SearchResult {
-                source: SearchSource::Docs,
-                path: "docs/test.md".to_string(),
-                workspace: None,
-                start_line: 1,
-                end_line: 2,
-                score: 0.300,
-                snippet: "".to_string(),
-            },
-        ];
-
-        let output = render_search_results(&results);
-
-        // Assert rendered output does not contain \n or \r in snippet text (newline replaced with spaces)
-        // The output should contain the full formatted line, so check for the snippet within it
-        assert!(output.contains("line1 line2 line3"), "Output should contain 'line1 line2 line3', got: {}", output);
-        assert!(!output.contains("line1\nline2"));
-        assert!(!output.contains("line1\r\nline2"));
-
-        // Assert second row contains (no snippet)
-        assert!(output.contains("(no snippet)"));
-    }
-}
-
-
-// ============================================================================
-// Semantic Search Data Structures and Functions
-// ============================================================================
+// --- Semantic Search ---
 
 /// Local search result (shell-specific, includes search_time_ms)
 /// This is a shell-local type that extends the IPC SearchResult with timing info.
@@ -2236,9 +1542,7 @@ fn explain_snippet(result: &SearchResult, llm_client: &dyn LlmClient) -> Result<
     }
 }
 
-// ============================================================================
-// Lightweight Logging Utilities
-// ============================================================================
+// --- Logging ---
 
 fn timestamp() -> String {
     use chrono::Local;
@@ -2261,12 +1565,7 @@ fn log_debug(msg: &str) {
     println!("[{}][DEBUG] {}", timestamp(), msg);
 }
 
-// ============================================================================
-// Core -> Shell Output Handler
-// ----------------------------------------------------------------------------
-// Used for non-routing messages (memory responses, logs, errors).
-// RouteResult with skills is handled inline in main so we can execute skills.
-// ============================================================================
+// --- Core -> Shell Output Handler (non-routing messages) ---
 
 fn handle_core_message(msg: CoreToShellMessage) {
     match msg {
@@ -2360,13 +1659,7 @@ fn handle_core_message(msg: CoreToShellMessage) {
     }
 }
 
-// ============================================================================
-// LLM Request Helpers
-// ----------------------------------------------------------------------------
-// build_llm_request: construct the LlmRequest object from routing metadata
-//                    and conversation history.
-// preview_llm_request: pretty-print the request for debugging.
-// ============================================================================
+// --- LLM Request Helpers ---
 
 fn build_llm_request(
     request_id: &str,
@@ -2414,25 +1707,16 @@ fn preview_llm_request(req: &LlmRequest) {
     println!("---------------------------");
 }
 
-// ============================================================================
-// TTS Helper Function
-// ============================================================================
+// --- TTS Helper ---
 
-/// Speak text using TTS if speech_text is present and TTS is initialized.
-fn speak_if_present<T: TtsBackend>(tts: &T, speech_text: &Option<String>) {
+/// Speak text using TTS if speech_text is present.
+fn speak_if_present(speech: &SpeechController, speech_text: &Option<String>) {
     if let Some(text) = speech_text {
-        if tts.is_initialized() {
-            match tts.speak(text) {
-                Ok(()) => { /* TTS completed successfully */ }
-                Err(e) => log_error(&format!("TTS failed: {}", e)),
-            }
-        }
+        speech.speak(text.clone());
     }
 }
 
-// ============================================================================
-// Shell Entrypoint
-// ============================================================================
+// --- Shell Entrypoint ---
 
 #[derive(Parser)]
 #[command(name = "talkos-shell")]
@@ -2487,9 +1771,7 @@ fn main() {
     println!("{} yawns. Que onda, Doug.", character_name);
     println!();
 
-    // ========================================================================
-    // CONVERSATION PERSISTENCE: Load or Create Active Conversation
-    // ========================================================================
+    // Load or create active conversation
     let mut conversation_id_db = match memory.get_or_create_active_conversation() {
         Ok(id) => {
             println!("Memory: awake and listening");
@@ -2517,9 +1799,7 @@ fn main() {
         ConversationHistory::new()
     };
 
-    // ------------------------------------------------------------------------
-    // Register ALL built-in skills (MUST match Core IDs exactly)
-    // ------------------------------------------------------------------------
+    // Register built-in skills
     let mut skills = SkillRegistry::new();
 
     skills.register("echo", Arc::new(EchoSkill));
@@ -2542,14 +1822,10 @@ fn main() {
 
     let skills = Arc::new(skills);
 
-    // ------------------------------------------------------------------------
     // Routers
-    // ------------------------------------------------------------------------
     let router = Arc::new(InferenceRouter::new(memory.clone(), Arc::clone(&skills)));
 
-   // ------------------------------------------------------------------------
     // Voice Configuration & TTS Backend
-    // ------------------------------------------------------------------------
     let voice_config = talkos_core::config::VoiceConfig::from_env();
 
     println!("Voice router: up");
@@ -2616,10 +1892,10 @@ fn main() {
         }
     }
 
-    // ------------------------------------------------------------------------
-    // Voice Pipeline
-    // ------------------------------------------------------------------------
-    // Initialize real audio backend (Blue Snowball: 48kHz stereo)
+    // Create SpeechController for non-blocking TTS
+    let speech = Arc::new(SpeechController::new(Arc::clone(&tts)));
+
+    // Voice Pipeline (Blue Snowball: 48kHz stereo)
 let audio_config = CpalConfig {
     sample_rate: 48000,
     channels: 2,
@@ -2640,9 +1916,7 @@ let speech_pipeline = SpeechPipeline::new(
     whisper_backend,
 );
 
-    // ------------------------------------------------------------------------
-    // LLM Client (Ollama-backed)
-    // ------------------------------------------------------------------------
+    // LLM Client (Ollama)
     let active_model = memory
         .get_value("llm.active_model")
         .unwrap_or(None)
@@ -2650,9 +1924,7 @@ let speech_pipeline = SpeechPipeline::new(
 
     let llm_client = Arc::new(OllamaClient::new(&active_model));
 
-    // ------------------------------------------------------------------------
     // IPC Bus
-    // ------------------------------------------------------------------------
     let mut bus = IpcBus::new();
 
     let mut request_counter: u64 = 1;
@@ -2673,19 +1945,11 @@ let speech_pipeline = SpeechPipeline::new(
     }
     println!();
 
-    // ------------------------------------------------------------------------
-    // Search Results Cache (ST-0501)
-    // ------------------------------------------------------------------------
-    // Stores the last successful search query and results for open/show/explain actions
-    struct LastSearchCache {
-        query: String,
-        results: Vec<SearchResult>,
-    }
+    // Search Results Cache (for open/show/explain)
+    struct LastSearchCache { query: String, results: Vec<SearchResult> }
     let mut last_search_cache: Option<LastSearchCache> = None;
 
-    // ------------------------------------------------------------------------
     // REPL
-    // ------------------------------------------------------------------------
     loop {
         print!("talkos> ");
         io::stdout().flush().expect("stdout flush failed");
@@ -2707,16 +1971,12 @@ let speech_pipeline = SpeechPipeline::new(
             break;
         }
 
-        // ====================================================================
         // Shell Commands
-        // ====================================================================
         if trimmed.starts_with('/') {
             let parts: Vec<&str> = trimmed.split_whitespace().collect();
             let cmd = parts[0].to_lowercase();
 
-            // ----------------------------------------------------------------
             // Conversation History Commands
-            // ----------------------------------------------------------------
             if cmd == "/history" {
                 let info = conversation_history.get_info();
 
@@ -2798,9 +2058,7 @@ let speech_pipeline = SpeechPipeline::new(
                 continue;
             }
 
-            // ----------------------------------------------------------------
-            // NEW: Conversation Management Commands
-            // ----------------------------------------------------------------
+            // Conversation Management Commands
             if cmd == "/conversations" {
                 match memory.list_conversations(10) {
                     Ok(convos) => {
@@ -2837,6 +2095,12 @@ let speech_pipeline = SpeechPipeline::new(
                     }
                     Err(e) => eprintln!("[ERROR] Failed to start new conversation: {}", e),
                 }
+                continue;
+            }
+
+            if cmd == "/shutup" {
+                speech.stop();
+                println!("Will stop after current speech (queued speech cleared).");
                 continue;
             }
 
@@ -2987,11 +2251,7 @@ let speech_pipeline = SpeechPipeline::new(
                 continue;
             }
 
-
-            // ----------------------------------------------------------------
-            // CONVERSATION BRANCHING COMMANDS (NEW in v3.0)
-            // ----------------------------------------------------------------
-
+            // Conversation Branching Commands
             if cmd == "/fork" {
                 let branch_name = if parts.len() > 1 {
                     Some(parts[1..].join(" "))
@@ -3154,9 +2414,7 @@ let speech_pipeline = SpeechPipeline::new(
                 continue;
             }
 
-            // ----------------------------------------------------------------
             // Character Commands
-            // ----------------------------------------------------------------
             if cmd == "/character" {
                 if parts.len() == 1 {
                     // Show current character
@@ -3246,9 +2504,7 @@ let speech_pipeline = SpeechPipeline::new(
                 continue;
             }
 
-            // ----------------------------------------------------------------
             // Skill Commands
-            // ----------------------------------------------------------------
             if trimmed == "/skill list" {
                 println!();
                 println!("=== Registered Skills ===");
@@ -3288,13 +2544,11 @@ let speech_pipeline = SpeechPipeline::new(
                 println!("=======================");
                 println!();
                 // TTS: Speak the result if available
-                speak_if_present(&*tts, &result.speech_text);
+                speak_if_present(&*speech, &result.speech_text);
                 continue;
             }
 
-            // ----------------------------------------------------------------
-            // Semantic Search Commands (ST-0401)
-            // ----------------------------------------------------------------
+            // Semantic Search Commands
             if trimmed.starts_with("/search") {
                 // ST-0601: Parse query with optional scope filter
                 let parsed = match parse_search_command(trimmed) {
@@ -3440,9 +2694,7 @@ let speech_pipeline = SpeechPipeline::new(
                 continue;
             }
 
-            // ----------------------------------------------------------------
-            // Index Commands (ST-0403)
-            // ----------------------------------------------------------------
+            // Index Commands
             if cmd == "/index" || (trimmed.starts_with("/index ") && parts.len() == 2 && (parts[1] == "build" || parts[1] == "rebuild")) {
                 // ST-0403: Send semantic index request via IPC
                 request_counter += 1;
@@ -3555,9 +2807,7 @@ let speech_pipeline = SpeechPipeline::new(
                 continue;
             }
 
-            // ----------------------------------------------------------------
             // Model Selection Command
-            // ----------------------------------------------------------------
             let trimmed_lower = trimmed.to_lowercase();
 
             if cmd == "/model" || cmd == "/models" || cmd == "/llm" || trimmed_lower == "model" {
@@ -3671,9 +2921,7 @@ let speech_pipeline = SpeechPipeline::new(
                 continue;
             }
 
-            // ----------------------------------------------------------------
             // Voice Commands
-            // ----------------------------------------------------------------
             match cmd.as_str() {
                 "/voice" => {
                     if parts.len() < 2 {
@@ -3691,6 +2939,7 @@ let speech_pipeline = SpeechPipeline::new(
                                 let router_clone = Arc::clone(&router);
                                 let llm_client_clone = Arc::clone(&llm_client);
                                 let tts_clone = Arc::clone(&tts);
+                                let speech_clone = Arc::clone(&speech);
                                 let voice_history = Arc::new(Mutex::new(ConversationHistory::new()));
                                 let character_registry_clone = Arc::clone(&character_registry);
                                 let character_settings_clone = character_settings.clone();
@@ -3719,12 +2968,7 @@ let speech_pipeline = SpeechPipeline::new(
                                                     voice_history.lock().unwrap().add_assistant_message(canon.answer.clone());
 
                                                     // TTS: Speak the canon answer in voice mode
-                                                    if tts_clone.is_initialized() {
-                                                        match tts_clone.speak(&canon.answer) {
-                                                            Ok(()) => { /* TTS completed */ }
-                                                            Err(e) => eprintln!("TTS error: {}", e),
-                                                        }
-                                                    }
+                                                    speech_clone.speak(canon.answer.clone());
                                                 }
                                                 RouteDecision::SkillCall(skill) => {
                                                     let result = router_clone.execute_skill(&skill.skill_id, skill.args);
@@ -3737,7 +2981,7 @@ let speech_pipeline = SpeechPipeline::new(
                                                     }
 
                                                     // TTS: Speak the result in voice mode
-                                                    speak_if_present(&*tts_clone, &result.speech_text);
+                                                    speak_if_present(&*speech_clone, &result.speech_text);
                                                 }
                                                 RouteDecision::InferenceCall(inf) => {
                                                     println!("[VOICE] Calling LLM with conversation context...");
@@ -3756,12 +3000,7 @@ let speech_pipeline = SpeechPipeline::new(
                                                             voice_history.lock().unwrap().add_assistant_message(response.text.clone());
 
                                                             // TTS: Speak LLM response in voice mode
-                                                            if tts_clone.is_initialized() {
-                                                                match tts_clone.speak(&response.text) {
-                                                                    Ok(()) => { /* TTS completed */ }
-                                                                    Err(e) => eprintln!("TTS error: {}", e),
-                                                                }
-                                                            }
+                                                            speech_clone.speak(response.text.clone());
                                                         }
                                                         Err(e) => {
                                                             println!("[VOICE] LLM Error: {:?}\n", e);
@@ -3807,20 +3046,13 @@ let speech_pipeline = SpeechPipeline::new(
                         _ => log_warn("Unknown voice command. Try: /voice on|off|status"),
                     }
                 }
-                _ => log_warn("Unknown command. Try '/search', '/index', '/skill list', '/voice on', '/history', '/tokens', '/conversations', '/new', '/nuke', '/fork', '/load', '/branches', '/tree', or '/clear'."),
+                _ => log_warn("Unknown command. Try '/search', '/index', '/skill list', '/voice on', '/history', '/tokens', '/conversations', '/new', '/nuke', '/fork', '/load', '/branches', '/tree', '/clear', or '/shutup'."),
             }
 
             continue;
         }
 
-        // ====================================================================
-        // Plain Text Commands (ST-0501) — Search Result Actions
-        // ====================================================================
-        // These commands act on cached search results: open, show, explain
-        // They must be detected BEFORE normal text routing to avoid LLM
-        // Only intercept when argument parses as a positive integer
-
-        // Parse potential command: "open 1", "show 2", "explain 3"
+        // Plain Text Commands (search result actions: open/show/explain N)
         let parts_plain: Vec<&str> = trimmed.split_whitespace().collect();
         if parts_plain.len() == 2 {
             let cmd_word = parts_plain[0].to_lowercase();
@@ -3925,9 +3157,7 @@ let speech_pipeline = SpeechPipeline::new(
             }
         }
 
-        // ====================================================================
         // Normal user text -> Core routing
-        // ====================================================================
         let request_id = format!("req-{}", request_counter);
         request_counter += 1;
 
@@ -4025,12 +3255,7 @@ let speech_pipeline = SpeechPipeline::new(
                         }
 
                         // TTS: Speak the canon answer
-                        if tts.is_initialized() {
-                            match tts.speak(&canon.answer) {
-                                Ok(()) => { /* TTS completed */ }
-                                Err(e) => log_error(&format!("TTS failed: {}", e)),
-                            }
-                        }
+                        speech.speak(canon.answer.clone());
 
                         println!("====================");
                         println!();
@@ -4103,12 +3328,7 @@ let speech_pipeline = SpeechPipeline::new(
                                 }
 
                                 // TTS: Speak LLM response
-                                if tts.is_initialized() {
-                                    match tts.speak(&llm_response.text) {
-                                        Ok(()) => { /* TTS completed */ }
-                                        Err(e) => log_error(&format!("TTS failed: {}", e)),
-                                    }
-                                }
+                                speech.speak(llm_response.text.clone());
                             }
                             Err(err) => {
                                 println!("--- LLM Error (Ollama) ---");
@@ -4133,9 +3353,7 @@ let speech_pipeline = SpeechPipeline::new(
                 println!("====================");
                 println!();
 
-                // ============================================================
-                // Skill Execution with LLM Fallback Logic
-                // ============================================================
+                // Skill Execution with LLM Fallback
                 if let RouteDecision::SkillCall(skill) = decision {
                     log_info(&format!("Executing routed skill '{}'...", skill.skill_id));
 
@@ -4179,11 +3397,9 @@ let speech_pipeline = SpeechPipeline::new(
                     }
 
                     // TTS: Speak the result if available
-                    speak_if_present(&*tts, &result.speech_text);
+                    speak_if_present(&*speech, &result.speech_text);
 
-                    // ========================================================
-                    // LLM Fallback Logic
-                    // ========================================================
+                    // LLM Fallback if skill failed
                     if !result.success {
                         log_warn(&format!(
                             "Skill '{}' failed to execute. Attempting LLM fallback...",
@@ -4241,12 +3457,7 @@ let speech_pipeline = SpeechPipeline::new(
                                 }
 
                                 // TTS: Speak LLM fallback response
-                                if tts.is_initialized() {
-                                    match tts.speak(&llm_response.text) {
-                                        Ok(()) => { /* TTS completed */ }
-                                        Err(e) => log_error(&format!("TTS failed: {}", e)),
-                                    }
-                                }
+                                speech.speak(llm_response.text.clone());
                                 log_info("LLM fallback succeeded.");
                             }
                             Err(err) => {
@@ -4272,4 +3483,682 @@ let speech_pipeline = SpeechPipeline::new(
     log_info("TalkOS Shell shut down cleanly.");
 }
 
-// END OF FILE
+// --- Tests ---
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    // Test basic token estimation for ConversationHistory
+    #[test]
+    fn test_token_estimation() {
+        // Test basic token estimation
+        assert_eq!(ConversationHistory::estimate_tokens(""), 0);
+        assert_eq!(ConversationHistory::estimate_tokens("test"), 1);
+        assert_eq!(ConversationHistory::estimate_tokens("hello world"), 3);
+
+        // ~4 chars per token
+        let long_text = "a".repeat(400);
+        assert_eq!(ConversationHistory::estimate_tokens(&long_text), 100);
+    }
+
+    // Test that ConversationHistory correctly counts tokens as messages are added
+    #[test]
+    fn test_conversation_token_count() {
+        let mut history = ConversationHistory::new();
+        assert_eq!(history.token_count(), 0);
+
+        history.add_user_message("Hello".to_string());
+        assert!(history.token_count() > 0);
+
+        history.add_assistant_message("Hi there!".to_string());
+        assert!(history.token_count() > 5);
+    }
+
+    // Test that ConversationHistory automatically prunes when token limit is exceeded
+    #[test]
+    fn test_pruning_trigger() {
+        let config = ConversationConfig {
+            max_context_tokens: 100,
+            min_recent_pairs: 2,
+            max_summary_tier: 3,
+        };
+        let mut history = ConversationHistory::with_config(config);
+
+        // Add messages until we exceed limit
+        for i in 0..20 {
+            history.add_user_message(format!("User message {}", i));
+            history.add_assistant_message(format!("Assistant response {}", i));
+        }
+
+        // Should have pruned
+        assert!(history.token_count() <= 100);
+        assert!(history.last_prune_info.is_some());
+    }
+
+    // ST-0601: Tests for /search parsing with scopes
+    // Test parsing search command with docs: source filter
+    #[test]
+    fn test_parse_search_docs_only() {
+        let parsed = parse_search_command("/search docs:\"tts backend\"").unwrap();
+        assert_eq!(parsed.query, "tts backend");
+        assert_eq!(parsed.sources, Some(vec![SearchSource::Docs]));
+    }
+
+    // Test parsing search command with code: source filter
+    #[test]
+    fn test_parse_search_code_only() {
+        let parsed = parse_search_command("/search code:\"repo_root\"").unwrap();
+        assert_eq!(parsed.query, "repo_root");
+        assert_eq!(parsed.sources, Some(vec![SearchSource::Code]));
+    }
+
+    // Test parsing search command with multiple sources (code+docs:)
+    #[test]
+    fn test_parse_search_multi_source() {
+        let parsed = parse_search_command("/search code+docs:\"search\"").unwrap();
+        let sources = parsed.sources.unwrap();
+        assert_eq!(sources.len(), 2);
+        assert!(sources.contains(&SearchSource::Code));
+        assert!(sources.contains(&SearchSource::Docs));
+    }
+
+    // Test parsing search command without source filter (defaults to all sources)
+    #[test]
+    fn test_parse_search_default_scope() {
+        let parsed = parse_search_command("/search \"query\"").unwrap();
+        assert_eq!(parsed.query, "query");
+        assert_eq!(parsed.sources, None);
+    }
+
+    // Test that source filter keywords are case-insensitive (DOCS: should work)
+    #[test]
+    fn test_parse_search_case_insensitive() {
+        let parsed = parse_search_command("/search DOCS:\"query\"").unwrap();
+        assert_eq!(parsed.sources, Some(vec![SearchSource::Docs]));
+    }
+
+    // Test that invalid source names are rejected with an error
+    #[test]
+    fn test_parse_search_invalid_source() {
+        let result = parse_search_command("/search unknown:\"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_lowercase().contains("invalid source"));
+    }
+
+    // Test that empty queries are rejected (both missing and empty string)
+    #[test]
+    fn test_parse_search_empty_query() {
+        assert!(parse_search_command("/search docs:").is_err());
+        assert!(parse_search_command("/search docs:\"\"").is_err());
+    }
+
+    // Test that duplicate sources are deduplicated and order is preserved
+    #[test]
+    fn test_parse_search_dedup_and_order() {
+        let parsed = parse_search_command("/search docs+code+docs:\"q\"").unwrap();
+        let sources = parsed.sources.unwrap();
+        assert_eq!(sources, vec![SearchSource::Docs, SearchSource::Code]);
+    }
+
+    // Test that unclosed quotes in search command produce appropriate error
+    #[test]
+    fn test_parse_search_whitespace_and_unclosed_quote_error() {
+        let err = parse_search_command("/search  code + docs :\"q").unwrap_err();
+        assert!(err.to_lowercase().contains("quote"));
+    }
+
+    // ST-0602: Tests for workspace scoping
+    // Test parsing search command with workspace filter (in:workspace)
+    #[test]
+    fn test_parse_search_workspace_only() {
+        let parsed = parse_search_command("/search in:talkos-core \"query\"").unwrap();
+        assert_eq!(parsed.query, "query");
+        assert_eq!(parsed.sources, None); // defaults to Code+Docs
+        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
+    }
+
+    // Test parsing search command with workspace: alternative syntax
+    #[test]
+    fn test_parse_search_workspace_alternative_syntax() {
+        let parsed = parse_search_command("/search workspace:talkos-shell \"query\"").unwrap();
+        assert_eq!(parsed.workspace, Some("talkos-shell".to_string()));
+    }
+
+    // Test parsing search command with both source and workspace filters
+    #[test]
+    fn test_parse_search_source_and_workspace() {
+        let parsed = parse_search_command("/search code:in:talkos-core \"query\"").unwrap();
+        assert_eq!(parsed.query, "query");
+        assert_eq!(parsed.sources, Some(vec![SearchSource::Code]));
+        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
+    }
+
+    // Test parsing search command with multiple sources and workspace filter
+    #[test]
+    fn test_parse_search_multi_source_and_workspace() {
+        let parsed = parse_search_command("/search code+docs:in:talkos-core \"query\"").unwrap();
+        assert_eq!(parsed.sources.as_ref().unwrap().len(), 2);
+        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_workspace_before_source_not_supported() {
+        // Phase 1: Order-dependent only (sources:in:workspace)
+        let result = parse_search_command("/search in:talkos-shell code:\"query\"");
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(err.contains("wrong order") || err.contains("malformed"));
+    }
+
+    // Test that workspace names are case-sensitive (preserved as-is)
+    #[test]
+    fn test_parse_search_workspace_case_sensitive() {
+        let parsed = parse_search_command("/search in:TALKOS-CORE \"query\"").unwrap();
+        assert_eq!(parsed.workspace, Some("TALKOS-CORE".to_string())); // Literal
+    }
+
+    #[test]
+    fn test_parse_search_workspace_with_hyphen() {
+        let parsed = parse_search_command("/search in:talkos-core \"query\"").unwrap();
+        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
+    }
+
+    // Test that empty workspace name is rejected
+    #[test]
+    fn test_parse_search_workspace_empty() {
+        let result = parse_search_command("/search in: \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("workspace name required"));
+    }
+
+    #[test]
+    fn test_parse_search_workspace_invalid_slash() {
+        let result = parse_search_command("/search in:talkos/core \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("invalid workspace"));
+    }
+
+    // Test that workspace names with parent directory (..) are rejected
+    #[test]
+    fn test_parse_search_workspace_invalid_parent() {
+        let result = parse_search_command("/search in:.. \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("invalid workspace"));
+    }
+
+    #[test]
+    fn test_parse_search_workspace_duplicate_same_keyword() {
+        let result = parse_search_command("/search in:ws1 in:ws2 \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("duplicate workspace"));
+    }
+
+    // Test that duplicate workspace filters with different keywords are rejected
+    #[test]
+    fn test_parse_search_workspace_duplicate_different_keywords() {
+        // Test both "in:" and "workspace:" forms reject duplicates
+        let result = parse_search_command("/search workspace:ws1 in:ws2 \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("duplicate workspace"));
+    }
+
+    #[test]
+    fn test_parse_search_workspace_unquoted_query() {
+        let parsed = parse_search_command("/search in:talkos-core query").unwrap();
+        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
+        assert_eq!(parsed.query, "query");
+    }
+
+    // Test backward compatibility: search without workspace filter still works
+    #[test]
+    fn test_parse_search_backward_compatible_no_workspace() {
+        let parsed = parse_search_command("/search \"query\"").unwrap();
+        assert_eq!(parsed.workspace, None);
+        assert_eq!(parsed.query, "query");
+    }
+
+    #[test]
+    fn test_parse_search_workspace_with_code_source() {
+        let parsed = parse_search_command("/search code:workspace:talkos-shell \"main\"").unwrap();
+        assert_eq!(parsed.sources, Some(vec![SearchSource::Code]));
+        assert_eq!(parsed.workspace, Some("talkos-shell".to_string()));
+        assert_eq!(parsed.query, "main");
+    }
+
+    // ST-0603: Tests for path prefix scoping
+    // Test parsing search command with path: filter only
+    #[test]
+    fn test_parse_search_path_only() {
+        let parsed = parse_search_command("/search path:src/core \"query\"").unwrap();
+        assert_eq!(parsed.query, "query");
+        assert_eq!(parsed.sources, None); // defaults to Code+Docs
+        assert_eq!(parsed.workspace, None);
+        assert_eq!(parsed.path_prefix, Some("src/core".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_source_and_path() {
+        let parsed = parse_search_command("/search code:path:src/core \"query\"").unwrap();
+        assert_eq!(parsed.sources, Some(vec![SearchSource::Code]));
+        assert_eq!(parsed.path_prefix, Some("src/core".to_string()));
+    }
+
+    // Test parsing search command with both workspace and path filters
+    #[test]
+    fn test_parse_search_workspace_and_path() {
+        let parsed = parse_search_command("/search in:talkos-core path:src \"query\"").unwrap();
+        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
+        assert_eq!(parsed.path_prefix, Some("src".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_all_three_filters() {
+        let parsed = parse_search_command("/search code:in:talkos-core path:src/core/tts \"query\"").unwrap();
+        assert_eq!(parsed.sources, Some(vec![SearchSource::Code]));
+        assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
+        assert_eq!(parsed.path_prefix, Some("src/core/tts".to_string()));
+    }
+
+    // Test that path:./ prefix is normalized to remove leading ./
+    #[test]
+    fn test_parse_search_path_normalization_dot_slash() {
+        let parsed = parse_search_command("/search path:./src/core \"query\"").unwrap();
+        assert_eq!(parsed.path_prefix, Some("src/core".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_path_normalization_leading_slash() {
+        let parsed = parse_search_command("/search path:/src/core \"query\"").unwrap();
+        assert_eq!(parsed.path_prefix, Some("src/core".to_string()));
+    }
+
+    // Test that backslashes in path are normalized to forward slashes
+    #[test]
+    fn test_parse_search_path_normalization_backslash() {
+        let parsed = parse_search_command("/search path:src\\core \"query\"").unwrap();
+        assert_eq!(parsed.path_prefix, Some("src/core".to_string()));
+    }
+
+    #[test]
+    fn test_parse_search_path_with_trailing_slash() {
+        let parsed = parse_search_command("/search path:src/core/ \"query\"").unwrap();
+        assert_eq!(parsed.path_prefix, Some("src/core/".to_string())); // Keep trailing slash (backend adds / if needed)
+    }
+
+    // Test that empty path prefix is rejected
+    #[test]
+    fn test_parse_search_path_empty() {
+        let result = parse_search_command("/search path: \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("path prefix required"));
+    }
+
+    #[test]
+    fn test_parse_search_path_empty_after_normalization() {
+        // path:/ or path:./ should error after normalization
+        let result = parse_search_command("/search path:/ \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("path prefix required"));
+
+        let result = parse_search_command("/search path:./ \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("path prefix required"));
+    }
+
+    // Test that paths with empty segments (//) are rejected
+    #[test]
+    fn test_parse_search_path_empty_segments() {
+        let result = parse_search_command("/search path:/// \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("empty segments"));
+    }
+
+    #[test]
+    fn test_parse_search_path_invalid_parent() {
+        let result = parse_search_command("/search path:.. \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains(".."));
+    }
+
+    // Test that path with parent directory (..) in the middle is rejected
+    #[test]
+    fn test_parse_search_path_invalid_parent_in_middle() {
+        let result = parse_search_command("/search path:src/../core \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains(".."));
+    }
+
+    #[test]
+    fn test_parse_search_path_before_workspace_not_supported() {
+        // Phase 1: Order-dependent only
+        let result = parse_search_command("/search path:src in:talkos-core \"query\"");
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(err.contains("wrong order") || err.contains("malformed"));
+    }
+
+    // Test that path before source filter is rejected (order-dependent in Phase 1)
+    #[test]
+    fn test_parse_search_path_before_source_not_supported() {
+        let result = parse_search_command("/search path:src code:\"query\"");
+        assert!(result.is_err());
+        let err = result.unwrap_err();
+        assert!(err.contains("wrong order") || err.contains("malformed"));
+    }
+
+    #[test]
+    fn test_parse_search_path_duplicate() {
+        let result = parse_search_command("/search path:src path:docs \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("duplicate path"));
+    }
+
+    // Test that duplicate path filters with mixed forms are rejected
+    #[test]
+    fn test_parse_search_path_duplicate_mixed_forms() {
+        // Test duplicate path with mixed forms: code:path:src path:docs
+        let result = parse_search_command("/search code:path:src path:docs \"query\"");
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("duplicate path"));
+    }
+
+    #[test]
+    fn test_parse_search_path_in_quoted_query() {
+        // "path:" inside quoted query should be treated as query text, not a modifier
+        let parsed = parse_search_command("/search path:src \"contains path: in text\"").unwrap();
+        assert_eq!(parsed.path_prefix, Some("src".to_string()));
+        assert_eq!(parsed.query, "contains path: in text");
+    }
+
+    // Test that unquoted queries with colons are rejected (existing behavior)
+    #[test]
+    fn test_parse_search_unquoted_query_with_colon_rejected() {
+        // Unquoted queries with : should be rejected (existing behavior)
+        let result = parse_search_command("/search unquoted:query");
+        assert!(result.is_err());
+        // Error message should mention quotes or malformed syntax
+    }
+
+    // Test backward compatibility: search without path filter still works
+    #[test]
+    fn test_parse_search_backward_compatible_no_path() {
+        let parsed = parse_search_command("/search \"query\"").unwrap();
+        assert_eq!(parsed.path_prefix, None);
+    }
+
+    // Test that ConversationHistory preserves recent messages when pruning
+    #[test]
+    fn test_preserve_recent_messages() {
+        let config = ConversationConfig {
+            max_context_tokens: 200,
+            min_recent_pairs: 3,
+            max_summary_tier: 3,
+        };
+        let min_recent_pairs = config.min_recent_pairs;
+        let mut history = ConversationHistory::with_config(config);
+
+        // Add many messages
+        for i in 0..15 {
+            history.add_user_message(format!("Message {}", i));
+            history.add_assistant_message(format!("Response {}", i));
+        }
+
+        let msg_count = history.len();
+
+        // Should keep at least min_recent_pairs * 2 messages
+        assert!(msg_count >= min_recent_pairs * 2);
+
+        // Last messages should be the most recent ones
+        let last_user_msg = &history.messages[history.messages.len() - 2].content;
+        assert!(last_user_msg.contains("Message 14"));
+    }
+
+    #[test]
+    fn test_search_result_formatting() {
+        // ST-0102 DoD: Create a fake SearchResult and verify it can be formatted
+        use talkos_core::interprocess_communication::messages::SearchResult;
+        use talkos_core::interprocess_communication::messages::SearchSource;
+
+        // Create fake SearchResult with required fields
+        let fake_result = SearchResult {
+            source: SearchSource::Code,
+            path: "talkos-core/src/core/tts/router.rs".to_string(),
+            workspace: Some("talkos-core".to_string()),
+            start_line: 40,
+            end_line: 120,
+            score: 0.78,
+            snippet: "TTS router selects backend based on config...".to_string(),
+        };
+
+        // Convert to LocalSearchResult (as the formatter expects)
+        let local_result = LocalSearchResult {
+            file_path: fake_result.path.clone(),
+            start_line: fake_result.start_line as usize,
+            end_line: fake_result.end_line as usize,
+            snippet: fake_result.snippet.clone(),
+            relevance: fake_result.score,
+            search_time_ms: 0,
+        };
+
+        // Format using the same logic as the shell
+        let mut output = Vec::new();
+        writeln!(output, "[1] {}:{}", local_result.file_path, local_result.start_line).unwrap();
+        writeln!(output, "    {}", local_result.snippet).unwrap();
+        writeln!(output, "    Relevance: {:.2}", local_result.relevance).unwrap();
+
+        let formatted = String::from_utf8(output).unwrap();
+
+        // Verify output is readable and contains required fields
+        assert!(formatted.contains("talkos-core/src/core/tts/router.rs"));
+        assert!(formatted.contains("40")); // start_line
+        assert!(formatted.contains("TTS router selects backend based on config"));
+        assert!(formatted.contains("0.78")); // score
+
+        // Verify ST-0002 actions are supported:
+        // - open uses path + start_line
+        assert_eq!(local_result.file_path, "talkos-core/src/core/tts/router.rs");
+        assert_eq!(local_result.start_line, 40);
+
+        // - show uses path + start/end
+        assert_eq!(local_result.end_line, 120);
+
+        // - explain uses snippet
+        assert!(!local_result.snippet.is_empty());
+        assert!(local_result.snippet.contains("TTS router"));
+    }
+
+    // ST-0402: Tests for render_search_results
+    // Test that render_search_results formats results with correct header, numbering, line ranges, and scores
+    #[test]
+    fn test_render_search_results_format() {
+        use talkos_core::interprocess_communication::messages::SearchResult;
+        use talkos_core::interprocess_communication::messages::SearchSource;
+
+        // Create 2 fake results
+        let results = vec![
+            SearchResult {
+                source: SearchSource::Code,
+                path: "src/main.rs".to_string(),
+                workspace: None,
+                start_line: 10,
+                end_line: 20,
+                score: 0.123,
+                snippet: "fn main() {".to_string(),
+            },
+            SearchResult {
+                source: SearchSource::Docs,
+                path: "docs/readme.md".to_string(),
+                workspace: None,
+                start_line: 5,
+                end_line: 15,
+                score: 0.456,
+                snippet: "This is documentation".to_string(),
+            },
+        ];
+
+        let output = render_search_results(&results);
+
+        // Assert output contains:
+        // - Header with count
+        assert!(output.contains("2 results:"));
+
+        // - 1) and 2)
+        assert!(output.contains("1)"));
+        assert!(output.contains("2)"));
+
+        // - L10-20 (line range format)
+        assert!(output.contains("L10-20"));
+        assert!(output.contains("L5-15"));
+
+        // - Score with 3 decimals
+        assert!(output.contains("0.123"));
+        assert!(output.contains("0.456"));
+    }
+
+    // Test that render_search_results converts multi-line snippets to single line
+    #[test]
+    fn test_render_search_results_snippet_single_line() {
+        use talkos_core::interprocess_communication::messages::SearchResult;
+        use talkos_core::interprocess_communication::messages::SearchSource;
+
+        // Create result with snippet containing \n
+        let results = vec![SearchResult {
+            source: SearchSource::Code,
+            path: "src/test.rs".to_string(),
+            workspace: None,
+            start_line: 1,
+            end_line: 3,
+            score: 0.789,
+            snippet: "line1\nline2\nline3".to_string(),
+        }];
+
+        let output = render_search_results(&results);
+
+        // Assert rendered output has the snippet with no newline
+        assert!(output.contains("line1 line2 line3"));
+        assert!(!output.contains("line1\nline2"));
+    }
+
+    #[test]
+    fn test_render_search_results_workspace_prefix() {
+        use talkos_core::interprocess_communication::messages::SearchResult;
+        use talkos_core::interprocess_communication::messages::SearchSource;
+
+        // Create result with workspace set
+        let results = vec![SearchResult {
+            source: SearchSource::Code,
+            path: "src/main.rs".to_string(),
+            workspace: Some("talkos-core".to_string()),
+            start_line: 1,
+            end_line: 10,
+            score: 0.999,
+            snippet: "test snippet".to_string(),
+        }];
+
+        let output = render_search_results(&results);
+
+        // Assert output contains workspace/path
+        assert!(output.contains("talkos-core/src/main.rs"));
+    }
+
+    // Test that render_search_results shows "(no snippet)" for empty snippets
+    #[test]
+    fn test_render_search_results_empty_snippet() {
+        use talkos_core::interprocess_communication::messages::SearchResult;
+        use talkos_core::interprocess_communication::messages::SearchSource;
+
+        // Create result with empty snippet
+        let results = vec![SearchResult {
+            source: SearchSource::Code,
+            path: "src/test.rs".to_string(),
+            workspace: None,
+            start_line: 1,
+            end_line: 5,
+            score: 0.500,
+            snippet: "".to_string(),
+        }];
+
+        let output = render_search_results(&results);
+
+        // Assert output contains "(no snippet)"
+        assert!(output.contains("(no snippet)"));
+    }
+
+    // ST-0402: High-signal tests from user specification
+    #[test]
+    fn test_basic_formatting_and_numbering() {
+        use talkos_core::interprocess_communication::messages::SearchResult;
+        use talkos_core::interprocess_communication::messages::SearchSource;
+
+        // Build 2 fake SearchResults
+        let results = vec![
+            SearchResult {
+                source: SearchSource::Code,
+                path: "src/main.rs".to_string(),
+                workspace: Some("talkos-core".to_string()),
+                start_line: 10,
+                end_line: 20,
+                score: 0.74219,
+                snippet: "hello".to_string(),
+            },
+            SearchResult {
+                source: SearchSource::Docs,
+                path: "docs/readme.md".to_string(),
+                workspace: None,
+                start_line: 1,
+                end_line: 3,
+                score: 0.1,
+                snippet: "world".to_string(),
+            },
+        ];
+
+        let output = render_search_results(&results);
+
+        // Assert output contains:
+        assert!(output.contains("2 results:"));
+        assert!(output.contains("1) talkos-core/src/main.rs L10-20 0.742 hello"));
+        assert!(output.contains("2) docs/readme.md L1-3 0.100 world"));
+    }
+
+    // Test that snippets are converted to single line and empty snippets show fallback text
+    #[test]
+    fn test_snippet_single_line_and_empty_fallback() {
+        use talkos_core::interprocess_communication::messages::SearchResult;
+        use talkos_core::interprocess_communication::messages::SearchSource;
+
+        // Build 2 fake SearchResults
+        let results = vec![
+            SearchResult {
+                source: SearchSource::Code,
+                path: "src/test.rs".to_string(),
+                workspace: None,
+                start_line: 1,
+                end_line: 5,
+                score: 0.500,
+                snippet: "line1\nline2\r\nline3".to_string(),
+            },
+            SearchResult {
+                source: SearchSource::Docs,
+                path: "docs/test.md".to_string(),
+                workspace: None,
+                start_line: 1,
+                end_line: 2,
+                score: 0.300,
+                snippet: "".to_string(),
+            },
+        ];
+
+        let output = render_search_results(&results);
+
+        // Assert rendered output does not contain \n or \r in snippet text (newline replaced with spaces)
+        // The output should contain the full formatted line, so check for the snippet within it
+        assert!(output.contains("line1 line2 line3"), "Output should contain 'line1 line2 line3', got: {}", output);
+        assert!(!output.contains("line1\nline2"));
+        assert!(!output.contains("line1\r\nline2"));
+
+        // Assert second row contains (no snippet)
+        assert!(output.contains("(no snippet)"));
+    }
+}
