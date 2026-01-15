@@ -4118,8 +4118,8 @@ mod tests {
 
         // Assert output contains:
         assert!(output.contains("2 results:"));
-        assert!(output.contains("1) talkos-core/src/main.rs L10-20 0.742 hello"));
-        assert!(output.contains("2) docs/readme.md L1-3 0.100 world"));
+        assert!(output.contains("1) [Code] talkos-core/src/main.rs L10-20 0.742 hello"));
+        assert!(output.contains("2) [Docs] docs/readme.md L1-3 0.100 world"));
     }
 
     // Test that snippets are converted to single line and empty snippets show fallback text
