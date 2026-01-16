@@ -9,7 +9,7 @@ use chrono::Utc; // For timestamps in summarization
 use clap::Parser;
 
 
-use talkos_core::core::ai_router::{LlmClient, LlmRequest};
+use talkos_core::core::ai_router::{LlmChatMessage, LlmClient, LlmRequest};
 use talkos_core::core::inference_router::{InferenceRouter, RouteDecision};
 use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::speech_pipeline::SpeechPipeline;
@@ -302,10 +302,18 @@ impl ConversationHistory {
             temperature: Some(0.3),
             top_p: None,
             stop_sequences: Vec::new(),
+            messages: None,
             stream: false,
         };
 
         log_info(&format!("Generating tier-{} summary...", tier));
+        log_debug(&format!(
+            "LLM call: mode=prompt, model={:?}, request_id={}, conversation_id={}, prompt_len={}",
+            request.model,
+            request.request_id,
+            request.conversation_id,
+            request.prompt.len()
+        ));
         let response = llm_client.generate(request)
             .map_err(|e| format!("LLM tier-{} summarization failed: {}", tier, e))?;
 
@@ -695,6 +703,14 @@ impl ConversationHistory {
 
     pub fn is_empty(&self) -> bool {
         self.messages.is_empty()
+    }
+
+    /// Returns a slice of all messages in the history.
+    ///
+    /// This returns the same underlying slice that format_as_prompt() iterates,
+    /// including any summaries that replaced original messages during pruning.
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
     }
 
     pub fn clear(&mut self) {
@@ -1532,10 +1548,18 @@ fn explain_snippet(result: &SearchResult, llm_client: &dyn LlmClient) -> Result<
         temperature: Some(0.3), // Lower temperature for technical explanations
         top_p: None,
         stop_sequences: vec![],
+        messages: None,
         stream: false,
     };
 
     // Call LLM
+    log_debug(&format!(
+        "LLM call: mode=prompt, model={:?}, request_id={}, conversation_id={}, prompt_len={}",
+        request.model,
+        request.request_id,
+        request.conversation_id,
+        request.prompt.len()
+    ));
     match llm_client.generate(request) {
         Ok(response) => Ok(response.text),
         Err(e) => Err(format!("{}", e)),
@@ -1697,6 +1721,105 @@ fn build_llm_request(
         temperature: None,
         top_p: None,
         stop_sequences: Vec::new(),
+        messages: None,
+        stream: false,
+    }
+}
+
+/// Build chat messages for message-mode LLM requests.
+///
+/// Output order (locked):
+/// 1. System message with full system prompt
+/// 2. History messages (prior turns only - role copied as-is: "user" or "assistant")
+/// 3. Current user input (the new message being sent NOW)
+///
+/// IMPORTANT: This function defensively checks if the last message in history
+/// matches current_input (using trimmed comparison). If so, it excludes that
+/// message from history to prevent double-appending. This handles cases where
+/// the user message was already added to history before calling this function.
+///
+/// The comparison uses `.trim()` on both sides to handle cases where one value
+/// is trimmed (e.g., `trimmed` variable) and the other isn't (e.g., stored in history).
+fn build_llm_messages(
+    system_prompt: String,
+    history: &ConversationHistory,
+    current_input: &str,
+) -> Vec<LlmChatMessage> {
+    let mut messages = Vec::new();
+
+    // 1. System message
+    messages.push(LlmChatMessage::new("system", system_prompt));
+
+    // 2. History messages - exclude last message if it matches current_input
+    // Use trim() on both sides to handle cases where one is trimmed and the other isn't
+    let history_messages = history.messages();
+    let exclude_last = history_messages
+        .last()
+        .map(|last_msg| {
+            last_msg.role == "user" && last_msg.content.trim() == current_input.trim()
+        })
+        .unwrap_or(false);
+
+    let history_end = if exclude_last {
+        history_messages.len().saturating_sub(1)
+    } else {
+        history_messages.len()
+    };
+
+    for msg in &history_messages[..history_end] {
+        messages.push(LlmChatMessage::new(&msg.role, &msg.content));
+    }
+
+    // 3. Current user input - always append once
+    // Check if it's a system note from router injection
+    if current_input.trim_start().starts_with("System note:") {
+        messages.push(LlmChatMessage::new("system", current_input));
+    } else {
+        messages.push(LlmChatMessage::new("user", current_input));
+    }
+
+    messages
+}
+
+/// Build an LlmRequest configured for chat mode (message-based).
+///
+/// This constructs a request with messages populated and prompt empty.
+/// Used for conversational paths (REPL inference, voice, skill fallback).
+///
+/// Parameters match build_llm_request():
+/// - `current_input` = the current user message (same as `prompt` param in build_llm_request)
+/// - `history` = prior conversation turns (does NOT include current_input)
+fn build_llm_chat_request(
+    request_id: &str,
+    conversation_id: &str,
+    current_input: &str,  // Same as `prompt` in build_llm_request - e.g., inf.prompt
+    history: &ConversationHistory,
+    character_registry: &CharacterRegistry,
+    character_settings: &CharacterSettings,
+) -> LlmRequest {
+    // Get the active character (same as build_llm_request)
+    let character = character_registry
+        .get(&character_settings.active_character)
+        .expect("Active character not found in registry");
+
+    // Build the layered system prompt (same as build_llm_request)
+    let prompt_builder = PromptBuilder::new(&*character, character_settings);
+    let system_prompt = prompt_builder.build();
+
+    // Build messages instead of concatenated prompt
+    // current_input becomes the final "user" message (not yet in history)
+    let messages = build_llm_messages(system_prompt, history, current_input);
+
+    LlmRequest {
+        request_id: request_id.to_string(),
+        conversation_id: conversation_id.to_string(),
+        model: None,
+        prompt: String::new(), // Empty for chat mode
+        max_tokens: None,
+        temperature: None,
+        top_p: None,
+        stop_sequences: vec![],
+        messages: Some(messages),
         stream: false,
     }
 }
@@ -1725,6 +1848,10 @@ struct Cli {
     /// Reindex all Rust code using AST chunker (ST-0703)
     #[arg(long)]
     reindex_code: bool,
+
+    /// Run LLM chat smoke test and exit
+    #[arg(long)]
+    llm_chat_smoke: bool,
 }
 
 fn main() {
@@ -1746,6 +1873,56 @@ fn main() {
             }
             Err(e) => {
                 eprintln!("❌ Reindex failed: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+
+    // Handle --llm-chat-smoke flag (early exit, before audio/Whisper init)
+    if cli.llm_chat_smoke {
+        use talkos_core::core::ai_router::{LlmChatMessage, LlmClient, LlmRequest};
+        use talkos_llm_ollama::OllamaClient;
+
+        eprintln!("Running LLM chat smoke test...");  // Status to stderr
+
+        // Minimal init: only what's needed for OllamaClient
+        let memory = MemoryCache::new().expect("Failed to initialize TalkOS memory");
+        let active_model = memory
+            .get_value("llm.active_model")
+            .unwrap_or(None)
+            .unwrap_or_else(|| "gemma3:12b".to_string());
+        let llm_client = OllamaClient::new(&active_model);
+
+        let messages = vec![
+            LlmChatMessage::new("system", "TalkOS chat smoke test. Reply with exactly: OK"),
+            LlmChatMessage::new("user", "Say OK"),
+        ];
+
+        let request = LlmRequest {
+            request_id: "chat-smoke-test".to_string(),
+            conversation_id: "smoke-test".to_string(),
+            model: None,
+            prompt: String::new(),
+            max_tokens: Some(10),
+            temperature: Some(0.0),
+            top_p: None,
+            stop_sequences: vec![],
+            messages: Some(messages),
+            stream: false,
+        };
+
+        match llm_client.generate(request) {
+            Ok(response) => {
+                println!("{}", response.text);  // LLM output to stdout (machine-readable)
+                if response.text.contains("OK") {
+                    std::process::exit(0);
+                } else {
+                    eprintln!("Expected response to contain 'OK'");
+                    std::process::exit(1);
+                }
+            }
+            Err(e) => {
+                eprintln!("Chat smoke test failed: {}", e);
                 std::process::exit(1);
             }
         }
@@ -2986,7 +3163,7 @@ let speech_pipeline = SpeechPipeline::new(
                                                 RouteDecision::InferenceCall(inf) => {
                                                     println!("[VOICE] Calling LLM with conversation context...");
                                                     let history_snapshot = voice_history.lock().unwrap().clone();
-                                                    let request = build_llm_request(
+                                                    let request = build_llm_chat_request(
                                                         "voice-req",
                                                         "voice-conv",
                                                         &inf.prompt,
@@ -2994,6 +3171,13 @@ let speech_pipeline = SpeechPipeline::new(
                                                         &character_registry_clone,
                                                         &character_settings_clone,
                                                     );
+                                                    log_debug(&format!(
+                                                        "LLM call: mode=chat, model={:?}, request_id={}, conversation_id={}, message_count={}",
+                                                        request.model,
+                                                        request.request_id,
+                                                        request.conversation_id,
+                                                        request.messages.as_ref().map(|m| m.len()).unwrap_or(0)
+                                                    ));
                                                     match llm_client_clone.generate(request) {
                                                         Ok(response) => {
                                                             println!("[VOICE] LLM Response: {}\n", response.text);
@@ -3277,7 +3461,7 @@ let speech_pipeline = SpeechPipeline::new(
                         }
 
                         // Build the LlmRequest WITH CONVERSATION HISTORY
-                        let llm_request = build_llm_request(
+                        let llm_request = build_llm_chat_request(
                             &request_id,
                             &conversation_id,
                             &inf.prompt,
@@ -3286,6 +3470,14 @@ let speech_pipeline = SpeechPipeline::new(
                             &character_settings,
                         );
                         preview_llm_request(&llm_request);
+
+                        log_debug(&format!(
+                            "LLM call: mode=chat, model={:?}, request_id={}, conversation_id={}, message_count={}",
+                            llm_request.model,
+                            llm_request.request_id,
+                            llm_request.conversation_id,
+                            llm_request.messages.as_ref().map(|m| m.len()).unwrap_or(0)
+                        ));
 
                         log_info("Calling Ollama LLM via talkos-llm-ollama (with conversation context)...");
 
@@ -3415,7 +3607,7 @@ let speech_pipeline = SpeechPipeline::new(
                         }
 
                         // Build LLM request with the original user input
-                        let llm_request = build_llm_request(
+                        let llm_request = build_llm_chat_request(
                             &request_id,
                             &conversation_id,
                             trimmed,
@@ -3424,6 +3616,14 @@ let speech_pipeline = SpeechPipeline::new(
                             &character_settings,
                         );
                         preview_llm_request(&llm_request);
+
+                        log_debug(&format!(
+                            "LLM call: mode=chat, model={:?}, request_id={}, conversation_id={}, message_count={}",
+                            llm_request.model,
+                            llm_request.request_id,
+                            llm_request.conversation_id,
+                            llm_request.messages.as_ref().map(|m| m.len()).unwrap_or(0)
+                        ));
 
                         log_info("Calling Ollama LLM for fallback resolution (with conversation context)...");
 

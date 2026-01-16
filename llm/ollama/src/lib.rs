@@ -24,7 +24,7 @@ use reqwest::blocking::Client as HttpClient;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
-use talkos_core::core::ai_router::{LlmClient, LlmError, LlmRequest, LlmResponse};
+use talkos_core::core::ai_router::{LlmClient, LlmError, LlmRequest, LlmResponse, validate_chat_messages};
 
 // ============================================================================
 // Ollama Client Type
@@ -111,6 +111,12 @@ impl OllamaClient {
         format!("{}/api/generate", base)
     }
 
+    /// Build the full URL to the /api/chat endpoint
+    fn chat_url(&self) -> String {
+        let base = self.endpoint.trim_end_matches('/');
+        format!("{}/api/chat", base)
+    }
+
     /// Helper to choose the effective model for a request.
     fn pick_model(&self, request: &LlmRequest) -> String {
         match &request.model {
@@ -156,6 +162,43 @@ impl OllamaClient {
             stream: false, // streaming is not yet handled by this client
             options,
         }
+    }
+
+    /// Convert an LlmRequest with messages into the JSON payload for Ollama /api/chat
+    fn build_chat_body(&self, request: &LlmRequest) -> Result<OllamaChatRequest, LlmError> {
+        let messages = request.messages.as_ref().ok_or_else(|| {
+            LlmError::Other("build_chat_body called without messages".to_string())
+        })?;
+
+        // Validate messages before sending (returns LlmError directly)
+        validate_chat_messages(messages)?;
+
+        let model = self.pick_model(request);
+        let max_tokens = self.pick_max_tokens(request);
+        let temperature = self.pick_temperature(request);
+
+        // Chat mode does not support stop sequences
+        let options = OllamaOptions {
+            temperature,
+            num_predict: max_tokens,
+            top_p: request.top_p,
+            stop: None,
+        };
+
+        let ollama_messages: Vec<OllamaChatMessage> = messages
+            .iter()
+            .map(|m| OllamaChatMessage {
+                role: m.role.clone(),
+                content: m.content.clone(),
+            })
+            .collect();
+
+        Ok(OllamaChatRequest {
+            model,
+            messages: ollama_messages,
+            stream: false,
+            options,
+        })
     }
 
     /// Perform the actual HTTP POST to Ollama and decode the response into
@@ -248,6 +291,82 @@ impl OllamaClient {
         Ok(response)
     }
 
+    /// Perform HTTP POST to Ollama /api/chat and decode the response
+    fn send_chat(&self, request: LlmRequest) -> Result<LlmResponse, LlmError> {
+        if request.stream {
+            return Err(LlmError::Other(
+                "streaming chat is not implemented in OllamaClient".to_string(),
+            ));
+        }
+
+        let url = self.chat_url();
+        debug!("OllamaClient sending chat request to {}", url);
+
+        let body = self.build_chat_body(&request)?;
+
+        let response = self
+            .http_client
+            .post(&url)
+            .json(&body)
+            .send()
+            .map_err(|err| {
+                if err.is_timeout() {
+                    error!("OllamaClient chat timeout: {}", err);
+                    LlmError::Timeout(format!("timeout talking to Ollama chat: {}", err))
+                } else {
+                    error!("OllamaClient chat transport error: {}", err);
+                    LlmError::Transport(format!("error talking to Ollama chat: {}", err))
+                }
+            })?;
+
+        let status = response.status();
+
+        if !status.is_success() {
+            let status_code = status.as_u16();
+            let text = response.text().unwrap_or_default();
+
+            error!(
+                "OllamaClient chat non-success status {} with body: {}",
+                status_code, text
+            );
+
+            return if status == StatusCode::NOT_FOUND || status == StatusCode::BAD_REQUEST {
+                Err(LlmError::Model(format!(
+                    "ollama chat reported a model or request error (status {}): {}",
+                    status_code, text
+                )))
+            } else {
+                Err(LlmError::Transport(format!(
+                    "ollama chat HTTP error (status {}): {}",
+                    status_code, text
+                )))
+            };
+        }
+
+        let parsed: OllamaChatResponse = response.json().map_err(|err| {
+            error!("OllamaClient failed to parse chat response JSON: {}", err);
+            LlmError::Protocol(format!("invalid JSON from Ollama chat: {}", err))
+        })?;
+
+        // Ollama durations are reported in nanoseconds
+        let total_duration_ms = parsed.total_duration.map(|ns| ns / 1_000_000);
+        let load_duration_ms = parsed.load_duration.map(|ns| ns / 1_000_000);
+        let eval_duration_ms = parsed.eval_duration.map(|ns| ns / 1_000_000);
+
+        let model_used = parsed.model.unwrap_or_else(|| self.pick_model(&request));
+
+        Ok(LlmResponse {
+            request_id: request.request_id,
+            conversation_id: request.conversation_id,
+            model_used,
+            text: parsed.message.content,
+            total_duration_ms,
+            load_duration_ms,
+            eval_duration_ms,
+            eval_count: parsed.eval_count,
+        })
+    }
+
     /// List all models available in the local Ollama instance.
     ///
     /// Returns a sorted list of model names that can be used with the
@@ -299,7 +418,12 @@ impl OllamaClient {
 
 impl LlmClient for OllamaClient {
     fn generate(&self, request: LlmRequest) -> Result<LlmResponse, LlmError> {
-        self.send_generate(request)
+        // Route to chat endpoint if messages are provided
+        if request.messages.is_some() {
+            self.send_chat(request)
+        } else {
+            self.send_generate(request)
+        }
     }
 }
 
@@ -346,6 +470,22 @@ struct OllamaOptions {
     stop: Option<Vec<String>>,
 }
 
+/// Message format for Ollama /api/chat endpoint
+#[derive(Debug, Serialize)]
+struct OllamaChatMessage {
+    role: String,
+    content: String,
+}
+
+/// Request body for Ollama /api/chat endpoint
+#[derive(Debug, Serialize)]
+struct OllamaChatRequest {
+    model: String,
+    messages: Vec<OllamaChatMessage>,
+    stream: bool,
+    options: OllamaOptions,
+}
+
 #[derive(Debug, Deserialize)]
 struct OllamaGenerateResponse {
     /// Name of the model that produced this response.
@@ -369,6 +509,56 @@ struct OllamaGenerateResponse {
     eval_duration: Option<u64>,
 
     /// Number of tokens evaluated during generation.
+    #[serde(default)]
+    eval_count: Option<u32>,
+}
+
+/// The message field in Ollama chat response
+#[derive(Debug, Deserialize)]
+struct OllamaChatResponseMessage {
+    #[allow(dead_code)]
+    role: String,
+    content: String,
+}
+
+/// Response from Ollama /api/chat endpoint
+#[derive(Debug, Deserialize)]
+struct OllamaChatResponse {
+    #[serde(default)]
+    model: Option<String>,
+
+    /// The assistant's response message
+    message: OllamaChatResponseMessage,
+
+    #[allow(dead_code)]
+    #[serde(default)]
+    done: bool,
+
+    #[allow(dead_code)]
+    #[serde(default)]
+    created_at: Option<String>,
+
+    #[allow(dead_code)]
+    #[serde(default)]
+    done_reason: Option<String>,
+
+    #[serde(default)]
+    total_duration: Option<u64>,
+
+    #[serde(default)]
+    load_duration: Option<u64>,
+
+    #[allow(dead_code)]
+    #[serde(default)]
+    prompt_eval_count: Option<u32>,
+
+    #[allow(dead_code)]
+    #[serde(default)]
+    prompt_eval_duration: Option<u64>,
+
+    #[serde(default)]
+    eval_duration: Option<u64>,
+
     #[serde(default)]
     eval_count: Option<u32>,
 }

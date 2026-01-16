@@ -71,6 +71,35 @@ pub struct LlmRequest {
     /// false so that the client returns a single response object. Later, this
     /// can be used to drive token-by-token output for live shells or voice.
     pub stream: bool,
+
+    /// Optional list of chat messages for message-mode interactions.
+    ///
+    /// If set, this takes precedence over `prompt` for backends that support
+    /// chat-style APIs (like Ollama /api/chat). The client implementation
+    /// decides which endpoint to use based on whether this field is Some or None.
+    ///
+    /// When using messages, the prompt field can be empty.
+    pub messages: Option<Vec<LlmChatMessage>>,
+}
+
+/// A single message in a chat conversation.
+///
+/// Used when LlmRequest.messages is populated for chat-style interactions.
+#[derive(Debug, Clone)]
+pub struct LlmChatMessage {
+    /// Role of the message sender. Must be one of: "system", "user", "assistant"
+    pub role: String,
+    /// Content of the message
+    pub content: String,
+}
+
+impl LlmChatMessage {
+    pub fn new(role: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            content: content.into(),
+        }
+    }
 }
 
 /// Represents a successful response from an LLM backend.
@@ -154,6 +183,61 @@ impl fmt::Display for LlmError {
 }
 
 impl Error for LlmError {}
+
+// ----------------------------------------------------------------------------
+// Chat Message Validation
+// ----------------------------------------------------------------------------
+
+/// Validates chat messages for correctness.
+///
+/// Returns Ok(()) if valid, Err(LlmError) if invalid.
+pub fn validate_chat_messages(messages: &[LlmChatMessage]) -> Result<(), LlmError> {
+    if messages.is_empty() {
+        return Err(LlmError::Other("messages cannot be empty".to_string()));
+    }
+
+    const ALLOWED_ROLES: &[&str] = &["system", "user", "assistant"];
+
+    for (i, msg) in messages.iter().enumerate() {
+        if !ALLOWED_ROLES.contains(&msg.role.as_str()) {
+            return Err(LlmError::Other(format!(
+                "message {} has invalid role '{}'; allowed: system, user, assistant",
+                i, msg.role
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+/// Converts chat messages to a prompt string format.
+///
+/// Used by backends that only support prompt-based APIs (like cloud router)
+/// to handle requests that were built with messages.
+///
+/// Format:
+/// - System messages: "System: <content>\n\n"
+/// - User messages: "User: <content>\n\n"
+/// - Assistant messages: "Assistant: <content>\n\n"
+/// - Unknown roles: "<role>: <content>\n\n" (preserved as-is for determinism)
+pub fn messages_to_prompt(messages: &[LlmChatMessage]) -> String {
+    let mut prompt = String::new();
+
+    for msg in messages {
+        let prefix = match msg.role.as_str() {
+            "system" => "System".to_string(),
+            "user" => "User".to_string(),
+            "assistant" => "Assistant".to_string(),
+            other => {
+                // Preserve unknown roles as-is for determinism (don't silently drop)
+                other.to_string()
+            }
+        };
+        prompt.push_str(&format!("{}: {}\n\n", prefix, msg.content));
+    }
+
+    prompt
+}
 
 // ----------------------------------------------------------------------------
 // LLM Client Trait

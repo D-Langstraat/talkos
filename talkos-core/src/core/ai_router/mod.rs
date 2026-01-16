@@ -43,7 +43,7 @@ pub mod llm_client;
 // Re-export convenience for external callers.
 // Commented out - currently unused
 // pub use arg_extract::{extract_args, ArgExtractionResult};
-pub use llm_client::{LlmClient, LlmError, LlmRequest, LlmResponse};
+pub use llm_client::{LlmChatMessage, LlmClient, LlmError, LlmRequest, LlmResponse, messages_to_prompt, validate_chat_messages};
 
 // ============================================================================
 // AI Router Configuration
@@ -206,6 +206,7 @@ impl LlmLocalRouter {
             temperature: Some(self.config.temperature),
             top_p: None,
             stop_sequences: Vec::new(),
+            messages: None,
             stream: false,
         }
     }
@@ -265,12 +266,18 @@ impl LlmCloudRouter {
             temperature: Some(self.config.temperature),
             top_p: None,
             stop_sequences: Vec::new(),
+            messages: None,
             stream: false,
         }
     }
 
-    fn call_llm(&self, req: &UserRequest) -> Result<LlmResponse, LlmError> {
-        let request = self.build_request(req);
+    fn call_llm(&self, mut request: LlmRequest) -> Result<LlmResponse, LlmError> {
+        // Cloud router only supports prompt-mode; convert messages if present
+        if let Some(ref messages) = request.messages {
+            use crate::core::ai_router::llm_client::messages_to_prompt;
+            request.prompt = messages_to_prompt(messages);
+            request.messages = None;
+        }
         self.client.generate(request)
     }
 }
@@ -282,7 +289,8 @@ impl AiRouterBackend for LlmCloudRouter {
         _memory: &MemoryCache,
         _skills: &SkillRegistry,
     ) -> RouteDecision {
-        match self.call_llm(req) {
+        let request = self.build_request(req);
+        match self.call_llm(request) {
             Ok(response) => RouteDecision::InferenceCall(InferenceCall {
                 prompt: response.text,
                 mode: InferenceMode::Cloud,
