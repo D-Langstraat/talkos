@@ -48,7 +48,7 @@ use crate::core::characters::CharacterRegistry;
 /// Detects if text looks like a math problem or calculation request.
 fn is_likely_math_expression(text: &str) -> bool {
     let lower = text.trim().to_lowercase();
-    
+
     // Math command words
     if lower.starts_with("calc")
         || lower.starts_with("calculate")
@@ -58,16 +58,16 @@ fn is_likely_math_expression(text: &str) -> bool {
     {
         return true;
     }
-    
+
     // Math operator symbols
-    let has_symbol_operator = text.contains('+') 
-        || text.contains('-') 
-        || text.contains('*') 
-        || text.contains('/') 
+    let has_symbol_operator = text.contains('+')
+        || text.contains('-')
+        || text.contains('*')
+        || text.contains('/')
         || text.contains('^')
         || text.contains('%')
         || text.contains('=');
-    
+
     // Math operator words
     let has_word_operator = lower.contains(" plus ")
         || lower.contains(" minus ")
@@ -78,7 +78,7 @@ fn is_likely_math_expression(text: &str) -> bool {
         || lower.contains(" over ")
         || lower.contains(" squared")
         || lower.contains(" cubed");
-    
+
     has_symbol_operator || has_word_operator
 }
 
@@ -89,7 +89,7 @@ fn is_likely_math_expression(text: &str) -> bool {
 /// Canon source identifies which layer of the canon hierarchy answered.
 ///
 /// This enables diagnostics and future features like "why did you say that?"
-/// 
+///
 /// Hierarchy (highest authority first):
 ///   1. OsCanon - Universal truths about TalkOS
 ///   2. CharacterCanon - Character-specific personality facts
@@ -101,22 +101,22 @@ fn is_likely_math_expression(text: &str) -> bool {
 pub enum CanonSource {
     /// Layer 1: OS-level universal truths (highest authority)
     OsCanon,
-    
+
     /// Layer 2: Character-specific personality facts
     CharacterCanon,
-    
+
     /// Layer 3: Explicit user corrections (session-scoped) - FUTURE
     #[allow(dead_code)]
     UserCorrection,
-    
+
     /// Layer 4: User-confirmed persistent (pinned) memory - FUTURE
     #[allow(dead_code)]
     PinnedMemory,
-    
+
     /// Layer 5: Non-pinned conversational memory - FUTURE
     #[allow(dead_code)]
     Memory,
-    
+
     /// Layer 6: Recent conversation context - FUTURE
     #[allow(dead_code)]
     Context,
@@ -133,7 +133,7 @@ pub enum CanonSource {
 pub struct CanonResponse {
     /// The deterministic answer to return
     pub answer: String,
-    
+
     /// Which canon layer provided this answer
     pub source: CanonSource,
 }
@@ -141,13 +141,13 @@ pub struct CanonResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RouteDecision {
     SkillCall(SkillCall),
-    
+
     /// Canon response - deterministic answer from truth hierarchy.
     /// MUST be returned directly without LLM involvement.
     CanonResponse(CanonResponse),
-    
+
     InferenceCall(InferenceCall),
-    
+
     Unclear {
         reason: String,
         suggested_followup: Option<String>,
@@ -729,7 +729,7 @@ impl InferenceRouter {
         // Get the character from registry
         if let Some(character) = self.character_registry.get(&active_character_id) {
             eprintln!("[CANON DEBUG] Character found: {}", character.name());
-            
+
             // Resolve through canon hierarchy with source tracking
             if let Some((canon_answer, canon_source)) = self.canon_resolver.resolve_with_source(
                 &raw_text,
@@ -923,7 +923,7 @@ impl InferenceRouter {
         }
 
         // uuid: "generate uuid", "new uuid", "make a uuid"
-        if lower == "uuid" 
+        if lower == "uuid"
     || lower == "unique id"
     || (lower.contains("uuid") && (lower.contains("generate")
         || lower.contains("new")
@@ -951,7 +951,7 @@ impl InferenceRouter {
         }
 
         // help: "help", "show skills", "what can you do"
-        if lower == "help" 
+        if lower == "help"
             || lower.contains("what can you do")
             || lower.contains("show skills")
             || lower.contains("list skills")

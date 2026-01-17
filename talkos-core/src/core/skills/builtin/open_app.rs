@@ -101,13 +101,13 @@ impl OpenAppSkill {
     /// Maps friendly app names to Linux executables
     fn resolve_app_executable(&self, friendly_name: &str) -> Option<AppLaunchInfo> {
         let name_lower = friendly_name.to_lowercase();
-        
+
         match name_lower.as_str() {
             // Text editors
             "notepad" | "gedit" | "text editor" => Some(AppLaunchInfo::new("gedit".to_string())),
             "nano" => Some(AppLaunchInfo::new("nano".to_string())),
             "vim" | "vim editor" => Some(AppLaunchInfo::new("vim".to_string())),
-            
+
             // Calculator
             "calculator" | "calc" => Some(AppLaunchInfo::new("gnome-calculator".to_string())),
 
@@ -185,10 +185,10 @@ impl OpenAppSkill {
             "firefox" => Some(AppLaunchInfo::new("firefox".to_string())),
             "brave" | "brave-browser" => Some(AppLaunchInfo::new("brave".to_string())),
             "browser" => Some(AppLaunchInfo::new("firefox".to_string())),
-            
+
             // Terminal
             "terminal" | "term" => Some(AppLaunchInfo::new("gnome-terminal".to_string())),
-            
+
             // Code editors
             "cursor" | "code" => Some(AppLaunchInfo::new("cursor".to_string())),
             "vscode" | "vs code" => Some(AppLaunchInfo::new("code".to_string())),
@@ -242,7 +242,7 @@ impl OpenAppSkill {
             _ => Some(AppLaunchInfo::new(friendly_name.to_string())),
         }
     }
-    
+
     /// Launches an application on Linux
     fn launch_app(&self, app_info: &AppLaunchInfo) -> Result<(), String> {
         let result = if app_info.use_xdg {
@@ -266,7 +266,7 @@ impl OpenAppSkill {
                 .arg(format!("nohup {} > /dev/null 2>&1 &", app_info.executable))
                 .spawn()
         };
-        
+
         match result {
             Ok(mut child) => {
                 // Don't wait for the process - let it run in background
