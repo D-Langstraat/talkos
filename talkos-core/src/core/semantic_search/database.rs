@@ -15,6 +15,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Once;
 
 use blake3;
 use rusqlite::{params, Connection, OptionalExtension, Result as SqlResult};
@@ -27,7 +28,7 @@ use crate::interprocess_communication::messages::SearchSource;
 // ============================================================================
 
 /// Current schema version
-const CURRENT_SCHEMA_VERSION: u32 = 3;
+const CURRENT_SCHEMA_VERSION: u32 = 5;
 
 /// Chunker version constant for deterministic IDs (backward compat, use CHUNKER_VERSION_LINE)
 const CHUNKER_VERSION: &str = "mvp_line_v1";
@@ -47,6 +48,8 @@ const VECTOR_VERSION: u32 = 1;
 
 /// Database filename
 const DB_FILENAME: &str = "semantic_search.sqlite";
+
+static DB_PATH_LOG_ONCE: Once = Once::new();
 
 // ============================================================================
 // Error Types
@@ -123,6 +126,9 @@ pub fn get_db_path() -> Result<PathBuf, DatabaseError> {
 /// Open database connection and ensure schema is up to date.
 pub fn open_database() -> Result<Connection, DatabaseError> {
     let db_path = get_db_path()?;
+    DB_PATH_LOG_ONCE.call_once(|| {
+        eprintln!("Semantic DB path: {}", db_path.display());
+    });
 
     let conn = Connection::open(&db_path)
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to open database: {}", e)))?;
@@ -154,31 +160,38 @@ fn ensure_schema(conn: &Connection) -> Result<(), DatabaseError> {
 
         match version {
         0 => {
-            // Fresh database - create schema v3
-            create_schema_v3(conn)?;
+            // Fresh database: create latest schema (v5)
+            create_schema_v5(conn)?;
             Ok(())
         }
         1 => {
-            // Migrate from v1 to v2: add files table
+            // v1→v2→v3→v4→v5
             migrate_v1_to_v2(conn)?;
-            // Then migrate v2 to v3
             migrate_v2_to_v3(conn)?;
+            migrate_v3_to_v4(conn)?;
+            migrate_v4_to_v5(conn)?;
             Ok(())
         }
         2 => {
-            // Migrate from v2 to v3: add symbol metadata columns
+            // v2→v3→v4→v5
             migrate_v2_to_v3(conn)?;
+            migrate_v3_to_v4(conn)?;
+            migrate_v4_to_v5(conn)?;
             Ok(())
         }
-        v if v < CURRENT_SCHEMA_VERSION => {
-            // Future: run migrations sequentially
-            Err(DatabaseError::SqlFailed(format!(
-                "Database schema version {} is older than current {}, but migrations not implemented yet",
-                v, CURRENT_SCHEMA_VERSION
-            )))
-        }
         3 => {
-            // Schema is up to date (v3)
+            // v3→v4→v5
+            migrate_v3_to_v4(conn)?;
+            migrate_v4_to_v5(conn)?;
+            Ok(())
+        }
+        4 => {
+            // v4→v5
+            migrate_v4_to_v5(conn)?;
+            Ok(())
+        }
+        5 => {
+            // Already at v5, no migration needed
             Ok(())
         }
         v if v == CURRENT_SCHEMA_VERSION => {
@@ -337,6 +350,59 @@ fn migrate_v2_to_v3(conn: &Connection) -> Result<(), DatabaseError> {
     Ok(())
 }
 
+/// Migrate schema from version 3 to version 4.
+///
+/// Adds log/history metadata columns to chunks table (time_start_utc_ms, time_end_utc_ms, source_subtype, byte_start, byte_end).
+fn migrate_v3_to_v4(conn: &Connection) -> Result<(), DatabaseError> {
+    println!("🔄 Migrating schema v3 → v4 (adding log/history metadata columns).");
+
+    // Add temporal metadata
+    conn.execute(
+        "ALTER TABLE chunks ADD COLUMN time_start_utc_ms INTEGER NULL",
+        [],
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to add time_start_utc_ms column: {}", e)))?;
+
+    conn.execute(
+        "ALTER TABLE chunks ADD COLUMN time_end_utc_ms INTEGER NULL",
+        [],
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to add time_end_utc_ms column: {}", e)))?;
+
+    // Add source subtype discriminator
+    conn.execute(
+        "ALTER TABLE chunks ADD COLUMN source_subtype TEXT NULL",
+        [],
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to add source_subtype column: {}", e)))?;
+
+    // Add byte offset storage
+    conn.execute(
+        "ALTER TABLE chunks ADD COLUMN byte_start INTEGER NULL",
+        [],
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to add byte_start column: {}", e)))?;
+
+    conn.execute(
+        "ALTER TABLE chunks ADD COLUMN byte_end INTEGER NULL",
+        [],
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to add byte_end column: {}", e)))?;
+
+    // Update version metadata (CRITICAL: both places)
+    conn.execute("PRAGMA user_version = 4", [])
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to set user_version: {}", e)))?;
+
+    conn.execute(
+        "UPDATE meta SET value = '4' WHERE key = 'schema_version'",
+        [],
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to update meta.schema_version: {}", e)))?;
+
+    println!("✅ Schema v4 migration complete");
+    Ok(())
+}
+
 /// Create schema version 3 (includes files table and symbol metadata columns from the start).
 fn create_schema_v3(conn: &Connection) -> Result<(), DatabaseError> {
     // First create v1 schema
@@ -382,6 +448,226 @@ fn create_schema_v3(conn: &Connection) -> Result<(), DatabaseError> {
     Ok(())
 }
 
+/// Create schema version 4 (includes files table, symbol metadata columns, and log/history metadata columns from the start).
+fn create_schema_v4(conn: &Connection) -> Result<(), DatabaseError> {
+    // First create v1 schema
+    create_schema_v1(conn)?;
+
+    // Then add v2 additions (files table)
+    conn.execute_batch(
+        r#"
+        -- Files table: tracks file metadata for incremental reindexing
+        CREATE TABLE IF NOT EXISTS files (
+            source TEXT NOT NULL,
+            workspace TEXT NOT NULL,
+            path TEXT NOT NULL,
+            mtime_ns INTEGER NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (source, workspace, path)
+        );
+
+        -- Index for path lookups
+        CREATE INDEX IF NOT EXISTS idx_files_path ON files(path);
+        "#,
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to create v2 additions: {}", e)))?;
+
+    // Then add v3 additions (symbol metadata columns)
+    conn.execute_batch(
+        r#"
+        -- Add symbol metadata columns to chunks table (nullable for backward compatibility)
+        ALTER TABLE chunks ADD COLUMN symbol_kind TEXT;
+        ALTER TABLE chunks ADD COLUMN symbol_name TEXT;
+        ALTER TABLE chunks ADD COLUMN module_path TEXT;
+        "#,
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to create v3 additions: {}", e)))?;
+
+    // Then add v4 additions (log/history metadata columns)
+    conn.execute_batch(
+        r#"
+        -- Add log/history metadata columns to chunks table (nullable for backward compatibility)
+        ALTER TABLE chunks ADD COLUMN time_start_utc_ms INTEGER;
+        ALTER TABLE chunks ADD COLUMN time_end_utc_ms INTEGER;
+        ALTER TABLE chunks ADD COLUMN source_subtype TEXT;
+        ALTER TABLE chunks ADD COLUMN byte_start INTEGER;
+        ALTER TABLE chunks ADD COLUMN byte_end INTEGER;
+
+        -- Set schema version
+        PRAGMA user_version = 4;
+
+        -- Update meta table to reflect new schema version
+        UPDATE meta SET value = '4' WHERE key = 'schema_version';
+        "#,
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to create v4 schema: {}", e)))?;
+
+    Ok(())
+}
+
+/// Migrate schema from version 4 to version 5.
+///
+/// Removes composite UNIQUE constraint (source, workspace, path, start_line, end_line) and adds
+/// performance indexes including time scoping index for ST-0804 filtering.
+fn migrate_v4_to_v5(conn: &Connection) -> Result<(), DatabaseError> {
+    println!("🔄 Migrating schema v4 → v5 (removing composite UNIQUE constraint, adding performance indexes).");
+
+    // Temporarily disable foreign key enforcement during table rebuild
+    conn.execute("PRAGMA foreign_keys = OFF", [])
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to disable foreign keys: {}", e)))?;
+
+    // Create new chunks table without composite UNIQUE constraint
+    conn.execute_batch(
+        r#"
+        -- Create new chunks table without composite UNIQUE constraint
+        CREATE TABLE chunks_new (
+            id TEXT PRIMARY KEY,
+            source TEXT NOT NULL,
+            workspace TEXT NOT NULL,
+            path TEXT NOT NULL,
+            start_line INTEGER NOT NULL,
+            end_line INTEGER NOT NULL,
+            text TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            symbol_kind TEXT,
+            symbol_name TEXT,
+            module_path TEXT,
+            time_start_utc_ms INTEGER,
+            time_end_utc_ms INTEGER,
+            source_subtype TEXT,
+            byte_start INTEGER,
+            byte_end INTEGER
+        );
+
+        -- Copy all data from old table to new table
+        INSERT INTO chunks_new SELECT * FROM chunks;
+
+        -- Drop old table
+        DROP TABLE chunks;
+
+        -- Rename new table to original name
+        ALTER TABLE chunks_new RENAME TO chunks;
+        "#,
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to rebuild chunks table: {}", e)))?;
+
+    // Recreate indexes on chunks (including new ones)
+    conn.execute_batch(
+        r#"
+        -- Recreate existing indexes
+        CREATE INDEX IF NOT EXISTS idx_chunks_workspace_path ON chunks(workspace, path);
+        CREATE INDEX IF NOT EXISTS idx_chunks_source ON chunks(source);
+
+        -- Add non-unique composite index to replace old UNIQUE constraint for lookup performance
+        CREATE INDEX IF NOT EXISTS idx_chunks_source_path_lines ON chunks(source, workspace, path, start_line, end_line);
+
+        -- Add time scoping index for ST-0804 filtering (source, time_end_utc_ms)
+        CREATE INDEX IF NOT EXISTS idx_chunks_source_time_end ON chunks(source, time_end_utc_ms);
+        "#,
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to recreate indexes: {}", e)))?;
+
+    // Re-enable foreign key enforcement
+    conn.execute("PRAGMA foreign_keys = ON", [])
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to enable foreign keys: {}", e)))?;
+
+    // Update version metadata (CRITICAL: both places)
+    conn.execute("PRAGMA user_version = 5", [])
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to set user_version: {}", e)))?;
+
+    conn.execute(
+        "UPDATE meta SET value = '5' WHERE key = 'schema_version'",
+        [],
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to update meta.schema_version: {}", e)))?;
+
+    println!("✅ Schema v5 migration complete");
+    Ok(())
+}
+
+/// Create schema version 5 (includes files table, symbol metadata columns, log/history metadata columns,
+/// and removes composite UNIQUE constraint from the start).
+fn create_schema_v5(conn: &Connection) -> Result<(), DatabaseError> {
+    conn.execute_batch(
+        r#"
+        -- Chunks table: stores code/documentation/logs/history chunks
+        -- v5: No composite UNIQUE constraint; id is the sole uniqueness key
+        CREATE TABLE IF NOT EXISTS chunks (
+            id TEXT PRIMARY KEY,
+            source TEXT NOT NULL,
+            workspace TEXT NOT NULL,
+            path TEXT NOT NULL,
+            start_line INTEGER NOT NULL,
+            end_line INTEGER NOT NULL,
+            text TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            symbol_kind TEXT,
+            symbol_name TEXT,
+            module_path TEXT,
+            time_start_utc_ms INTEGER,
+            time_end_utc_ms INTEGER,
+            source_subtype TEXT,
+            byte_start INTEGER,
+            byte_end INTEGER
+        );
+
+        -- Vectors table: stores embeddings for chunks
+        CREATE TABLE IF NOT EXISTS vectors (
+            chunk_id TEXT NOT NULL,
+            dims INTEGER NOT NULL,
+            vector BLOB NOT NULL,
+            version INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (chunk_id, version),
+            FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
+        );
+
+        -- Meta table: stores metadata about the index
+        CREATE TABLE IF NOT EXISTS meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        -- Files table: tracks file metadata for incremental reindexing
+        CREATE TABLE IF NOT EXISTS files (
+            source TEXT NOT NULL,
+            workspace TEXT NOT NULL,
+            path TEXT NOT NULL,
+            mtime_ns INTEGER NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (source, workspace, path)
+        );
+
+        -- Indexes for performance
+        CREATE INDEX IF NOT EXISTS idx_chunks_workspace_path ON chunks(workspace, path);
+        CREATE INDEX IF NOT EXISTS idx_chunks_source ON chunks(source);
+
+        -- Non-unique composite index to replace old UNIQUE constraint for lookup performance
+        CREATE INDEX IF NOT EXISTS idx_chunks_source_path_lines ON chunks(source, workspace, path, start_line, end_line);
+
+        -- Time scoping index for ST-0804 filtering (source, time_end_utc_ms)
+        CREATE INDEX IF NOT EXISTS idx_chunks_source_time_end ON chunks(source, time_end_utc_ms);
+
+        CREATE INDEX IF NOT EXISTS idx_files_path ON files(path);
+        CREATE INDEX IF NOT EXISTS idx_vectors_version ON vectors(version);
+
+        -- Set schema version
+        PRAGMA user_version = 5;
+
+        -- Insert initial metadata
+        INSERT OR IGNORE INTO meta (key, value) VALUES
+            ('schema_version', '5'),
+            ('chunker_version', 'mvp_line_v1'),
+            ('vector_version', '1');
+        "#,
+    )
+    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to create v5 schema: {}", e)))?;
+
+    Ok(())
+}
+
 // ============================================================================
 // Chunk ID Generation
 // ============================================================================
@@ -395,12 +681,7 @@ pub fn generate_chunk_id_with_version(
     end_line: u32,
     chunker_version: &str,
 ) -> String {
-    let source_str = match source {
-        SearchSource::Code => "code",
-        SearchSource::Docs => "docs",
-        SearchSource::Logs => "logs",
-        SearchSource::History => "history",
-    };
+    let source_str = source.db_str();
 
     let input = format!(
         "{}|{}|{}|{}|{}|{}",
@@ -450,21 +731,21 @@ pub fn insert_chunk(
     symbol_kind: Option<&str>,  // Symbol metadata
     symbol_name: Option<&str>,  // Symbol metadata
     module_path: Option<&str>,  // Symbol metadata
+    time_start_utc_ms: Option<i64>,  // v4: Event start time
+    time_end_utc_ms: Option<i64>,  // v4: Event end time
+    source_subtype: Option<&str>,  // v4: Source subtype
+    byte_start: Option<i64>,  // v4: Byte offset start
+    byte_end: Option<i64>,  // v4: Byte offset end
 ) -> Result<String, DatabaseError> {
     // Use provided chunk_id (trust the chunker)
     let updated_at = chrono::Utc::now().timestamp_millis();
 
-    let source_str = match source {
-        SearchSource::Code => "code",
-        SearchSource::Docs => "docs",
-        SearchSource::Logs => "logs",
-        SearchSource::History => "history",
-    };
+    let source_str = source.db_str();
 
     conn.execute(
         r#"
-        INSERT INTO chunks (id, source, workspace, path, start_line, end_line, text, updated_at, symbol_kind, symbol_name, module_path)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+        INSERT INTO chunks (id, source, workspace, path, start_line, end_line, text, updated_at, symbol_kind, symbol_name, module_path, time_start_utc_ms, time_end_utc_ms, source_subtype, byte_start, byte_end)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
         ON CONFLICT(id) DO UPDATE SET
             source=excluded.source,
             workspace=excluded.workspace,
@@ -475,7 +756,12 @@ pub fn insert_chunk(
             updated_at=excluded.updated_at,
             symbol_kind=excluded.symbol_kind,
             symbol_name=excluded.symbol_name,
-            module_path=excluded.module_path
+            module_path=excluded.module_path,
+            time_start_utc_ms=excluded.time_start_utc_ms,
+            time_end_utc_ms=excluded.time_end_utc_ms,
+            source_subtype=excluded.source_subtype,
+            byte_start=excluded.byte_start,
+            byte_end=excluded.byte_end
         "#,
         params![
             chunk_id,
@@ -489,6 +775,11 @@ pub fn insert_chunk(
             symbol_kind,
             symbol_name,
             module_path,
+            time_start_utc_ms,
+            time_end_utc_ms,
+            source_subtype,
+            byte_start,
+            byte_end,
         ],
     )
     .map_err(|e| DatabaseError::SqlFailed(format!("Failed to upsert chunk: {}", e)))?;
@@ -541,7 +832,7 @@ pub fn insert_vector(
 /// Get a chunk by ID.
 pub fn get_chunk(conn: &Connection, chunk_id: &str) -> SqlResult<Option<ChunkRow>> {
     conn.query_row(
-        "SELECT id, source, workspace, path, start_line, end_line, text, updated_at, symbol_kind, symbol_name, module_path FROM chunks WHERE id = ?1",
+        "SELECT id, source, workspace, path, start_line, end_line, text, updated_at, symbol_kind, symbol_name, module_path, time_start_utc_ms, time_end_utc_ms, source_subtype, byte_start, byte_end FROM chunks WHERE id = ?1",
         [chunk_id],
         |row| {
             Ok(ChunkRow {
@@ -556,6 +847,11 @@ pub fn get_chunk(conn: &Connection, chunk_id: &str) -> SqlResult<Option<ChunkRow
                 symbol_kind: row.get(8)?,
                 symbol_name: row.get(9)?,
                 module_path: row.get(10)?,
+                time_start_utc_ms: row.get(11)?,  // New (v4)
+                time_end_utc_ms: row.get(12)?,     // New (v4)
+                source_subtype: row.get(13)?,      // New (v4)
+                byte_start: row.get(14)?,         // New (v4)
+                byte_end: row.get(15)?,            // New (v4)
             })
         },
     )
@@ -622,12 +918,7 @@ pub fn delete_stale_chunks_for_file(
     path: &str,
     new_chunk_ids: &[String],
 ) -> Result<usize, DatabaseError> {
-    let source_str = match source {
-        SearchSource::Code => "code",
-        SearchSource::Docs => "docs",
-        SearchSource::Logs => "logs",
-        SearchSource::History => "history",
-    };
+    let source_str = source.db_str();
 
     if new_chunk_ids.is_empty() {
         // Delete all chunks for this file
@@ -728,12 +1019,7 @@ pub fn fetch_candidates(
             // Convert SearchSource enum to DB strings
             let strings: Vec<String> = sources
                 .iter()
-                .map(|s| match s {
-                    SearchSource::Code => "code".to_string(),
-                    SearchSource::Docs => "docs".to_string(),
-                    SearchSource::Logs => "logs".to_string(),
-                    SearchSource::History => "history".to_string(),
-                })
+                .map(|s| s.db_str().to_string())
                 .collect();
 
             // Build IN clause with placeholders
@@ -813,6 +1099,14 @@ pub fn fetch_candidates(
         None
     };
 
+    // ST-0804: Add time filtering for logs/history when since: is active
+    if let Some(min_time) = scope.min_time_utc_ms {
+        // Filter Logs/History rows by event time (overlap semantics)
+        // Leaves Code/Docs rows unaffected
+        sql.push_str(&format!(" AND (c.source NOT IN ('logs', 'history') OR (c.time_start_utc_ms IS NOT NULL AND c.time_end_utc_ms IS NOT NULL AND c.time_end_utc_ms >= ?{}))", param_idx));
+        param_idx += 1;
+    }
+
     // Add deterministic ordering
     sql.push_str(" ORDER BY c.path ASC, c.start_line ASC");
 
@@ -836,6 +1130,11 @@ pub fn fetch_candidates(
 
     if let Some(ref like_pattern) = like_pattern {
         param_values.push(rusqlite::types::Value::Text(like_pattern.clone()));
+    }
+
+    // ST-0804: Bind min_time_utc_ms parameter if present
+    if let Some(min_time) = scope.min_time_utc_ms {
+        param_values.push(rusqlite::types::Value::Integer(min_time));
     }
 
     // Convert to references for query_map
@@ -917,12 +1216,7 @@ pub fn check_file_unchanged(
     current_mtime_ns: i64,
     current_size_bytes: u64,
 ) -> SqlResult<Option<(i64, u64)>> {
-    let source_str = match source {
-        SearchSource::Code => "code",
-        SearchSource::Docs => "docs",
-        SearchSource::Logs => "logs",
-        SearchSource::History => "history",
-    };
+    let source_str = source.db_str();
 
     conn.query_row(
         "SELECT mtime_ns, size_bytes FROM files WHERE source = ?1 AND workspace = ?2 AND path = ?3",
@@ -954,12 +1248,7 @@ pub fn upsert_file_metadata(
     mtime_ns: i64,
     size_bytes: u64,
 ) -> Result<(), DatabaseError> {
-    let source_str = match source {
-        SearchSource::Code => "code",
-        SearchSource::Docs => "docs",
-        SearchSource::Logs => "logs",
-        SearchSource::History => "history",
-    };
+    let source_str = source.db_str();
 
     let updated_at = chrono::Utc::now().timestamp();
 
@@ -999,12 +1288,7 @@ pub fn cleanup_deleted_files(
 
     // Bulk insert current file keys
     for (source, workspace, path) in current_files {
-        let source_str = match source {
-            SearchSource::Code => "code",
-            SearchSource::Docs => "docs",
-            SearchSource::Logs => "logs",
-            SearchSource::History => "history",
-        };
+        let source_str = source.db_str();
 
         tx.execute(
             "INSERT OR IGNORE INTO temp_current_files (source, workspace, path) VALUES (?1, ?2, ?3)",
@@ -1072,6 +1356,12 @@ pub struct ChunkRow {
     pub symbol_kind: Option<String>,
     pub symbol_name: Option<String>,
     pub module_path: Option<String>,
+    // New fields (v4)
+    pub time_start_utc_ms: Option<i64>,
+    pub time_end_utc_ms: Option<i64>,
+    pub source_subtype: Option<String>,
+    pub byte_start: Option<i64>,
+    pub byte_end: Option<i64>,
 }
 
 /// Vector row from database
@@ -1148,6 +1438,10 @@ pub mod tests {
             // Handle poison errors gracefully - if mutex is poisoned, recover from it
             let lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
             let prev = std::env::var("TALKOS_TEST_DB_PATH").ok();
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::remove_file(path);
             std::env::set_var("TALKOS_TEST_DB_PATH", path.to_string_lossy().to_string());
             TestDbPathGuard {
                 prev,
@@ -1172,12 +1466,13 @@ pub mod tests {
         let db_path = temp_dir.path().join(DB_FILENAME);
 
         // Create the database
+        let _ = std::fs::remove_file(&db_path);
         let conn = Connection::open(&db_path).expect("Failed to open test database");
         conn.execute("PRAGMA foreign_keys = ON", [])
             .expect("Failed to enable foreign keys");
 
-        // Create schema v3 (includes symbol metadata columns)
-        create_schema_v3(&conn).expect("Failed to create schema");
+        // Create schema v5 (includes symbol metadata columns, log/history metadata columns, and no composite UNIQUE)
+        create_schema_v5(&conn).expect("Failed to create schema");
 
         (conn, temp_dir)
     }
@@ -1190,7 +1485,7 @@ pub mod tests {
         let version: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("Failed to read schema version");
-        assert_eq!(version, 3, "Schema version should be 3");
+        assert_eq!(version, 5, "Schema version should be 5");
 
         // Verify tables exist
         let chunks_exists: bool = conn
@@ -1236,7 +1531,7 @@ pub mod tests {
                 row.get(0)
             })
             .expect("Failed to read schema_version");
-        assert_eq!(schema_version, "3");
+        assert_eq!(schema_version, "5");
 
         let chunker_version: String = conn
             .query_row("SELECT value FROM meta WHERE key = 'chunker_version'", [], |row| {
@@ -1289,7 +1584,7 @@ pub mod tests {
 
         // Insert chunk
         let expected_id = generate_chunk_id(&source, workspace, path, start_line, end_line);
-        let chunk_id = insert_chunk(&conn, &expected_id, &source, workspace, path, start_line, end_line, text, None, None, None)
+        let chunk_id = insert_chunk(&conn, &expected_id, &source, workspace, path, start_line, end_line, text, None, None, None, None, None, None, None, None)
             .expect("Failed to insert chunk");
 
         // Verify chunk ID matches generated ID
@@ -1323,7 +1618,7 @@ pub mod tests {
         let text = "hello world";
 
         let chunk_id = generate_chunk_id(&source, workspace, path, start_line, end_line);
-        insert_chunk(&conn, &chunk_id, &source, workspace, path, start_line, end_line, text, None, None, None)
+        insert_chunk(&conn, &chunk_id, &source, workspace, path, start_line, end_line, text, None, None, None, None, None, None, None, None)
             .expect("Failed to insert chunk");
 
         // Insert vector
@@ -1360,7 +1655,7 @@ pub mod tests {
         let text = "hello world";
 
         let chunk_id = generate_chunk_id(&source, workspace, path, start_line, end_line);
-        insert_chunk(&conn, &chunk_id, &source, workspace, path, start_line, end_line, text, None, None, None)
+        insert_chunk(&conn, &chunk_id, &source, workspace, path, start_line, end_line, text, None, None, None, None, None, None, None, None)
             .expect("Failed to insert chunk");
 
         let dims = 8;
@@ -1404,6 +1699,11 @@ pub mod tests {
             None,
             None,
             None,
+            None,
+            None,
+            None,
+            None,
+            None,
         )
         .expect("Failed to insert chunk");
 
@@ -1424,10 +1724,10 @@ pub mod tests {
         // Insert chunks from different workspaces
         let source = SearchSource::Code;
         let chunk1_id = generate_chunk_id(&source, "talkos-core", "talkos-core/src/main.rs", 1, 5);
-        insert_chunk(&conn, &chunk1_id, &source, "talkos-core", "talkos-core/src/main.rs", 1, 5, "code1", None, None, None)
+        insert_chunk(&conn, &chunk1_id, &source, "talkos-core", "talkos-core/src/main.rs", 1, 5, "code1", None, None, None, None, None, None, None, None)
             .expect("Failed to insert chunk");
         let chunk2_id = generate_chunk_id(&source, "talkos-shell", "talkos-shell/src/main.rs", 1, 5);
-        insert_chunk(&conn, &chunk2_id, &source, "talkos-shell", "talkos-shell/src/main.rs", 1, 5, "code2", None, None, None)
+        insert_chunk(&conn, &chunk2_id, &source, "talkos-shell", "talkos-shell/src/main.rs", 1, 5, "code2", None, None, None, None, None, None, None, None)
             .expect("Failed to insert chunk");
 
         // Insert vectors (use VECTOR_DIMS to avoid being skipped)
@@ -1441,6 +1741,8 @@ pub mod tests {
             workspace: Some("talkos-core".to_string()),
             sources: None,
             path_prefix: None,
+            min_time_utc_ms: None,
+            max_time_utc_ms: None,
         };
 
         let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
@@ -1458,10 +1760,10 @@ pub mod tests {
 
         // Insert chunks from different sources
         let chunk1_id = generate_chunk_id(&SearchSource::Code, "talkos-core", "test.rs", 1, 5);
-        insert_chunk(&conn, &chunk1_id, &SearchSource::Code, "talkos-core", "test.rs", 1, 5, "code", None, None, None)
+        insert_chunk(&conn, &chunk1_id, &SearchSource::Code, "talkos-core", "test.rs", 1, 5, "code", None, None, None, None, None, None, None, None)
             .expect("Failed to insert chunk");
         let chunk2_id = generate_chunk_id(&SearchSource::Docs, "talkos-core", "test.md", 1, 5);
-        insert_chunk(&conn, &chunk2_id, &SearchSource::Docs, "talkos-core", "test.md", 1, 5, "docs", None, None, None)
+        insert_chunk(&conn, &chunk2_id, &SearchSource::Docs, "talkos-core", "test.md", 1, 5, "docs", None, None, None, None, None, None, None, None)
             .expect("Failed to insert chunk");
 
         // Insert vectors (use VECTOR_DIMS to avoid being skipped)
@@ -1475,6 +1777,8 @@ pub mod tests {
             workspace: None,
             sources: Some(vec![SearchSource::Docs]),
             path_prefix: None,
+            min_time_utc_ms: None,
+            max_time_utc_ms: None,
         };
 
         let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
@@ -1493,10 +1797,10 @@ pub mod tests {
         // Insert chunks with different paths
         let source = SearchSource::Code;
         let chunk1_id = generate_chunk_id(&source, "talkos-core", "talkos-core/src/main.rs", 1, 5);
-        insert_chunk(&conn, &chunk1_id, &source, "talkos-core", "talkos-core/src/main.rs", 1, 5, "code1", None, None, None)
+        insert_chunk(&conn, &chunk1_id, &source, "talkos-core", "talkos-core/src/main.rs", 1, 5, "code1", None, None, None, None, None, None, None, None)
             .expect("Failed to insert chunk");
         let chunk2_id = generate_chunk_id(&source, "talkos-core", "talkos-core/tests/test.rs", 1, 5);
-        insert_chunk(&conn, &chunk2_id, &source, "talkos-core", "talkos-core/tests/test.rs", 1, 5, "code2", None, None, None)
+        insert_chunk(&conn, &chunk2_id, &source, "talkos-core", "talkos-core/tests/test.rs", 1, 5, "code2", None, None, None, None, None, None, None, None)
             .expect("Failed to insert chunk");
 
         // Insert vectors (use VECTOR_DIMS to avoid being skipped)
@@ -1510,6 +1814,8 @@ pub mod tests {
             workspace: None,
             sources: None,
             path_prefix: Some("talkos-core/src/".to_string()),
+            min_time_utc_ms: None,
+            max_time_utc_ms: None,
         };
 
         let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
@@ -1527,13 +1833,13 @@ pub mod tests {
 
         // Insert chunks with various combinations
         let chunk1_id = generate_chunk_id(&SearchSource::Code, "talkos-core", "talkos-core/src/main.rs", 1, 5);
-        insert_chunk(&conn, &chunk1_id, &SearchSource::Code, "talkos-core", "talkos-core/src/main.rs", 1, 5, "code1", None, None, None)
+        insert_chunk(&conn, &chunk1_id, &SearchSource::Code, "talkos-core", "talkos-core/src/main.rs", 1, 5, "code1", None, None, None, None, None, None, None, None)
             .expect("Failed to insert chunk");
         let chunk2_id = generate_chunk_id(&SearchSource::Docs, "talkos-core", "talkos-core/src/README.md", 1, 5);
-        insert_chunk(&conn, &chunk2_id, &SearchSource::Docs, "talkos-core", "talkos-core/src/README.md", 1, 5, "docs1", None, None, None)
+        insert_chunk(&conn, &chunk2_id, &SearchSource::Docs, "talkos-core", "talkos-core/src/README.md", 1, 5, "docs1", None, None, None, None, None, None, None, None)
             .expect("Failed to insert chunk");
         let chunk3_id = generate_chunk_id(&SearchSource::Code, "talkos-shell", "talkos-shell/src/main.rs", 1, 5);
-        insert_chunk(&conn, &chunk3_id, &SearchSource::Code, "talkos-shell", "talkos-shell/src/main.rs", 1, 5, "code2", None, None, None)
+        insert_chunk(&conn, &chunk3_id, &SearchSource::Code, "talkos-shell", "talkos-shell/src/main.rs", 1, 5, "code2", None, None, None, None, None, None, None, None)
             .expect("Failed to insert chunk");
 
         // Insert vectors (use VECTOR_DIMS to avoid being skipped)
@@ -1549,6 +1855,8 @@ pub mod tests {
             sources: Some(vec![SearchSource::Code]),
             // Path prefix without workspace should be augmented by workspace filter
             path_prefix: Some("src/".to_string()),
+            min_time_utc_ms: None,
+            max_time_utc_ms: None,
         };
 
         let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
@@ -1569,10 +1877,10 @@ pub mod tests {
         // Insert chunks across workspaces
         let source = SearchSource::Code;
         let chunk_core = generate_chunk_id(&source, "talkos-core", "talkos-core/src/main.rs", 1, 5);
-        insert_chunk(&conn, &chunk_core, &source, "talkos-core", "talkos-core/src/main.rs", 1, 5, "code1", None, None, None)
+        insert_chunk(&conn, &chunk_core, &source, "talkos-core", "talkos-core/src/main.rs", 1, 5, "code1", None, None, None, None, None, None, None, None)
             .expect("Failed to insert chunk");
         let chunk_shell = generate_chunk_id(&source, "talkos-shell", "talkos-shell/src/main.rs", 1, 5);
-        insert_chunk(&conn, &chunk_shell, &source, "talkos-shell", "talkos-shell/src/main.rs", 1, 5, "code2", None, None, None)
+        insert_chunk(&conn, &chunk_shell, &source, "talkos-shell", "talkos-shell/src/main.rs", 1, 5, "code2", None, None, None, None, None, None, None, None)
             .expect("Failed to insert chunk");
 
         use crate::core::semantic_search::vectorizer::VECTOR_DIMS;
@@ -1585,6 +1893,8 @@ pub mod tests {
             workspace: None,
             sources: None,
             path_prefix: Some("src/".to_string()),
+            min_time_utc_ms: None,
+            max_time_utc_ms: None,
         };
 
         let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
@@ -1615,7 +1925,7 @@ pub mod tests {
 
         for (path, start, end) in paths {
             let chunk_id = generate_chunk_id(&source, "talkos-core", path, start, end);
-            insert_chunk(&conn, &chunk_id, &source, "talkos-core", path, start, end, "code", None, None, None)
+            insert_chunk(&conn, &chunk_id, &source, "talkos-core", path, start, end, "code", None, None, None, None, None, None, None, None)
                 .expect("Failed to insert chunk");
             insert_vector(&conn, &chunk_id, VECTOR_DIMS, &vector, 1).expect("Failed to insert vector");
             chunk_ids.push((chunk_id, path.to_string(), start));

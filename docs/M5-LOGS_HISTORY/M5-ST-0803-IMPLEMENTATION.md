@@ -4,19 +4,19 @@ ST-0803 — Index shell history (commands + optional output snippets + timestamp
 Status: Ready for Implementation
 Milestone: M5 — Expand sources: logs + history
 Size: M
-Dependencies: ST-0801, ST-0801.1 (schema v4), ST-0804 (SearchScope time fields), ST-0206, ST-0301, ST-0601, ST-0801.5 (history capture must exist first)
+Dependencies: ST-0801, ST-0801.1 (schema v4 evidence columns), ST-0802.1 (schema v5 removes composite UNIQUE), ST-0804 (SearchScope time fields), ST-0206, ST-0301, ST-0601, ST-0801.5 (history capture must exist first)
 
 **IMPORTANT**: ST-0804 runs before ST-0803 in the locked order and adds `min_time_utc_ms` + `max_time_utc_ms` fields to `SearchScope`. All ST-0803 code must compile against the extended struct (fields unused in ST-0803 logic, but must be present for forward compatibility).
 
 
 
-Repo truth (LOCKED): Schema is v3 today; v4 evidence columns do not exist until ST-0801.1 is implemented. If the schema migration is not landed, ST-0803 is blocked.
+Repo truth (LOCKED): Schema must be v5 (v4 evidence columns + v5 uniqueness change). If the v5 migration is not landed, ST-0803 is blocked.
 
-Repo truth (LOCKED today): there is currently **no code** writing `.talkos/history/shell.jsonl` yet; ST-0801.5 implements capture. Until then, the history file will be missing and indexing will produce zero chunks (expected).
+Repo truth (LOCKED today): ST-0801.5 is active; `.talkos/history/shell.jsonl` should be produced during normal shell usage. Missing file still results in zero chunks (expected).
 
 Execution Summary
 
-Index TalkOS-managed shell history as evidence by ingesting .talkos/history/shell.jsonl (JSONL; one JSON object per line) into the existing SQLite-backed semantic store as SearchSource::History chunks. Each history event becomes exactly one deterministic chunk with schema v4 evidence metadata (timestamps + byte offsets), safe under live writes, and queryable via history:"cargo build".
+Index TalkOS-managed shell history as evidence by ingesting .talkos/history/shell.jsonl (JSONL; one JSON object per line) into the existing SQLite-backed semantic store as SearchSource::History chunks. Each history event becomes exactly one deterministic chunk with schema v5 evidence metadata (v4 columns: timestamps + byte offsets), safe under live writes, and queryable via history:"cargo build".
 
 IPC Contract (LOCKED)
 
@@ -32,23 +32,23 @@ Live-write safety is enforced (never index a partial trailing JSON line).
 
 Chunking is deterministic:
 
-One JSON line (one event) = one chunk
+One JSON line that passes validation = one chunk
 
 byte_start is inclusive; byte_end is exclusive. The evidence span is file_bytes[byte_start..byte_end].
 
 If the raw JSONL line ends with a newline byte \n, the evidence span includes that \n by setting byte_end to one past the newline.
 
-Each stored chunk includes schema v4 evidence metadata:
+Each stored chunk includes schema v5 evidence metadata (v4 columns):
 
 source = SearchSource::History (DB stores "history" via `SearchSource::db_str()` mapping)
 
-source_subtype = Some("history".to_string())
+source_subtype = Some("shell".to_string())
 
 time_start_utc_ms = time_end_utc_ms = timestamp_utc_ms
 
-byte_start = Some(byte_start_u64)
+byte_start = Some(byte_start_i64) (computed as u64, stored as i64 with checked conversion)
 
-byte_end = Some(byte_end_u64)
+byte_end = Some(byte_end_i64) (computed as u64, stored as i64 with checked conversion)
 
 workspace = "global"
 
@@ -60,7 +60,7 @@ Deterministic identity is locked:
 
 CHUNKER_VERSION_HISTORY = "history_v1"
 
-chunk_id = blake3("{source}|history|{rel_path}|{byte_start}|{byte_end}|history_v1").hex()
+chunk_id = blake3("{source}|{source_subtype}|{rel_path}|{byte_start}|{byte_end}|history_v1").hex()
 
 Chunk text is normalized (not raw JSON), stable, and newline-safe.
 
@@ -92,28 +92,11 @@ For each valid JSONL event parsed from .talkos/history/shell.jsonl:
 
 All stored evidence times are **UTC epoch ms** (`time_start_utc_ms`, `time_end_utc_ms`).
 
-**Runtime logs (source_subtype=runtime)**
-1. Parse per-line `[YYYY-MM-DD HH:MM:SS]` timestamps from chunk text (**LOCAL time**) -> convert to UTC ms.
-   - Chunk start = first parsed timestamp in chunk; end = last parsed timestamp in chunk.
-2. If none found in chunk: parse timestamp from filename (**LOCAL time**, lexicographically sortable) -> convert to UTC ms.
-   - Use same value for start/end.
-3. If filename parse fails: use file `mtime` (UTC ms) as final fallback.
-   - Use same value for start/end.
-
-**Build logs (source_subtype=build)**
-1. Parse `Build started: [YYYY-MM-DD HH:MM:SS] UTC` header -> UTC ms.
-   - Use same value for start/end unless per-line timestamps exist.
-2. If header missing: parse timestamp from filename (**LOCAL time**) -> convert to UTC ms.
-3. If filename parse fails: use file `mtime` (UTC ms) as final fallback.
+Note: runtime/build log timestamp rules live in ST-0802 (logs indexing); this plan only defines history timing.
 
 **History (source=history)**
 1. Use `timestamp_utc_ms` from each JSONL record (already UTC ms).
-   - For multi-record chunks: start = first record ts; end = last record ts.
 2. If a record is missing `timestamp_utc_ms`: skip that record (do not fallback to filename/mtime).
-
-**Deterministic DST rule (LOCAL -> UTC conversion)**
-- If LOCAL conversion is ambiguous (DST fall-back), choose the earliest valid instant.
-- If LOCAL conversion is nonexistent (DST spring-forward gap), treat as unparseable and fall back to the next priority.
 
 Required JSON inputs:
 
@@ -127,15 +110,15 @@ Chunk metadata assignments:
 
 source = SearchSource::History (DB stores "history" via `SearchSource::db_str()`; do not hardcode)
 
-source_subtype = Some("history".to_string())
+source_subtype = Some("shell".to_string())
 
 time_start_utc_ms = Some(timestamp_utc_ms)
 
 time_end_utc_ms = Some(timestamp_utc_ms)
 
-byte_start = Some(byte_start_u64) (inclusive)
+byte_start = Some(byte_start_i64) (inclusive; computed as u64, stored as i64 with checked conversion)
 
-byte_end = Some(byte_end_u64) (exclusive)
+byte_end = Some(byte_end_i64) (exclusive; computed as u64, stored as i64 with checked conversion)
 
 And also set:
 
@@ -150,7 +133,7 @@ Constant	Value	Purpose
 HISTORY_PATH_REL	.talkos/history/shell.jsonl	Canonical repo-relative path
 RECENTLY_MODIFIED_THRESHOLD_MS	2000	Live-write detection (shared with logs/history ingestion)
 CHUNKER_VERSION_HISTORY	history_v1	Deterministic ID (chunk_id input)
-SOURCE_SUBTYPE_HISTORY	history	source_subtype field value
+SOURCE_SUBTYPE_HISTORY	shell	source_subtype field value (not "history" to avoid redundancy with source)
 WORKSPACE_GLOBAL	global	Logs/history workspace lock
 OUTPUT_SNIPPET_MAX_BYTES	2048	Deterministic bound for optional output snippet
 NORMALIZED_FIELD_NEWLINE_REPLACEMENT	\\n	Keep normalized chunk text to exactly 3 lines
@@ -182,7 +165,7 @@ When reading byte_start/byte_end from DB (if/when needed), stored i64 values MUS
 
 Notes (LOCKED):
 
-No tail guard is used for history; safe-end is newline-driven exactly per ST-0803 rules.
+History uses newline-driven safe-end exactly per ST-0803 rules (recent files only index through the last full newline).
 
 Only output_snippet is bounded by ST-0803; command is stored as-is (with newline sanitization).
 
@@ -213,15 +196,17 @@ Deterministic Chunk Identity (LOCKED)
 
 source = SearchSource::History (DB stores "history" via `SearchSource::db_str()`; never hardcode)
 
-source_subtype = "history"
+source_subtype = "shell" (not "history" to avoid redundancy with source)
 
 rel_path = HISTORY_PATH_REL (exact string)
 
-chunk_id_input = "{source}|history|{rel_path}|{byte_start}|{byte_end}|{CHUNKER_VERSION_HISTORY}"
+chunk_id_input = "{source}|{source_subtype}|{rel_path}|{byte_start}|{byte_end}|{CHUNKER_VERSION_HISTORY}"
+
+Example: "history|shell|.talkos/history/shell.jsonl|0|100|history_v1" (matches ST-0802 pattern)
 
 chunk_id = blake3(chunk_id_input).to_hex() (64-char hex)
 
-CHUNKER_VERSION_HISTORY is used only in chunk_id generation and is not stored in DB in schema v4.
+CHUNKER_VERSION_HISTORY is used only in chunk_id generation and is not stored in DB in schema v5.
 
 Byte range semantics (LOCKED; no ambiguity)
 
@@ -272,9 +257,40 @@ talkos-core/src/core/semantic_search/history_discovery.rs	new	Resolve history fi
 talkos-core/src/core/semantic_search/history_ingestion.rs	new	safe_read_history_jsonl() with safe-end rules
 talkos-core/src/core/semantic_search/history_chunker.rs	new	Parse JSONL lines -> chunks (byte offsets + normalized text)
 talkos-core/src/core/semantic_search/history_indexer.rs	new	Vectorize + DB upsert for history chunks
-talkos-core/src/core/semantic_search/mod.rs (or existing index module)	modify	Export history index entry point
-talkos-core/src/core/semantic_search/service.rs (or existing index request handler)	modify	Wire target=history to index_history()
-talkos-shell/src/main.rs (parse_search_command, parse_scope_prefix)	modify	Parse history:"cargo build" into SearchScope.sources=[History]
+talkos-core/src/core/semantic_search/mod.rs	modify	Export history index entry point (see Module Exports section below)
+talkos-core/src/interprocess_communication/bus.rs	modify	Wire target=history in dispatcher (see Dispatcher Wiring section below)
+talkos-shell/src/main.rs	modify	Add /index history command + history:"query" scope parsing
+
+### Module Exports (LOCKED)
+
+In `talkos-core/src/core/semantic_search/mod.rs`, add:
+
+```rust
+// Add module declarations
+mod history_discovery;
+mod history_ingestion;
+mod history_chunker;
+mod history_indexer;
+
+// Add public exports
+pub use history_indexer::index_history;
+```
+
+### Dispatcher Wiring (LOCKED)
+
+Wire `target=Some("history")` in the same match that handles `Some("logs")` in `talkos-core/src/interprocess_communication/bus.rs` (around line 495):
+
+```rust
+match target.as_deref() {
+    Some("logs") => self.semantic_search.index_logs(),
+    Some("history") => self.semantic_search.index_history(),  // <-- NEW
+    None => self.semantic_search.build_index(&repo_root),
+}
+```
+
+In `talkos-shell/src/main.rs`, add `/index history` command parallel to `/index logs`:
+- Parse "/index history"
+- Send `SemanticIndexRequest { target: Some("history"), .. }`
 talkos-core/src/interprocess_communication/messages.rs	no change	Reuse existing SearchSource::History (canonical)
 Function Contracts (LOCKED)
 1) Discovery
@@ -345,6 +361,8 @@ If invalid UTF-8 or invalid JSON: skip deterministically (increment counters; de
 
 If missing required fields or wrong types: skip deterministically
 
+If command.trim().is_empty(): skip deterministically (empty commands are noise; increment skipped_empty_command counter)
+
 For each valid event:
 
 Normalize command
@@ -355,9 +373,31 @@ Bound by OUTPUT_SNIPPET_MAX_BYTES with deterministic truncation:
 
 Prefer byte cap
 
-Ensure UTF-8 boundary (walk back)
+Ensure UTF-8 boundary using locked algorithm (see below)
 
 Replace newlines with \\n
+
+### UTF-8 Safe Truncation Algorithm (LOCKED)
+
+```rust
+/// Truncate string to max_bytes, ensuring valid UTF-8 boundary.
+/// LOCKED algorithm:
+/// 1. If s.len() <= max_bytes, return unchanged
+/// 2. Walk backward from max_bytes to find valid char boundary
+/// 3. Return slice up to that boundary
+fn truncate_utf8_safe(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+```
+
+Note: If a shared helper already exists in `log_chunker.rs`, reuse it instead of duplicating.
 
 Build normalized chunk text (3 lines exactly)
 
@@ -367,19 +407,21 @@ Record exact byte_start/byte_end for the line (includes trailing \n if present i
 
 File: history_indexer.rs
 
-fn generate_history_chunk_id(source: &str, rel_path: &str, byte_start: u64, byte_end: u64) -> String
+fn generate_history_chunk_id(source: &str, source_subtype: &str, rel_path: &str, byte_start: u64, byte_end: u64) -> String
 
-Uses source_subtype="history" and CHUNKER_VERSION_HISTORY
+Uses SOURCE_SUBTYPE_HISTORY="shell" and CHUNKER_VERSION_HISTORY
 
-blake3 -> hex
+Format: blake3("{source}|{source_subtype}|{rel_path}|{byte_start}|{byte_end}|history_v1") -> hex
+
+Example: blake3("history|shell|.talkos/history/shell.jsonl|0|100|history_v1") -> 64-char hex
 
 fn make_history_chunk_record(candidate: &HistoryChunkCandidate) -> ChunkRecord
 
-Populates schema v4 fields (LOCKED):
+Populates schema v5 fields (v4 evidence columns) (LOCKED):
 
 source = SearchSource::History (DB stores "history" via `SearchSource::db_str()` mapping)
 
-source_subtype = Some("history")
+source_subtype = Some("shell") (not "history" to avoid redundancy)
 
 path = HISTORY_PATH_REL
 
@@ -413,7 +455,7 @@ rg -n "enum SearchSource" talkos-core/src
 rg -n "History" talkos-core/src/interprocess_communication/messages.rs
 # Repo truth today: there is no as_str/db_str helper yet; ST-0802 introduces `db_str()` + `from_db_str()` and refactors ad-hoc mappings.
 
-# 2) Confirm schema v4 columns exist in chunks table code/migrations
+# 2) Confirm schema v5 includes v4 evidence columns in chunks table code/migrations
 rg -n "time_start_utc_ms|time_end_utc_ms|source_subtype|byte_start|byte_end" talkos-core/src
 
 # 3) Confirm indexing entry point pattern used by ST-0802 (target=logs)
@@ -512,6 +554,8 @@ Invalid JSON line => skipped
 
 Missing timestamp_utc_ms or command => skipped
 
+Empty/whitespace-only command => skipped (noise filter)
+
 Normalization
 
 Command containing newline characters => normalized to literal \\n and remains single-line
@@ -554,8 +598,6 @@ CRITICAL edge case tests (add these)
 
 UTF-8 boundary handling: output_snippet with multi-byte char at truncation boundary => safe truncation without corruption
 
-DST edge cases: timestamp_utc_ms values during spring forward/fall back => stored correctly as UTC epoch ms
-
 Workspace enforcement: DB query `SELECT COUNT(*) FROM chunks WHERE source='history' AND workspace != 'global'` => returns 0
 
 Manual quick test
@@ -574,7 +616,7 @@ Expect:
 
 Hits only from .talkos/history/shell.jsonl
 
-source_subtype="history"
+source_subtype="shell" (not "history" — avoids redundancy with source)
 
 time_start_utc_ms == time_end_utc_ms
 
@@ -588,7 +630,7 @@ Acceptance Checklist (LOCKED)
 
  One line => one chunk, exact byte offsets stored
 
- Schema v4 fields populated correctly for every history chunk
+ Schema v5 fields (v4 evidence columns) populated correctly for every history chunk
 
  Deterministic chunk IDs (stable across reindex)
 

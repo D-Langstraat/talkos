@@ -1,0 +1,122 @@
+M5-ST-0802-IMPLEMENTATION
+
+IDE Order — Schema v5: Remove composite UNIQUE on chunks and add performance indexes
+Objective
+
+Fix /index logs failing with:
+UNIQUE constraint failed: chunks.source, chunks.workspace, chunks.path, chunks.start_line, chunks.end_line
+
+by evolving the DB substrate to an id-first identity model that supports logs/history/pinned memory and HNSW:
+
+chunks.id is the sole uniqueness key
+
+Remove legacy composite UNIQUE (source, workspace, path, start_line, end_line)
+
+Preserve performance via non-unique indexes (including time scoping)
+
+Background (why this is required)
+
+Logs/history can generate multiple chunks per single file path and may use start_line=end_line=0 (per ST-0802/ST-0803). The legacy composite UNIQUE constraint conflicts with this and cannot be solved by deleting the DB. HNSW needs a stable chunk key (chunks.id) to join vectors and node ids.
+
+Scope
+
+Schema + migration only.
+
+Do NOT change log/history chunk semantics (do not “fake” start/end lines).
+
+Do NOT change chunk id generation logic.
+
+Do NOT touch HNSW work yet; just prepare the substrate.
+
+Requirements (Locked)
+
+Schema version bump
+
+Bump CURRENT_SCHEMA_VERSION to 5.
+
+Ensure both fresh DB create and upgrade path land on the same schema:
+
+Implement create_schema_v5(...).
+Do NOT call create_schema_v1() for v5; define chunks fresh without the composite UNIQUE and then add v2/v3/v4 columns as needed.
+
+Implement migrate_v4_to_v5(...)
+
+Chunks table change
+
+Rebuild chunks without UNIQUE(source, workspace, path, start_line, end_line).
+
+Keep id as PRIMARY KEY (or otherwise enforce uniqueness on id).
+
+Preserve all v4 columns exactly (no loss):
+
+time_start_utc_ms, time_end_utc_ms, source_subtype, byte_start, byte_end, etc.
+
+Indexes
+
+Add a non-unique index to preserve lookup speed (replacing old UNIQUE):
+
+(source, workspace, path, start_line, end_line)
+Use an explicit name for this index (e.g., idx_chunks_source_path_lines) and keep it consistent.
+
+Keep existing indexes: idx_chunks_workspace_path, idx_chunks_source.
+
+Add a time scoping index that matches ST-0804 filtering:
+
+At minimum (source, time_end_utc_ms)
+
+If filtering uses both bounds, consider (source, time_start_utc_ms, time_end_utc_ms) but keep it simple unless proven necessary.
+Ensure the chosen time index matches the actual predicate used in ST-0804 (which column(s) are range-filtered).
+Note: time_start_utc_ms/time_end_utc_ms are nullable; NULL rows won't match range predicates (expected, but document it).
+
+Migration mechanics (SQLite table rebuild)
+In migrate_v4_to_v5:
+
+Temporarily disable foreign key enforcement (PRAGMA foreign_keys=OFF) during the table rebuild to avoid FK issues from vectors→chunks while dropping/renaming.
+
+Create chunks_new with the new definition (no composite UNIQUE).
+
+Copy data: INSERT INTO chunks_new (...) SELECT (...) FROM chunks; including all columns and preserving id.
+
+Drop old chunks.
+
+Rename chunks_new → chunks.
+
+Recreate indexes on chunks (including existing ones: idx_chunks_workspace_path, idx_chunks_source, plus the new non-unique composite index).
+
+Re-enable foreign key enforcement (PRAGMA foreign_keys=ON) after rebuild.
+
+Set PRAGMA user_version = 5.
+
+If there is a meta table schema version, update it to "5".
+
+Tests
+
+Update any tests asserting schema version to expect v5.
+
+Update any tests that assumed composite UNIQUE to instead validate:
+
+id uniqueness (primary key)
+
+indexes exist (optional)
+
+Files likely involved
+
+talkos-core/src/core/semantic_search/database.rs (schema + migrations)
+
+Any test files that assert schema version or table structure
+
+Definition of Done
+
+Fresh DB reports PRAGMA user_version; = 5.
+
+Existing v4 DB upgrades to v5 without data loss.
+
+/index logs succeeds (no UNIQUE constraint error) and can write multiple chunks per log file.
+
+since: filtering remains supported and index-backed.
+
+Notes / Guardrails
+
+Do not introduce any new uniqueness constraints that re-create the same collision pattern for logs/history.
+
+Upsert behavior should remain ON CONFLICT(id); the schema must not contain constraints that can conflict first.

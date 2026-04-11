@@ -19,7 +19,15 @@
 pub mod ast_chunker;
 pub mod chunker;
 pub mod database;
+pub mod history_chunker;
+pub mod history_discovery;
+pub mod history_indexer;
+pub mod history_ingestion;
 pub mod indexer;
+pub mod log_chunker;
+pub mod log_discovery;
+pub mod log_indexer;
+pub mod log_ingestion;
 pub mod reindex;
 pub mod service;
 pub mod tokenizer;
@@ -36,6 +44,7 @@ pub use indexer::{
 };
 
 pub use chunker::{chunk_file, verify_chunk_lines, Chunk};
+pub use history_indexer::index_history;
 pub use service::{SemanticSearchService, format_snippet};
 pub use tokenizer::tokenize;
 pub use vectorizer::{

@@ -241,6 +241,12 @@ fn extract_chunks_from_tree(
                 symbol_kind,
                 symbol_name,
                 module_path,
+                // New fields (v4) - None for code/docs chunks
+                time_start_utc_ms: None,
+                time_end_utc_ms: None,
+                source_subtype: None,
+                byte_start: None,
+                byte_end: None,
             });
         }
     }

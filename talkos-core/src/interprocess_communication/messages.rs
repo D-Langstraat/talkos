@@ -138,6 +138,29 @@ pub enum SearchSource {
     History,
 }
 
+impl SearchSource {
+    /// Canonical DB string representation (lowercase)
+    pub fn db_str(&self) -> &'static str {
+        match self {
+            SearchSource::Code => "code",
+            SearchSource::Docs => "docs",
+            SearchSource::Logs => "logs",
+            SearchSource::History => "history",
+        }
+    }
+
+    /// Parse from DB string (inverse of db_str)
+    pub fn from_db_str(s: &str) -> Result<Self, String> {
+        match s {
+            "code" => Ok(SearchSource::Code),
+            "docs" => Ok(SearchSource::Docs),
+            "logs" => Ok(SearchSource::Logs),
+            "history" => Ok(SearchSource::History),
+            _ => Err(format!("Unknown source: {}", s)),
+        }
+    }
+}
+
 /// Scope configuration for semantic search queries.
 ///
 /// All fields optional - None means "no filter" (search everything).
@@ -154,6 +177,16 @@ pub struct SearchScope {
     /// Optional path prefix filter (e.g., "talkos-core/").
     /// None = no path filtering.
     pub path_prefix: Option<String>,
+
+    /// Optional minimum time filter (UTC epoch milliseconds).
+    /// Only applies to Logs/History sources. Code/Docs are unaffected.
+    /// None = no time filtering.
+    pub min_time_utc_ms: Option<i64>,
+
+    /// Optional maximum time filter (UTC epoch milliseconds).
+    /// Reserved for future use (unused in M5).
+    /// None = no time filtering.
+    pub max_time_utc_ms: Option<i64>,
 }
 
 /// Options for semantic search behavior.
@@ -273,10 +306,15 @@ pub enum ShellToCoreMessage {
         meta: Option<IpcMeta>,
     },
 
-    /// Request to build or update the semantic search index (ST-0403).
+    /// Request to build or update the semantic search index (ST-0403, ST-0802).
     SemanticIndexRequest {
         request_id: RequestId,
         conversation_id: ConversationId,
+        /// Optional target for targeted indexing (ST-0802).
+        /// None = index all (current behavior).
+        /// Some("logs") = index logs only.
+        /// Some("history") = index history only (ST-0803).
+        target: Option<String>,
         meta: Option<IpcMeta>,
     },
 }

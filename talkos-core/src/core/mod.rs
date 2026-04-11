@@ -159,6 +159,13 @@ pub mod semantic_search;
 //   - Safe path joining with security checks
 pub mod fs;
 
+// ----------------------------------------------------------------------------
+// Capture Infrastructure
+// ----------------------------------------------------------------------------
+// Provides infrastructure for capturing runtime logs, build logs, and shell
+// history to disk under `.talkos/` directories (ST-0801.5).
+pub mod capture;
+
 // ============================================================================
 // END OF FILE
 // ============================================================================

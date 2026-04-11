@@ -47,6 +47,8 @@ use speech_controller::SpeechController;
 
 use talkos_core::core::characters::{CharacterRegistry, CharacterSettings};
 use talkos_core::core::prompt_builder::PromptBuilder;
+use talkos_core::core::capture::runtime_log::RuntimeLogCapture;
+use talkos_core::core::capture::history::HistoryCapture;
 use talkos_core::{repo_root, resolve_repo_path};
 
 /// A single message in conversation history
@@ -881,6 +883,7 @@ struct ParsedSearchQuery {
     sources: Option<Vec<SearchSource>>,
     workspace: Option<String>,
     path_prefix: Option<String>,
+    min_time_utc_ms: Option<i64>,
 }
 
 /// Parse `/search` command into query text + optional sources + optional workspace + optional path.
@@ -903,10 +906,125 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
         return Err("not a search command".to_string());
     }
 
-    let rest = trimmed.trim_start_matches("/search").trim_start();
-    if rest.is_empty() {
+    let rest_original = trimmed.trim_start_matches("/search").trim_start();
+    if rest_original.is_empty() {
         return Err("empty search query".to_string());
     }
+
+    // ST-0804: Parse since: modifier (pre-query modifier only)
+    // Helper to extract and parse since: token
+    fn parse_since_modifier(rest: &str) -> Result<(Option<i64>, String), String> {
+        use chrono::{Local, TimeZone, Utc};
+
+        // Define quote_pos = rest.find('"')
+        let quote_pos = rest.find('"');
+
+        // Define modifier_region: if quote_pos.is_some(): &rest[..quote_pos] else: rest
+        let modifier_region = if let Some(qp) = quote_pos {
+            &rest[..qp]
+        } else {
+            rest
+        };
+
+        // Scan modifier_region tokens split by ASCII whitespace
+        let tokens: Vec<&str> = modifier_region.split_ascii_whitespace().collect();
+
+        // Find first since: token
+        let mut since_value: Option<i64> = None;
+        let mut since_token_idx: Option<usize> = None;
+
+        for (idx, token) in tokens.iter().enumerate() {
+            if token.starts_with("since:") {
+                let spec = &token[6..]; // "since:" is 6 chars
+
+                // Parse the spec
+                let utc_ms = if spec == "today" {
+                    // since:today => local midnight of current local date -> convert to UTC -> millis
+                    let now_local = Local::now();
+                    let local_midnight = now_local.date_naive().and_hms_opt(0, 0, 0)
+                        .ok_or_else(|| "failed to create local midnight".to_string())?;
+                    let local_dt = Local.from_local_datetime(&local_midnight)
+                        .earliest()
+                        .ok_or_else(|| "ambiguous local midnight (DST)".to_string())?;
+                    local_dt.with_timezone(&Utc).timestamp_millis()
+                } else if spec.len() > 1 && spec.ends_with('h') {
+                    // since:<N>h where N >= 1
+                    let n_str = &spec[..spec.len() - 1];
+                    let n: u64 = n_str.parse()
+                        .map_err(|_| format!("invalid since: spec \"{}\" (expected <N>h where N >= 1)", spec))?;
+                    if n < 1 {
+                        return Err(format!("invalid since: spec \"{}\" (N must be >= 1)", spec));
+                    }
+                    let now_utc_ms = Utc::now().timestamp_millis();
+                    now_utc_ms.saturating_sub(n as i64 * 3_600_000)
+                } else if spec.len() > 1 && spec.ends_with('m') {
+                    // since:<N>m where N >= 1
+                    let n_str = &spec[..spec.len() - 1];
+                    let n: u64 = n_str.parse()
+                        .map_err(|_| format!("invalid since: spec \"{}\" (expected <N>m where N >= 1)", spec))?;
+                    if n < 1 {
+                        return Err(format!("invalid since: spec \"{}\" (N must be >= 1)", spec));
+                    }
+                    let now_utc_ms = Utc::now().timestamp_millis();
+                    now_utc_ms.saturating_sub(n as i64 * 60_000)
+                } else if spec.len() == 10 && spec.matches('-').count() == 2 {
+                    // YYYY-MM-DD format
+                    let parts: Vec<&str> = spec.split('-').collect();
+                    if parts.len() != 3 {
+                        return Err(format!("invalid since: spec \"{}\" (expected YYYY-MM-DD)", spec));
+                    }
+                    let year: i32 = parts[0].parse()
+                        .map_err(|_| format!("invalid year in \"{}\"", spec))?;
+                    let month: u32 = parts[1].parse()
+                        .map_err(|_| format!("invalid month in \"{}\"", spec))?;
+                    let day: u32 = parts[2].parse()
+                        .map_err(|_| format!("invalid day in \"{}\"", spec))?;
+
+                    let local_midnight = chrono::NaiveDate::from_ymd_opt(year, month, day)
+                        .ok_or_else(|| format!("invalid date \"{}\"", spec))?
+                        .and_hms_opt(0, 0, 0)
+                        .ok_or_else(|| format!("failed to create midnight for \"{}\"", spec))?;
+                    let local_dt = Local.from_local_datetime(&local_midnight)
+                        .earliest()
+                        .ok_or_else(|| format!("ambiguous local midnight for \"{}\" (DST)", spec))?;
+                    local_dt.with_timezone(&Utc).timestamp_millis()
+                } else {
+                    return Err(format!("invalid since: spec \"{}\" (expected: today, YYYY-MM-DD, <N>h, or <N>m)", spec));
+                };
+
+                since_value = Some(utc_ms);
+                since_token_idx = Some(idx);
+                break; // Parse only the first since token
+            }
+        }
+
+        // Remove all since: tokens from the modifier_region before continuing parsing
+        // Remove the token plus any single adjacent whitespace on either side
+        let mut cleaned_rest = rest.to_string();
+        if let Some(idx) = since_token_idx {
+            if let Some(token) = tokens.get(idx) {
+                // Find the token in the original string (in modifier_region)
+                if let Some(pos) = modifier_region.find(token) {
+                    // Remove token and surrounding whitespace
+                    let before = &cleaned_rest[..pos];
+                    let after_start = pos + token.len();
+                    let after = if after_start < cleaned_rest.len() {
+                        &cleaned_rest[after_start..]
+                    } else {
+                        ""
+                    };
+                    // Trim whitespace on both sides
+                    cleaned_rest = format!("{}{}", before.trim_end(), after.trim_start());
+                }
+            }
+        }
+
+        Ok((since_value, cleaned_rest))
+    }
+
+    // Extract since: modifier before other parsing
+    let (min_time_utc_ms, rest_after_since) = parse_since_modifier(rest_original)?;
+    let rest = rest_after_since.as_str();
 
     // Helper to parse the query text (quoted or unquoted)
     fn parse_query_text(raw: &str) -> Result<String, String> {
@@ -951,8 +1069,8 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
             let source = match name.to_ascii_lowercase().as_str() {
                 "code" => SearchSource::Code,
                 "docs" => SearchSource::Docs,
-                "logs" => return Err("source \"logs\" is not supported yet (coming in M5)".to_string()),
-                "history" => return Err("source \"history\" is not supported yet (coming in M5)".to_string()),
+                "logs" => SearchSource::Logs,
+                "history" => SearchSource::History,
                 other => return Err(format!("invalid source \"{}\"", other)),
             };
 
@@ -1150,6 +1268,7 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
                 sources,
                 workspace,
                 path_prefix: Some(path_prefix),
+                min_time_utc_ms,
             });
         }
     }
@@ -1270,6 +1389,7 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
             sources,
             workspace: Some(workspace_name.to_string()),
             path_prefix: None,
+            min_time_utc_ms,
         });
     }
 
@@ -1282,6 +1402,7 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
             sources: None,
             workspace: None,
             path_prefix: None,
+            min_time_utc_ms,
         });
     }
 
@@ -1298,6 +1419,7 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
             sources: Some(sources),
             workspace: None,
             path_prefix: None,
+            min_time_utc_ms,
         });
     }
 
@@ -1308,6 +1430,7 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
         sources: None,
         workspace: None,
         path_prefix: None,
+        min_time_utc_ms,
     })
 }
 
@@ -2122,6 +2245,10 @@ let speech_pipeline = SpeechPipeline::new(
     }
     println!();
 
+    // Initialize capture infrastructure (ST-0801.5)
+    let runtime_log = RuntimeLogCapture::new();
+    let history_capture = HistoryCapture::new();
+
     // Search Results Cache (for open/show/explain)
     struct LastSearchCache { query: String, results: Vec<SearchResult> }
     let mut last_search_cache: Option<LastSearchCache> = None;
@@ -2141,6 +2268,17 @@ let speech_pipeline = SpeechPipeline::new(
 
         if trimmed.is_empty() {
             continue;
+        }
+
+        // Capture history (ST-0801.5) - immediately after trimming, before any command handling
+        if let Some(ref history) = history_capture {
+            let timestamp_utc_ms = chrono::Utc::now().timestamp_millis();
+            history.append_command(timestamp_utc_ms, trimmed);
+        }
+
+        // Log input received (ST-0801.5)
+        if let Some(ref runtime) = runtime_log {
+            runtime.log_input_received(trimmed);
         }
 
         if trimmed.eq_ignore_ascii_case("exit") || trimmed.eq_ignore_ascii_case("quit") {
@@ -2707,7 +2845,18 @@ let speech_pipeline = SpeechPipeline::new(
 
                 let args = serde_json::json!({ "raw": arg_text });
 
+                // Log skill start (ST-0801.5)
+                if let Some(ref runtime) = runtime_log {
+                    runtime.log_skill_start(&skill_id);
+                }
+
                 let result = router.execute_skill(&skill_id, args);
+
+                // Log skill end (ST-0801.5)
+                if let Some(ref runtime) = runtime_log {
+                    let status = if result.success { "ok" } else { "err" };
+                    runtime.log_skill_end(&skill_id, status);
+                }
 
                 println!();
                 println!("=== Skill Execution ===");
@@ -2733,7 +2882,7 @@ let speech_pipeline = SpeechPipeline::new(
                     Err(msg) => {
                         println!("Invalid search query: {}", msg);
                         println!("Syntax: /search [source:][in:workspace:]path:prefix \"query\"");
-                        println!("Sources: code, docs (default: code+docs). logs/history coming in M5");
+                        println!("Sources: code, docs, logs, history (default: code+docs)");
                         continue;
                     }
                 };
@@ -2751,6 +2900,8 @@ let speech_pipeline = SpeechPipeline::new(
                     sources: Some(sources.clone()),
                     workspace: parsed.workspace.clone(),
                     path_prefix: parsed.path_prefix.clone(),
+                    min_time_utc_ms: parsed.min_time_utc_ms,
+                    max_time_utc_ms: None,
                 };
 
                 // Log workspace and path scope for debugging
@@ -2872,16 +3023,33 @@ let speech_pipeline = SpeechPipeline::new(
             }
 
             // Index Commands
-            if cmd == "/index" || (trimmed.starts_with("/index ") && parts.len() == 2 && (parts[1] == "build" || parts[1] == "rebuild")) {
-                // ST-0403: Send semantic index request via IPC
+            // ST-0802: Support /index logs command
+            if cmd == "/index" || (trimmed.starts_with("/index ") && parts.len() == 2 && (parts[1] == "build" || parts[1] == "rebuild" || parts[1] == "logs" || parts[1] == "history")) {
+                // ST-0403, ST-0802, ST-0803: Send semantic index request via IPC
                 request_counter += 1;
                 let index_request_id = format!("index-{}", request_counter);
 
-                println!("Indexing...");
+                // Determine target (ST-0802, ST-0803)
+                let target = if parts.len() == 2 {
+                    match parts[1] {
+                        "logs" => Some("logs".to_string()),
+                        "history" => Some("history".to_string()),
+                        _ => None,  // Index all (current behavior)
+                    }
+                } else {
+                    None  // Index all (current behavior)
+                };
+
+                match target.as_deref() {
+                    Some("logs") => println!("Indexing logs..."),
+                    Some("history") => println!("Indexing history..."),
+                    _ => println!("Indexing..."),
+                }
 
                 let index_msg = ShellToCoreMessage::SemanticIndexRequest {
                     request_id: index_request_id.clone(),
                     conversation_id: conversation_id.clone(),
+                    target,
                     meta: Some(IpcMeta {
                         timestamp_utc: None,
                         source: Some("shell".into()),
@@ -3120,6 +3288,8 @@ let speech_pipeline = SpeechPipeline::new(
                                 let voice_history = Arc::new(Mutex::new(ConversationHistory::new()));
                                 let character_registry_clone = Arc::clone(&character_registry);
                                 let character_settings_clone = character_settings.clone();
+                                let history_capture_clone = history_capture.clone();
+                                let runtime_log_clone = runtime_log.clone();
 
                                 match speech_pipeline.start(move |transcribed_text| {
                                     println!("\n[VOICE] Transcribed: {}", transcribed_text);
@@ -3134,8 +3304,31 @@ let speech_pipeline = SpeechPipeline::new(
 
                                         if !command_text.is_empty() {
                                             println!("[VOICE] Executing command: {}", command_text);
+
+                                            // Capture history for voice command (ST-0801.5)
+                                            if let Some(ref history) = history_capture_clone {
+                                                let timestamp_utc_ms = chrono::Utc::now().timestamp_millis();
+                                                history.append_command(timestamp_utc_ms, &command_text);
+                                            }
+
+                                            // Log input received for voice command (ST-0801.5)
+                                            if let Some(ref runtime) = runtime_log_clone {
+                                                runtime.log_input_received(&command_text);
+                                            }
+
                                             voice_history.lock().unwrap().add_user_message(command_text.clone());
                                             let decision = router_clone.route_text(&command_text);
+
+                                            // Log route decision for voice command (ST-0801.5)
+                                            if let Some(ref runtime) = runtime_log_clone {
+                                                let decision_type = match &decision {
+                                                    RouteDecision::SkillCall(_) => "shell_cmd",
+                                                    RouteDecision::CanonResponse(_) => "other",
+                                                    RouteDecision::InferenceCall(_) => "other",
+                                                    RouteDecision::Unclear { .. } => "other",
+                                                };
+                                                runtime.log_route_decision(decision_type);
+                                            }
 
                                             match decision {
                                                 RouteDecision::CanonResponse(canon) => {
@@ -3148,7 +3341,19 @@ let speech_pipeline = SpeechPipeline::new(
                                                     speech_clone.speak(canon.answer.clone());
                                                 }
                                                 RouteDecision::SkillCall(skill) => {
+                                                    // Log skill start (ST-0801.5)
+                                                    if let Some(ref runtime) = runtime_log_clone {
+                                                        runtime.log_skill_start(&skill.skill_id);
+                                                    }
+
                                                     let result = router_clone.execute_skill(&skill.skill_id, skill.args);
+
+                                                    // Log skill end (ST-0801.5)
+                                                    if let Some(ref runtime) = runtime_log_clone {
+                                                        let status = if result.success { "ok" } else { "err" };
+                                                        runtime.log_skill_end(&skill.skill_id, status);
+                                                    }
+
                                                     println!("[VOICE] Skill: {} -> {}", skill.skill_id, result.message);
                                                     println!("[VOICE] Result: {}\n", result.data);
 
@@ -3401,6 +3606,17 @@ let speech_pipeline = SpeechPipeline::new(
                 decision,
                 meta: _meta,
             }) => {
+                // Log route decision (ST-0801.5)
+                let decision_type = match &decision {
+                    RouteDecision::SkillCall(_) => "shell_cmd",
+                    RouteDecision::CanonResponse(_) => "other",
+                    RouteDecision::InferenceCall(_) => "other",
+                    RouteDecision::Unclear { .. } => "other",
+                };
+                if let Some(ref runtime) = runtime_log {
+                    runtime.log_route_decision(decision_type);
+                }
+
                 // First, show the routing decision
                 println!();
                 println!("=== Route Result ===");
@@ -3549,7 +3765,18 @@ let speech_pipeline = SpeechPipeline::new(
                 if let RouteDecision::SkillCall(skill) = decision {
                     log_info(&format!("Executing routed skill '{}'...", skill.skill_id));
 
+                    // Log skill start (ST-0801.5)
+                    if let Some(ref runtime) = runtime_log {
+                        runtime.log_skill_start(&skill.skill_id);
+                    }
+
                     let result = router.execute_skill(&skill.skill_id, skill.args.clone());
+
+                    // Log skill end (ST-0801.5)
+                    if let Some(ref runtime) = runtime_log {
+                        let status = if result.success { "ok" } else { "err" };
+                        runtime.log_skill_end(&skill.skill_id, status);
+                    }
 
                     println!("=== Skill Execution (routed) ===");
                     println!("skill_id:      {}", skill.skill_id);

@@ -120,6 +120,11 @@ pub fn reindex_rust_code() -> Result<ReindexStats, String> {
                 chunk.symbol_kind.as_deref(),
                 chunk.symbol_name.as_deref(),
                 chunk.module_path.as_deref(),
+                chunk.time_start_utc_ms,  // v4
+                chunk.time_end_utc_ms,  // v4
+                chunk.source_subtype.as_deref(),  // v4
+                chunk.byte_start,  // v4
+                chunk.byte_end,  // v4
             )
             .map_err(|e| format!("Failed to insert chunk: {}", e))?;
 

@@ -22,8 +22,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::core::semantic_search::chunker::chunk_file;
 use crate::core::semantic_search::database;
 use crate::core::semantic_search::indexer::{IndexConfig, FileToIndex, walk_index_roots};
+use crate::core::semantic_search::history_indexer::{index_history as index_history_impl, IndexError as HistoryIndexError};
+use crate::core::semantic_search::log_chunker::{chunk_build_log, chunk_runtime_log, parse_build_header, resolve_log_chunk_times};
+use crate::core::semantic_search::log_discovery::{discover_logs, LogDiscoveryConfig};
+use crate::core::semantic_search::log_indexer::{build_log_chunk, IndexError as LogIndexError};
+use crate::core::semantic_search::log_ingestion::safe_read_log;
 use crate::core::semantic_search::vectorizer::{vectorize_text, VECTOR_DIMS, VECTOR_VERSION};
 use crate::interprocess_communication::messages::{SearchOptions, SearchResult, SearchScope, SearchSource};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Semantic Search Service
 ///
@@ -342,13 +348,8 @@ impl SemanticSearchService {
             .into_iter()
             .map(|(score, candidate)| {
                 // Convert DB source string to SearchSource enum
-                let source = match candidate.source.as_str() {
-                    "code" => SearchSource::Code,
-                    "docs" => SearchSource::Docs,
-                    "logs" => SearchSource::Logs,
-                    "history" => SearchSource::History,
-                    _ => SearchSource::Code, // Default fallback
-                };
+                let source = SearchSource::from_db_str(candidate.source.as_str())
+                    .unwrap_or(SearchSource::Code); // Default fallback
 
                 // Generate formatted snippet (ST-0303)
                 let snippet = format_snippet(&candidate.text, 240);
@@ -530,13 +531,8 @@ impl SemanticSearchService {
             .into_iter()
             .map(|(score, candidate)| {
                 // Convert DB source string to SearchSource enum
-                let source = match candidate.source.as_str() {
-                    "code" => SearchSource::Code,
-                    "docs" => SearchSource::Docs,
-                    "logs" => SearchSource::Logs,
-                    "history" => SearchSource::History,
-                    _ => SearchSource::Code, // Default fallback
-                };
+                let source = SearchSource::from_db_str(candidate.source.as_str())
+                    .unwrap_or(SearchSource::Code); // Default fallback
 
                 // Generate formatted snippet (ST-0303)
                 let snippet = format_snippet(&candidate.text, 240);
@@ -669,6 +665,148 @@ impl SemanticSearchService {
         Ok(summary)
     }
 
+    /// Index logs into the semantic search store (ST-0802).
+    ///
+    /// Discovers log files, chunks them, vectorizes, and stores in the database.
+    /// Returns the number of chunks indexed.
+    pub fn index_logs(&self) -> Result<usize, IndexError> {
+        use crate::core::semantic_search::log_indexer::IndexError as LogIndexError;
+
+        // Open database
+        let mut conn = database::open_database()
+            .map_err(|e| IndexError::Database(e.to_string()))?;
+
+        // Discover logs
+        let config = LogDiscoveryConfig::default();
+        let discovered = discover_logs(&config)
+            .map_err(|e| IndexError::Discovery(format!("Failed to discover logs: {}", e)))?;
+
+        let mut indexed_count = 0;
+        let mut skipped_non_utf8 = 0u64;
+        let now_utc_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| IndexError::Database("Time conversion error".to_string()))?
+            .as_millis() as u64;
+
+        for log in discovered {
+            // LOCKED: Use absolute path for I/O, repo-relative path for IDs/metadata
+            let abs_path = &log.abs_path;
+            let rel_path = &log.rel_path;
+
+            // Safe read (conditional tail guard)
+            let (content, _byte_count) = safe_read_log(abs_path)
+                .map_err(|e| IndexError::Discovery(format!("Failed to read log {}: {}", abs_path.display(), e)))?;
+
+            // LOCKED: Validate UTF-8, skip if invalid (never use from_utf8_lossy)
+            match std::str::from_utf8(&content) {
+                Ok(_) => {
+                    // Valid UTF-8 - proceed with chunking
+                }
+                Err(_) => {
+                    skipped_non_utf8 += 1;
+                    eprintln!("[DEBUG] Skipping non-UTF-8 log file: {:?}", abs_path);
+                    continue;  // Skip this file
+                }
+            }
+
+            // Chunk based on subtype (pass byte buffer - UTF-8 already validated)
+            let (chunks, build_header_ts_opt) = match log.subtype.as_str() {
+                "runtime" => (chunk_runtime_log(&content), None),
+                "build" => {
+                    // Parse header for timestamp (UTF-8 already validated)
+                    let content_str = std::str::from_utf8(&content).unwrap();
+                    let header_timestamp = parse_build_header(content_str);
+                    (
+                        chunk_build_log(&content, header_timestamp.unwrap_or(log.mtime_ms)),
+                        header_timestamp,
+                    )
+                },
+                _ => continue,  // Unknown subtype
+            };
+
+            // Populate metadata and store
+            let filename = Path::new(rel_path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(rel_path);
+
+            for chunk in chunks {
+                let (time_start, time_end) = resolve_log_chunk_times(
+                    &log.subtype,
+                    &chunk.text,
+                    filename,
+                    log.mtime_ms,
+                    build_header_ts_opt,
+                );
+
+                let chunk_metadata = match build_log_chunk(
+                    &chunk.text,
+                    Path::new(rel_path),
+                    &log.subtype,
+                    chunk.byte_start,
+                    chunk.byte_end,
+                    time_start,
+                    time_end,
+                    now_utc_ms,
+                ) {
+                    Ok(chunk) => chunk,
+                    Err(LogIndexError::InvalidByteOffset) => {
+                        // Skip chunk deterministically on byte offset overflow
+                        continue;
+                    }
+                    Err(e) => {
+                        return Err(IndexError::Database(format!("Failed to build log chunk: {}", e)));
+                    }
+                };
+
+                // Vectorize
+                let embedding = vectorize_text(&chunk_metadata.text);
+
+                // Store chunk + vector (uses DB upsert - deduplication handled by deterministic chunk_id)
+                let chunk_id = chunk_metadata.id.clone();
+                database::insert_chunk(
+                    &conn,
+                    &chunk_id,
+                    &chunk_metadata.source,
+                    &chunk_metadata.workspace,
+                    &chunk_metadata.path,
+                    chunk_metadata.start_line,
+                    chunk_metadata.end_line,
+                    &chunk_metadata.text,
+                    chunk_metadata.symbol_kind.as_deref(),
+                    chunk_metadata.symbol_name.as_deref(),
+                    chunk_metadata.module_path.as_deref(),
+                    chunk_metadata.time_start_utc_ms,
+                    chunk_metadata.time_end_utc_ms,
+                    chunk_metadata.source_subtype.as_deref(),
+                    chunk_metadata.byte_start,
+                    chunk_metadata.byte_end,
+                )
+                .map_err(|e| IndexError::Database(format!("Failed to upsert chunk: {}", e)))?;
+
+                database::insert_vector(&conn, &chunk_id, VECTOR_DIMS, &embedding, VECTOR_VERSION)
+                    .map_err(|e| IndexError::Database(format!("Failed to upsert vector: {}", e)))?;
+
+                indexed_count += 1;
+            }
+        }
+
+        Ok(indexed_count)
+    }
+
+    /// Index history into the semantic search store (ST-0803).
+    ///
+    /// Discovers history file, chunks it, vectorizes, and stores in the database.
+    /// Returns the number of chunks indexed.
+    pub fn index_history(&self) -> Result<usize, IndexError> {
+        index_history_impl()
+            .map_err(|e| match e {
+                HistoryIndexError::InvalidByteOffset => IndexError::Database("Invalid byte offset (overflow)".to_string()),
+                HistoryIndexError::Database(msg) => IndexError::Database(msg),
+                HistoryIndexError::Discovery(msg) => IndexError::Discovery(msg),
+            })
+    }
+
     /// Process a single file: chunk -> vectorize -> store.
     ///
     /// Wraps all DB operations in a transaction per file.
@@ -710,6 +848,11 @@ impl SemanticSearchService {
                 chunk.symbol_kind.as_deref(),  // Metadata
                 chunk.symbol_name.as_deref(),  // Metadata
                 chunk.module_path.as_deref(),  // Metadata
+                chunk.time_start_utc_ms,  // v4
+                chunk.time_end_utc_ms,  // v4
+                chunk.source_subtype.as_deref(),  // v4
+                chunk.byte_start,  // v4
+                chunk.byte_end,  // v4
             )
             .map_err(|e| IndexError::Database(format!("Failed to upsert chunk: {}", e)))?;
 
@@ -1420,6 +1563,8 @@ mod tests {
                 sources: None,
                 workspace: None,
                 path_prefix: Some(prefix.to_string()),
+                min_time_utc_ms: None,
+                max_time_utc_ms: None,
             };
 
             let (candidates, _) = database::fetch_candidates(&conn, &scope, VECTOR_VERSION)
@@ -1541,6 +1686,8 @@ mod tests {
             sources: None,
             workspace: None,
             path_prefix: Some("docs/100%/".to_string()),
+            min_time_utc_ms: None,
+            max_time_utc_ms: None,
         };
 
         let (candidates, _) = database::fetch_candidates(&conn, &scope, VECTOR_VERSION)
@@ -1610,6 +1757,8 @@ mod tests {
             sources: None,
             workspace: None,
             path_prefix: Some("docs/a_b/".to_string()),
+            min_time_utc_ms: None,
+            max_time_utc_ms: None,
         };
 
         let (candidates, _) = database::fetch_candidates(&conn, &scope, VECTOR_VERSION)
@@ -1637,6 +1786,7 @@ mod tests {
 
         // Use TestDbPathGuard to ensure test uses temp DB
         let _guard = TestDbPathGuard::new(&db_path);
+        database::open_database().expect("Failed to init test DB schema");
 
         let conn = rusqlite::Connection::open(&db_path)
             .expect("Failed to open test DB");
@@ -2111,6 +2261,7 @@ mod tests {
 
         // Use TestDbPathGuard to ensure test uses temp DB
         let _guard = TestDbPathGuard::new(&db_path);
+        database::open_database().expect("Failed to init test DB schema");
 
         let conn = rusqlite::Connection::open(&db_path)
             .expect("Failed to open test DB");
@@ -2210,6 +2361,13 @@ mod tests {
             min_score: Some(0.0),
         };
 
+        let resolved_path = database::get_db_path().expect("get_db_path should succeed");
+        assert_eq!(
+            resolved_path,
+            db_path,
+            "Expected test DB path, got resolved path instead"
+        );
+
         let results = service.query("SemanticSearchService", &scope, &options);
 
         // Candidate 1 should rank higher due to lexical boost
@@ -2234,6 +2392,7 @@ mod tests {
 
         // Use TestDbPathGuard to ensure test uses temp DB
         let _guard = TestDbPathGuard::new(&db_path);
+        database::open_database().expect("Failed to init test DB schema");
 
         let conn = rusqlite::Connection::open(&db_path)
             .expect("Failed to open test DB");
@@ -2357,6 +2516,7 @@ mod tests {
 
         // Use TestDbPathGuard to ensure test uses temp DB
         let _guard = TestDbPathGuard::new(&db_path);
+        database::open_database().expect("Failed to init test DB schema");
 
         let conn = rusqlite::Connection::open(&db_path)
             .expect("Failed to open test DB");
@@ -2483,6 +2643,7 @@ mod tests {
 
         // Use TestDbPathGuard to ensure test uses temp DB
         let _guard = TestDbPathGuard::new(&db_path);
+        database::open_database().expect("Failed to init test DB schema");
 
         let conn = rusqlite::Connection::open(&db_path)
             .expect("Failed to open test DB");
@@ -2606,6 +2767,7 @@ mod tests {
 
         // Use TestDbPathGuard to ensure test uses temp DB
         let _guard = TestDbPathGuard::new(&db_path);
+        database::open_database().expect("Failed to init test DB schema");
 
         let conn = rusqlite::Connection::open(&db_path)
             .expect("Failed to open test DB");
@@ -2729,36 +2891,10 @@ mod tests {
 
         // Use TestDbPathGuard to ensure test uses temp DB
         let _guard = TestDbPathGuard::new(&db_path);
+        database::open_database().expect("Failed to init test DB schema");
 
         let conn = rusqlite::Connection::open(&db_path)
             .expect("Failed to open test DB");
-
-        // Create schema
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS chunks (
-                id TEXT PRIMARY KEY,
-                source TEXT NOT NULL,
-                workspace TEXT NOT NULL,
-                path TEXT NOT NULL,
-                start_line INTEGER NOT NULL,
-                end_line INTEGER NOT NULL,
-                text TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )",
-            [],
-        ).expect("Failed to create chunks table");
-
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS vectors (
-                chunk_id TEXT PRIMARY KEY,
-                dims INTEGER NOT NULL,
-                vector BLOB NOT NULL,
-                version INTEGER NOT NULL,
-                updated_at TEXT NOT NULL,
-                FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
-            )",
-            [],
-        ).expect("Failed to create vectors table");
 
         // Create identical vectors for both candidates
         let same_vector = vec![0.1f32; VECTOR_DIMS];

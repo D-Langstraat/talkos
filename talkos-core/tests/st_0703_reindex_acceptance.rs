@@ -34,6 +34,8 @@ fn st_0703_acceptance_top3_exact_path() {
         sources: Some(vec![SearchSource::Code]), // limit to code results
         workspace: None,
         path_prefix: None,
+        min_time_utc_ms: None,
+        max_time_utc_ms: None,
     };
     let options = SearchOptions {
         top_k: 5,

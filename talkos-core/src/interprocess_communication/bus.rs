@@ -28,6 +28,7 @@
 //     updates (partial inference results, progress, etc.).
 // -------------------------------------------------------------
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::core::inference_router::InferenceRouter;
@@ -479,20 +480,65 @@ impl IpcBus {
             ShellToCoreMessage::SemanticIndexRequest {
                 request_id,
                 conversation_id,
+                target,
                 meta,
             } => {
-                // Log request (ST-0403)
+                // Log request (ST-0403, ST-0802)
                 log_info(&format!(
-                    "Semantic index request: request_id={}",
-                    request_id
+                    "Semantic index request: request_id={}, target={:?}",
+                    request_id, target
                 ));
 
-                // Route to SemanticSearchService::build_index with panic protection
+                // ST-0802: Dispatch on target for targeted indexing
                 let start_time = std::time::Instant::now();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    // ST-0595: Use centralized repo_root resolution
-                    let repo_root_path = repo_root();
-                    self.semantic_search.build_index(&repo_root_path)
+                    match target.as_deref() {
+                        Some("logs") => {
+                            // Index logs only
+                            self.semantic_search.index_logs()
+                                .map(|count| crate::core::semantic_search::service::IndexSummary {
+                                    files_discovered: 0,
+                                    files_processed: 0,
+                                    files_skipped: 0,
+                                    files_skipped_unchanged: 0,
+                                    files_removed: 0,
+                                    chunks_generated: count,
+                                    chunks_upserted: count,
+                                    chunks_deleted_stale: 0,
+                                    vectors_upserted: count,
+                                    skip_reasons: HashMap::new(),
+                                })
+                        }
+                        Some("history") => {
+                            // ST-0803: Index history only
+                            self.semantic_search.index_history()
+                                .map(|count| crate::core::semantic_search::service::IndexSummary {
+                                    files_discovered: 0,
+                                    files_processed: 0,
+                                    files_skipped: 0,
+                                    files_skipped_unchanged: 0,
+                                    files_removed: 0,
+                                    chunks_generated: count,
+                                    chunks_upserted: count,
+                                    chunks_deleted_stale: 0,
+                                    vectors_upserted: count,
+                                    skip_reasons: HashMap::new(),
+                                })
+                        }
+                        None => {
+                            // ST-0890.1: Untargeted /index — code/docs, then logs, then history
+                            let repo_root_path = repo_root();
+                            let summary = self.semantic_search.build_index(&repo_root_path)?;
+                            let _ = self.semantic_search.index_logs();
+                            let _ = self.semantic_search.index_history();
+                            Ok(summary)
+                        }
+                        Some(other) => {
+                            Err(crate::core::semantic_search::service::IndexError::Discovery(
+                                format!("Unknown target: {}", other)
+                            ))
+                        }
+                    }
                 }));
 
                 let (status, files_indexed, chunks_written, vectors_written) = match result {
@@ -986,6 +1032,8 @@ mod tests {
             sources: None,
             workspace: None,
             path_prefix: None,
+            min_time_utc_ms: None,
+            max_time_utc_ms: None,
         };
 
         // Temporarily override the database path for this test

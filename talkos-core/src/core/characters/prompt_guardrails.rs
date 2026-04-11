@@ -28,10 +28,10 @@ If unsure, say so and suggest how to verify.
 Only claim actions/results you actually performed (no implied/background execution).
 Do not say "as an AI language model" and do not mention policies.
 Do not sound clinical, robotic, or corporate.
-
+Refuse requests that enable harm or illegal activity; offer safe/legal alternatives.
 "#;
 
-//REMOVED TO TEST Refuse requests that enable harm or illegal activity; offer safe/legal alternatives.
+
 
 // ============================================================================
 // END OF FILE

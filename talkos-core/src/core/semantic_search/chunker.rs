@@ -65,6 +65,18 @@ pub struct Chunk {
     pub symbol_name: Option<String>,
     /// Module path (e.g., "talkos_core::semantic_search::chunker") - None for line chunks
     pub module_path: Option<String>,
+
+    // New fields (v4) - all nullable
+    /// Event start time in UTC milliseconds (logs/history only)
+    pub time_start_utc_ms: Option<i64>,
+    /// Event end time in UTC milliseconds (logs/history only)
+    pub time_end_utc_ms: Option<i64>,
+    /// Source subtype discriminator ("runtime"|"build"|"history")
+    pub source_subtype: Option<String>,
+    /// Byte offset start (logs/history only; i64 for SQLite INTEGER binding)
+    pub byte_start: Option<i64>,
+    /// Byte offset end (logs/history only; i64 for SQLite INTEGER binding)
+    pub byte_end: Option<i64>,
 }
 
 // ============================================================================
@@ -197,6 +209,12 @@ fn chunk_lines(file: &FileToIndex, content: &str) -> Result<Vec<Chunk>, String> 
             symbol_kind: None,  // Line chunks have no metadata
             symbol_name: None,  // Line chunks have no metadata
             module_path: None,  // Line chunks have no metadata
+            // New fields (v4) - None for code/docs chunks
+            time_start_utc_ms: None,
+            time_end_utc_ms: None,
+            source_subtype: None,
+            byte_start: None,
+            byte_end: None,
         };
 
         chunks.push(chunk);

@@ -482,7 +482,7 @@ fn safe_read_log(path: &Path) -> io::Result<(Vec<u8>, u64)> {
 
 // Chunking logic (LOCKED):
 // 1. Build line offset table from byte buffer
-// 2. Parse header (extract timestamp, command, cwd)
+// 2. Parse header with tolerant key-prefix scan (timestamp, command, cwd; order not assumed)
 // 3. Scan body for error blocks using line indices
 // 4. Convert line ranges to byte ranges using offset table
 // 5. Extract chunk text from byte buffer using byte ranges
@@ -621,7 +621,9 @@ fn parse_last_timestamp(text: &str) -> Option<i64> {
 
 // Helper contracts (LOCKED):
 // parse_build_header(content: &str) -> Option<i64>
-//   - Parse first header line: "Build started: [YYYY-MM-DD HH:MM:SS] UTC"
+//   - Tolerant scan: inspect the first N lines (e.g., 20) and find a line that starts with
+//     "Build started:" (key-prefix scan; order does not matter).
+//   - Parse "Build started: [YYYY-MM-DD HH:MM:SS] UTC" → timestamp_utc_ms if possible.
 //   - Return timestamp_utc_ms if parsed, else None. Reuse existing helper if already present.
 //
 // chunk_by_fixed_blocks_with_offsets(
@@ -993,10 +995,55 @@ fn parse_timestamp_from_filename(filename: &str) -> Option<i64> {
 ```
 
 **CRITICAL**:
-- Line timestamps (if present) are authoritative
+- Line timestamps (if present) are authoritative for runtime logs
 - Build header timestamps (if present) are authoritative for build logs (explicit UTC)
 - Filename timestamps are second priority for runtime/build (ST-0801.5 format; LOCAL -> UTC ms)
 - File mtime is final ingest fallback for runtime/build (populates stored time_* when content/filename are missing); no query-time fallback
+
+**LOCKED helper (used by both runtime + build when constructing final Chunk timestamps):**
+```rust
+/// Resolve log chunk event time with locked priority.
+/// Returns (time_start_utc_ms, time_end_utc_ms), both non-NULL.
+fn resolve_log_chunk_times(
+    subtype: &str,              // "runtime" | "build"
+    chunk_text: &str,
+    rel_path_filename: &str,    // file name only, not full path
+    file_mtime_ms: i64,
+    build_header_ts_opt: Option<i64>,
+) -> (i64, i64) {
+    match subtype {
+        "runtime" => {
+            // Priority 1: parse first+last per-line timestamps from chunk text (LOCAL -> UTC)
+            if let Some((start, end)) = parse_timestamps_from_content(chunk_text) {
+                return (start, end);
+            }
+            // Priority 2: parse timestamp from filename (LOCAL -> UTC)
+            if let Some(ts) = parse_timestamp_from_filename(rel_path_filename) {
+                return (ts, ts);
+            }
+            // Priority 3: file mtime (UTC ms)
+            (file_mtime_ms, file_mtime_ms)
+        }
+        "build" => {
+            // Priority 1: header timestamp (explicit UTC)
+            if let Some(ts) = build_header_ts_opt {
+                return (ts, ts);
+            }
+            // Priority 2: filename timestamp (LOCAL -> UTC)
+            if let Some(ts) = parse_timestamp_from_filename(rel_path_filename) {
+                return (ts, ts);
+            }
+            // Priority 3: file mtime (UTC ms)
+            (file_mtime_ms, file_mtime_ms)
+        }
+        _ => (file_mtime_ms, file_mtime_ms),
+    }
+}
+```
+
+**Why this helper exists:**
+- Enforces locked priority at ingest time (line/header -> filename -> mtime)
+- Guarantees non-NULL time fields so `since:` filtering works (NULLs are excluded)
 
 ---
 
@@ -1059,6 +1106,7 @@ Repo truth (LOCKED today): until ST-0801.5 capture is implemented, `.talkos/logs
 use crate::core::fs::repo_root::repo_root;
 use std::path::{Path, PathBuf};
 use std::fs;
+use std::io;
 
 pub struct LogDiscoveryConfig {
     pub max_files_per_source: usize,    // Default: 100
@@ -1137,9 +1185,10 @@ fn discover_subtype(root: &Path, subtype: &str, config: &LogDiscoveryConfig) -> 
         // Get metadata
         let metadata = fs::metadata(&path)?;
         let size = metadata.len();
-        let mtime = metadata.modified()?
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
+        let mtime = metadata
+            .modified()
+            .and_then(|t| t.duration_since(UNIX_EPOCH))
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
             .as_millis() as i64;
 
         candidates.push((path, mtime, size));
@@ -1154,7 +1203,7 @@ fn discover_subtype(root: &Path, subtype: &str, config: &LogDiscoveryConfig) -> 
     // Apply per-subtype scan limits
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap()
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
         .as_millis() as i64;
     let max_age_ms = (config.max_age_days as i64) * 24 * 60 * 60 * 1000;
 
@@ -1215,6 +1264,7 @@ fn discover_subtype(root: &Path, subtype: &str, config: &LogDiscoveryConfig) -> 
 - [ ] Sort by mtime DESC, path ASC (deterministic)
 - [ ] Apply per-subtype scan limits (no starvation)
 - [ ] Skip files outside scan horizon (age, size)
+- [ ] Map SystemTime errors to io::Error (no unwrap/panic in discovery)
 
 **Verification:**
 - Unit test: Discover logs from mock directory (verify ordering)
@@ -1242,11 +1292,14 @@ const RECENTLY_MODIFIED_THRESHOLD: u64 = 2_000;  // 2 seconds in milliseconds
 pub fn safe_read_log(path: &Path) -> io::Result<(Vec<u8>, u64)> {
     let metadata = fs::metadata(path)?;
     let file_size = metadata.len();
-    let mtime_ms = metadata.modified()?
-        .duration_since(UNIX_EPOCH)?
+    let mtime_ms = metadata
+        .modified()
+        .and_then(|t| t.duration_since(UNIX_EPOCH))
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
         .as_millis() as u64;
     let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
         .as_millis() as u64;
 
     let is_recent = now_ms.saturating_sub(mtime_ms) <= RECENTLY_MODIFIED_THRESHOLD;
@@ -1284,6 +1337,7 @@ pub fn safe_read_log(path: &Path) -> io::Result<(Vec<u8>, u64)> {
 - [ ] Conditional tail guard (only if mtime <= threshold)
 - [ ] Truncate to last newline (safe-end)
 - [ ] Return buffer + byte count
+- [ ] Map SystemTime errors to io::Error (no unwrap/panic in safe_read_log)
 
 **Verification:**
 - Unit test: Read stable file (mtime > 2s) → full content
@@ -1303,7 +1357,7 @@ pub fn safe_read_log(path: &Path) -> io::Result<(Vec<u8>, u64)> {
 **Tasks:**
 
 1. **Build log chunking**:
-   - [ ] Parse 3-line header (timestamp, command, cwd)
+   - [ ] Parse build header with tolerant key-prefix scan (timestamp, command, cwd; order not assumed)
    - [ ] Extract error blocks (error: or error[E patterns)
    - [ ] Include up to 5 trailing lines after blank line
    - [ ] Deterministic fallback: Fixed blocks (200 lines)
@@ -1384,13 +1438,20 @@ pub fn build_log_chunk(
     time_start_utc_ms: i64,
     time_end_utc_ms: i64,
     now_utc_ms: u64,  // index-time (not event-time)
-) -> Chunk {
+) -> Result<Chunk, IndexError> {
     let source = SearchSource::Logs;
     let path = path_rel.to_string_lossy().to_string();
 
     let id = generate_log_chunk_id(&source, subtype, &path, byte_start, byte_end);
 
-    Chunk {
+    let byte_start_i64: i64 = byte_start
+        .try_into()
+        .map_err(|_| IndexError::InvalidByteOffset)?;
+    let byte_end_i64: i64 = byte_end
+        .try_into()
+        .map_err(|_| IndexError::InvalidByteOffset)?;
+
+    Ok(Chunk {
         id,
         source,
         workspace: "global".to_string(),
@@ -1405,9 +1466,9 @@ pub fn build_log_chunk(
         time_start_utc_ms: Some(time_start_utc_ms),
         time_end_utc_ms: Some(time_end_utc_ms),
         source_subtype: Some(subtype.to_string()),
-        byte_start: Some(byte_start),
-        byte_end: Some(byte_end),
-    }
+        byte_start: Some(byte_start_i64),
+        byte_end: Some(byte_end_i64),
+    })
 }
 ```
 
@@ -1457,6 +1518,10 @@ pub async fn index_logs() -> Result<usize, IndexError> {
     let mut indexed_count = 0;
 
     let mut skipped_non_utf8 = 0u64;
+    let now_utc_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| IndexError::TimeError)?  // deterministic mapping
+        .as_millis() as u64;
 
     for log in discovered {
         // LOCKED: Use absolute path for I/O, repo-relative path for IDs/metadata
@@ -1479,29 +1544,45 @@ pub async fn index_logs() -> Result<usize, IndexError> {
         }
 
         // Chunk based on subtype (pass byte buffer - UTF-8 already validated)
-        let chunks = match log.subtype.as_str() {
-            "runtime" => chunk_runtime_log(&content),
+        let (chunks, build_header_ts_opt) = match log.subtype.as_str() {
+            "runtime" => (chunk_runtime_log(&content), None),
             "build" => {
-                // Parse header for timestamp (safe to unwrap - UTF-8 validated)
+                // Parse header for timestamp (UTF-8 already validated)
                 let content_str = std::str::from_utf8(&content).unwrap();
-                let header_timestamp = parse_build_header(content_str)
-                    .unwrap_or(log.mtime_ms);
-                chunk_build_log(&content, header_timestamp)
+                let header_timestamp = parse_build_header(content_str);
+                (
+                    chunk_build_log(&content, header_timestamp.unwrap_or(log.mtime_ms)),
+                    header_timestamp,
+                )
             },
             _ => continue,  // Unknown subtype
         };
 
         // Populate metadata and store
+        let filename = Path::new(rel_path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(rel_path);
+
         for chunk in chunks {
-            let chunk_metadata = populate_log_chunk_metadata(
+            let (time_start, time_end) = resolve_log_chunk_times(
+                &log.subtype,
+                &chunk.text,
+                filename,
+                log.mtime_ms,
+                build_header_ts_opt,
+            );
+
+            let chunk_metadata = build_log_chunk(
                 &chunk.text,
                 Path::new(rel_path),
                 &log.subtype,
                 chunk.byte_start,
                 chunk.byte_end,
-                chunk.time_start,
-                chunk.time_end,
-            );
+                time_start,
+                time_end,
+                now_utc_ms,
+            )?;
 
             // Vectorize
             let embedding = vectorize_text(&chunk.text).await?;
@@ -1524,9 +1605,11 @@ pub async fn index_logs() -> Result<usize, IndexError> {
 - [ ] **LOCKED**: Validate UTF-8 after safe-read using `std::str::from_utf8(&buffer)`, skip file if invalid
 - [ ] Skip non-UTF-8 files with deterministic counter increment + debug log message
 - [ ] Handle runtime and build subtypes separately
+- [ ] Use `resolve_log_chunk_times()` to enforce line/header -> filename -> mtime priority
 - [ ] Call vectorizer for each chunk
 - [ ] Store chunk + vector in database (use DB upsert - INSERT OR REPLACE / ON CONFLICT UPDATE based on chunk_id)
 - [ ] **No "already indexed" skip rule**: Rely on deterministic chunk IDs + DB upsert for deduplication
+- [ ] Skip chunks deterministically on byte offset overflow (from `build_log_chunk()` conversion)
 - [ ] Return count of indexed chunks
 
 **Verification:**
@@ -1654,6 +1737,7 @@ After ST-0802 completion:
 - [ ] Sort by mtime DESC, path ASC (deterministic ordering)
 - [ ] Apply per-subtype scan limits (100 files, 100 MB each)
 - [ ] Skip files outside scan horizon (age > 30 days, size > 10 MB)
+- [ ] Map SystemTime errors to io::Error (no unwrap/panic in discovery)
 
 ### **Live-Log Safe Read**
 - [ ] Implement `safe_read_log()` function
@@ -1662,12 +1746,13 @@ After ST-0802 completion:
 - [ ] Use `RECENTLY_MODIFIED_THRESHOLD = 2000` ms constant
 - [ ] Truncate to last newline (safe-end)
 - [ ] Return buffer + byte count
+- [ ] Map SystemTime errors to io::Error (no unwrap/panic in safe_read_log)
 
 ### **Log Chunking**
 - [ ] **CRITICAL**: Implement `build_line_offset_table()` function (byte buffer → line start offsets)
 - [ ] **CRITICAL**: Implement `line_range_to_byte_range()` conversion function
 - [ ] Implement build log chunking (error blocks + fixed-block fallback)
-- [ ] Parse 3-line build header (timestamp, command, cwd)
+- [ ] Parse build header with tolerant key-prefix scan (timestamp, command, cwd; order not assumed)
 - [ ] Find error blocks using line indices (NOT byte offsets yet)
 - [ ] Include up to 5 trailing lines after blank line
 - [ ] Implement runtime log chunking (error blocks + time-window fallback)
@@ -1695,6 +1780,7 @@ After ST-0802 completion:
 - [ ] Set `workspace = "global"` (ALWAYS for logs)
 - [ ] Set `time_start_utc_ms` / `time_end_utc_ms` (event time, not index time)
 - [ ] Set `byte_start` / `byte_end` (file positions)
+- [ ] Convert byte offsets to i64 with checked conversion; on overflow, skip chunk deterministically
 - [ ] Set `start_line = 0` / `end_line = 0` (ALWAYS for logs)
 - [ ] Ensure `CHUNKER_VERSION_LOG` participates in chunk ID generation (version bump forces reindex via new IDs)
 
@@ -1705,9 +1791,11 @@ After ST-0802 completion:
 - [ ] Skip non-UTF-8 files with deterministic counter increment + debug log message
 - [ ] Never use `from_utf8_lossy` (would silently corrupt binary data)
 - [ ] Handle runtime and build subtypes separately
+- [ ] Use `resolve_log_chunk_times()` to enforce line/header -> filename -> mtime priority
 - [ ] Call vectorizer for each chunk
 - [ ] Store chunk + vector in database (use DB upsert - INSERT OR REPLACE / ON CONFLICT UPDATE based on chunk `id`)
 - [ ] **No "already indexed" skip rule**: Rely on deterministic chunk IDs + DB upsert for deduplication
+- [ ] Skip chunks deterministically on byte offset overflow (from `build_log_chunk()` conversion)
 - [ ] Return count of indexed chunks
 
 ### **Testing**
