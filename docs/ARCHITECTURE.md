@@ -11,7 +11,7 @@ Everything TalkOS can do lives in one type, `Assistant`, in `talkos-core/src/cor
 ## The path of a request
 
 1. **A pending question.** "Yes" belongs to whatever was just asked in that window.
-2. **Rules** (`understand.rs`). Plain requests, with typos forgiven, become an `Intent`.
+2. **Rules** (`understand.rs`). Plain requests become an `Intent`. Slips of the finger are repaired first (`slips.rs`), for every part that recognises requests, and only when the repaired sentence is one that is known. What deletes then asks, and names what was understood. "It", "that" and "again" stand for what was done last (`again.rs`).
 3. **Facts** (`learned.rs`). Something the user told Paco.
 4. **Written answers** (`canon`). Who Paco is, what TalkOS does.
 5. **A model picks an action.** Only from a fixed list; it can't invent one.
@@ -40,6 +40,7 @@ For a goal that takes several steps, `work.rs` lets the model propose one comman
 | Settings, found by everyday names, with what they were before | `desktop/preferences.rs`, listed in [SETTINGS.md](SETTINGS.md) |
 | The right page of Ubuntu's Settings for everything else | `desktop/panels.rs` |
 | Windows: list, close, minimize, side by side | `windows.rs` and the desktop extension |
+| Opening apps and files, and seeing that a window comes | `launch.rs` |
 | Apps, files and sites that open together | `setups.rs` |
 | Small everyday asks: lists, timers, units, dates, time elsewhere, tidying, the trash, web search | `everyday.rs` |
 | Old chats brought in from Claude or ChatGPT, and forgotten again | `old_chats.rs` |

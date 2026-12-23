@@ -18,7 +18,7 @@ use crate::core::exec::plan::quote;
 use crate::core::exec::runner::{self, Outcome};
 
 /// How long a window may take. A browser on a cold start needs a while.
-pub(super) const PATIENCE: Duration = Duration::from_secs(12);
+pub(super) const PATIENCE: Duration = Duration::from_secs(20);
 /// Shorter where another way is left to try.
 const FIRST_TRY: Duration = Duration::from_secs(4);
 const BETWEEN_LOOKS: Duration = Duration::from_millis(120);
@@ -146,10 +146,16 @@ impl Assistant {
             false => failed(&outcome),
         };
         if matches!(seen, Seen::NoWindow | Seen::Failed(..)) && before.is_some() {
-            let direct = target.and_then(|target| {
-                let app = self.usual_app_for(target)?;
-                Some((apps::own_command(&app, Some(target))?, app))
-            });
+            let usual = target.and_then(|target| self.usual_app_for(target));
+            if let (Seen::NoWindow, Some(app)) = (&seen, &usual) {
+                // It is there and shows the same as before, or it is slow.
+                // Asking for the page a second time would open it twice.
+                if self.is_running(app) {
+                    let seen = self.wait_for(before.as_deref(), Some(app), None, PATIENCE);
+                    return self.say_how(name, &command, &seen, started);
+                }
+            }
+            let direct = usual.and_then(|app| Some((apps::own_command(&app, target)?, app)));
             if let Some((command, app)) = direct {
                 self.log("WARN", &format!("no window for {name}, trying {}", app.id));
                 let seen = self.start(&app.id, &command, before.as_deref(), Some(&app), PATIENCE);
@@ -254,6 +260,17 @@ impl Assistant {
         }
     }
 
+    fn is_running(&self, app: &App) -> bool {
+        let mut letters = app.program.chars();
+        let Some(first) = letters.next() else {
+            return false;
+        };
+        // Written so that it doesn't find the shell that asks.
+        let pattern = format!("[{first}]{}", letters.as_str());
+        self.look_up(&format!("pgrep -u \"$(id -u)\" -f -- {}", quote(&pattern)))
+            .success()
+    }
+
     /// What the desktop opens a file, folder or address with.
     fn usual_app_for(&self, target: &str) -> Option<App> {
         let kind = match target.split_once(':') {
@@ -302,7 +319,7 @@ impl Assistant {
             Seen::Unknown => Reply::say(format!("Opening {name}.")).stepping_aside(),
             Seen::Window(_) => Reply::say(format!("{capital} is open.")).stepping_aside(),
             Seen::NoWindow => Reply::sorry(format!(
-                "I started {name}, but there's no window for it yet."
+                "{capital} is on its way, but I don't see its window yet."
             )),
             Seen::Failed(code, words) => {
                 let outcome = Outcome {

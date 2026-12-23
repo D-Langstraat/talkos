@@ -30,7 +30,7 @@ open close show hide start stop turn switch make create delete remove find searc
     machine battery disk space storage memory power system error errors command commands \
     failed wrong broken working chat chats conversation conversations private message messages \
     history clear forget remember name learned meaning paste answer everything all key cloud \
-    local voice speak read aloud listen talk remind reminder reminders timer alarm schedule \
+    local voice speak read aloud listen talk reminder remind reminders timer alarm schedule \
     scheduled every today tomorrow tonight yesterday morning evening minute minutes hour hours \
     second seconds day days week month year monday tuesday wednesday thursday friday saturday \
     sunday list lists shopping weather forecast time date from into onto with without this \
@@ -74,6 +74,7 @@ const SHORT: &[(&str, &str)] = &[
     ("ti", "it"),
     ("si", "is"),
     ("teh", "the"),
+    ("gt", "get"),
     ("turnoff", "turn off"),
     ("turnon", "turn on"),
 ];

@@ -7,7 +7,7 @@ term	runs: Terminal
 ternamal	runs: Terminal
 open browser	runs: firefox
 home	runs: home
-this should open home	runs: home	model
+this should open home	runs: home
 downloads	runs: Downloads
 show me my directory	runs: home
 open firefox in incognito mode	runs: --private-window

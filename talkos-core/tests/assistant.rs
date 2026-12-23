@@ -74,12 +74,13 @@ impl Runner for CarefulRunner {
         }
         self.pretended.lock().unwrap().push(command.to_string());
         // A program that starts gets a window, except the one that never does.
-        if command.contains("gio launch") && !command.contains("solitaire") {
+        if command.contains("gio ") && !command.contains("solitaire") {
             let mut windows = self.windows.lock().unwrap();
             if windows.starts_with("([") {
                 let app = command.contains("spotify").then_some("Spotify");
                 let app = app.unwrap_or("Another App");
-                let new = format!("([(uint64 99, '{app}', '{app}', ''), ");
+                let id = 98 + windows.matches("), (").count();
+                let new = format!("([(uint64 {id}, '{app}', '{app}', ''), ");
                 *windows = windows.replacen("([", &new, 1);
             }
         }
@@ -2897,7 +2898,7 @@ fn what_opens_is_seen_to_open() {
     assert_eq!(reply.text, "Spotify is open.");
     assert!(reply.step_aside);
     // Brought to the front, whatever was there.
-    assert!(s.pretended().last().unwrap().ends_with(" 99 show"));
+    assert!(s.pretended().last().unwrap().ends_with(" 98 show"));
     // One that starts and shows nothing isn't open.
     let reply = s.say("open the solitaire");
     if reply.text.contains("Solitaire") || reply.text.contains("started") {

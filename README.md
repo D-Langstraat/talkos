@@ -98,6 +98,7 @@ Tap **Super**, or type `talkos` in any terminal:
 | `what does this window say?` | Asks if it may look, then reads the text in front of you. |
 | `my sister's birthday is May 4` | Paco remembers, and says so. |
 | `import my chats` | Reads a chat export from Claude or ChatGPT in your Downloads, so Paco knows what was said before TalkOS. `forget my old chats` takes it all out again. |
+| `remove it again`, `put it back` | Does or undoes the last thing once more. |
 | `private chat` | A chat that is never written down, and gone when you end it. |
 | `how long do you keep my chats?` | Until you delete them. |
 | `what do you store?` | Every place, with sizes. |

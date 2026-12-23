@@ -90,6 +90,38 @@ pub enum Everyday {
 pub fn reword(text: &str) -> Option<String> {
     let words = words(text);
     let said = words.join(" ");
+    // "Give me a reminder in ten minutes to stretch."
+    for start in [
+        "give me", "set me", "set", "add", "make me", "make", "create", "i need", "i want",
+    ] {
+        let rest = said
+            .strip_prefix(start)
+            .and_then(|rest| rest.strip_prefix(" a reminder "));
+        if let Some(rest) = rest {
+            // Names keep their capitals.
+            let low = text.to_lowercase();
+            let own = low.find(" a reminder ").and_then(|at| text.get(at + 12..));
+            return Some(format!("remind me {}", own.unwrap_or(rest)));
+        }
+    }
+    // "This should open home" is said when it didn't.
+    for start in ["this should ", "that should ", "it should ", "you should "] {
+        let rest = said.strip_prefix(start);
+        if let Some(rest) = rest.filter(|rest| rest.starts_with("open ")) {
+            return Some(rest.to_string());
+        }
+    }
+    // "Tell me what windows are open" asks what windows are open.
+    for start in ["show me ", "tell me ", "can you tell me ", "do you know "] {
+        let Some(rest) = said.strip_prefix(start) else {
+            continue;
+        };
+        let asks = ["what", "what's", "which", "where", "when", "how", "who"];
+        let first = rest.split(' ').next().unwrap_or_default();
+        if asks.contains(&first) && super::understand::exactly(rest).is_some() {
+            return Some(rest.to_string());
+        }
+    }
     let same = |all: &[&str]| all.contains(&said.as_str());
     let plain = |s: &str| Some(s.to_string());
     if same(&[
