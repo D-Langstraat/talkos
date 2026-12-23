@@ -81,7 +81,7 @@ impl EspeakTtsBackend {
     ///   pitch - Pitch adjustment (0-99, 50 is neutral)
     ///
     /// Example:
-    /// ```
+    /// ```ignore
     /// let tts = EspeakTtsBackend::with_settings("en-gb", 160, 55);
     /// ```
     pub fn with_settings(voice: &str, speed: u32, pitch: u32) -> Self {

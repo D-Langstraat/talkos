@@ -102,14 +102,12 @@ fn walk_recursive(root: &Path, out: &mut Vec<Value>, visited: &mut HashSet<Strin
         Err(_) => return,
     };
 
-    for entry_res in read {
-        if let Ok(entry) = entry_res {
-            let path = entry.path();
-            out.push(entry_metadata(&path));
+    for entry in read.flatten() {
+        let path = entry.path();
+        out.push(entry_metadata(&path));
 
-            if path.is_dir() {
-                walk_recursive(&path, out, visited);
-            }
+        if path.is_dir() {
+            walk_recursive(&path, out, visited);
         }
     }
 }
@@ -165,10 +163,8 @@ impl SkillBackend for ListDirSkill {
                 }
             };
 
-            for entry_res in read {
-                if let Ok(entry) = entry_res {
-                    entries.push(entry_metadata(&entry.path()));
-                }
+            for entry in read.flatten() {
+                entries.push(entry_metadata(&entry.path()));
             }
         }
 

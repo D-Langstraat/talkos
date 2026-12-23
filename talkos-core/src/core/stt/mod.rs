@@ -118,6 +118,12 @@ pub struct StubSTTBackend {
     active: std::sync::atomic::AtomicBool,
 }
 
+impl Default for StubSTTBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl StubSTTBackend {
     pub fn new() -> Self {
         Self {

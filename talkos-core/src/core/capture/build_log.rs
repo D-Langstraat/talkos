@@ -16,7 +16,6 @@
 use super::{create_build_log_path, ensure_capture_dirs};
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
-use std::path::PathBuf;
 use std::sync::Mutex;
 
 /// Build log capture for tool process output
@@ -28,7 +27,7 @@ impl BuildLogCapture {
     /// Create new build log capture and write header.
     ///
     /// Creates build log file and writes canonical 4-line header:
-    /// ```
+    /// ```text
     /// Build started: [YYYY-MM-DD HH:MM:SS] UTC
     /// Command: {full_command_line}
     /// Working directory: {cwd}

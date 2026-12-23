@@ -42,6 +42,12 @@ pub struct SkillRegistry {
     skills: HashMap<String, Arc<dyn SkillBackend>>,
 }
 
+impl Default for SkillRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SkillRegistry {
     // ------------------------------------------------------------------------
     // Create an empty registry

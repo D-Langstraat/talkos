@@ -30,9 +30,6 @@ use crate::interprocess_communication::messages::SearchSource;
 /// Current schema version
 const CURRENT_SCHEMA_VERSION: u32 = 5;
 
-/// Chunker version constant for deterministic IDs (backward compat, use CHUNKER_VERSION_LINE)
-const CHUNKER_VERSION: &str = "mvp_line_v1";
-
 // ============================================================================
 // Chunker Version Constants
 // ============================================================================
@@ -42,9 +39,6 @@ pub const CHUNKER_VERSION_LINE: &str = "mvp_line_v1";
 
 /// Chunker version for AST-based chunks (Tree-sitter)
 pub const CHUNKER_VERSION_AST: &str = "mvp_ast_v1";
-
-/// Vector version constant
-const VECTOR_VERSION: u32 = 1;
 
 /// Database filename
 const DB_FILENAME: &str = "semantic_search.sqlite";
@@ -208,65 +202,6 @@ fn ensure_schema(conn: &Connection) -> Result<(), DatabaseError> {
     }
 }
 
-/// Create schema version 1.
-fn create_schema_v1(conn: &Connection) -> Result<(), DatabaseError> {
-    conn.execute_batch(
-        r#"
-        -- Chunks table: stores code/documentation chunks
-        CREATE TABLE IF NOT EXISTS chunks (
-            id TEXT PRIMARY KEY,
-            source TEXT NOT NULL,
-            workspace TEXT NOT NULL,
-            path TEXT NOT NULL,
-            start_line INTEGER NOT NULL,
-            end_line INTEGER NOT NULL,
-            text TEXT NOT NULL,
-            updated_at INTEGER NOT NULL,
-            UNIQUE(source, workspace, path, start_line, end_line)
-        );
-
-        -- Vectors table: stores embeddings for chunks
-        CREATE TABLE IF NOT EXISTS vectors (
-            chunk_id TEXT NOT NULL,
-            dims INTEGER NOT NULL,
-            vector BLOB NOT NULL,
-            version INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL,
-            PRIMARY KEY (chunk_id, version),
-            FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
-        );
-
-        -- Meta table: stores metadata about the index
-        CREATE TABLE IF NOT EXISTS meta (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );
-
-        -- Indexes for performance
-        CREATE INDEX IF NOT EXISTS idx_chunks_workspace_path
-        ON chunks(workspace, path);
-
-        CREATE INDEX IF NOT EXISTS idx_chunks_source
-        ON chunks(source);
-
-        CREATE INDEX IF NOT EXISTS idx_vectors_version
-        ON vectors(version);
-
-        -- Set schema version
-        PRAGMA user_version = 1;
-
-        -- Insert initial metadata
-        INSERT OR IGNORE INTO meta (key, value) VALUES
-            ('schema_version', '1'),
-            ('chunker_version', 'mvp_line_v1'),
-            ('vector_version', '1');
-        "#,
-    )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to create schema: {}", e)))?;
-
-    Ok(())
-}
-
 /// Migrate schema from version 1 to version 2.
 ///
 /// Adds the files table for tracking file metadata (mtime-based incremental reindex).
@@ -292,37 +227,6 @@ fn migrate_v1_to_v2(conn: &Connection) -> Result<(), DatabaseError> {
         "#,
     )
     .map_err(|e| DatabaseError::SqlFailed(format!("Failed to migrate to v2: {}", e)))?;
-
-    Ok(())
-}
-
-/// Create schema version 2 (includes files table from the start).
-fn create_schema_v2(conn: &Connection) -> Result<(), DatabaseError> {
-    // First create v1 schema
-    create_schema_v1(conn)?;
-
-    // Then add v2 additions
-    conn.execute_batch(
-        r#"
-        -- Files table: tracks file metadata for incremental reindexing
-        CREATE TABLE IF NOT EXISTS files (
-            source TEXT NOT NULL,
-            workspace TEXT NOT NULL,
-            path TEXT NOT NULL,
-            mtime_ns INTEGER NOT NULL,
-            size_bytes INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL,
-            PRIMARY KEY (source, workspace, path)
-        );
-
-        -- Index for path lookups
-        CREATE INDEX IF NOT EXISTS idx_files_path ON files(path);
-
-        -- Set schema version
-        PRAGMA user_version = 2;
-        "#,
-    )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to create v2 schema: {}", e)))?;
 
     Ok(())
 }
@@ -399,109 +303,6 @@ fn migrate_v3_to_v4(conn: &Connection) -> Result<(), DatabaseError> {
     })?;
 
     println!("✅ Schema v4 migration complete");
-    Ok(())
-}
-
-/// Create schema version 3 (includes files table and symbol metadata columns from the start).
-fn create_schema_v3(conn: &Connection) -> Result<(), DatabaseError> {
-    // First create v1 schema
-    create_schema_v1(conn)?;
-
-    // Then add v2 additions (files table)
-    conn.execute_batch(
-        r#"
-        -- Files table: tracks file metadata for incremental reindexing
-        CREATE TABLE IF NOT EXISTS files (
-            source TEXT NOT NULL,
-            workspace TEXT NOT NULL,
-            path TEXT NOT NULL,
-            mtime_ns INTEGER NOT NULL,
-            size_bytes INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL,
-            PRIMARY KEY (source, workspace, path)
-        );
-
-        -- Index for path lookups
-        CREATE INDEX IF NOT EXISTS idx_files_path ON files(path);
-        "#,
-    )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to create v2 additions: {}", e)))?;
-
-    // Then add v3 additions (symbol metadata columns)
-    conn.execute_batch(
-        r#"
-        -- Add symbol metadata columns to chunks table (nullable for backward compatibility)
-        ALTER TABLE chunks ADD COLUMN symbol_kind TEXT;
-        ALTER TABLE chunks ADD COLUMN symbol_name TEXT;
-        ALTER TABLE chunks ADD COLUMN module_path TEXT;
-
-        -- Set schema version
-        PRAGMA user_version = 3;
-
-        -- Update meta table to reflect new schema version
-        UPDATE meta SET value = '3' WHERE key = 'schema_version';
-        "#,
-    )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to create v3 schema: {}", e)))?;
-
-    Ok(())
-}
-
-/// Create schema version 4 (includes files table, symbol metadata columns, and log/history metadata columns from the start).
-fn create_schema_v4(conn: &Connection) -> Result<(), DatabaseError> {
-    // First create v1 schema
-    create_schema_v1(conn)?;
-
-    // Then add v2 additions (files table)
-    conn.execute_batch(
-        r#"
-        -- Files table: tracks file metadata for incremental reindexing
-        CREATE TABLE IF NOT EXISTS files (
-            source TEXT NOT NULL,
-            workspace TEXT NOT NULL,
-            path TEXT NOT NULL,
-            mtime_ns INTEGER NOT NULL,
-            size_bytes INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL,
-            PRIMARY KEY (source, workspace, path)
-        );
-
-        -- Index for path lookups
-        CREATE INDEX IF NOT EXISTS idx_files_path ON files(path);
-        "#,
-    )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to create v2 additions: {}", e)))?;
-
-    // Then add v3 additions (symbol metadata columns)
-    conn.execute_batch(
-        r#"
-        -- Add symbol metadata columns to chunks table (nullable for backward compatibility)
-        ALTER TABLE chunks ADD COLUMN symbol_kind TEXT;
-        ALTER TABLE chunks ADD COLUMN symbol_name TEXT;
-        ALTER TABLE chunks ADD COLUMN module_path TEXT;
-        "#,
-    )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to create v3 additions: {}", e)))?;
-
-    // Then add v4 additions (log/history metadata columns)
-    conn.execute_batch(
-        r#"
-        -- Add log/history metadata columns to chunks table (nullable for backward compatibility)
-        ALTER TABLE chunks ADD COLUMN time_start_utc_ms INTEGER;
-        ALTER TABLE chunks ADD COLUMN time_end_utc_ms INTEGER;
-        ALTER TABLE chunks ADD COLUMN source_subtype TEXT;
-        ALTER TABLE chunks ADD COLUMN byte_start INTEGER;
-        ALTER TABLE chunks ADD COLUMN byte_end INTEGER;
-
-        -- Set schema version
-        PRAGMA user_version = 4;
-
-        -- Update meta table to reflect new schema version
-        UPDATE meta SET value = '4' WHERE key = 'schema_version';
-        "#,
-    )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to create v4 schema: {}", e)))?;
-
     Ok(())
 }
 
@@ -720,6 +521,7 @@ pub fn generate_chunk_id(
 /// Insert a chunk into the database.
 ///
 /// Takes pre-computed chunk ID and optional symbol metadata.
+#[allow(clippy::too_many_arguments)]
 pub fn insert_chunk(
     conn: &Connection,
     chunk_id: &str, // Pre-computed by chunker
@@ -1001,8 +803,6 @@ pub fn fetch_candidates(
     scope: &crate::interprocess_communication::messages::SearchScope,
     vector_version: u32,
 ) -> Result<(Vec<CandidateRow>, u32), DatabaseError> {
-    use crate::interprocess_communication::messages::SearchSource;
-
     // Build SQL query incrementally
     let mut sql = String::from(
         r#"
@@ -1017,7 +817,7 @@ pub fn fetch_candidates(
     let mut param_idx = 2;
 
     // Add workspace filter if present
-    if let Some(ref workspace) = scope.workspace {
+    if scope.workspace.is_some() {
         sql.push_str(&format!(" AND c.workspace = ?{}", param_idx));
         param_idx += 1;
     }
@@ -1068,8 +868,7 @@ pub fn fetch_candidates(
             // Heuristic: if the last segment contains a '.', treat it as a file and do NOT append '/'
             let last_segment = normalized
                 .split('/')
-                .filter(|s| !s.is_empty())
-                .last()
+                .rfind(|s| !s.is_empty())
                 .unwrap_or(&normalized);
             if !last_segment.contains('.') {
                 normalized.push('/');
@@ -1109,11 +908,10 @@ pub fn fetch_candidates(
     };
 
     // ST-0804: Add time filtering for logs/history when since: is active
-    if let Some(min_time) = scope.min_time_utc_ms {
+    if scope.min_time_utc_ms.is_some() {
         // Filter Logs/History rows by event time (overlap semantics)
         // Leaves Code/Docs rows unaffected
         sql.push_str(&format!(" AND (c.source NOT IN ('logs', 'history') OR (c.time_start_utc_ms IS NOT NULL AND c.time_end_utc_ms IS NOT NULL AND c.time_end_utc_ms >= ?{}))", param_idx));
-        param_idx += 1;
     }
 
     // Add deterministic ordering
@@ -1431,11 +1229,11 @@ pub struct CandidateRow {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use std::fs;
+
     use std::path::Path;
-    use std::sync::{Arc, Barrier};
+
     use std::thread;
-    use std::time::Duration;
+
     use tempfile::TempDir;
 
     // Global lock for test environment variable access

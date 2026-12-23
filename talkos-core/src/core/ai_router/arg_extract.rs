@@ -250,13 +250,7 @@ fn compute_confidence(base: f32, arg_count: usize, strong_pattern: bool) -> f32 
     if strong_pattern {
         score += 0.15;
     }
-    if score > 1.0 {
-        score = 1.0;
-    }
-    if score < 0.0 {
-        score = 0.0;
-    }
-    score
+    score.clamp(0.0, 1.0)
 }
 
 // ----------------------------------------------------------------------------
@@ -550,7 +544,7 @@ pub fn extract_args(skill_id: &str, user_text: &str) -> ArgExtractionResult {
             extract_zero_arg_system()
         }
 
-        _ => extract_generic(&spec.id, user_text, spec),
+        _ => extract_generic(spec.id, user_text, spec),
     };
 
     ArgExtractionResult { args, confidence }

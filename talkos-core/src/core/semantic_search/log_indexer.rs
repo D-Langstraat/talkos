@@ -71,6 +71,7 @@ pub fn generate_log_chunk_id(
 ///
 /// CRITICAL: The `id` field is the PRIMARY IDENTITY for chunks.
 /// It is deterministic (same byte range → same ID) and stable across re-indexing.
+#[allow(clippy::too_many_arguments)]
 pub fn build_log_chunk(
     chunk_text: &str,
     path_rel: &Path, // MUST be repo-relative (".talkos/<path>")

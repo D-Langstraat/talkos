@@ -130,7 +130,7 @@ pub fn make_history_chunk_record(
 /// LOCKED: Missing file is not an error (returns Ok(0)).
 pub fn index_history() -> Result<usize, IndexError> {
     // Open database
-    let mut conn = database::open_database().map_err(|e| IndexError::Database(e.to_string()))?;
+    let conn = database::open_database().map_err(|e| IndexError::Database(e.to_string()))?;
 
     // Check if history file exists
     if !history_exists() {
@@ -140,7 +140,7 @@ pub fn index_history() -> Result<usize, IndexError> {
 
     // Get absolute path for I/O
     let abs_path = history_path_abs();
-    let rel_path = history_path_rel();
+    let _rel_path = history_path_rel();
 
     // Get current time for safe-read and index-time
     let now_utc_ms = SystemTime::now()

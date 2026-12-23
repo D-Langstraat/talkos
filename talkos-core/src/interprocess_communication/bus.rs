@@ -110,6 +110,12 @@ pub struct IpcBus {
     pub semantic_search: Arc<SemanticSearchService>,
 }
 
+impl Default for IpcBus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl IpcBus {
     /// Construct a new IPC bus instance.
     ///
@@ -715,11 +721,11 @@ mod tests {
                 // If we have results, verify they have required fields
                 if !results.is_empty() {
                     assert!(
-                        results[0].snippet.len() > 0,
+                        !results[0].snippet.is_empty(),
                         "First result should have non-empty snippet"
                     );
                     assert!(
-                        results[0].path.len() > 0,
+                        !results[0].path.is_empty(),
                         "First result should have non-empty path"
                     );
                 }
@@ -765,7 +771,7 @@ mod tests {
                 // Results should be empty (or at least not crash)
                 // Empty results are acceptable when index doesn't exist
                 assert!(
-                    results.len() == 0 || results.iter().all(|r| r.snippet.len() > 0),
+                    results.is_empty() || results.iter().all(|r| !r.snippet.is_empty()),
                     "Results should be empty or valid"
                 );
             }
@@ -892,7 +898,6 @@ mod tests {
         match response {
             IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults {
                 request_id: resp_request_id,
-                results,
                 ..
             }) => {
                 assert_eq!(resp_request_id, request_id, "request_id should match");
@@ -1262,7 +1267,7 @@ mod tests {
         let index_duration_ms = index_start.elapsed().as_millis() as u64;
 
         // Assert indexing succeeded
-        let (files_indexed, chunks_written, vectors_written) = match index_result {
+        let (_files_indexed, _chunks_written, _vectors_written) = match index_result {
             Ok(summary) => {
                 assert!(
                     summary.files_processed > 0,

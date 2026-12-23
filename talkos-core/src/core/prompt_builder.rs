@@ -113,7 +113,7 @@ impl<'a> PromptBuilder<'a> {
             "- Proactivity: {}/5\n",
             self.settings.effective_proactivity(self.character)
         ));
-        layer.push_str("\n");
+        layer.push('\n');
 
         // Mode flags
         if self.settings.no_jokes || self.settings.serious_mode {
@@ -126,7 +126,7 @@ impl<'a> PromptBuilder<'a> {
                     "- **SERIOUS MODE**: Minimize personality, maximize professionalism\n",
                 );
             }
-            layer.push_str("\n");
+            layer.push('\n');
         }
 
         // Temporary instructions
@@ -148,7 +148,7 @@ impl<'a> PromptBuilder<'a> {
     /// Uses the same ~4 chars/token heuristic as ConversationHistory.
     pub fn estimate_tokens(&self) -> usize {
         let prompt = self.build();
-        (prompt.len() + 3) / 4
+        prompt.len().div_ceil(4)
     }
 }
 

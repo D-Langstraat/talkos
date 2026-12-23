@@ -59,7 +59,7 @@ impl VoiceRouter {
     ///   cloud_backend - Cloud TTS (OpenAI), optional if API key missing
     ///
     /// Example:
-    /// ```
+    /// ```ignore
     /// let config = VoiceConfig::from_env();
     /// let local = Arc::new(PiperTtsBackend::new(...));
     /// let cloud = if config.is_cloud_available() {

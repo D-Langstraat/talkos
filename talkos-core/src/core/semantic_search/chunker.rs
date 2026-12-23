@@ -543,8 +543,7 @@ mod tests {
             1000000,
         );
 
-        let chunks = chunk_file(&file_to_index).expect("Chunking should succeed");
-        // Should still produce chunks, but empty chunks are skipped
-        assert!(chunks.len() >= 0, "Should handle empty chunks gracefully");
+        // Must not fail on a file that is mostly blank.
+        chunk_file(&file_to_index).expect("Chunking should succeed");
     }
 }

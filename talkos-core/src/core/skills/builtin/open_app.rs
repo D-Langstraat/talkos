@@ -323,9 +323,7 @@ impl OpenAppSkill {
             "photo manager" | "shotwell" | "gallery" => {
                 Some(AppLaunchInfo::new("shotwell".to_string()))
             }
-            "video player" | "videos" | "media player" => {
-                Some(AppLaunchInfo::new("totem".to_string()))
-            }
+            "video player" | "media player" => Some(AppLaunchInfo::new("totem".to_string())),
 
             // Communication
             "email" | "mail" | "thunderbird" => Some(AppLaunchInfo::new("thunderbird".to_string())),
@@ -340,7 +338,7 @@ impl OpenAppSkill {
             "writer" | "word processor" | "document editor" => {
                 Some(AppLaunchInfo::new("libreoffice".to_string()))
             }
-            "calc" | "spreadsheet" | "excel" => Some(AppLaunchInfo::new("localc".to_string())),
+            "spreadsheet" | "excel" => Some(AppLaunchInfo::new("localc".to_string())),
             "impress" | "presentation" | "slides" => {
                 Some(AppLaunchInfo::new("loimpress".to_string()))
             }

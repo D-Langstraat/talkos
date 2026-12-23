@@ -112,6 +112,7 @@ pub trait VoiceInputBackend {
 //   - Router and shell testing
 //   - CI pipelines without audio drivers
 //
+#[derive(Default)]
 pub struct StubVoiceInputBackend {
     active: std::sync::atomic::AtomicBool,
 }

@@ -217,22 +217,19 @@ pub fn verify_deterministic_reindex() -> Result<(), String> {
     Ok(())
 }
 
-/// Fetch chunk fingerprint for determinism checks
-///
-/// Returns: Vec<(id, path, start_line, end_line, symbol_kind, symbol_name, module_path)>
-/// Ordered by id for consistent comparison.
-fn fetch_chunk_fingerprint() -> Result<
-    Vec<(
-        String,
-        String,
-        u32,
-        u32,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    )>,
+/// (id, path, start_line, end_line, symbol_kind, symbol_name, module_path)
+type ChunkFingerprint = (
     String,
-> {
+    String,
+    u32,
+    u32,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+/// Fetch chunk fingerprints for determinism checks, ordered by id.
+fn fetch_chunk_fingerprint() -> Result<Vec<ChunkFingerprint>, String> {
     let conn = database::open_database().map_err(|e| format!("Failed to open database: {}", e))?;
 
     let mut stmt = conn

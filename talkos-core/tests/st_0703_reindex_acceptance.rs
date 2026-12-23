@@ -80,7 +80,7 @@ fn st_0703_acceptance_top3_exact_path() {
     );
 
     // DB-level check: ensure most Rust chunks have symbol metadata (AST chunking landed)
-    let mut conn = database::open_database().expect("failed to open semantic search DB");
+    let conn = database::open_database().expect("failed to open semantic search DB");
     let total_rs: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM chunks WHERE source = 'code' AND path LIKE '%.rs'",

@@ -171,7 +171,7 @@ pub fn serialize_f32_le(v: &[f32]) -> Vec<u8> {
 /// # Returns
 /// Vector of f32 values, or error if bytes length is not a multiple of 4
 pub fn deserialize_f32_le(bytes: &[u8]) -> Result<Vec<f32>, String> {
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err(format!(
             "Byte length {} is not a multiple of 4 (f32 size)",
             bytes.len()
@@ -301,7 +301,7 @@ mod tests {
         let similarity = cosine(&vec1, &vec2);
 
         // Should be between -1 and 1
-        assert!(similarity >= -1.0 && similarity <= 1.0);
+        assert!((-1.0..=1.0).contains(&similarity));
     }
 
     #[test]

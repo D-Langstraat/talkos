@@ -16,7 +16,6 @@
 use super::{create_session_log_path, ensure_capture_dirs};
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 /// Runtime log capture for session events

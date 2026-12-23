@@ -23,8 +23,9 @@ use std::env;
 /// - Local: Always use local Piper TTS (offline, private, no cost)
 /// - Cloud: Always use cloud TTS API (low latency, high quality, requires network)
 /// - Auto: Use cloud when available, fallback to local on error/offline
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VoiceMode {
+    #[default]
     Local,
     Cloud,
     Auto,
@@ -32,19 +33,13 @@ pub enum VoiceMode {
 
 impl VoiceMode {
     /// Parse mode from string (case-insensitive).
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
             "local" => Some(VoiceMode::Local),
             "cloud" => Some(VoiceMode::Cloud),
             "auto" => Some(VoiceMode::Auto),
             _ => None,
         }
-    }
-}
-
-impl Default for VoiceMode {
-    fn default() -> Self {
-        VoiceMode::Local // Privacy-first default
     }
 }
 
@@ -92,7 +87,7 @@ impl VoiceConfig {
         // Parse mode
         let mode = env::var("TALKOS_VOICE_MODE")
             .ok()
-            .and_then(|s| VoiceMode::from_str(&s))
+            .and_then(|s| VoiceMode::parse(&s))
             .unwrap_or_default();
 
         // Parse privacy flag

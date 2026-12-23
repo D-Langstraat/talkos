@@ -73,6 +73,9 @@ impl CpalAudioBackend {
             config,
             host,
             device: Arc::new(Mutex::new(None)),
+            // cpal streams must stay on the thread that made them; this one
+            // never leaves the backend.
+            #[allow(clippy::arc_with_non_send_sync)]
             stream: Arc::new(Mutex::new(None)),
             is_capturing: Arc::new(Mutex::new(false)),
             audio_buffer: Arc::new(Mutex::new(Vec::new())),
@@ -133,7 +136,7 @@ impl VoiceInputBackend for CpalAudioBackend {
         let device = self.get_input_device()?;
 
         // Get supported config
-        let mut supported_configs: Vec<_> = device
+        let supported_configs: Vec<_> = device
             .supported_input_configs()
             .map_err(|e| VoiceInputError::HardwareFailure(e.to_string()))?
             .collect();
@@ -195,23 +198,6 @@ impl VoiceInputBackend for CpalAudioBackend {
                 device.build_input_stream(
                     &stream_config,
                     move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                        // Debug: log sample range for first few callbacks
-                        static mut CALLBACK_COUNT: usize = 0;
-                        unsafe {
-                            if CALLBACK_COUNT < 3 {
-                                let min = data.iter().fold(f32::INFINITY, |a, &b| a.min(b));
-                                let max = data.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
-                                eprintln!(
-                                    "[AUDIO DEBUG] Callback {}: {} samples, range [{:.6}, {:.6}]",
-                                    CALLBACK_COUNT,
-                                    data.len(),
-                                    min,
-                                    max
-                                );
-                                CALLBACK_COUNT += 1;
-                            }
-                        }
-
                         let normalized = Self::normalize_f32(data);
 
                         // Add to buffer

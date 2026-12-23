@@ -59,8 +59,7 @@ fn truncate_utf8_safe(s: &str, max_bytes: usize) -> &str {
 fn normalize_command(command: &str) -> String {
     command
         .replace("\r\n", NORMALIZED_FIELD_NEWLINE_REPLACEMENT)
-        .replace('\n', NORMALIZED_FIELD_NEWLINE_REPLACEMENT)
-        .replace('\r', NORMALIZED_FIELD_NEWLINE_REPLACEMENT)
+        .replace(['\n', '\r'], NORMALIZED_FIELD_NEWLINE_REPLACEMENT)
 }
 
 /// Normalize output snippet: apply byte cap, then replace newlines.
@@ -75,8 +74,7 @@ fn normalize_output_snippet(output_snippet: &str) -> String {
     // Step 2: Replace newlines with literal \\n
     truncated
         .replace("\r\n", NORMALIZED_FIELD_NEWLINE_REPLACEMENT)
-        .replace('\n', NORMALIZED_FIELD_NEWLINE_REPLACEMENT)
-        .replace('\r', NORMALIZED_FIELD_NEWLINE_REPLACEMENT)
+        .replace(['\n', '\r'], NORMALIZED_FIELD_NEWLINE_REPLACEMENT)
 }
 
 /// Build normalized chunk text (3 lines exactly).
@@ -95,8 +93,8 @@ fn build_normalized_text(
 ) -> String {
     let cmd_normalized = normalize_command(command);
     let out_normalized = output_snippet
-        .map(|s| normalize_output_snippet(s))
-        .unwrap_or_else(String::new);
+        .map(normalize_output_snippet)
+        .unwrap_or_default();
 
     format!(
         "ts_utc_ms={}\ncmd={}\nout={}",

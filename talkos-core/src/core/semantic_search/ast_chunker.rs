@@ -19,7 +19,6 @@
 use crate::core::semantic_search::chunker::Chunk;
 use crate::core::semantic_search::database;
 use crate::core::semantic_search::indexer::FileToIndex;
-use crate::interprocess_communication::messages::SearchSource;
 use tree_sitter::{Language, Parser, Query, QueryCursor};
 use tree_sitter_rust;
 
@@ -284,6 +283,7 @@ pub fn chunk_rust_ast(file: &FileToIndex, content: &str) -> Result<Vec<Chunk>, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interprocess_communication::messages::SearchSource;
     use std::io::Write;
     use tempfile::NamedTempFile;
 

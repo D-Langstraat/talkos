@@ -22,7 +22,7 @@ use std::sync::{
     Arc,
 };
 use std::thread;
-use talkos_core::core::tts::{TtsBackend, TtsError, VoiceRouter};
+use talkos_core::core::tts::{TtsBackend, VoiceRouter};
 
 // ----------------------------------------------------------------------------
 // SpeechCommand: Messages sent to the worker thread

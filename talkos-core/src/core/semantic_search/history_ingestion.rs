@@ -16,7 +16,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 const RECENTLY_MODIFIED_THRESHOLD_MS: u64 = 2_000; // 2 seconds in milliseconds
 const HISTORY_MAX_BYTES: u64 = 8_388_608; // 8 MB hard cap

@@ -153,8 +153,10 @@ impl WhisperSTTBackend {
             format!("ggml-{}.bin", model_size)
         };
 
-        let mut config = WhisperConfig::default();
-        config.model_path = repo_root().join(format!("models/whisper/{}", model_name));
+        let config = WhisperConfig {
+            model_path: repo_root().join(format!("models/whisper/{}", model_name)),
+            ..WhisperConfig::default()
+        };
 
         Ok(Self::new(config))
     }
@@ -408,7 +410,7 @@ impl SpeechToTextBackend for WhisperSTTBackend {
         // CPAL provides interleaved stereo samples (L, R, L, R, ...)
         // If we have an even number of samples and the frame size suggests stereo,
         // convert to mono by averaging left and right channels
-        let mono_samples = if frame.samples.len() % 2 == 0 && frame.samples.len() >= 2 {
+        let mono_samples = if frame.samples.len().is_multiple_of(2) && frame.samples.len() >= 2 {
             // For stereo at 48kHz: 1440 samples = 720 samples per channel
             // This is a reasonable heuristic - if we have an even number of samples
             // and it's a substantial frame, assume it's interleaved stereo

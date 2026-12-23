@@ -18,6 +18,12 @@
 
 pub struct PolicyManager;
 
+impl Default for PolicyManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PolicyManager {
     // Constructor - creates a new PolicyManager instance.
     // Later this will initialize policy state, user config, etc.

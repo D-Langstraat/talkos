@@ -168,6 +168,12 @@ pub struct PruneInfo {
     tier_created: Option<u8>, // NEW: Track which tier was created
 }
 
+impl Default for ConversationHistory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ConversationHistory {
     pub fn new() -> Self {
         Self::with_config(ConversationConfig::default())
@@ -186,7 +192,7 @@ impl ConversationHistory {
     fn estimate_tokens(text: &str) -> usize {
         // Using 4 chars/token is conservative and works well for English
         // For more accuracy, could integrate tiktoken-rs in the future
-        (text.len() + 3) / 4 // Round up division
+        text.len().div_ceil(4) // Round up division
     }
 
     /// Get total token count of entire conversation
@@ -477,6 +483,7 @@ impl ConversationHistory {
     }
 
     /// Create a single-tier (tier-1) summary
+    #[allow(clippy::too_many_arguments)]
     fn create_single_tier_summary(
         &self,
         pruned_messages: &mut Vec<Message>,
@@ -543,6 +550,7 @@ impl ConversationHistory {
     }
 
     /// Create a multi-tier (tier 2+) summary
+    #[allow(clippy::too_many_arguments)]
     fn create_multi_tier_summary(
         &self,
         pruned_messages: &mut Vec<Message>,
@@ -762,11 +770,7 @@ impl ConversationHistory {
     pub fn get_info(&self) -> HistoryInfo {
         let total_tokens = self.token_count();
         let max_tokens = self.config.max_context_tokens;
-        let usage_percent = if max_tokens > 0 {
-            (total_tokens * 100) / max_tokens
-        } else {
-            0
-        };
+        let usage_percent = (total_tokens * 100).checked_div(max_tokens).unwrap_or(0);
 
         HistoryInfo {
             message_count: self.messages.len(),
@@ -807,7 +811,7 @@ impl ConversationHistory {
         let token_count = Self::estimate_tokens(role) + Self::estimate_tokens(message) + 4;
 
         memory
-            .add_conversation_message(conversation_id, role, message, token_count as usize)
+            .add_conversation_message(conversation_id, role, message, token_count)
             .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
     }
 }
@@ -861,54 +865,6 @@ pub struct IndexStats {
     pub chunks_created: usize,
     pub build_time_ms: u64,
     pub last_updated: String,
-}
-
-/// Check if search index exists
-///
-/// M1 Implementation: Returns false (placeholder), unless TALKOS_MOCK_INDEX=1
-/// Future: Check for index file in .talkos/search-index/
-fn search_index_exists() -> bool {
-    // TODO(M1): Implement actual index existence check
-    // M1 Testing: Allow mock index for testing
-    if std::env::var("TALKOS_MOCK_INDEX").unwrap_or_default() == "1" {
-        return true;
-    }
-    // For now, return false to trigger the friendly prompt
-    false
-}
-
-/// Perform semantic search
-///
-/// M1 Implementation: Returns mock results for testing if query contains "mock"
-/// Future: Use embeddings + similarity search
-fn perform_semantic_search(query: &str) -> Result<Vec<LocalSearchResult>, SearchError> {
-    // TODO(M1): Implement actual semantic search
-    log_debug(&format!("Search query: {}", query));
-
-    // M1 Testing: Return mock results if query contains "mock"
-    if query.contains("mock") {
-        return Ok(vec![
-            LocalSearchResult {
-                file_path: "talkos-shell/src/main.rs".to_string(),
-                start_line: 100,
-                end_line: 110,
-                snippet: "// Example code snippet for testing\nfn main() {\n    println!(\"Hello, TalkOS!\");\n}".to_string(),
-                relevance: 0.95,
-                search_time_ms: 42,
-            },
-            LocalSearchResult {
-                file_path: "talkos-core/src/core/ai_router/inference_router.rs".to_string(),
-                start_line: 234,
-                end_line: 245,
-                snippet: "// TTS routing logic\npub fn route_tts_request(&self, text: &str) -> RouteResult {\n    // Implementation here\n}".to_string(),
-                relevance: 0.87,
-                search_time_ms: 42,
-            },
-        ]);
-    }
-
-    // For now, return empty results to test the "no results" flow
-    Ok(vec![])
 }
 
 /// Parsed search query with optional scope filter (ST-0601, ST-0602, ST-0603)
@@ -969,8 +925,8 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
         let mut since_token_idx: Option<usize> = None;
 
         for (idx, token) in tokens.iter().enumerate() {
-            if token.starts_with("since:") {
-                let spec = &token[6..]; // "since:" is 6 chars
+            if let Some(spec) = token.strip_prefix("since:") {
+                // "since:" is 6 chars
 
                 // Parse the spec
                 let utc_ms = if spec == "today" {
@@ -1091,9 +1047,9 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
             return Err("empty search query".to_string());
         }
 
-        if candidate.starts_with('"') {
-            if let Some(end) = candidate[1..].find('"') {
-                let inner = candidate[1..1 + end].trim();
+        if let Some(rest) = candidate.strip_prefix('"') {
+            if let Some(end) = rest.find('"') {
+                let inner = rest[..end].trim();
                 if inner.is_empty() {
                     return Err("empty search query".to_string());
                 }
@@ -1250,14 +1206,15 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
                     let before_workspace = &before_path[..pos].trim();
                     let after_workspace_keyword = &before_path[pos..];
 
-                    let (_workspace_keyword, workspace_and_rest) =
-                        if after_workspace_keyword.starts_with("in:") {
-                            ("in:", &after_workspace_keyword[3..])
-                        } else if after_workspace_keyword.starts_with("workspace:") {
-                            ("workspace:", &after_workspace_keyword[10..])
-                        } else {
-                            return Err("malformed workspace modifier".to_string());
-                        };
+                    let (_workspace_keyword, workspace_and_rest) = if let Some(value) =
+                        after_workspace_keyword.strip_prefix("in:")
+                    {
+                        ("in:", value)
+                    } else if let Some(value) = after_workspace_keyword.strip_prefix("workspace:") {
+                        ("workspace:", value)
+                    } else {
+                        return Err("malformed workspace modifier".to_string());
+                    };
 
                     // Parse sources (if any) before workspace
                     let srcs = if before_workspace.is_empty() {
@@ -1372,10 +1329,10 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
 
         // Determine which keyword was found
         let (_workspace_keyword, workspace_and_query) =
-            if after_workspace_keyword.starts_with("in:") {
-                ("in:", &after_workspace_keyword[3..])
-            } else if after_workspace_keyword.starts_with("workspace:") {
-                ("workspace:", &after_workspace_keyword[10..])
+            if let Some(value) = after_workspace_keyword.strip_prefix("in:") {
+                ("in:", value)
+            } else if let Some(value) = after_workspace_keyword.strip_prefix("workspace:") {
+                ("workspace:", value)
             } else {
                 // Should not happen, but handle gracefully
                 return Err("malformed workspace modifier".to_string());
@@ -1568,8 +1525,7 @@ fn render_search_results(results: &[SearchResult]) -> String {
             result
                 .snippet
                 .replace("\r\n", " ") // Replace \r\n first to avoid double spaces
-                .replace('\n', " ")
-                .replace('\r', " ")
+                .replace(['\n', '\r'], " ")
                 .trim()
                 .to_string()
         };
@@ -1582,108 +1538,6 @@ fn render_search_results(results: &[SearchResult]) -> String {
     }
 
     output
-}
-
-/// Generate search suggestions based on failed query
-///
-/// M1 Implementation: Basic word-splitting suggestions
-/// Future: Use embeddings to suggest related terms
-fn generate_search_suggestions(query: &str) -> Vec<String> {
-    let words: Vec<&str> = query.split_whitespace().collect();
-
-    if words.len() <= 1 {
-        return vec![];
-    }
-
-    let mut suggestions = Vec::new();
-
-    // Suggest removing last word
-    if words.len() >= 2 {
-        let shorter = words[..words.len() - 1].join(" ");
-        suggestions.push(format!("/search \"{}\"", shorter));
-    }
-
-    // Suggest first and last word only (if 3+ words)
-    if words.len() >= 3 {
-        let first_last = format!("{} {}", words[0], words[words.len() - 1]);
-        suggestions.push(format!("/search \"{}\"", first_last));
-    }
-
-    suggestions
-}
-
-/// Build search index
-///
-/// ST-0003 Implementation: Walk codebase with inclusion/exclusion rules
-/// Future: Generate embeddings and build vector index
-fn build_search_index(rebuild: bool) -> Result<IndexStats, SearchError> {
-    use talkos_core::core::semantic_search::indexer::{walk_index_roots, IndexConfig};
-
-    log_debug(&format!("Building index (rebuild={})", rebuild));
-
-    let start_time = std::time::Instant::now();
-
-    // Get MVP configuration
-    let config = IndexConfig::default_mvp();
-
-    // Walk index roots and collect files
-    let walk_result = walk_index_roots(&config).map_err(|e| SearchError::BackendError(e))?;
-
-    let elapsed_ms = start_time.elapsed().as_millis() as u64;
-
-    // Print summary
-    println!();
-    println!("=== Index Build Summary ===");
-    println!("Repository root: {}", walk_result.repo_root.display());
-    println!("Roots scanned: {}", config.roots.len());
-    for root in &config.roots {
-        let full_path = walk_result.repo_root.join(root);
-        let status = if full_path.exists() { "✓" } else { "✗" };
-        println!("  {} {}", status, root.display());
-    }
-    println!();
-    println!("Files to index: {}", walk_result.files_to_index.len());
-    println!("Roots scanned: {}", walk_result.roots_scanned.join(", "));
-    println!();
-
-    let stats = &walk_result.skip_stats;
-    if stats.total() > 0 {
-        println!("Skipped {} files:", stats.total());
-        if stats.excluded_dirs > 0 {
-            println!("  {} in excluded directories", stats.excluded_dirs);
-        }
-        if stats.wrong_extension > 0 {
-            println!("  {} wrong file type", stats.wrong_extension);
-        }
-        if stats.binaries > 0 {
-            println!("  {} binaries", stats.binaries);
-        }
-        if stats.too_large > 0 {
-            println!("  {} too large (>1MB)", stats.too_large);
-        }
-        if stats.secrets > 0 {
-            println!("  {} secrets/sensitive", stats.secrets);
-        }
-        println!();
-    }
-
-    // TODO(M2): Generate embeddings and store in vector database
-
-    Ok(IndexStats {
-        files_indexed: walk_result.files_to_index.len(),
-        chunks_created: 0, // TODO(M2): Implement chunking
-        build_time_ms: elapsed_ms,
-        last_updated: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-    })
-}
-
-/// Get index statistics
-///
-/// M1 Implementation: Returns placeholder stats
-/// Future: Read stats from index metadata
-fn get_index_stats() -> Result<IndexStats, SearchError> {
-    // TODO(M1): Implement actual stats retrieval
-    Err(SearchError::IndexNotFound)
 }
 
 /// Show expanded snippet by re-reading file
@@ -1896,47 +1750,6 @@ fn handle_core_message(msg: CoreToShellMessage) {
 
 // --- LLM Request Helpers ---
 
-fn build_llm_request(
-    request_id: &str,
-    conversation_id: &str,
-    prompt: &str,
-    history: &ConversationHistory,
-    character_registry: &CharacterRegistry,
-    character_settings: &CharacterSettings,
-) -> LlmRequest {
-    // Get the active character
-    let character = character_registry
-        .get(&character_settings.active_character)
-        .expect("Active character not found in registry");
-
-    // Build the layered system prompt
-    let prompt_builder = PromptBuilder::new(&*character, character_settings);
-    let system_prompt = prompt_builder.build();
-
-    // Format conversation history
-    let history_prompt = if history.len() > 0 {
-        history.format_as_prompt()
-    } else {
-        String::new()
-    };
-
-    // Assemble final prompt: system + history + current input
-    let full_prompt = format!("{}\n\n{}{}", system_prompt, history_prompt, prompt);
-
-    LlmRequest {
-        request_id: request_id.to_string(),
-        conversation_id: conversation_id.to_string(),
-        model: None,
-        prompt: full_prompt,
-        max_tokens: None,
-        temperature: None,
-        top_p: None,
-        stop_sequences: Vec::new(),
-        messages: None,
-        stream: false,
-    }
-}
-
 /// Build chat messages for message-mode LLM requests.
 ///
 /// Output order (locked):
@@ -2144,17 +1957,14 @@ fn main() {
 
     // Load character settings early to show friendly wake-up messages
     let character_registry = Arc::new(CharacterRegistry::new());
-    let mut character_settings = match memory.load_character_settings() {
-        Ok(settings) => settings,
-        Err(_) => CharacterSettings::default(),
-    };
+    let mut character_settings = memory.load_character_settings().unwrap_or_default();
     let character_name = character_registry
         .get(&character_settings.active_character)
         .map(|c| c.name().to_string())
         .unwrap_or_else(|| character_settings.active_character.clone());
 
     println!();
-    println!("{} yawns. Que onda, Doug.", character_name);
+    println!("{} yawns. Que onda.", character_name);
     println!();
 
     // Load or create active conversation
@@ -2341,7 +2151,6 @@ fn main() {
 
     // Search Results Cache (for open/show/explain)
     struct LastSearchCache {
-        query: String,
         results: Vec<SearchResult>,
     }
     let mut last_search_cache: Option<LastSearchCache> = None;
@@ -3035,7 +2844,7 @@ fn main() {
                 println!("=======================");
                 println!();
                 // TTS: Speak the result if available
-                speak_if_present(&*speech, &result.speech_text);
+                speak_if_present(&speech, &result.speech_text);
                 continue;
             }
 
@@ -3163,7 +2972,6 @@ fn main() {
                     }) => {
                         // ST-0501: Update cache after successful response (including 0 results)
                         last_search_cache = Some(LastSearchCache {
-                            query: parsed.query.clone(),
                             results: results.clone(),
                         });
 
@@ -3472,7 +3280,7 @@ fn main() {
                                 log_info("Speak your command, then say 'voice off' to execute and stop.");
                                 let router_clone = Arc::clone(&router);
                                 let llm_client_clone = Arc::clone(&llm_client);
-                                let tts_clone = Arc::clone(&tts);
+                                let _tts_clone = Arc::clone(&tts);
                                 let speech_clone = Arc::clone(&speech);
                                 let voice_history = Arc::new(Mutex::new(ConversationHistory::new()));
                                 let character_registry_clone = Arc::clone(&character_registry);
@@ -3552,7 +3360,7 @@ fn main() {
                                                     }
 
                                                     // TTS: Speak the result in voice mode
-                                                    speak_if_present(&*speech_clone, &result.speech_text);
+                                                    speak_if_present(&speech_clone, &result.speech_text);
                                                 }
                                                 RouteDecision::InferenceCall(inf) => {
                                                     println!("[VOICE] Calling LLM with conversation context...");
@@ -3592,10 +3400,10 @@ fn main() {
                                         }
 
                                         println!("[VOICE] Stopping pipeline...\n");
-                                        return false; // STOP listening
+                                        false// STOP listening
                                     } else {
                                         println!("[VOICE] Waiting for 'voice off'...\n");
-                                        return true; // KEEP listening
+                                        true// KEEP listening
                                     }
                                 }) {
                                     Ok(()) => log_info("Voice pipeline started and completed."),
@@ -4024,7 +3832,7 @@ fn main() {
                     }
 
                     // TTS: Speak the result if available
-                    speak_if_present(&*speech, &result.speech_text);
+                    speak_if_present(&speech, &result.speech_text);
 
                     // LLM Fallback if skill failed
                     if !result.success {

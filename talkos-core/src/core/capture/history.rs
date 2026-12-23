@@ -16,7 +16,6 @@ use super::{ensure_capture_dirs, get_history_path};
 use serde_json::json;
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 /// History capture for shell commands
@@ -70,7 +69,7 @@ impl HistoryCapture {
             "command": command
         });
 
-        let line = format!("{}\n", record.to_string());
+        let line = format!("{}\n", record);
 
         if let Ok(mut file) = self.file.lock() {
             if let Err(e) = file.write_all(line.as_bytes()) {

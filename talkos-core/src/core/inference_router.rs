@@ -216,9 +216,6 @@ struct PendingAction {
 
     /// Target of the action (files, folder, memory, etc.)
     action_target: String,
-
-    /// Preview message shown to user
-    preview_message: String,
 }
 
 /// Represents detected action intent from user input.
@@ -744,7 +741,6 @@ impl InferenceRouter {
                     original_input: action_intent.original_text.clone(),
                     action_type: action_intent.action_type.clone(),
                     action_target: action_intent.target.clone(),
-                    preview_message: preview_message.clone(),
                 };
 
                 if let Ok(mut guard) = self.pending_action.lock() {
@@ -1169,13 +1165,7 @@ impl InferenceRouter {
 // ============================================================================
 
 fn clamp_01(v: f32) -> f32 {
-    if v < 0.0 {
-        0.0
-    } else if v > 1.0 {
-        1.0
-    } else {
-        v
-    }
+    v.clamp(0.0, 1.0)
 }
 
 fn fuse_scores(skill_score: f32, arg_confidence: f32) -> f32 {

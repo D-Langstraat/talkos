@@ -93,7 +93,7 @@ fn find_repo_root(start: &Path) -> PathBuf {
 /// the same cached value without re-walking or re-checking env vars.
 ///
 /// # Example
-/// ```
+/// ```text
 /// let root = repo_root();
 /// // Returns: /home/user/dev/talkos
 /// ```
@@ -190,7 +190,7 @@ impl std::error::Error for RepoPathError {}
 /// to avoid double-prepending. This is best-effort; it's not a required contract.
 ///
 /// # Example
-/// ```
+/// ```text
 /// let path = resolve_repo_path(Some("talkos-core"), "src/lib.rs")?;
 /// // Returns: /home/user/dev/talkos/talkos-core/src/lib.rs
 /// ```

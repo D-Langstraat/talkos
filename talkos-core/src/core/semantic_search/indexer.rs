@@ -91,7 +91,7 @@ impl IndexConfig {
     /// Create MVP default configuration
     pub fn default_mvp() -> Self {
         Self {
-            roots: DEFAULT_ROOTS.iter().map(|s| PathBuf::from(s)).collect(),
+            roots: DEFAULT_ROOTS.iter().map(PathBuf::from).collect(),
             include_extensions: INCLUDE_EXTENSIONS.iter().map(|s| s.to_string()).collect(),
             exclude_dirs: EXCLUDE_DIRS.iter().map(|s| s.to_string()).collect(),
             exclude_extensions: EXCLUDE_EXTENSIONS.iter().map(|s| s.to_string()).collect(),
@@ -296,7 +296,7 @@ fn walk_directory(
         .map_err(|e| format!("Failed to read directory entry: {}", e))?;
 
     // Sort entries for deterministic ordering (filesystem order may vary)
-    entries.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    entries.sort_by_key(|a| a.file_name());
 
     for entry in entries {
         let path = entry.path();

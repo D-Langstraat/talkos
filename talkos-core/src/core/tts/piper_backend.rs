@@ -81,7 +81,7 @@ impl PiperTtsBackend {
     /// The config file (.onnx.json) is expected to be alongside the model file.
     ///
     /// Example:
-    /// ```
+    /// ```ignore
     /// let tts = PiperTtsBackend::new(
     ///     "models/piper/piper",  // or "models/piper/piper.exe" on Windows
     ///     "models/piper/en_US-lessac-medium.onnx"

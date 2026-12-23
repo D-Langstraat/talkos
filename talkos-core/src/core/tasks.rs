@@ -19,6 +19,12 @@
 
 pub struct TaskManager;
 
+impl Default for TaskManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TaskManager {
     // Creates a new TaskManager.
     // Later we may initialize an async runtime, queues, or timers here.

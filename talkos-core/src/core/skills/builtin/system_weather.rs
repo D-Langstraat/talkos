@@ -422,7 +422,7 @@ fn contains_hint_token(hay: &str, hint: &str) -> bool {
 }
 
 fn is_ascii_alnum(b: u8) -> bool {
-    (b'0' <= b && b <= b'9') || (b'a' <= b && b <= b'z') || (b'A' <= b && b <= b'Z')
+    b.is_ascii_digit() || b.is_ascii_lowercase() || b.is_ascii_uppercase()
 }
 
 // ----------------------------------------------------------------------------
