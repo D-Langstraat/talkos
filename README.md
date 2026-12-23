@@ -47,7 +47,7 @@ talkos --setup
 
 `--setup` binds Super+Space, starts the background service, and adds one line to `~/.bashrc` so TalkOS notices when a command fails in a terminal. Log out and in once, so the desktop picks TalkOS up.
 
-Add `--minimal` for a bare screen: a small clock in the corner, and the Super (Windows) key opens TalkOS. Later, `talkos --bare on` and `talkos --bare off` switch it, and so does saying `normal desktop`. Ctrl+Alt+T still opens a terminal. `talkos --remove` undoes everything.
+Your desktop stays the way it is. Only two keys change: a tap of Super, the Windows key, opens TalkOS from anywhere, and Super+Tab shows all your windows. Every piece of the desktop is yours to set by asking: `put the dock at the bottom`, `hide the top bar`, `a clock in the corner`, or `hide everything` for a bare screen, which `--minimal` does right at setup. `what can I change on the desktop?` lists the pieces. `talkos --remove` undoes everything.
 
 **2. Add a local model (optional)**
 
@@ -70,17 +70,21 @@ model = "qwen3.5:2b"
 
 **3. Say something**
 
-Press **Super+Space**, or type `talkos` in any terminal:
+Tap **Super**, or type `talkos` in any terminal:
 
 | Say | What happens |
 | --- | --- |
 | `open firefox` | It opens. |
+| `terminal on top, bar at the bottom` | The TalkOS window takes the upper half, the dock goes below. |
 | `close everything but firefox` | Windows close, minimize, or go side by side. |
 | `for work I need mail, files and calculator` → `it's time for work` | All of it opens. |
 | `open my work apps every day at 8` | It asks whether you mean weekends too. |
 | `save a blank doc called ideas in Documents` | Made, opened, and `undo` takes it back. |
 | `make 5 folders for the last 5 years, each with q1 to q4` | One yes for all of them. |
 | `make everything dark` | The system and the apps. [All settings](docs/SETTINGS.md). |
+| `change the background to all black` | Done, and `undo` brings your picture back. |
+| `will it snow this week?` | The weather, day by day. |
+| `copy that` | The last answer, ready to paste. Selecting with the mouse works too. |
 | `add bread to my shopping list` | A plain text file in Documents. Timers, time in other cities and units work too. |
 | `tidy up my downloads` | Sorted into folders by kind, and `undo` puts it all back. |
 | `i deleted a file by accident` | What's in the trash, newest first. Pick one and it's back. |
@@ -94,6 +98,7 @@ Press **Super+Space**, or type `talkos` in any terminal:
 | `what does this window say?` | Asks if it may look, then reads the text in front of you. |
 | `my sister's birthday is May 4` | Paco remembers, and says so. |
 | `import my chats` | Reads a chat export from Claude or ChatGPT in your Downloads, so Paco knows what was said before TalkOS. `forget my old chats` takes it all out again. |
+| `how long do you keep my chats?` | Until you delete them. |
 | `what do you store?` | Every place, with sizes. |
 | `nuke everything` | All of it gone. |
 
@@ -104,7 +109,7 @@ Press **Super+Space**, or type `talkos` in any terminal:
 - **You control your data.** Everything TalkOS keeps is listed when you ask, stays on your computer, and can be deleted for good, one fact at a time or all at once.
 - **Local by default.** Nothing goes to the cloud unless you turn it on. Then TalkOS asks before anything from your files, logs or chats is included, takes out secrets and names, and records every word it sent.
 - **No tracking.** There is no telemetry of any kind.
-- **You stay in charge without clicking yes all day.** What can be undone just happens, and `undo` takes it back. A bigger job takes one yes. Losing data needs the word `confirm`, every time. Commands that could wreck the system are refused.
+- **You stay in charge without clicking yes all day.** What can be undone just happens, and `undo` takes it back. A bigger job takes one yes. Losing data asks every time. Commands that could wreck the system are refused.
 - **It looks only when asked.** Seeing your screen is off until you allow it. It reads text, takes no pictures and keeps nothing.
 - **Honest answers.** Every reply says what answered it (built in, local model or cloud), how long it took and which evidence it used.
 - **Quiet by default.** Paco speaks out loud only after `talk to me`, and `be quiet` stops him mid-sentence. The microphone stays off and nothing needs it.
@@ -114,7 +119,7 @@ Press **Super+Space**, or type `talkos` in any terminal:
 # How it works
 
 ```text
- Super+Space window ─┐
+ The window (Super) ─┐
  talkos in a terminal ├─ private socket ─ talkosd ─ Assistant
  failed commands ────┘                               │
        rules → facts → written answers → search → local model → cloud (if on)

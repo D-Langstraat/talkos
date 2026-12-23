@@ -46,6 +46,14 @@ For a goal that takes several steps, `work.rs` lets the model propose one comman
 | Things at a set time. The words are kept, and go through the same rules when the time comes. What would need a yes is turned down when it is planned | `schedule.rs` |
 | Documents and folder trees. A model may name the folders, but never the paths | `make.rs` |
 | Matches while someone types | `matches.rs` |
+| The desktop in pieces: dock, bars, clock, icons, each its own setting | `desktop/pieces.rs`, asked for in `pieces.rs` |
+| Where the TalkOS window is, beside the dock or opposite it | `place.rs` and the desktop extension |
+| The keys: Super and Super+Tab | `open_key.rs` and the desktop extension |
+| Several asks in one sentence | `asks.rs` |
+| Orders that weren't done, claims that aren't true | `claims.rs` |
+| Copying answers and chats | `copying.rs`, selecting text in `talkos-overlay/src/words.rs` |
+| Deleting a chat with a few seconds to undo | `leaving.rs` |
+| What TalkOS keeps: how long, where, who sees it, each with its own answer | `my_data.rs` |
 
 When a request can mean two things, TalkOS asks one short question. When one reading is the sensible one, it takes that and says so.
 

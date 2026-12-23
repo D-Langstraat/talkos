@@ -13,9 +13,9 @@ mkdir -p ~/Documents && echo "Book the room. Bring the laptop." > ~/Documents/no
 
 ## The script
 
-1. **One key.** On the bare screen, press the Super key. The first time, Paco says who he is and asks what to call you, so give a name. Then type `open files`. The window steps aside and the file manager is there. (Without the bare screen it is Super+Space.)
+1. **One key.** Tap the Super key. The first time, Paco says who he is and asks what to call you, so give a name. Then type `open files`. The window steps aside and the file manager is there.
 
-2. **It understands you, you don't learn its syntax.** Super again: `whats taking up space`, then `make everything dark`, then `undo`.
+2. **It understands you, you don't learn its syntax.** Super again: `whats taking up space`, then `terminal on top, bar at the bottom`, then `make everything dark`, then `undo`.
 
 3. **The one people remember.** In the plain terminal, type a command with a typo:
 
@@ -35,7 +35,7 @@ mkdir -p ~/Documents && echo "Book the room. Bring the laptop." > ~/Documents/no
 
 8. **With a model.** Ask something open, like `why does a full disk make a computer slow?`. Try it beforehand on the computer you'll show it on, because a computer without a graphics card can take a while. The line at the bottom says which model answered, and that it was local.
 
-9. **It is yours.** `what do you store?` lists every place. `nuke everything`, then `confirm`.
+9. **It is yours.** `what do you store?` lists every place. `how long do you keep my chats?`, then `nuke everything`, and press **Yes**.
 
 ## If something goes wrong
 

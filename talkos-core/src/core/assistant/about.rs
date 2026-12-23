@@ -274,7 +274,23 @@ pub fn read(
     // "Do you remember my sister's birthday" has words that are about
     // something else.
     if let Some(best) = related.first().filter(|_| unknown == 0) {
-        if best.how && best.covers == telling.len() {
+        // "How long" and "who" about something want more than a paragraph on
+        // how it works. A fact answers them only when that is its question.
+        let wants = [
+            "how long",
+            "how much",
+            "how many",
+            "how often",
+            "how big",
+            "how fast",
+            "when",
+            "who",
+            "why",
+        ]
+        .into_iter()
+        .find(|start| low.starts_with(&format!("{start} ")));
+        let fits = wants.is_none_or(|start| best.question.starts_with(start));
+        if best.how && best.covers == telling.len() && fits {
             return Some(About::Known(fill_in(best.answer, settings)));
         }
     }

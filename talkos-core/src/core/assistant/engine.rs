@@ -34,6 +34,7 @@ use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::learned::{Care, KeptAs, Learned, Lesson};
 use super::look;
 use super::make::{self, Making, NewPaper, Tree};
+use super::my_data;
 use super::names;
 use super::old_chats;
 use super::open_key;
@@ -799,6 +800,9 @@ impl Assistant {
             if known || !matches!(wish, Wish::Open { sure: false } | Wish::Show) {
                 return self.setup(session, &name, wish);
             }
+        }
+        if let Some(answer) = my_data::answer(text, &self.settings) {
+            return Reply::say(answer).for_anyone();
         }
         if let Some(wish) = look::understand(text) {
             return self.sight(session, wish, progress);
@@ -1817,8 +1821,12 @@ impl Assistant {
         }
         let lesson = self.learned.app_for(&place).map(str::to_string);
         if let Some(folder) = self.known_folder(&place).filter(|_| lesson.is_none()) {
+            let name = match folder == self.parts.home {
+                true => "home",
+                false => place.as_str(),
+            };
             return self.launch(
-                &format!("your {place} folder"),
+                &format!("your {name} folder"),
                 &apps::open_command(&folder.to_string_lossy()),
             );
         }

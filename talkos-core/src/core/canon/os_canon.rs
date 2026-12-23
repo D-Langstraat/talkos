@@ -1091,6 +1091,18 @@ impl OsCanon {
         );
 
         self.add_how(
+            "where do i get help",
+            "Ask me first. \"What went wrong\" reads the last error and offers a fix, and \
+             \"what can you do\" shows what I know. There is no phone number and no support \
+             desk.",
+            "help support broken breaks problem trouble stuck assistance contact phone",
+            &[(
+                "talkos-core/src/core/assistant/diagnose.rs",
+                "pub fn code_places",
+            )],
+        );
+
+        self.add_how(
             "how do i uninstall talkos",
             "In a terminal, talkos --remove puts the desktop, the keys and ~/.bashrc \
              back the way they were. After that, sudo apt remove talkos takes out the \
