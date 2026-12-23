@@ -390,6 +390,12 @@ impl Embedder for OllamaEmbedder {
         &self.client.default_model
     }
 
+    fn forget(&self) {
+        let body = json!({ "model": self.client.default_model, "keep_alive": 0 });
+        // Not there means nothing to forget.
+        let _ = self.client.post("/api/embed", &body);
+    }
+
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
         #[derive(Deserialize)]
         struct Embeddings {

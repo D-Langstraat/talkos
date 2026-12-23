@@ -139,7 +139,7 @@ pub struct Session {
     pub cwd: Option<PathBuf>,
     pub(super) pending: Option<Pending>,
     /// What picking a number means.
-    pub(super) choices: Vec<String>,
+    pub(super) choices: Vec<Choice>,
     /// The rest of several asks, which waits for a question to be answered.
     pub(super) later: Vec<String>,
     /// The plan made just now, for "undo that".
@@ -599,7 +599,7 @@ impl Assistant {
         if reply.took_ms == 0 {
             reply.took_ms = started.elapsed().as_millis() as u64;
         }
-        session.choices = reply.choices.iter().map(|c| c.say.clone()).collect();
+        session.choices = reply.choices.clone();
 
         self.speak(&mut reply);
         let private = reply.details.is_some() || !reply.evidence.is_empty();
@@ -640,7 +640,7 @@ impl Assistant {
         let started = Instant::now();
         let mut reply = self.take_secret(session, secret, progress);
         reply.took_ms = started.elapsed().as_millis() as u64;
-        session.choices = reply.choices.iter().map(|c| c.say.clone()).collect();
+        session.choices = reply.choices.clone();
         self.speak(&mut reply);
         self.remember("assistant", &reply.text, false);
         reply
@@ -717,7 +717,10 @@ impl Assistant {
     ) -> Reply {
         if let Some(pending) = session.pending.take() {
             // The number of a button is that button.
-            let picked = (session.choices.first().map(String::as_str) == Some("yes"))
+            let picked = session
+                .choices
+                .first()
+                .is_some_and(|c| c.say == "yes")
                 .then(|| pick(text, &session.choices))
                 .flatten();
             let text = picked.as_deref().unwrap_or(text);
@@ -802,7 +805,7 @@ impl Assistant {
                 Some(Confirmation::No) => return Reply::say("Okay."),
                 // One button is an offer, and this takes it.
                 Some(_) if session.choices.len() == 1 => {
-                    let only = session.choices.remove(0);
+                    let only = session.choices.remove(0).say;
                     return self.answer(session, &only, progress);
                 }
                 Some(_) => return Reply::say(voice::yes_to_what()),
@@ -4243,7 +4246,8 @@ impl Assistant {
         }
         if self.is_private() {
             extra.push_str(
-                "This is a private chat: nothing in it is written down or remembered later.\n",
+                "This chat is private: it is thrown away when it ends. While it lasts, use \
+                 everything that was said in it, as in any chat.\n",
             );
         }
         extra.push_str(&abilities::for_prompt(text));
@@ -4422,7 +4426,7 @@ impl Assistant {
                 Reply {
                     source: answer.source,
                     took_ms: answer.took_ms,
-                    ..Reply::say(answer.text)
+                    ..Reply::say(not_to_himself(&answer.text))
                 }
                 .evidence(evidence)
             }
@@ -4562,8 +4566,12 @@ pub(super) fn confirmation(text: &str) -> Option<Confirmation> {
 }
 
 /// "2" or "the second one", when there is a list to pick from.
-pub(super) fn pick(text: &str, choices: &[String]) -> Option<String> {
+pub(super) fn pick(text: &str, choices: &[Choice]) -> Option<String> {
     let lower = text.trim().trim_end_matches('.').to_lowercase();
+    // What is written on a button can be typed as well.
+    if let Some(choice) = choices.iter().find(|c| c.label.to_lowercase() == lower) {
+        return Some(choice.say.clone());
+    }
     let word = lower
         .trim_start_matches("the ")
         .trim_start_matches("number ")
@@ -4577,7 +4585,7 @@ pub(super) fn pick(text: &str, choices: &[String]) -> Option<String> {
         "last" => choices.len().checked_sub(1)?,
         number => number.parse::<usize>().ok()?.checked_sub(1)?,
     };
-    choices.get(index).cloned()
+    choices.get(index).map(|c| c.say.clone())
 }
 
 /// A request with the missing part filled in: what a file is called, or where
@@ -4967,6 +4975,29 @@ fn is_housekeeping(text: &str) -> bool {
         || copying::newest_on_top(text).is_some()
         || matches!(understand(text), Some(Intent::NewChat))
         || private_chat::understand(text).is_some_and(|wish| wish != private_chat::Wish::Explain)
+}
+
+/// Told never to, a small model still ends with "Got it, Paco." now and then.
+fn not_to_himself(text: &str) -> String {
+    let mut text = text.to_string();
+    for (said, meant) in [
+        (", Paco.", "."),
+        (", Paco!", "!"),
+        (", Paco?", "?"),
+        (", Paco,", ","),
+    ] {
+        // "I'm your friend, Paco." is his name, and stays.
+        while let Some(at) = text.find(said) {
+            let start = text[..at].rfind(['.', '!', '?', '\n']).map_or(0, |s| s + 1);
+            let before = text[start..at].to_lowercase();
+            let of_himself = ["i'm", "am", "name", "me", "friend"];
+            if before.split_whitespace().any(|w| of_himself.contains(&w)) {
+                break;
+            }
+            text.replace_range(at..at + said.len(), meant);
+        }
+    }
+    text
 }
 
 /// "My cat eats at noon" asks for nothing, so there is nothing to get wrong.

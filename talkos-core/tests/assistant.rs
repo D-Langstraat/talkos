@@ -2475,3 +2475,19 @@ fn a_private_chat_asks_before_the_cloud_and_keeps_no_words_of_it() {
         "{traces:?}"
     );
 }
+
+#[test]
+fn what_is_on_a_button_can_be_typed() {
+    let mut s = setup(&[]);
+    s.say("remind me to water the plants tomorrow at 8am");
+    let reply = s.say("cancel it");
+    assert!(reply.ok, "{}", reply.text);
+    assert!(s.say("what's planned?").text.contains("othing"));
+}
+
+#[test]
+fn paco_does_not_talk_to_himself() {
+    let mut s = setup(&["Got it, Paco. At noon.", "I'm your guide, Paco."]);
+    assert_eq!(s.say("tell me when it is best").text, "Got it. At noon.");
+    assert_eq!(s.say("say who leads").text, "I'm your guide, Paco.");
+}

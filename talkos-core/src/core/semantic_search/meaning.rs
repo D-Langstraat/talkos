@@ -24,6 +24,8 @@ pub trait Embedder: Send + Sync {
     /// Changing the model makes old vectors meaningless, so it is recorded.
     fn model(&self) -> &str;
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String>;
+    /// Let go of the last text, wherever the model keeps it.
+    fn forget(&self) {}
 }
 
 /// Embed up to `limit` chunks that have no vector yet, newest first. Returns

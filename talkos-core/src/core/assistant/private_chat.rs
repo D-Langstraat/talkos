@@ -329,9 +329,15 @@ impl Assistant {
         self.brain.private = false;
         self.brain.forget_answers();
         // The model still has the last conversation in mind.
-        if let Some(local) = self.brain.local.clone() {
-            std::thread::spawn(move || local.forget());
-        }
+        let (local, embedder) = (self.brain.local.clone(), self.parts.embedder.clone());
+        std::thread::spawn(move || {
+            if let Some(local) = local {
+                local.forget();
+            }
+            if let Some(embedder) = embedder {
+                embedder.forget();
+            }
+        });
         give_back_memory();
         changes
     }
