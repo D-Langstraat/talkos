@@ -1,0 +1,517 @@
+//! The assistant from the outside: say something, check what happens.
+//!
+//! Every test gets a home folder of its own. Commands that would touch the
+//! real computer are recorded instead of run; a few harmless ones run for real
+//! so that errors and their explanations are genuine.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
+
+use talkos_core::core::ai_router::{LlmClient, LlmError, LlmRequest, LlmResponse};
+use talkos_core::core::assistant::brain::Source;
+use talkos_core::core::assistant::gate::{CloudModel, Gate, Permit};
+use talkos_core::core::assistant::{Assistant, Parts, Reply, Session};
+use talkos_core::core::desktop::apps::App;
+use talkos_core::core::desktop::gnome::Gnome;
+use talkos_core::core::exec::journal::Journal;
+use talkos_core::core::exec::runner::{BashRunner, Outcome, Runner};
+use talkos_core::core::files::index::FileIndex;
+use talkos_core::core::memory::MemoryCache;
+use talkos_core::core::settings::Settings;
+
+/// Runs commands that only look, or that work inside the test's own folder.
+/// Everything else is written down and reported as a success.
+struct CarefulRunner {
+    home: PathBuf,
+    pretended: Mutex<Vec<String>>,
+}
+
+impl Runner for CarefulRunner {
+    fn run(&self, command: &str, cwd: &Path, timeout: Duration) -> Outcome {
+        const REAL: &[&str] = &[
+            "cat", "ls", "gti", "git", "echo", "false", "df", "du", "cp", "mv", "ps", "grep",
+        ];
+        let first = command.split_whitespace().next().unwrap_or_default();
+        if REAL.contains(&first) && cwd.starts_with(&self.home) {
+            return BashRunner.run(command, cwd, timeout);
+        }
+        self.pretended.lock().unwrap().push(command.to_string());
+        Outcome {
+            exit_code: Some(0),
+            ..Outcome::default()
+        }
+    }
+}
+
+/// Answers from a list, then behaves as if Ollama were not running.
+struct Model {
+    answers: Mutex<Vec<String>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl LlmClient for Model {
+    fn generate(&self, request: LlmRequest) -> Result<LlmResponse, LlmError> {
+        let mut answers = self.answers.lock().unwrap();
+        if answers.is_empty() {
+            return Err(LlmError::Transport("not running".into()));
+        }
+        let messages = request.messages.unwrap_or_default();
+        let prompt: Vec<String> = messages.iter().map(|m| m.content.clone()).collect();
+        self.asked.lock().unwrap().push(prompt.join("\n"));
+        Ok(response(answers.remove(0), "small"))
+    }
+}
+
+struct Cloud {
+    got: Mutex<Vec<String>>,
+}
+
+impl CloudModel for Cloud {
+    fn model(&self) -> &str {
+        "big"
+    }
+    fn host(&self) -> &str {
+        "api.example.com"
+    }
+    fn ask(
+        &self,
+        _: &Permit,
+        request: LlmRequest,
+        _: &mut dyn FnMut(&str),
+    ) -> Result<LlmResponse, LlmError> {
+        let messages = request.messages.unwrap_or_default();
+        let prompt: Vec<String> = messages.iter().map(|m| m.content.clone()).collect();
+        self.got.lock().unwrap().push(prompt.join("\n"));
+        Ok(response("cloudy".into(), "big"))
+    }
+}
+
+fn response(text: String, model: &str) -> LlmResponse {
+    LlmResponse {
+        request_id: String::new(),
+        conversation_id: String::new(),
+        model_used: model.into(),
+        text,
+        total_duration_ms: None,
+        load_duration_ms: None,
+        eval_duration_ms: None,
+        eval_count: None,
+    }
+}
+
+struct Setup {
+    home: PathBuf,
+    runner: Arc<CarefulRunner>,
+    model: Arc<Model>,
+    cloud: Arc<Cloud>,
+    assistant: Assistant,
+    session: Session,
+    _dir: tempfile::TempDir,
+    _alone: MutexGuard<'static, ()>,
+}
+
+/// Places are found through the environment, so tests take turns.
+fn setup(answers: &[&str]) -> Setup {
+    static TURN: OnceLock<Mutex<()>> = OnceLock::new();
+    let alone = TURN
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    for folder in ["Documents", "Downloads", "Pictures"] {
+        std::fs::create_dir_all(home.join(folder)).unwrap();
+    }
+    std::env::set_var("HOME", &home);
+    std::env::set_var("TALKOS_DATA_DIR", dir.path().join("data"));
+    std::env::set_var("TALKOS_CONFIG_DIR", dir.path().join("config"));
+    let runner = Arc::new(CarefulRunner {
+        home: home.clone(),
+        pretended: Mutex::default(),
+    });
+    let model = Arc::new(Model {
+        answers: Mutex::new(answers.iter().map(|a| a.to_string()).collect()),
+        asked: Mutex::default(),
+    });
+    let cloud = Arc::new(Cloud {
+        got: Mutex::default(),
+    });
+    let assistant = start(&home, &runner, &model, &cloud);
+    Setup {
+        home,
+        runner,
+        model,
+        cloud,
+        assistant,
+        session: Session::default(),
+        _dir: dir,
+        _alone: alone,
+    }
+}
+
+fn start(
+    home: &Path,
+    runner: &Arc<CarefulRunner>,
+    model: &Arc<Model>,
+    cloud: &Arc<Cloud>,
+) -> Assistant {
+    let app = |id: &str, name: &str, category: &str| App {
+        id: id.into(),
+        name: name.into(),
+        categories: vec![category.into()],
+        program: id.into(),
+        file: format!("/usr/share/applications/{id}.desktop").into(),
+        ..App::default()
+    };
+    let installed = vec![
+        app("firefox", "Firefox", "WebBrowser"),
+        app("spotify", "Spotify", "Audio"),
+    ];
+    std::fs::create_dir_all(home.join("../data")).unwrap();
+    let parts = Parts {
+        home: home.to_path_buf(),
+        runner: runner.clone(),
+        desktop: Arc::new(Gnome),
+        apps: Box::new(move || installed.clone()),
+        memory: MemoryCache::new().unwrap(),
+        journal: Journal::default(),
+        gate: Gate::default(),
+        files: FileIndex::open_default().ok(),
+        embedder: None,
+        source_code: None,
+        log: None,
+    };
+    Assistant::new(Settings::load().unwrap(), parts)
+        .with_models(Some(model.clone()), Some(cloud.clone()))
+}
+
+impl Setup {
+    fn say(&mut self, text: &str) -> Reply {
+        self.assistant.handle(&mut self.session, text, &mut |_| {})
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        std::fs::write(self.home.join(path), text).unwrap();
+    }
+
+    fn pretended(&self) -> Vec<String> {
+        self.runner.pretended.lock().unwrap().clone()
+    }
+
+    fn restart(&mut self) {
+        self.assistant = start(&self.home, &self.runner, &self.model, &self.cloud);
+        self.session = Session::default();
+    }
+
+    fn questions_to_the_model(&self) -> usize {
+        self.model.asked.lock().unwrap().len()
+    }
+}
+
+#[test]
+fn opens_things_by_everyday_names() {
+    let mut s = setup(&[]);
+    let reply = s.say("hey can you open the browser please");
+    assert_eq!(reply.text, "Opening Firefox.");
+    assert!(reply.step_aside);
+    assert!(s.pretended()[0].contains("firefox.desktop"));
+
+    s.say("go to my downloads");
+    assert!(s.pretended()[1].contains("/Downloads"));
+    s.say("open example.com");
+    assert!(s.pretended()[2].contains("https://example.com"));
+
+    let reply = s.say("open photoshop");
+    assert!(!reply.ok);
+    assert_eq!(s.pretended().len(), 3);
+}
+
+#[test]
+fn the_demo_a_command_fails_and_is_fixed_on_the_spot() {
+    let mut s = setup(&[]);
+    s.write("Documents/notes.txt", "buy bread\n");
+    let reply = s.say("$ cat Documents/ntoes.txt");
+    assert!(!reply.ok);
+
+    let reply = s.say("what went wrong?");
+    assert!(reply.text.contains("notes.txt"), "{}", reply.text);
+    assert!(reply.asks);
+    assert!(reply.evidence[0].contains("cat Documents/ntoes.txt"));
+    assert_eq!(reply.source, Source::BuiltIn);
+
+    let reply = s.say("yes");
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.details.as_deref(), Some("buy bread"));
+    // All of it without a single question to a model.
+    assert_eq!(s.questions_to_the_model(), 0);
+}
+
+#[test]
+fn an_unknown_error_goes_to_the_model_with_the_real_output() {
+    let mut s = setup(&["The config line is wrong."]);
+    s.say("$ ls --no-such-option");
+    let reply = s.say("what went wrong");
+    assert_eq!(reply.text, "The config line is wrong.");
+    assert_eq!(reply.source, Source::Local("small".into()));
+    let asked = s.model.asked.lock().unwrap()[0].clone();
+    assert!(asked.contains("no-such-option"));
+    assert!(asked.contains("Explain only using this evidence"));
+
+    // Without a model the evidence still comes, labelled as what it is.
+    s.say("$ ls --another-bad-option");
+    let reply = s.say("what went wrong");
+    assert!(!reply.ok);
+    assert!(reply.text.contains("exit code 2"), "{}", reply.text);
+    assert!(!reply.evidence.is_empty());
+}
+
+#[test]
+fn power_waits_for_a_clear_yes() {
+    let mut s = setup(&[]);
+    let reply = s.say("shut down");
+    assert!(reply.asks);
+    assert!(s.pretended().is_empty());
+
+    // "yesterday" starts like a yes and isn't one.
+    s.say("yesterday was fun");
+    assert!(s.pretended().is_empty());
+    assert_eq!(s.say("yes").asks, false);
+    assert!(s.pretended().is_empty());
+
+    s.say("restart the computer");
+    assert_eq!(s.say("nah").text, "Okay, I left it alone.");
+    assert!(s.pretended().is_empty());
+
+    s.say("restart the computer");
+    s.say("yes");
+    assert_eq!(s.pretended(), ["systemctl reboot"]);
+}
+
+#[test]
+fn commands_are_shown_first_and_the_worst_are_refused() {
+    let mut s = setup(&[]);
+    s.write("Documents/a.txt", "x");
+    let reply = s.say("$ rm -r Documents");
+    assert!(reply.asks);
+    // A reflexive yes is not enough for something that can't be undone.
+    assert!(s.say("yes").asks);
+    assert!(s.pretended().is_empty());
+    assert!(s.say("confirm").ok);
+    assert_eq!(s.pretended(), ["rm -r Documents"]);
+
+    assert!(!s.say("$ rm -rf /").asks);
+    assert_eq!(s.pretended().len(), 1);
+}
+
+#[test]
+fn deleting_goes_to_the_trash_and_names_what_goes() {
+    let mut s = setup(&[]);
+    s.write("Downloads/a.log", "1");
+    s.write("Downloads/b.log", "2");
+    s.write("Downloads/keep.txt", "3");
+    let reply = s.say("delete all .log files in downloads");
+    assert!(reply.text.contains("2 files"), "{}", reply.text);
+    assert!(reply.details.unwrap().contains("a.log"));
+    s.say("yes");
+    let ran = &s.pretended()[0];
+    assert!(ran.starts_with("gio trash -- ") && !ran.contains("keep.txt"));
+
+    assert!(!s.say("delete everything").asks);
+}
+
+#[test]
+fn copies_with_an_exception() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("Documents/project/target")).unwrap();
+    std::fs::create_dir_all(s.home.join("backup")).unwrap();
+    let reply = s.say("copy the project folder to backup except target");
+    assert!(reply.asks, "{reply:?}");
+    s.say("go ahead");
+    let ran = &s.pretended()[0];
+    assert!(ran.contains("--exclude target"), "{ran}");
+}
+
+#[test]
+fn finds_files_and_picks_by_number() {
+    let mut s = setup(&[]);
+    s.write("Documents/resume 2026.txt", "about me");
+    s.write("Documents/resume old.txt", "about me");
+    let reply = s.say("where did i put my resume");
+    assert_eq!(reply.choices.len(), 2);
+    let wanted = reply.choices[1].label.clone();
+    let reply = s.say("the second one");
+    assert!(reply.ok);
+    let name = wanted.rsplit('/').next().unwrap();
+    assert!(s.pretended()[0].contains(name));
+}
+
+#[test]
+fn reads_inside_files_only_where_allowed() {
+    let mut s = setup(&[]);
+    s.write("Documents/trip.md", "The ferry leaves at seven");
+    s.write("Downloads/other.md", "ferry too");
+    let reply = s.say("find notes about the ferry");
+    assert!(!reply.ok, "nothing may be read before the user says so");
+
+    s.say("read my documents folder");
+    let reply = s.say("find notes about the ferry");
+    assert!(reply.details.unwrap().contains("trip.md"));
+    assert_eq!(reply.choices.len(), 1);
+
+    s.say("stop reading my documents");
+    assert!(!s.say("find notes about the ferry").ok);
+}
+
+#[test]
+fn explains_a_numbered_result_from_its_text() {
+    let mut s = setup(&["It says when the ferry leaves."]);
+    s.write("Documents/trip.md", "The ferry leaves at seven");
+    s.say("read my documents folder");
+    s.say("find notes about the ferry");
+    let reply = s.say("explain 1");
+    assert_eq!(reply.text, "It says when the ferry leaves.");
+    assert_eq!(reply.evidence, ["~/Documents/trip.md"]);
+    let asked = s.model.asked.lock().unwrap()[0].clone();
+    assert!(asked.contains("The ferry leaves at seven"));
+    assert!(!s.say("explain 7").ok);
+}
+
+#[test]
+fn a_friend_remembers_the_next_day() {
+    let mut s = setup(&[]);
+    let reply = s.say("my sister's birthday is May 4");
+    assert!(reply.text.contains("I'll remember"), "{}", reply.text);
+    s.say("call me Sam");
+    s.say("remember that the printer is upstairs");
+
+    // The next day: a new process and a new chat, and no model running.
+    s.restart();
+    s.say("new chat");
+    assert_eq!(
+        s.say("when's my sister's birthday?").text,
+        "Your sister's birthday is May 4."
+    );
+    assert_eq!(s.say("whats my name").text, "You're Sam.");
+
+    // A correction wins, and says what it replaced.
+    let reply = s.say("my sister's birthday is May 5");
+    assert!(reply.text.contains("May 4"));
+    s.restart();
+    assert!(s.say("when is my sisters birthday").text.contains("May 5"));
+
+    // Forgetting is real, in search too.
+    assert!(s
+        .say("forget my sister's birthday")
+        .text
+        .contains("Forgotten"));
+    s.restart();
+    assert!(!s.say("when is my sister's birthday").text.contains("May 5"));
+    let reply = s.say("what did we say about my sister's birthday");
+    let shown = format!("{:?}", reply.details);
+    assert!(
+        !shown.contains("May 5") && !shown.contains("May 4"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn sensitive_things_are_asked_about_and_passwords_never_kept() {
+    let mut s = setup(&[]);
+    assert!(s.say("I'm allergic to peanuts").asks);
+    s.say("no");
+    assert!(!s
+        .say("what do you know about me")
+        .text
+        .contains("know about you."));
+
+    assert!(!s.say("remember that my email password is hunter2").ok);
+    let memory = MemoryCache::new().unwrap();
+    for id in memory.conversation_ids().unwrap() {
+        for message in memory.load_conversation_messages(id).unwrap() {
+            assert!(!message.message.contains("hunter2"));
+        }
+    }
+}
+
+#[test]
+fn past_chats_can_be_searched() {
+    let mut s = setup(&["Let's go with teal for the walls."]);
+    s.say("which paint suits a north facing kitchen");
+    s.say("new chat");
+    let reply = s.say("what did we say about the kitchen paint?");
+    assert!(reply.ok, "{reply:?}");
+    assert!(reply.details.unwrap().contains("teal"));
+}
+
+#[test]
+fn the_cloud_gets_nothing_personal_without_a_yes() {
+    let mut s = setup(&[]);
+    s.write("Documents/diary.txt", "a very private line");
+    s.say("use the cloud");
+    assert_eq!(
+        s.say("why is the sky blue").source,
+        Source::Cloud("big".into())
+    );
+
+    let reply = s.say("explain the file diary.txt");
+    assert!(reply.asks);
+    assert!(reply.text.contains("api.example.com") && reply.text.contains("diary.txt"));
+    assert_eq!(s.cloud.got.lock().unwrap().len(), 1);
+    s.say("no");
+    assert_eq!(s.cloud.got.lock().unwrap().len(), 1);
+
+    s.say("explain the file diary.txt");
+    assert_eq!(s.say("yes").text, "cloudy");
+    assert!(s.cloud.got.lock().unwrap()[1].contains("a very private line"));
+
+    let reply = s.say("what have you sent to the cloud?");
+    assert!(reply.details.unwrap().contains("diary.txt"));
+
+    // What was read from the diary is not dragged into the next question.
+    s.say("tell me something nice");
+    assert!(!s.cloud.got.lock().unwrap()[2].contains("private"));
+}
+
+#[test]
+fn local_mode_sends_nothing_even_when_the_model_is_gone() {
+    let mut s = setup(&[]);
+    let reply = s.say("why is the sky blue");
+    assert!(!reply.ok);
+    assert!(s.cloud.got.lock().unwrap().is_empty());
+    assert!(s
+        .say("what have you sent to the cloud")
+        .text
+        .starts_with("Nothing"));
+}
+
+#[test]
+fn a_model_can_route_but_not_slip_a_command_through() {
+    let mut s = setup(&[
+        r#"{"action":"open","target":"firefox"}"#,
+        r#"{"action":"command","target":"rm -rf ~/Documents"}"#,
+    ]);
+    // Nothing in the rules knows this wording.
+    assert_eq!(
+        s.say("can you get me onto the world wide web").text,
+        "Opening Firefox."
+    );
+    let reply = s.say("make some room in here");
+    assert!(reply.asks);
+    assert!(s.pretended().iter().all(|c| !c.contains("rm")));
+}
+
+#[test]
+fn several_requests_at_once() {
+    let mut s = setup(&[]);
+    let reply = s.say("open firefox and turn the volume down");
+    assert_eq!(reply.text, "Opening Firefox. Quieter.");
+    assert_eq!(s.pretended().len(), 2);
+}
+
+#[test]
+fn words_can_be_taught() {
+    let mut s = setup(&[]);
+    s.say("when i say tunes open spotify");
+    assert_eq!(s.say("open tunes").text, "Opening Spotify.");
+}

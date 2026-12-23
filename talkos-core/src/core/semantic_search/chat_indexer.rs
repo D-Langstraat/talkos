@@ -95,6 +95,24 @@ pub fn index_chats(conn: &mut Connection, memory: &MemoryCache) -> Result<usize,
     Ok(written)
 }
 
+/// Drop every indexed passage that contains a wording. The rest of those
+/// conversations is indexed again the next time.
+pub fn erase_text(text: &str) -> Result<(), String> {
+    let conn = database::open_database().map_err(|e| e.to_string())?;
+    let erased = conn
+        .execute(
+            "DELETE FROM chunks WHERE source IN ('chat', 'chat_summary')
+             AND instr(lower(text), lower(?1)) > 0",
+            [text],
+        )
+        .map_err(|e| e.to_string())?;
+    if erased > 0 {
+        conn.execute("DELETE FROM meta WHERE key = ?1", [LAST_ID_KEY])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// A conversation the user deleted must not live on in search results.
 fn forget_deleted(conn: &Connection, memory: &MemoryCache) -> Result<(), String> {
     let kept: Vec<String> = memory

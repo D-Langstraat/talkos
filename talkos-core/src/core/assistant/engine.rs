@@ -19,7 +19,7 @@ use super::diagnose::{self, Diagnosis};
 use super::explain::{self, Evidence};
 use super::gate::{Gate, Personal};
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
-use super::learned::{Learned, Lesson};
+use super::learned::{notice, Care, Learned, Lesson};
 use super::reply::{Progress, Reply};
 use super::understand::understand;
 use crate::core::ai_router::LlmChatMessage;
@@ -38,7 +38,7 @@ use crate::core::memory::MemoryCache;
 use crate::core::paths;
 use crate::core::prompt_builder::PromptBuilder;
 use crate::core::semantic_search::meaning::Embedder;
-use crate::core::semantic_search::SemanticSearchService;
+use crate::core::semantic_search::{chat_indexer, SemanticSearchService};
 use crate::core::settings::{AiMode, Settings};
 use crate::core::text::shorten;
 use crate::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
@@ -91,6 +91,7 @@ pub(super) enum Pending {
     SelfChange(super::self_repair::Proposal),
     UndoSelfChange,
     ForgetEverything,
+    Learn(Lesson),
 }
 
 pub(super) struct Turn {
@@ -207,6 +208,12 @@ impl Assistant {
         if let Some(intent) = understand(text) {
             return self.act(session, intent, progress);
         }
+        if let Some(answer) = self.learned.recall(text) {
+            return Reply::say(answer);
+        }
+        if let Some(lesson) = notice(text) {
+            return self.learn(session, lesson);
+        }
         if let Some(answer) = self.canon_answer(text) {
             return Reply::say(answer);
         }
@@ -248,7 +255,7 @@ impl Assistant {
             Intent::InspectSelf(question) => self.inspect_self(session, &question, progress),
             Intent::ImproveSelf(request) => self.improve_self(session, &request, progress),
             Intent::UndoSelfChange => self.undo_self_change(session),
-            Intent::Learn(lesson) => self.learn(lesson),
+            Intent::Learn(lesson) => self.learn(session, lesson),
             Intent::WhatYouKnow => self.what_you_know(),
             Intent::Forget(words) => self.forget(session, &words),
             Intent::SetMode(mode) => self.set_mode(mode),
@@ -325,10 +332,8 @@ impl Assistant {
             }
             Pending::SelfChange(proposal) => self.apply_self_change(proposal, progress),
             Pending::UndoSelfChange => self.do_undo_self_change(progress),
-            Pending::ForgetEverything => match self.learned.forget("", &self.parts.memory) {
-                Ok(_) => Reply::say("Done. I've forgotten what you told me about yourself."),
-                Err(e) => Reply::sorry(format!("I couldn't do that: {e}.")),
-            },
+            Pending::ForgetEverything => self.forget_matching(""),
+            Pending::Learn(lesson) => self.keep_lesson(lesson),
         }
     }
 
@@ -1592,29 +1597,44 @@ impl Assistant {
             .choice("Sum it up", "explain that")
     }
 
-    fn learn(&mut self, lesson: Lesson) -> Reply {
+    fn learn(&mut self, session: &mut Session, lesson: Lesson) -> Reply {
+        match lesson.care() {
+            Care::Keep => self.keep_lesson(lesson),
+            Care::Never => {
+                // It was said, so it is in the chat already. Take it out.
+                self.erase_from_chats(&lesson);
+                Reply::sorry(
+                    "I don't keep passwords, keys or card numbers, and I've taken it out of our chat.",
+                )
+            }
+            Care::Ask => {
+                session.pending = Some(Pending::Learn(lesson));
+                Reply::ask("That's personal. Should I remember it?", "yes")
+            }
+        }
+    }
+
+    fn keep_lesson(&mut self, lesson: Lesson) -> Reply {
         let said = match &lesson {
             Lesson::CallMe(name) => format!("Nice to meet you, {name}."),
             Lesson::Brief(true) => "Short it is.".to_string(),
             Lesson::Brief(false) => "Okay, I'll say more.".to_string(),
             Lesson::Means { word, app } => format!("Got it: {word} means {app}."),
-            Lesson::Note(text) => format!("Got it: {text}."),
+            Lesson::Note(_) => format!("{} I'll remember that.", lesson.describe()),
         };
         match self.learned.add(lesson, &self.parts.memory) {
-            Ok(()) => Reply::say(said),
+            Ok(None) => Reply::say(said),
+            Ok(Some(old)) => Reply::say(format!("{said} Before, I had: {}", old.describe())),
             Err(e) => Reply::sorry(format!("I couldn't keep that: {e}.")),
         }
     }
 
     fn what_you_know(&self) -> Reply {
-        let lessons: Vec<String> = self.learned.all().iter().map(Lesson::describe).collect();
-        if lessons.is_empty() {
-            return Reply::say(
-                "Only what we've said in our chats. Tell me to remember something and I will.",
-            );
+        if self.learned.is_empty() {
+            return Reply::say("Only what we've said in our chats. Tell me something about you and I'll remember it.");
         }
-        Reply::say("This is all you've told me. It stays on this computer. Say forget and a word to drop one.")
-            .details(lessons.join("\n"))
+        Reply::say("This is what I know about you. It stays on this computer. Say forget and a word to drop one.")
+            .details(self.learned.list().join("\n"))
             .choice("Forget everything", "forget everything about me")
     }
 
@@ -1623,15 +1643,44 @@ impl Assistant {
             session.pending = Some(Pending::ForgetEverything);
             return Reply::ask("Forget everything you've told me about yourself?", "yes");
         }
+        self.forget_matching(words)
+    }
+
+    fn forget_matching(&mut self, words: &str) -> Reply {
         match self.learned.forget(words, &self.parts.memory) {
             Ok(gone) if gone.is_empty() => {
                 Reply::say(format!("You haven't told me anything about {words}."))
             }
             Ok(gone) => {
-                let list: Vec<String> = gone.iter().map(Lesson::describe).collect();
-                Reply::say("Forgotten.").details(list.join("\n"))
+                for lesson in &gone {
+                    self.erase_from_chats(lesson);
+                }
+                Reply::say("Forgotten, here and in our old chats.")
             }
             Err(e) => Reply::sorry(format!("I couldn't do that: {e}.")),
+        }
+    }
+
+    /// Forgetting a fact means the chats that mention it lose it too, or
+    /// search would bring it straight back.
+    fn erase_from_chats(&mut self, lesson: &Lesson) {
+        let Lesson::Note(text) = lesson else {
+            return;
+        };
+        for wording in [text.clone(), lesson.describe()] {
+            let wording = wording.trim_end_matches('.');
+            let erased = self
+                .parts
+                .memory
+                .erase_text(wording)
+                .map_err(|e| e.to_string())
+                .and_then(|()| chat_indexer::erase_text(wording));
+            if let Err(e) = erased {
+                self.log("WARN", &format!("old chats not cleaned: {e}"));
+            }
+            let lower = wording.to_lowercase();
+            self.turns
+                .retain(|t| !t.text.to_lowercase().contains(&lower));
         }
     }
 
@@ -1713,21 +1762,28 @@ impl Assistant {
         self.canon.resolve(text, character.character_canon())
     }
 
+    /// How to speak, and what is worth knowing for this question.
+    pub(super) fn persona_for(&self, question: &str) -> String {
+        let facts = self.learned.for_prompt(question);
+        if facts.is_empty() {
+            return self.persona();
+        }
+        format!(
+            "{}What you know about the user. Use it when it helps, without reciting it:\n{facts}\n\n",
+            self.persona()
+        )
+    }
+
     pub(super) fn persona(&self) -> String {
         let settings = self
             .parts
             .memory
             .load_character_settings()
             .unwrap_or_default();
-        let mut prompt = match self.characters.get(&settings.active_character) {
+        match self.characters.get(&settings.active_character) {
             Some(character) => PromptBuilder::new(character.as_ref(), &settings).build(),
             None => String::new(),
-        };
-        let lessons = self.learned.for_prompt();
-        if !lessons.is_empty() {
-            prompt.push_str(&format!("What the user has told you:\n{lessons}\n"));
         }
-        prompt
     }
 
     /// Let a model name one of the known actions. It never acts by itself.
@@ -1767,7 +1823,7 @@ impl Assistant {
 
     fn chat(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
         progress(Progress::Doing("Thinking".into()));
-        let mut system = self.persona();
+        let mut system = self.persona_for(text);
         system.push_str(&format!(
             "It is {}.\n",
             chrono::Local::now().format("%A, %B %-d, %Y, %-I:%M %p")

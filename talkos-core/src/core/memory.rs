@@ -704,6 +704,29 @@ impl MemoryCache {
         Ok(messages)
     }
 
+    /// Remove a wording from every stored message and title. The messages stay,
+    /// so the rest of each conversation still reads in order.
+    pub fn erase_text(&self, text: &str) -> Result<(), MemoryError> {
+        let conn = self.open_conn()?;
+        let erase = || -> rusqlite::Result<()> {
+            conn.execute(
+                "UPDATE conversation_messages SET message = '[forgotten]'
+                 WHERE instr(lower(message), lower(?1)) > 0",
+                [text],
+            )?;
+            conn.execute(
+                "UPDATE conversations SET title = NULL WHERE instr(lower(title), lower(?1)) > 0",
+                [text],
+            )?;
+            conn.execute(
+                "DELETE FROM episodic_memory WHERE instr(lower(text), lower(?1)) > 0",
+                [text],
+            )?;
+            Ok(())
+        };
+        erase().map_err(|e| MemoryError::SqlFailed(e.to_string()))
+    }
+
     /// Conversations that gained a message after the one with this id.
     pub fn conversations_with_messages_after(&self, id: i64) -> Result<Vec<i64>, MemoryError> {
         self.ids(

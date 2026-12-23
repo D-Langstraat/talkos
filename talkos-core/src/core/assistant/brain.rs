@@ -284,16 +284,6 @@ pub(crate) mod tests {
                 asked: Mutex::default(),
             })
         }
-
-        pub(crate) fn last_prompt(&self) -> String {
-            let asked = self.asked.lock().unwrap();
-            let messages = asked.last().and_then(|r| r.messages.clone());
-            messages
-                .unwrap_or_default()
-                .iter()
-                .map(|m| format!("{}: {}\n", m.role, m.content))
-                .collect()
-        }
     }
 
     impl LlmClient for FakeModel {
