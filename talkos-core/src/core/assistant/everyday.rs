@@ -52,6 +52,10 @@ pub enum Everyday {
     /// The next step towards a model on this computer.
     GetModel,
     HowMany(Kind, Option<String>),
+    FilesWith {
+        words: String,
+        folder: String,
+    },
     AppsHere,
     IsInstalled(String),
     WebSearch {
@@ -326,6 +330,9 @@ pub fn understand(text: &str) -> Option<Everyday> {
         "is your model running",
     ]) {
         return Some(Everyday::GetModel);
+    }
+    if let Some(ask) = files_with(&words) {
+        return Some(ask);
     }
     if let Some(ask) = how_many(&words) {
         return Some(ask);
@@ -707,6 +714,69 @@ fn new_ending(words: &[String]) -> Option<Everyday> {
         to: ending(to)?,
         folder: folder.map(|f| f.trim_end_matches(" folder").to_string()),
     })
+}
+
+/// "which files in Documents have the word budget in them"
+fn files_with(words: &[String]) -> Option<Everyday> {
+    let rest = after(
+        words,
+        &[
+            "which files",
+            "what files",
+            "which of my files",
+            "find files",
+            "find all files",
+            "find the files",
+            "show me files",
+            "show me the files",
+        ],
+    )?;
+    let rest = rest.trim_end_matches(" in them").trim_end_matches(" in it");
+    let mut link = None;
+    for has in [
+        " have ",
+        " contain ",
+        " mention ",
+        " that say ",
+        " say ",
+        " with ",
+        " containing ",
+    ] {
+        if let Some((before, after)) = format!(" {rest}").split_once(has) {
+            link = Some((before.trim().to_string(), after.trim().to_string()));
+            break;
+        }
+    }
+    let (before, after) = link?;
+    let mut wanted = after
+        .trim_start_matches("the ")
+        .trim_start_matches("words ")
+        .trim_start_matches("word ")
+        .to_string();
+    let clean = |folder: &str| {
+        folder
+            .trim_start_matches("in ")
+            .trim_start_matches("my ")
+            .trim_start_matches("the ")
+            .trim_end_matches(" that")
+            .trim_end_matches(" folder")
+            .to_string()
+    };
+    let folder = if before.starts_with("in ") {
+        clean(&before)
+    } else {
+        let (what, folder) = wanted.rsplit_once(" in ")?;
+        let folder = clean(folder);
+        wanted = what.to_string();
+        folder
+    };
+    let wanted = wanted.trim_matches(['"', '\'']).to_string();
+    (!wanted.is_empty() && !folder.is_empty() && !folder.contains(" and ")).then_some(
+        Everyday::FilesWith {
+            words: wanted,
+            folder,
+        },
+    )
 }
 
 /// "how many PDFs do I have", "count the photos in downloads"
@@ -1511,6 +1581,7 @@ impl Assistant {
                 }
             }
             Everyday::WhyIsItSlow => self.slow_network(progress),
+            Everyday::FilesWith { words, folder } => self.files_with(&words, &folder),
             Everyday::HowMany(kind, folder) => self.how_many(kind, folder.as_deref()),
             Everyday::GetModel => self.get_model(session, progress),
             Everyday::MostMemory => self.most_memory(),
@@ -1671,6 +1742,37 @@ impl Assistant {
             set,
             Vec::new(),
         )
+    }
+
+    fn files_with(&mut self, words: &str, said: &str) -> Reply {
+        let Some(folder) = self.folder(said) else {
+            return Reply::sorry(format!("I can't find a folder called {said}."));
+        };
+        let out = self.run_quietly(&format!(
+            "grep -rIilsF --exclude-dir='.*' -- {} {} | head -n 50",
+            quote(words),
+            quote(&folder.to_string_lossy())
+        ));
+        let shown = paths::friendly(&folder);
+        let found: Vec<String> = out
+            .stdout
+            .lines()
+            .map(|path| paths::friendly(Path::new(path)))
+            .collect();
+        let text = match found.len() {
+            0 => {
+                return Reply::say(format!(
+                    "No plain text file in {shown} says \"{words}\". I can look inside other documents too, once you let me read that folder."
+                ))
+                .choice("Read that folder", format!("read my {said} folder"))
+            }
+            1 => format!("One file in {shown} says \"{words}\"."),
+            50 => format!("At least 50 files in {shown} say \"{words}\". The first ones:"),
+            n => format!("{n} files in {shown} say \"{words}\"."),
+        };
+        found.iter().take(6).fold(Reply::say(text), |reply, path| {
+            reply.choice(path.clone(), format!("open {path}"))
+        })
     }
 
     fn how_many(&mut self, kind: Kind, said: Option<&str>) -> Reply {
@@ -2613,6 +2715,31 @@ mod tests {
             assert_eq!(understand(said), Some(Everyday::WhyIsItSlow), "{said}");
         }
         for other in ["why is my computer slow", "is slow wifi bad", "slow down"] {
+            assert_eq!(understand(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn files_that_say_something() {
+        for said in [
+            "which files in Documents have the word budget in them",
+            "find files with budget in my documents folder",
+            "what files in my documents mention budget?",
+        ] {
+            assert_eq!(
+                understand(said),
+                Some(Everyday::FilesWith {
+                    words: "budget".into(),
+                    folder: "documents".into()
+                }),
+                "{said}"
+            );
+        }
+        for other in [
+            "which files did i change today and why",
+            "find files about taxes",
+            "what files have changed",
+        ] {
             assert_eq!(understand(other), None, "{other}");
         }
     }

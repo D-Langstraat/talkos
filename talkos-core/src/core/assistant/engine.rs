@@ -3751,6 +3751,11 @@ fn says_it_looked(answer: &str) -> bool {
         "cannot see your",
         "can't see or",
         "unable to access your",
+        "i can check your",
+        "i can look in your",
+        "i can look through your",
+        "i can search your",
+        "i can scan your",
     ];
     // Not a bank account or a calendar: those it really can't see.
     let here = [
