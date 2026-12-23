@@ -234,7 +234,8 @@ fn start(
         name: name.into(),
         categories: vec![category.into()],
         program: id.into(),
-        file: format!("/usr/share/applications/{id}.desktop").into(),
+        // Not where this computer has its own, so every computer tests the same.
+        file: home.join(format!(".apps/{id}.desktop")),
         ..App::default()
     };
     let installed = vec![
@@ -2899,6 +2900,19 @@ fn what_opens_is_seen_to_open() {
     assert!(reply.step_aside);
     // Brought to the front, whatever was there.
     assert!(s.pretended().last().unwrap().ends_with(" 98 show"));
+    // Its own command comes first, in a place of its own, because the way
+    // through the desktop can say yes and do nothing.
+    std::fs::create_dir_all(s.home.join(".apps")).unwrap();
+    s.write(
+        ".apps/firefox.desktop",
+        "[Desktop Entry]\nExec=/snap/bin/firefox %u\nDBusActivatable=true\n",
+    );
+    s.say("open firefox");
+    let ran = s.pretended().join("\n");
+    assert!(
+        ran.contains("--unit=app-talkos-firefox") && ran.contains("/snap/bin/firefox"),
+        "{ran}"
+    );
     // One that starts and shows nothing isn't open.
     let reply = s.say("open the solitaire");
     if reply.text.contains("Solitaire") || reply.text.contains("started") {
