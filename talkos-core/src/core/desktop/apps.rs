@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use super::detached;
 use crate::core::exec::plan::quote;
 use crate::core::paths;
-use crate::core::text::is_typo_of;
+use crate::core::text::{edit_distance, is_typo_of};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct App {
@@ -32,18 +32,40 @@ pub enum Found {
     Nothing,
 }
 
-/// Everyday words for a kind of application, as (words, category).
+/// Everyday words for a kind of application, as (words, category). A kind that
+/// has no category of its own is looked up in [`USUAL`].
 const KINDS: &[(&str, &str)] = &[
     ("browser", "WebBrowser"),
     ("web browser", "WebBrowser"),
     ("internet", "WebBrowser"),
     ("the internet", "WebBrowser"),
     ("terminal", "TerminalEmulator"),
+    ("term", "TerminalEmulator"),
     ("console", "TerminalEmulator"),
     ("command line", "TerminalEmulator"),
+    ("command prompt", "TerminalEmulator"),
+    ("cmd", "TerminalEmulator"),
+    ("powershell", "TerminalEmulator"),
+    ("shell", "TerminalEmulator"),
+    ("settings", "Settings"),
+    ("system settings", "Settings"),
+    ("control panel", "Settings"),
+    ("preferences", "Settings"),
+    ("system monitor", "Monitor"),
+    ("task manager", "Monitor"),
+    ("activity monitor", "Monitor"),
+    ("resource monitor", "Monitor"),
+    ("taskmgr", "Monitor"),
+    ("disks", "Disks"),
+    ("disk manager", "Disks"),
+    ("disk management", "Disks"),
+    ("disk utility", "Disks"),
+    ("log viewer", "Logs"),
+    ("event viewer", "Logs"),
     ("editor", "TextEditor"),
     ("text editor", "TextEditor"),
     ("notepad", "TextEditor"),
+    ("gedit", "TextEditor"),
     ("files", "FileManager"),
     ("file manager", "FileManager"),
     ("explorer", "FileManager"),
@@ -55,6 +77,8 @@ const KINDS: &[(&str, &str)] = &[
     ("email", "Email"),
     ("calendar", "Calendar"),
     ("app store", "PackageManager"),
+    ("app center", "PackageManager"),
+    ("software center", "PackageManager"),
     ("store", "PackageManager"),
     ("software", "PackageManager"),
     ("word", "WordProcessor"),
@@ -66,6 +90,88 @@ const KINDS: &[(&str, &str)] = &[
     ("video player", "Player"),
 ];
 
+/// What Ubuntu itself uses for a kind, best first. When several fit, one of
+/// these is meant.
+const USUAL: &[(&str, &[&str])] = &[
+    (
+        "TerminalEmulator",
+        &["org.gnome.Ptyxis", "org.gnome.Terminal"],
+    ),
+    ("TextEditor", &["org.gnome.TextEditor", "org.gnome.gedit"]),
+    ("FileManager", &["org.gnome.Nautilus"]),
+    ("Calculator", &["org.gnome.Calculator"]),
+    ("Settings", &["org.gnome.Settings", "gnome-control-center"]),
+    (
+        "Monitor",
+        &[
+            "net.nokyan.Resources",
+            "org.gnome.SystemMonitor",
+            "gnome-system-monitor",
+        ],
+    ),
+    ("Disks", &["org.gnome.DiskUtility"]),
+    ("Logs", &["org.gnome.Logs"]),
+    (
+        "PackageManager",
+        &[
+            "snap-store_snap-store",
+            "snap-store_ubuntu-software",
+            "org.gnome.Software",
+        ],
+    ),
+];
+
+fn usual(kind: &str) -> &'static [&'static str] {
+    USUAL
+        .iter()
+        .find(|(name, _)| *name == kind)
+        .map_or(&[], |(_, ids)| ids)
+}
+
+/// The kind of program that a word stands for, also with a slip of the
+/// fingers in it: "ternamal". Returns the word spelled right, and the kind.
+pub fn kind_of(said: &str) -> Option<(&'static str, &'static str)> {
+    let said = clean(said);
+    KINDS
+        .iter()
+        .find(|(words, _)| *words == said)
+        .or_else(|| {
+            KINDS
+                .iter()
+                .filter(|(words, _)| is_near(&said, words))
+                .min_by_key(|(words, _)| edit_distance(&said, words))
+        })
+        .copied()
+}
+
+/// Stricter than a typo in a sentence, because one word alone has nothing
+/// around it that shows what is meant. "Story" is not the store.
+fn is_near(typed: &str, meant: &str) -> bool {
+    let (long, first) = (meant.chars().count(), |text: &str| text.chars().next());
+    let letters = typed.chars().all(|c| c.is_alphabetic() || c == ' ');
+    if long < 5 || !letters || first(typed) != first(meant) {
+        return false;
+    }
+    let mut left: Vec<char> = meant.chars().collect();
+    let extra = typed
+        .chars()
+        .filter(|c| match left.iter().position(|l| l == c) {
+            Some(i) => {
+                left.remove(i);
+                false
+            }
+            None => true,
+        })
+        .count();
+    if long < 7 {
+        // One letter too many, too few, or two swapped. Not another letter.
+        return is_typo_of(typed, meant) && (extra == 0 || left.is_empty());
+    }
+    // Nearly the same letters in another order: "ternamal".
+    let jumbled = extra <= 1 && left.len() <= 1 && edit_distance(typed, meant) <= 3;
+    is_typo_of(typed, meant) || jumbled
+}
+
 /// The program that someone means who says its name and nothing else.
 pub fn only_a_name(text: &str, installed: &[App]) -> Option<String> {
     let said = text.trim().trim_end_matches(['.', '!']).to_lowercase();
@@ -74,16 +180,23 @@ pub fn only_a_name(text: &str, installed: &[App]) -> Option<String> {
         .iter()
         .find_map(|start| said.strip_prefix(start))
         .unwrap_or(said);
-    let known = KINDS.iter().any(|(words, _)| *words == name)
-        || installed.iter().any(|app| app.name.to_lowercase() == name);
-    known.then(|| name.to_string())
+    let exactly = installed.iter().find(|app| app.name.to_lowercase() == name);
+    if let Some(app) = exactly {
+        return Some(app.name.clone());
+    }
+    if let Some((words, _)) = kind_of(name) {
+        return Some(words.to_string());
+    }
+    installed
+        .iter()
+        .find(|app| is_near(name, &app.name.to_lowercase()))
+        .map(|app| app.name.clone())
 }
 
 /// What Ubuntu itself would install for a kind of program.
 pub fn package_for(name: &str) -> Option<&'static str> {
-    let name = name.strip_prefix("the ").unwrap_or(name);
-    let (_, kind) = KINDS.iter().find(|(words, _)| *words == name)?;
-    Some(match *kind {
+    let (_, kind) = kind_of(name)?;
+    Some(match kind {
         "WebBrowser" => "firefox",
         "TerminalEmulator" => "gnome-terminal",
         "TextEditor" => "gnome-text-editor",
@@ -95,6 +208,11 @@ pub fn package_for(name: &str) -> Option<&'static str> {
         "Spreadsheet" => "libreoffice-calc",
         "Presentation" => "libreoffice-impress",
         "Player" => "vlc",
+        "Settings" => "gnome-control-center",
+        "Monitor" => "gnome-system-monitor",
+        "Disks" => "gnome-disk-utility",
+        "Logs" => "gnome-logs",
+        "PackageManager" => "gnome-software",
         _ => return None,
     })
 }
@@ -200,6 +318,14 @@ pub fn find(apps: &[App], said: &str) -> Found {
         hits.push(app.clone());
     }
     hits.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    if let Some((_, kind)) = kind_of(&said).filter(|_| hits.len() > 1) {
+        let best = usual(kind)
+            .iter()
+            .find_map(|id| hits.iter().find(|app| app.id == *id));
+        if let Some(app) = best {
+            return Found::One(app.clone());
+        }
+    }
     // The same application can be installed twice, as a package and a snap.
     hits.dedup_by(|a, b| a.name == b.name);
     match hits.len() {
@@ -232,7 +358,9 @@ fn score(app: &App, said: &str) -> u8 {
         return 90;
     }
     let kind = KINDS.iter().find(|(words, _)| *words == said);
-    if kind.is_some_and(|(_, category)| app.categories.iter().any(|c| c == category)) {
+    if kind.is_some_and(|(_, kind)| {
+        app.categories.iter().any(|c| c == kind) || usual(kind).contains(&app.id.as_str())
+    }) {
         return 80;
     }
     let words = |text: &str| -> Vec<String> {
@@ -364,9 +492,38 @@ pub(crate) mod tests {
     #[test]
     fn a_name_alone_means_the_program() {
         let said = |text: &str| only_a_name(text, &sample());
-        assert_eq!(said("calculator").as_deref(), Some("calculator"));
+        assert_eq!(said("calculator").as_deref(), Some("Calculator"));
         assert_eq!(said("The browser, please").as_deref(), Some("browser"));
-        assert_eq!(said("Firefox").as_deref(), Some("firefox"));
+        assert_eq!(said("Firefox").as_deref(), Some("Firefox"));
+        for slip in ["term", "ternamal", "temrinal", "terminl", "termnial"] {
+            assert_eq!(
+                said(slip)
+                    .as_deref()
+                    .map(str::to_lowercase)
+                    .as_deref()
+                    .map(|w| w.starts_with("term")),
+                Some(true),
+                "{slip}"
+            );
+        }
+        for (slip, meant) in [
+            ("calculater", "calculator"),
+            ("setings", "settings"),
+            ("fiels", "files"),
+            ("notpad", "notepad"),
+            ("broswer", "browser"),
+            ("task manger", "task manager"),
+            ("sytem monitor", "system monitor"),
+            ("fierfox", "Firefox"),
+        ] {
+            assert_eq!(said(slip).as_deref(), Some(meant));
+        }
+        // Real words of their own.
+        for word in [
+            "story", "tiles", "finger", "stone", "termite", "sam", "worm", "male",
+        ] {
+            assert_eq!(said(word), None, "{word}");
+        }
         assert_eq!(said("calculator?"), None);
         assert_eq!(said("hello"), None);
         assert_eq!(said("firefox is slow"), None);
