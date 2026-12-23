@@ -32,6 +32,25 @@ pub fn is_typo_of(typed: &str, meant: &str) -> bool {
         && edit_distance(typed, meant) <= allowed
 }
 
+/// Nearly the same letters in another order: "ternamal". Only for long words.
+pub fn is_jumble_of(typed: &str, meant: &str) -> bool {
+    if meant.chars().count() < 7 {
+        return false;
+    }
+    let mut left: Vec<char> = meant.chars().collect();
+    let extra = typed
+        .chars()
+        .filter(|c| match left.iter().position(|l| l == c) {
+            Some(i) => {
+                left.remove(i);
+                false
+            }
+            None => true,
+        })
+        .count();
+    extra <= 1 && left.len() <= 1 && edit_distance(typed, meant) <= 3
+}
+
 /// The first `max` characters, with an ellipsis when something was cut.
 pub fn shorten(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {

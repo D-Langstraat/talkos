@@ -114,7 +114,7 @@ pub fn list_command() -> String {
     call("Windows", "")
 }
 
-fn act_command(id: u64, action: &str) -> String {
+pub(super) fn act_command(id: u64, action: &str) -> String {
     call("Act", &format!(" {id} {action}"))
 }
 
@@ -400,7 +400,7 @@ fn which_one<'w>(
 }
 
 /// Read `([(uint64 7, 'Files', 'Home', ''), (9, "it's", 'x', 'hidden')],)`.
-fn read_windows(text: &str) -> Vec<Window> {
+pub(super) fn read_windows(text: &str) -> Vec<Window> {
     let mut words: Vec<String> = Vec::new();
     // The type stands in front of the first number, as in "uint64 7".
     let text = text.replace("uint64 ", "");

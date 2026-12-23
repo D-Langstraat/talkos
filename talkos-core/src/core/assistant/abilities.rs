@@ -219,6 +219,12 @@ pub(super) fn about(question: &str) -> Vec<&'static Ability> {
     found.into_iter().take(3).map(|(_, a)| a).collect()
 }
 
+/// For the model: how each thing is asked for.
+pub(super) fn sayings() -> String {
+    let all: Vec<&str> = ABILITIES.iter().map(|a| a.say).collect();
+    all.join("; ")
+}
+
 /// For the model: all of it in short.
 pub(super) fn all_for_prompt() -> String {
     let all: Vec<String> = ABILITIES.iter().map(|a| to_the_model(a.what)).collect();

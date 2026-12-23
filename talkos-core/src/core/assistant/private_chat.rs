@@ -269,6 +269,7 @@ impl Assistant {
         self.parts.undo.write_nothing(true);
         self.parts.gate.write_no_words(true);
         self.brain.private = true;
+        self.acted = None;
         self.before = None;
         self.brain.forget_answers();
         let mut said = "This chat is private. I write nothing down, and it's gone when you end \
@@ -328,6 +329,7 @@ impl Assistant {
         let changes = self.parts.undo.write_nothing(false);
         self.parts.gate.write_no_words(false);
         self.brain.private = false;
+        self.acted = None;
         self.before = None;
         self.brain.forget_answers();
         // The model still has the last conversation in mind.

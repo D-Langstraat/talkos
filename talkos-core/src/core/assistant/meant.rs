@@ -6,12 +6,20 @@
 //! ever stands for another request, which goes the same way as if it had been
 //! typed: whatever needs a yes still asks for it.
 
-use super::engine::{is_built_in, might_be_an_order, Assistant, OnProgress, Pending, Session};
+use super::again;
+use super::engine::{
+    is_built_in, is_known_exactly, might_be_an_order, Assistant, OnProgress, Pending, Session,
+};
+use super::icons;
 use super::intent::{FileChange, Intent};
 use super::learned::Lesson;
+use super::my_data;
 use super::names;
+use super::pieces;
+use super::place;
 use super::reply::Reply;
-use super::understand::understand as built_in;
+use super::slips;
+use super::understand::{exactly, understand as built_in};
 use super::whereis;
 use crate::core::desktop::apps::{self, Found};
 use crate::core::files::find::{self, Query};
@@ -179,6 +187,10 @@ pub(super) fn other_ways(text: &str) -> Vec<String> {
     let text = text.trim().trim_end_matches(['.', '!', '?', ' ']);
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let mut ways = Vec::new();
+    if let Some(bare) = again::without_chatter(text) {
+        ways.push(bare.clone());
+        ways.extend(other_ways(&bare));
+    }
     for (known, others) in SAME {
         let Some(rest) = others.iter().find_map(|other| {
             low.strip_prefix(other)
@@ -342,12 +354,31 @@ impl Assistant {
         (!reply.missed).then_some(reply)
     }
 
+    /// Whether this is a request as it stands, or in other words for it.
+    pub(super) fn knows(&self, text: &str) -> bool {
+        correction(text).is_some()
+            || again::understand(text).is_some()
+            || names::private_window(text).is_some()
+            || names::folder_named(text).is_some()
+            || my_data::answer(text, &self.settings).is_some()
+            || whereis::asked(text).is_some()
+            || self.would_find(text)
+            || other_ways(text).iter().any(|way| self.would_find(way))
+    }
+
     /// A request that I know, about something that is there. Without that, a
     /// guess would open something nobody asked for.
     fn would_find(&self, way: &str) -> bool {
-        let Some(intent) = built_in(way) else {
-            return is_built_in(way);
+        let Some(intent) = exactly(way) else {
+            return is_known_exactly(way);
         };
+        // These read a request before the general rules do.
+        if icons::understand(way).is_some()
+            || pieces::understand(way).is_some()
+            || place::understand(way).is_some()
+        {
+            return true;
+        }
         let there = |name: &str| {
             let (name, kind) = without_kind(name);
             let called = |hit: &find::Hit| {
@@ -365,6 +396,11 @@ impl Assistant {
             Intent::Open(target) => there(&target),
             Intent::Files(FileChange::List(folder)) => self.folder(&folder).is_some(),
             Intent::Files(FileChange::Trash { what, .. }) => there(&what),
+            Intent::Files(FileChange::Move { from, .. } | FileChange::Copy { from, .. }) => {
+                there(&from)
+            }
+            // Which windows are open isn't looked up for a guess.
+            Intent::Windows(_) | Intent::ToWindow(_) => slips::likeliest(way).is_none(),
             _ => true,
         }
     }

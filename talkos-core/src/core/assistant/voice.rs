@@ -22,6 +22,16 @@ pub fn done() -> &'static str {
     next(&["Done.", "Listo.", "Done. Clean.", "That's handled."])
 }
 
+/// Someone changed their mind, and said so.
+pub fn it_happens() -> &'static str {
+    next(&[
+        "No judgment.",
+        "Happens to the best of us.",
+        "I won't tell anyone.",
+        "Minds are for changing.",
+    ])
+}
+
 /// A command ran and has something to show.
 pub fn here_it_is() -> &'static str {
     next(&[

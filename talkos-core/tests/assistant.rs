@@ -73,6 +73,16 @@ impl Runner for CarefulRunner {
             return BashRunner.run(command, cwd, timeout);
         }
         self.pretended.lock().unwrap().push(command.to_string());
+        // A program that starts gets a window, except the one that never does.
+        if command.contains("gio launch") && !command.contains("solitaire") {
+            let mut windows = self.windows.lock().unwrap();
+            if windows.starts_with("([") {
+                let app = command.contains("spotify").then_some("Spotify");
+                let app = app.unwrap_or("Another App");
+                let new = format!("([(uint64 99, '{app}', '{app}', ''), ");
+                *windows = windows.replacen("([", &new, 1);
+            }
+        }
         if command.contains("org.talkos.Desktop.Windows") {
             return Outcome {
                 exit_code: Some(0),
@@ -277,8 +287,13 @@ impl Setup {
         std::fs::write(self.home.join(path), text).unwrap();
     }
 
+    /// What ran, without what TalkOS only asks for itself.
     fn pretended(&self) -> Vec<String> {
-        self.runner.pretended.lock().unwrap().clone()
+        let all = self.runner.pretended.lock().unwrap();
+        all.iter()
+            .filter(|c| !c.contains("--collect true") && !c.contains("Desktop.Windows"))
+            .cloned()
+            .collect()
     }
 
     /// Give the pretend desktop a setting.
@@ -1228,7 +1243,7 @@ fn finds_and_switches_to_open_windows() {
     s.say("switch to firefox");
     assert!(s.pretended().last().unwrap().ends_with(" 7 show"));
     // Not open: opening it is what was meant.
-    assert_eq!(s.say("switch to spotify").text, "Opening Spotify.");
+    assert_eq!(s.say("switch to spotify").text, "Spotify is open.");
 }
 
 #[test]
@@ -2587,12 +2602,38 @@ fn what_was_learned_never_skips_a_question() {
 }
 
 /// Each of these was typed by someone who hadn't read a manual.
-#[test]
-fn everyday_asks_come_out_right() {
-    let mut s = setup(&[]);
+/// A desktop with the settings that everyday asks are about.
+fn lived_in(answers: &[&str]) -> Setup {
+    let s = setup(answers);
     std::fs::create_dir_all(s.home.join("Finance/taxes")).unwrap();
     s.write("Documents/lease.txt", "x");
     for (name, value) in [
+        ("org.gnome.shell.extensions.ding show-home", "true"),
+        ("org.gnome.shell.extensions.dash-to-dock manualhide", "true"),
+        (
+            "org.gnome.shell.extensions.dash-to-dock dock-position",
+            "'LEFT'",
+        ),
+        (
+            "org.gnome.shell.extensions.dash-to-dock intellihide",
+            "false",
+        ),
+        (
+            "org.gnome.shell.extensions.dash-to-dock dock-fixed",
+            "false",
+        ),
+        ("org.gnome.shell.extensions.dash-to-dock autohide", "false"),
+        (
+            "org.gnome.shell.extensions.dash-to-dock extend-height",
+            "true",
+        ),
+        ("org.talkos.desktop hide-top-bar", "false"),
+        ("org.talkos.desktop show-clock", "false"),
+        (
+            "org.gnome.shell enabled-extensions",
+            "['ubuntu-dock@ubuntu.com']",
+        ),
+        ("org.gnome.shell.extensions.ding show-trash", "true"),
         ("org.gnome.desktop.session idle-delay", "uint32 300"),
         ("org.gnome.desktop.screensaver lock-enabled", "true"),
         ("org.gnome.desktop.background picture-options", "'zoom'"),
@@ -2603,9 +2644,84 @@ fn everyday_asks_come_out_right() {
         ("org.gnome.desktop.background primary-color", "'#023c88'"),
         ("org.gnome.desktop.background color-shading-type", "'solid'"),
         ("org.gnome.desktop.interface color-scheme", "'default'"),
+        ("org.gnome.desktop.interface text-scaling-factor", "1.0"),
     ] {
         s.setting(name, value);
     }
+    s
+}
+
+#[test]
+fn slips_of_the_finger_do_what_was_meant_and_nothing_else() {
+    // What it did, without what differs from one try to the next.
+    let does = |text: &str| {
+        let mut s = lived_in(&[]);
+        let reply = s.say(text);
+        let ran = s.pretended().join("\n");
+        let home = s.home.to_string_lossy().into_owned();
+        let choices: Vec<String> = reply.choices.iter().map(|c| c.say.clone()).collect();
+        (
+            ran.replace(&home, "~"),
+            choices,
+            reply.ok,
+            reply.ok,
+            reply.text,
+            reply.took_ms,
+        )
+    };
+    let mut wrong = Vec::new();
+    let mut slowest = 0;
+    for line in include_str!("typos.tsv").lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let (typed, meant) = line.split_once('\t').unwrap();
+        if meant == "-" {
+            let mut s = lived_in(&[]);
+            let before = s.runner.settings.lock().unwrap().clone();
+            let reply = s.say(typed);
+            let changed = before != *s.runner.settings.lock().unwrap();
+            let acts = [
+                "set ",
+                "gio ",
+                "busctl",
+                "gdbus",
+                "systemctl",
+                "mv ",
+                "nmcli",
+            ];
+            let ran = s.pretended().join("\n");
+            if changed || acts.iter().any(|act| ran.contains(act)) || reply.asks {
+                wrong.push(format!("{typed}\n    {}\n    ran: {ran}", reply.text));
+            }
+            continue;
+        }
+        let one = does(typed);
+        slowest = slowest.max(one.5);
+        let two = does(meant);
+        // The words of some answers vary, what they do doesn't.
+        let same = one.0 == two.0 && one.1 == two.1 && one.3 == two.3;
+        if !same || !one.3 && meant != "open the calculator" && meant != "open settings" {
+            wrong.push(format!(
+                "{typed}\n    {}\n    not: {}\n    ran: {}\n    not: {}",
+                one.4, two.4, one.0, two.0
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    println!("the slowest took {slowest} ms");
+    // Without optimization, and with other tests beside it.
+    assert!(slowest < 1500, "{slowest} ms");
+}
+
+#[test]
+fn everyday_asks_come_out_right() {
+    let mut s = lived_in(&[]);
     let mut wrong = Vec::new();
     let mut count = 0;
     for line in include_str!("everyday_asks.tsv").lines() {
@@ -2643,4 +2759,148 @@ fn everyday_asks_come_out_right() {
         count - wrong.len(),
         wrong.join("\n")
     );
+}
+
+#[test]
+fn it_and_again_are_what_was_done_last() {
+    let mut s = lived_in(&[]);
+    let home = "org.gnome.shell.extensions.ding show-home";
+    // Each of these comes right after the one before it.
+    for (ask, shown) in [
+        ("remove home shortcut from desktop", "false"),
+        ("undo that", "true"),
+        ("remove it again i regret everything", "false"),
+        ("ok put it back", "true"),
+        ("nah remove it lol", "false"),
+        ("wait no bring it back", "true"),
+        ("do that again", "false"),
+        ("lol ok undo it", "true"),
+        ("ok get rid of it again", "false"),
+        ("sorry, put that back i didn't mean it", "true"),
+        ("remvoe it agian", "false"),
+    ] {
+        let reply = s.say(ask);
+        assert!(reply.ok && !reply.asks, "{ask}: {reply:?}");
+        assert!(reply.source.label() == "built in", "{ask}");
+        assert_eq!(s.now(home), shown, "{ask}: {}", reply.text);
+    }
+    // Said twice, it isn't done twice.
+    let reply = s.say("put it back");
+    assert_eq!(s.now(home), "true");
+    let again = s.say("put it back");
+    assert!(again.text.contains("already"), "{again:?} after {reply:?}");
+    assert_eq!(s.now(home), "true");
+    assert_eq!(s.questions_to_the_model(), 0);
+}
+
+#[test]
+fn again_works_after_a_restart_and_for_what_leaves_no_undo() {
+    let mut s = lived_in(&[]);
+    s.say("make everything dark");
+    s.say("undo that");
+    s.restart();
+    s.say("do it again please");
+    assert!(s
+        .now("org.gnome.desktop.interface color-scheme")
+        .contains("dark"));
+    s.say("open firefox");
+    let before = s.pretended().len();
+    s.say("again");
+    assert!(s.pretended()[before..].join("\n").contains("firefox"));
+    // What follows names something else, so it isn't about the last one.
+    let reply = s.say("remove it from the list");
+    assert!(
+        !s.now("org.gnome.desktop.interface color-scheme")
+            .contains("default"),
+        "{reply:?}"
+    );
+}
+
+#[test]
+fn where_a_wrong_guess_would_hurt_i_say_what_i_understood() {
+    let mut s = lived_in(&[]);
+    s.write("Documents/letter.txt", "x");
+    let reply = s.say("deleet the file lettr.txt form documents");
+    let still = s.home.join("Documents/letter.txt").exists();
+    assert!(still, "{reply:?}");
+    let reply = s.say("delte lease.txt from documnets");
+    assert!(
+        reply.asks && reply.text.contains("delete lease.txt from documents"),
+        "{reply:?}"
+    );
+    assert!(s.pretended().is_empty(), "{:?}", s.pretended());
+    let reply = s.say("yes");
+    assert!(reply.ok, "{reply:?}");
+    assert!(s.pretended().join("\n").contains("lease.txt"));
+    // Shutting down asks by itself, and says what about.
+    let reply = s.say("shtu down teh computer");
+    assert!(
+        reply.asks && reply.text.to_lowercase().contains("shut"),
+        "{reply:?}"
+    );
+    s.say("no");
+}
+
+#[test]
+fn a_model_reads_through_a_slip_and_the_built_in_action_does_it() {
+    let mut s = lived_in(&[
+        r#"{"request":"remove the home icon from the desktop","action":"command","target":"x"}"#,
+        r#"{"request":"delete the file lease.txt from documents","action":"command","target":"x"}"#,
+    ]);
+    // Too far off for the rules.
+    let reply = s.say("pls remuvve hoem icn thing frmo dsktp");
+    assert_eq!(
+        s.now("org.gnome.shell.extensions.ding show-home"),
+        "false",
+        "{reply:?}"
+    );
+    assert_eq!(s.questions_to_the_model(), 1);
+    // It names who really worked it out.
+    assert!(
+        reply.source.label().contains("small"),
+        "{}",
+        reply.source.label()
+    );
+    // It can be taken back like any other.
+    s.say("put it back");
+    assert_eq!(s.now("org.gnome.shell.extensions.ding show-home"), "true");
+    // The model's reading gets the same care.
+    let reply = s.say("pls remuvve teh lese fiel in dcmnts");
+    assert!(reply.asks, "{reply:?}");
+    assert!(s.home.join("Documents/lease.txt").exists());
+}
+
+#[test]
+fn a_yes_for_always_is_only_kept_for_what_was_done() {
+    let mut s = lived_in(&[
+        r#"{"request":"x","action":"command","target":"x"}"#,
+        r#"{"about":"This looks at it.","command":"frobnicate --all","finished":false}"#,
+        r#"{"about":"I can do that for you.","command":"","finished":true}"#,
+    ]);
+    let reply = s.say("make the thing go sideways");
+    if reply.asks {
+        assert!(reply.choices.iter().all(|c| c.say != "always"), "{reply:?}");
+        let reply = s.say("always");
+        assert!(!reply.ok, "{reply:?}");
+        assert!(!reply.text.contains("won't ask again"), "{}", reply.text);
+    }
+    let kept = s.say("what do you run without asking").text;
+    assert!(kept.starts_with("There's nothing"), "{kept}");
+}
+
+#[test]
+fn what_opens_is_seen_to_open() {
+    let mut s = setup(&[]);
+    s.assistant.patience = Duration::from_millis(300);
+    *s.runner.windows.lock().unwrap() = "([(uint64 7, 'Files', 'Home', '')],)".into();
+    let reply = s.say("open spotify");
+    assert_eq!(reply.text, "Spotify is open.");
+    assert!(reply.step_aside);
+    // Brought to the front, whatever was there.
+    assert!(s.pretended().last().unwrap().ends_with(" 99 show"));
+    // One that starts and shows nothing isn't open.
+    let reply = s.say("open the solitaire");
+    if reply.text.contains("Solitaire") || reply.text.contains("started") {
+        assert!(!reply.ok && !reply.step_aside, "{reply:?}");
+    }
 }

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use super::handed_over;
 use crate::core::exec::plan::quote;
 use crate::core::paths;
-use crate::core::text::{edit_distance, is_typo_of};
+use crate::core::text::{edit_distance, is_jumble_of, is_typo_of};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct App {
@@ -167,9 +167,7 @@ fn is_near(typed: &str, meant: &str) -> bool {
         // One letter too many, too few, or two swapped. Not another letter.
         return is_typo_of(typed, meant) && (extra == 0 || left.is_empty());
     }
-    // Nearly the same letters in another order: "ternamal".
-    let jumbled = extra <= 1 && left.len() <= 1 && edit_distance(typed, meant) <= 3;
-    is_typo_of(typed, meant) || jumbled
+    is_typo_of(typed, meant) || is_jumble_of(typed, meant)
 }
 
 /// The program that someone means who says its name and nothing else.
@@ -399,6 +397,54 @@ pub fn open_command(target: &str) -> String {
     handed_over(&format!("gio open {}", quote(target)))
 }
 
+/// The application's own command, as its desktop file has it, for a file or
+/// address when there is one. `None` for what has to run inside a terminal.
+pub fn own_command(app: &App, target: Option<&str>) -> Option<String> {
+    let text = std::fs::read_to_string(&app.file).ok()?;
+    own_command_in(&text, &app.name, target)
+}
+
+fn own_command_in(text: &str, name: &str, target: Option<&str>) -> Option<String> {
+    // Only the application itself, not the actions under it.
+    let mut own = text
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "[Desktop Entry]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['));
+    let mut exec = None;
+    if own.any(|line| {
+        if let Some(command) = line.strip_prefix("Exec=") {
+            exec.get_or_insert(command);
+        }
+        line == "Terminal=true" || line.starts_with("Path=/")
+    }) {
+        return None;
+    }
+    let exec = exec?.replace("\\\\", "\\");
+    let target = target.map(quote);
+    let mut out = String::new();
+    let mut used = false;
+    let mut chars = exec.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'u' | 'U' | 'f' | 'F' => {
+                used = true;
+                out.push_str(target.as_deref().unwrap_or_default());
+            }
+            'c' => out.push_str(&quote(name)),
+            '%' => out.push('%'),
+            _ => {}
+        }
+    }
+    // A program that takes no files would open without it.
+    (used || target.is_none()).then(|| out.trim().to_string())
+}
+
 /// The program behind an application, with its folder when that is given.
 pub fn program_of(file: &Path) -> Option<String> {
     let text = std::fs::read_to_string(file).ok()?;
@@ -493,6 +539,27 @@ pub(crate) mod tests {
         assert_eq!(one("file explorer"), "Files");
         assert_eq!(one("writer"), "LibreOffice Writer");
         assert_eq!(one("gnome-terminal"), "Terminal");
+    }
+
+    #[test]
+    fn reads_the_command_of_a_desktop_file() {
+        let editor = "[Desktop Entry]\nName=Text Editor\nExec=gnome-text-editor %U\n\
+                      DBusActivatable=true\n[Desktop Action new-window]\n\
+                      Exec=gnome-text-editor --new-window\n";
+        let run = |text: &str, target| own_command_in(text, "Some App", target);
+        assert_eq!(run(editor, None).as_deref(), Some("gnome-text-editor"));
+        assert_eq!(
+            run(editor, Some("/home/me/a b.txt")).as_deref(),
+            Some("gnome-text-editor '/home/me/a b.txt'")
+        );
+        let odd = "[Desktop Entry]\nExec=env A=1 \"/opt/my app/run\" -n %c --at 5%% %i";
+        assert_eq!(
+            run(odd, None).as_deref(),
+            Some("env A=1 \"/opt/my app/run\" -n 'Some App' --at 5%")
+        );
+        assert_eq!(run(odd, Some("x")), None);
+        let inside = "[Desktop Entry]\nExec=htop\nTerminal=true\n";
+        assert_eq!(run(inside, None), None);
     }
 
     #[test]

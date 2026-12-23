@@ -210,13 +210,10 @@ impl Assistant {
 
     pub(super) fn open_named_folder(&mut self, folder: &str) -> Option<Reply> {
         if folder == "trash" {
-            return Some(self.launch("the trash", &apps::open_command("trash:///")));
+            return Some(self.launch_target("the trash", "trash:///"));
         }
         let path = self.known_folder(folder)?;
-        Some(self.launch(
-            &format!("your {folder} folder"),
-            &apps::open_command(&path.to_string_lossy()),
-        ))
+        Some(self.launch_target(&format!("your {folder} folder"), &path.to_string_lossy()))
     }
 }
 

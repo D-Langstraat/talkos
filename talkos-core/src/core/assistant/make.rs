@@ -14,7 +14,6 @@ use super::brain::{Question, Task};
 use super::engine::{Assistant, Pending, Session};
 use super::reply::{Progress, Reply};
 use crate::core::ai_router::LlmChatMessage;
-use crate::core::desktop::apps;
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::files::find::{self, Kind, Query};
 use crate::core::paths;
@@ -581,9 +580,7 @@ impl Assistant {
             format!("gio trash -- {}", quote(&path.to_string_lossy())),
         );
         // Made is one thing, open another. Say which of the two is true.
-        let opened = self
-            .run_quietly(&apps::open_command(&path.to_string_lossy()))
-            .success();
+        let opened = self.launch_target(&shown, &path.to_string_lossy()).ok;
         let mut says = if opened {
             format!("Made {shown}, and it's opening now.")
         } else {

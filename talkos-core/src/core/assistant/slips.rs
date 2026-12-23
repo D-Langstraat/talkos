@@ -1,0 +1,420 @@
+//! Slips of the finger: "remove home shortcut form deskotp".
+//!
+//! Words that nobody says but that sit next to one I know are repaired, with
+//! no model, in well under a millisecond a word. Every part of the assistant
+//! that recognises requests goes through here, and a repair only counts when
+//! the repaired sentence is a request that is known: whoever calls says what
+//! fits. Without that, the words stay as they were typed.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+use crate::core::text::{edit_distance, is_jumble_of, is_typo_of};
+
+/// Words worth repairing towards, the likelier ones first.
+const TARGETS: &str = "\
+open close show hide start stop turn switch make create delete remove find search move \
+    copy rename put add get give take bring change set play pause skip launch run restart \
+    reboot shutdown shut down lock sleep log logout sign undo redo again back check look tell \
+    what where when who why how which whats wheres file files folder folders document \
+    documents download downloads desktop picture pictures photo photos music video videos home \
+    trash screenshot screenshots screen window windows terminal browser settings setting \
+    internet wifi bluetooth network volume sound speaker speakers microphone brightness \
+    brighter dimmer louder quieter quiet mute unmute dark light mode theme background \
+    wallpaper color black white blue green dock bar taskbar panel clock icon icons shortcut \
+    shortcuts button buttons cursor keyboard mouse touchpad magnifier zoom text font bigger \
+    smaller larger wider taller shorter size slim top bottom left right middle center corner \
+    side full half behind front always never automatically app apps application applications \
+    program programs calculator calendar email editor software update updates install \
+    installed uninstall firefox chrome spotify thunderbird website page computer laptop \
+    machine battery disk space storage memory power system error errors command commands \
+    failed wrong broken working chat chats conversation conversations private message messages \
+    history clear forget remember name learned meaning paste answer everything all key cloud \
+    local voice speak read aloud listen talk remind reminder reminders timer alarm schedule \
+    scheduled every today tomorrow tonight yesterday morning evening minute minutes hour hours \
+    second seconds day days week month year monday tuesday wednesday thursday friday saturday \
+    sunday list lists shopping weather forecast time date from into onto with without this \
+    that these those there then them they the and for please can could would you your want \
+    need have does don't didn't about called named new old last next previous first biggest \
+    largest recent empty restore organize tidy convert resize compress extract backup print \
+    share connect disconnect enable disable increase decrease raise lower reset notifications \
+    notification disturb incognito transparent animations scroll newest oldest latest version \
+    calculate happened explain ubuntu task lights notepad notes talkos paco pdf nautilus \
+    libreoffice web closed opened deleted removed night airplane saver rotation upgrade wake \
+    autostart startup press input output layout language password user users account printer \
+    printers camera game games spreadsheet spreadsheets presentation texts edges edge speed \
+    scale scaling resolution finance letters words question questions when's it's what's \
+    where's who's i'm can't alarms recently resume song using went fail help did work talked \
+    decide decided fix yourself code logs said";
+
+/// Ordinary words that sit a letter away from one of those. They are what
+/// they are, and are left alone.
+const NEAR: &str = include_str!("near_words.txt");
+
+/// What people type for short.
+const SHORT: &[(&str, &str)] = &[
+    ("u", "you"),
+    ("ur", "your"),
+    ("r", "are"),
+    ("pls", "please"),
+    ("plz", "please"),
+    ("wat", "what"),
+    ("wut", "what"),
+    ("gimme", "give me"),
+    ("lemme", "let me"),
+    ("wanna", "want to"),
+    ("tmrw", "tomorrow"),
+    ("tmr", "tomorrow"),
+    ("tonite", "tonight"),
+    ("thru", "through"),
+    ("ot", "to"),
+    ("fo", "of"),
+    ("ni", "in"),
+    ("ym", "my"),
+    ("ti", "it"),
+    ("si", "is"),
+    ("teh", "the"),
+    ("turnoff", "turn off"),
+    ("turnon", "turn on"),
+];
+
+/// One word that is typed as two, as people do.
+const SPLIT: &[(&str, &str)] = &[
+    ("desk top", "desktop"),
+    ("wi fi", "wifi"),
+    ("short cut", "shortcut"),
+    ("short cuts", "shortcuts"),
+    ("wall paper", "wallpaper"),
+    ("blue tooth", "bluetooth"),
+    ("down loads", "downloads"),
+    ("screen shot", "screenshot"),
+    ("back ground", "background"),
+    ("note pad", "notepad"),
+    ("key board", "keyboard"),
+    ("shut down", "shutdown"),
+    ("re start", "restart"),
+    ("re boot", "reboot"),
+];
+
+/// Two words typed as one start with one of these.
+const STARTS: &[&str] = &[
+    "open", "close", "show", "hide", "turn", "make", "remove", "delete", "put", "find", "move",
+    "switch", "the", "my", "new", "to", "on", "off", "in", "at",
+];
+
+/// Tries of one sentence. Two or three doubtful words is a lot already.
+const TRIES: usize = 32;
+/// Longer ones are talk, or something that was pasted.
+const LONGEST: usize = 25;
+
+/// The sentence with its slips repaired, when that makes one that `fits`.
+pub(super) fn mended(text: &str, fits: impl Fn(&str) -> bool) -> Option<String> {
+    let all = readings(text);
+    all.into_iter().find(|reading| fits(reading))
+}
+
+/// The likeliest reading, for deciding what kind of thing was said.
+pub(super) fn likeliest(text: &str) -> Option<String> {
+    readings(text).into_iter().next()
+}
+
+/// Every way to read a sentence with slips in it, the likeliest first. The
+/// sentence as it was typed isn't among them.
+fn readings(text: &str) -> Vec<String> {
+    if text.contains('\n') {
+        return Vec::new();
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.is_empty() || words.len() > LONGEST {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let joined = joined(text);
+    if let Some(joined) = &joined {
+        found.push(joined.clone());
+        let words: Vec<&str> = joined.split(' ').collect();
+        found.extend(combined(&options(&words)));
+    }
+    found.extend(combined(&options(&words)));
+    let typed = words.join(" ");
+    found.retain(|reading| *reading != typed);
+    found
+}
+
+fn joined(text: &str) -> Option<String> {
+    let plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut low = format!(" {} ", plain.to_lowercase());
+    // Only where the two have the same length in both cases.
+    if low.len() != plain.len() + 2 {
+        return None;
+    }
+    let mut plain = format!(" {plain} ");
+    for (two, one) in SPLIT {
+        while let Some(at) = low.find(&format!(" {two} ")) {
+            for text in [&mut low, &mut plain] {
+                text.replace_range(at + 1..at + 1 + two.len(), one);
+            }
+        }
+    }
+    let new = plain.trim();
+    (new.len() < text.trim().len()).then(|| new.to_string())
+}
+
+/// What each word may have been meant as, the likeliest first.
+fn options(words: &[&str]) -> Vec<Vec<String>> {
+    let low: Vec<String> = words.iter().map(|w| bare(w).to_lowercase()).collect();
+    let mut a_name = false;
+    let mut quoted = false;
+    let mut all = Vec::new();
+    for (i, word) in words.iter().enumerate() {
+        quoted |= word.starts_with(['"', '\u{201c}']);
+        let core = bare(word);
+        // What something is called is spelled the way they like.
+        let mut meant = match a_name || quoted {
+            true => Vec::new(),
+            false => meant_by(&low, i),
+        };
+        quoted &= !word.ends_with(['"', '\u{201d}']);
+        a_name |= ["called", "named", "titled"].contains(&low[i].as_str());
+        for option in &mut meant {
+            *option = word.replacen(core, option, 1);
+        }
+        // A real word that may be the wrong one is tried as it is as well.
+        let as_typed = word.to_string();
+        meant.push(as_typed);
+        all.push(meant);
+    }
+    all
+}
+
+/// Every sentence that the options make, the likeliest first.
+fn combined(options: &[Vec<String>]) -> Vec<String> {
+    if options.iter().all(|o| o.len() == 1) {
+        return Vec::new();
+    }
+    let mut all: Vec<(usize, Vec<&str>)> = vec![(0, Vec::new())];
+    for option in options {
+        let mut next = Vec::new();
+        for (cost, words) in &all {
+            for (more, word) in option.iter().enumerate() {
+                let mut words = words.clone();
+                words.push(word);
+                next.push((cost + more, words));
+            }
+        }
+        next.sort_by_key(|(cost, _)| *cost);
+        next.truncate(TRIES);
+        all = next;
+    }
+    all.into_iter().map(|(_, words)| words.join(" ")).collect()
+}
+
+fn bare(word: &str) -> &str {
+    word.trim_matches(|c: char| !c.is_alphanumeric())
+}
+
+fn meant_by(low: &[String], i: usize) -> Vec<String> {
+    let word = low[i].as_str();
+    let before = |n: usize| i.checked_sub(n).map_or("", |at| low[at].as_str());
+    let switching = low[..i]
+        .iter()
+        .any(|w| ["turn", "switch", "shut", "trun", "tunr", "swich"].contains(&w.as_str()));
+    let is_last = i + 1 == low.len();
+    // Real words, in a place where they make no sense.
+    let instead = match word {
+        "form" | "fomr" | "frm" | "fro" if i > 0 && !is_last => {
+            let a_form = [
+                "a",
+                "an",
+                "the",
+                "this",
+                "that",
+                "my",
+                "your",
+                "tax",
+                "order",
+                "web",
+                "entry",
+                "in",
+                "fill",
+                "each",
+                "every",
+                "new",
+                "application",
+                "which",
+                "any",
+                "some",
+                "to",
+            ];
+            match word == "form" && a_form.contains(&before(1)) {
+                true => None,
+                false => Some("from"),
+            }
+        }
+        "of" | "fo" | "offf" if switching => Some("off"),
+        "no" | "onn" if switching => Some("on"),
+        "quite" if ["be", "it", "sound", "keep", "volume", "more"].contains(&before(1)) => {
+            Some("quiet")
+        }
+        "too" => Some("to"),
+        "brink" if i == 0 => Some("bring"),
+        "opens" if i == 0 => Some("open"),
+        "bard" if ["task", "top", "side", "the"].contains(&before(1)) => Some("bar"),
+        _ => None,
+    };
+    if let Some(instead) = instead {
+        return vec![instead.to_string()];
+    }
+    if let Some((_, long)) = SHORT.iter().find(|(short, _)| *short == word) {
+        return vec![long.to_string()];
+    }
+    let letters = word.chars().all(|c| c.is_alphabetic() || c == '\'');
+    if !letters || word.chars().count() < 3 || is_a_word(word) {
+        return Vec::new();
+    }
+    let mut close: Vec<(Nearness, &str)> = targets()
+        .iter()
+        .filter_map(|(target, rank)| {
+            let same_letters = is_swap_of(word, target) || single(word) == single(target);
+            if !(same_letters || is_typo_of(word, target) || is_jumble_of(word, target)) {
+                return None;
+            }
+            let other_start = word.chars().next() != target.chars().next();
+            let far = edit_distance(word, target);
+            Some((
+                (usize::from(!same_letters), far, other_start, *rank),
+                *target,
+            ))
+        })
+        .collect();
+    close.sort_unstable();
+    let mut meant: Vec<String> = close
+        .into_iter()
+        .take(3)
+        .map(|(_, target)| target.to_string())
+        .collect();
+    if meant.is_empty() {
+        meant.extend(STARTS.iter().find_map(|start| {
+            let rest = word.strip_prefix(start)?;
+            (rest.len() > 2 && targets().contains_key(rest)).then(|| format!("{start} {rest}"))
+        }));
+    }
+    meant
+}
+
+/// Same letters first, then fewer slips, the same start, and the likelier word.
+type Nearness = (usize, usize, bool, usize);
+
+/// Two neighbours the wrong way round, the commonest slip, even in short words.
+fn is_swap_of(typed: &str, meant: &str) -> bool {
+    typed.len() == meant.len() && edit_distance(typed, meant) == 1 && {
+        let sorted = |word: &str| {
+            let mut all: Vec<char> = word.chars().collect();
+            all.sort_unstable();
+            all
+        };
+        sorted(typed) == sorted(meant)
+    }
+}
+
+/// Without doubled letters: "openn", "wiifi".
+fn single(word: &str) -> String {
+    let mut out = String::new();
+    for c in word.chars() {
+        if !out.ends_with(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn is_a_word(word: &str) -> bool {
+    static NEAR_BY: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    let near = NEAR_BY.get_or_init(|| {
+        NEAR.lines()
+            .filter(|line| !line.starts_with('#'))
+            .flat_map(str::split_whitespace)
+            .collect()
+    });
+    targets().contains_key(word) || near.contains(word)
+}
+
+fn targets() -> &'static HashMap<&'static str, usize> {
+    static WORDS: OnceLock<HashMap<&'static str, usize>> = OnceLock::new();
+    WORDS.get_or_init(|| {
+        TARGETS
+            .split_whitespace()
+            .enumerate()
+            .map(|(rank, word)| (word, rank))
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slips_are_read_as_what_was_meant() {
+        for (typed, meant) in [
+            (
+                "remove home shortcut form deskotp",
+                "remove home shortcut from desktop",
+            ),
+            (
+                "open ubunta task bar at bottom",
+                "open ubuntu task bar at bottom",
+            ),
+            ("trun of teh wifi", "turn off the wifi"),
+            ("Oepn my donwloads!", "open my downloads!"),
+            ("deleet the fodler Carz", "delete the folder Carz"),
+            ("openn the desk top", "open the desktop"),
+            ("turnoff bluetoth", "turn off bluetooth"),
+            ("remnid me in 5 mintues", "remind me in 5 minutes"),
+            (
+                "make a foldr called Finace form 2024",
+                "make a folder called Finace form 2024",
+            ),
+        ] {
+            assert!(
+                readings(typed).contains(&meant.to_string()),
+                "{typed}: {:?}",
+                readings(typed)
+            );
+        }
+        assert_eq!(
+            likeliest("remove home shortcut form deskotp").as_deref(),
+            Some("remove home shortcut from desktop")
+        );
+    }
+
+    #[test]
+    fn words_that_are_right_are_left_alone() {
+        for typed in [
+            "fill in the form on the desktop",
+            "the house on the mill road",
+            "what did my aunt keep in the barn",
+            "tell me a story about a clever fox",
+            "a cup of coffee and some quite good bread",
+            "is the store open",
+            "notes.txt /home/me 12:30",
+        ] {
+            assert_eq!(readings(typed), Vec::<String>::new(), "{typed}");
+        }
+    }
+
+    #[test]
+    fn nothing_that_is_named_is_respelled() {
+        assert!(readings("make a folder called Deskotp").is_empty());
+        assert!(readings("rename it to \"fodler form\"").is_empty());
+    }
+
+    #[test]
+    fn the_lists_hold_what_they_should() {
+        for word in NEAR.lines().filter(|l| !l.starts_with('#')) {
+            for word in word.split_whitespace() {
+                assert!(!targets().contains_key(word), "{word} is in both");
+            }
+        }
+    }
+}

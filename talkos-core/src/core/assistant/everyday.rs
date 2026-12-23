@@ -1914,9 +1914,9 @@ impl Assistant {
                     "https://duckduckgo.com/?q="
                 };
                 let address = format!("{engine}{}", for_an_address(&words));
-                self.launch(
+                self.launch_target(
                     &format!("a web search for {words}"),
-                    &apps::open_command(&address),
+                    &address,
                 )
             }
             Everyday::Wallpaper(name) => self.wallpaper(&name),
@@ -2359,10 +2359,9 @@ impl Assistant {
             .filter(|hit| !hit.is_folder)
             .max_by_key(|hit| hit.changed);
         match newest {
-            Some(hit) => self.launch(
-                &paths::friendly(&hit.path),
-                &apps::open_command(&hit.path.to_string_lossy()),
-            ),
+            Some(hit) => {
+                self.launch_target(&paths::friendly(&hit.path), &hit.path.to_string_lossy())
+            }
             None => Reply::say("I don't see a file that changed in the last two months."),
         }
     }

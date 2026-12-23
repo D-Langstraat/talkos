@@ -85,6 +85,8 @@ pub struct Brain {
     /// This chat is private. The model here answers, and every question to
     /// the cloud needs a yes of its own.
     pub private: bool,
+    /// Who answered last, for the label under a reply.
+    pub answered: Option<Source>,
     share_personal: bool,
     context_tokens: u32,
     max_answer_tokens: u32,
@@ -101,6 +103,7 @@ impl Brain {
             gate,
             mode: settings.ai.mode,
             private: false,
+            answered: None,
             share_personal: settings.cloud.share_personal_context,
             context_tokens: settings.local.context_tokens,
             max_answer_tokens: settings.ai.max_answer_tokens,
@@ -142,6 +145,17 @@ impl Brain {
 
     /// Get an answer, streaming it to `on_text` as it arrives.
     pub fn ask(
+        &mut self,
+        question: &Question,
+        agreed: bool,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<Answer, NoAnswer> {
+        let answer = self.ask_someone(question, agreed, on_text)?;
+        self.answered = Some(answer.source.clone());
+        Ok(answer)
+    }
+
+    fn ask_someone(
         &mut self,
         question: &Question,
         agreed: bool,
@@ -231,6 +245,7 @@ impl Brain {
         let key = *hash.finalize().as_bytes();
         if let Some(answer) = self.remembered.get(&key) {
             on_text(&answer.text);
+            self.answered = Some(answer.source.clone());
             return Ok(Answer {
                 took_ms: 0,
                 ..answer.clone()

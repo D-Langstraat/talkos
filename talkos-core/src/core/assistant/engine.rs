@@ -18,8 +18,9 @@ use serde_json::json;
 
 use super::abilities;
 use super::about::{self, About};
+use super::again::{self, Acted};
 use super::asks;
-use super::brain::{Brain, NoAnswer, Question, Task};
+use super::brain::{Brain, NoAnswer, Question, Source, Task};
 use super::chats;
 use super::claims;
 use super::cloud_voice::{self, KeyFor};
@@ -31,6 +32,7 @@ use super::gate::{CloudModel, Gate, Personal, ALOUD};
 use super::get_model::{Download, Places};
 use super::icons;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
+use super::launch;
 use super::learned::{Care, KeptAs, Learned, Lesson};
 use super::look;
 use super::make::{self, Making, NewPaper, Tree};
@@ -48,9 +50,10 @@ use super::said_at::Said;
 use super::schedule::{self, Schedules};
 use super::set_now;
 use super::setups::{self, Item, Setups, Thing, Wish};
+use super::slips;
 use super::speech::{self, Speaker};
 use super::teach;
-use super::understand::{all_of_a_kind, understand};
+use super::understand::{all_of_a_kind, exactly, understand};
 use super::voice;
 use super::whereis;
 use super::windows::{self, Move};
@@ -267,6 +270,14 @@ pub struct Assistant {
     pub(super) conversation: Option<i64>,
     /// What was asked last, for "I meant the folder".
     pub(super) before: Option<Before>,
+    /// What was done last, for "do that again".
+    pub(super) acted: Option<Acted>,
+    /// What "it" stood for in the request that is being answered.
+    pub(super) stood_for: Option<String>,
+    /// Whether a program can have a place of its own, once that was tried.
+    pub(super) scopes: Option<bool>,
+    /// How long a window may take to come.
+    pub patience: std::time::Duration,
     /// Someone's own words for a request are being followed.
     following: bool,
     /// The chat that is going on is a private one, and this was before it.
@@ -295,6 +306,10 @@ impl Assistant {
             seen: VecDeque::new(),
             conversation,
             before: None,
+            acted: None,
+            stood_for: None,
+            scopes: None,
+            patience: launch::PATIENCE,
             following: false,
             private: None,
             settings,
@@ -602,12 +617,33 @@ impl Assistant {
             && meant::correction(text).is_none()
             && !matches!(session.pending, Some(Pending::Meant(_)));
         let changes = self.open_changes();
+        self.stood_for = None;
+        self.brain.answered = None;
         let mut reply = self.answer(session, text, progress);
+        // Also where a model only worked out what was meant: that is what the
+        // time went to.
+        if reply.source == Source::BuiltIn {
+            reply.source = self.brain.answered.take().unwrap_or_default();
+        }
+        let whole = self.stood_for.take().unwrap_or_else(|| text.to_string());
+        let now = self.open_changes();
+        if now < changes {
+            if let Some(acted) = &mut self.acted {
+                acted.undone = true;
+            }
+        } else if now > changes
+            || reply.ok && !reply.asks && (reply.step_aside || !self.ran.borrow().is_empty())
+        {
+            self.acted = Some(Acted {
+                text: whole.clone(),
+                undone: false,
+            });
+        }
         if of_its_own {
             self.before = Some(Before {
-                text: text.to_string(),
+                text: whole,
                 missed: reply.missed,
-                changed: self.open_changes() > changes,
+                changed: now > changes,
             });
         }
         if !matches!(understand(text), Some(Intent::WhatYouRan)) {
@@ -714,6 +750,13 @@ impl Assistant {
     ) -> Reply {
         let answers_a_question = session.pending.is_some();
         let later = std::mem::take(&mut session.later);
+        if !answers_a_question && pick(text, &session.choices).is_none() {
+            // Slips of the finger go first, so everything below reads what
+            // was meant.
+            if let Some(mended) = self.without_slips(text) {
+                return self.as_mended(session, &mended, progress);
+            }
+        }
         if !answers_a_question {
             if let Some(asks) = asks::split(text) {
                 return self.one_by_one(session, asks, progress);
@@ -730,6 +773,12 @@ impl Assistant {
         }
         if let Some(reply) = self.as_other_words(session, text, progress) {
             return reply;
+        }
+        // A model reads through a slip that the rules couldn't.
+        if slips::likeliest(text).is_some() {
+            if let Some(reply) = self.as_understood_by_model(session, text, progress) {
+                return reply;
+            }
         }
         progress(Progress::Doing("Looking further".into()));
         let further = self.work_on(session, Job::after_a_miss(text, &reply.text), progress);
@@ -861,6 +910,11 @@ impl Assistant {
         }
         if is_a_hello(text) {
             return Reply::say(self.greeting());
+        }
+        if let Some(wish) = again::understand(text).filter(|_| !is_plain_undo(text)) {
+            if let Some(reply) = self.once_more(session, wish, progress) {
+                return reply;
+            }
         }
         if let Some(what) = meant::correction(text) {
             if let Some(reply) = self.put_it_right(session, what, progress) {
@@ -1081,13 +1135,10 @@ impl Assistant {
         if is_file_work(text) || is_an_investigation(text) {
             return self.work_on(session, Job::new(text), progress);
         }
-        if might_be_an_order(text) {
-            progress(Progress::Doing("Working out what you mean".into()));
-            match self.ask_for_an_action(text) {
-                // The user's own words are a better goal than a retelling.
-                Some(Intent::WorkOn(_)) => return self.work_on(session, Job::new(text), progress),
-                Some(intent) => return self.act(session, intent, progress),
-                None => {}
+        let likely = slips::likeliest(text);
+        if might_be_an_order(text) || likely.as_deref().is_some_and(might_be_an_order) {
+            if let Some(reply) = self.as_understood_by_model(session, text, progress) {
+                return reply;
             }
         }
         self.chat(session, text, progress)
@@ -1272,9 +1323,10 @@ impl Assistant {
                 _ => cloud_voice::ask_for_key(session, what_for),
             },
             Pending::Plan(plan) => {
-                let from_now_on = self.dont_ask_again(&plan, answer);
                 let mut reply = self.run_plan(session, &plan, progress);
-                reply.text.push_str(&from_now_on);
+                if reply.ok {
+                    reply.text.push_str(&self.dont_ask_again(&plan, answer));
+                }
                 reply
             }
             Pending::GetModel(needs) => self.start_download(needs),
@@ -1325,12 +1377,13 @@ impl Assistant {
                 Reply::ask_back("Which one? Say it in other words.")
             }
             Pending::Job(job) => {
-                let from_now_on = job
-                    .waiting()
-                    .map(|plan| self.dont_ask_again(plan, answer))
-                    .unwrap_or_default();
+                let waiting = job.waiting().cloned();
                 let mut reply = self.work_on(session, *job, progress);
-                reply.text.push_str(&from_now_on);
+                // Only for what came to something. A step that led nowhere is
+                // nothing to run unasked next time.
+                if let Some(plan) = waiting.filter(|_| reply.ok) {
+                    reply.text.push_str(&self.dont_ask_again(&plan, answer));
+                }
                 reply
             }
         }
@@ -1441,7 +1494,7 @@ impl Assistant {
         Ok((plan, notes))
     }
 
-    /// "Yes, and don't ask again" is written down before it is acted on.
+    /// "Yes, and don't ask again" is written down once it was worth a yes.
     /// Returns what to say about it.
     fn dont_ask_again(&self, plan: &Plan, answer: Confirmation) -> String {
         if answer != Confirmation::Always {
@@ -1964,7 +2017,7 @@ impl Assistant {
             .to_string();
 
         if let Some(url) = web_address(said) {
-            return self.launch(&url, &apps::open_command(&url));
+            return self.launch_target(&url, &url);
         }
         let lesson = self.learned.app_for(&place).map(str::to_string);
         if let Some(folder) = self.known_folder(&place).filter(|_| lesson.is_none()) {
@@ -1972,14 +2025,11 @@ impl Assistant {
                 true => "home",
                 false => place.as_str(),
             };
-            return self.launch(
-                &format!("your {name} folder"),
-                &apps::open_command(&folder.to_string_lossy()),
-            );
+            return self.launch_target(&format!("your {name} folder"), &folder.to_string_lossy());
         }
         let direct = self.parts.home.join(paths::expand_home(said));
         if (said.contains('/') || said.contains('.')) && direct.exists() {
-            return self.launch(said, &apps::open_command(&direct.to_string_lossy()));
+            return self.launch_target(said, &direct.to_string_lossy());
         }
 
         let installed = (self.parts.apps)();
@@ -1999,7 +2049,7 @@ impl Assistant {
             found => found,
         };
         match found {
-            Found::One(app) => return self.launch(&app.name, &apps::launch_command(&app)),
+            Found::One(app) => return self.launch_app(&app),
             Found::Several(options) => {
                 let mut reply = Reply::say("Which one?");
                 for app in options.into_iter().take(6) {
@@ -2011,7 +2061,7 @@ impl Assistant {
             Found::Nothing => {}
         }
         if let Some((name, url)) = well_known_site(&place) {
-            return self.launch(name, &apps::open_command(url));
+            return self.launch_target(name, url);
         }
 
         let page = place
@@ -2079,7 +2129,7 @@ impl Assistant {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        self.launch(&name, &apps::open_command(&hit.path.to_string_lossy()))
+        self.launch_target(&name, &hit.path.to_string_lossy())
     }
 
     /// Ubuntu has two places for software. What isn't in the first may be in
@@ -2109,19 +2159,6 @@ impl Assistant {
                 format!("sudo snap install {name}{whole}")
             }
             _ => command,
-        }
-    }
-
-    pub(super) fn launch(&mut self, name: &str, command: &str) -> Reply {
-        let outcome = self.run_quietly(command);
-        if outcome.success() {
-            Reply::say(format!("Opening {name}.")).stepping_aside()
-        } else {
-            self.log("WARN", &format!("launch failed: {}", outcome.stderr.trim()));
-            let name = name
-                .strip_prefix("your ")
-                .map_or(name.to_string(), |rest| format!("Your {rest}"));
-            Reply::sorry(format!("{name} didn't open.")).details(outcome.stderr)
         }
     }
 
@@ -2296,6 +2333,9 @@ impl Assistant {
         let open = self.windows();
         let mut failed = Vec::new();
         for item in items {
+            if runner::stopping() {
+                break;
+            }
             // Something that is already open only needs to come forward.
             if let (Thing::App(_), Some(window)) = (
                 &item.thing,
@@ -2304,9 +2344,9 @@ impl Assistant {
                 self.act_on(window.id, "show");
                 continue;
             }
-            let command = match &item.thing {
+            let reply = match &item.thing {
                 Thing::App(id) => match installed.iter().find(|app| app.id == *id) {
-                    Some(app) => apps::launch_command(app),
+                    Some(app) => self.launch_app(app),
                     None => {
                         failed.push(format!("{} isn't installed any more", item.name));
                         continue;
@@ -2316,10 +2356,10 @@ impl Assistant {
                     failed.push(format!("{} is gone", item.name));
                     continue;
                 }
-                Thing::Path(path) => apps::open_command(&path.to_string_lossy()),
-                Thing::Site(address) => apps::open_command(address),
+                Thing::Path(path) => self.launch_target(&item.name, &path.to_string_lossy()),
+                Thing::Site(address) => self.launch_target(&item.name, address),
             };
-            if !self.run_quietly(&command).success() {
+            if !reply.ok {
                 failed.push(format!("{} didn't open", item.name));
             }
         }
@@ -2488,13 +2528,12 @@ impl Assistant {
         set: Vec<Set>,
         undo: Vec<String>,
     ) -> Reply {
-        let asked = self
-            .turns
-            .iter()
-            .rev()
-            .find(|turn| turn.role == "user")
-            .map(|turn| turn.text.clone())
-            .unwrap_or_default();
+        // "Do that again" is written down as what it stood for.
+        let typed = self.turns.iter().rev().find(|turn| turn.role == "user");
+        let asked = match &self.stood_for {
+            Some(whole) => whole.clone(),
+            None => typed.map(|turn| turn.text.clone()).unwrap_or_default(),
+        };
         let saved = self.parts.undo.add(Change {
             asked,
             when: chrono::Local::now(),
@@ -4235,7 +4274,88 @@ impl Assistant {
     }
 
     /// Let a model name one of the known actions. It never acts by itself.
-    fn ask_for_an_action(&mut self, text: &str) -> Option<Intent> {
+    /// The sentence without its slips of the finger, when that makes it one
+    /// that I know and it isn't one yet.
+    fn without_slips(&self, text: &str) -> Option<String> {
+        let likeliest = slips::likeliest(text)?;
+        if self.knows(text) {
+            return None;
+        }
+        let mended = slips::mended(text, |text| self.knows(text));
+        if let Some(mended) = &mended {
+            if !self.is_private() {
+                self.log("INFO", &format!("read as \"{mended}\""));
+            }
+        }
+        // Two requests in one: each of them has to be known.
+        mended.or_else(|| {
+            asks::split(&likeliest)
+                .filter(|asks| asks.iter().all(|ask| self.knows(ask)))
+                .map(|_| likeliest)
+        })
+    }
+
+    /// What was typed with slips in it is done as it was meant. Where a wrong
+    /// guess would hurt, I say what I understood first.
+    fn as_mended(&mut self, session: &mut Session, mended: &str, progress: OnProgress) -> Reply {
+        if self.would_hurt(mended) {
+            return Reply::ask_back(format!("Did you mean \"{mended}\"?"))
+                .choice("Yes, do that", mended);
+        }
+        self.stood_for = Some(mended.to_string());
+        self.answer(session, mended, progress)
+    }
+
+    /// Whether this takes something away without asking first by itself.
+    fn would_hurt(&self, text: &str) -> bool {
+        // What "it" stands for was asked for before.
+        if pieces::understand(text).is_some() || again::understand(text).is_some() {
+            return false;
+        }
+        if chats::understand(text).is_some() {
+            return self.settings.chats.delete_without_asking && takes_away(text);
+        }
+        match exactly(text) {
+            Some(Intent::Files(FileChange::Trash { .. } | FileChange::Move { .. })) => {
+                icons::understand(text).is_none()
+            }
+            Some(
+                Intent::Forget(_)
+                | Intent::ForgetFolder(_)
+                | Intent::Command(_)
+                | Intent::Several(_)
+                | Intent::UndoSelfChange
+                | Intent::Recipe { .. },
+            ) => true,
+            // These say what they are about to do, and wait for a yes.
+            Some(Intent::Power(_) | Intent::Nuke | Intent::System(_) | Intent::Change(_)) => false,
+            _ => takes_away(text) && icons::understand(text).is_none(),
+        }
+    }
+
+    /// Let a model work out what was asked. It gets what I can do, and what it
+    /// picks goes the same way as if it had been typed.
+    fn as_understood_by_model(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        progress(Progress::Doing("Working out what you mean".into()));
+        let (intent, clean) = self.ask_for_an_action(text)?;
+        let clean = clean.filter(|clean| !clean.eq_ignore_ascii_case(text) && self.knows(clean));
+        if let Some(clean) = clean {
+            return Some(self.as_mended(session, &clean, progress));
+        }
+        Some(match intent? {
+            // The user's own words are a better goal than a retelling.
+            Intent::WorkOn(_) => self.work_on(session, Job::new(text), progress),
+            intent => self.act(session, intent, progress),
+        })
+    }
+
+    /// The action that a model picks, and the request as it understood it.
+    fn ask_for_an_action(&mut self, text: &str) -> Option<(Option<Intent>, Option<String>)> {
         let names: Vec<&str> = MODEL_ACTIONS.iter().map(|a| a.name).collect();
         let question = Question {
             task: Task::Understand,
@@ -4246,17 +4366,20 @@ impl Assistant {
             schema: Some(json!({
                 "type": "object",
                 "properties": {
+                    "request": { "type": "string" },
                     "action": { "type": "string", "enum": names },
                     "target": { "type": "string" }
                 },
-                "required": ["action", "target"]
+                "required": ["request", "action", "target"]
             })),
-            max_tokens: Some(120),
+            max_tokens: Some(160),
             ..Question::default()
         };
         let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
         let choice: serde_json::Value = super::brain::json_in(&answer.text);
-        Intent::from_model(choice["action"].as_str()?, choice["target"].as_str()?)
+        let intent = Intent::from_model(choice["action"].as_str()?, choice["target"].as_str()?);
+        let clean = choice["request"].as_str().map(|r| r.trim().to_string());
+        Some((intent, clean.filter(|c| !c.is_empty())))
     }
 
     /// Talk changes nothing. When it says that something was done, or is
@@ -4287,12 +4410,11 @@ impl Assistant {
             progress(Progress::Doing("Working out what you mean".into()));
             // Asked before for what looks like an order.
             let order = might_be_an_order(text);
-            let action = (!order).then(|| self.ask_for_an_action(text)).flatten();
-            match action {
-                Some(Intent::WorkOn(_)) => return self.work_on(session, Job::new(text), progress),
-                Some(intent) => return self.act(session, intent, progress),
-                None if order => return self.work_on(session, Job::new(text), progress),
-                None => {}
+            if order {
+                return self.work_on(session, Job::new(text), progress);
+            }
+            if let Some(reply) = self.as_understood_by_model(session, text, progress) {
+                return reply;
             }
         }
         let left = claims::without(&reply.text, |s| unfounded(s, text));
@@ -4765,6 +4887,36 @@ fn is_a_way_out(text: &str) -> bool {
     .contains(&low.as_str())
 }
 
+/// Whether it deletes, forgets or empties something.
+fn takes_away(text: &str) -> bool {
+    let low = format!(" {} ", text.to_lowercase());
+    [
+        "delete",
+        "remove",
+        "erase",
+        "trash",
+        "wipe",
+        "clear",
+        "empty",
+        "forget",
+        "get rid of",
+        "uninstall",
+        "kill",
+        "cancel",
+        "throw away",
+        "overwrite",
+        "replace",
+    ]
+    .iter()
+    .any(|verb| low.contains(&format!(" {verb} ")))
+}
+
+/// Said again and again, it goes back step by step.
+fn is_plain_undo(text: &str) -> bool {
+    let low = text.trim().trim_end_matches(['.', '!']).to_lowercase();
+    ["undo", "undo that", "undo it"].contains(&low.as_str())
+}
+
 /// "What did my aunt keep behind the mill?"
 fn asks_about_their_life(text: &str) -> bool {
     let low = text.trim().to_lowercase();
@@ -5020,7 +5172,12 @@ fn how_to_understand() -> String {
         .collect();
     format!(
         "You turn what a person says to their Ubuntu computer into one action.\n{actions}\
-         Answer with JSON only. Use chat when unsure."
+         They type fast. Read through typos and wrong words, like \"form\" for \"from\".\n\
+         request = what they said with the spelling fixed, as short as one of these when it \
+         means the same: {known}\n\
+         Keep names of files and people as they are, and add nothing they didn't say.\n\
+         Answer with JSON only. Use chat when unsure.",
+        known = abilities::sayings()
     )
 }
 
@@ -5240,12 +5397,19 @@ fn is_file_work(text: &str) -> bool {
 }
 
 /// "How do I …?": a command to learn from, not only to run.
-/// Whether TalkOS knows what this means without a model.
+/// Whether TalkOS knows what this means without a model, also with slips of
+/// the finger in it.
 pub(crate) fn is_built_in(text: &str) -> bool {
+    is_known_exactly(text) || slips::mended(text, is_known_exactly).is_some()
+}
+
+/// The same, for words that are spelled right.
+pub(super) fn is_known_exactly(text: &str) -> bool {
     let reworded = everyday::reword(text);
     let text = reworded.as_deref().unwrap_or(text);
     let this_year = chrono::Datelike::year(&chrono::Local::now());
-    understand(text).is_some()
+    exactly(text).is_some()
+        || again::understand(text).is_some()
         || everyday::understand(text).is_some()
         || schedule::about_plans(text).is_some()
         || schedule::understand(text).is_some()

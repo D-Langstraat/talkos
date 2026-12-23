@@ -2,6 +2,7 @@
 
 mod abilities;
 mod about;
+mod again;
 mod asks;
 pub mod brain;
 pub mod chats;
@@ -18,6 +19,7 @@ pub mod gate;
 pub mod get_model;
 mod icons;
 pub mod intent;
+mod launch;
 pub mod learned;
 mod leaving;
 pub mod look;
@@ -39,6 +41,7 @@ pub mod schedule;
 pub mod self_repair;
 mod set_now;
 pub mod setups;
+mod slips;
 pub mod speech;
 pub mod teach;
 pub mod understand;

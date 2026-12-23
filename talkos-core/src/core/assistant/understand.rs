@@ -6,11 +6,9 @@
 //! complete. `None` is always a safe answer.
 //!
 //! Matching runs on a lower-case copy of the words while names are taken from
-//! what was typed. When nothing fits, a second pass repairs slips of the finger
-//! in the words this file knows ("shutdwon the computre") and tries again.
+//! what was typed. When nothing fits, slips of the finger are repaired
+//! ("shutdwon the computre"), as in `slips.rs`, and it is tried again.
 
-use std::collections::HashSet;
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::abilities;
@@ -18,6 +16,7 @@ use super::cloud_voice::{key_wish, voice_wish};
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, Zoom};
 use super::learned::Lesson;
 use super::recipes::recipe;
+use super::slips;
 use super::weather;
 use super::windows::{Move, Order, Which};
 use crate::core::desktop::preferences;
@@ -25,11 +24,18 @@ use crate::core::desktop::{Level, PowerAction, SystemAction};
 use crate::core::exec::consent::Asking;
 use crate::core::files::find::Kind;
 use crate::core::settings::{AiMode, Showing};
-use crate::core::text::is_typo_of;
 use crate::core::undo::PutBack;
 
-/// Recognise a request.
+/// Recognise a request, also with slips of the finger in it.
 pub fn understand(text: &str) -> Option<Intent> {
+    exactly(text).or_else(|| {
+        let mended = slips::mended(text, |text| exactly(text).is_some())?;
+        exactly(&mended)
+    })
+}
+
+/// Recognise a request that is spelled right.
+pub(super) fn exactly(text: &str) -> Option<Intent> {
     let text = text.trim();
     // `$ ls` and `!ls` mean "exactly this command".
     if let Some(command) = text.strip_prefix('$').or_else(|| text.strip_prefix('!')) {
@@ -43,7 +49,7 @@ pub fn understand(text: &str) -> Option<Intent> {
     if looks_like_a_command(text) {
         return Some(Intent::Command(text.to_string()));
     }
-    recognise(&said).or_else(|| said.repaired().and_then(|said| recognise(&said)))
+    recognise(&said)
 }
 
 fn recognise(said: &Said) -> Option<Intent> {
@@ -2516,44 +2522,6 @@ impl Said {
             largest_first,
         }
     }
-
-    /// The same words with slips of the finger repaired, if there were any.
-    fn repaired(&self) -> Option<Said> {
-        let known = vocabulary();
-        let mut fixed = self.clone();
-        for word in &mut fixed.low {
-            let letters = word.chars().all(|c| c.is_alphabetic() || c == '\'');
-            if !letters || word.chars().count() < 3 || known.contains(word.as_str()) {
-                continue;
-            }
-            // Swapped neighbours are the commonest slip, even in short words.
-            let swapped = |a: &str, b: &str| {
-                a.len() == b.len() && crate::core::text::edit_distance(a, b) == 1 && {
-                    let (mut x, mut y): (Vec<char>, Vec<char>) =
-                        (a.chars().collect(), b.chars().collect());
-                    x.sort_unstable();
-                    y.sort_unstable();
-                    x == y
-                }
-            };
-            let mut close: Vec<&str> = known
-                .iter()
-                .copied()
-                .filter(|k| is_typo_of(word, k) || swapped(word, k))
-                .collect();
-            close.sort_unstable_by_key(|k| {
-                (
-                    !swapped(word, k),
-                    crate::core::text::edit_distance(word, k),
-                    *k,
-                )
-            });
-            if let Some(best) = close.first() {
-                *word = best.to_string();
-            }
-        }
-        (fixed != *self).then_some(fixed)
-    }
 }
 
 /// "all my old videos": every file of a kind, and whether only old ones.
@@ -2598,45 +2566,6 @@ fn has_extension(word: &str) -> bool {
             && (1..=5).contains(&ext.len())
             && ext.chars().all(|c| c.is_ascii_alphanumeric())
             && ext.chars().any(|c| c.is_ascii_alphabetic())
-    })
-}
-
-/// Words worth repairing towards. Ordinary words that sit one letter away from
-/// one of these are listed too, so they are recognised and left alone.
-fn vocabulary() -> &'static HashSet<&'static str> {
-    static WORDS: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    WORDS.get_or_init(|| {
-        "open launch start find show where what what's when search look file files folder document \
-         documents downloads desktop pictures photos picture photo music videos video volume louder \
-         quieter mute unmute brightness brighter dimmer screen wifi bluetooth dark light mode \
-         notifications disturb screenshot pause play resume next skip song previous restart reboot \
-         shutdown shut down turn power computer laptop machine sleep lock time date battery disk \
-         space storage memory using delete remove trash copy move rename create make folder called \
-         named went wrong failed fail error command last happened weather calculate help cloud local \
-         switch yesterday today week month biggest largest about with that this the and for you can \
-         could would please want need into from did does didn't work settings browser terminal \
-         calculator internet email calendar talk talked said decide decided remember chats fix \
-         your yourself code logs \
-         have has had how who why not now new old one two all any some them then than there their \
-         they like live love give gave life line list lost less left right might night sight fight \
-         mind mine kind king wind word words world more most must much many near fire file fine \
-         five four form farm firm hand hold home hope host house hours here hear heard head read \
-         red road ready real really mode mood moon move movie made male mail main man men might \
-         story store stare start state still stop talk tall tell told take taken taste test text \
-         thing things think thank thanks trip true try cope cop code cold could cool cook book \
-         look lock luck like lunch launch plate place plan play plane later water wait way ways \
-         week weak well wear went were west dish desk dark dare data date day days deep dear days \
-         feel fell full fall fill final power tower lower flower share shape shot shut shift short \
-         sort song sing long along among young learn clean clear class close closed cloud clod loud \
-         bright brought through though thought eight weight height write wrote great green \
-         friend friends family mother father brother sister summer winter spring money month mouth \
-         south north sound round ground found bound pound second reason season person people simple \
-         sample single angle apple table able label level never ever every even event seven eleven \
-         better letter matter later latter water butter number member remember december november \
-         space speak spend speed sleep sheep steep step stop shop ship skip slip sweet street \
-         space grace trace track truck trick black block blood blow slow snow show know knew known"
-            .split_whitespace()
-            .collect()
     })
 }
 
