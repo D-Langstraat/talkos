@@ -1747,6 +1747,9 @@ impl Assistant {
             Reply::say(format!("Opening {name}.")).stepping_aside()
         } else {
             self.log("WARN", &format!("launch failed: {}", outcome.stderr.trim()));
+            let name = name
+                .strip_prefix("your ")
+                .map_or(name.to_string(), |rest| format!("Your {rest}"));
             Reply::sorry(format!("{name} didn't open.")).details(outcome.stderr)
         }
     }

@@ -644,7 +644,9 @@ fn clock_corner(words: &[String]) -> Option<String> {
 /// "turn off the screen after 10 minutes", in minutes.
 fn screen_off_after(words: &[String]) -> Option<u32> {
     let text = words.join(" ");
-    if !text.contains("screen") || !text.contains(" off") && !text.contains("timeout") {
+    // Ubuntu locks when the screen goes off, so these are one wish.
+    let ways = [" off", "timeout", "lock", "sleep", "blank"];
+    if !text.contains("screen") || !ways.iter().any(|way| text.contains(way)) {
         return None;
     }
     let at = words.iter().position(|w| w == "after" || w == "to")?;
@@ -662,6 +664,20 @@ fn screen_off_after(words: &[String]) -> Option<u32> {
         _ => None,
     }
     .filter(|minutes| (1..=720).contains(minutes))
+}
+
+/// Minutes the way people say them: "2 hours", "an hour and a half".
+fn how_long(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, 1) => "1 minute".into(),
+        (0, minutes) => format!("{minutes} minutes"),
+        (1, 0) => "an hour".into(),
+        (1, 30) => "an hour and a half".into(),
+        (hours, 0) => format!("{hours} hours"),
+        (hours, 30) => format!("{hours} and a half hours"),
+        (1, minutes) => format!("an hour and {minutes} minutes"),
+        (hours, minutes) => format!("{hours} hours and {minutes} minutes"),
+    }
 }
 
 fn find(words: &[String], name: &str) -> Option<usize> {
@@ -754,8 +770,7 @@ impl Kind {
             Kind::Sizes(_) => value.to_string(),
             Kind::Minutes => match value.trim_start_matches("uint32 ").parse::<u32>() {
                 Ok(0) => "never".to_string(),
-                Ok(60) => "1 minute".to_string(),
-                Ok(seconds) => format!("{} minutes", seconds / 60),
+                Ok(seconds) => how_long(seconds / 60),
                 Err(_) => value.to_string(),
             },
         }
@@ -967,7 +982,9 @@ fn say(setting: &Setting, value: &str) -> String {
         ("dock hiding", _) => "The dock stays in sight now.".into(),
         ("scroll direction", _) => "Scrolling goes the other way now.".into(),
         ("screen timeout", "never") => "The screen stays on now.".into(),
-        ("screen timeout", time) => format!("The screen turns off after {time} now."),
+        ("screen timeout", time) => {
+            format!("The screen turns off after {time} now, and Ubuntu locks it then.")
+        }
         ("clock", _) if value.starts_with("24") => "The clock counts to 24 now.".into(),
         ("clock", _) => "The clock counts to 12 now.".into(),
         ("place of the clock", corner) => {
