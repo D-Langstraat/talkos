@@ -153,6 +153,28 @@ pub fn diagnose(
     if let Some(found) = unknown_option(record, &output, runner) {
         return Some(found);
     }
+    if has("omitting directory") && has("cp:") {
+        return Some(
+            Diagnosis::new("That's a folder, and cp only takes files unless you add -r.").with_fix(
+                "Copy the whole folder",
+                vec![replace_word(&record.command, "cp", "cp -r")],
+            ),
+        );
+    }
+    if has("is a directory") && has("rm: cannot remove") {
+        return Some(Diagnosis::new(
+            "That's a folder, and rm only removes files. Ask me to delete the folder and it goes \
+             to the trash, where you can get it back.",
+        ));
+    }
+    if has("no such file or directory") && has("mkdir:") {
+        return Some(
+            Diagnosis::new("The folder it should go in isn't there yet.").with_fix(
+                "Make the folders above it too",
+                vec![replace_word(&record.command, "mkdir", "mkdir -p")],
+            ),
+        );
+    }
     if has("permission denied") || has("operation not permitted") {
         return Some(permission(record, situation));
     }
@@ -530,6 +552,8 @@ fn unknown_option(record: &Record, output: &str, runner: &dyn Runner) -> Option<
         between(rest, "'", "'").or_else(|| after(rest, " "))
     };
     let option = quoted("unrecognized option")
+        // Ubuntu's own ls, cp and the rest since 26.04.
+        .or_else(|| quoted("unexpected argument").filter(|o| o.starts_with('-')))
         .or_else(|| quoted("unknown option"))
         .or_else(|| {
             quoted("invalid option --").map(|o| format!("-{}", o.trim_start_matches('-')))
@@ -541,11 +565,25 @@ fn unknown_option(record: &Record, output: &str, runner: &dyn Runner) -> Option<
         .rsplit('/')
         .next()?
         .to_string();
-    let program = if plain_name(&program) {
+    let program = if plain_name(&program) && program != "error" {
         program
     } else {
         record.command.split_whitespace().next()?.to_string()
     };
+    let corrected = |meant: &str| {
+        Diagnosis::new(format!(
+            "{program} has no option {option}. I think you meant {meant}."
+        ))
+        .with_fix(
+            "Run it with the option corrected",
+            vec![record.command.replacen(&option, meant, 1)],
+        )
+    };
+    if let Some(tip) = quoted("a similar argument exists:") {
+        if tip.starts_with("--") && is_typo_of(&option, &tip) {
+            return Some(corrected(&tip));
+        }
+    }
     let diagnosis = Diagnosis::new(format!("{program} has no option {option}."));
     if !option.starts_with("--") || !HAS_HELP.contains(&program.as_str()) {
         return Some(diagnosis);
@@ -562,13 +600,7 @@ fn unknown_option(record: &Record, output: &str, runner: &dyn Runner) -> Option<
         .filter(|w| w.starts_with("--") && is_typo_of(&option, w))
         .min_by_key(|w| edit_distance(&option, w));
     Some(match meant {
-        Some(meant) => Diagnosis::new(format!(
-            "{program} has no option {option}. I think you meant {meant}."
-        ))
-        .with_fix(
-            "Run it with the option corrected",
-            vec![record.command.replacen(&option, meant, 1)],
-        ),
+        Some(meant) => corrected(meant),
         None => diagnosis,
     })
 }
@@ -879,6 +911,48 @@ mod tests {
         assert!(real("ls --frobnicate", Path::new("/"))
             .meaning
             .contains("no option --frobnicate"));
+    }
+
+    #[test]
+    fn reads_the_errors_of_both_ubuntus() {
+        // The first of each pair is 24.04, the second 26.04.
+        let told = |command: &str, error: &str| {
+            let outcome = Outcome {
+                exit_code: Some(1),
+                stderr: error.into(),
+                ..Outcome::default()
+            };
+            let record = Record::new(command, Path::new("/tmp"), &outcome);
+            diagnose(
+                &record,
+                &Default::default(),
+                &Situation::default(),
+                &BashRunner,
+            )
+            .expect(error)
+        };
+        for error in [
+            "sort: unrecognized option '--revrse'\nTry 'sort --help' for more information.",
+            "error: unexpected argument '--revrse' found\n\ntip: a similar argument exists: \
+             '--reverse'\n\nUsage: sort [OPTION]... [FILE]...",
+        ] {
+            assert_eq!(fix(&told("sort --revrse a", error)), ["sort --reverse a"]);
+        }
+        for error in [
+            "cp: -r not specified; omitting directory '/etc'",
+            "cp: omitting directory '/etc'",
+        ] {
+            assert_eq!(fix(&told("cp /etc x", error)), ["cp -r /etc x"]);
+        }
+        for error in [
+            "mkdir: cannot create directory '/x/y': No such file or directory",
+            "mkdir: No such file or directory",
+        ] {
+            assert_eq!(fix(&told("mkdir /x/y", error)), ["mkdir -p /x/y"]);
+        }
+        assert!(told("rm a", "rm: cannot remove 'a': Is a directory")
+            .fix
+            .is_none());
     }
 
     #[test]
