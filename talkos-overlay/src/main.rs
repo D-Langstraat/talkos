@@ -948,11 +948,12 @@ impl App {
             quiet("remove", Message::DropBlock),
         ]
         .align_y(iced::Center);
-        container(column![about, text(shown).size(13).font(Font::MONOSPACE)].spacing(6))
-            .padding(12)
-            .width(Fill)
-            .style(inset)
-            .into()
+        let block =
+            container(column![about, text(shown).size(13).font(Font::MONOSPACE)].spacing(6))
+                .padding(12)
+                .width(Fill)
+                .style(inset);
+        container(block).padding(Padding::ZERO.bottom(12)).into()
     }
 
     /// Matches while something is typed, and otherwise the conversation.
@@ -1224,9 +1225,19 @@ impl App {
 
     /// What was said, with a way to copy the answer and the time.
     fn header<'a>(&'a self, asked: &'a str, place: i64, at: Option<i64>) -> Element<'a, Message> {
+        let asked = self.piece(asked, (place, ASKED)).size(14.0).color(FAINT);
+        self.with_the_time(asked.into(), place, at)
+    }
+
+    fn with_the_time<'a>(
+        &'a self,
+        words: Element<'a, Message>,
+        place: i64,
+        at: Option<i64>,
+    ) -> Element<'a, Message> {
         let when = at.map(|at| self.when(at)).unwrap_or_default();
         row![
-            self.piece(asked, (place, ASKED)).size(14.0).color(FAINT),
+            words,
             self.copy_button((place, ANSWER)),
             text(when).size(12).color(FAINT),
         ]
@@ -1253,10 +1264,15 @@ impl App {
     /// An exchange from before: readable, without its buttons.
     fn earlier<'a>(&'a self, exchange: &'a Exchange) -> Element<'a, Message> {
         let place = self.place(exchange.number);
-        let mut body = column![self.header(&exchange.asked, place, exchange.at)]
-            .spacing(6)
-            .width(Fill);
-        body = body.push(self.piece(&exchange.answer, (place, ANSWER)).size(16.0));
+        let answer = self.piece(&exchange.answer, (place, ANSWER)).size(16.0);
+        // Something I said by myself has no question above it.
+        let mut body = if exchange.asked.is_empty() {
+            column![self.with_the_time(answer.into(), place, exchange.at)]
+        } else {
+            column![self.header(&exchange.asked, place, exchange.at), answer]
+        }
+        .spacing(6)
+        .width(Fill);
         if let Some(details) = &exchange.details {
             body = body.push(self.as_it_is(details, (place, DETAILS)));
         }

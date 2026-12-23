@@ -360,7 +360,7 @@ mod tests {
                 }
                 E::WhatNeedsNoQuestion | E::AskAgain => "show the commands",
                 E::WebSearch { .. } => "start a web search",
-                E::Wallpaper(_) => "change the settings",
+                E::Wallpaper(_) | E::PlainBackground { .. } => "change the settings",
                 E::NewEnding { .. } => "move, copy, rename",
                 E::Uuid => "make a unique ID",
                 E::Say(_) | E::Offer(..) | E::IsTheMicOn | E::WhereDoesMyDataGo | E::MyName => "",

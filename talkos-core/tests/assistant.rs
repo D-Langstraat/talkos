@@ -1671,6 +1671,40 @@ fn many_files_get_a_new_ending() {
 }
 
 #[test]
+fn a_color_becomes_the_background_and_goes_back() {
+    let mut s = setup(&[]);
+    for (key, value) in [
+        ("picture-options", "'zoom'"),
+        ("primary-color", "'#023c88'"),
+        ("color-shading-type", "'solid'"),
+    ] {
+        s.setting(&format!("org.gnome.desktop.background {key}"), value);
+    }
+    let reply = s.say("change background to all black");
+    assert_eq!(reply.text, "Your background is black now.");
+    assert_eq!(
+        s.now("org.gnome.desktop.background primary-color"),
+        "'#000000'"
+    );
+    s.say("undo that");
+    assert_eq!(
+        s.now("org.gnome.desktop.background picture-options"),
+        "'zoom'"
+    );
+    for said in [
+        "make my background dark blue",
+        "I want a plain white wallpaper",
+        "set the desktop background color to #102030",
+    ] {
+        assert!(
+            s.say(said).text.starts_with("Your background is "),
+            "{said}"
+        );
+        s.say("undo that");
+    }
+}
+
+#[test]
 fn a_picture_becomes_the_background_and_goes_back() {
     let mut s = setup(&[]);
     let key = |name: &str| format!("org.gnome.desktop.background {name}");

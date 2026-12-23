@@ -71,6 +71,11 @@ pub enum Everyday {
         google: bool,
     },
     Wallpaper(String),
+    /// One color behind the windows: its name and how GNOME writes it.
+    PlainBackground {
+        color: String,
+        code: String,
+    },
     /// Looked up with one harmless command, and how to say it.
     Name(&'static str, &'static str),
     /// "rename all the txt files in documents to md"
@@ -481,6 +486,9 @@ pub fn understand(text: &str) -> Option<Everyday> {
     if let Some(picture) = wallpaper(text, &said) {
         return Some(Everyday::Wallpaper(picture));
     }
+    if let Some((color, code)) = plain_background(&said) {
+        return Some(Everyday::PlainBackground { color, code });
+    }
     if same(&[
         "free up some space",
         "free up space",
@@ -741,6 +749,115 @@ fn wallpaper(text: &str, said: &str) -> Option<String> {
         .rposition(|w| ["to", "use", "make", "put", "set"].contains(&w.to_lowercase().as_str()))
         .map_or(end, |at| at + 1);
     Some(typed[start..=end].join(" "))
+}
+
+const COLORS: &[(&str, &str)] = &[
+    ("black", "#000000"),
+    ("white", "#ffffff"),
+    ("gray", "#808080"),
+    ("grey", "#808080"),
+    ("red", "#c01c28"),
+    ("orange", "#e66100"),
+    ("yellow", "#f5c211"),
+    ("green", "#26a269"),
+    ("teal", "#1b7f79"),
+    ("blue", "#1a5fb4"),
+    ("navy", "#0b1f3f"),
+    ("purple", "#613583"),
+    ("pink", "#d56199"),
+    ("brown", "#63452c"),
+    ("dark gray", "#2b2b2b"),
+    ("dark grey", "#2b2b2b"),
+    ("light gray", "#c8c8c8"),
+    ("light grey", "#c8c8c8"),
+    ("dark blue", "#0b1f3f"),
+    ("light blue", "#99c1f1"),
+    ("dark green", "#123f2a"),
+    ("light green", "#8ff0a4"),
+    ("dark red", "#5c0f14"),
+];
+
+/// The color in "change the background to all black".
+fn plain_background(said: &str) -> Option<(String, String)> {
+    const SMALL: &[&str] = &[
+        "change",
+        "set",
+        "make",
+        "turn",
+        "put",
+        "want",
+        "i",
+        "give",
+        "me",
+        "please",
+        "can",
+        "you",
+        "could",
+        "the",
+        "my",
+        "a",
+        "an",
+        "to",
+        "be",
+        "it",
+        "all",
+        "solid",
+        "plain",
+        "pure",
+        "just",
+        "simple",
+        "completely",
+        "totally",
+        "fully",
+        "color",
+        "colour",
+        "colored",
+        "with",
+        "of",
+        "for",
+        "desktop",
+        "background",
+        "wallpaper",
+        "screen",
+        "behind",
+        "in",
+        "into",
+        "as",
+        "use",
+        "have",
+        "computer",
+        "ubuntu",
+        "windows",
+        "is",
+        "should",
+        "would",
+        "like",
+    ];
+    let words: Vec<&str> = said
+        .split(|c: char| !c.is_alphanumeric() && c != '#')
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.len() > 14
+        || !["background", "wallpaper"]
+            .iter()
+            .any(|w| words.contains(w))
+    {
+        return None;
+    }
+    let left: Vec<&str> = words
+        .iter()
+        .copied()
+        .filter(|w| !SMALL.contains(w))
+        .collect();
+    let color = left.join(" ");
+    let written = color
+        .strip_prefix('#')
+        .is_some_and(|code| code.len() == 6 && code.chars().all(|c| c.is_ascii_hexdigit()));
+    if written {
+        return Some((color.clone(), color));
+    }
+    let (_, code) = COLORS.iter().find(|(name, _)| *name == color)?;
+    Some((color, (*code).to_string()))
 }
 
 fn new_ending(words: &[String]) -> Option<Everyday> {
@@ -1715,6 +1832,7 @@ impl Assistant {
                 )
             }
             Everyday::Wallpaper(name) => self.wallpaper(&name),
+            Everyday::PlainBackground { color, code } => self.plain_background(&color, &code),
             Everyday::Updates => self.updates(),
             Everyday::LastFile => self.last_file(),
             Everyday::WhatIDid(from, to, name) => self.what_you_did(from, to, name),
@@ -1818,26 +1936,50 @@ impl Assistant {
         let Some(picture) = picture else {
             return Reply::missed(format!("I can't find a picture called {name}."));
         };
-        let schema = "org.gnome.desktop.background";
         let address: Vec<String> = picture
             .to_string_lossy()
             .split('/')
             .map(for_an_address)
             .collect();
         let address = format!("'file://{}'", address.join("/"));
+        let shown = paths::friendly(&picture);
+        self.background(
+            &format!("{shown} is your background now."),
+            "The desktop didn't take that picture.",
+            &[
+                ("picture-uri", &address),
+                ("picture-uri-dark", &address),
+                // After a plain color, no picture shows until this says how.
+                ("picture-options", "'zoom'"),
+            ],
+        )
+    }
+
+    /// One color, for the light and the dark style. The picture is kept, so
+    /// undo has it back.
+    fn plain_background(&mut self, color: &str, code: &str) -> Reply {
+        if !self.parts.desktop.has_preferences() {
+            return Reply::sorry("I don't know where this desktop keeps its background yet.");
+        }
+        self.background(
+            &format!("Your background is {color} now."),
+            "The desktop didn't take that color.",
+            &[
+                ("primary-color", &format!("'{code}'")),
+                ("color-shading-type", "'solid'"),
+                ("picture-options", "'none'"),
+            ],
+        )
+    }
+
+    fn background(&mut self, says: &str, refused: &str, values: &[(&str, &str)]) -> Reply {
+        let schema = "org.gnome.desktop.background";
         let mut set = Vec::new();
-        // The bare desktop shows no picture until this says how.
-        let zoom = "'zoom'".to_string();
-        for (key, value) in [
-            ("picture-uri", &address),
-            ("picture-uri-dark", &address),
-            ("picture-options", &zoom),
-        ] {
+        for (key, value) in values {
             let before = self.look_up(&format!("gsettings get {schema} {key}"));
             let wrote = self.run_quietly(&format!("gsettings set {schema} {key} {}", quote(value)));
             if !before.success() || !wrote.success() {
-                return Reply::sorry("The desktop didn't take that picture.")
-                    .details(wrote.stderr.trim().to_string());
+                return Reply::sorry(refused).details(wrote.stderr.trim().to_string());
             }
             set.push(Set {
                 what: "background".to_string(),
@@ -1846,16 +1988,10 @@ impl Assistant {
                     key: key.to_string(),
                 },
                 before: Some(before.stdout.trim().to_string()),
-                after: value.clone(),
+                after: (*value).to_string(),
             });
         }
-        let shown = paths::friendly(&picture);
-        self.remember_change(
-            &format!("{shown} is your background now."),
-            "background".to_string(),
-            set,
-            Vec::new(),
-        )
+        self.remember_change(says, "background".to_string(), set, Vec::new())
     }
 
     fn files_with(&mut self, words: &str, said: &str) -> Reply {

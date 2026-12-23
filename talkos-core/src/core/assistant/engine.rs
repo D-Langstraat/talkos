@@ -3037,7 +3037,14 @@ impl Assistant {
                         let shown = paths::friendly(&path);
                         // Only ever removes it while it is still empty.
                         let undo = format!("rmdir -- {}", quote(&path.to_string_lossy()));
-                        let says = format!("Made {shown}.");
+                        let place = match parent.strip_prefix(&self.parts.home) {
+                            Ok(rest) if rest.as_os_str().is_empty() => "your home folder".into(),
+                            Ok(rest) if rest.components().count() == 1 => {
+                                format!("your {} folder", rest.display())
+                            }
+                            _ => paths::friendly(&parent),
+                        };
+                        let says = format!("Made it. The {name} folder is in {place}.");
                         self.remember_change(&says, format!("made {shown}"), Vec::new(), vec![undo])
                             .choice("Open it", format!("open {shown}"))
                     }
