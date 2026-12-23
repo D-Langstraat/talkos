@@ -107,9 +107,16 @@ const RECIPES: &[Recipe] = &[
         takes: Takes::File,
     },
     Recipe {
-        said: &["zip {}", "compress {}", "make a zip of {}", "zip up {}"],
+        said: &[
+            "zip {}",
+            "compress {}",
+            "make a zip of {}",
+            "make a zip file of {}",
+            "zip up {}",
+        ],
         summary: "Pack {} into one file next to it",
-        command: "tar -czf {}.tar.gz {}",
+        // Python is always there, zip may not be. Nothing is written over.
+        command: "test ! -e {}.zip && python3 -m zipfile -c {}.zip {}",
         takes: Takes::File,
     },
     Recipe {
@@ -201,10 +208,16 @@ pub fn recipe(words: &[String], typed: &[String]) -> Option<Plan> {
             } else {
                 recipe.command.replace("{}", &name)
             };
-            return Some(Plan::new(
-                recipe.summary.replace("{}", &name),
-                vec![command],
-            ));
+            let packs = command.contains("zipfile -c");
+            let plan = Plan::new(recipe.summary.replace("{}", &name), vec![command]);
+            return Some(if packs {
+                plan.with_undo(
+                    format!("Packed {name} into {name}.zip."),
+                    vec![format!("gio trash {name}.zip")],
+                )
+            } else {
+                plan
+            });
         }
     }
     None
@@ -249,8 +262,29 @@ fn checked(takes: Takes, name: &str) -> Option<String> {
         }
         Takes::Port => name.parse::<u16>().ok().map(|port| port.to_string()),
         // Leading dashes would be read as options.
-        Takes::File => (!name.starts_with('-')).then(|| quote(name)),
+        Takes::File => match home_folder(name) {
+            Some(folder) => Some(folder),
+            None => (!name.starts_with('-')).then(|| quote(name)),
+        },
     }
+}
+
+/// "my Documents" is a folder everyone has.
+fn home_folder(name: &str) -> Option<String> {
+    let low = name.to_lowercase();
+    let low = low.strip_prefix("my ").unwrap_or(&low);
+    let low = low.strip_suffix(" folder").unwrap_or(low);
+    [
+        "Documents",
+        "Downloads",
+        "Pictures",
+        "Music",
+        "Videos",
+        "Desktop",
+    ]
+    .iter()
+    .find(|folder| folder.eq_ignore_ascii_case(low))
+    .map(|folder| format!("~/{folder}"))
 }
 
 fn unpack(name: &str) -> Option<String> {
@@ -291,6 +325,10 @@ mod tests {
                 "python3 -m zipfile -e 'My Photos.zip' .",
             ),
             ("extract the backup.tar.gz", "tar -xf backup.tar.gz"),
+            (
+                "make a zip of my Documents",
+                "test ! -e ~/Documents.zip && python3 -m zipfile -c ~/Documents.zip ~/Documents",
+            ),
             ("make run.sh executable", "chmod +x run.sh"),
             (
                 "show my drives",

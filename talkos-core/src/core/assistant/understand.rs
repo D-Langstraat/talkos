@@ -1329,7 +1329,7 @@ fn facts(said: &Said) -> Option<Intent> {
     let slow = said.has_phrase("so slow")
         || said.has_phrase("running slow")
         || said.has("slowing")
-        || said.has_phrase("computer slow")
+        || (said.has_phrase("computer slow") && !said.has_phrase("a computer slow"))
         || said.has_phrase("fan so loud");
     if slow
         || (said.has_any(&["cpu", "memory", "ram", "processor"])
@@ -1510,6 +1510,11 @@ fn file_changes(said: &Said) -> Option<Intent> {
     }
     if let Some(rest) = said.after_any(&["move", "rename"]) {
         let (what, place) = rest.split_at_any(&["to", "into"])?;
+        // Many at once, by their ending: "all the txt files".
+        let many = what.has_any(&["all", "every", "each"]) || what.has("files");
+        if many && all_of_a_kind(&what.text()).is_none() {
+            return None;
+        }
         return change(FileChange::Move {
             from: what.file_name()?,
             to: place.file_name()?,

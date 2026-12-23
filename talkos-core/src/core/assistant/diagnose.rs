@@ -91,6 +91,15 @@ pub fn diagnose(
             ),
         );
     }
+    if let Some(there) = command
+        .strip_prefix("test ! -e ")
+        .filter(|_| output.trim().is_empty())
+    {
+        let there = there.split(" && ").next().unwrap_or(there);
+        return Some(Diagnosis::new(format!(
+            "There's already a {there}, and I don't write over things."
+        )));
+    }
     if has("are you root") || has("must be run as root") || has("superuser privileges") {
         return Some(needs_admin(command, situation));
     }

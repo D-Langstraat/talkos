@@ -3234,8 +3234,10 @@ impl Assistant {
                      call them {name}. You live in this computer and can open apps, find and read \
                      files, change settings and run commands on it when asked to. You can't do \
                      that from inside this answer, so never say it is done, and never say that \
-                     you have no access. If they want something done, tell them the short \
-                     sentence to say to you.\n\n",
+                     you have no access. You can't send mail or messages, buy things or look \
+                     anything up on the internet yet; say so when they ask. If they want something done, tell them the short \
+                     sentence to say to you. When they are sad or something went wrong for \
+                     them, be kind first.\n\n",
                     PromptBuilder::new(character.as_ref(), &settings).build()
                 )
             }
