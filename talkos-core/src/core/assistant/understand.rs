@@ -220,6 +220,23 @@ fn about_talkos(said: &Said) -> Option<Intent> {
         return Some(Intent::Ask(Asking::More));
     }
     if said.is_any(&[
+        "stop watching my terminal",
+        "stop watching the terminal",
+        "don't watch my terminal",
+        "don't watch the terminal",
+        "stop looking at my terminal",
+    ]) {
+        return Some(Intent::WatchTerminal(false));
+    }
+    if said.is_any(&[
+        "watch my terminal",
+        "watch the terminal",
+        "start watching my terminal",
+        "look at my terminal from now on",
+    ]) {
+        return Some(Intent::WatchTerminal(true));
+    }
+    if said.is_any(&[
         "ask normally",
         "ask me normally",
         "ask like before",
@@ -568,6 +585,33 @@ fn terminal(said: &Said) -> Option<Intent> {
 /// "explain 2", "explain that", "explain notes.txt", "what does run.sh do".
 /// "explain gravity" is a question for the model.
 fn explain(said: &Said) -> Option<Intent> {
+    if said.is_any(&[
+        "what does the terminal say",
+        "what does my terminal say",
+        "what's in my terminal",
+        "what's on my terminal",
+        "what's in the terminal",
+        "look at my terminal",
+        "look at the terminal",
+        "read my terminal",
+        "explain my terminal",
+        "explain the terminal",
+        "explain the output",
+        "explain that output",
+        "explain this output",
+        "explain the last output",
+        "what does that output mean",
+        "what does this output mean",
+        "what does the output mean",
+        "what did that print",
+        "what did that command do",
+        "what did that command say",
+        "what did the last command do",
+        "summarize the output",
+        "summarize that output",
+    ]) {
+        return Some(Intent::Explain(What::Terminal));
+    }
     if said.starts("what does") && said.ends("do") && said.low.len() == 4 {
         let name = said.slice(2, 3);
         return name

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use talkos_core::core::assistant::{Progress, Reply, Status};
+use talkos_core::core::exec::journal::Record;
 
 /// From a terminal or the window to the service.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -15,6 +16,8 @@ pub enum ToService {
         cwd: Option<PathBuf>,
     },
     Say(String),
+    /// A command ended in one of the user's terminals. Not answered.
+    Saw(Record),
     /// Stop what is running, for whoever started it. Not answered.
     Stop,
 }

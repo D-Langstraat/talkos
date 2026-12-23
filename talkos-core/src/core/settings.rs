@@ -59,6 +59,7 @@ pub struct Settings {
     pub voice: VoiceSettings,
     pub desktop: DesktopSettings,
     pub commands: CommandSettings,
+    pub terminal: TerminalSettings,
     pub self_repair: SelfSettings,
 }
 
@@ -184,6 +185,21 @@ pub struct CommandSettings {
     /// "more", "normal" or "less". Losing data, sending something out and
     /// commands that can't be judged ask in every case.
     pub ask: Asking,
+}
+
+/// What the user does in an ordinary terminal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalSettings {
+    /// See commands and what they print, so nothing has to be copied. This
+    /// stays in memory; only failed commands are written down.
+    pub watch: bool,
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self { watch: true }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -220,3 +220,52 @@ fn ctrl_c_stops_the_command_and_not_the_service() {
     // The next request works as if nothing had happened.
     assert!(service.talkos(&["what is 2 + 2"]).1.contains('4'));
 }
+
+/// Real Bash in a real terminal, which `script` provides.
+#[test]
+fn an_ordinary_terminal_needs_no_copying() {
+    let service = Service::start("http://127.0.0.1:9");
+    let hook = service.talkos(&["--shell-hook"]).1;
+    let rc = format!("HISTCONTROL=ignoreboth\nPS1='> '\n{hook}");
+    std::fs::write(service.home().join(".bashrc"), rc).unwrap();
+    std::fs::write(service.home().join("Documents/notes.txt"), "hi").unwrap();
+    let bin = Path::new(env!("CARGO_BIN_EXE_talkos")).parent().unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let mut terminal = service
+        .command("script")
+        .args(["-qec", "bash -i", "/dev/null"])
+        .env("PATH", path)
+        .env_remove("PROMPT_COMMAND")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut keys = terminal.stdin.take().unwrap();
+    for line in [
+        "cat Documents/notse.txt",
+        " cat not-your-business",
+        "echo all of it",
+        "exit",
+    ] {
+        std::thread::sleep(Duration::from_millis(400));
+        writeln!(keys, "{line}").unwrap();
+    }
+    let out = terminal.wait_with_output().unwrap();
+    let screen = String::from_utf8_lossy(&out.stdout);
+    assert!(screen.contains("all of it") && !screen.contains("7717"));
+
+    let (_, reply) = service.talkos(&["what did that print"]);
+    assert!(
+        reply.contains("--- output ---") && reply.contains("all of it"),
+        "{reply}"
+    );
+    let (_, reply) = service.talkos(&["what went wrong?"]);
+    assert!(reply.contains("notes.txt"), "{reply}");
+    // Only the failure is on disk, and what was hidden is nowhere.
+    let written = std::fs::read_to_string(service.dir.path().join("data/logs/exec.jsonl")).unwrap();
+    assert!(written.contains("No such file") && !written.contains("all of it"));
+    assert!(!written.contains("your-business"));
+
+    service.talkos(&["stop watching my terminal"]);
+    let (_, reply) = service.talkos(&["what did that print"]);
+    assert!(reply.contains("not looking at your terminals"), "{reply}");
+}

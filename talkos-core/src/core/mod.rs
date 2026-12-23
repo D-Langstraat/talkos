@@ -185,6 +185,7 @@ pub mod exec;
 pub mod desktop;
 
 /// Text helpers.
+pub mod terminal;
 pub mod text;
 
 /// Finding files by name and by what is in them.

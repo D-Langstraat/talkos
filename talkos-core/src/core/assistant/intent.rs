@@ -66,6 +66,8 @@ pub enum Intent {
     Speak(bool),
     /// The microphone, on or off.
     Listen(bool),
+    /// See what happens in the terminal, or not.
+    WatchTerminal(bool),
     /// How often to ask before a change.
     Ask(Asking),
     /// Delete all of it.
@@ -91,6 +93,8 @@ pub enum What {
     Result(usize),
     /// "explain that"
     Last,
+    /// "what does the terminal say"
+    Terminal,
     /// "explain notes.txt"
     File(String),
 }

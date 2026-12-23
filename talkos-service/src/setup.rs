@@ -87,7 +87,9 @@ impl Setup<'_> {
             Err(e) => failed.push(e),
         }
         match add_shell_hook(&paths::home_dir().join(".bashrc")) {
-            Ok(()) => done.push("new terminals tell TalkOS when a command fails".to_string()),
+            Ok(()) => done.push(
+                "new terminals show TalkOS what runs in them, so nothing needs copying".to_string(),
+            ),
             Err(e) => failed.push(format!("~/.bashrc: {e}")),
         }
         if minimal {
@@ -201,17 +203,40 @@ pub fn spoken_key(key: &str) -> String {
 /// Shell code that tells TalkOS about commands that fail in a terminal, so
 /// "what went wrong?" works there too. Commands that start with a space stay
 /// out of the shell's history and out of this.
-pub const BASH_HOOK: &str = r#"# TalkOS: remember failed commands, on this computer only.
+pub const BASH_HOOK: &str = r#"# TalkOS sees what runs in this terminal, on this computer only, so that
+# "what went wrong?" needs no copying. A command that starts with a space stays
+# private, and "stop watching my terminal" turns all of it off.
+if [ -z "$TALKOS_FEED" ] && [ -t 0 ] && [ -t 1 ] && command -v talkos >/dev/null; then
+    talkos --terminal
+    __talkos_code=$?
+    # 97: it didn't start, so this stays an ordinary shell.
+    [ "$__talkos_code" -eq 97 ] || exit "$__talkos_code"
+fi
+if [ -n "$TALKOS_FEED" ]; then
+    # Programs don't need to know the word that marks commands.
+    __talkos_feed=$TALKOS_FEED
+    unset TALKOS_FEED
+    PS0="\e]7717;$__talkos_feed;C\a$PS0"
+fi
 __talkos_failed() {
-    local code=$? line number
+    local status=$? line number
+    local code=$status
     line=$(HISTTIMEFORMAT='' history 1)
     number=${line%%[^ 0-9]*}
-    if [ "$code" -ne 0 ] && [ "$code" -ne 130 ] && [ -n "$__talkos_last" ] && [ "$number" != "$__talkos_last" ]; then
+    if [ -n "$__talkos_feed" ]; then
+        # Ctrl+C is a decision, not a failure.
+        [ "$code" -ne 130 ] || code=0
+        # No new line in the history: hidden with a space, or just Enter.
+        [ -n "$__talkos_last" ] && [ "$number" != "$__talkos_last" ] || line=$number
+        line=${line#"$number"}
+        printf '\e]7717;%s;D\x1f%s\x1f%s\x1f%s\a' \
+            "$__talkos_feed" "$code" "$PWD" "${line//[$'\a\e\x1f']/}"
+    elif [ -n "$number" ] && [ "$code" -ne 0 ] && [ "$code" -ne 130 ] && [ -n "$__talkos_last" ] && [ "$number" != "$__talkos_last" ]; then
         line=${line#"$number"}
         (talkos --failed "$code" "$PWD" "$line" >/dev/null 2>&1 &)
     fi
-    __talkos_last=$number
-    return "$code"
+    __talkos_last=${number:-0}
+    return "$status"
 }
 case "$PROMPT_COMMAND" in
     *__talkos_failed*) ;;

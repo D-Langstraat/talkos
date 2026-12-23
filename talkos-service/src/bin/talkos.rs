@@ -15,6 +15,7 @@ use talkos_core::core::settings::Settings;
 use talkos_core::core::undo::{Hand, UndoLog};
 use talkos_service::client::Client;
 use talkos_service::setup::{Setup, BASH_HOOK};
+use talkos_service::terminal;
 
 const USAGE: &str = "\
 talkos                  talk to your computer
@@ -23,7 +24,8 @@ talkos --setup          bind the quick key (add --minimal for the clean screen)
 talkos --remove         put the desktop back the way it was
 talkos --check          see what is working
 talkos --fresh          forget this computer's chats, facts and logs
-talkos --shell-hook     print the Bash code that lets TalkOS see failed commands";
+talkos --terminal       a shell whose output TalkOS can see
+talkos --shell-hook     print the Bash code that starts one in every terminal";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -48,6 +50,7 @@ fn main() {
         .remove(),
         ["--check"] => check(),
         ["--fresh", rest @ ..] => fresh(rest.contains(&"--yes")),
+        ["--terminal"] => std::process::exit(terminal::run(&paths::socket_path())),
         ["--shell-hook"] => {
             print!("{BASH_HOOK}");
             Ok(())
@@ -398,6 +401,9 @@ fn note_failure(code: &str, folder: &str, command: &str) {
         exit_code: code.parse().ok(),
         ..Outcome::default()
     };
+    if command.split_whitespace().next() == Some("talkos") {
+        return;
+    }
     let folder = PathBuf::from(folder);
     Journal::default().append(&Record::new(command.trim(), &folder, &outcome));
 }

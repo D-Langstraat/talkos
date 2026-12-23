@@ -121,6 +121,7 @@ fn talk(shared: &Shared, stream: UnixStream) -> std::io::Result<()> {
             }
             // Without waiting for the assistant: it is busy, that is the point.
             ToService::Stop => runner::stop(),
+            ToService::Saw(record) => shared.assistant().saw(record),
             ToService::Say(text) => {
                 let mut gone = false;
                 let mut assistant = shared.assistant();

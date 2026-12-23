@@ -262,7 +262,10 @@ pub fn plain_facts(record: &Record) -> String {
         None => format!("`{}` was cut short.", record.command),
     };
     match said {
-        Some(line) => format!("{ended} The last thing it said was: {line}"),
+        Some(line) => format!(
+            "{ended} The last thing it said was \"{}\".",
+            line.trim_end_matches('.')
+        ),
         None => format!("{ended} It didn't say why."),
     }
 }

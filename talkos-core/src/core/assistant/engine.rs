@@ -8,6 +8,7 @@
 //! Nothing that changes the computer happens on a model's word. Commands are
 //! rated by their text, and whatever could lose work waits for a clear yes.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -143,6 +144,9 @@ pub struct Status {
 
 pub struct Assistant {
     speaker: Speaker,
+    /// Commands that just ran in the user's terminals, newest last. Never
+    /// written down here.
+    seen: VecDeque<Record>,
     pub(super) parts: Parts,
     pub settings: Settings,
     pub(super) brain: Brain,
@@ -163,6 +167,7 @@ impl Assistant {
             brain,
             learned,
             speaker: Speaker::default(),
+            seen: VecDeque::new(),
             conversation,
             settings,
             parts,
@@ -422,6 +427,7 @@ impl Assistant {
                 },
             ),
             Intent::Ask(how) => self.set_asking(how),
+            Intent::WatchTerminal(on) => self.watch_terminal(on),
             Intent::Listen(on) => self.set_voice(|v| v.listen = on, voice::microphone(on)),
             Intent::WhatWasSent => self.what_was_sent(),
             Intent::ReadFolder(folder) => self.read_folder(&folder, progress),
@@ -904,6 +910,25 @@ impl Assistant {
                     ))
                 }
             },
+            What::Terminal => match self.terminal_evidence() {
+                found if found.is_empty() => {
+                    return Reply::say(if self.settings.terminal.watch {
+                        "I haven't seen anything there yet. I see terminals opened after TalkOS was set up."
+                    } else {
+                        "I'm not looking at your terminals. Say watch my terminal to change that."
+                    })
+                }
+                found => found,
+            },
+            // The newest thing that happened: a command in a terminal that went
+            // well, or else the last failure.
+            What::Last
+                if session.results.is_empty()
+                    && self.seen.back().is_some_and(|record| !record.failed())
+                    && !self.terminal_evidence().is_empty() =>
+            {
+                self.terminal_evidence()
+            }
             What::Last if session.results.is_empty() => {
                 return self.explain_failure(session, true, progress)
             }
@@ -2313,6 +2338,48 @@ impl Assistant {
             Ok(()) => Reply::say(said),
             Err(e) => Reply::sorry(format!("{said} I couldn't save that for next time: {e}.")),
         }
+    }
+
+    /// A command ended in one of the user's terminals.
+    pub fn saw(&mut self, record: Record) {
+        const REMEMBERED: usize = 20;
+        if !self.settings.terminal.watch {
+            return;
+        }
+        if record.failed() {
+            self.parts.journal.append(&record);
+        }
+        self.seen.push_back(record);
+        if self.seen.len() > REMEMBERED {
+            self.seen.pop_front();
+        }
+    }
+
+    fn watch_terminal(&mut self, on: bool) -> Reply {
+        let mut settings = self.settings.clone();
+        settings.terminal.watch = on;
+        if let Err(e) = settings.save() {
+            return Reply::sorry(format!("I couldn't save that: {e}."));
+        }
+        self.settings = settings;
+        if on {
+            Reply::say("I'll see what runs in terminals you open from now on. It stays in memory, and only failures are written down.")
+        } else {
+            self.seen.clear();
+            Reply::say("I'm not looking at your terminals any more, and I forgot what I saw there.")
+        }
+    }
+
+    /// What the user means by "the output": the newest command that printed
+    /// something.
+    fn terminal_evidence(&self) -> Vec<Evidence> {
+        self.seen
+            .iter()
+            .rev()
+            .find(|record| !record.stdout_tail.trim().is_empty())
+            .map(Evidence::command)
+            .into_iter()
+            .collect()
     }
 
     fn set_asking(&mut self, how: Asking) -> Reply {
