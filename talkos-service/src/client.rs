@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use talkos_core::core::assistant::{Assistant, Progress, Reply, Session, Status};
+use talkos_core::core::exec::runner;
 
 use crate::protocol::{FromService, ToService};
 
@@ -74,6 +75,16 @@ impl Client {
         };
         let session = Session::in_folder(cwd);
         Ok((Client::Own(Box::new((assistant, session))), welcome))
+    }
+
+    /// Stop what is running. Goes over a line of its own, because the usual
+    /// one is waiting for the answer.
+    pub fn stop(socket: &Path) {
+        runner::stop();
+        if let Ok(mut stream) = UnixStream::connect(socket) {
+            let line = serde_json::to_string(&ToService::Stop).unwrap_or_default();
+            let _ = stream.write_all(format!("{line}\n").as_bytes());
+        }
     }
 
     pub fn say(

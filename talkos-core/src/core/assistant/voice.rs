@@ -7,6 +7,7 @@
 //! House rules: warm, dry, brief. When something is broken, risky or
 //! upsetting, only the plain line is used and the humor waits.
 
+use crate::core::exec::consent::Asking;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The next line in turn, so that the same moment doesn't always sound alike.
@@ -75,6 +76,14 @@ pub fn speaking() -> &'static str {
 /// Paco stops. Not one word more than needed.
 pub fn quiet() -> &'static str {
     "Quiet."
+}
+
+pub fn asking(how: Asking) -> &'static str {
+    match how {
+        Asking::More => "I'll ask before every change.",
+        Asking::Normal => "Back to one yes for each job.",
+        Asking::Less => "I'll ask less. Deleting for good, sending things out and anything I can't judge still need your yes.",
+    }
 }
 
 pub fn microphone(on: bool) -> &'static str {

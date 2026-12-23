@@ -15,6 +15,18 @@ pub struct Plan {
     /// What this does, in one plain sentence.
     pub summary: String,
     pub commands: Vec<String>,
+    /// How to take it back, when that is certain to work.
+    pub undo: Option<Undo>,
+    /// Worth showing first, however harmless each command is.
+    pub show_first: bool,
+}
+
+/// The way back from a plan. A plan that has one needs no question first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Undo {
+    /// What was done, said afterwards: "Moved a.txt to the trash."
+    pub done: String,
+    pub commands: Vec<String>,
 }
 
 /// What came of a plan. Commands after a failed one were not started.
@@ -50,7 +62,17 @@ impl Plan {
         Self {
             summary: summary.into(),
             commands,
+            undo: None,
+            show_first: false,
         }
+    }
+
+    pub fn with_undo(mut self, done: impl Into<String>, commands: Vec<String>) -> Self {
+        self.undo = Some(Undo {
+            done: done.into(),
+            commands,
+        });
+        self
     }
 
     /// The rating of the riskiest command, with every reason.
@@ -58,12 +80,16 @@ impl Plan {
         let mut total = Assessment {
             risk: Risk::ReadOnly,
             sudo: false,
+            leaves: false,
+            unsure: false,
             reasons: Vec::new(),
         };
         for command in &self.commands {
             let one = safety::assess(command);
             total.risk = total.risk.max(one.risk);
             total.sudo |= one.sudo;
+            total.leaves |= one.leaves;
+            total.unsure |= one.unsure;
             for reason in one.reasons {
                 if !total.reasons.contains(&reason) {
                     total.reasons.push(reason);

@@ -5,10 +5,12 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::learned::Lesson;
-use crate::core::desktop::preferences::{self, Ask, PutBack};
+use crate::core::desktop::preferences::{self, Ask};
 use crate::core::desktop::{Level, PowerAction, SystemAction};
+use crate::core::exec::consent::Asking;
 use crate::core::files::find::Kind;
 use crate::core::settings::AiMode;
+use crate::core::undo::PutBack;
 
 /// A request in a form the assistant can act on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64,6 +66,8 @@ pub enum Intent {
     Speak(bool),
     /// The microphone, on or off.
     Listen(bool),
+    /// How often to ask before a change.
+    Ask(Asking),
     /// Delete all of it.
     Nuke,
     /// Forget what matches these words; empty means everything.

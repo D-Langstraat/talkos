@@ -16,11 +16,13 @@ use std::time::Duration;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What};
 use super::learned::Lesson;
 use super::recipes::recipe;
-use crate::core::desktop::preferences::{self, PutBack};
+use crate::core::desktop::preferences;
 use crate::core::desktop::{Level, PowerAction, SystemAction};
+use crate::core::exec::consent::Asking;
 use crate::core::files::find::Kind;
 use crate::core::settings::AiMode;
 use crate::core::text::is_typo_of;
+use crate::core::undo::PutBack;
 
 /// Recognise a request.
 pub fn understand(text: &str) -> Option<Intent> {
@@ -189,6 +191,41 @@ fn about_talkos(said: &Said) -> Option<Intent> {
         "you can talk again",
     ]) {
         return Some(Intent::Speak(true));
+    }
+    if said.is_any(&[
+        "ask me less",
+        "ask less",
+        "ask me less often",
+        "stop asking so much",
+        "stop asking me so much",
+        "stop asking",
+        "don't ask so much",
+        "you ask too much",
+    ]) {
+        return Some(Intent::Ask(Asking::Less));
+    }
+    if said.is_any(&[
+        "ask me more",
+        "ask more",
+        "always ask",
+        "always ask me",
+        "always ask first",
+        "ask before everything",
+        "ask me before everything",
+        "ask before every change",
+        "ask me before every change",
+        "ask first",
+        "ask me first",
+    ]) {
+        return Some(Intent::Ask(Asking::More));
+    }
+    if said.is_any(&[
+        "ask normally",
+        "ask me normally",
+        "ask like before",
+        "ask as usual",
+    ]) {
+        return Some(Intent::Ask(Asking::Normal));
     }
     if said.has_any(&["mic", "microphone", "listening", "listen"]) {
         let off = [

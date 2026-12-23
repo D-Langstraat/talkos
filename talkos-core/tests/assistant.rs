@@ -15,7 +15,6 @@ use talkos_core::core::assistant::gate::{CloudModel, Gate, Permit};
 use talkos_core::core::assistant::{Assistant, Parts, Reply, Session};
 use talkos_core::core::desktop::apps::App;
 use talkos_core::core::desktop::gnome::Gnome;
-use talkos_core::core::desktop::preferences::Changes;
 use talkos_core::core::exec::journal::Journal;
 use talkos_core::core::exec::preflight::ThisComputer;
 use talkos_core::core::exec::runner::{BashRunner, Outcome, Runner};
@@ -23,6 +22,7 @@ use talkos_core::core::exec::situation::{Admin, Situation};
 use talkos_core::core::files::index::FileIndex;
 use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::settings::Settings;
+use talkos_core::core::undo::UndoLog;
 
 /// Runs commands that only look, or that work inside the test's own folder.
 /// Everything else is written down and reported as a success.
@@ -58,7 +58,8 @@ impl CarefulRunner {
 impl Runner for CarefulRunner {
     fn run(&self, command: &str, cwd: &Path, timeout: Duration) -> Outcome {
         const REAL: &[&str] = &[
-            "cat", "ls", "gti", "git", "echo", "false", "df", "du", "cp", "mv", "ps", "grep",
+            "cat", "ls", "gti", "git", "echo", "false", "df", "du", "cp", "mv", "ps", "grep", "[",
+            "rmdir", "touch",
         ];
         let first = command.split_whitespace().next().unwrap_or_default();
         if REAL.contains(&first) && cwd.starts_with(&self.home) {
@@ -210,7 +211,7 @@ fn start(
         apps: Box::new(move || installed.clone()),
         memory: MemoryCache::new().unwrap(),
         journal: Journal::default(),
-        changes: Changes::at(home.join("settings-changed.json")),
+        undo: UndoLog::at(home.join("undo.json")),
         gate: Gate::default(),
         files: FileIndex::open_default().ok(),
         embedder: None,
@@ -358,14 +359,22 @@ fn deleting_goes_to_the_trash_and_names_what_goes() {
     s.write("Downloads/a.log", "1");
     s.write("Downloads/b.log", "2");
     s.write("Downloads/keep.txt", "3");
+    // The trash gives things back, so there is no question, only an undo.
     let reply = s.say("delete all .log files in downloads");
-    assert!(reply.text.contains("2 files"), "{}", reply.text);
+    assert!(!reply.asks && reply.text.contains("2 files"), "{reply:?}");
     assert!(reply.details.unwrap().contains("a.log"));
-    s.say("yes");
+    assert_eq!(reply.choices[0].label, "Undo");
     let ran = &s.pretended()[0];
     assert!(ran.starts_with("gio trash -- ") && !ran.contains("keep.txt"));
 
     assert!(!s.say("delete everything").asks);
+
+    // A lot at once is shown first.
+    for i in 0..12 {
+        s.write(&format!("Downloads/{i}.tmp"), "x");
+    }
+    let reply = s.say("delete all .tmp files in downloads");
+    assert!(reply.asks && reply.text.contains("12 files"), "{reply:?}");
 }
 
 #[test]
@@ -555,20 +564,24 @@ fn works_towards_a_goal_with_real_output_and_asks_before_changing_anything() {
     let mut s = setup(&[
         r#"{"action":"command","target":"x"}"#,
         r#"{"say":"This shows what is there.","command":"ls Documents","finished":false}"#,
-        r#"{"say":"This makes a folder for them.","command":"mkdir Documents/old","finished":false}"#,
-        r#"{"say":"Your drafts have a folder of their own now.","command":"","finished":true}"#,
+        r#"{"say":"This protects it.","command":"chmod -w Documents/draft-1.txt","finished":false}"#,
+        r#"{"say":"Your draft is safe now.","command":"","finished":true}"#,
     ]);
     s.write("Documents/draft-1.txt", "x");
     let reply = s.say("get my drafts into some order");
     // It looked without asking, and stopped before changing something.
     assert!(reply.asks, "{reply:?}");
-    assert_eq!(reply.details.as_deref(), Some("mkdir Documents/old"));
+    assert_eq!(
+        reply.details.as_deref(),
+        Some("chmod -w Documents/draft-1.txt")
+    );
+    assert!(reply.text.contains("can't undo"), "{}", reply.text);
     assert!(s.pretended().is_empty());
     assert!(s.model.asked.lock().unwrap()[2].contains("draft-1.txt"));
 
     let reply = s.say("yes");
     assert!(reply.ok);
-    assert_eq!(s.pretended(), ["mkdir Documents/old"]);
+    assert_eq!(s.pretended(), ["chmod -w Documents/draft-1.txt"]);
     assert!(reply.details.unwrap().contains("All I ran:"));
 }
 
@@ -597,7 +610,7 @@ fn a_typed_command_is_fitted_to_the_account() {
         ..Situation::default()
     });
     let reply = s.say("$ sudo mkdir Documents/new");
-    assert_eq!(reply.details.as_deref(), Some("mkdir Documents/new"));
+    assert_eq!(s.pretended(), ["mkdir Documents/new"]);
     assert!(
         reply.text.contains("already the administrator"),
         "{}",
@@ -615,7 +628,7 @@ fn a_typed_command_is_fitted_to_the_account() {
         .say("am i admin?")
         .text
         .contains("isn't allowed to use sudo"));
-    assert!(s.pretended().is_empty());
+    assert_eq!(s.pretended().len(), 1);
 }
 
 #[test]
@@ -730,7 +743,7 @@ fn everything_goes_dark_and_comes_back() {
         reply.text
     );
     // The record is something a person can read.
-    let record = std::fs::read_to_string(s.home.join("settings-changed.json")).unwrap();
+    let record = std::fs::read_to_string(s.home.join("undo.json")).unwrap();
     assert!(record.contains("i want the os and all apps to be dark mode"));
     assert!(record.contains("\"before\": \"'default'\""), "{record}");
 
@@ -742,7 +755,7 @@ fn everything_goes_dark_and_comes_back() {
     assert_eq!(file, code);
     assert_eq!(s.questions_to_the_model(), 0);
     let reply = s.say("undo that");
-    assert!(reply.text.contains("no setting"), "{}", reply.text);
+    assert!(reply.text.contains("nothing"), "{}", reply.text);
 }
 
 #[test]
@@ -760,7 +773,7 @@ fn settings_change_step_by_step_and_all_go_back() {
     assert_eq!(s.now(TEXT), "1.5");
     s.say("use a 24 hour clock");
     assert_eq!(s.now(CLOCK), "'24h'");
-    assert_eq!(s.say("what did you change").text, "3 settings.");
+    assert_eq!(s.say("what did you change").text, "3 things, newest first.");
 
     // The user changed the clock by hand since: that is not ours to undo.
     s.setting(CLOCK, "'12h'");
@@ -779,8 +792,10 @@ fn undo_asks_first_when_something_else_came_between() {
     const TEXT: &str = "org.gnome.desktop.interface text-scaling-factor";
     s.setting(TEXT, "1.0");
     s.say("make the text bigger");
+    // Looking at something changes nothing, so it doesn't count.
     std::thread::sleep(Duration::from_millis(5));
     s.say("$ ls Documents");
+    s.say("$ chmod -w Documents");
     let reply = s.say("undo that");
     assert!(reply.asks && reply.text.contains("text size"), "{reply:?}");
     assert_eq!(s.now(TEXT), "1.25");
@@ -802,4 +817,91 @@ fn a_model_picks_a_setting_but_only_from_the_list() {
     let before = s.pretended().len();
     s.say("please make the whole thing sparkle more");
     assert_eq!(s.pretended().len(), before);
+}
+
+#[test]
+fn one_yes_carries_a_whole_job() {
+    let step = |n: u32| {
+        format!(
+            r#"{{"say":"Protect it.","command":"chmod -w Documents/{n}.txt","finished":false}}"#
+        )
+    };
+    let steps = [step(1), step(2), step(3)];
+    let mut s = setup(&[
+        r#"{"action":"command","target":"x"}"#,
+        r#"{"say":"A folder for them.","command":"mkdir Documents/safe","finished":false}"#,
+        &steps[0],
+        &steps[1],
+        &steps[2],
+        r#"{"say":"Now the old one goes.","command":"rm Documents/4.txt","finished":false}"#,
+    ]);
+    let reply = s.say("get my drafts into some order");
+    // Making a folder is no question. Changing rights is, once.
+    assert_eq!(s.pretended(), ["mkdir Documents/safe"]);
+    assert!(reply.asks, "{reply:?}");
+    let reply = s.say("yes");
+    assert_eq!(s.pretended().len(), 4, "{:?}", s.pretended());
+    // Deleting for good is asked however much was agreed before.
+    assert!(reply.asks && reply.text.contains("confirm"), "{reply:?}");
+    assert_eq!(reply.details.as_deref(), Some("rm Documents/4.txt"));
+    assert!(s.say("yes").asks);
+}
+
+#[test]
+fn the_user_decides_how_often_to_be_asked() {
+    let mut s = setup(&[]);
+    // Typing a command is asking for it.
+    assert!(!s.say("$ chmod -w Documents").asks);
+    s.say("ask me before every change");
+    assert!(s.say("$ chmod +w Documents").asks);
+    s.say("no");
+    s.restart();
+    assert!(s.say("$ chmod +w Documents").asks, "it is remembered");
+    s.say("no");
+    s.say("ask me less");
+    assert!(!s.say("$ chmod +w Documents").asks);
+    assert!(s.say("$ rm -r Documents").asks);
+}
+
+#[test]
+fn files_that_were_moved_copied_or_made_go_back() {
+    let mut s = setup(&[]);
+    s.write("Documents/plan.txt", "the plan");
+    let there = |s: &Setup, path: &str| s.home.join(path).exists();
+
+    let reply = s.say("move plan.txt to downloads");
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    assert!(there(&s, "Downloads/plan.txt") && !there(&s, "Documents/plan.txt"));
+    let reply = s.say("undo that");
+    assert!(reply.ok, "{reply:?}");
+    assert!(!there(&s, "Downloads/plan.txt") && there(&s, "Documents/plan.txt"));
+
+    s.say("make a folder called trips");
+    assert!(there(&s, "trips"));
+    s.say("undo that");
+    assert!(!there(&s, "trips"));
+
+    // Never over something that has taken its place.
+    s.say("move plan.txt to downloads");
+    s.write("Documents/plan.txt", "a new one");
+    let reply = s.say("undo that");
+    assert!(!reply.ok, "{reply:?}");
+    let text = std::fs::read_to_string(s.home.join("Documents/plan.txt")).unwrap();
+    assert_eq!(text, "a new one");
+}
+
+#[test]
+fn undo_is_honest_about_commands() {
+    let mut s = setup(&[]);
+    s.write("Documents/plan.txt", "the plan");
+    s.say("move plan.txt to downloads");
+    std::thread::sleep(Duration::from_millis(5));
+    s.say("$ chmod -w Downloads");
+    let reply = s.say("undo that");
+    assert!(
+        reply.asks && reply.text.contains("I can't undo chmod"),
+        "{reply:?}"
+    );
+    s.say("no");
+    assert!(s.home.join("Downloads/plan.txt").exists());
 }

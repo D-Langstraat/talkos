@@ -200,3 +200,23 @@ fn a_changed_version_that_cannot_start_never_locks_the_user_out() {
     assert!(service.talkos(&["what's 2 plus 2"]).1.contains('4'));
     assert!(bin.join("talkosd.failed").exists());
 }
+
+#[test]
+fn ctrl_c_stops_the_command_and_not_the_service() {
+    let service = Service::start("http://127.0.0.1:9");
+    let started = Instant::now();
+    let client = service
+        .command(env!("CARGO_BIN_EXE_talkos"))
+        .args(["$ sleep 30"])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    let id = client.id().to_string();
+    Command::new("kill").args(["-INT", &id]).status().unwrap();
+    let out = client.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("Stopped."), "{text}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // The next request works as if nothing had happened.
+    assert!(service.talkos(&["what is 2 + 2"]).1.contains('4'));
+}

@@ -5,11 +5,13 @@
 //! 1. [`plan::Plan`] holds the commands and says in plain words what they do.
 //! 2. [`safety`] rates the exact text. The rating never depends on what a
 //!    language model claims about its own commands.
-//! 3. The assistant shows anything that changes the system and waits for a yes.
+//! 3. [`consent`] decides whether to ask first. Whatever could lose data or
+//!    leave this computer always waits for a yes.
 //! 4. [`runner`] runs the commands in order and stops at the first failure, and
 //!    [`journal`] records what happened, so "why did that fail?" has a real
 //!    answer.
 
+pub mod consent;
 pub mod journal;
 pub mod lexer;
 pub mod plan;

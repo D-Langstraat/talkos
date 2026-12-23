@@ -63,8 +63,8 @@ pub const STORES: &[Store] = &[
         part: Part::Changes,
     },
     Store {
-        name: "settings-changed.json",
-        holds: "settings I changed for you, and what they were before",
+        name: "undo.json",
+        holds: "what I changed for you, and how to put it back",
         part: Part::Changes,
     },
     Store {

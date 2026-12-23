@@ -31,11 +31,13 @@ use crate::core::canon::resolver::CanonResolver;
 use crate::core::capture::RuntimeLogCapture;
 use crate::core::characters::CharacterRegistry;
 use crate::core::desktop::apps::{self, App, Found};
-use crate::core::desktop::preferences::{self, Ask, Change, Changes, Hand, PutBack, To};
+use crate::core::desktop::preferences::{self, Ask, To};
 use crate::core::desktop::{Desktop, Level, PowerAction, SystemAction};
+use crate::core::exec::consent::{must_ask, Agreed, Asking, Author};
 use crate::core::exec::journal::{Journal, Record};
 use crate::core::exec::plan::{quote, Plan, PlanResult};
 use crate::core::exec::preflight::{self, Problem, World};
+use crate::core::exec::runner;
 use crate::core::exec::runner::Runner;
 use crate::core::exec::safety::{self, Risk};
 use crate::core::exec::situation::Situation;
@@ -49,12 +51,15 @@ use crate::core::semantic_search::{chat_indexer, SemanticSearchService};
 use crate::core::settings::{AiMode, Settings, VoiceSettings};
 use crate::core::stores::{self, Part};
 use crate::core::text::shorten;
+use crate::core::undo::{Change, Hand, PutBack, Set, UndoLog};
 use crate::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
 
 /// A fact should be quick to read; a stuck probe must not hold up the answer.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest output shown in a reply.
 const SHOWN_LINES: usize = 40;
+/// More files than this going to the trash at once are shown first.
+const MANY_FILES: usize = 10;
 
 pub(super) type OnProgress<'a> = &'a mut dyn FnMut(Progress);
 
@@ -69,8 +74,8 @@ pub struct Parts {
     pub apps: Box<dyn Fn() -> Vec<App> + Send>,
     pub memory: MemoryCache,
     pub journal: Journal,
-    /// Settings changed for the user, and what they were.
-    pub changes: Changes,
+    /// What was changed, and how to put it back.
+    pub undo: UndoLog,
     pub gate: Gate,
     pub files: Option<FileIndex>,
     pub embedder: Option<Arc<dyn Embedder>>,
@@ -262,8 +267,16 @@ impl Assistant {
         );
         self.speaker.hush();
         self.remember("user", text, false);
+        runner::carry_on();
 
         let mut reply = self.answer(session, text, progress);
+        if runner::carry_on() {
+            session.pending = None;
+            reply = Reply {
+                details: reply.details,
+                ..Reply::say("Stopped.")
+            };
+        }
         if reply.took_ms == 0 {
             reply.took_ms = started.elapsed().as_millis() as u64;
         }
@@ -357,8 +370,8 @@ impl Assistant {
             Intent::Fact(fact) => self.fact(&fact),
             Intent::Files(change) => self.change_files(session, change),
             Intent::Command(command) => {
-                let summary = "Run this command".to_string();
-                self.propose(session, Plan::new(summary, vec![command]), progress)
+                let plan = Plan::new("Run this command", vec![command]);
+                self.propose_as(session, plan, Author::User, progress)
             }
             Intent::WorkOn(goal) => self.work_on(session, Job::new(&goal), progress),
             Intent::Recipe { summary, command } => {
@@ -408,6 +421,7 @@ impl Assistant {
                     voice::quiet()
                 },
             ),
+            Intent::Ask(how) => self.set_asking(how),
             Intent::Listen(on) => self.set_voice(|v| v.listen = on, voice::microphone(on)),
             Intent::WhatWasSent => self.what_was_sent(),
             Intent::ReadFolder(folder) => self.read_folder(&folder, progress),
@@ -519,6 +533,17 @@ impl Assistant {
         plan: Plan,
         progress: OnProgress,
     ) -> Reply {
+        self.propose_as(session, plan, Author::Paco, progress)
+    }
+
+    fn propose_as(
+        &mut self,
+        session: &mut Session,
+        plan: Plan,
+        author: Author,
+        progress: OnProgress,
+    ) -> Reply {
+        let typed = plan.commands.clone();
         let (plan, notes) = match self.fit(session, plan) {
             Ok(fitted) => fitted,
             Err((command, problem)) => return Reply::sorry(problem.meaning).details(command),
@@ -534,8 +559,19 @@ impl Assistant {
             ))
             .details(plan.commands.join("\n"));
         }
-        if !rating.needs_confirmation() {
-            return self.run_plan(session, &plan, progress);
+        // A command changed to fit this computer is no longer what was typed.
+        let author = if plan.commands == typed {
+            author
+        } else {
+            Author::Paco
+        };
+        let asking = self.settings.commands.ask;
+        let way_back = plan.undo.is_some() && !rating.is_destructive() && asking != Asking::More;
+        let ask = !way_back && must_ask(&rating, author, asking, &Agreed::default());
+        if !ask && !plan.show_first {
+            let mut reply = self.run_plan(session, &plan, progress);
+            reply.text.insert_str(0, &notes);
+            return reply;
         }
         let mut text = notes;
         text.push_str(&format!("{}?", plan.summary.trim_end_matches('.')));
@@ -551,6 +587,9 @@ impl Assistant {
             }
             .choice("Cancel", "no")
         } else {
+            if plan.undo.is_none() {
+                text.push_str(" I can't undo this one.");
+            }
             Reply::ask(text, "yes")
         };
         let preview = plan.commands.join("\n");
@@ -592,12 +631,26 @@ impl Assistant {
         let mut cwd = self.cwd(session);
         let result = plan.run(self.parts.runner.as_ref(), &mut cwd, &self.parts.journal);
         session.cwd = Some(cwd);
-        self.report(session, plan, &result)
+        let mut reply = self.report(session, plan, &result);
+        // Part of it may have happened. The way back skips what didn't.
+        if let (Some(undo), false) = (&plan.undo, result.success()) {
+            let about = plan.summary.to_lowercase();
+            self.remember_change("", about, Vec::new(), undo.commands.clone());
+            reply
+                .text
+                .push_str(" If part of it went through, undo that puts it back.");
+        }
+        reply
     }
 
     fn report(&mut self, session: &mut Session, plan: &Plan, result: &PlanResult) -> Reply {
         let output = last_lines(&result.output(), SHOWN_LINES);
         if result.success() {
+            if let Some(undo) = &plan.undo {
+                let text = undo.done.clone();
+                let about = undo.done.trim_end_matches('.').to_lowercase();
+                return self.remember_change(&text, about, Vec::new(), undo.commands.clone());
+            }
             let changed = plan.assess().needs_confirmation();
             let text = match (changed, output.is_empty()) {
                 (true, _) => voice::done(),
@@ -1158,6 +1211,16 @@ impl Assistant {
         if outcome.set.is_empty() {
             return Reply::say(outcome.says);
         }
+        self.remember_change(&outcome.says, about.to_string(), outcome.set, Vec::new())
+    }
+
+    fn remember_change(
+        &mut self,
+        says: &str,
+        about: String,
+        set: Vec<Set>,
+        undo: Vec<String>,
+    ) -> Reply {
         let asked = self
             .turns
             .iter()
@@ -1165,52 +1228,66 @@ impl Assistant {
             .find(|turn| turn.role == "user")
             .map(|turn| turn.text.clone())
             .unwrap_or_default();
-        let saved = self.parts.changes.add(Change {
+        let saved = self.parts.undo.add(Change {
             asked,
             when: chrono::Local::now(),
-            about: about.to_string(),
-            set: outcome.set,
+            about,
+            set,
+            undo,
+            own_code: false,
             undone: false,
         });
         match saved {
-            Ok(()) => Reply::say(outcome.says).choice("Undo", "undo that"),
+            Ok(()) => Reply::say(says).choice("Undo", "undo that"),
             Err(e) => {
                 self.log("WARN", &format!("change not written down: {e}"));
                 Reply::say(format!(
-                    "{} I couldn't write down how it was before, so undo won't work for this one.",
-                    outcome.says
+                    "{says} I couldn't write down how it was before, so undo won't work for this one."
                 ))
             }
         }
     }
 
     fn put_back(&mut self, session: &mut Session, what: &PutBack) -> Reply {
-        let all = self.parts.changes.all();
+        let all = self.parts.undo.all();
         let mut open = all.iter().filter(|change| !change.undone).rev();
         match what {
             PutBack::Everything => self.do_put_back(usize::MAX, None),
             PutBack::About(name) => self.do_put_back(1, Some(name)),
             PutBack::Last => {
                 let Some(last) = open.next() else {
-                    return Reply::say("There's no setting of yours for me to put back.");
+                    return Reply::say("There's nothing for me to undo.");
                 };
+                let when = last.when.format("%A at %H:%M");
+                let about = last.about.clone();
+                let own_code = last.own_code;
                 // "Undo that" after something else would undo the wrong thing.
-                let since = self
-                    .parts
-                    .journal
-                    .last()
-                    .is_some_and(|record| record.time_utc_ms > last.when.timestamp_millis());
+                let since = self.parts.journal.last().filter(|record| {
+                    record.time_utc_ms > last.when.timestamp_millis()
+                        && safety::assess(&record.command).needs_confirmation()
+                });
                 let old = chrono::Local::now() - last.when > chrono::Duration::minutes(30);
-                if since || old {
-                    let when = last.when.format("%A at %H:%M");
-                    let about = last.about.clone();
-                    session.pending = Some(Pending::PutBack);
+                if since.is_some() || old {
+                    let first = since.map_or(String::new(), |record| {
+                        format!(
+                            "I can't undo {}: a command has no way back of its own. ",
+                            shorten(&record.command, 40)
+                        )
+                    });
+                    session.pending = Some(if own_code {
+                        Pending::UndoSelfChange
+                    } else {
+                        Pending::PutBack
+                    });
                     return Reply::ask(
                         format!(
-                            "The last thing I can put back is the {about}, from {when}. Should I?"
+                            "{first}The last thing I can undo is from {when}: {about}. Should I?"
                         ),
                         "yes",
                     );
+                }
+                if own_code {
+                    return self.undo_self_change(session);
                 }
                 self.do_put_back(1, None)
             }
@@ -1218,18 +1295,20 @@ impl Assistant {
     }
 
     fn do_put_back(&mut self, how_many: usize, about: Option<&str>) -> Reply {
-        let mut all = self.parts.changes.all();
+        let mut all = self.parts.undo.all();
         let (mut done, mut left) = (Vec::new(), Vec::new());
+        let mut any_step = false;
         for change in all
             .iter_mut()
             .rev()
-            .filter(|c| !c.undone && about.is_none_or(|about| c.about == about))
+            .filter(|c| !c.undone && !c.own_code && about.is_none_or(|about| c.about == about))
             .take(how_many)
         {
             match self.hand().put_back(change) {
                 Ok(others) => {
                     change.undone = true;
-                    if others.len() < change.set.len() {
+                    any_step |= !change.undo.is_empty();
+                    if others.len() < change.set.len() || !change.undo.is_empty() {
                         done.push(change.about.clone());
                     }
                     left.extend(others);
@@ -1245,15 +1324,17 @@ impl Assistant {
         if done.is_empty() && left.is_empty() {
             return Reply::say("There's nothing like that for me to put back.");
         }
-        if let Err(e) = self.parts.changes.save(all) {
+        if let Err(e) = self.parts.undo.save(all) {
             self.log("WARN", &format!("undo not written down: {e}"));
         }
         done.sort();
         done.dedup();
+        let one_step = any_step && done.len() == 1;
         let mut says = match done.len() {
             0 => "I left it as it is.".to_string(),
-            1..=3 => format!("The {} is back how it was.", done.join(" and the ")),
-            n => format!("I put {n} settings back how they were."),
+            1 if one_step => format!("Undone: {}.", done[0]),
+            1..=3 if !any_step => format!("The {} is back how it was.", done.join(" and the ")),
+            n => format!("I put {n} things back how they were."),
         };
         if !left.is_empty() {
             left.sort();
@@ -1269,7 +1350,7 @@ impl Assistant {
     fn what_i_changed(&self) -> Reply {
         let open: Vec<String> = self
             .parts
-            .changes
+            .undo
             .all()
             .iter()
             .rev()
@@ -1285,9 +1366,9 @@ impl Assistant {
             })
             .collect();
         match open.len() {
-            0 => Reply::say("I haven't changed any settings that are still in place."),
-            1 => Reply::say("One setting."),
-            n => Reply::say(format!("{n} settings.")),
+            0 => Reply::say("Nothing of yours that is still changed."),
+            1 => Reply::say("One thing."),
+            n => Reply::say(format!("{n} things, newest first.")),
         }
         .details(open.join("\n"))
     }
@@ -1692,7 +1773,10 @@ impl Assistant {
                 match std::fs::create_dir(&path) {
                     Ok(()) => {
                         let shown = paths::friendly(&path);
-                        Reply::say(format!("Made {shown}."))
+                        // Only ever removes it while it is still empty.
+                        let undo = format!("rmdir -- {}", quote(&path.to_string_lossy()));
+                        let says = format!("Made {shown}.");
+                        self.remember_change(&says, format!("made {shown}"), Vec::new(), vec![undo])
                             .choice("Open it", format!("open {shown}"))
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Reply::sorry(
@@ -1730,10 +1814,27 @@ impl Assistant {
                         quote(&target.to_string_lossy())
                     ),
                 };
+                let mut plan = Plan::new(summary.clone(), vec![command]);
+                // A copy to a place where nothing was is taken back by
+                // throwing the copy away.
+                let copy = match (target.is_dir(), source.file_name()) {
+                    (true, Some(name)) => target.join(name),
+                    _ => target.clone(),
+                };
+                if except.is_none() && !copy.exists() {
+                    plan = plan.with_undo(
+                        format!("Copied {} to {}.", shown.0, paths::friendly(&copy)),
+                        vec![format!(
+                            "if [ -e {0} ]; then gio trash -- {0}; fi",
+                            quote(&copy.to_string_lossy())
+                        )],
+                    );
+                }
                 if clash {
                     summary.push_str(". There's already one there, and files with the same name will be replaced. Go on");
                 }
-                self.propose(session, Plan::new(summary, vec![command]), &mut |_| {})
+                plan.summary = summary;
+                self.propose(session, plan, &mut |_| {})
             }
             FileChange::Move { from, to } => {
                 let source = match self.one_file(session, &from) {
@@ -1763,6 +1864,24 @@ impl Assistant {
                         quote(&source.to_string_lossy()),
                         quote(&target.to_string_lossy())
                     )],
+                );
+                let landed = match (target.is_dir(), source.file_name()) {
+                    (true, Some(name)) => target.join(name),
+                    _ => target.clone(),
+                };
+                if landed.exists() {
+                    return Reply::sorry(format!(
+                        "There's already a {}.",
+                        paths::friendly(&landed)
+                    ));
+                }
+                let plan = plan.with_undo(
+                    format!(
+                        "Moved {} to {}.",
+                        paths::friendly(&source),
+                        paths::friendly(&landed)
+                    ),
+                    vec![back_again(&landed, &source)],
                 );
                 self.propose(session, plan, &mut |_| {})
             }
@@ -1840,8 +1959,21 @@ impl Assistant {
                 format!("gio trash -- {}", names.join(" "))
             })
             .collect();
-        let mut reply = self.propose(session, Plan::new(summary, commands), &mut |_| {});
-        if reply.asks {
+        let mut plan = Plan::new(summary, commands);
+        // A few files go at once. More than that is worth a look first, even
+        // though the trash gives them back.
+        let done = match files.as_slice() {
+            [only] => format!("Moved {} to the trash.", paths::friendly(only)),
+            many => format!(
+                "Moved {} files from {} to the trash.",
+                many.len(),
+                paths::friendly(&root)
+            ),
+        };
+        plan = plan.with_undo(done, files.iter().map(|p| out_of_the_trash(p)).collect());
+        plan.show_first = files.len() > MANY_FILES;
+        let mut reply = self.propose(session, plan, &mut |_| {});
+        if reply.ok && (reply.asks || files.len() > 1) {
             // Names are clearer than one endless command line.
             let mut list: Vec<String> = files.iter().take(12).map(|p| paths::friendly(p)).collect();
             if files.len() > 12 {
@@ -2181,6 +2313,16 @@ impl Assistant {
             Ok(()) => Reply::say(said),
             Err(e) => Reply::sorry(format!("{said} I couldn't save that for next time: {e}.")),
         }
+    }
+
+    fn set_asking(&mut self, how: Asking) -> Reply {
+        let mut settings = self.settings.clone();
+        settings.commands.ask = how;
+        if let Err(e) = settings.save() {
+            return Reply::sorry(format!("I couldn't save that: {e}."));
+        }
+        self.settings = settings;
+        Reply::say(voice::asking(how))
     }
 
     fn set_mode(&mut self, mode: AiMode) -> Reply {
@@ -2577,6 +2719,27 @@ fn done(action: &SystemAction) -> String {
         SystemAction::NextTrack => "Next one.".into(),
         SystemAction::PreviousTrack => "Going back one.".into(),
     }
+}
+
+/// Bring one file back from the trash to where it was.
+fn out_of_the_trash(path: &Path) -> String {
+    format!(
+        "[ -e {0} ] || gio trash --list | from={0} awk -F '\\t' '$2 == ENVIRON[\"from\"] {{ print $1 }}' \
+         | tail -n 1 | xargs -r -d '\\n' gio trash --restore; \
+         [ -e {0} ] || {{ echo \"It isn't in the trash any more.\" >&2; exit 1; }}",
+        quote(&path.to_string_lossy())
+    )
+}
+
+/// Move something back, unless something else has taken its old place.
+fn back_again(from: &Path, to: &Path) -> String {
+    format!(
+        "[ -e {0} ] || {{ [ -e {1} ] && exit 0; echo \"It isn't there any more.\" >&2; exit 1; }}; \
+         [ ! -e {1} ] || {{ echo \"Something else has its old place now.\" >&2; exit 1; }}; \
+         mv -n -- {0} {1}",
+        quote(&from.to_string_lossy()),
+        quote(&to.to_string_lossy())
+    )
 }
 
 fn calculate(expression: &str) -> Reply {

@@ -5,18 +5,14 @@
 //! values make sense. Nothing outside that list can be changed this way, so a
 //! language model that picks from it can't invent a setting or a value.
 //!
-//! Each change is written down with what was asked, what was set and what was
-//! there before. That record is plain JSON a person can read, and it is all
-//! that undoing needs.
+//! Each change goes into the undo journal ([`crate::core::undo`]).
 
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use super::apps::App;
-use crate::core::exec::plan::quote;
-use crate::core::exec::runner::Runner;
+use crate::core::undo::{Hand, Place, Set};
 
 /// What someone wants a setting to be.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38,17 +34,6 @@ pub struct Ask {
     /// A name from [`SETTINGS`].
     pub setting: String,
     pub to: To,
-}
-
-/// What to put back.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum PutBack {
-    /// "undo that"
-    Last,
-    /// "undo the dark mode"
-    About(String),
-    /// "put all my settings back"
-    Everything,
 }
 
 enum Kind {
@@ -675,88 +660,6 @@ impl Kind {
     }
 }
 
-/// Where a setting is kept.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Place {
-    Setting {
-        schema: String,
-        key: String,
-    },
-    /// A line in an app's own JSON settings file, under the home folder.
-    File {
-        file: PathBuf,
-        key: String,
-    },
-}
-
-/// One value that was changed.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Set {
-    pub what: String,
-    #[serde(flatten)]
-    pub place: Place,
-    /// `None` when nothing was set there.
-    pub before: Option<String>,
-    pub after: String,
-}
-
-/// One request and everything it changed.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Change {
-    pub asked: String,
-    pub when: chrono::DateTime<chrono::Local>,
-    /// What it was about, to find it again.
-    pub about: String,
-    pub set: Vec<Set>,
-    #[serde(default)]
-    pub undone: bool,
-}
-
-/// The settings changed so far, newest last.
-#[derive(Debug, Clone)]
-pub struct Changes {
-    path: PathBuf,
-}
-
-/// Older changes than this many are let go.
-const KEPT: usize = 200;
-
-impl Changes {
-    pub fn at(path: PathBuf) -> Self {
-        Self { path }
-    }
-
-    pub fn all(&self) -> Vec<Change> {
-        std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
-    }
-
-    pub fn save(&self, mut all: Vec<Change>) -> Result<(), String> {
-        let extra = all.len().saturating_sub(KEPT);
-        all.drain(..extra);
-        let text = serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?;
-        if let Some(folder) = self.path.parent() {
-            crate::core::paths::create_private_dir(folder).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&self.path, text).map_err(|e| e.to_string())
-    }
-
-    pub fn add(&self, change: Change) -> Result<(), String> {
-        let mut all = self.all();
-        all.push(change);
-        self.save(all)
-    }
-}
-
-/// Reads and writes settings for one person.
-pub struct Hand<'a> {
-    pub runner: &'a dyn Runner,
-    pub home: &'a Path,
-}
-
 /// What came of a request.
 #[derive(Debug, Default)]
 pub struct Outcome {
@@ -767,54 +670,6 @@ pub struct Outcome {
 }
 
 impl Hand<'_> {
-    fn run(&self, command: &str) -> Option<String> {
-        let outcome = self.runner.run(command, self.home, Duration::from_secs(10));
-        outcome.success().then(|| outcome.stdout.trim().to_string())
-    }
-
-    /// The outer `None` means there is no such place on this computer.
-    fn read(&self, place: &Place) -> Option<Option<String>> {
-        match place {
-            Place::Setting { schema, key } => self
-                .run(&format!("gsettings get {schema} {key}"))
-                .filter(|value| !value.is_empty())
-                .map(Some),
-            Place::File { file, key } => {
-                let file = self.home.join(file);
-                match std::fs::read_to_string(&file) {
-                    Ok(text) => Some(json_get(&text, key)),
-                    // The app is there but has never saved a setting.
-                    Err(_) if file.parent().is_some_and(Path::is_dir) => Some(None),
-                    Err(_) => None,
-                }
-            }
-        }
-    }
-
-    fn write(&self, place: &Place, value: Option<&str>) -> Result<(), String> {
-        match (place, value) {
-            (Place::Setting { schema, key }, Some(value)) => self
-                .run(&format!("gsettings set {schema} {key} {}", quote(value)))
-                .map(|_| ())
-                .ok_or_else(|| "the desktop didn't accept it".to_string()),
-            (Place::Setting { schema, key }, None) => self
-                .run(&format!("gsettings reset {schema} {key}"))
-                .map(|_| ())
-                .ok_or_else(|| "the desktop didn't accept it".to_string()),
-            (Place::File { file, key }, value) => {
-                let file = self.home.join(file);
-                let text = match std::fs::read_to_string(&file) {
-                    Ok(text) => text,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-                    Err(e) => return Err(e.to_string()),
-                };
-                let new = json_set(&text, key, value)
-                    .ok_or_else(|| "I can't read its settings file".to_string())?;
-                std::fs::write(&file, new).map_err(|e| e.to_string())
-            }
-        }
-    }
-
     /// Set one value, unless it already is.
     fn set(&self, what: &str, place: Place, after: String, done: &mut Outcome) {
         let Some(before) = self.read(&place) else {
@@ -997,35 +852,6 @@ impl Hand<'_> {
         .any(|place| place.join(&other).is_dir())
         .then_some(other)
     }
-
-    /// Put every setting back, newest change first.
-    pub fn put_all_back(&self, changes: &Changes) -> Result<(), String> {
-        let mut all = changes.all();
-        for change in all.iter_mut().rev().filter(|change| !change.undone) {
-            self.put_back(change)?;
-            change.undone = true;
-        }
-        if all.is_empty() {
-            return Ok(());
-        }
-        changes.save(all)
-    }
-
-    /// Put a change back. Returns what was left alone because it has been
-    /// changed again since.
-    pub fn put_back(&self, change: &Change) -> Result<Vec<String>, String> {
-        let mut left = Vec::new();
-        for set in change.set.iter().rev() {
-            match self.read(&set.place) {
-                Some(Some(now)) if now == set.after => {
-                    self.write(&set.place, set.before.as_deref())?;
-                }
-                _ => left.push(set.what.clone()),
-            }
-        }
-        left.dedup();
-        Ok(left)
-    }
 }
 
 fn say(setting: &Setting, value: &str) -> String {
@@ -1160,96 +986,6 @@ const LOOKS: &[Look] = &[
     },
 ];
 
-/// A key with its value: where the key starts, and the value's two ends.
-type Line = (usize, usize, usize);
-
-/// Where a top-level key's value stands in JSON that may have comments, as
-/// editors write it. Also returns where the first `{` ends.
-fn json_find(text: &str, key: &str) -> Option<(usize, Option<Line>)> {
-    let bytes = text.as_bytes();
-    let (mut i, mut depth, mut open) = (0, 0usize, None);
-    let mut last_string: Option<(usize, String)> = None;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' => {
-                let start = i;
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    i += if bytes[i] == b'\\' { 2 } else { 1 };
-                }
-                if depth == 1 {
-                    last_string = Some((start, text.get(start + 1..i)?.to_string()));
-                }
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i += text.get(i..)?.find("*/")? + 1;
-            }
-            b'{' | b'[' => {
-                depth += 1;
-                if depth == 1 {
-                    open = Some(i + 1);
-                }
-            }
-            b'}' | b']' => depth = depth.checked_sub(1)?,
-            b':' if depth == 1 => {
-                if let Some((start, _)) = last_string.take().filter(|(_, name)| name == key) {
-                    let rest = text.get(i + 1..)?;
-                    let from = i + 1 + (rest.len() - rest.trim_start().len());
-                    let to = from + text.get(from..)?.find([',', '\n', '}'])?;
-                    let value = text.get(from..to)?.trim_end();
-                    return Some((open?, Some((start, from, from + value.len()))));
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    (depth == 0).then_some((open?, None))
-}
-
-fn json_get(text: &str, key: &str) -> Option<String> {
-    let (_, found) = json_find(text, key)?;
-    found.map(|(_, from, to)| text[from..to].to_string())
-}
-
-/// Change, add or remove one simple value and leave everything else, comments
-/// included, as it is.
-fn json_set(text: &str, key: &str, value: Option<&str>) -> Option<String> {
-    if text.trim().is_empty() {
-        return Some(value.map_or(String::new(), |v| format!("{{\n    \"{key}\": {v}\n}}\n")));
-    }
-    let (open, found) = json_find(text, key)?;
-    let mut new = text.to_string();
-    match (found, value) {
-        (Some((_, from, to)), Some(value)) => new.replace_range(from..to, value),
-        (Some((start, _, to)), None) => {
-            // Its comma goes too, and the line it stood on.
-            let after = &text[to..];
-            let comma = after.trim_start().starts_with(',');
-            let to = if comma { to + after.find(',')? + 1 } else { to };
-            let line = text[..start]
-                .rfind('\n')
-                .filter(|at| text[*at..start].trim().is_empty());
-            new.replace_range(line.unwrap_or(start)..to, "");
-        }
-        (None, Some(value)) => {
-            let comma = if text[open..].trim_start().starts_with('}') {
-                ""
-            } else {
-                ","
-            };
-            new.insert_str(open, &format!("\n    \"{key}\": {value}{comma}"));
-        }
-        (None, None) => {}
-    }
-    Some(new)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1371,25 +1107,5 @@ mod tests {
                 .unwrap(),
             "uint32 600"
         );
-    }
-
-    #[test]
-    fn an_editors_settings_file_keeps_its_comments() {
-        let key = "a.b";
-        let file =
-            "{\n    // \"a.b\": false,\n    \"x\": { \"a.b\": 1 },\n    \"y\": \"a.b: no\"\n}\n";
-        assert_eq!(json_get(file, key), None);
-        let set = json_set(file, key, Some("true")).unwrap();
-        assert_eq!(json_get(&set, key).as_deref(), Some("true"));
-        assert!(set.contains("// \"a.b\": false,") && set.contains("\"y\": \"a.b: no\""));
-        assert_eq!(json_set(&set, key, None).unwrap(), file);
-
-        let changed = json_set("{\"a.b\": false, \"c\": 2}", key, Some("true")).unwrap();
-        assert_eq!(changed, "{\"a.b\": true, \"c\": 2}");
-        assert_eq!(
-            json_get(&json_set("", key, Some("true")).unwrap(), key).as_deref(),
-            Some("true")
-        );
-        assert_eq!(json_set("not json", key, Some("true")), None);
     }
 }

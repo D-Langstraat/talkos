@@ -4,14 +4,15 @@
 
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::{Progress, Reply};
-use talkos_core::core::desktop::preferences::{Changes, Hand};
 use talkos_core::core::exec::journal::{Journal, Record};
 use talkos_core::core::exec::runner::{BashRunner, Outcome};
 use talkos_core::core::paths;
 use talkos_core::core::settings::Settings;
+use talkos_core::core::undo::{Hand, UndoLog};
 use talkos_service::client::Client;
 use talkos_service::setup::{Setup, BASH_HOOK};
 
@@ -28,7 +29,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match words.as_slice() {
-        [] => converse(),
+        [] => {
+            stop_on_ctrl_c();
+            converse()
+        }
         ["--help" | "-h"] => {
             println!("{USAGE}");
             Ok(())
@@ -53,7 +57,10 @@ fn main() {
             Ok(())
         }
         [flag, ..] if flag.starts_with("--") => Err(format!("I don't know {flag}.\n{USAGE}")),
-        _ => say_once(&args.join(" ")),
+        _ => {
+            stop_on_ctrl_c();
+            say_once(&args.join(" "))
+        }
     };
     if let Err(e) = result {
         eprintln!("{e}");
@@ -93,6 +100,33 @@ fn converse() -> Result<(), String> {
             screen.converse(&mut client, text)?;
         }
     }
+}
+
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Ctrl+C stops what TalkOS is doing. When it isn't doing anything, it ends
+/// this program as usual.
+fn stop_on_ctrl_c() {
+    // SAFETY: plain system calls on a set that lives on this stack. The signal
+    // is blocked before any other thread starts, so only `sigwait` gets it.
+    let set = unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGINT);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        set
+    };
+    std::thread::spawn(move || loop {
+        let mut signal = 0;
+        // SAFETY: as above.
+        unsafe { libc::sigwait(&set, &mut signal) };
+        if BUSY.load(Ordering::Relaxed) {
+            Client::stop(&paths::socket_path());
+        } else {
+            println!();
+            std::process::exit(130);
+        }
+    });
 }
 
 fn say_once(text: &str) -> Result<(), String> {
@@ -156,7 +190,8 @@ impl Screen {
         let mut streamed = String::new();
         let mut doing = false;
         let live = self.color;
-        let (reply, _) = client
+        BUSY.store(true, Ordering::Relaxed);
+        let answer = client
             .say(text, &mut |progress| {
                 if !live {
                     return;
@@ -178,7 +213,9 @@ impl Screen {
                 }
                 let _ = std::io::stdout().flush();
             })
-            .map_err(|e| format!("I lost the connection to TalkOS: {e}"))?;
+            .map_err(|e| format!("I lost the connection to TalkOS: {e}"));
+        BUSY.store(false, Ordering::Relaxed);
+        let (reply, _) = answer?;
         if doing {
             print!("\r\x1b[K");
         }
@@ -345,7 +382,7 @@ fn fresh(sure: bool) -> Result<(), String> {
         runner: &BashRunner,
         home: &paths::home_dir(),
     };
-    let changes = Changes::at(talkos_core::core::stores::at("settings-changed.json"));
+    let changes = UndoLog::at(talkos_core::core::stores::at("undo.json"));
     if let Err(e) = hand.put_all_back(&changes) {
         println!("I couldn't put every setting back: {e}");
     }

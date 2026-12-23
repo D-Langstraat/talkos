@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use talkos_core::core::assistant::{Assistant, Session};
+use talkos_core::core::exec::runner;
 
 use crate::protocol::{FromService, ToService};
 
@@ -118,6 +119,8 @@ fn talk(shared: &Shared, stream: UnixStream) -> std::io::Result<()> {
                     status: assistant.status(),
                 })?;
             }
+            // Without waiting for the assistant: it is busy, that is the point.
+            ToService::Stop => runner::stop(),
             ToService::Say(text) => {
                 let mut gone = false;
                 let mut assistant = shared.assistant();

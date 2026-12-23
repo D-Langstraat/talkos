@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use talkos_core::core::ai_router::{
     validate_chat_messages, LlmChatMessage, LlmClient, LlmError, LlmRequest, LlmResponse,
 };
+use talkos_core::core::exec::runner::stopping;
 use talkos_core::core::semantic_search::meaning::Embedder;
 use talkos_core::core::settings::LocalSettings;
 
@@ -195,6 +196,9 @@ impl LlmClient for OllamaClient {
         let mut text = String::new();
         for line in BufReader::new(response).lines() {
             let line = line.map_err(|e| LlmError::Transport(format!("answer cut off: {e}")))?;
+            if stopping() {
+                return Err(LlmError::Transport("stopped".into()));
+            }
             if line.trim().is_empty() {
                 continue;
             }

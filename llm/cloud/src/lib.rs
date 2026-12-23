@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use talkos_core::core::ai_router::{LlmError, LlmRequest, LlmResponse};
 use talkos_core::core::assistant::gate::{CloudModel, Permit};
+use talkos_core::core::exec::runner::stopping;
 use talkos_core::core::settings::CloudSettings;
 
 pub struct CloudClient {
@@ -118,6 +119,9 @@ impl CloudModel for CloudClient {
         let mut finished = false;
         for line in BufReader::new(response).lines() {
             let line = line.map_err(|e| LlmError::Transport(format!("answer cut off: {e}")))?;
+            if stopping() {
+                return Err(LlmError::Transport("stopped".into()));
+            }
             let Some(data) = line.strip_prefix("data:").map(str::trim) else {
                 continue;
             };

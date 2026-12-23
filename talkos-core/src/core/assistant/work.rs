@@ -16,9 +16,11 @@ use super::explain::Evidence;
 use super::gate::Personal;
 use super::reply::{Progress, Reply};
 use crate::core::ai_router::LlmChatMessage;
+use crate::core::exec::consent::{must_ask, Agreed, Author};
 use crate::core::exec::journal::{redact, Record};
 use crate::core::exec::lexer;
 use crate::core::exec::plan::Plan;
+use crate::core::exec::runner;
 use crate::core::paths;
 
 /// Part of Bash itself, so never found as a file.
@@ -42,6 +44,8 @@ pub struct Job {
     agreed: bool,
     /// Why the last idea couldn't work here.
     turned_down: Option<String>,
+    /// The kinds of change the user has said yes to.
+    allowed: Agreed,
     /// The step waiting for a yes.
     next: Option<Plan>,
 }
@@ -75,9 +79,10 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         if let Some(plan) = job.next.take() {
+            job.allowed.add(&plan.assess());
             self.do_step(session, &mut job, &plan, progress);
         }
-        while job.done.len() < MAX_STEPS {
+        while job.done.len() < MAX_STEPS && !runner::stopping() {
             progress(Progress::Doing("Working out the next step".into()));
             let answer = match self.brain.ask(
                 &self.next_step(session, &job),
@@ -134,7 +139,8 @@ impl Assistant {
                 return Reply::sorry("The next step it came up with isn't safe, so I stopped.")
                     .details(command);
             }
-            if rating.needs_confirmation() {
+            let asking = self.settings.commands.ask;
+            if must_ask(&rating, Author::Paco, asking, &job.allowed) {
                 job.next = Some(plan);
                 session.pending = Some(Pending::Job(job));
                 let mut reply = if rating.is_destructive() {
@@ -146,7 +152,9 @@ impl Assistant {
                     }
                     .choice("Cancel", "no")
                 } else {
-                    Reply::ask(format!("{notes}{say} Go ahead?"), "yes")
+                    Reply::ask(format!(
+                        "{notes}{say} I can't undo this step. Go ahead? I won't ask again for more of the same."
+                    ), "yes")
                 };
                 reply.source = answer.source;
                 return reply.details(command);

@@ -28,6 +28,8 @@ pub enum Risk {
     ReadOnly,
     /// Builds or tests the current project.
     Build,
+    /// Makes something new that is easy to take away again.
+    Undoable,
     /// Changes something, or cannot be recognized.
     Modify,
     /// Can lose data or stop the machine.
@@ -42,13 +44,18 @@ pub struct Assessment {
     pub risk: Risk,
     /// Asks for administrator rights.
     pub sudo: bool,
+    /// Can send something off this computer.
+    pub leaves: bool,
+    /// Runs something that can't be judged from the text alone.
+    pub unsure: bool,
     /// Plain-language reasons, most serious first, without repeats.
     pub reasons: Vec<String>,
 }
 
 impl Assessment {
+    /// Changes anything at all.
     pub fn needs_confirmation(&self) -> bool {
-        self.sudo || self.risk >= Risk::Modify
+        self.sudo || self.risk >= Risk::Undoable
     }
 
     pub fn is_destructive(&self) -> bool {
@@ -65,11 +72,25 @@ impl Assessment {
 struct Findings {
     items: Vec<(Risk, String)>,
     sudo: bool,
+    leaves: bool,
+    unsure: bool,
 }
 
 impl Findings {
     fn add(&mut self, risk: Risk, reason: impl Into<String>) {
         self.items.push((risk, reason.into()));
+    }
+
+    /// It does something the text doesn't show.
+    fn unsure(&mut self, reason: impl Into<String>) {
+        self.unsure = true;
+        self.add(Risk::Modify, reason);
+    }
+
+    /// It talks to other computers, and could take something along.
+    fn leaves(&mut self, reason: impl Into<String>) {
+        self.leaves = true;
+        self.add(Risk::Modify, reason);
     }
 }
 
@@ -97,22 +118,21 @@ pub fn assess(command: &str) -> Assessment {
     Assessment {
         risk,
         sudo: findings.sudo,
+        leaves: findings.leaves,
+        unsure: findings.unsure,
         reasons,
     }
 }
 
 fn assess_into(command: &str, depth: usize, out: &mut Findings) {
     if depth > MAX_DEPTH {
-        out.add(Risk::Modify, "it is nested too deeply to check");
+        out.unsure("it is nested too deeply to check");
         return;
     }
     let script = match parse(command) {
         Ok(script) => script,
         Err(problem) => {
-            out.add(
-                Risk::Modify,
-                format!("I couldn't fully read it ({problem})"),
-            );
+            out.unsure(format!("I couldn't fully read it ({problem})"));
             // Still worth warning loudly when the unreadable text has a
             // dangerous word in it.
             if mentions_destructive_word(command) {
@@ -123,7 +143,7 @@ fn assess_into(command: &str, depth: usize, out: &mut Findings) {
     };
 
     if script.defines_function {
-        out.add(Risk::Modify, "it defines a shell function");
+        out.unsure("it defines a shell function");
         if script.commands.iter().any(|c| c.piped_into && c.background) {
             out.add(Risk::Forbidden, "it looks like a fork bomb");
         }
@@ -140,13 +160,10 @@ fn assess_into(command: &str, depth: usize, out: &mut Findings) {
             assess_redirect(redirect, out);
         }
         if !cmd.assignments.is_empty() && !cmd.words.is_empty() {
-            out.add(
-                Risk::Modify,
-                format!(
-                    "it changes the environment ({})",
-                    cmd.assignments.join(", ")
-                ),
-            );
+            out.unsure(format!(
+                "it changes the environment ({})",
+                cmd.assignments.join(", ")
+            ));
         }
         if cmd.piped_into && is_code_runner(cmd) {
             let from_network = script.commands[..i]
@@ -170,7 +187,11 @@ fn assess_redirect(redirect: &Redirect, out: &mut Findings) {
     if matches!(target, "/dev/null" | "/dev/stdout" | "/dev/stderr") {
         return;
     }
-    if is_disk_device(target) {
+    if target.starts_with("/dev/tcp/") || target.starts_with("/dev/udp/") {
+        out.leaves("it talks to the internet");
+    } else if redirect.target.expands {
+        out.unsure("the file it writes to depends on a variable");
+    } else if is_disk_device(target) {
         out.add(
             Risk::Forbidden,
             format!("it writes straight to a disk ({target})"),
@@ -206,17 +227,17 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
         return;
     };
     if first.expands {
-        out.add(
-            Risk::Modify,
-            format!("the program it runs depends on a variable ({})", first.text),
-        );
+        out.unsure(format!(
+            "the program it runs depends on a variable ({})",
+            first.text
+        ));
         return;
     }
     let name = base_name(&first.text);
     // A path outside the system folders is somebody's own program, whatever
     // it happens to be called.
     if first.text.contains('/') && !in_system_bin(&first.text) {
-        out.add(Risk::Modify, format!("it runs the program {}", first.text));
+        out.unsure(format!("it runs the program {}", first.text));
         return;
     }
     let args = &words[1..];
@@ -236,7 +257,7 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
         }
         "su" => {
             out.sudo = true;
-            out.add(Risk::Modify, "it switches to another user");
+            out.unsure("it switches to another user");
         }
         "command" | "builtin" | "time" | "nice" | "ionice" | "stdbuf" | "setsid" | "nohup" => {
             if name == "nohup" || name == "setsid" {
@@ -252,7 +273,7 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
             let rest = skip_options(args, &["-u", "-C", "-S"]);
             let set = rest.iter().take_while(|w| w.text.contains('=')).count();
             if set > 0 || rest.len() != args.len() {
-                out.add(Risk::Modify, "it changes the environment");
+                out.unsure("it changes the environment");
             }
             assess_words(&rest[set..], depth, out);
         }
@@ -260,16 +281,21 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
             let rest = skip_options(args, &["-I", "-n", "-P", "-L", "-d", "-a", "-s", "-E"]);
             assess_words(rest, depth, out);
         }
-        "eval" => assess_into(&texts.join(" "), depth + 1, out),
+        "eval" => {
+            if args.iter().any(|w| w.expands) {
+                out.unsure("the command it runs depends on a variable");
+            }
+            assess_into(&texts.join(" "), depth + 1, out)
+        }
         shell if SHELLS.contains(&shell) => match texts.iter().position(|t| is_dash_c(t)) {
             Some(i) if i + 1 < args.len() => {
                 if args[i + 1].expands {
-                    out.add(Risk::Modify, "the command it runs depends on a variable");
+                    out.unsure("the command it runs depends on a variable");
                 }
                 assess_into(texts[i + 1], depth + 1, out);
             }
             _ if has("--version") => {}
-            _ => out.add(Risk::Modify, "it starts another shell or script"),
+            _ => out.unsure("it starts another shell or script"),
         },
 
         // --- Deleting and overwriting ----------------------------------------
@@ -296,6 +322,18 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
             out.add(Risk::Forbidden, "it changes disks or partitions");
         }
         n if n == "mkfs" || n.starts_with("mkfs.") => out.add(Risk::Forbidden, "it formats a disk"),
+        // --- Making something new ----------------------------------------------
+        "mkdir" => out.add(Risk::Undoable, "it makes a folder"),
+        "touch" => out.add(Risk::Undoable, "it makes an empty file"),
+        "gio" if texts.first() == Some(&"trash") && !has("--empty") => {
+            out.add(Risk::Undoable, "it moves things to the trash")
+        }
+        "gio" if texts.first() == Some(&"trash") => {
+            out.add(Risk::Destructive, "it empties the trash")
+        }
+        "ln" if !texts.iter().any(|t| short_flag(t, 'f') || *t == "--force") => {
+            out.add(Risk::Undoable, "it makes a link")
+        }
         "mv" => out.add(
             Risk::Modify,
             "it moves files and can replace ones with the same name",
@@ -311,11 +349,29 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
             {
                 out.add(Risk::Destructive, "it deletes files while syncing");
             } else {
+                if texts.iter().any(|t| !t.starts_with('-') && t.contains(':')) {
+                    out.leaves("it copies files to or from another computer");
+                }
                 out.add(
                     Risk::Modify,
                     "it copies files and can replace ones with the same name",
                 );
             }
+        }
+        "gsettings"
+            if matches!(
+                texts.first(),
+                Some(
+                    &("get"
+                        | "list-schemas"
+                        | "list-keys"
+                        | "list-recursively"
+                        | "range"
+                        | "describe")
+                )
+            ) => {}
+        "gsettings" if matches!(texts.first(), Some(&("set" | "reset"))) => {
+            out.add(Risk::Modify, "it changes a desktop setting")
         }
         "chmod" | "chown" | "chgrp" => {
             let recursive = texts
@@ -349,7 +405,7 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
             if in_place {
                 out.add(Risk::Modify, "it edits files in place");
             } else if !texts.iter().all(|t| is_plain_sed(t)) {
-                out.add(Risk::Modify, "it uses a sed script I can't fully check");
+                out.unsure("it uses a sed script I can't fully check");
             }
         }
         "awk" | "gawk" | "mawk" => {
@@ -357,10 +413,7 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
                 t.contains("system(") || t.contains('>') || t.contains('|') || t.contains("getline")
             });
             if risky || has("-i") || has("-f") {
-                out.add(
-                    Risk::Modify,
-                    "it uses an awk script that can write or run things",
-                );
+                out.unsure("it uses an awk script that can write or run things");
             }
         }
         "tar" => {
@@ -396,7 +449,7 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
             out.add(Risk::Modify, "it writes its result to a file")
         }
         "rg" if texts.iter().any(|t| t.starts_with("--pre")) => {
-            out.add(Risk::Modify, "it runs another program on each file")
+            out.unsure("it runs another program on each file")
         }
         "journalctl"
             if texts.iter().any(|t| {
@@ -419,6 +472,10 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
         "ping" if !texts.iter().any(|t| t.starts_with("-c")) => {
             out.add(Risk::Modify, "it keeps going until it is stopped")
         }
+        // A name can carry something out just as well as a message can.
+        "ping" | "getent" if args.iter().any(|w| w.expands) => {
+            out.leaves("it looks up a name that depends on a variable")
+        }
         "crontab" if has("-r") => out.add(Risk::Destructive, "it deletes your scheduled jobs"),
         "crontab" if has("-l") => {}
         "apt" | "apt-get" | "apt-cache" | "dpkg" | "snap" | "flatpak" => {
@@ -431,12 +488,16 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
             }
             _ => out.add(Risk::Modify, "it changes containers"),
         },
-        "curl" | "wget" => out.add(Risk::Modify, "it talks to the internet"),
+        "curl" | "wget" => out.leaves("it talks to the internet"),
+        "ssh" | "scp" | "sftp" | "ftp" | "telnet" | "nc" | "ncat" | "netcat" | "socat" | "mail"
+        | "sendmail" | "rclone" | "gh" | "aws" | "gcloud" => {
+            out.leaves("it talks to another computer")
+        }
 
         n if READ_ONLY.contains(&n) => {}
         // Asking any program for its version or help is harmless.
         _ if texts.len() == 1 && matches!(texts[0], "--version" | "--help") => {}
-        other => out.add(Risk::Modify, format!("I don't know what {other} does")),
+        other => out.unsure(format!("I don't know what {other} does")),
     }
 }
 
@@ -594,7 +655,7 @@ fn assess_git(texts: &[&str], out: &mut Findings) {
     };
     if sub.starts_with('-') {
         if sub != "--version" {
-            out.add(Risk::Modify, "it runs git with custom settings");
+            out.unsure("it runs git with custom settings");
         }
         return;
     }
@@ -628,6 +689,12 @@ fn assess_git(texts: &[&str], out: &mut Findings) {
         {
             out.add(Risk::Destructive, "it rewrites history on the server")
         }
+        "push" | "send-email" => out.leaves("it sends your work to another computer"),
+        "init" | "add" => out.add(Risk::Undoable, format!("it runs git {sub}")),
+        "remote" | "clone" | "fetch" | "pull" | "submodule" => {
+            out.leaves("it talks to another computer")
+        }
+        "config" => out.unsure("it changes how git works"),
         _ => out.add(Risk::Modify, format!("git {sub} changes the repository")),
     }
 }
@@ -649,7 +716,7 @@ fn assess_cargo(texts: &[&str], out: &mut Findings) {
         }
         Some(&"fmt") if has("--check") => out.add(Risk::Build, "it checks formatting"),
         Some(&"clean") => out.add(Risk::Destructive, "it deletes the project's build files"),
-        _ => out.add(Risk::Modify, "it changes the project or runs its program"),
+        _ => out.unsure("it changes the project or runs its program"),
     }
 }
 
@@ -893,8 +960,6 @@ mod tests {
             Risk::Modify,
             &[
                 "cp a b",
-                "mkdir new",
-                "touch x",
                 "mv a b",
                 "echo hi > notes.txt",
                 "echo hi >> notes.txt",
@@ -919,6 +984,22 @@ mod tests {
                 "some-unknown-tool --go",
             ],
         );
+    }
+
+    #[test]
+    fn something_new_is_easy_to_take_away() {
+        all(
+            Risk::Undoable,
+            &[
+                "mkdir new",
+                "touch x",
+                "ln -s a b",
+                "gio trash -- a",
+                "git init",
+            ],
+        );
+        all(Risk::Destructive, &["gio trash --empty"]);
+        assert!(risk("ln -sf a b") >= Risk::Modify);
     }
 
     #[test]

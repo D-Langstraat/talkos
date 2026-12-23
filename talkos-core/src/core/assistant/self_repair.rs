@@ -21,6 +21,7 @@ use crate::core::paths;
 use crate::core::semantic_search::log_discovery::{discover_logs, LogDiscoveryConfig};
 use crate::core::settings::SelfSettings;
 use crate::core::text::shorten;
+use crate::core::undo::Change;
 use crate::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -484,6 +485,18 @@ impl Assistant {
         match self.workshop().and_then(|shop| shop.keep(&proposal)) {
             Ok(()) => {
                 self.log("INFO", &format!("self-change kept: {}", proposal.why));
+                let saved = self.parts.undo.add(Change {
+                    asked: String::new(),
+                    when: chrono::Local::now(),
+                    about: format!("a change to my own code, {}", proposal.why),
+                    set: Vec::new(),
+                    undo: Vec::new(),
+                    own_code: true,
+                    undone: false,
+                });
+                if let Err(e) = saved {
+                    self.log("WARN", &format!("change not written down: {e}"));
+                }
                 Reply::say(
                     "Done. I'll use it from my next start. Say undo your last change to go back.",
                 )
@@ -512,6 +525,13 @@ impl Assistant {
         match self.workshop().and_then(|shop| shop.undo()) {
             Ok(()) => {
                 self.log("INFO", "self-change undone");
+                let mut all = self.parts.undo.all();
+                if let Some(last) = all.iter_mut().rev().find(|c| c.own_code && !c.undone) {
+                    last.undone = true;
+                }
+                if let Err(e) = self.parts.undo.save(all) {
+                    self.log("WARN", &format!("undo not written down: {e}"));
+                }
                 Reply::say("It's undone. I'll be back to how I was from my next start.")
                     .choice("Restart TalkOS now", "restart talkos")
             }

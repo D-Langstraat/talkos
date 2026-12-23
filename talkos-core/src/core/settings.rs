@@ -10,6 +10,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use super::exec::consent::Asking;
 use super::paths;
 
 /// Which AI may answer.
@@ -57,6 +58,7 @@ pub struct Settings {
     pub files: FileSettings,
     pub voice: VoiceSettings,
     pub desktop: DesktopSettings,
+    pub commands: CommandSettings,
     pub self_repair: SelfSettings,
 }
 
@@ -173,6 +175,15 @@ pub struct VoiceSettings {
     pub listen: bool,
     /// A Piper voice file, for a better sound than Ubuntu's own.
     pub piper_voice: String,
+}
+
+/// Running commands for the user.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct CommandSettings {
+    /// "more", "normal" or "less". Losing data, sending something out and
+    /// commands that can't be judged ask in every case.
+    pub ask: Asking,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

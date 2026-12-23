@@ -3,6 +3,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -30,6 +31,23 @@ impl Outcome {
 /// shutdowns and deletions without any of them happening.
 pub trait Runner: Send + Sync {
     fn run(&self, command: &str, cwd: &Path, timeout: Duration) -> Outcome;
+}
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// Stop what is running for the user, from any thread. It stays stopped until
+/// [`carry_on`], so the next step of a job doesn't start either.
+pub fn stop() {
+    STOP.store(true, Ordering::Relaxed);
+}
+
+pub fn stopping() -> bool {
+    STOP.load(Ordering::Relaxed)
+}
+
+/// A new request begins. Returns whether the last one was stopped.
+pub fn carry_on() -> bool {
+    STOP.swap(false, Ordering::Relaxed)
 }
 
 /// The real thing.
@@ -74,6 +92,11 @@ impl Runner for BashRunner {
                     kill_group(&mut child);
                     let _ = child.wait();
                     break (None, true);
+                }
+                Ok(None) if stopping() => {
+                    kill_group(&mut child);
+                    let _ = child.wait();
+                    break (None, false);
                 }
                 Ok(None) => {
                     std::thread::sleep(pause);

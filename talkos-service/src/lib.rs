@@ -12,7 +12,6 @@ use std::sync::Arc;
 use talkos_core::core::assistant::gate::{CloudModel, Gate};
 use talkos_core::core::assistant::{Assistant, Parts};
 use talkos_core::core::capture::RuntimeLogCapture;
-use talkos_core::core::desktop::preferences::Changes;
 use talkos_core::core::desktop::{self, apps};
 use talkos_core::core::exec::journal::Journal;
 use talkos_core::core::exec::preflight::ThisComputer;
@@ -24,6 +23,7 @@ use talkos_core::core::paths;
 use talkos_core::core::semantic_search::meaning::Embedder;
 use talkos_core::core::settings::{cloud_key, Settings};
 use talkos_core::core::stores;
+use talkos_core::core::undo::UndoLog;
 use talkos_llm_cloud::CloudClient;
 use talkos_llm_ollama::{OllamaClient, OllamaEmbedder};
 
@@ -67,7 +67,7 @@ pub fn assistant() -> Result<Assistant, String> {
         apps: Box::new(apps::installed),
         memory: MemoryCache::new().map_err(|e| e.to_string())?,
         journal: Journal::default(),
-        changes: Changes::at(stores::at("settings-changed.json")),
+        undo: UndoLog::at(stores::at("undo.json")),
         gate: Gate::default(),
         files: FileIndex::open_default().ok(),
         embedder,

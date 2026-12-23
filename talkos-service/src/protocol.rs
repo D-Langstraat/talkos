@@ -15,6 +15,8 @@ pub enum ToService {
         cwd: Option<PathBuf>,
     },
     Say(String),
+    /// Stop what is running, for whoever started it. Not answered.
+    Stop,
 }
 
 /// Back from the service.

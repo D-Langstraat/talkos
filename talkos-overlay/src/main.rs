@@ -213,6 +213,11 @@ impl App {
                 self.reply = Some(reply);
                 operation::focus(INPUT)
             }
+            // One key to stop: first what is running, then the window.
+            Message::Key(keyboard::Key::Named(key::Named::Escape)) if self.busy => {
+                self.doing = Some("Stopping".to_string());
+                in_background(|_| Client::stop(&paths::socket_path()))
+            }
             Message::Key(keyboard::Key::Named(key::Named::Escape)) | Message::Close => iced::exit(),
             Message::Key(keyboard::Key::Named(key::Named::ArrowUp)) => self.recall(1),
             Message::Key(keyboard::Key::Named(key::Named::ArrowDown)) => self.recall(-1),
@@ -350,7 +355,9 @@ impl App {
         }
         let Some(reply) = &self.reply else {
             let line = match &self.doing {
-                Some(doing) => text(format!("{doing}…")).size(17).color(FAINT),
+                Some(doing) => text(format!("{doing}… Esc stops it."))
+                    .size(17)
+                    .color(FAINT),
                 None if self.streaming.is_empty() => text("…").size(17).color(FAINT),
                 None => text(&self.streaming).size(17),
             };
