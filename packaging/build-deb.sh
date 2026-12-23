@@ -1,0 +1,62 @@
+#!/bin/bash
+# Build the TalkOS package for Ubuntu. Run it from anywhere:
+#
+#     packaging/build-deb.sh [output folder]
+#
+# Build on the oldest Ubuntu you want to support: a package built on 24.04
+# also runs on 26.04, but not the other way round.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+out=$(realpath -m "${1:-$root/target}")
+cd "$root"
+
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' talkos-service/Cargo.toml | head -1)
+arch=$(dpkg --print-architecture)
+target=${CARGO_TARGET_DIR:-$root/target}
+
+cargo build --release --locked -p talkos-service -p talkos-overlay
+
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+chmod 755 "$stage"
+
+for program in talkos talkosd talkos-overlay; do
+    install -D -m 755 -s "$target/release/$program" "$stage/usr/bin/$program"
+done
+install -D -m 755 packaging/askpass.sh "$stage/usr/lib/talkos/askpass"
+install -D -m 644 packaging/talkosd.service "$stage/usr/lib/systemd/user/talkosd.service"
+install -D -m 644 packaging/talkos.desktop "$stage/usr/share/applications/talkos.desktop"
+install -D -m 644 packaging/copyright "$stage/usr/share/doc/talkos/copyright"
+
+# TalkOS can read its own code to explain itself and to propose changes.
+source="$stage/usr/share/talkos/source"
+mkdir -p "$source"
+git ls-files -z | xargs -0 cp --parents -t "$source"
+
+install -d "$stage/DEBIAN"
+install -m 755 packaging/postinst.sh "$stage/DEBIAN/postinst"
+install -m 755 packaging/prerm.sh "$stage/DEBIAN/prerm"
+cat > "$stage/DEBIAN/control" <<CONTROL
+Package: talkos
+Version: $version
+Architecture: $arch
+Maintainer: The TalkOS authors <noreply@github.com>
+Installed-Size: $(du -sk "$stage/usr" | cut -f1)
+Depends: libc6 (>= 2.39), bash, git, rsync, zenity, dbus-user-session, libglib2.0-bin, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libxcursor1, libxi6, libxrandr2, fonts-dejavu-core | fonts-ubuntu
+Recommends: playerctl, network-manager, command-not-found, wireplumber
+Suggests: cargo
+Section: utils
+Priority: optional
+Homepage: https://github.com/D-Langstraat/talkos
+Description: assistant built into the desktop
+ Press a key, say what you want in plain words, and it happens. TalkOS opens
+ programs, finds files, changes settings, runs commands after showing them,
+ explains errors from the real output, and remembers what you tell it.
+ .
+ It works on this computer alone. A cloud model can be turned on, and is asked
+ only after the user agrees.
+CONTROL
+
+mkdir -p "$out"
+dpkg-deb --root-owner-group -Zxz --build "$stage" "$out/talkos_${version}_${arch}.deb"

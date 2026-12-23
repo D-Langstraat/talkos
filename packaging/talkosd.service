@@ -1,0 +1,17 @@
+[Unit]
+Description=TalkOS, the assistant built into this computer
+Documentation=https://github.com/D-Langstraat/talkos
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/talkosd
+Restart=on-failure
+RestartSec=2
+# Applications TalkOS opens are the user's; a restart must not close them.
+KillMode=process
+# sudo asks for the password in a window, because there is no terminal.
+Environment=SUDO_ASKPASS=/usr/lib/talkos/askpass
+
+[Install]
+WantedBy=graphical-session.target

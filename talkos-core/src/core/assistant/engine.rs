@@ -672,8 +672,7 @@ impl Assistant {
         }));
         match self.brain.ask(&question, false, &mut |_| {}) {
             Ok(answer) => {
-                let parsed: serde_json::Value =
-                    serde_json::from_str(&answer.text).unwrap_or_default();
+                let parsed: serde_json::Value = super::brain::json_in(&answer.text);
                 let why = parsed["why"]
                     .as_str()
                     .unwrap_or_default()
@@ -1989,7 +1988,7 @@ impl Assistant {
             ..Question::default()
         };
         let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
-        let choice: serde_json::Value = serde_json::from_str(&answer.text).ok()?;
+        let choice: serde_json::Value = super::brain::json_in(&answer.text);
         Intent::from_model(choice["action"].as_str()?, choice["target"].as_str()?)
     }
 

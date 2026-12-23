@@ -100,7 +100,7 @@ impl LocalSettings {
     pub fn small() -> Self {
         Self {
             endpoint: "http://127.0.0.1:11434".to_string(),
-            model: "gemma3:4b".to_string(),
+            model: "qwen3.5:4b".to_string(),
             understand_model: String::new(),
             explain_model: String::new(),
             code_model: String::new(),
@@ -113,7 +113,7 @@ impl LocalSettings {
     /// For a graphics card with around 24 GB of memory.
     pub fn large() -> Self {
         Self {
-            model: "gemma3:12b".to_string(),
+            model: "qwen3.5:9b".to_string(),
             context_tokens: 16_384,
             timeout_secs: 120,
             ..Self::small()

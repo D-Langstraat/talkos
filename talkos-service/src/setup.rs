@@ -2,7 +2,7 @@
 //! taking both away again.
 
 use std::collections::btree_map::{BTreeMap, Entry};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use talkos_core::core::desktop::gnome::Gnome;
@@ -82,6 +82,14 @@ impl Setup<'_> {
             Ok(()) => done.push(format!("{} opens TalkOS", spoken_key(key))),
             Err(e) => failed.push(e),
         }
+        match self.run("systemctl --user daemon-reload && systemctl --user enable --now talkosd") {
+            Ok(_) => done.push("TalkOS runs in the background and starts with you".to_string()),
+            Err(e) => failed.push(e),
+        }
+        match add_shell_hook(&paths::home_dir().join(".bashrc")) {
+            Ok(()) => done.push("new terminals tell TalkOS when a command fails".to_string()),
+            Err(e) => failed.push(format!("~/.bashrc: {e}")),
+        }
         if minimal {
             match self.minimal_look() {
                 Ok(()) => done.push("the screen is cleared down to what you need".to_string()),
@@ -128,6 +136,8 @@ impl Setup<'_> {
 
     /// Put the desktop back the way it was.
     pub fn remove(&self) -> Result<(), String> {
+        let _ = self.run("systemctl --user disable --now talkosd");
+        remove_shell_hook(&paths::home_dir().join(".bashrc")).map_err(|e| e.to_string())?;
         for command in Gnome.remove_hotkey_commands() {
             self.run(&command)?;
         }
@@ -143,6 +153,39 @@ impl Setup<'_> {
             std::fs::remove_file(before_file()).map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+}
+
+/// One line in ~/.bashrc, marked so that it can be found and taken out again.
+const HOOK_LINE: &str =
+    "command -v talkos >/dev/null && eval \"$(talkos --shell-hook)\"  # added by TalkOS\n";
+
+fn add_shell_hook(bashrc: &Path) -> std::io::Result<()> {
+    let before = read_or_empty(bashrc)?;
+    if before.contains(HOOK_LINE) {
+        return Ok(());
+    }
+    let gap = if before.is_empty() || before.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    std::fs::write(bashrc, format!("{before}{gap}{HOOK_LINE}"))
+}
+
+fn remove_shell_hook(bashrc: &Path) -> std::io::Result<()> {
+    let before = read_or_empty(bashrc)?;
+    if before.contains(HOOK_LINE) {
+        std::fs::write(bashrc, before.replace(HOOK_LINE, ""))?;
+    }
+    Ok(())
+}
+
+/// A missing file is empty; one that can't be read must not be overwritten.
+fn read_or_empty(path: &Path) -> std::io::Result<String> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        other => other,
     }
 }
 
@@ -189,9 +232,23 @@ mod tests {
     }
 
     #[test]
+    fn the_shell_hook_goes_in_once_and_comes_out_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".bashrc");
+        std::fs::write(&rc, "alias ll='ls -l'").unwrap();
+        add_shell_hook(&rc).unwrap();
+        add_shell_hook(&rc).unwrap();
+        let text = std::fs::read_to_string(&rc).unwrap();
+        assert_eq!(text.matches("added by TalkOS").count(), 1);
+        remove_shell_hook(&rc).unwrap();
+        assert_eq!(std::fs::read_to_string(&rc).unwrap(), "alias ll='ls -l'\n");
+    }
+
+    #[test]
     fn the_look_is_saved_once_and_put_back() {
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("TALKOS_DATA_DIR", dir.path());
+        std::env::set_var("HOME", dir.path());
         let runner = DryRunner::default().reply(
             "gsettings get org.gnome.desktop.interface color-scheme",
             Outcome {
@@ -202,7 +259,7 @@ mod tests {
         );
         let setup = Setup { runner: &runner };
         let (done, failed) = setup.install(&Settings::default(), true);
-        assert_eq!(done.len(), 2);
+        assert_eq!(done.len(), 4);
         assert!(failed.is_empty());
         setup.install(&Settings::default(), true);
         setup.remove().unwrap();

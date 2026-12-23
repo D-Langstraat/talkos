@@ -115,6 +115,9 @@ impl OllamaClient {
             "model": self.model_for(request),
             "messages": messages,
             "stream": true,
+            // Some models think out loud first. On a processor alone that is
+            // a minute of silence, so it is off; other models ignore this.
+            "think": false,
             "keep_alive": KEEP_ALIVE,
             "options": options,
         });

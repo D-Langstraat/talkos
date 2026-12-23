@@ -165,3 +165,6 @@ tools/
 # Index can be large (avoid bloating git)
 # Secrets might accidentally be indexed (defense in depth)
 .talkos/
+
+# Packaging for Ubuntu
+!packaging/**

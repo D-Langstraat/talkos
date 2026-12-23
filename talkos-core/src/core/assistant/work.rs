@@ -98,7 +98,7 @@ impl Assistant {
                 }
                 Err(NoAnswer::Unavailable(why)) => return self.wrap_up(&job, &why, false),
             };
-            let step: serde_json::Value = serde_json::from_str(&answer.text).unwrap_or_default();
+            let step: serde_json::Value = super::brain::json_in(&answer.text);
             let say = step["say"].as_str().unwrap_or_default().trim().to_string();
             let command = step["command"]
                 .as_str()

@@ -440,7 +440,7 @@ impl Assistant {
                 .evidence(origins);
             }
         };
-        let parsed: serde_json::Value = serde_json::from_str(&answer.text).unwrap_or_default();
+        let parsed: serde_json::Value = super::brain::json_in(&answer.text);
         let field = |name: &str| parsed[name].as_str().unwrap_or_default().to_string();
         let edit = Edit {
             file: field("file"),

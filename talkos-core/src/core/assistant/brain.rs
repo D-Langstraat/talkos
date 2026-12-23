@@ -262,6 +262,17 @@ impl Brain {
     }
 }
 
+/// The JSON object in an answer. Small models like to wrap it in a code block
+/// or a sentence, whatever they were told.
+pub fn json_in(text: &str) -> serde_json::Value {
+    let object = text
+        .find('{')
+        .zip(text.rfind('}'))
+        .filter(|(start, end)| start < end)
+        .map_or(text, |(start, end)| &text[start..=end]);
+    serde_json::from_str(object).unwrap_or_default()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::super::gate::tests::FakeCloud;
@@ -348,7 +359,7 @@ pub(crate) mod tests {
         brain.ask(&question("chat"), false, &mut |_| {}).unwrap();
         let asked = model.asked.lock().unwrap();
         assert_eq!(asked[0].model.as_deref(), Some("coder"));
-        assert_eq!(asked[1].model.as_deref(), Some("gemma3:4b"));
+        assert_eq!(asked[1].model.as_deref(), Some("qwen3.5:4b"));
     }
 
     #[test]

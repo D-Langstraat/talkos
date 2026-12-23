@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=TalkOS
+GenericName=Say what you want
+Comment=Open things, find files, run commands and explain errors in plain words
+Exec=talkos-overlay
+Icon=utilities-terminal
+Terminal=false
+Categories=Utility;
+Keywords=paco;ask;terminal;help;search;
+StartupWMClass=talkos-overlay
