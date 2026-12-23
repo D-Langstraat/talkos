@@ -31,6 +31,13 @@ const LOOK: &[(&str, &str, &str)] = &[
         "primary-color",
         "'#0e1116'",
     ),
+    // Ubuntu's dock, out of sight. Switching the dock itself off and on again
+    // can hang GNOME, so it stays loaded and only keeps out of the way.
+    (
+        "org.gnome.shell.extensions.dash-to-dock",
+        "manualhide",
+        "true",
+    ),
 ];
 
 /// Shortcuts the quick key may have to be freed from.
@@ -42,8 +49,14 @@ const KEYS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Ubuntu's dock and desktop icons. Not everyone has them.
-const EXTRAS: &[&str] = &["ubuntu-dock@ubuntu.com", "ding@rastersoft.com"];
+/// GNOME's lists of extensions that are on, and that are off all the same.
+const LISTS: &[(&str, &str)] = &[
+    ("org.gnome.shell", "enabled-extensions"),
+    ("org.gnome.shell", "disabled-extensions"),
+];
+
+/// Ubuntu's desktop icons. Not everyone has them.
+const EXTRAS: [&str; 1] = ["ding@rastersoft.com"];
 
 /// Our own GNOME extension: a bare screen, a corner clock and the Super key.
 const BARE: &str = "desktop@talkos";
@@ -134,29 +147,69 @@ impl Setup<'_> {
     /// Clear the screen. Returns whether all of it works right away: GNOME
     /// finds a newly installed extension at the next login.
     pub fn minimal_look(&self) -> Result<bool, String> {
-        self.save_before(LOOK.iter().map(|(schema, key, _)| (*schema, *key)))?;
-        for (schema, key, value) in LOOK {
+        // Not every desktop has every setting.
+        let look: Vec<_> = LOOK
+            .iter()
+            .filter(|(schema, key, _)| self.run(&format!("gsettings range {schema} {key}")).is_ok())
+            .collect();
+        self.save_before(
+            look.iter()
+                .map(|(schema, key, _)| (*schema, *key))
+                .chain(LISTS.iter().copied()),
+        )?;
+        for (schema, key, value) in &look {
             self.run(&format!("gsettings set {schema} {key} {}", quote(value)))?;
         }
         for extra in EXTRAS {
-            // Missing on a plain GNOME, which is fine.
-            let _ = self.run(&format!("gnome-extensions disable {extra}"));
+            self.extension(extra, false)?;
         }
-        if self.run(&format!("gnome-extensions enable {BARE}")).is_ok() {
-            return Ok(true);
+        self.extension(BARE, true)?;
+        // It answers on the session bus as soon as it runs.
+        let runs = "for i in 1 2 3 4 5 6; do gdbus call --session --timeout 1 \
+                    --dest org.talkos.Desktop --object-path /org/talkos/Desktop \
+                    --method org.talkos.Desktop.Windows >/dev/null 2>&1 && exit 0; \
+                    sleep 0.3; done; exit 1";
+        Ok(self.run(runs).is_ok())
+    }
+
+    /// Switch on again what the bare screen switched off, but only what was on.
+    fn extras_back(&self, before: &BTreeMap<String, String>) -> Result<(), String> {
+        let listed = |list: usize, extra: &str| {
+            let (schema, key) = LISTS[list];
+            before
+                .get(&format!("{schema} {key}"))
+                .is_some_and(|value| value.contains(extra))
+        };
+        for extra in EXTRAS {
+            if listed(0, extra) && !listed(1, extra) {
+                self.extension(extra, true)?;
+            }
         }
+        Ok(())
+    }
+
+    /// Switch a GNOME extension on or off. GNOME goes by two lists, and an
+    /// extension on the second stays off whatever the first says.
+    fn extension(&self, name: &str, on: bool) -> Result<(), String> {
         self.run(&format!(
-            "list=$(gsettings get org.gnome.shell enabled-extensions); \
-             case \"$list\" in *{BARE}*) ;; \
-             '@as []'|'[]') gsettings set org.gnome.shell enabled-extensions \"['{BARE}']\" ;; \
-             *) gsettings set org.gnome.shell enabled-extensions \"${{list%]}}, '{BARE}']\" ;; esac"
-        ))?;
-        Ok(false)
+            "set_list() {{ \
+                 list=$(gsettings get org.gnome.shell \"$1\") || return 0; \
+                 rest=$(printf %s \"$list\" | sed \"s/@as //; s/'{name}'//; s/, *,/,/; s/\\[ *, */[/; s/, *\\]/]/\"); \
+                 if [ \"$2\" = in ]; then \
+                     case \"$rest\" in '[]') rest=\"['{name}']\" ;; *) rest=\"${{rest%]}}, '{name}']\" ;; esac; \
+                 fi; \
+                 gsettings set org.gnome.shell \"$1\" \"$rest\"; \
+             }}; \
+             set_list disabled-extensions {}; set_list enabled-extensions {}",
+            if on { "out" } else { "in" },
+            if on { "in" } else { "out" },
+        ))
+        .map(drop)
     }
 
     /// The desktop as it was before the bare screen. The quick key stays.
     pub fn usual_look(&self) -> Result<(), String> {
-        let _ = self.run(&format!("gnome-extensions disable {BARE}"));
+        self.extension(BARE, false)?;
         let before: BTreeMap<String, String> = std::fs::read_to_string(before_file())
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
@@ -166,16 +219,14 @@ impl Setup<'_> {
                 self.run(&format!("gsettings set {schema} {key} {}", quote(value)))?;
             }
         }
-        for extra in EXTRAS {
-            let _ = self.run(&format!("gnome-extensions enable {extra}"));
-        }
+        self.extras_back(&before)?;
         Ok(())
     }
 
     /// Put the desktop back the way it was.
     pub fn remove(&self) -> Result<(), String> {
         let _ = self.run("systemctl --user disable --now talkosd");
-        let _ = self.run(&format!("gnome-extensions disable {BARE}"));
+        self.extension(BARE, false)?;
         remove_shell_hook(&paths::home_dir().join(".bashrc")).map_err(|e| e.to_string())?;
         for command in Gnome.remove_hotkey_commands() {
             self.run(&command)?;
@@ -183,12 +234,14 @@ impl Setup<'_> {
         if let Ok(text) = std::fs::read_to_string(before_file()) {
             let before: BTreeMap<String, String> =
                 serde_json::from_str(&text).map_err(|e| e.to_string())?;
-            for (name, value) in before {
-                self.run(&format!("gsettings set {name} {}", quote(&value)))?;
+            for (name, value) in &before {
+                // The lists may have grown since; only our part goes back.
+                if name.starts_with("org.gnome.shell ") {
+                    continue;
+                }
+                self.run(&format!("gsettings set {name} {}", quote(value)))?;
             }
-            for extra in EXTRAS {
-                let _ = self.run(&format!("gnome-extensions enable {extra}"));
-            }
+            self.extras_back(&before)?;
             std::fs::remove_file(before_file()).map_err(|e| e.to_string())?;
         }
         Ok(())
