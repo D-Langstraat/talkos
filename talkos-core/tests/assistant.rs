@@ -403,6 +403,15 @@ fn deleting_goes_to_the_trash_and_names_what_goes() {
     assert!(ran.starts_with("gio trash -- ") && !ran.contains("keep.txt"));
 
     assert!(!s.say("delete everything").asks);
+    assert!(!s.say("delete everything older than a month").asks);
+    std::fs::File::options()
+        .write(true)
+        .open(s.home.join("Downloads/keep.txt"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(40 * 86_400))
+        .unwrap();
+    let reply = s.say("delete files in my downloads older than 30 days");
+    assert!(reply.text.contains("keep.txt"), "{reply:?}");
 
     // A lot at once is shown first.
     for i in 0..12 {
@@ -1343,4 +1352,77 @@ fn a_model_cannot_claim_to_have_done_something() {
         let mut s = setup(&[chat, fine]);
         assert_eq!(s.say("clean up the mess from yesterday").text, fine);
     }
+}
+
+#[test]
+fn small_everyday_things_need_no_model() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("Documents")).unwrap();
+    let list = s.home.join("Documents/shopping list.txt");
+    let read = || std::fs::read_to_string(&list).unwrap_or_default();
+
+    s.say("make a shopping list with milk and eggs");
+    assert_eq!(read(), "milk\neggs\n");
+    s.say("add bread and milk to my shopping list");
+    assert_eq!(read(), "milk\neggs\nbread\n");
+    s.say("take eggs off my shopping list");
+    assert_eq!(read(), "milk\nbread\n");
+    let reply = s.say("what's on my shopping list");
+    assert!(reply.details.unwrap().contains("bread"));
+
+    // The timer and the alarm are plans like any other.
+    let reply = s.say("set a timer for 5 minutes");
+    assert!(reply.text.ends_with("your timer is up."), "{reply:?}");
+    let reply = s.say("wake me up at 7");
+    assert!(reply.text.contains("7:00 AM"), "{reply:?}");
+
+    // A birthday it was told counts as a date.
+    s.say("remember that my birthday is March 3");
+    let reply = s.say("how many days until my birthday?");
+    assert!(reply.text.contains("March 3"), "{reply:?}");
+
+    let reply = s.say("are you listening to me?");
+    assert!(reply.text.starts_with("No."), "{reply:?}");
+    let reply = s.say("do you send my data anywhere?");
+    assert!(reply.text.starts_with("Nowhere."), "{reply:?}");
+}
+
+#[test]
+fn a_deleted_file_is_found_in_the_trash() {
+    let mut s = setup(&[]);
+    for part in ["files", "info"] {
+        std::fs::create_dir_all(s.home.join(".local/share/Trash").join(part)).unwrap();
+    }
+    s.write(".local/share/Trash/files/My Notes.2.txt", "x");
+    let was = s.home.join("Documents/My Notes.txt");
+    let info = format!(
+        "[Trash Info]\nPath={}\nDeletionDate=2026-01-02T03:04:05\n",
+        was.display().to_string().replace(' ', "%20")
+    );
+    s.write(".local/share/Trash/info/My Notes.2.txt.trashinfo", &info);
+    let reply = s.say("I deleted a file by accident!");
+    assert_eq!(reply.choices[0].say, "put back My Notes.txt from the trash");
+    s.say("put back My Notes.txt from the trash");
+    let back = s.pretended().join("\n");
+    assert!(back.contains("Trash/files/My Notes.2.txt'"), "{back}");
+    assert!(back.contains("mv -n -- ") && back.contains("Documents/My Notes.txt'"));
+}
+
+#[test]
+fn loose_files_are_sorted_and_go_back() {
+    let mut s = setup(&[]);
+    for folder in ["Pictures", "Music", "PDFs"] {
+        std::fs::create_dir_all(s.home.join("Downloads").join(folder)).unwrap();
+    }
+    for file in ["cat.JPG", "tax.pdf", "song.mp3", "odd.xyz", ".hidden.png"] {
+        s.write(&format!("Downloads/{file}"), "x");
+    }
+    s.write("Downloads/Pictures/old.jpg", "x");
+    let reply = s.say("tidy up my downloads");
+    assert!(!reply.asks && reply.text.contains("3 files"), "{reply:?}");
+    assert!(s.home.join("Downloads/Pictures/cat.JPG").exists());
+    assert!(s.home.join("Downloads/odd.xyz").exists());
+    s.say("undo");
+    assert!(s.home.join("Downloads/cat.JPG").exists());
+    assert!(s.home.join("Downloads/Pictures/old.jpg").exists());
 }

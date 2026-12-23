@@ -4,7 +4,7 @@
 //! runs. They work without a model, and because a person wrote them they are
 //! right every time.
 
-use crate::core::exec::plan::{quote, Plan};
+use crate::core::exec::plan::{quote, Plan, Undo};
 
 /// A way to say something, with `{}` where the user's own words go.
 struct Recipe {
@@ -208,19 +208,25 @@ pub fn recipe(words: &[String], typed: &[String]) -> Option<Plan> {
             } else {
                 recipe.command.replace("{}", &name)
             };
-            let packs = command.contains("zipfile -c");
-            let plan = Plan::new(recipe.summary.replace("{}", &name), vec![command]);
-            return Some(if packs {
-                plan.with_undo(
-                    format!("Packed {name} into {name}.zip."),
-                    vec![format!("gio trash {name}.zip")],
-                )
-            } else {
-                plan
-            });
+            return Some(Plan::new(
+                recipe.summary.replace("{}", &name),
+                vec![command],
+            ));
         }
     }
     None
+}
+
+/// How to take back what a recipe did, for the ones that make a file.
+pub fn undo_for(command: &str) -> Option<Undo> {
+    let packed = command
+        .strip_prefix("test ! -e ")?
+        .split_once(" && python3 -m zipfile -c ")?
+        .0;
+    Some(Undo {
+        done: format!("Made {packed}."),
+        commands: vec![format!("gio trash {packed}")],
+    })
 }
 
 /// Match a pattern word by word; the gap takes one to four words.

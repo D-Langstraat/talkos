@@ -48,6 +48,9 @@ fn recognise(said: &Said) -> Option<Intent> {
     // "don't shut down" asks for nothing.
     let forbids = said.starts_any(&["don't", "dont", "do not", "never", "stop asking"]);
     let about_commands = said.has_any(&["command", "commands", "bash"]) && said.has_phrase("show");
+    if let Some(rule) = how_much_to_ask(&said) {
+        return Some(rule);
+    }
     if said.is_empty() || (forbids && !about_commands && !said.starts("do not disturb")) {
         return None;
     }
@@ -127,6 +130,37 @@ const VERBS: &[&str] = &[
 // TalkOS itself
 // ---------------------------------------------------------------------------
 
+fn how_much_to_ask(said: &Said) -> Option<Intent> {
+    if said.is_any(&[
+        "ask me less",
+        "ask less",
+        "ask me less often",
+        "stop asking so much",
+        "stop asking me so much",
+        "stop asking",
+        "don't ask so much",
+        "you ask too much",
+    ]) {
+        return Some(Intent::Ask(Asking::Less));
+    }
+    if said.is_any(&[
+        "ask me more",
+        "ask more",
+        "always ask",
+        "always ask me",
+        "always ask first",
+        "ask before everything",
+        "ask me before everything",
+        "ask before every change",
+        "ask me before every change",
+        "ask first",
+        "ask me first",
+    ]) {
+        return Some(Intent::Ask(Asking::More));
+    }
+    None
+}
+
 fn about_talkos(said: &Said) -> Option<Intent> {
     if said.is_any(&[
         "help",
@@ -194,33 +228,6 @@ fn about_talkos(said: &Said) -> Option<Intent> {
         "you can talk again",
     ]) {
         return Some(Intent::Speak(true));
-    }
-    if said.is_any(&[
-        "ask me less",
-        "ask less",
-        "ask me less often",
-        "stop asking so much",
-        "stop asking me so much",
-        "stop asking",
-        "don't ask so much",
-        "you ask too much",
-    ]) {
-        return Some(Intent::Ask(Asking::Less));
-    }
-    if said.is_any(&[
-        "ask me more",
-        "ask more",
-        "always ask",
-        "always ask me",
-        "always ask first",
-        "ask before everything",
-        "ask me before everything",
-        "ask before every change",
-        "ask me before every change",
-        "ask first",
-        "ask me first",
-    ]) {
-        return Some(Intent::Ask(Asking::More));
     }
     if said.is_any(&[
         "stop watching my terminal",

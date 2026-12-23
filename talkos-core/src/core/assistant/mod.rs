@@ -4,6 +4,7 @@ pub mod brain;
 mod conversation;
 pub mod diagnose;
 pub mod engine;
+pub mod everyday;
 pub mod explain;
 pub mod facts;
 pub mod gate;

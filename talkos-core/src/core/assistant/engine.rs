@@ -18,12 +18,14 @@ use serde_json::json;
 
 use super::brain::{Brain, NoAnswer, Question, Task};
 use super::diagnose::{self, Diagnosis};
+use super::everyday;
 use super::explain::{self, Evidence};
 use super::gate::{Gate, Personal};
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::learned::{Care, KeptAs, Learned, Lesson};
 use super::look;
 use super::make::{self, Making, NewPaper, Tree};
+use super::recipes;
 use super::reply::{Progress, Reply};
 use super::schedule::{self, Schedules};
 use super::setups::{self, Item, Setups, Thing, Wish};
@@ -69,7 +71,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest output shown in a reply.
 const SHOWN_LINES: usize = 40;
 /// More files than this going to the trash at once are shown first.
-const MANY_FILES: usize = 10;
+pub(super) const MANY_FILES: usize = 10;
 
 pub(super) type OnProgress<'a> = &'a mut dyn FnMut(Progress);
 
@@ -410,6 +412,12 @@ impl Assistant {
         if let Some(wish) = look::understand(text) {
             return self.sight(session, wish, progress);
         }
+        // Another way to say something I know, or a small thing of its own.
+        let reworded = everyday::reword(text);
+        let text = reworded.as_deref().unwrap_or(text);
+        if let Some(ask) = everyday::understand(text) {
+            return self.everyday(session, ask, progress);
+        }
         match schedule::about_plans(text) {
             Some(schedule::Asks::Show) => return self.show_plans(),
             Some(schedule::Asks::Cancel(which)) => return self.cancel_plans(&which),
@@ -527,7 +535,9 @@ impl Assistant {
             Intent::Command(command) => self.propose_command(session, &command, progress),
             Intent::WorkOn(goal) => self.work_on(session, Job::new(&goal), progress),
             Intent::Recipe { summary, command } => {
-                self.propose(session, Plan::new(summary, vec![command]), progress)
+                let mut plan = Plan::new(summary, vec![command]);
+                plan.undo = recipes::undo_for(&plan.commands[0]);
+                self.propose(session, plan, progress)
             }
             Intent::DescribeCommand(command) => self.describe_command(session, &command, progress),
             Intent::ExplainFailure => self.explain_failure(session, false, progress),
@@ -1315,6 +1325,9 @@ impl Assistant {
             }
             Found::Nothing => {}
         }
+        if let Some((name, url)) = well_known_site(&place) {
+            return self.launch(name, &apps::open_command(url));
+        }
 
         let page = place
             .trim_end_matches(" settings")
@@ -1369,7 +1382,7 @@ impl Assistant {
         self.launch(&name, &apps::open_command(&hit.path.to_string_lossy()))
     }
 
-    fn launch(&mut self, name: &str, command: &str) -> Reply {
+    pub(super) fn launch(&mut self, name: &str, command: &str) -> Reply {
         let outcome = self.run_quietly(command);
         if outcome.success() {
             Reply::say(format!("Opening {name}.")).stepping_aside()
@@ -2574,7 +2587,12 @@ impl Assistant {
             "that",
             "this",
         ];
-        if vague.contains(&lower.as_str()) {
+        // With a folder and an age, "files" is clear enough: the loose ones.
+        let loose = older_than_days.is_some()
+            && folder.is_some()
+            && ["files", "the files", "all files", "everything", "things"]
+                .contains(&lower.as_str());
+        if vague.contains(&lower.as_str()) && !loose {
             return Reply::sorry(
                 "I need you to name what to delete, so nothing goes by accident. What is it?",
             );
@@ -2610,6 +2628,14 @@ impl Assistant {
             })
         };
         let files: Vec<PathBuf> = match extension {
+            None if loose => std::fs::read_dir(&root)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|entry| entry.file_type().is_ok_and(|t| t.is_file()))
+                .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+                .map(|entry| entry.path())
+                .collect(),
             None if kind.is_some() => {
                 let query = Query {
                     kind: kind.map(|(kind, _)| kind),
@@ -3903,6 +3929,34 @@ fn help() -> Reply {
          check your logs, or how does your code handle volume\n\
          restart, shut down, lock",
     )
+}
+
+/// Places on the web that people ask for by name.
+fn well_known_site(said: &str) -> Option<(&'static str, &'static str)> {
+    const SITES: &[(&str, &str)] = &[
+        ("YouTube", "https://www.youtube.com"),
+        ("Google", "https://www.google.com"),
+        ("Gmail", "https://mail.google.com"),
+        ("Google Maps", "https://maps.google.com"),
+        ("Google Docs", "https://docs.google.com"),
+        ("Google Drive", "https://drive.google.com"),
+        ("Wikipedia", "https://www.wikipedia.org"),
+        ("Facebook", "https://www.facebook.com"),
+        ("Instagram", "https://www.instagram.com"),
+        ("Reddit", "https://www.reddit.com"),
+        ("Netflix", "https://www.netflix.com"),
+        ("Amazon", "https://www.amazon.com"),
+        ("GitHub", "https://github.com"),
+        ("LinkedIn", "https://www.linkedin.com"),
+        ("Outlook", "https://outlook.com"),
+        ("WhatsApp", "https://web.whatsapp.com"),
+        ("Notion", "https://www.notion.so"),
+        ("OpenStreetMap", "https://www.openstreetmap.org"),
+    ];
+    SITES
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(said))
+        .copied()
 }
 
 fn web_address(said: &str) -> Option<String> {

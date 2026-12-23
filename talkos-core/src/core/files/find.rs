@@ -39,6 +39,13 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Whether a file is one of these, going by its ending.
+    pub fn fits(self, path: &Path) -> bool {
+        path.file_name().is_some_and(|name| {
+            kind_fits(Some(self), &name.to_string_lossy().to_lowercase(), false)
+        })
+    }
+
     fn extensions(self) -> &'static [&'static str] {
         match self {
             Kind::Picture => &[

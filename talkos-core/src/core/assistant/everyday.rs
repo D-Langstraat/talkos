@@ -1,0 +1,1616 @@
+//! Small everyday things that need no model: the time somewhere else, days
+//! until a date, converting units, lists, tidying a folder, getting a file
+//! back from the trash.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
+
+use super::engine::{Assistant, OnProgress, Session, MANY_FILES};
+use super::reply::Reply;
+use crate::core::exec::plan::{quote, Plan};
+use crate::core::files::find::{self, Kind, Query};
+use crate::core::paths;
+use crate::core::settings::AiMode;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Everyday {
+    /// The time in a city or country.
+    TimeIn(String),
+    /// Something that can be said right away.
+    Say(String),
+    /// Something to say, with buttons. Each is what it says and what it asks.
+    Offer(&'static str, &'static [(&'static str, &'static str)]),
+    DaysUntil(String),
+    IsTheMicOn,
+    WhereDoesMyDataGo,
+    WhatIsInTheTrash,
+    FromTheTrash(String),
+    LastFile,
+    /// Files changed on a day, counted back from today.
+    WhatIDid(i64),
+    AddToList {
+        list: String,
+        items: Vec<String>,
+        new: bool,
+    },
+    OffTheList {
+        list: String,
+        item: String,
+    },
+    ShowList(String),
+    Tidy(String),
+    Updates,
+}
+
+/// Another way to say something TalkOS already knows.
+pub fn reword(text: &str) -> Option<String> {
+    let words = words(text);
+    let said = words.join(" ");
+    let same = |all: &[&str]| all.contains(&said.as_str());
+    let plain = |s: &str| Some(s.to_string());
+    if same(&[
+        "it's too bright",
+        "its too bright",
+        "too bright",
+        "make the screen darker",
+        "make it darker",
+        "darker",
+        "the screen is so bright",
+        "make it less bright",
+    ]) {
+        return plain("dim the screen");
+    }
+    if same(&[
+        "it's too dark",
+        "its too dark",
+        "too dark",
+        "i can't see the screen",
+    ]) {
+        return plain("make the screen brighter");
+    }
+    if same(&["it's too loud", "its too loud", "too loud"]) {
+        return plain("turn the volume down");
+    }
+    if same(&[
+        "it's too quiet",
+        "its too quiet",
+        "too quiet",
+        "i can't hear it",
+        "i can't hear anything",
+    ]) {
+        return plain("turn the volume up");
+    }
+    if same(&[
+        "go back to the normal desktop",
+        "go back to normal",
+        "go back to the usual desktop",
+        "go back to ubuntu",
+    ]) {
+        return plain("normal desktop");
+    }
+    if same(&[
+        "i want to see the commands you run",
+        "i want to see the commands",
+        "i want to see every command",
+        "let me see the commands you run",
+    ]) {
+        return plain("always show the commands");
+    }
+    if same(&["empty the trash", "empty my trash", "empty the bin"]) {
+        return plain("$ gio trash --empty");
+    }
+    if let Some(rest) = after(
+        &words,
+        &["set a timer for", "timer for", "start a timer for"],
+    ) {
+        return Some(format!("remind me in {rest} that your timer is up"));
+    }
+    if let Some(rest) = after(&words, &["set a timer", "start a timer"]) {
+        return rest
+            .is_empty()
+            .then(|| "remind me that your timer is up".to_string());
+    }
+    if let Some(rest) = after(
+        &words,
+        &["wake me up", "wake me", "set an alarm for", "set an alarm"],
+    ) {
+        let rest = rest.trim_start_matches("at ");
+        let (time, day) = rest.split_once(' ').unwrap_or((rest, ""));
+        let hour = time.chars().all(|c| c.is_ascii_digit() || c == ':') && !time.is_empty();
+        // Nobody asks to be woken in the evening without saying so.
+        let half = if hour && !["am", "pm"].contains(&day.split(' ').next().unwrap_or("")) {
+            "am"
+        } else {
+            ""
+        };
+        return Some(format!("remind me at {time}{half} {day} to wake up").replace("  ", " "));
+    }
+    None
+}
+
+pub fn understand(text: &str) -> Option<Everyday> {
+    let words = words(text);
+    let said = words.join(" ");
+    let same = |all: &[&str]| all.contains(&said.as_str());
+    if same(&[
+        "are you listening",
+        "are you listening to me",
+        "can you hear me",
+        "is the mic on",
+        "is the microphone on",
+        "is my microphone on",
+        "are you spying on me",
+    ]) {
+        return Some(Everyday::IsTheMicOn);
+    }
+    if same(&[
+        "do you send my data anywhere",
+        "where does my data go",
+        "do you share my data",
+        "do you sell my data",
+        "is my data private",
+        "is this private",
+        "are you private",
+        "who can see what i say",
+        "do you use the cloud",
+        "are you using the cloud",
+    ]) {
+        return Some(Everyday::WhereDoesMyDataGo);
+    }
+    if same(&[
+        "my eyes hurt",
+        "my eyes are tired",
+        "i can't read this",
+        "i can't read that",
+        "i can't see this",
+        "it's hard to read",
+        "it's too small to read",
+        "this is too small",
+        "everything is too small",
+    ]) {
+        return Some(Everyday::Offer(
+            "Let's fix that. What would help?",
+            &[
+                ("Bigger text", "make the text bigger"),
+                ("Bigger everything", "make the screen bigger"),
+                ("Dimmer screen", "dim the screen"),
+                ("Warmer colors", "turn on night light"),
+            ],
+        ));
+    }
+    if same(&[
+        "turn yourself off",
+        "turn off talkos",
+        "switch yourself off",
+        "stop talkos",
+        "go away",
+    ]) {
+        return Some(Everyday::Offer(
+            "Esc closes this window and I wait quietly. To stop me until the next login, press Stop.",
+            &[("Stop", "$ systemctl --user stop talkosd")],
+        ));
+    }
+    if same(&[
+        "my printer doesn't work",
+        "my printer isn't working",
+        "the printer doesn't work",
+        "the printer isn't working",
+        "i can't print",
+    ]) {
+        return Some(Everyday::Offer(
+            "Printers. Let's see whether Ubuntu knows about yours, and what's stuck.",
+            &[
+                ("What's waiting to print", "$ lpstat -t"),
+                ("Printer settings", "open printers settings"),
+            ],
+        ));
+    }
+    if same(&[
+        "delete old downloads",
+        "delete my old downloads",
+        "clean out my downloads",
+        "get rid of old downloads",
+        "clear out my downloads",
+    ]) {
+        return Some(Everyday::Offer(
+            "How old is old? They go to the trash, so you can get them back.",
+            &[
+                (
+                    "Older than a month",
+                    "delete files in my downloads older than 30 days",
+                ),
+                (
+                    "Older than a year",
+                    "delete files in my downloads older than 365 days",
+                ),
+            ],
+        ));
+    }
+    if same(&[
+        "get back the file i deleted",
+        "get my file back",
+        "i deleted a file by accident",
+        "i deleted something by accident",
+        "i deleted the wrong file",
+        "i accidentally deleted a file",
+        "restore a deleted file",
+        "what's in the trash",
+        "what's in my trash",
+        "show the trash",
+        "show me the trash",
+        "show my trash",
+    ]) {
+        return Some(Everyday::WhatIsInTheTrash);
+    }
+    if let Some(name) = after(&words, &["put back", "restore", "get back", "bring back"])
+        .and_then(|rest| Some(rest.strip_suffix(" from the trash")?.to_string()))
+    {
+        return Some(Everyday::FromTheTrash(name));
+    }
+    if same(&[
+        "open the last file i worked on",
+        "open the file i was working on",
+        "open my last file",
+        "open the last thing i worked on",
+        "open what i was working on",
+        "open my latest file",
+        "open the newest file",
+    ]) {
+        return Some(Everyday::LastFile);
+    }
+    if same(&[
+        "is there an update",
+        "are there updates",
+        "are there any updates",
+        "is there anything to update",
+        "is my computer up to date",
+        "am i up to date",
+        "check for updates",
+    ]) {
+        return Some(Everyday::Updates);
+    }
+    if let Some(answer) = small_talk(&said) {
+        return Some(Everyday::Say(answer.to_string()));
+    }
+    if same(&["what did i do yesterday", "what did i work on yesterday"]) {
+        return Some(Everyday::WhatIDid(1));
+    }
+    if same(&[
+        "what did i do today",
+        "what have i done today",
+        "what did i work on today",
+    ]) {
+        return Some(Everyday::WhatIDid(0));
+    }
+    if let Some(folder) = tidy(&words) {
+        return Some(Everyday::Tidy(folder));
+    }
+    if let Some(place) = after(
+        &words,
+        &[
+            "what time is it in",
+            "what's the time in",
+            "what is the time in",
+            "time in",
+            "what time is it over in",
+        ],
+    ) {
+        return (1..=3)
+            .contains(&place.split(' ').count())
+            .then_some(Everyday::TimeIn(place));
+    }
+    if let Some(day) = after(
+        &words,
+        &[
+            "how many days until",
+            "how many days till",
+            "how many days to",
+            "how long until",
+            "days until",
+            "how many more days until",
+        ],
+    ) {
+        return Some(Everyday::DaysUntil(day));
+    }
+    if let Some(answer) = convert(&words) {
+        return Some(Everyday::Say(answer));
+    }
+    lists(text)
+}
+
+/// Small words that deserve an answer at once, model or not.
+fn small_talk(said: &str) -> Option<&'static str> {
+    Some(match said {
+        "thank you" | "thanks" | "thank you so much" | "thanks a lot" | "thank you paco"
+        | "thanks paco" => "Anytime.",
+        "good night" | "goodnight" | "good night paco" => {
+            "Good night. I'll be here when you're back."
+        }
+        "bye" | "goodbye" | "see you" | "see you later" | "see you tomorrow" => {
+            "See you. I'll keep your place."
+        }
+        "i'm bored" | "im bored" => {
+            "Ask me something you've always wondered about. Or say \"what can you do\" and pick one."
+        }
+        _ => return None,
+    })
+}
+
+/// Lower case, without marks around the words.
+fn words(text: &str) -> Vec<String> {
+    let text = text.to_lowercase().replace('\u{2019}', "'");
+    let mut words: Vec<String> = text
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| ",.!?\"".contains(c) && c != '.')
+                .trim_end_matches('.')
+                .to_string()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    for polite in [
+        &["can", "you"][..],
+        &["could", "you"],
+        &["please"],
+        &["hey"],
+        &["paco"],
+    ] {
+        if words.len() > polite.len() && words.iter().zip(polite).all(|(w, p)| w == p) {
+            words.drain(..polite.len());
+        }
+    }
+    if words.last().is_some_and(|w| w == "please") {
+        words.pop();
+    }
+    words
+}
+
+fn after(words: &[String], starts: &[&str]) -> Option<String> {
+    starts.iter().find_map(|start| {
+        let count = start.split(' ').count();
+        (words.len() >= count && start.split(' ').zip(words).all(|(s, w)| s == w))
+            .then(|| words[count..].join(" "))
+    })
+}
+
+fn tidy(words: &[String]) -> Option<String> {
+    let folder = after(
+        words,
+        &[
+            "sort", "tidy up", "tidy", "organize", "organise", "clean up", "sort out",
+        ],
+    )?;
+    let folder = folder
+        .trim_end_matches(" by type")
+        .trim_end_matches(" by kind")
+        .trim_end_matches(" folder")
+        .trim_start_matches("my ")
+        .trim_start_matches("the ");
+    [
+        "downloads",
+        "download",
+        "desktop",
+        "documents",
+        "pictures",
+        "home",
+    ]
+    .contains(&folder)
+    .then(|| folder.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Units
+// ---------------------------------------------------------------------------
+
+/// What it measures, its size in the base unit, and its names.
+type Unit = (&'static str, f64, &'static [&'static str]);
+
+const UNITS: &[Unit] = &[
+    ("length", 0.001, &["mm", "millimeter", "millimeters"]),
+    ("length", 0.01, &["cm", "centimeter", "centimeters"]),
+    ("length", 1.0, &["m", "meter", "meters", "metre", "metres"]),
+    (
+        "length",
+        1000.0,
+        &["km", "kilometer", "kilometers", "kilometre", "kilometres"],
+    ),
+    ("length", 0.0254, &["inch", "inches"]),
+    ("length", 0.3048, &["ft", "foot", "feet"]),
+    ("length", 0.9144, &["yard", "yards"]),
+    ("length", 1609.344, &["mile", "miles"]),
+    ("weight", 1.0, &["g", "gram", "grams"]),
+    (
+        "weight",
+        1000.0,
+        &["kg", "kilo", "kilos", "kilogram", "kilograms"],
+    ),
+    ("weight", 28.349_523_125, &["oz", "ounce", "ounces"]),
+    ("weight", 453.592_37, &["lb", "lbs", "pound", "pounds"]),
+    (
+        "volume",
+        1.0,
+        &["ml", "milliliter", "milliliters", "millilitres"],
+    ),
+    (
+        "volume",
+        1000.0,
+        &["l", "liter", "liters", "litre", "litres"],
+    ),
+    ("volume", 4.928_921_594, &["teaspoon", "teaspoons", "tsp"]),
+    (
+        "volume",
+        14.786_764_781,
+        &["tablespoon", "tablespoons", "tbsp"],
+    ),
+    ("volume", 236.588_236_5, &["cup", "cups"]),
+    ("volume", 473.176_473, &["pint", "pints"]),
+    ("volume", 3_785.411_784, &["gallon", "gallons"]),
+    ("speed", 1.0, &["kph", "kmh", "km/h"]),
+    ("speed", 1.609_344, &["mph"]),
+    ("data", 1.0, &["mb", "megabyte", "megabytes"]),
+    ("data", 1000.0, &["gb", "gigabyte", "gigabytes"]),
+    ("data", 1_000_000.0, &["tb", "terabyte", "terabytes"]),
+    ("time", 1.0, &["second", "seconds"]),
+    ("time", 60.0, &["minute", "minutes"]),
+    ("time", 3600.0, &["hour", "hours"]),
+    ("time", 86_400.0, &["day", "days"]),
+    ("time", 604_800.0, &["week", "weeks"]),
+    ("heat", 0.0, &["c", "celsius", "centigrade", "°c"]),
+    ("heat", 1.0, &["f", "fahrenheit", "°f"]),
+];
+
+fn unit(word: &str) -> Option<&'static Unit> {
+    UNITS.iter().find(|(_, _, names)| names.contains(&word))
+}
+
+fn convert(words: &[String]) -> Option<String> {
+    let small = [
+        "convert", "what", "what's", "is", "are", "how", "much", "many", "degrees", "the", "a",
+        "an", "there",
+    ];
+    // "a pound" is one pound.
+    let one = words
+        .windows(2)
+        .find(|w| ["a", "an"].contains(&w[0].as_str()) && unit(&w[1]).is_some())
+        .map(|_| 1.0);
+    let left: Vec<&str> = words
+        .iter()
+        .map(String::as_str)
+        .filter(|w| !small.contains(w))
+        .collect();
+    let number = |w: &str| {
+        w.replace(',', "")
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+    };
+    let (count, from, to) = match left.as_slice() {
+        // "5 miles in km"
+        [n, from, "to" | "in" | "into" | "as", to] => (number(n)?, *from, *to),
+        // "how many km in 5 miles", "how many km is 5 miles"
+        [to, "in" | "from", n, from] => (number(n)?, *from, *to),
+        [to, "in", from] => (one?, *from, *to),
+        [to, n, from] if words.starts_with(&["how".into(), "many".into()]) => {
+            (number(n)?, *from, *to)
+        }
+        _ => return None,
+    };
+    let (from, to) = (unit(from)?, unit(to)?);
+    if from.0 != to.0 {
+        return None;
+    }
+    let result = match (from.0, from.1 == to.1) {
+        (_, true) => count,
+        ("heat", _) if from.1 == 0.0 => count * 9.0 / 5.0 + 32.0,
+        ("heat", _) => (count - 32.0) * 5.0 / 9.0,
+        _ => count * from.1 / to.1,
+    };
+    // Enough digits to be useful, no more.
+    let digits = if result.abs() >= 100.0 || result == 0.0 {
+        1
+    } else {
+        2 - (result.abs().log10().floor() as i32).min(0)
+    };
+    let scale = 10f64.powi(digits);
+    let result = (result * scale).round() / scale;
+    let name = |unit: &Unit, n: f64| match (unit.0, unit.2) {
+        ("heat", names) => format!("degrees {}", names[1][..1].to_uppercase() + &names[1][1..]),
+        (_, names) if n == 1.0 => names
+            .iter()
+            .find(|name| name.len() > 3 && !name.ends_with('s'))
+            .unwrap_or(&names[0])
+            .to_string(),
+        (_, names) => names
+            .iter()
+            .find(|name| name.len() > 3 && name.ends_with('s') || **name == "feet")
+            .unwrap_or(&names[0])
+            .to_string(),
+    };
+    Some(format!(
+        "{count} {} is {result} {}.",
+        name(from, count),
+        name(to, result)
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Days
+// ---------------------------------------------------------------------------
+
+fn month(word: &str) -> Option<u32> {
+    const MONTHS: [&str; 12] = [
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    ];
+    MONTHS
+        .iter()
+        .position(|m| *m == word || (word.len() == 3 && m.starts_with(word)))
+        .map(|at| at as u32 + 1)
+}
+
+/// The next time a day comes round, counting from `today`.
+fn day_named(said: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let said = said
+        .trim_start_matches("the ")
+        .trim_start_matches("next ")
+        .trim_start_matches("on ");
+    let yearly = |month: u32, day: u32| {
+        (0..5)
+            .filter_map(|ahead| NaiveDate::from_ymd_opt(today.year() + ahead, month, day))
+            .find(|date| *date >= today)
+    };
+    let fourth_thursday = || {
+        (0..2)
+            .filter_map(|ahead| {
+                NaiveDate::from_weekday_of_month_opt(today.year() + ahead, 11, Weekday::Thu, 4)
+            })
+            .find(|date| *date >= today)
+    };
+    match said {
+        "christmas" | "christmas day" | "xmas" => return yearly(12, 25),
+        "christmas eve" => return yearly(12, 24),
+        "new year" | "new year's" | "new years" | "new year's day" => return yearly(1, 1),
+        "new year's eve" => return yearly(12, 31),
+        "halloween" => return yearly(10, 31),
+        "valentine's" | "valentine's day" | "valentines day" => return yearly(2, 14),
+        "thanksgiving" => return fourth_thursday(),
+        _ => {}
+    }
+    if let Ok(weekday) = said.parse::<Weekday>() {
+        let ahead =
+            (weekday.num_days_from_monday() + 7 - today.weekday().num_days_from_monday()) % 7;
+        let ahead = if ahead == 0 { 7 } else { ahead };
+        return today.checked_add_days(chrono::Days::new(ahead.into()));
+    }
+    let parts: Vec<&str> = said
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|w| !w.is_empty() && *w != "of" && *w != "the")
+        .collect();
+    let day_number = |w: &str| {
+        w.trim_end_matches(|c: char| c.is_ascii_alphabetic())
+            .parse::<u32>()
+            .ok()
+            .filter(|d| (1..=31).contains(d))
+    };
+    match parts.as_slice() {
+        [one] => yearly(month(one)?, 1),
+        [a, b] => match (month(a), month(b)) {
+            (Some(m), None) => yearly(m, day_number(b)?),
+            (None, Some(m)) => yearly(m, day_number(a)?),
+            _ => None,
+        },
+        [a, b, year] => {
+            let year = year.parse().ok()?;
+            match (month(a), month(b)) {
+                (Some(m), None) => NaiveDate::from_ymd_opt(year, m, day_number(b)?),
+                (None, Some(m)) => NaiveDate::from_ymd_opt(year, m, day_number(a)?),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A date inside a longer sentence: "Your birthday is March 3."
+fn day_within(sentence: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let words = words(sentence);
+    words
+        .windows(2)
+        .filter(|pair| pair.iter().any(|w| month(w).is_some()))
+        .find_map(|pair| day_named(&pair.join(" "), today))
+}
+
+// ---------------------------------------------------------------------------
+// The time somewhere else
+// ---------------------------------------------------------------------------
+
+/// Big places that are not in the list of time zones by their own name.
+const PLACES: &[(&str, &str)] = &[
+    ("san francisco", "America/Los_Angeles"),
+    ("california", "America/Los_Angeles"),
+    ("seattle", "America/Los_Angeles"),
+    ("las vegas", "America/Los_Angeles"),
+    ("san diego", "America/Los_Angeles"),
+    ("portland", "America/Los_Angeles"),
+    ("salt lake city", "America/Denver"),
+    ("colorado", "America/Denver"),
+    ("arizona", "America/Phoenix"),
+    ("texas", "America/Chicago"),
+    ("dallas", "America/Chicago"),
+    ("houston", "America/Chicago"),
+    ("austin", "America/Chicago"),
+    ("nyc", "America/New_York"),
+    ("boston", "America/New_York"),
+    ("miami", "America/New_York"),
+    ("florida", "America/New_York"),
+    ("atlanta", "America/New_York"),
+    ("washington", "America/New_York"),
+    ("philadelphia", "America/New_York"),
+    ("hawaii", "Pacific/Honolulu"),
+    ("uk", "Europe/London"),
+    ("england", "Europe/London"),
+    ("scotland", "Europe/London"),
+    ("edinburgh", "Europe/London"),
+    ("barcelona", "Europe/Madrid"),
+    ("munich", "Europe/Berlin"),
+    ("frankfurt", "Europe/Berlin"),
+    ("hamburg", "Europe/Berlin"),
+    ("milan", "Europe/Rome"),
+    ("geneva", "Europe/Zurich"),
+    ("cape town", "Africa/Johannesburg"),
+    ("mumbai", "Asia/Kolkata"),
+    ("delhi", "Asia/Kolkata"),
+    ("bangalore", "Asia/Kolkata"),
+    ("china", "Asia/Shanghai"),
+    ("beijing", "Asia/Shanghai"),
+    ("osaka", "Asia/Tokyo"),
+    ("kyoto", "Asia/Tokyo"),
+    ("bali", "Asia/Makassar"),
+    ("rio", "America/Sao_Paulo"),
+    ("korea", "Asia/Seoul"),
+    ("vietnam", "Asia/Ho_Chi_Minh"),
+];
+
+const BIG_CITIES: &[&str] = &[
+    "New York",
+    "Chicago",
+    "Denver",
+    "Los Angeles",
+    "Toronto",
+    "Vancouver",
+    "Sydney",
+    "Melbourne",
+    "Perth",
+    "Brisbane",
+    "Mexico City",
+    "Tijuana",
+    "Sao Paulo",
+    "Manaus",
+    "Moscow",
+    "Vladivostok",
+    "Jakarta",
+];
+
+enum Zone {
+    One(String),
+    /// A country with more than one, by the names of some cities.
+    Several(Vec<String>),
+}
+
+/// The time zone of a place, from the lists every Linux system has.
+fn zone_of(place: &str, zones: &str, countries: &str) -> Option<Zone> {
+    let place = place.trim_start_matches("the ");
+    if let Some((_, zone)) = PLACES.iter().find(|(name, _)| *name == place) {
+        return Some(Zone::One((*zone).to_string()));
+    }
+    let rows: Vec<(&str, &str)> = zones
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let mut parts = line.split('\t');
+            Some((parts.next()?, parts.nth(1)?))
+        })
+        .collect();
+    let city = |zone: &str| {
+        zone.rsplit('/')
+            .next()
+            .unwrap_or(zone)
+            .replace('_', " ")
+            .to_string()
+    };
+    if let Some((_, zone)) = rows
+        .iter()
+        .find(|(_, zone)| city(zone).to_lowercase() == place)
+    {
+        return Some(Zone::One((*zone).to_string()));
+    }
+    let code = countries
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find(|(_, name)| name.to_lowercase() == place)?
+        .0;
+    let mut there: Vec<&str> = rows
+        .iter()
+        .filter(|(country, _)| *country == code)
+        .map(|(_, zone)| *zone)
+        .collect();
+    match there.len() {
+        0 => None,
+        1 => there.pop().map(|zone| Zone::One(zone.to_string())),
+        _ => {
+            // The cities people know first.
+            there.sort_by_key(|zone| !BIG_CITIES.contains(&city(zone).as_str()));
+            Some(Zone::Several(there.into_iter().take(5).map(city).collect()))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lists
+// ---------------------------------------------------------------------------
+
+/// "add bread to my shopping list". A list is a text file in Documents with
+/// one thing on each line, so it can be read and changed without TalkOS.
+fn lists(text: &str) -> Option<Everyday> {
+    let words = words(text);
+    let joined = text
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| "!?\"".contains(c)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let joined = joined.trim_end_matches('.').to_string();
+    let low = joined.to_lowercase();
+    // Where the words start again in what was typed, to keep capital letters.
+    let typed = |low_part: &str| {
+        low.find(low_part)
+            .filter(|_| low.len() == joined.len())
+            .and_then(|at| joined.get(at..at + low_part.len()))
+            .unwrap_or(low_part)
+            .to_string()
+    };
+    let named = |name: &str| {
+        let name = name
+            .trim_start_matches("my ")
+            .trim_start_matches("the ")
+            .trim_start_matches("a ")
+            .trim();
+        let fine = (1..=2).contains(&name.split_whitespace().count())
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == ' ' || c == '-')
+            && !["file", "files", "folder", "folders", "app", "apps", "price"]
+                .iter()
+                .any(|no| name.split(' ').any(|w| w == *no));
+        fine.then(|| match name {
+            "to do" | "todo" => "to-do".to_string(),
+            "groceries" | "grocery" => "shopping".to_string(),
+            other => other.to_string(),
+        })
+    };
+    if let Some(rest) = after(&words, &["add", "put", "write"]) {
+        let rest = low.get(low.len() - rest.len().min(low.len())..)?;
+        let (items, list) = ["onto", "on", "to"].iter().find_map(|link| {
+            [" my ", " the "]
+                .iter()
+                .find_map(|whose| rest.rsplit_once(&format!(" {link}{whose}")))
+        })?;
+        let list = named(list.strip_suffix(" list")?)?;
+        return Some(Everyday::AddToList {
+            list,
+            items: items_in(&typed(items)),
+            new: false,
+        });
+    }
+    if let Some(rest) = after(
+        &words,
+        &["take", "remove", "cross", "strike", "delete", "check"],
+    ) {
+        let rest = rest.replace(" off of ", " off ");
+        let (item, list) = [" off my ", " off the ", " from my ", " from the "]
+            .iter()
+            .find_map(|link| rest.split_once(link))?;
+        let list = named(list.strip_suffix(" list")?)?;
+        return Some(Everyday::OffTheList {
+            list,
+            item: item.trim_start_matches("the ").to_string(),
+        });
+    }
+    if let Some(rest) = after(
+        &words,
+        &[
+            "what's on",
+            "what is on",
+            "show me",
+            "show",
+            "read me",
+            "read",
+            "open",
+        ],
+    ) {
+        let list = rest
+            .strip_prefix("my ")
+            .or_else(|| rest.strip_prefix("the "))?;
+        return Some(Everyday::ShowList(named(list.strip_suffix(" list")?)?));
+    }
+    let making = after(
+        &words,
+        &["make me", "make", "start", "create", "write me", "write"],
+    )?;
+    let making = making
+        .strip_prefix("a ")
+        .or_else(|| making.strip_prefix("my "))?;
+    let (list, items) = match making.split_once(" list") {
+        Some((list, rest)) => (list, rest.trim_start_matches(':').trim()),
+        None => return None,
+    };
+    let items = ["with ", "for ", "of ", "that has ", "containing "]
+        .iter()
+        .find_map(|link| items.strip_prefix(link))
+        .unwrap_or(items);
+    let list = named(list)?;
+    // An invented list is work for the model: "a packing list for Norway".
+    let empty = items.is_empty();
+    if !empty && !(low.contains(" list with ") || low.contains(" list: ")) {
+        return None;
+    }
+    if empty && !["shopping", "to-do", "packing", "wish", "reading"].contains(&list.as_str()) {
+        return None;
+    }
+    let from = low.find(" list with ").or_else(|| low.find(" list: "));
+    let items = from
+        .filter(|_| low.len() == joined.len())
+        .and_then(|at| joined.get(at..))
+        .and_then(|part| part.trim_start().split_once(' '))
+        .map(|(_, items)| items.trim_start_matches("with ").to_string())
+        .unwrap_or_default();
+    Some(Everyday::AddToList {
+        list,
+        items: items_in(&items),
+        new: true,
+    })
+}
+
+fn items_in(said: &str) -> Vec<String> {
+    said.replace(" and ", ",")
+        .replace(" & ", ",")
+        .split(',')
+        .map(|item| {
+            let item = item.trim();
+            item.strip_prefix("and ")
+                .or_else(|| item.strip_prefix("some "))
+                .unwrap_or(item)
+                .to_string()
+        })
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+/// "milk, eggs and bread"
+fn together(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The trash
+// ---------------------------------------------------------------------------
+
+struct Thrown {
+    /// What the trash calls it, which is not always its own name.
+    id: String,
+    was: PathBuf,
+    when: String,
+}
+
+/// What is in the trash, newest first.
+fn thrown_away(home: &Path) -> Vec<Thrown> {
+    let trash = home.join(".local/share/Trash");
+    let mut all: Vec<Thrown> = std::fs::read_dir(trash.join("info"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let id = file.strip_suffix(".trashinfo")?.to_string();
+            let info = std::fs::read_to_string(entry.path()).ok()?;
+            let line = |key: &str| {
+                info.lines()
+                    .find_map(|l| l.strip_prefix(key))
+                    .map(str::to_string)
+            };
+            Some(Thrown {
+                was: PathBuf::from(decoded(&line("Path=")?)),
+                when: line("DeletionDate=").unwrap_or_default(),
+                id,
+            })
+        })
+        .filter(|thrown| trash.join("files").join(&thrown.id).exists())
+        .collect();
+    all.sort_by(|a, b| b.when.cmp(&a.when));
+    all
+}
+
+/// Undo the `%20` way of writing a path.
+fn decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let code = (bytes[i] == b'%')
+            .then(|| text.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match code {
+            Some(byte) => {
+                out.push(byte);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+// ---------------------------------------------------------------------------
+// Doing it
+// ---------------------------------------------------------------------------
+
+const KINDS: &[Kind] = &[
+    Kind::Picture,
+    Kind::Video,
+    Kind::Audio,
+    Kind::Pdf,
+    Kind::Document,
+    Kind::Spreadsheet,
+    Kind::Presentation,
+    Kind::Archive,
+];
+
+fn folder_for(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Picture => "Pictures",
+        Kind::Video => "Videos",
+        Kind::Audio => "Music",
+        Kind::Pdf => "PDFs",
+        Kind::Document => "Documents",
+        Kind::Spreadsheet => "Spreadsheets",
+        Kind::Presentation => "Presentations",
+        _ => "Archives",
+    }
+}
+
+impl Assistant {
+    pub(super) fn everyday(
+        &mut self,
+        session: &mut Session,
+        ask: Everyday,
+        progress: OnProgress,
+    ) -> Reply {
+        match ask {
+            Everyday::Say(text) => Reply::say(text),
+            Everyday::Offer(text, choices) => choices
+                .iter()
+                .fold(Reply::say(text), |reply, (label, say)| {
+                    reply.choice(*label, *say)
+                }),
+            Everyday::TimeIn(place) => self.time_in(&place),
+            Everyday::DaysUntil(day) => self.days_until(&day),
+            Everyday::IsTheMicOn => {
+                if self.settings.voice.listen {
+                    Reply::say("Only while you press the microphone button. Then what you say is turned into text here, on this computer.")
+                        .choice("Turn it off", "microphone off")
+                } else {
+                    Reply::say("No. The microphone is off, and it stays off until you turn it on. I only know what you type.")
+                }
+            }
+            Everyday::WhereDoesMyDataGo => match self.settings.ai.mode {
+                AiMode::Local => Reply::say(
+                    "Nowhere. Everything I know is on this computer, and so is the model. No company gets any of it, the ones that make me included.",
+                )
+                .choice("What you keep", "what do you store")
+                .choice("What was sent", "what was sent"),
+                _ => Reply::say(
+                    "You turned the cloud on, so questions can go to the service you picked. I ask before anything from your files, logs or chats goes along.",
+                )
+                .choice("What was sent", "what was sent")
+                .choice("Local only", "local only"),
+            },
+            Everyday::WhatIsInTheTrash => self.show_trash(),
+            Everyday::FromTheTrash(name) => self.put_back_from_trash(&name),
+            Everyday::Updates => self.updates(),
+            Everyday::LastFile => self.last_file(),
+            Everyday::WhatIDid(days) => self.what_you_did(days),
+            Everyday::AddToList { list, items, new } => self.add_to_list(&list, items, new),
+            Everyday::OffTheList { list, item } => self.off_the_list(&list, &item),
+            Everyday::ShowList(list) => self.show_list(&list),
+            Everyday::Tidy(folder) => self.tidy(session, &folder, progress),
+        }
+    }
+
+    fn time_in(&mut self, place: &str) -> Reply {
+        let read = |name: &str| {
+            std::fs::read_to_string(Path::new("/usr/share/zoneinfo").join(name)).unwrap_or_default()
+        };
+        let shown: Vec<String> = place.split(' ').map(capital).collect();
+        let shown = shown.join(" ");
+        match zone_of(place, &read("zone.tab"), &read("iso3166.tab")) {
+            Some(Zone::One(zone)) => {
+                let told = self.look_up(&format!("TZ={} date '+%-I:%M %p on %A'", quote(&zone)));
+                let time = told.stdout.trim();
+                if told.success() && !time.is_empty() {
+                    Reply::say(format!("It's {time} in {shown}."))
+                } else {
+                    Reply::sorry("I couldn't work that out.")
+                }
+            }
+            Some(Zone::Several(cities)) => cities.iter().fold(
+                Reply::say(format!("{shown} has more than one time. Near which city?")),
+                |reply, city| {
+                    reply.choice(
+                        city.as_str(),
+                        format!("what time is it in {}", city.to_lowercase()),
+                    )
+                },
+            ),
+            None => Reply::say(format!(
+                "I don't know {shown} by its time. Which big city is near it?"
+            )),
+        }
+    }
+
+    fn updates(&mut self) -> Reply {
+        let list = self.run_quietly("apt list --upgradable 2>/dev/null");
+        let names: Vec<&str> = list
+            .stdout
+            .lines()
+            .filter_map(|line| line.split_once('/'))
+            .map(|(name, _)| name)
+            .collect();
+        match names.len() {
+            0 => Reply::say("Nothing new since Ubuntu last looked, which it does every day."),
+            n => {
+                let updates = if n == 1 { "update is" } else { "updates are" };
+                Reply::say(format!("{n} {updates} ready."))
+                    .details(names.join(", "))
+                    .choice("Install them", "update everything")
+            }
+        }
+    }
+
+    fn days_until(&mut self, said: &str) -> Reply {
+        let today = Local::now().date_naive();
+        // "my birthday" is something they may have told me.
+        let known = || {
+            let what = said.strip_prefix("my ")?;
+            day_within(&self.learned.recall(&format!("when is my {what}"))?, today)
+        };
+        let Some(day) = day_named(said, today).or_else(known) else {
+            return Reply::say(format!(
+                "I don't know when {} is. Tell me and I'll remember.",
+                yours(said)
+            ));
+        };
+        let days = (day - today).num_days();
+        let date = day.format("%A, %B %-d");
+        Reply::say(match days {
+            0 => "That's today.".to_string(),
+            1 => format!("One day. It's tomorrow, {date}."),
+            n if n < 0 => format!("That was {} days ago, on {date}.", -n),
+            n => format!("{n} days. It's on {date}."),
+        })
+    }
+
+    fn show_trash(&mut self) -> Reply {
+        let all = thrown_away(&self.parts.home);
+        if all.is_empty() {
+            return Reply::say(
+                "The trash is empty. If it was deleted for good, only a backup has it.",
+            );
+        }
+        let name = |t: &Thrown| {
+            t.was
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let text = if all.len() == 1 {
+            "There's one thing in the trash. Put it back?".to_string()
+        } else {
+            format!(
+                "{} things in the trash, newest first. Which one do you want back?",
+                all.len()
+            )
+        };
+        all.iter().take(6).fold(Reply::say(text), |reply, thrown| {
+            reply.choice(
+                format!("{}  (from {})", name(thrown), folder_of(&thrown.was)),
+                format!("put back {} from the trash", name(thrown)),
+            )
+        })
+    }
+
+    fn put_back_from_trash(&mut self, name: &str) -> Reply {
+        let wanted = name.trim_start_matches("the ").to_lowercase();
+        let found = thrown_away(&self.parts.home).into_iter().find(|t| {
+            t.was
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().to_lowercase() == wanted)
+        });
+        let Some(thrown) = found else {
+            return Reply::sorry(format!("I don't see {name} in the trash."));
+        };
+        let shown = paths::friendly(&thrown.was);
+        if thrown.was.exists() {
+            return Reply::sorry(format!(
+                "There's a newer {shown} in its place, and I don't write over things."
+            ));
+        }
+        // By hand, because gio needs a running desktop for this.
+        let trash = self.parts.home.join(".local/share/Trash");
+        let at = |part: &str, ending: &str| {
+            quote(
+                &trash
+                    .join(part)
+                    .join(format!("{}{ending}", thrown.id))
+                    .to_string_lossy(),
+            )
+        };
+        let parent = thrown.was.parent().unwrap_or(&self.parts.home);
+        let outcome = self.run_quietly(&format!(
+            "mkdir -p -- {} && mv -n -- {} {} && rm -f -- {}",
+            quote(&parent.to_string_lossy()),
+            at("files", ""),
+            quote(&thrown.was.to_string_lossy()),
+            at("info", ".trashinfo"),
+        ));
+        if !outcome.success() || !thrown.was.exists() {
+            return Reply::sorry(format!("I couldn't put {shown} back."))
+                .details(outcome.stderr.trim().to_string());
+        }
+        let undo = format!("gio trash -- {}", quote(&thrown.was.to_string_lossy()));
+        self.remember_change(
+            &format!("{shown} is back where it was."),
+            format!("put {shown} back from the trash"),
+            Vec::new(),
+            vec![undo],
+        )
+        .choice("Open it", format!("open {shown}"))
+    }
+
+    fn last_file(&mut self) -> Reply {
+        let query = Query {
+            changed_since: SystemTime::now().checked_sub(Duration::from_secs(60 * 86_400)),
+            ..Query::default()
+        };
+        let newest = find::search(&self.parts.home, &query, 200)
+            .into_iter()
+            .filter(|hit| !hit.is_folder)
+            .max_by_key(|hit| hit.changed);
+        match newest {
+            Some(hit) => self.launch(
+                &paths::friendly(&hit.path),
+                &crate::core::desktop::apps::open_command(&hit.path.to_string_lossy()),
+            ),
+            None => Reply::say("I don't see a file that changed in the last two months."),
+        }
+    }
+
+    fn what_you_did(&mut self, days: i64) -> Reply {
+        let day = Local::now().date_naive() - chrono::Duration::days(days);
+        let on_that_day =
+            |time: SystemTime| chrono::DateTime::<Local>::from(time).date_naive() == day;
+        let start = Local
+            .from_local_datetime(&day.and_time(NaiveTime::MIN))
+            .earliest()
+            .map(SystemTime::from);
+        let query = Query {
+            changed_since: start,
+            ..Query::default()
+        };
+        let mut files: Vec<_> = find::search(&self.parts.home, &query, 400)
+            .into_iter()
+            .filter(|hit| !hit.is_folder && on_that_day(hit.changed))
+            .collect();
+        files.sort_by_key(|hit| std::cmp::Reverse(hit.changed));
+        let changes: Vec<String> = self
+            .parts
+            .undo
+            .all()
+            .into_iter()
+            .filter(|c| c.when.date_naive() == day && !c.undone && !c.about.is_empty())
+            .map(|c| format!("I {}.", c.about))
+            .collect();
+        let name = if days == 0 { "today" } else { "yesterday" };
+        if files.is_empty() && changes.is_empty() {
+            return Reply::say(format!(
+                "I don't see any files from {name}, and you didn't have me change anything."
+            ));
+        }
+        let text = match files.len() {
+            0 => format!("No files from {name}, but you had me do a few things."),
+            1 => format!("You worked on one file {name}."),
+            n if n >= 400 => format!("You worked on a lot of files {name}. The latest ones:"),
+            n => format!("You worked on {n} files {name}."),
+        };
+        let mut reply = Reply::say(text);
+        for hit in files.iter().take(5) {
+            let shown = paths::friendly(&hit.path);
+            reply = reply.choice(shown.clone(), format!("open {shown}"));
+        }
+        if changes.is_empty() {
+            reply
+        } else {
+            reply.details(changes.join("\n"))
+        }
+    }
+
+    // -- lists ------------------------------------------------------------
+
+    fn list_path(&self, list: &str) -> PathBuf {
+        self.known_folder("documents")
+            .unwrap_or_else(|| self.parts.home.clone())
+            .join(format!("{list} list.txt"))
+    }
+
+    /// Write a list, with an undo that only works while nobody else has
+    /// changed it.
+    fn write_list(&mut self, path: &Path, before: Option<&str>, now: &str, says: &str) -> Reply {
+        let wrote = match before {
+            Some(_) => std::fs::write(path, now),
+            None => write_new(path, now),
+        };
+        if let Err(e) = wrote {
+            return Reply::sorry(format!("I couldn't write the list: {e}."));
+        }
+        let file = quote(&path.to_string_lossy());
+        let undo = match before {
+            Some(before) => format!(
+                "test \"$(cat {file})\" = {} && printf %s {} > {file}",
+                quote(now.trim_end()),
+                quote(before)
+            ),
+            None => format!("gio trash -- {file}"),
+        };
+        let shown = paths::friendly(path);
+        self.remember_change(says, format!("changed {shown}"), Vec::new(), vec![undo])
+            .details(now.trim_end().to_string())
+    }
+
+    fn add_to_list(&mut self, list: &str, items: Vec<String>, new: bool) -> Reply {
+        let path = self.list_path(list);
+        let before = std::fs::read_to_string(&path).ok();
+        if before.is_none() && path.exists() {
+            return Reply::sorry(format!("I can't read {}.", paths::friendly(&path)));
+        }
+        let mut lines: Vec<String> = before
+            .iter()
+            .flat_map(|text| text.lines())
+            .map(str::to_string)
+            .collect();
+        let (already, items): (Vec<String>, Vec<String>) = items.into_iter().partition(|item| {
+            lines
+                .iter()
+                .any(|line| line.trim().eq_ignore_ascii_case(item))
+        });
+        if items.is_empty() && before.is_some() {
+            return if already.is_empty() {
+                Reply::say(format!("You have a {list} list already.")).details(lines.join("\n"))
+            } else {
+                Reply::say(format!(
+                    "{} is on it already.",
+                    capital(&together(&already))
+                ))
+                .details(lines.join("\n"))
+            };
+        }
+        lines.extend(items.iter().cloned());
+        let now = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
+        let says = match (&before, items.is_empty()) {
+            (None, true) => format!(
+                "Your {list} list is in {}. Say \"add bread to my {list} list\" to fill it.",
+                folder_of(&path)
+            ),
+            (None, false) => format!(
+                "Made your {list} list in {} with {}.",
+                folder_of(&path),
+                together(&items)
+            ),
+            (Some(_), _) if new => format!(
+                "You had a {list} list already, so I added {}.",
+                together(&items)
+            ),
+            (Some(_), _) => format!("Added {}.", together(&items)),
+        };
+        self.write_list(&path, before.as_deref(), &now, &says)
+            .choice("Open it", format!("open {}", paths::friendly(&path)))
+    }
+
+    fn off_the_list(&mut self, list: &str, item: &str) -> Reply {
+        let path = self.list_path(list);
+        let Ok(before) = std::fs::read_to_string(&path) else {
+            return Reply::say(format!("You don't have a {list} list yet."));
+        };
+        let (gone, left): (Vec<&str>, Vec<&str>) = before
+            .lines()
+            .partition(|line| line.trim().eq_ignore_ascii_case(item));
+        if gone.is_empty() {
+            return Reply::say(format!("I don't see {item} on it."))
+                .details(before.trim_end().to_string());
+        }
+        let now = left.iter().map(|l| format!("{l}\n")).collect::<String>();
+        self.write_list(
+            &path,
+            Some(&before),
+            &now,
+            &format!("{} is off the list.", capital(item)),
+        )
+    }
+
+    fn show_list(&mut self, list: &str) -> Reply {
+        let path = self.list_path(list);
+        match std::fs::read_to_string(&path) {
+            Ok(text) if text.trim().is_empty() => Reply::say(format!("Your {list} list is empty.")),
+            Ok(text) => {
+                let count = text.lines().filter(|l| !l.trim().is_empty()).count();
+                let things = if count == 1 { "thing" } else { "things" };
+                Reply::say(format!("{count} {things} on your {list} list."))
+                    .details(text.trim_end().to_string())
+                    .choice("Open it", format!("open {}", paths::friendly(&path)))
+            }
+            Err(_) => Reply::say(format!("You don't have a {list} list yet."))
+                .choice("Make one", format!("make a {list} list")),
+        }
+    }
+
+    // -- tidying ----------------------------------------------------------
+
+    /// Loose files into folders by what they are. Folders stay where they are.
+    fn tidy(&mut self, session: &mut Session, said: &str, progress: OnProgress) -> Reply {
+        let Some(folder) = self.known_folder(said) else {
+            return Reply::sorry(format!("I can't find your {said}."));
+        };
+        let shown = paths::friendly(&folder);
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|t| t.is_file()))
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| !name.to_string_lossy().starts_with('.'))
+            })
+            .collect();
+        files.sort();
+        let (mut forward, mut back, mut made) = (Vec::new(), Vec::new(), Vec::new());
+        let mut said_of = Vec::new();
+        let mut moved = 0;
+        for kind in KINDS {
+            let target = folder.join(folder_for(*kind));
+            // Each file goes to one place: a PDF is also a document.
+            let (these, rest): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|path| {
+                kind.fits(path)
+                    && path
+                        .file_name()
+                        .is_some_and(|name| !target.join(name).exists())
+            });
+            files = rest;
+            if these.is_empty() || (target.exists() && !target.is_dir()) {
+                continue;
+            }
+            let to = quote(&target.to_string_lossy());
+            if !target.exists() {
+                forward.push(format!("mkdir -- {to}"));
+                made.push(format!("rmdir -- {to}"));
+            }
+            for part in these.chunks(200) {
+                let names: Vec<String> = part.iter().map(|p| quote(&p.to_string_lossy())).collect();
+                forward.push(format!("mv -n -t {to} -- {}", names.join(" ")));
+                let there: Vec<String> = part
+                    .iter()
+                    .filter_map(|p| p.file_name())
+                    .map(|name| quote(&target.join(name).to_string_lossy()))
+                    .collect();
+                back.push(format!(
+                    "mv -n -t {} -- {}",
+                    quote(&folder.to_string_lossy()),
+                    there.join(" ")
+                ));
+            }
+            moved += these.len();
+            said_of.push(format!("{} to {}", these.len(), folder_for(*kind)));
+        }
+        if moved == 0 {
+            return Reply::say(format!("{shown} has nothing loose that I can sort."));
+        }
+        back.extend(made);
+        let noun = if moved == 1 { "file" } else { "files" };
+        let summary = format!("Sort {moved} {noun} in {shown}: {}", together(&said_of));
+        let done = summary.replacen("Sort", "Sorted", 1) + ".";
+        let mut plan = Plan::new(summary, forward).with_undo(done, back);
+        plan.show_first = moved > MANY_FILES;
+        self.propose(session, plan, progress)
+    }
+}
+
+/// Write a file only where there is none.
+fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?
+        .write_all(text.as_bytes())
+}
+
+fn folder_of(path: &Path) -> String {
+    path.parent().map(paths::friendly).unwrap_or_default()
+}
+
+fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().collect::<String>() + letters.as_str())
+        .unwrap_or_default()
+}
+
+/// "my trip" back as "your trip".
+fn yours(said: &str) -> String {
+    said.strip_prefix("my ")
+        .map_or_else(|| said.to_string(), |rest| format!("your {rest}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn converted(text: &str) -> Option<String> {
+        convert(&words(text))
+    }
+
+    #[test]
+    fn units() {
+        for (said, expected) in [
+            ("convert 5 miles to km", "5 miles is 8.05 kilometers."),
+            ("how many km is 5 miles?", "5 miles is 8.05 kilometers."),
+            (
+                "what's 70 f in c",
+                "70 degrees Fahrenheit is 21.11 degrees Celsius.",
+            ),
+            ("how many ounces in a pound", "1 pound is 16 ounces."),
+            ("2 cups in ml", "2 cups is 473.2 milliliters."),
+        ] {
+            assert_eq!(converted(said).as_deref(), Some(expected), "{said}");
+        }
+        for other in [
+            "convert notes.txt to pdf",
+            "convert 5 miles to kg",
+            "how many files in documents",
+            "put 3 pictures in documents",
+        ] {
+            assert_eq!(converted(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn days() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+        let days = |said: &str| day_named(said, today).map(|d| (d - today).num_days());
+        assert_eq!(days("christmas"), Some(2));
+        assert_eq!(days("new year's"), Some(9));
+        assert_eq!(days("friday"), Some(2));
+        assert_eq!(days("march 3"), Some(70));
+        assert_eq!(days("the 3rd of march"), Some(70));
+        assert_eq!(days("december 1"), Some(343));
+        assert_eq!(days("my birthday"), None);
+        let within = day_within("Your birthday is March 3.", today).unwrap();
+        assert_eq!((within - today).num_days(), 70);
+    }
+
+    #[test]
+    fn times_elsewhere() {
+        let zones = "#code\tplace\tzone\nJP\t+35\tAsia/Tokyo\nUS\t+40\tAmerica/New_York\nUS\t+41\tAmerica/Chicago\n";
+        let countries = "#c\tname\nJP\tJapan\nUS\tUnited States\n";
+        let one = |place: &str| match zone_of(place, zones, countries) {
+            Some(Zone::One(zone)) => zone,
+            Some(Zone::Several(cities)) => cities.join("|"),
+            None => String::new(),
+        };
+        assert_eq!(one("tokyo"), "Asia/Tokyo");
+        assert_eq!(one("japan"), "Asia/Tokyo");
+        assert_eq!(one("new york"), "America/New_York");
+        assert_eq!(one("mumbai"), "Asia/Kolkata");
+        assert_eq!(one("the united states"), "New York|Chicago");
+        assert_eq!(one("narnia"), "");
+    }
+
+    #[test]
+    fn lists_in_plain_words() {
+        let add = |list: &str, items: &[&str], new| {
+            Some(Everyday::AddToList {
+                list: list.into(),
+                items: items.iter().map(|i| i.to_string()).collect(),
+                new,
+            })
+        };
+        assert_eq!(
+            understand("add bread and some Oat Milk to my shopping list"),
+            add("shopping", &["bread", "Oat Milk"], false)
+        );
+        assert_eq!(
+            understand("Make a shopping list with milk, eggs and bread."),
+            add("shopping", &["milk", "eggs", "bread"], true)
+        );
+        assert_eq!(understand("make a to do list"), add("to-do", &[], true));
+        assert_eq!(
+            understand("take the milk off my shopping list"),
+            Some(Everyday::OffTheList {
+                list: "shopping".into(),
+                item: "milk".into()
+            })
+        );
+        assert_eq!(
+            understand("what's on my grocery list?"),
+            Some(Everyday::ShowList("shopping".into()))
+        );
+        for other in [
+            "make a list of my files",
+            "make a packing list for norway",
+            "add a folder to my documents",
+            "show my files",
+            "open my downloads",
+            "put the report in my documents",
+            "remove the dock from my screen",
+        ] {
+            assert_eq!(understand(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn other_ways_to_say_it() {
+        for (said, means) in [
+            ("It's too bright!", "dim the screen"),
+            (
+                "set a timer for 5 minutes",
+                "remind me in 5 minutes that your timer is up",
+            ),
+            ("wake me up at 7", "remind me at 7am to wake up"),
+            (
+                "wake me at 6:30 tomorrow",
+                "remind me at 6:30am tomorrow to wake up",
+            ),
+            ("set an alarm for 9 pm", "remind me at 9 pm to wake up"),
+        ] {
+            assert_eq!(reword(said).as_deref(), Some(means), "{said}");
+        }
+        assert_eq!(reword("open the timer app"), None);
+    }
+
+    #[test]
+    fn names_from_the_trash_are_read_as_written() {
+        assert_eq!(
+            decoded("/home/a/My%20Notes%C3%A9.txt"),
+            "/home/a/My Notesé.txt"
+        );
+        assert_eq!(decoded("100%"), "100%");
+    }
+}
