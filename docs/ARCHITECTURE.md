@@ -42,6 +42,7 @@ For a goal that takes several steps, `work.rs` lets the model propose one comman
 | Windows: list, close, minimize, side by side | `windows.rs` and the desktop extension |
 | Apps, files and sites that open together | `setups.rs` |
 | Small everyday asks: lists, timers, units, dates, time elsewhere, tidying, the trash, web search | `everyday.rs` |
+| Old chats brought in from Claude or ChatGPT, and forgotten again | `old_chats.rs` |
 | Things at a set time. The words are kept, and go through the same rules when the time comes. What would need a yes is turned down when it is planned | `schedule.rs` |
 | Documents and folder trees. A model may name the folders, but never the paths | `make.rs` |
 | Matches while someone types | `matches.rs` |

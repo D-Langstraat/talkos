@@ -93,6 +93,7 @@ Press **Super+Space**, or type `talkos` in any terminal:
 | `show me what you ran` | The commands. Or `always show commands`, or `never`. |
 | `what does this window say?` | Asks if it may look, then reads the text in front of you. |
 | `my sister's birthday is May 4` | Paco remembers, and says so. |
+| `import my chats` | Reads a chat export from Claude or ChatGPT in your Downloads, so Paco knows what was said before TalkOS. `forget my old chats` takes it all out again. |
 | `what do you store?` | Every place, with sizes. |
 | `nuke everything` | All of it gone. |
 
