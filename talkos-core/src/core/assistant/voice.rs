@@ -52,6 +52,14 @@ pub fn knew_that() -> &'static str {
     next(&["I remember.", "I had that one.", "Still true, then. Good."])
 }
 
+/// A yes with no question before it.
+pub fn yes_to_what() -> &'static str {
+    next(&[
+        "Yes to what? Nothing's waiting on you.",
+        "I like the spirit. I just didn't ask anything.",
+    ])
+}
+
 /// The user said no to a proposal.
 pub fn left_alone() -> &'static str {
     "Okay, I left it alone."

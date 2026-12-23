@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::core::exec::journal::Record;
+use crate::core::exec::mistakes::known_mistake;
+
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::exec::runner::Runner;
 use crate::core::exec::situation::{Admin, Place, Situation};
@@ -205,10 +207,31 @@ pub fn diagnose(
         )));
     }
     if let Some(module) = between(&output, "No module named '", "'") {
-        return Some(Diagnosis::new(format!(
+        let diagnosis = Diagnosis::new(format!(
             "Python can't find a library called {module}. It has to be installed, \
              ideally in a virtual environment for this project."
-        )));
+        ));
+        // Ubuntu has the common ones as packages, which also keeps them up to date.
+        let package = format!(
+            "python3-{}",
+            module.split('.').next().unwrap_or(&module).to_lowercase()
+        );
+        let known = plain_name(&package)
+            && runner
+                .run(
+                    &format!("apt-cache show {package}"),
+                    Path::new("/"),
+                    Duration::from_secs(3),
+                )
+                .success();
+        return Some(if known {
+            diagnosis.with_fix(
+                &format!("Install it from Ubuntu, as {package}"),
+                vec![format!("sudo apt-get install -y {package}"), command.into()],
+            )
+        } else {
+            diagnosis
+        });
     }
     if has("externally-managed-environment") {
         return Some(
@@ -220,6 +243,9 @@ pub fn diagnose(
                 vec!["python3 -m venv .venv".into()],
             ),
         );
+    }
+    if let Some(mistake) = known_mistake(command) {
+        return Some(Diagnosis::new(mistake));
     }
     if has("no such file or directory") || has("cannot find the file") {
         return Some(missing_file(record, &output));

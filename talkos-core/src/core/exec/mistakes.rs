@@ -1,0 +1,217 @@
+//! Well-known mistakes in Bash commands, spotted before they run.
+//!
+//! These are the ones that people and language models both make: the command
+//! looks right, and does nothing or does harm. Each comes with the way that
+//! works, so whoever wrote the command can put it right.
+
+use super::lexer::{self, Command, Script};
+
+/// Programs that wait for someone at the keyboard.
+const NEEDS_KEYS: &[(&str, &str)] = &[
+    ("nano", "sed or a redirect"),
+    ("vim", "sed or a redirect"),
+    ("vi", "sed or a redirect"),
+    ("less", "head or cat"),
+    ("more", "head or cat"),
+    ("top", "ps aux --sort=-%cpu | head"),
+    ("htop", "ps aux --sort=-%cpu | head"),
+    ("watch", "the command by itself"),
+];
+
+/// What is wrong with a command and what works instead, or `None`.
+pub fn known_mistake(command: &str) -> Option<String> {
+    let script = lexer::parse(command).ok()?;
+    script.commands.iter().find_map(|one| {
+        renames_with_a_star(one)
+            .or_else(|| renames_inside_find(one))
+            .or_else(|| pip_into_the_system(one))
+            .or_else(|| eats_its_own_file(one, &script, command))
+    })
+}
+
+/// The same, plus what can't work when nobody is at the keyboard.
+pub fn known_mistake_unattended(command: &str) -> Option<String> {
+    known_mistake(command).or_else(|| {
+        let script = lexer::parse(command).ok()?;
+        script.commands.iter().find_map(|one| {
+            let name = plain(one).first().copied()?;
+            let (_, instead) = NEEDS_KEYS.iter().find(|(known, _)| *known == name)?;
+            Some(format!(
+                "{name} waits for someone at the keyboard. Use {instead}."
+            ))
+        })
+    })
+}
+
+/// `mv *.txt *.md`: Bash fills in the stars first, so mv sees a list of files
+/// and takes the last one for a folder.
+fn renames_with_a_star(one: &Command) -> Option<String> {
+    let words = plain(one);
+    let name = *words.first().filter(|n| ["mv", "cp"].contains(n))?;
+    let last = one.words.last()?;
+    let files = words.iter().skip(1).filter(|w| !w.starts_with('-')).count();
+    let starred = last.expands && without_expansions(&last.text).contains('*');
+    (files > 1 && starred).then(|| {
+        format!(
+            "{name} can't give many files new names at once: the star in the new name \
+             stands for files that are already there. It takes a loop, like \
+             for f in *.txt; do {name} -n -- \"$f\" \"new-$f\"; done"
+        )
+    })
+}
+
+/// `find … -exec mv {} new-{} \;`: `{}` is a whole path, not just a name.
+fn renames_inside_find(one: &Command) -> Option<String> {
+    let words = plain(one);
+    let runs = words
+        .iter()
+        .position(|w| *w == "-exec" || *w == "-execdir")?;
+    let glued = words[runs..]
+        .iter()
+        .any(|w| w.ends_with("{}") && w.len() > 2 && !w.contains('/'));
+    (words.first() == Some(&"find") && glued).then(|| {
+        "In find, {} is the whole path, so putting text in front of it doesn't make a new \
+         name. It takes a loop over the files, like \
+         for f in *.txt; do mv -n -- \"$f\" \"new-$f\"; done"
+            .to_string()
+    })
+}
+
+/// `sort list > list` empties the list before sort reads it.
+fn eats_its_own_file(one: &Command, script: &Script, command: &str) -> Option<String> {
+    let target = one
+        .redirects
+        .iter()
+        .find(|r| !r.append)?
+        .target
+        .text
+        .as_str();
+    if target.starts_with("/dev/") {
+        return None;
+    }
+    // Earlier commands in the same pipe read at the same time.
+    let same_pipe = command.contains('|') && !command.contains(['&', ';', '\n']);
+    let reads = |c: &Command| {
+        let name = plain(c).first().copied().unwrap_or_default();
+        !["echo", "printf"].contains(&name) && plain(c).iter().skip(1).any(|w| *w == target)
+    };
+    let eats = reads(one) || (same_pipe && script.commands.iter().any(reads));
+    eats.then(|| {
+        format!(
+            "Bash empties {target} before the command reads it, so everything in it would \
+             be lost. Write to another file first and then move that over it."
+        )
+    })
+}
+
+/// `"${f%/*}/new"` has a star that Bash uses up before mv sees it.
+fn without_expansions(word: &str) -> String {
+    let mut kept = String::new();
+    let mut depth = 0;
+    let mut letters = word.chars().peekable();
+    while let Some(c) = letters.next() {
+        match c {
+            '$' if letters.peek() == Some(&'{') => depth += 1,
+            '}' if depth > 0 => depth -= 1,
+            _ if depth == 0 => kept.push(c),
+            _ => {}
+        }
+    }
+    kept
+}
+
+/// Since 23.04 Ubuntu keeps pip out of the Python it depends on itself.
+fn pip_into_the_system(one: &Command) -> Option<String> {
+    let words = plain(one);
+    let rest = match words.as_slice() {
+        ["pip" | "pip3", rest @ ..] | ["python" | "python3", "-m", "pip", rest @ ..] => rest,
+        _ => return None,
+    };
+    let wanted = rest.iter().skip(1).find(|w| !w.starts_with('-'))?;
+    let allowed = [
+        "--break-system-packages",
+        "-r",
+        "-t",
+        "--target",
+        "--dry-run",
+    ]
+    .iter()
+    .any(|o| rest.contains(o));
+    if rest.first() != Some(&"install") || allowed {
+        return None;
+    }
+    Some(format!(
+        "Ubuntu protects its own Python, so pip can't install into it. Either \
+         sudo apt-get install -y python3-{wanted}, or a virtual environment: \
+         python3 -m venv .venv && .venv/bin/pip install {wanted}"
+    ))
+}
+
+fn plain(one: &Command) -> Vec<&str> {
+    one.words
+        .iter()
+        .map(|w| w.text.as_str())
+        .skip_while(|w| *w == "sudo")
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spots_renames_that_cannot_work() {
+        for command in [
+            "mv report-*.pdf 2026-report-*.pdf",
+            "cd ~/Downloads && mv *.txt *.md",
+            "sudo mv *.JPG *.jpg",
+            "find . -name '*.pdf' -exec mv {} 2026-{} \\;",
+        ] {
+            let said = known_mistake(command).expect(command);
+            assert!(said.contains("for f in"), "{said}");
+        }
+    }
+
+    #[test]
+    fn spots_a_file_that_would_be_emptied() {
+        assert!(known_mistake("sort list.txt > list.txt").is_some());
+        assert!(known_mistake("cat a.txt | sort > a.txt").is_some());
+    }
+
+    #[test]
+    fn lets_good_commands_through() {
+        for command in [
+            "mv *.pdf Archive/",
+            "mv notes.txt 'plan *.txt'",
+            "for f in *.pdf; do mv -n -- \"$f\" \"2026-$f\"; done",
+            "for f in ~/x/*.pdf; do mv -n -- \"$f\" \"${f%/*}/2026-${f##*/}\"; done",
+            ".venv/bin/pip install requests",
+            "pip install -r requirements.txt",
+            "pip list",
+            "find . -name '*.pdf' -exec mv {} ~/pdfs/ \\;",
+            "sort list.txt > sorted.txt",
+            "sort list.txt >> list.txt.log",
+            "echo a.txt > a.txt",
+            "sort a.txt > b.txt && mv b.txt a.txt",
+        ] {
+            assert_eq!(known_mistake(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn keeps_pip_out_of_ubuntus_own_python() {
+        for command in [
+            "pip3 install requests",
+            "python3 -m pip install -U requests",
+        ] {
+            let said = known_mistake(command).expect(command);
+            assert!(said.contains("python3-requests"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_page_viewer_is_only_wrong_when_nobody_is_there() {
+        assert_eq!(known_mistake("less notes.txt"), None);
+        assert!(known_mistake_unattended("less notes.txt").is_some());
+    }
+}

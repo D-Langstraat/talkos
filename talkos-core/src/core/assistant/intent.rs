@@ -126,6 +126,8 @@ pub enum Fact {
     FolderSize(String),
     Memory,
     Busy,
+    /// "Is anything wrong with my computer?"
+    Health,
     Network,
     System,
     /// Rights, shell and kind of system: "am I the administrator?"
@@ -147,6 +149,8 @@ pub enum FileChange {
     Trash {
         what: String,
         folder: Option<String>,
+        /// Only what hasn't changed in this many days.
+        older_than_days: Option<u64>,
     },
     MakeFolder {
         name: String,
@@ -234,6 +238,10 @@ pub const MODEL_ACTIONS: &[ModelAction] = &[
         help: "what is slowing the computer down",
     },
     ModelAction {
+        name: "health",
+        help: "whether anything is wrong with the computer",
+    },
+    ModelAction {
         name: "command",
         help: "anything else to do or find out on the computer; target = the goal in plain words",
     },
@@ -296,6 +304,7 @@ impl Intent {
             "disk_space" => Some(Intent::Fact(Fact::DiskSpace)),
             "memory_use" => Some(Intent::Fact(Fact::Memory)),
             "busy" => Some(Intent::Fact(Fact::Busy)),
+            "health" => Some(Intent::Fact(Fact::Health)),
             "command" => named().map(Intent::WorkOn),
             _ => None,
         }

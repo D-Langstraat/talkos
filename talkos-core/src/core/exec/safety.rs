@@ -182,6 +182,11 @@ fn assess_into(command: &str, depth: usize, out: &mut Findings) {
     }
 }
 
+/// `~/notes.txt`: Bash fills in the home folder, and nothing else.
+fn only_home(target: &str) -> bool {
+    target.starts_with("~/") && !target.contains(['$', '*', '?', '[', '{', '`'])
+}
+
 fn assess_redirect(redirect: &Redirect, out: &mut Findings) {
     let target = redirect.target.text.as_str();
     if matches!(target, "/dev/null" | "/dev/stdout" | "/dev/stderr") {
@@ -189,7 +194,7 @@ fn assess_redirect(redirect: &Redirect, out: &mut Findings) {
     }
     if target.starts_with("/dev/tcp/") || target.starts_with("/dev/udp/") {
         out.leaves("it talks to the internet");
-    } else if redirect.target.expands {
+    } else if redirect.target.expands && !only_home(target) {
         out.unsure("the file it writes to depends on a variable");
     } else if is_disk_device(target) {
         out.add(

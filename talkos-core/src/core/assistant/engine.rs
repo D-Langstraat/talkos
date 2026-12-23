@@ -25,7 +25,7 @@ use super::reply::{Progress, Reply};
 use super::setups::{self, Item, Setups, Thing, Wish};
 use super::speech::{self, Speaker};
 use super::teach;
-use super::understand::understand;
+use super::understand::{all_of_a_kind, understand};
 use super::voice;
 use super::work::Job;
 use crate::core::ai_router::LlmChatMessage;
@@ -37,6 +37,8 @@ use crate::core::desktop::preferences::{self, Ask, To};
 use crate::core::desktop::{Desktop, Level, PowerAction, SystemAction};
 use crate::core::exec::consent::{must_ask, Agreed, Asking, Author};
 use crate::core::exec::journal::{Journal, Record};
+use crate::core::exec::mistakes::known_mistake;
+
 use crate::core::exec::plan::{quote, Plan, PlanResult};
 use crate::core::exec::preflight::{self, Problem, World};
 use crate::core::exec::runner;
@@ -129,7 +131,7 @@ pub(super) enum Pending {
     Learn(Lesson),
     /// Yes: in addition to what is known. No: in its place.
     AnotherOne(Lesson),
-    Job(Job),
+    Job(Box<Job>),
 }
 
 pub(super) struct Turn {
@@ -326,8 +328,15 @@ impl Assistant {
                 // Anything else is a new request, and the old one is dropped.
                 None => self.log("INFO", "pending request dropped"),
             }
-        } else if matches!(confirmation(text), Some(Confirmation::No)) {
-            return Reply::say("Okay.");
+        } else {
+            match confirmation(text) {
+                Some(Confirmation::No) => return Reply::say("Okay."),
+                Some(_) if session.choices.is_empty() => return Reply::say(voice::yes_to_what()),
+                _ => {}
+            }
+        }
+        if is_a_hello(text) {
+            return Reply::say(self.greeting());
         }
         if let Some(picked) = pick(text, &session.choices) {
             session.choices.clear();
@@ -348,13 +357,34 @@ impl Assistant {
             }
         }
         if let Some(intent) = intent {
-            return self.act(session, intent, progress);
+            // A long request that names no real folder says more than I heard.
+            let misheard = match &intent {
+                Intent::FindFiles(FileRequest {
+                    folder: Some(folder),
+                    ..
+                }) => text.split_whitespace().count() > 7 && self.folder(folder).is_none(),
+                _ => false,
+            };
+            if !misheard {
+                return self.act(session, intent, progress);
+            }
+            return self.work_on(session, Job::new(text), progress);
         }
         if let Some(lesson) = self.learned.notice(text) {
             return self.learn(session, lesson);
         }
         if let Some(answer) = self.canon_answer(text) {
             return Reply::say(answer);
+        }
+        if asks_how(text) {
+            progress(Progress::Doing("Looking up how".into()));
+            if let Some(reply) = self.show_how(session, text) {
+                return reply;
+            }
+        }
+        // These can only mean work on files, so there is nothing to ask first.
+        if is_file_work(text) {
+            return self.work_on(session, Job::new(text), progress);
         }
         if might_be_an_order(text) {
             progress(Progress::Doing("Working out what you mean".into()));
@@ -372,7 +402,7 @@ impl Assistant {
 
     fn act(&mut self, session: &mut Session, intent: Intent, progress: OnProgress) -> Reply {
         match intent {
-            Intent::Open(target) => self.open(&target),
+            Intent::Open(target) => self.open(session, &target, progress),
             Intent::FindFiles(request) => self.find_files(session, &request),
             Intent::SearchInFiles(topic) => self.search_in_files(session, &topic),
             Intent::SearchChats(topic) => self.search_chats(session, &topic),
@@ -382,7 +412,7 @@ impl Assistant {
             Intent::ToWindow(said) => match self.switch_window(&said) {
                 Some(reply) => reply,
                 // Not open yet, so opening it is what was meant.
-                None => self.open(&said),
+                None => self.open(session, &said, progress),
             },
             Intent::BareDesktop(on) => self.bare_desktop(on),
             Intent::PutBack(what) => self.put_back(session, &what),
@@ -397,10 +427,7 @@ impl Assistant {
             }
             Intent::Fact(fact) => self.fact(&fact),
             Intent::Files(change) => self.change_files(session, change),
-            Intent::Command(command) => {
-                let plan = Plan::new("Run this command", vec![command]);
-                self.propose_as(session, plan, Author::User, progress)
-            }
+            Intent::Command(command) => self.propose_command(session, &command, progress),
             Intent::WorkOn(goal) => self.work_on(session, Job::new(&goal), progress),
             Intent::Recipe { summary, command } => {
                 self.propose(session, Plan::new(summary, vec![command]), progress)
@@ -554,7 +581,7 @@ impl Assistant {
                         )
                     };
                 }
-                self.work_on(session, job, progress)
+                self.work_on(session, *job, progress)
             }
         }
     }
@@ -567,6 +594,21 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         self.propose_as(session, plan, Author::Paco, progress)
+    }
+
+    /// A command the user typed. A mistake they may not see is said first.
+    fn propose_command(
+        &mut self,
+        session: &mut Session,
+        command: &str,
+        progress: OnProgress,
+    ) -> Reply {
+        let mut plan = Plan::new("Run this command", vec![command.to_string()]);
+        if let Some(mistake) = known_mistake(command) {
+            plan.summary = format!("{mistake} Run it anyway");
+            plan.show_first = true;
+        }
+        self.propose_as(session, plan, Author::User, progress)
     }
 
     fn propose_as(
@@ -855,7 +897,26 @@ impl Assistant {
             },
             "required": ["why", "command"]
         }));
-        match self.brain.ask(&question, false, &mut |_| {}) {
+        let mut answer = self.brain.ask(&question, false, &mut |_| {});
+        // What can't work here goes back once, with the reason.
+        if let Ok(first) = &answer {
+            let command = super::brain::json_in(&first.text)["command"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if let Some(wrong) = self.wont_work(&command) {
+                question
+                    .messages
+                    .push(LlmChatMessage::new("assistant", first.text.clone()));
+                question.messages.push(LlmChatMessage::new(
+                    "user",
+                    format!("That won't work here: {wrong} Give the fix that does."),
+                ));
+                answer = self.brain.ask(&question, false, &mut |_| {});
+            }
+        }
+        match answer {
             Ok(answer) => {
                 let parsed: serde_json::Value = super::brain::json_in(&answer.text);
                 let why = parsed["why"]
@@ -1075,7 +1136,14 @@ impl Assistant {
             .run(command, &self.parts.home, PROBE_TIMEOUT)
     }
 
-    fn open(&mut self, target: &str) -> Reply {
+    /// Starts with a program that is installed, and says what to do with it.
+    fn is_a_command(&self, said: &str) -> bool {
+        let mut words = said.split_whitespace();
+        let program = words.next().unwrap_or_default();
+        words.next().is_some() && diagnose::programs().contains(program)
+    }
+
+    fn open(&mut self, session: &mut Session, target: &str, progress: OnProgress) -> Reply {
         let said = target.trim();
         let lower = said.to_lowercase();
         let place = lower
@@ -1139,6 +1207,8 @@ impl Assistant {
             find::search(&self.parts.home, &query, 5)
         };
         match hits.as_slice() {
+            // "run python3 report.py"
+            [] if self.is_a_command(said) => self.propose_command(session, said, progress),
             [] => Reply::sorry(format!(
                 "I can't find an app or file called {said}. What would you call it?"
             )),
@@ -1497,7 +1567,7 @@ impl Assistant {
         self.remember_change(&outcome.says, about.to_string(), outcome.set, Vec::new())
     }
 
-    fn remember_change(
+    pub(super) fn remember_change(
         &mut self,
         says: &str,
         about: String,
@@ -1616,10 +1686,12 @@ impl Assistant {
                     left.extend(others);
                 }
                 Err(why) => {
-                    return Reply::sorry(format!(
-                        "I couldn't put the {} back: {why}.",
-                        change.about
-                    ))
+                    let why = why.trim_end_matches('.');
+                    return Reply::sorry(if change.undo.is_empty() {
+                        format!("I couldn't put the {} back: {why}.", change.about)
+                    } else {
+                        format!("I couldn't undo that: {why}.")
+                    });
                 }
             }
         }
@@ -1767,7 +1839,7 @@ impl Assistant {
                     return Reply::sorry(format!("I can't find a folder called {folder}."));
                 };
                 let command = format!(
-                    "du -xb --max-depth=1 {} 2>/dev/null | sort -rn | head -9",
+                    "du -axb --max-depth=1 {} 2>/dev/null | sort -rn | head -9",
                     quote(&path.to_string_lossy())
                 );
                 let out = self
@@ -1783,6 +1855,14 @@ impl Assistant {
                 let Some((total, _)) = sizes.first() else {
                     return Reply::sorry("I couldn't measure that folder.");
                 };
+                let biggest = sizes.get(1).map_or(String::new(), |(size, name)| {
+                    let name = Path::new(name).file_name().unwrap_or_default();
+                    format!(
+                        " The biggest thing in it is {}, {}.",
+                        name.to_string_lossy(),
+                        find::human_size(*size)
+                    )
+                });
                 let rest: Vec<String> = sizes
                     .iter()
                     .skip(1)
@@ -1795,7 +1875,7 @@ impl Assistant {
                     })
                     .collect();
                 Reply::say(format!(
-                    "{} holds {}.",
+                    "{} holds {}.{biggest}",
                     paths::friendly(&path),
                     find::human_size(*total)
                 ))
@@ -1852,6 +1932,7 @@ impl Assistant {
                     }
                 }
             }
+            Fact::Health => self.health(),
             Fact::Situation => Reply::say((self.parts.situation)().in_words()),
             Fact::System => {
                 let out = self.run_quietly(
@@ -1861,6 +1942,102 @@ impl Assistant {
                 );
                 Reply::say("This is TalkOS, based on Ubuntu.").details(out.stdout)
             }
+        }
+    }
+
+    /// "Is anything wrong with my computer?", from what the system reports.
+    fn health(&mut self) -> Reply {
+        let mut wrong: Vec<String> = Vec::new();
+        // Only what really answered counts as looked at.
+        let mut looked: Vec<&str> = Vec::new();
+        let failed = self.run_quietly("systemctl --failed --plain --no-legend --quiet");
+        if failed.success() {
+            looked.push("the services");
+        }
+        let services: Vec<&str> = failed
+            .stdout
+            .lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .collect();
+        match services.as_slice() {
+            [] => {}
+            [one] => wrong.push(format!("{one} failed to start or crashed")),
+            many => wrong.push(format!(
+                "{} services failed: {}",
+                many.len(),
+                many.join(", ")
+            )),
+        }
+        let disks =
+            self.run_quietly("df -P -l -x tmpfs -x squashfs -x overlay -x devtmpfs -x efivarfs");
+        if disks.success() {
+            looked.push("the disks");
+        }
+        for line in disks.stdout.lines().skip(1) {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if let [_, _, _, _, used, place, ..] = words.as_slice() {
+                let full: u32 = used.trim_end_matches('%').parse().unwrap_or(0);
+                if full >= 90 {
+                    wrong.push(format!("the disk at {place} is {full}% full"));
+                }
+            }
+        }
+        let memory = self.run_quietly("cat /proc/meminfo");
+        let kb = |name: &str| {
+            memory
+                .stdout
+                .lines()
+                .find_map(|l| l.strip_prefix(name))
+                .and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok())
+        };
+        if let (Some(total), Some(free)) = (kb("MemTotal:"), kb("MemAvailable:")) {
+            looked.push("the memory");
+            if free * 20 < total {
+                wrong.push("memory is almost full".to_string());
+            }
+        }
+        // The kernel's own complaints about disks and memory are rare, and
+        // worth hearing. Everyday errors in the log are not.
+        if self.run_quietly("journalctl -k -b -n 1 -q").stdout.trim() != "" {
+            looked.push("the system log");
+        }
+        let kernel = self.run_quietly(
+            "journalctl -k -b -p err -q --no-pager -o cat 2>/dev/null \
+             | grep -iE 'I/O error|out of memory|hardware error|EXT4-fs error|thermal' | tail -n 3",
+        );
+        let complaints = kernel.stdout.trim().to_string();
+        if !complaints.is_empty() {
+            wrong.push("the system log has errors about the hardware".to_string());
+        }
+        let restart = self.run_quietly("cat /run/reboot-required").success();
+        let looked = match looked.split_last() {
+            None => {
+                return Reply::sorry("I couldn't get an answer from the system, so I don't know.")
+            }
+            Some((only, [])) => format!("I looked at {only}."),
+            Some((last, rest)) => format!("I looked at {} and {last}.", rest.join(", ")),
+        };
+        let mut reply = match wrong.as_slice() {
+            [] => Reply::say(format!("Nothing that I can see. {looked}")),
+            [one] => Reply::say(format!("One thing: {one}.")),
+            many => Reply::say(format!("{} things: {}.", many.len(), many.join("; "))),
+        };
+        if restart {
+            reply
+                .text
+                .push_str(" An update is waiting for a restart, whenever it suits you.");
+        }
+        if wrong.iter().any(|w| w.contains("% full")) {
+            reply = reply.choice("What's taking up space?", "what's taking up space");
+        }
+        if let [one] = services.as_slice() {
+            let log = format!("$ journalctl -u {one} -b -n 30 --no-pager");
+            reply = reply.choice(format!("See {one}'s log"), log);
+        }
+        if complaints.is_empty() {
+            reply
+        } else {
+            reply.details(complaints)
         }
     }
 
@@ -2087,7 +2264,11 @@ impl Assistant {
                     Err(e) => Reply::sorry(format!("I couldn't make it: {e}.")),
                 }
             }
-            FileChange::Trash { what, folder } => self.trash(session, &what, folder.as_deref()),
+            FileChange::Trash {
+                what,
+                folder,
+                older_than_days,
+            } => self.trash(session, &what, folder.as_deref(), older_than_days),
             FileChange::Copy { from, to, except } => {
                 let source = match self.one_file(session, &from) {
                     Ok(path) => path,
@@ -2191,7 +2372,13 @@ impl Assistant {
     }
 
     /// Deleting means the trash, where things can be taken back out.
-    fn trash(&mut self, session: &mut Session, what: &str, folder: Option<&str>) -> Reply {
+    fn trash(
+        &mut self,
+        session: &mut Session,
+        what: &str,
+        folder: Option<&str>,
+        older_than_days: Option<u64>,
+    ) -> Reply {
         let lower = what.to_lowercase();
         let vague = [
             "everything",
@@ -2221,7 +2408,34 @@ impl Assistant {
             .find_map(|w| w.trim_start_matches('*').strip_prefix('.'))
             .filter(|ext| !ext.is_empty() && ext.chars().all(char::is_alphanumeric))
             .filter(|_| lower.contains('*') || lower.split_whitespace().count() > 1);
+        let kind = all_of_a_kind(what);
+        // Old means something else to everyone, and this is deleting.
+        if let (Some((_, true)), None) = (kind, older_than_days) {
+            let what = lower.replace("older ", "").replace("old ", "");
+            let place = folder.map_or(String::new(), |f| format!(" in {f}"));
+            let choice = |age: &str| format!("delete {what}{place} older than {age}");
+            return Reply::say("How old is old?")
+                .choice("Over a month", choice("a month"))
+                .choice("Over a year", choice("a year"));
+        }
+        let old_enough = |path: &Path| {
+            older_than_days.is_none_or(|days| {
+                let age = path.metadata().and_then(|m| m.modified()).ok();
+                age.and_then(|at| at.elapsed().ok())
+                    .is_some_and(|age| age.as_secs() >= days * 86_400)
+            })
+        };
         let files: Vec<PathBuf> = match extension {
+            None if kind.is_some() => {
+                let query = Query {
+                    kind: kind.map(|(kind, _)| kind),
+                    ..Query::default()
+                };
+                find::search(&root, &query, usize::MAX)
+                    .into_iter()
+                    .map(|h| h.path)
+                    .collect()
+            }
             Some(ext) => {
                 let everything = find::search(&root, &Query::default(), usize::MAX);
                 let ending = format!(".{ext}");
@@ -2237,6 +2451,7 @@ impl Assistant {
                 Err(reply) => return *reply,
             },
         };
+        let files: Vec<PathBuf> = files.into_iter().filter(|p| old_enough(p)).collect();
         if files.is_empty() {
             return Reply::say(format!(
                 "There's nothing like that in {}.",
@@ -2744,6 +2959,13 @@ impl Assistant {
     fn canon_answer(&self, text: &str) -> Option<String> {
         let settings = self.parts.memory.load_character_settings().ok()?;
         let character = self.characters.get(&settings.active_character)?;
+        // To the project it asks about TalkOS. To someone talking to Paco it
+        // asks about Paco.
+        let asked = text.to_lowercase();
+        let text = match asked.trim_end_matches(['?', '!', '.', ' ']) {
+            "who are you" => "tell me who you are",
+            _ => text,
+        };
         self.canon.resolve(text, character.character_canon())
     }
 
@@ -2766,7 +2988,24 @@ impl Assistant {
             .load_character_settings()
             .unwrap_or_default();
         match self.characters.get(&settings.active_character) {
-            Some(character) => PromptBuilder::new(character.as_ref(), &settings).build(),
+            Some(character) => {
+                // Small models lose track of who is who, and of what they can
+                // do, unless it is said outright.
+                let name = character.name();
+                let user = self
+                    .learned
+                    .name()
+                    .map_or("the user".to_string(), |n| format!("the user, {n}"));
+                format!(
+                    "{}You are {name}. The person writing to you is {user}, not {name}; never \
+                     call them {name}. You live in this computer and can open apps, find and read \
+                     files, change settings and run commands on it when asked to. You can't do \
+                     that from inside this answer, so never say it is done, and never say that \
+                     you have no access. If they want something done, tell them the short \
+                     sentence to say to you.\n\n",
+                    PromptBuilder::new(character.as_ref(), &settings).build()
+                )
+            }
             None => String::new(),
         }
     }
@@ -2956,6 +3195,86 @@ fn pick(text: &str, choices: &[String]) -> Option<String> {
     choices.get(index).cloned()
 }
 
+/// Just a hello, with nothing in it to answer.
+fn is_a_hello(text: &str) -> bool {
+    let words: Vec<String> = text
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !["paco", "there", "talkos"].contains(w))
+        .map(str::to_string)
+        .collect();
+    let said = words.join(" ");
+    [
+        "hello",
+        "hi",
+        "hey",
+        "hiya",
+        "yo",
+        "hola",
+        "howdy",
+        "good morning",
+        "morning",
+        "good afternoon",
+        "good evening",
+        "buenos dias",
+        "hello hello",
+    ]
+    .contains(&said.as_str())
+}
+
+fn is_file_work(text: &str) -> bool {
+    let lower = text.trim().to_lowercase();
+    let lower = ["please ", "can you ", "could you "]
+        .iter()
+        .fold(lower.as_str(), |l, polite| {
+            l.strip_prefix(polite).unwrap_or(l)
+        });
+    let verb = lower.split_whitespace().next().unwrap_or_default();
+    let names_files = [
+        "file",
+        "files",
+        "folder",
+        "folders",
+        "downloads",
+        "documents",
+        "pictures",
+    ]
+    .iter()
+    .any(|w| {
+        lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word == *w)
+    });
+    names_files
+        && [
+            "rename", "convert", "resize", "compress", "zip", "extract", "unzip", "merge", "split",
+            "sort", "organize", "organise", "combine",
+        ]
+        .contains(&verb)
+}
+
+/// "How do I …?": a command to learn from, not only to run.
+fn asks_how(text: &str) -> bool {
+    let lower = text.trim().to_lowercase();
+    [
+        "how do i ",
+        "how do you ",
+        "how can i ",
+        "how would i ",
+        "how could i ",
+        "how to ",
+        "what command ",
+        "which command ",
+        "what's the command ",
+        "what is the command ",
+        "whats the command ",
+        "give me a command ",
+        "give me the command ",
+    ]
+    .iter()
+    .any(|start| lower.starts_with(start))
+}
+
 /// Whether to spend a model call on finding an action, rather than an answer.
 fn might_be_an_order(text: &str) -> bool {
     const STARTS: &[&str] = &[
@@ -3067,10 +3386,22 @@ fn done(action: &SystemAction) -> String {
 
 /// Bring one file back from the trash to where it was.
 fn out_of_the_trash(path: &Path) -> String {
+    // The desktop's own way first. Without a desktop it can't see the trash,
+    // so then the file goes back by the note the trash keeps beside it.
     format!(
-        "[ -e {0} ] || gio trash --list | from={0} awk -F '\\t' '$2 == ENVIRON[\"from\"] {{ print $1 }}' \
+        "at={0}; [ -e \"$at\" ] || gio trash --list 2>/dev/null \
+         | from=\"$at\" awk -F '\\t' '$2 == ENVIRON[\"from\"] {{ print $1 }}' \
          | tail -n 1 | xargs -r -d '\\n' gio trash --restore; \
-         [ -e {0} ] || {{ echo \"It isn't in the trash any more.\" >&2; exit 1; }}",
+         [ -e \"$at\" ] || {{ \
+             can=${{XDG_DATA_HOME:-$HOME/.local/share}}/Trash; note=; \
+             while IFS= read -r one; do \
+                 was=$(sed -n 's/^Path=//p' \"$can/info/$one\" | head -n 1); \
+                 [ \"$(printf %b \"${{was//%/\\\\x}}\")\" = \"$at\" ] && note=$one; \
+             done < <(ls -tr \"$can/info\" 2>/dev/null); \
+             [ -n \"$note\" ] && mv -n -- \"$can/files/${{note%.trashinfo}}\" \"$at\" \
+                 && rm -- \"$can/info/$note\"; \
+         }}; \
+         [ -e \"$at\" ] || {{ echo \"It isn't in the trash any more.\" >&2; exit 1; }}",
         quote(&path.to_string_lossy())
     )
 }

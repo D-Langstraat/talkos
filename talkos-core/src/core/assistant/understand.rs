@@ -1091,8 +1091,8 @@ fn facts(said: &Said) -> Option<Intent> {
         return fact(Fact::Date);
     }
     let asks = said.starts_any(&[
-        "how", "what", "what's", "show", "check", "is", "am", "do", "tell", "why", "battery",
-        "disk", "memory", "ram",
+        "how", "how's", "what", "what's", "show", "check", "is", "am", "do", "tell", "why",
+        "battery", "disk", "memory", "ram",
     ]);
     if !asks {
         return None;
@@ -1126,6 +1126,37 @@ fn facts(said: &Said) -> Option<Intent> {
     }
     if room {
         return fact(Fact::DiskSpace);
+    }
+    let computer = said.has_any(&["computer", "system", "pc", "laptop", "machine"]);
+    let health = [
+        "anything wrong",
+        "something wrong",
+        "any problems",
+        "any errors",
+        "health check",
+        "check the health",
+        "healthy",
+        "everything okay",
+        "everything ok",
+        "everything alright",
+        "doing okay",
+        "doing ok",
+    ];
+    if (computer && health.iter().any(|p| said.has_phrase(p)))
+        || said.is_any(&[
+            "health check",
+            "check my computer",
+            "check my system",
+            "check the system",
+            "how is my computer",
+            "how's my computer",
+            "how is my computer doing",
+            "how's my computer doing",
+            "is my computer okay",
+            "is my computer ok",
+        ])
+    {
+        return fact(Fact::Health);
     }
     let slow = said.has_phrase("so slow")
         || said.has_phrase("running slow")
@@ -1330,6 +1361,11 @@ fn file_changes(said: &Said) -> Option<Intent> {
         ]) {
             return None;
         }
+        let (rest, older_than_days) =
+            match rest.split_at_any(&["older than", "that are older than"]) {
+                Some((rest, age)) => (rest, Some(age.days()?)),
+                None => (rest, None),
+            };
         let (what, folder) = match rest.split_at_last_any(&["in", "from", "inside"]) {
             Some((what, folder)) => (what, folder.folder_name()),
             None => (rest, None),
@@ -1337,6 +1373,7 @@ fn file_changes(said: &Said) -> Option<Intent> {
         return change(FileChange::Trash {
             what: what.file_name()?,
             folder,
+            older_than_days,
         });
     }
     if let Some(rest) = said.after_any(&["create", "make", "new", "add"]) {
@@ -1952,6 +1989,28 @@ impl Said {
         None
     }
 
+    /// "a month", "2 weeks", "90 days"
+    fn days(&self) -> Option<u64> {
+        let [count, unit, ..] = self.low.as_slice() else {
+            return None;
+        };
+        let count: u64 = match count.as_str() {
+            "a" | "an" | "one" => 1,
+            "two" => 2,
+            "three" => 3,
+            "six" => 6,
+            number => number.parse().ok()?,
+        };
+        let days = match unit.trim_end_matches('s') {
+            "day" => 1,
+            "week" => 7,
+            "month" => 30,
+            "year" => 365,
+            _ => return None,
+        };
+        count.checked_mul(days)
+    }
+
     fn time_span(&self) -> Option<Duration> {
         const DAY: u64 = 86_400;
         let days = [
@@ -2145,6 +2204,26 @@ impl Said {
         }
         (fixed != *self).then_some(fixed)
     }
+}
+
+/// "all my old videos": every file of a kind, and whether only old ones.
+pub(super) fn all_of_a_kind(what: &str) -> Option<(Kind, bool)> {
+    let said = Said::new(what);
+    let (kinds, rest): (Vec<_>, Vec<_>) = said.low.iter().partition(|w| kind_of(w).is_some());
+    let [kind] = kinds.as_slice() else {
+        return None;
+    };
+    // One of them has a name; many of them have an "s".
+    let many = kind.ends_with('s') || kind.as_str() == "music";
+    let small = [
+        "all", "my", "the", "of", "every", "old", "older", "any", "file", "files", "those",
+    ];
+    (many && !rest.is_empty() && rest.iter().all(|w| small.contains(&w.as_str()))).then(|| {
+        (
+            kind_of(kind).unwrap_or(Kind::Document),
+            said.has_any(&["old", "older"]),
+        )
+    })
 }
 
 fn kind_of(word: &str) -> Option<Kind> {
@@ -2461,6 +2540,8 @@ mod tests {
             ("how much battery do i have", Fact::Battery),
             ("how much disk space do i have left", Fact::DiskSpace),
             ("why is my computer so slow", Fact::Busy),
+            ("is anything wrong with my system", Fact::Health),
+            ("how's my computer doing?", Fact::Health),
             ("what's using all my memory", Fact::Busy),
             ("how much ram do i have", Fact::Memory),
             ("what's my ip address", Fact::Network),
@@ -2505,8 +2586,23 @@ mod tests {
             Some(Intent::Files(FileChange::Trash {
                 what: "all .log files".into(),
                 folder: Some("downloads".into()),
+                older_than_days: None,
             }))
         );
+        assert_eq!(
+            u("delete my videos in downloads older than 2 months"),
+            Some(Intent::Files(FileChange::Trash {
+                what: "videos".into(),
+                folder: Some("downloads".into()),
+                older_than_days: Some(60),
+            }))
+        );
+        assert_eq!(
+            all_of_a_kind("all my old videos"),
+            Some((Kind::Video, true))
+        );
+        assert_eq!(all_of_a_kind("holiday videos"), None);
+        assert_eq!(all_of_a_kind("my video"), None);
         assert_eq!(
             u("make a new folder called Taxes 2026 in documents"),
             Some(Intent::Files(FileChange::MakeFolder {

@@ -268,6 +268,11 @@ impl Setup {
     fn questions_to_the_model(&self) -> usize {
         self.model.asked.lock().unwrap().len()
     }
+
+    fn last_question(&self) -> String {
+        let asked = self.model.asked.lock().unwrap();
+        asked.last().unwrap().clone()
+    }
 }
 
 #[test]
@@ -559,7 +564,7 @@ fn a_model_can_route_but_not_slip_a_command_through() {
     let mut s = setup(&[
         r#"{"action":"open","target":"firefox"}"#,
         r#"{"action":"command","target":"free up space"}"#,
-        r#"{"say":"This clears your documents.","command":"rm -rf ~/Documents","finished":false}"#,
+        r#"{"about":"This clears your documents.","command":"rm -rf ~/Documents","finished":false}"#,
     ]);
     // Nothing in the rules knows this wording.
     assert_eq!(
@@ -575,9 +580,9 @@ fn a_model_can_route_but_not_slip_a_command_through() {
 fn works_towards_a_goal_with_real_output_and_asks_before_changing_anything() {
     let mut s = setup(&[
         r#"{"action":"command","target":"x"}"#,
-        r#"{"say":"This shows what is there.","command":"ls Documents","finished":false}"#,
-        r#"{"say":"This protects it.","command":"chmod -w Documents/draft-1.txt","finished":false}"#,
-        r#"{"say":"Your draft is safe now.","command":"","finished":true}"#,
+        r#"{"about":"This shows what is there.","command":"ls Documents","finished":false}"#,
+        r#"{"about":"This protects it.","command":"chmod -w Documents/draft-1.txt","finished":false}"#,
+        r#"{"about":"Your draft is safe now.","command":"","finished":true}"#,
     ]);
     s.write("Documents/draft-1.txt", "x");
     let reply = s.say("get my drafts into some order");
@@ -601,10 +606,10 @@ fn works_towards_a_goal_with_real_output_and_asks_before_changing_anything() {
 fn ideas_that_cannot_work_here_go_back_to_the_model_with_the_reason() {
     let mut s = setup(&[
         r#"{"action":"command","target":"x"}"#,
-        r#"{"say":"Look.","command":"dir2list --all","finished":false}"#,
-        r#"{"say":"Look.","command":"ls --sort-nicely Documents","finished":false}"#,
-        r#"{"say":"Look.","command":"ls --all Documents","finished":false}"#,
-        r#"{"say":"There are no drafts.","command":"","finished":true}"#,
+        r#"{"about":"Look.","command":"dir2list --all","finished":false}"#,
+        r#"{"about":"Look.","command":"ls --sort-nicely Documents","finished":false}"#,
+        r#"{"about":"Look.","command":"ls --all Documents","finished":false}"#,
+        r#"{"about":"There are no drafts.","command":"","finished":true}"#,
     ]);
     let reply = s.say("get my drafts into some order");
     assert!(reply.ok, "{reply:?}");
@@ -645,11 +650,17 @@ fn a_typed_command_is_fitted_to_the_account() {
 
 #[test]
 fn a_job_that_goes_in_circles_is_stopped() {
-    let same = r#"{"say":"Looking.","command":"ls Documents","finished":false}"#;
-    let mut s = setup(&[r#"{"action":"command","target":"x"}"#, same, same, same]);
+    let same = r#"{"about":"Looking.","command":"ls Documents","finished":false}"#;
+    let mut s = setup(&[
+        r#"{"action":"command","target":"x"}"#,
+        same,
+        same,
+        same,
+        same,
+    ]);
     let reply = s.say("get my drafts into some order");
     assert!(!reply.ok);
-    assert_eq!(s.questions_to_the_model(), 3);
+    assert_eq!(s.questions_to_the_model(), 4);
 }
 
 #[test]
@@ -835,17 +846,17 @@ fn a_model_picks_a_setting_but_only_from_the_list() {
 fn one_yes_carries_a_whole_job() {
     let step = |n: u32| {
         format!(
-            r#"{{"say":"Protect it.","command":"chmod -w Documents/{n}.txt","finished":false}}"#
+            r#"{{"about":"Protect it.","command":"chmod -w Documents/{n}.txt","finished":false}}"#
         )
     };
     let steps = [step(1), step(2), step(3)];
     let mut s = setup(&[
         r#"{"action":"command","target":"x"}"#,
-        r#"{"say":"A folder for them.","command":"mkdir Documents/safe","finished":false}"#,
+        r#"{"about":"A folder for them.","command":"mkdir Documents/safe","finished":false}"#,
         &steps[0],
         &steps[1],
         &steps[2],
-        r#"{"say":"Now the old one goes.","command":"rm Documents/4.txt","finished":false}"#,
+        r#"{"about":"Now the old one goes.","command":"rm Documents/4.txt","finished":false}"#,
     ]);
     let reply = s.say("get my drafts into some order");
     // Making a folder is no question. Changing rights is, once.
@@ -982,4 +993,40 @@ fn finds_and_switches_to_open_windows() {
     assert!(s.pretended().last().unwrap().ends_with("Activate 7"));
     // Not open: opening it is what was meant.
     assert_eq!(s.say("switch to spotify").text, "Opening Spotify.");
+}
+
+#[test]
+fn a_rename_that_cannot_work_goes_back_to_the_model() {
+    let wrong = r#"{"about":"Renames them.","command":"mv Documents/a*.md Documents/b*.md","finished":false}"#;
+    let right = r#"{"about":"Renames them.","command":"for f in Documents/a*.md; do mv -n -- \"$f\" \"b$f\"; done","finished":false}"#;
+    let mut s = setup(&[r#"{"action":"command","target":"x"}"#, wrong, right]);
+    let reply = s.say("rename my drafts so they start with b");
+    assert!(reply.asks);
+    assert!(reply.details.unwrap().starts_with("for f in"));
+    assert!(s.last_question().contains("star in the new name"));
+}
+
+#[test]
+fn how_do_i_shows_the_command_with_a_button() {
+    let mut s = setup(&[
+        r#"{"about":"This sorts them by size.","command":"ls -lS Documents"}"#,
+        r#"{"about":"Bend your knees and keep your back straight.","command":""}"#,
+    ]);
+    let reply = s.say("how do I see my biggest documents?");
+    assert_eq!(reply.details.as_deref(), Some("ls -lS Documents"));
+    assert_eq!(reply.choices[0].say, "$ ls -lS Documents");
+    let reply = s.say("how do I lift a heavy box?");
+    assert!(reply.text.contains("knees") && reply.choices.is_empty());
+}
+
+#[test]
+fn small_words_need_no_model() {
+    let mut s = setup(&[]);
+    for hello in ["hello", "Hi Paco!", "good morning"] {
+        assert!(s.say(hello).ok);
+    }
+    let reply = s.say("yes");
+    assert!(reply.ok && !reply.asks, "{}", reply.text);
+    assert!(s.say("who are you?").text.contains("Paco"));
+    assert_eq!(s.questions_to_the_model(), 0);
 }

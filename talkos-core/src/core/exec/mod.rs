@@ -14,8 +14,10 @@
 pub mod consent;
 pub mod journal;
 pub mod lexer;
+pub mod mistakes;
 pub mod plan;
 pub mod preflight;
 pub mod runner;
 pub mod safety;
 pub mod situation;
+pub mod witness;
