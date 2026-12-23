@@ -2262,7 +2262,7 @@ impl Assistant {
     }
 
     /// A folder by everyday name, path, or a name somewhere under home.
-    fn folder(&self, said: &str) -> Option<PathBuf> {
+    pub(super) fn folder(&self, said: &str) -> Option<PathBuf> {
         let lower = said.trim().to_lowercase();
         if let Some(path) = self.known_folder(&lower) {
             return Some(path);

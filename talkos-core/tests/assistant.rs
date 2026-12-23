@@ -1426,3 +1426,19 @@ fn loose_files_are_sorted_and_go_back() {
     assert!(s.home.join("Downloads/cat.JPG").exists());
     assert!(s.home.join("Downloads/Pictures/old.jpg").exists());
 }
+
+#[test]
+fn many_files_get_a_new_ending() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("Documents")).unwrap();
+    for file in ["a.txt", "it's b.TXT", "c.txt", "c.md", "d.pdf"] {
+        s.write(&format!("Documents/{file}"), file);
+    }
+    let reply = s.say("rename all the txt files in Documents to md");
+    assert!(reply.ok && reply.text.contains("2 files"), "{reply:?}");
+    let has = |name: &str| s.home.join("Documents").join(name).exists();
+    assert!(has("a.md") && has("it's b.md") && has("c.txt") && !has("a.txt"));
+    s.say("undo");
+    let has = |name: &str| s.home.join("Documents").join(name).exists();
+    assert!(has("a.txt") && has("it's b.TXT") && !has("a.md"));
+}

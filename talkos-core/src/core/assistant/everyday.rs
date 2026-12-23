@@ -42,6 +42,12 @@ pub enum Everyday {
     ShowList(String),
     Tidy(String),
     Updates,
+    /// "rename all the txt files in documents to md"
+    NewEnding {
+        from: String,
+        to: String,
+        folder: Option<String>,
+    },
 }
 
 /// Another way to say something TalkOS already knows.
@@ -284,6 +290,9 @@ pub fn understand(text: &str) -> Option<Everyday> {
     ]) {
         return Some(Everyday::WhatIDid(0));
     }
+    if let Some(ask) = new_ending(&words) {
+        return Some(ask);
+    }
     if let Some(folder) = tidy(&words) {
         return Some(Everyday::Tidy(folder));
     }
@@ -372,6 +381,57 @@ fn after(words: &[String], starts: &[&str]) -> Option<String> {
         let count = start.split(' ').count();
         (words.len() >= count && start.split(' ').zip(words).all(|(s, w)| s == w))
             .then(|| words[count..].join(" "))
+    })
+}
+
+fn new_ending(words: &[String]) -> Option<Everyday> {
+    let rest = after(words, &["rename", "change"])?;
+    let small = [
+        "all",
+        "the",
+        "my",
+        "every",
+        "file",
+        "files",
+        "extension",
+        "extensions",
+        "ending",
+        "endings",
+        "of",
+        "from",
+        "with",
+        "have",
+        "those",
+        "be",
+        "a",
+        "an",
+        "so",
+        "they",
+    ];
+    let (what, to) = rest.rsplit_once(" to ")?;
+    let ending = |said: &str| {
+        let mut left = said.split(' ').filter(|w| !small.contains(w));
+        let word = left.next()?.trim_start_matches(['*', '.']);
+        // Endings are short, and real ones have no marks in them.
+        (left.next().is_none()
+            && (1..=5).contains(&word.len())
+            && word.chars().all(|c| c.is_ascii_alphanumeric()))
+        .then(|| word.to_string())
+    };
+    if !["all ", "every ", "files", "*."]
+        .iter()
+        .any(|w| what.contains(w))
+    {
+        return None;
+    }
+    let (what, folder) = match what.split_once(" in ") {
+        Some((what, folder)) => (what, Some(folder.trim_start_matches("my ").to_string())),
+        None => (what, None),
+    };
+    Some(Everyday::NewEnding {
+        from: ending(what)?,
+        to: ending(to)?,
+        folder: folder.map(|f| f.trim_end_matches(" folder").to_string()),
     })
 }
 
@@ -1035,6 +1095,9 @@ impl Assistant {
             },
             Everyday::WhatIsInTheTrash => self.show_trash(),
             Everyday::FromTheTrash(name) => self.put_back_from_trash(&name),
+            Everyday::NewEnding { from, to, folder } => {
+                self.new_ending(session, &from, &to, folder.as_deref(), progress)
+            }
             Everyday::Updates => self.updates(),
             Everyday::LastFile => self.last_file(),
             Everyday::WhatIDid(days) => self.what_you_did(days),
@@ -1382,6 +1445,75 @@ impl Assistant {
 
     // -- tidying ----------------------------------------------------------
 
+    /// Another ending for many files at once. Only the name changes.
+    fn new_ending(
+        &mut self,
+        session: &mut Session,
+        from: &str,
+        to: &str,
+        said: Option<&str>,
+        progress: OnProgress,
+    ) -> Reply {
+        let folder = match said {
+            Some(said) => match self.folder(said) {
+                Some(folder) => folder,
+                None => return Reply::sorry(format!("I can't find a folder called {said}.")),
+            },
+            None => self.cwd(session),
+        };
+        let shown = paths::friendly(&folder);
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(from))
+            })
+            .collect();
+        files.sort();
+        let all = files.len();
+        files.retain(|path| !path.with_extension(to).exists());
+        if files.is_empty() {
+            return Reply::say(if all == 0 {
+                format!("There are no {from} files in {shown}.")
+            } else {
+                format!("The names they would get are taken in {shown}, so I left them alone.")
+            });
+        }
+        let turn = |a: &Path, b: &Path| {
+            format!(
+                "mv -n -- {} {}",
+                quote(&a.to_string_lossy()),
+                quote(&b.to_string_lossy())
+            )
+        };
+        let forward: Vec<String> = files
+            .iter()
+            .map(|path| turn(path, &path.with_extension(to)))
+            .collect();
+        let back: Vec<String> = files
+            .iter()
+            .map(|path| turn(&path.with_extension(to), path))
+            .collect();
+        let join = |all: Vec<String>| all.chunks(100).map(|c| c.join(" && ")).collect::<Vec<_>>();
+        let noun = if files.len() == 1 { "file" } else { "files" };
+        let mut summary = format!(
+            "Rename {} {noun} in {shown} from {from} to {to}",
+            files.len()
+        );
+        if files.len() < all {
+            summary += &format!(", leaving {} whose new name is taken", all - files.len());
+        }
+        let done = summary.replacen("Rename", "Renamed", 1) + ".";
+        let mut plan = Plan::new(summary, join(forward)).with_undo(done, join(back));
+        plan.show_first = all > MANY_FILES;
+        self.propose(session, plan, progress)
+    }
+
     /// Loose files into folders by what they are. Folders stay where they are.
     fn tidy(&mut self, session: &mut Session, said: &str, progress: OnProgress) -> Reply {
         let Some(folder) = self.known_folder(said) else {
@@ -1603,6 +1735,33 @@ mod tests {
             assert_eq!(reword(said).as_deref(), Some(means), "{said}");
         }
         assert_eq!(reword("open the timer app"), None);
+    }
+
+    #[test]
+    fn a_new_ending_for_many_files() {
+        let ask = |from: &str, to: &str, folder: Option<&str>| {
+            Some(Everyday::NewEnding {
+                from: from.into(),
+                to: to.into(),
+                folder: folder.map(str::to_string),
+            })
+        };
+        assert_eq!(
+            understand("rename all the txt files in Documents to md"),
+            ask("txt", "md", Some("documents"))
+        );
+        assert_eq!(
+            understand("change all .jpeg files to .jpg"),
+            ask("jpeg", "jpg", None)
+        );
+        for other in [
+            "rename notes.txt to old.txt",
+            "rename all the photos in pictures to the date they were taken",
+            "change all my settings to dark",
+            "rename my files to something nicer",
+        ] {
+            assert_eq!(understand(other), None, "{other}");
+        }
     }
 
     #[test]
