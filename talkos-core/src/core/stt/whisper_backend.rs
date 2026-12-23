@@ -210,15 +210,14 @@ impl WhisperSTTBackend {
             .map_err(|e| STTError::EngineFailure(format!("Transcription failed: {}", e)))?;
 
         // Get number of segments
-        let num_segments = state
-            .full_n_segments()
-            .map_err(|e| STTError::EngineFailure(format!("Failed to get segments: {}", e)))?;
+        let num_segments = state.full_n_segments();
 
         // Extract text from all segments
         let mut full_text = String::new();
         for i in 0..num_segments {
-            if let Ok(segment_text) = state.full_get_segment_text(i) {
-                full_text.push_str(&segment_text);
+            let segment = state.get_segment(i);
+            if let Some(Ok(segment_text)) = segment.as_ref().map(|s| s.to_str()) {
+                full_text.push_str(segment_text);
                 full_text.push(' ');
             }
         }
