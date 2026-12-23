@@ -1499,6 +1499,7 @@ fn the_first_time_paco_asks_for_a_name_and_only_then() {
     assert!(s.assistant.greeting().contains("What should I call you?"));
     let reply = s.say("sam");
     assert!(reply.text.contains("Nice to meet you, Sam"), "{reply:?}");
+    assert_eq!(s.say("what's my name?").text, "You're Sam.");
     assert!(!s.assistant.greeting().contains("What should I call you?"));
     // After a restart it is still not the first time.
     s.restart();

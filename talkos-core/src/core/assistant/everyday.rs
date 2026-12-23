@@ -49,6 +49,7 @@ pub enum Everyday {
     /// Where the network is slow: the signal, the router or what is behind it.
     WhyIsItSlow,
     MostMemory,
+    MyName,
     /// The next step towards a model on this computer.
     GetModel,
     HowMany(Kind, Option<String>),
@@ -312,6 +313,16 @@ pub fn understand(text: &str) -> Option<Everyday> {
     }
     if let Some(folder) = back_up(&words) {
         return Some(Everyday::BackUp(folder));
+    }
+    if same(&[
+        "what's my name",
+        "what is my name",
+        "do you know my name",
+        "do you know who i am",
+        "who am i",
+        "say my name",
+    ]) {
+        return Some(Everyday::MyName);
     }
     if same(&[
         "get a model",
@@ -1584,6 +1595,10 @@ impl Assistant {
             Everyday::FilesWith { words, folder } => self.files_with(&words, &folder),
             Everyday::HowMany(kind, folder) => self.how_many(kind, folder.as_deref()),
             Everyday::GetModel => self.get_model(session, progress),
+            Everyday::MyName => match self.learned.name() {
+                Some(name) => Reply::say(format!("You're {name}.")),
+                None => Reply::say("You haven't told me yet. Say \"call me\" and your name."),
+            },
             Everyday::MostMemory => self.most_memory(),
             Everyday::AppsHere => self.apps_here(),
             Everyday::IsInstalled(name) => self.is_installed(&name),
