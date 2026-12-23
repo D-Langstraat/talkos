@@ -6,6 +6,11 @@ use iced::futures::channel::mpsc;
 use talkos_core::core::assistant::windows;
 use talkos_core::core::paths;
 
+/// For the window that takes the place of this one.
+pub fn make_room() {
+    let _ = std::fs::remove_file(paths::socket_path().with_file_name("talkos-overlay.sock"));
+}
+
 /// If a window is open and can be typed in, ask it to close and return `None`. Otherwise become
 /// the window, and hear about later presses of the key.
 pub fn first_or_close() -> Option<mpsc::UnboundedReceiver<()>> {

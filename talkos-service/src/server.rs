@@ -182,6 +182,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                     suggestions: assistant.suggestions(),
                     so_far: assistant.so_far(SHOWN_BEFORE),
                     status: assistant.status(),
+                    version: env!("CARGO_PKG_VERSION").to_string(),
                 })?;
                 assistant.get_ready();
             }

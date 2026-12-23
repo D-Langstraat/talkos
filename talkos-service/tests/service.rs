@@ -310,3 +310,70 @@ fn an_open_window_survives_a_restart_of_the_service() {
     service.run();
     assert_eq!(say("2 + 3"), "5");
 }
+
+/// What someone still typed into a private chat must not end up in the usual
+/// one, only because the service was restarted in between.
+#[test]
+fn a_restart_does_not_spill_a_private_chat() {
+    use talkos_service::client::{Client, PrivateOver};
+    let mut service = Service::start("http://127.0.0.1:9");
+    let (mut client, _) = Client::connect(&service.socket(), None).unwrap();
+    let (_, status) = client.say("private chat", &mut |_| {}).unwrap();
+    assert!(status.private);
+    service.stop();
+    service.run();
+    let refused = client.say("my quokka is shy", &mut |_| {}).unwrap_err();
+    assert!(PrivateOver::is(&refused), "{refused}");
+    // Once that is said, the usual chat goes on.
+    assert_eq!(client.say("2 + 3", &mut |_| {}).unwrap().0.text, "5");
+    let found = Command::new("grep")
+        .args(["-rli", "quokka"])
+        .arg(service.dir.path())
+        .output()
+        .unwrap();
+    assert!(found.stdout.is_empty(), "{found:?}");
+}
+
+/// A service that was updated under an open window.
+#[test]
+fn an_updated_service_is_noticed_and_said_in_words() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+    use talkos_service::client::{Client, Updated};
+    let service = Service::start("http://127.0.0.1:9");
+    let dir = tempfile::tempdir().unwrap();
+    // One that says it is newer, and one from before versions were said, with
+    // a list where this one has something else.
+    for strange in [
+        ("\"version\":\"0.4.0\"", "\"version\":\"99.0.0\""),
+        ("\"suggestions\":[", "\"suggestions\":[{\"a\":1},"),
+    ] {
+        let socket = dir.path().join(format!("{}.sock", strange.1.len()));
+        let listener = UnixListener::bind(&socket).unwrap();
+        let real = service.socket();
+        std::thread::spawn(move || {
+            for (turn, stream) in listener.incoming().flatten().enumerate() {
+                let mut hello = String::new();
+                BufReader::new(&stream).read_line(&mut hello).unwrap();
+                let mut to_real = std::os::unix::net::UnixStream::connect(&real).unwrap();
+                to_real.write_all(hello.as_bytes()).unwrap();
+                let mut answer = String::new();
+                BufReader::new(&to_real).read_line(&mut answer).unwrap();
+                let own = format!("\"version\":\"{}\"", env!("CARGO_PKG_VERSION"));
+                assert!(answer.contains(&own), "{answer}");
+                if turn > 0 {
+                    answer = answer
+                        .replace(&own, "\"version\":\"0.4.0\"")
+                        .replace(strange.0, strange.1);
+                }
+                (&stream).write_all(answer.as_bytes()).unwrap();
+                // Gone right after hello the first time, like in a restart.
+            }
+        });
+        let (mut client, _) = Client::connect(&socket, None).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let error = client.say("log out", &mut |_| {}).unwrap_err();
+        assert!(Updated::is(&error), "{strange:?}: {error}");
+        assert!(!error.to_string().contains("line 1"), "{error}");
+    }
+}

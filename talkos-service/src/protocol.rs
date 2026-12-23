@@ -47,6 +47,9 @@ pub enum FromService {
         #[serde(default)]
         so_far: Vec<Said>,
         status: Status,
+        /// Which version speaks. Empty before 0.4.0.
+        #[serde(default)]
+        version: String,
     },
     Progress(Progress),
     Matches(Matches),

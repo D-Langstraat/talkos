@@ -14,7 +14,7 @@ use talkos_core::core::keys::Secret;
 use talkos_core::core::paths;
 use talkos_core::core::settings::Settings;
 use talkos_core::core::undo::{Hand, UndoLog};
-use talkos_service::client::Client;
+use talkos_service::client::{Client, Updated};
 use talkos_service::setup::{Setup, BASH_HOOK};
 use talkos_service::terminal;
 
@@ -28,6 +28,14 @@ talkos --check          see what is working
 talkos --fresh          forget this computer's chats, facts and logs
 talkos --terminal       a shell whose output TalkOS can see
 talkos --shell-hook     print the Bash code that starts one in every terminal";
+
+/// Why there is no answer, without the parts only a programmer can read.
+fn lost(error: &std::io::Error) -> String {
+    match Updated::is(error) {
+        true => format!("{Updated}. Type exit, start talkos again and say that once more."),
+        false => format!("I lost the connection to TalkOS: {error}"),
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -242,9 +250,7 @@ impl Screen {
     }
 
     fn hand_over(&self, client: &mut Client, secret: Secret) -> Result<Reply, String> {
-        let answer = client
-            .secret(secret, &mut |_| {})
-            .map_err(|e| format!("I lost the connection to TalkOS: {e}"))?;
+        let answer = client.secret(secret, &mut |_| {}).map_err(|e| lost(&e))?;
         self.show(&answer.0, "");
         Ok(answer.0)
     }
@@ -276,7 +282,7 @@ impl Screen {
                 }
                 let _ = std::io::stdout().flush();
             })
-            .map_err(|e| format!("I lost the connection to TalkOS: {e}"));
+            .map_err(|e| lost(&e));
         BUSY.store(false, Ordering::Relaxed);
         let (reply, _) = answer?;
         if doing {

@@ -22,9 +22,56 @@ pub enum Client {
         writer: UnixStream,
         socket: PathBuf,
         cwd: Option<PathBuf>,
+        /// The chat was a private one, the last time that was known.
+        private: bool,
     },
     Own(Box<(Assistant, Session)>),
 }
+
+/// The service was updated while this program was still running, so the two no
+/// longer speak the same language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Updated;
+
+impl Updated {
+    pub fn is(error: &std::io::Error) -> bool {
+        error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<Updated>() || inner.is::<serde_json::Error>())
+    }
+}
+
+impl std::fmt::Display for Updated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("I was just updated, and this is still the version from before")
+    }
+}
+
+impl std::error::Error for Updated {}
+
+/// The service was restarted, and the private chat went with it. What was said
+/// next was meant for that chat, so it wasn't sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrivateOver;
+
+impl PrivateOver {
+    pub fn is(error: &std::io::Error) -> bool {
+        error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<PrivateOver>())
+    }
+}
+
+impl std::fmt::Display for PrivateOver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "I was restarted, so the private chat is gone. I didn't send what you just typed, \
+             because this is the usual chat again",
+        )
+    }
+}
+
+impl std::error::Error for PrivateOver {}
 
 #[derive(Debug)]
 pub struct Welcome {
@@ -32,6 +79,8 @@ pub struct Welcome {
     pub suggestions: Vec<String>,
     pub so_far: Vec<Said>,
     pub status: Status,
+    /// The version of the service.
+    pub version: String,
 }
 
 impl Client {
@@ -43,6 +92,7 @@ impl Client {
             writer: stream,
             socket: socket.to_path_buf(),
             cwd: cwd.clone(),
+            private: false,
         };
         client.send(&ToService::Hello { cwd })?;
         match client.receive()? {
@@ -51,13 +101,15 @@ impl Client {
                 suggestions,
                 so_far,
                 status,
+                version,
             } => Ok((
-                client,
+                client.in_private(status.private),
                 Welcome {
                     greeting,
                     suggestions,
                     so_far,
                     status,
+                    version,
                 },
             )),
             _ => Err(std::io::Error::other("the service gave an odd answer")),
@@ -84,6 +136,7 @@ impl Client {
             suggestions: assistant.suggestions(),
             so_far: assistant.so_far(crate::server::SHOWN_BEFORE),
             status: assistant.status(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
         };
         let session = Session::in_folder(cwd);
         Ok((Client::Own(Box::new((assistant, session))), welcome))
@@ -98,6 +151,7 @@ impl Client {
             writer: stream,
             socket: socket.to_path_buf(),
             cwd: None,
+            private: false,
         })
     }
 
@@ -173,7 +227,12 @@ impl Client {
         loop {
             match self.receive()? {
                 FromService::Progress(progress) => on_progress(progress),
-                FromService::Status(status) => now = status,
+                FromService::Status(status) => {
+                    now = status;
+                    if let Client::Service { private, .. } = self {
+                        *private = status.private;
+                    }
+                }
                 FromService::Reply(reply) => return Ok((*reply, now)),
                 FromService::Hello { .. } | FromService::Matches(_) | FromService::Going { .. } => {
                 }
@@ -181,19 +240,40 @@ impl Client {
         }
     }
 
+    fn in_private(mut self, is: bool) -> Self {
+        if let Client::Service { private, .. } = &mut self {
+            *private = is;
+        }
+        self
+    }
+
     /// Wait a few seconds for a service that is on its way back.
     fn reconnect(&mut self) -> std::io::Result<()> {
-        let Client::Service { socket, cwd, .. } = self else {
+        let Client::Service {
+            socket,
+            cwd,
+            private,
+            ..
+        } = self
+        else {
             return Ok(());
         };
-        let (socket, cwd) = (socket.clone(), cwd.clone());
+        let (socket, cwd, was_private) = (socket.clone(), cwd.clone(), *private);
         let mut last = std::io::Error::other("not connected");
         for _ in 0..50 {
             match Self::connect(&socket, cwd.clone()) {
-                Ok((client, _)) => {
-                    *self = client;
-                    return Ok(());
+                Ok((_, welcome)) if welcome.version != env!("CARGO_PKG_VERSION") => {
+                    return Err(std::io::Error::other(Updated));
                 }
+                Ok((client, welcome)) => {
+                    *self = client;
+                    return match was_private && !welcome.status.private {
+                        true => Err(std::io::Error::other(PrivateOver)),
+                        false => Ok(()),
+                    };
+                }
+                // Waiting longer doesn't make it speak the old language.
+                Err(e) if Updated::is(&e) => return Err(std::io::Error::other(Updated)),
                 Err(e) => last = e,
             }
             std::thread::sleep(Duration::from_millis(100));

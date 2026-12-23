@@ -32,7 +32,7 @@ use talkos_core::core::assistant::{Progress, Reply, Status};
 use talkos_core::core::keys::{self, Secret};
 use talkos_core::core::paths;
 use talkos_core::core::settings::AiMode;
-use talkos_service::client::{Client, Welcome};
+use talkos_service::client::{Client, PrivateOver, Updated, Welcome};
 use talkos_service::off_disk::no_crash_report;
 use words::{words, Piece, Words};
 
@@ -103,6 +103,9 @@ enum Message {
     Say(String),
     Progress(Progress),
     Answered(Result<(Box<Reply>, Status), String>),
+    /// The service is a newer version than this window. With what was said, if
+    /// that may be handed on.
+    Outdated(Option<String>),
     Key(keyboard::Key),
     /// Time has passed, and this is how far things are.
     Tick(Option<Going>, Option<Going>),
@@ -199,6 +202,33 @@ struct App {
     size: KeptSize,
 }
 
+/// What to say as soon as the window is there.
+const SAY_FIRST: &str = "TALKOS_SAY_FIRST";
+/// Set for a window that took the place of an older one, which only happens
+/// once in a row.
+const OPENED_AGAIN: &str = "TALKOS_OPENED_AGAIN";
+
+/// Become the version that is installed now. Returns when that isn't possible.
+fn open_again(words: Option<String>) {
+    use std::os::unix::process::CommandExt;
+    if std::env::var_os(OPENED_AGAIN).is_some() {
+        return;
+    }
+    let Ok(me) = std::env::current_exe() else {
+        return;
+    };
+    // An update puts a new file in this place, and the old one, which this
+    // process still runs, is called deleted.
+    let path = me.to_string_lossy();
+    let path = path.strip_suffix(" (deleted)").unwrap_or(&path);
+    toggle::make_room();
+    let error = std::process::Command::new(path)
+        .env(SAY_FIRST, words.unwrap_or_default())
+        .env(OPENED_AGAIN, "1")
+        .exec();
+    eprintln!("talkos-overlay: can't open the new version: {error}");
+}
+
 /// Written down when the window closes, however that happens.
 #[derive(Default)]
 struct KeptSize(Option<Size>);
@@ -277,8 +307,12 @@ impl App {
         let toggles = presses.map_or_else(Task::none, |presses| {
             Task::stream(presses).map(|()| Message::Close)
         });
+        // From the window before the update, which couldn't do it any more.
+        let early = std::env::var(SAY_FIRST).ok().filter(|w| !w.is_empty());
+        std::env::remove_var(SAY_FIRST);
         let app = Self {
             greeting: "One moment…".to_string(),
+            early,
             typing: Some(typing),
             waiting,
             ..Self::default()
@@ -475,6 +509,21 @@ impl App {
                 self.reply = Some(reply);
                 self.news = self.away > NEAR;
                 Task::batch([operation::focus(INPUT), copy])
+            }
+            Message::Outdated(words) => {
+                self.busy = false;
+                self.waiting.store(false, Ordering::Relaxed);
+                self.doing = None;
+                let said = words.is_some();
+                // Comes back only when that didn't work.
+                open_again(words);
+                self.reply = Some(Reply::sorry(match said {
+                    true => "I was just updated. Close me, open me again and say that once more.",
+                    false => {
+                        "I was just updated. Close me, open me again and hand that over once more."
+                    }
+                }));
+                Task::none()
             }
             Message::Pressed => {
                 let mut selection = self.selection.borrow_mut();
@@ -785,7 +834,9 @@ impl App {
             return Task::none();
         }
         self.said.push(words.clone());
-        self.send(words.clone(), move |client, progress| {
+        // An update ends a private chat, and its words don't go into another.
+        let again = (!self.status.private).then(|| words.clone());
+        self.send(words.clone(), again, move |client, progress| {
             client.say(&words, progress)
         })
     }
@@ -799,6 +850,7 @@ impl App {
         let secret = Secret::new(std::mem::take(&mut self.input));
         self.send(
             "••••••••".to_string(),
+            None,
             move |client, progress| client.secret(secret, progress),
         )
     }
@@ -806,6 +858,7 @@ impl App {
     fn send(
         &mut self,
         shown: String,
+        again: Option<String>,
         ask: impl FnOnce(&mut Client, &mut dyn FnMut(Progress)) -> std::io::Result<(Reply, Status)>
             + Send
             + 'static,
@@ -838,10 +891,20 @@ impl App {
             let mut client = client.lock().unwrap_or_else(|e| e.into_inner());
             let answer = ask(&mut client, &mut |progress| {
                 send(Message::Progress(progress))
-            })
-            .map(|(reply, status)| (Box::new(reply), status))
-            .map_err(|e| format!("I lost the connection: {e}. Close me and try again."));
-            send(Message::Answered(answer));
+            });
+            send(match answer {
+                Ok((reply, status)) => Message::Answered(Ok((Box::new(reply), status))),
+                Err(e) if Updated::is(&e) => Message::Outdated(again),
+                Err(e) if PrivateOver::is(&e) => {
+                    let reply = Reply::sorry(format!("{PrivateOver}."));
+                    Message::Answered(Ok((Box::new(reply), Status::default())))
+                }
+                Err(_) => Message::Answered(Err(
+                    "I lost the connection to the rest of me. Say it once more, or close me and \
+                     open me again."
+                        .to_string(),
+                )),
+            });
         });
         Task::batch([ask, self.show_newest()])
     }
