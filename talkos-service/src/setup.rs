@@ -25,6 +25,8 @@ const LOOK: &[(&str, &str, &str)] = &[
         "'prefer-dark'",
     ),
     ("org.gnome.desktop.interface", "enable-hot-corners", "false"),
+    // Since GNOME 50. Before that, the extension sees to it.
+    ("org.gnome.shell", "start-in-overview", "false"),
     ("org.gnome.desktop.background", "picture-options", "'none'"),
     ("org.gnome.desktop.background", "primary-color", "'#0e1116'"),
     ("org.gnome.desktop.screensaver", "picture-options", "'none'"),

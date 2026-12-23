@@ -9,7 +9,7 @@ yaru-theme-icon yaru-theme-sound xdg-desktop-portal-gnome xdg-user-dirs xwayland
 at-spi2-core dbus-user-session polkitd libnotify-bin mesa-vulkan-drivers libgl1-mesa-dri
 fonts-ubuntu fonts-noto-core fonts-noto-color-emoji fonts-dejavu-core
 # Network, sound, power
-network-manager wpasupplicant pipewire-audio wireplumber upower power-profiles-daemon bluez
+network-manager wpasupplicant pipewire-audio wireplumber rtkit upower power-profiles-daemon bluez
 # Apps
 nautilus ptyxis gnome-text-editor gnome-calculator gnome-clocks loupe papers
 epiphany-browser libreoffice-writer libreoffice-calc libreoffice-gtk3
