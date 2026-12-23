@@ -593,6 +593,10 @@ impl Assistant {
         if let Some(lesson) = self.learned.notice(text) {
             return self.learn(session, lesson);
         }
+        // Only the name of a program, like in a search box.
+        if let Some(app) = apps::only_a_name(text, &(self.parts.apps)()) {
+            return self.open(session, &app, progress);
+        }
         if let Some(answer) = self.canon_answer(text) {
             return Reply::say(answer);
         }
@@ -3629,7 +3633,8 @@ impl Assistant {
             return self.work_on(session, Job::new(text), progress);
         }
         // Talk changes nothing. A model that says it did is wrong every time.
-        if reply.ok && might_be_an_order(text) && says_it_acted(&reply.text) {
+        let short = text.split_whitespace().count() < 4;
+        if reply.ok && (short || might_be_an_order(text)) && says_it_acted(&reply.text) {
             self.log(
                 "WARN",
                 &format!("not true, not said: {}", shorten(&reply.text, 200)),

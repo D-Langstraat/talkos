@@ -300,14 +300,18 @@ fn opens_things_by_everyday_names() {
     assert!(reply.step_aside);
     assert!(s.pretended()[0].contains("firefox.desktop"));
 
+    // The name alone is enough, and asks no model.
+    assert_eq!(s.say("browser").text, "Opening Firefox.");
+    assert_eq!(s.questions_to_the_model(), 0);
+
     s.say("go to my downloads");
-    assert!(s.pretended()[1].contains("/Downloads"));
+    assert!(s.pretended()[2].contains("/Downloads"));
     s.say("open example.com");
-    assert!(s.pretended()[2].contains("https://example.com"));
+    assert!(s.pretended()[3].contains("https://example.com"));
 
     let reply = s.say("open photoshop");
     assert!(!reply.ok);
-    assert_eq!(s.pretended().len(), 3);
+    assert_eq!(s.pretended().len(), 4);
 }
 
 #[test]

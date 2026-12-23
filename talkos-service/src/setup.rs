@@ -102,7 +102,10 @@ impl Setup<'_> {
             Ok(()) => done.push(format!("{} opens TalkOS", spoken_key(key))),
             Err(e) => failed.push(e),
         }
-        match self.run("systemctl --user daemon-reload && systemctl --user enable --now talkosd") {
+        match self.run(
+            "systemctl --user daemon-reload && systemctl --user enable talkosd \
+             && systemctl --user restart talkosd",
+        ) {
             Ok(_) => done.push("TalkOS runs in the background and starts with you".to_string()),
             Err(e) => failed.push(e),
         }

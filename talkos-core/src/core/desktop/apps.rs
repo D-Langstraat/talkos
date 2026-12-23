@@ -66,6 +66,19 @@ const KINDS: &[(&str, &str)] = &[
     ("video player", "Player"),
 ];
 
+/// The program that someone means who says its name and nothing else.
+pub fn only_a_name(text: &str, installed: &[App]) -> Option<String> {
+    let said = text.trim().trim_end_matches(['.', '!']).to_lowercase();
+    let said = said.trim_end_matches(" please").trim_end_matches(',');
+    let name = ["the ", "a ", "my "]
+        .iter()
+        .find_map(|start| said.strip_prefix(start))
+        .unwrap_or(said);
+    let known = KINDS.iter().any(|(words, _)| *words == name)
+        || installed.iter().any(|app| app.name.to_lowercase() == name);
+    known.then(|| name.to_string())
+}
+
 /// Read every installed application.
 pub fn installed() -> Vec<App> {
     let mut folders =
@@ -326,6 +339,17 @@ pub(crate) mod tests {
     fn forgives_typos_in_longer_names() {
         assert_eq!(one("firefxo"), "Firefox");
         assert_eq!(one("calculater"), "Calculator");
+    }
+
+    #[test]
+    fn a_name_alone_means_the_program() {
+        let said = |text: &str| only_a_name(text, &sample());
+        assert_eq!(said("calculator").as_deref(), Some("calculator"));
+        assert_eq!(said("The browser, please").as_deref(), Some("browser"));
+        assert_eq!(said("Firefox").as_deref(), Some("firefox"));
+        assert_eq!(said("calculator?"), None);
+        assert_eq!(said("hello"), None);
+        assert_eq!(said("firefox is slow"), None);
     }
 
     #[test]
