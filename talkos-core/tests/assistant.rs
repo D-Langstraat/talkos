@@ -1509,4 +1509,7 @@ fn the_first_time_paco_asks_for_a_name_and_only_then() {
     let reply = s.say("2 + 2");
     assert_eq!(reply.text, "4");
     assert!(!s.say("sam").text.contains("Nice to meet you"));
+    drop(s);
+    let mut s = setup(&[]);
+    assert!(!s.say("calculator").text.contains("Nice to meet you"));
 }

@@ -298,14 +298,63 @@ impl Assistant {
                 .chars()
                 .all(|c| c.is_alphabetic() || c == ' ' || c == '-' || c == '\'');
         let other = [
-            "test", "testing", "nothing", "none", "skip", "later", "maybe", "why", "what", "who",
-            "ok", "okay", "cool", "nice", "here", "ready", "fine", "good", "lost", "new here",
+            "test",
+            "testing",
+            "nothing",
+            "none",
+            "skip",
+            "later",
+            "maybe",
+            "why",
+            "what",
+            "who",
+            "ok",
+            "okay",
+            "cool",
+            "nice",
+            "here",
+            "ready",
+            "fine",
+            "good",
+            "lost",
+            "new here",
+            "calculator",
+            "browser",
+            "internet",
+            "firefox",
+            "chrome",
+            "spotify",
+            "youtube",
+            "google",
+            "word",
+            "excel",
+            "email",
+            "mail",
+            "music",
+            "photos",
+            "pictures",
+            "camera",
+            "calendar",
+            "clock",
+            "notes",
+            "weather",
+            "games",
+            "terminal",
+            "settings",
+            "files",
         ];
         let means_more = understand(name).is_some()
             || everyday::understand(name).is_some()
             || other.contains(&name.to_lowercase().as_str())
             || crate::core::desktop::gnome::settings_page(&name.to_lowercase()).is_some()
-            || !matches!(apps::find(&(self.parts.apps)(), name), Found::Nothing);
+            || (self.parts.apps)().iter().any(|app| {
+                // Only an exact word: a name may well look like an app's.
+                app.name.eq_ignore_ascii_case(name)
+                    || app
+                        .name
+                        .split_whitespace()
+                        .any(|word| word.eq_ignore_ascii_case(name))
+            });
         (plain && !means_more).then(|| {
             // "sam" is Sam, "McKay" stays as typed.
             name.split_whitespace()
