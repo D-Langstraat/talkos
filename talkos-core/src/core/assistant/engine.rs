@@ -79,6 +79,15 @@ pub struct Session {
     pub(super) results: Vec<Evidence>,
 }
 
+impl Session {
+    pub fn in_folder(cwd: Option<PathBuf>) -> Self {
+        Self {
+            cwd,
+            ..Self::default()
+        }
+    }
+}
+
 /// Something that waits for a yes.
 pub(super) enum Pending {
     Plan(Plan),
@@ -205,11 +214,12 @@ impl Assistant {
             session.choices.clear();
             return self.answer(session, &picked, progress);
         }
-        if let Some(intent) = understand(text) {
-            return self.act(session, intent, progress);
-        }
+        // Something they told me beats a search: "where did I put the spare key".
         if let Some(answer) = self.learned.recall(text) {
             return Reply::say(answer);
+        }
+        if let Some(intent) = understand(text) {
+            return self.act(session, intent, progress);
         }
         if let Some(lesson) = notice(text) {
             return self.learn(session, lesson);

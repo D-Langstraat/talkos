@@ -1,0 +1,380 @@
+//! `talkos`: the Smart Terminal in any terminal.
+//!
+//! `talkos` alone starts a conversation; `talkos open firefox` says one thing.
+
+use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
+
+use talkos_core::core::assistant::brain::Source;
+use talkos_core::core::assistant::{Progress, Reply};
+use talkos_core::core::exec::journal::{Journal, Record};
+use talkos_core::core::exec::runner::{BashRunner, Outcome};
+use talkos_core::core::paths;
+use talkos_core::core::settings::Settings;
+use talkos_service::client::Client;
+use talkos_service::setup::{Setup, BASH_HOOK};
+
+const USAGE: &str = "\
+talkos                  talk to your computer
+talkos <what you want>  say one thing, like: talkos open my downloads
+talkos --setup          bind the quick key (add --minimal for the clean screen)
+talkos --remove         put the desktop back the way it was
+talkos --check          see what is working
+talkos --fresh          forget this computer's chats, facts and logs
+talkos --shell-hook     print the Bash code that lets TalkOS see failed commands";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = match words.as_slice() {
+        [] => converse(),
+        ["--help" | "-h"] => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        ["--version"] => {
+            println!("talkos {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        ["--setup", rest @ ..] => setup(rest.contains(&"--minimal")),
+        ["--remove"] => Setup {
+            runner: &BashRunner,
+        }
+        .remove(),
+        ["--check"] => check(),
+        ["--fresh", rest @ ..] => fresh(rest.contains(&"--yes")),
+        ["--shell-hook"] => {
+            print!("{BASH_HOOK}");
+            Ok(())
+        }
+        ["--failed", code, folder, command] => {
+            note_failure(code, folder, command);
+            Ok(())
+        }
+        [flag, ..] if flag.starts_with("--") => Err(format!("I don't know {flag}.\n{USAGE}")),
+        _ => say_once(&args.join(" ")),
+    };
+    if let Err(e) = result {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+}
+
+fn open() -> Result<(Client, talkos_service::client::Welcome), String> {
+    Client::open(&paths::socket_path(), std::env::current_dir().ok())
+}
+
+fn converse() -> Result<(), String> {
+    let (mut client, welcome) = open()?;
+    let screen = Screen::new();
+    println!("{}", screen.bold(&welcome.greeting));
+    println!(
+        "{}",
+        screen.dim(&format!("{} mode · say exit to leave", welcome.mode))
+    );
+    let input = std::io::stdin();
+    loop {
+        print!("{} ", screen.accent("›"));
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        match input.read_line(&mut line) {
+            Ok(0) | Err(_) => return Ok(()),
+            Ok(_) => {}
+        }
+        let text = line.trim();
+        if matches!(
+            text.to_lowercase().as_str(),
+            "exit" | "quit" | "bye" | "goodbye"
+        ) {
+            return Ok(());
+        }
+        if !text.is_empty() {
+            screen.converse(&mut client, text)?;
+        }
+    }
+}
+
+fn say_once(text: &str) -> Result<(), String> {
+    let (mut client, _) = open()?;
+    let screen = Screen::new();
+    let mut reply = screen.converse(&mut client, text)?;
+    // One question may need one answer; without a person there, none is given.
+    while reply.asks && std::io::stdin().is_terminal() {
+        print!("{} ", screen.accent("›"));
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        let answer = if line.trim().is_empty() {
+            "no"
+        } else {
+            line.trim()
+        };
+        reply = screen.converse(&mut client, answer)?;
+    }
+    if reply.ok {
+        Ok(())
+    } else {
+        std::process::exit(1);
+    }
+}
+
+/// Prints replies, with color only when a person is looking.
+struct Screen {
+    color: bool,
+}
+
+impl Screen {
+    fn new() -> Self {
+        let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+        Self { color }
+    }
+
+    fn paint(&self, code: &str, text: &str) -> String {
+        if self.color {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_string()
+        }
+    }
+
+    fn bold(&self, text: &str) -> String {
+        self.paint("1", text)
+    }
+
+    fn dim(&self, text: &str) -> String {
+        self.paint("2", text)
+    }
+
+    fn accent(&self, text: &str) -> String {
+        self.paint("36", text)
+    }
+
+    fn converse(&self, client: &mut Client, text: &str) -> Result<Reply, String> {
+        let mut streamed = String::new();
+        let mut doing = false;
+        let live = self.color;
+        let reply = client
+            .say(text, &mut |progress| {
+                if !live {
+                    return;
+                }
+                if doing {
+                    print!("\r\x1b[K");
+                    doing = false;
+                }
+                match progress {
+                    Progress::Doing(what) if streamed.is_empty() => {
+                        print!("{}", self.dim(&format!("{what}…")));
+                        doing = true;
+                    }
+                    Progress::Doing(_) => {}
+                    Progress::Text(piece) => {
+                        print!("{piece}");
+                        streamed.push_str(&piece);
+                    }
+                }
+                let _ = std::io::stdout().flush();
+            })
+            .map_err(|e| format!("I lost the connection to TalkOS: {e}"))?;
+        if doing {
+            print!("\r\x1b[K");
+        }
+        self.show(&reply, &streamed);
+        Ok(reply)
+    }
+
+    fn show(&self, reply: &Reply, streamed: &str) {
+        if streamed.trim() == reply.text.trim() && !streamed.is_empty() {
+            println!();
+        } else {
+            if !streamed.is_empty() {
+                println!();
+            }
+            println!("{}", reply.text);
+        }
+        if let Some(details) = &reply.details {
+            for line in details.lines() {
+                println!("  {}", self.dim(line));
+            }
+        }
+        // Yes and no need no list; anything else can be picked by number.
+        let yes_no = reply.asks && reply.choices.iter().any(|c| c.say == "yes");
+        if !yes_no {
+            for (i, choice) in reply.choices.iter().enumerate() {
+                println!("  {} {}", self.accent(&format!("{}.", i + 1)), choice.label);
+            }
+        }
+        let mut footer = Vec::new();
+        if !reply.evidence.is_empty() {
+            footer.push(format!("from {}", reply.evidence.join(", ")));
+        }
+        if reply.source != Source::BuiltIn {
+            let seconds = reply.took_ms as f64 / 1000.0;
+            footer.push(format!("{} · {seconds:.1}s", reply.source.label()));
+        }
+        if !footer.is_empty() {
+            println!("  {}", self.dim(&footer.join(" · ")));
+        }
+    }
+}
+
+fn setup(minimal: bool) -> Result<(), String> {
+    let settings = Settings::load()?;
+    if !Settings::path().exists() {
+        settings.save()?;
+    }
+    let (done, failed) = Setup {
+        runner: &BashRunner,
+    }
+    .install(&settings, minimal);
+    for line in done {
+        println!("✓ {line}");
+    }
+    for line in &failed {
+        println!("✗ {line}");
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err("Some of it needs a GNOME desktop to be running.".to_string())
+    }
+}
+
+/// Each part of TalkOS, and whether it is ready.
+fn check() -> Result<(), String> {
+    use std::os::unix::net::UnixStream;
+    let settings = Settings::load()?;
+    let show = |ok: bool, what: &str, note: &str| {
+        println!(
+            "{} {what}{}",
+            if ok { "✓" } else { "✗" },
+            if note.is_empty() {
+                String::new()
+            } else {
+                format!(": {note}")
+            }
+        );
+    };
+    let running = UnixStream::connect(paths::socket_path()).is_ok();
+    show(
+        running,
+        "service",
+        if running {
+            "running"
+        } else {
+            "not running; talkos works on its own meanwhile"
+        },
+    );
+
+    let ollama = talkos_llm_ollama::OllamaClient::from_settings(&settings.local);
+    match ollama.list_models() {
+        Ok(models) => {
+            show(true, "Ollama", "running");
+            for wanted in [&settings.local.model, &settings.local.embedding_model] {
+                let there = models
+                    .iter()
+                    .any(|m| m == wanted || m.starts_with(&format!("{wanted}:")));
+                let note = if there {
+                    "installed".to_string()
+                } else {
+                    format!("get it with: ollama pull {wanted}")
+                };
+                show(there, wanted, &note);
+            }
+        }
+        Err(_) => show(
+            false,
+            "Ollama",
+            "not running; everything but open conversation still works",
+        ),
+    }
+    let cloud = talkos_llm_cloud::CloudClient::from_settings(
+        &settings.cloud,
+        talkos_core::core::settings::cloud_key(),
+    );
+    show(true, "mode", &settings.ai.mode.to_string());
+    show(
+        true,
+        "cloud",
+        if cloud.is_some() {
+            "set up"
+        } else {
+            "not set up, and not needed"
+        },
+    );
+    let source = talkos_service::source_code();
+    show(
+        source.is_some(),
+        "own source code",
+        &source.map(|p| p.display().to_string()).unwrap_or_default(),
+    );
+    println!("  settings: {}", Settings::path().display());
+    println!("  data:     {}", paths::data_dir().display());
+    Ok(())
+}
+
+/// Start over, for a demo or a new owner. Settings and models stay.
+fn fresh(sure: bool) -> Result<(), String> {
+    let folder = paths::data_dir();
+    if !sure {
+        println!(
+            "This deletes TalkOS's chats, facts, logs and self-changes in {}.",
+            folder.display()
+        );
+        print!("Type fresh to go on: ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+        if line.trim() != "fresh" {
+            println!("Okay, I left everything alone.");
+            return Ok(());
+        }
+    }
+    let service = |verb: &str| {
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", verb, "talkosd.service"])
+            .stderr(std::process::Stdio::null())
+            .status();
+    };
+    service("stop");
+    // Only what TalkOS made. The saved desktop settings are still needed.
+    for name in [
+        "memory.db",
+        "memory.db-wal",
+        "memory.db-shm",
+        "files.db",
+        "files.db-wal",
+        "files.db-shm",
+        "semantic_index",
+        "logs",
+        "history",
+        "self",
+    ] {
+        let path = folder.join(name);
+        let removed = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if let Err(e) = removed.or_else(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => Ok(()),
+            _ => Err(e),
+        }) {
+            return Err(format!("I couldn't remove {}: {e}", path.display()));
+        }
+    }
+    service("start");
+    println!("All clean.");
+    Ok(())
+}
+
+fn note_failure(code: &str, folder: &str, command: &str) {
+    let outcome = Outcome {
+        exit_code: code.parse().ok(),
+        ..Outcome::default()
+    };
+    let folder = PathBuf::from(folder);
+    Journal::default().append(&Record::new(command.trim(), &folder, &outcome));
+}

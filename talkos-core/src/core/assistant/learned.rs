@@ -434,7 +434,8 @@ fn key_words(text: &str) -> Vec<String> {
         "what", "whats", "when", "whens", "where", "wheres", "who", "whos", "which", "how", "that",
         "this", "s", "m", "re", "tell", "remind", "about", "again", "know", "remember", "with",
         "from", "there", "again", "please", "go", "said", "am", "will", "have", "has", "had",
-        "can", "by", "so", "as", "day", "date", "time",
+        "can", "by", "so", "as", "day", "date", "time", "say", "tells", "told", "put", "keep",
+        "kept", "find", "get", "got", "ever", "think", "need",
     ];
     // Different words for the same question.
     const SAME: &[(&str, &str)] = &[

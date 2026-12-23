@@ -25,7 +25,9 @@ resolver = "2"
 members = [
     "talkos-core",
     "talkos-shell",
+    "talkos-service",
     "llm/ollama",
+    "llm/cloud",
 ]
 
 # ----------------------------------------------------------------------------

@@ -1,0 +1,104 @@
+//! Talking to the assistant from a terminal or a window.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use talkos_core::core::assistant::{Assistant, Progress, Reply, Session};
+use talkos_core::core::settings::AiMode;
+
+use crate::protocol::{FromService, ToService};
+
+/// A line to the assistant: the running service, or one of our own when the
+/// service isn't there.
+pub enum Client {
+    Service {
+        reader: BufReader<UnixStream>,
+        writer: UnixStream,
+    },
+    Own(Box<(Assistant, Session)>),
+}
+
+pub struct Welcome {
+    pub greeting: String,
+    pub mode: AiMode,
+}
+
+impl Client {
+    /// Connect to the service at `socket`.
+    pub fn connect(socket: &Path, cwd: Option<PathBuf>) -> std::io::Result<(Self, Welcome)> {
+        let stream = UnixStream::connect(socket)?;
+        let mut client = Client::Service {
+            reader: BufReader::new(stream.try_clone()?),
+            writer: stream,
+        };
+        client.send(&ToService::Hello { cwd })?;
+        match client.receive()? {
+            FromService::Hello { greeting, mode } => Ok((client, Welcome { greeting, mode })),
+            _ => Err(std::io::Error::other("the service gave an odd answer")),
+        }
+    }
+
+    /// Connect to the service, waiting a moment for it to come up, and fall
+    /// back to an assistant inside this process.
+    pub fn open(socket: &Path, cwd: Option<PathBuf>) -> Result<(Self, Welcome), String> {
+        for attempt in 0..4 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            if let Ok(connected) = Self::connect(socket, cwd.clone()) {
+                return Ok(connected);
+            }
+            if !socket.exists() {
+                break;
+            }
+        }
+        let assistant = crate::assistant()?;
+        let welcome = Welcome {
+            greeting: assistant.greeting(),
+            mode: assistant.mode(),
+        };
+        let session = Session::in_folder(cwd);
+        Ok((Client::Own(Box::new((assistant, session))), welcome))
+    }
+
+    pub fn say(
+        &mut self,
+        text: &str,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> std::io::Result<Reply> {
+        if let Client::Own(own) = self {
+            let (assistant, session) = own.as_mut();
+            return Ok(assistant.handle(session, text, on_progress));
+        }
+        self.send(&ToService::Say(text.to_string()))?;
+        loop {
+            match self.receive()? {
+                FromService::Progress(progress) => on_progress(progress),
+                FromService::Reply(reply) => return Ok(*reply),
+                FromService::Hello { .. } => {}
+            }
+        }
+    }
+
+    fn send(&mut self, message: &ToService) -> std::io::Result<()> {
+        let Client::Service { writer, .. } = self else {
+            return Ok(());
+        };
+        let mut line = serde_json::to_string(message)?;
+        line.push('\n');
+        writer.write_all(line.as_bytes())
+    }
+
+    fn receive(&mut self) -> std::io::Result<FromService> {
+        let Client::Service { reader, .. } = self else {
+            return Err(std::io::Error::other("not connected"));
+        };
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(serde_json::from_str(&line)?)
+    }
+}

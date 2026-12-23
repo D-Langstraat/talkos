@@ -64,6 +64,20 @@ fn set(schema: &str, key: &str, value: &str) -> String {
     format!("gsettings set {schema} {key} {}", quote(value))
 }
 
+impl Gnome {
+    /// Take our shortcut away again, leaving the user's own in place.
+    pub fn remove_hotkey_commands(&self) -> Vec<String> {
+        vec![
+            format!(
+                "list=$(gsettings get {MEDIA_KEYS} custom-keybindings); \
+                 list=$(printf %s \"$list\" | sed \"s|, '{SHORTCUT}'||; s|'{SHORTCUT}', ||; s|'{SHORTCUT}'||\"); \
+                 gsettings set {MEDIA_KEYS} custom-keybindings \"$list\""
+            ),
+            format!("gsettings reset-recursively {MEDIA_KEYS}.custom-keybinding:{SHORTCUT}"),
+        ]
+    }
+}
+
 impl Desktop for Gnome {
     fn name(&self) -> &'static str {
         "GNOME"

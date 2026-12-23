@@ -1892,6 +1892,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "talkos-llm-cloud"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde_json",
+ "talkos-core",
+]
+
+[[package]]
 name = "talkos-llm-ollama"
 version = "0.1.0"
 dependencies = [
@@ -1899,6 +1908,19 @@ dependencies = [
  "serde",
  "serde_json",
  "talkos-core",
+]
+
+[[package]]
+name = "talkos-service"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "talkos-core",
+ "talkos-llm-cloud",
+ "talkos-llm-ollama",
+ "tempfile",
 ]
 
 [[package]]

@@ -1,0 +1,73 @@
+//! The TalkOS service: one assistant for the whole desktop, and the ways to
+//! talk to it.
+
+pub mod client;
+pub mod protocol;
+pub mod server;
+pub mod setup;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use talkos_core::core::assistant::gate::{CloudModel, Gate};
+use talkos_core::core::assistant::{Assistant, Parts};
+use talkos_core::core::capture::RuntimeLogCapture;
+use talkos_core::core::desktop::{self, apps};
+use talkos_core::core::exec::journal::Journal;
+use talkos_core::core::exec::runner::BashRunner;
+use talkos_core::core::files::index::FileIndex;
+use talkos_core::core::memory::MemoryCache;
+use talkos_core::core::paths;
+use talkos_core::core::semantic_search::meaning::Embedder;
+use talkos_core::core::settings::{cloud_key, Settings};
+use talkos_llm_cloud::CloudClient;
+use talkos_llm_ollama::{OllamaClient, OllamaEmbedder};
+
+/// Where the package puts a copy of the source, for TalkOS to read itself.
+const INSTALLED_SOURCE: &str = "/usr/share/talkos/source";
+
+/// TalkOS's own source on this computer.
+pub fn source_code() -> Option<PathBuf> {
+    let named = std::env::var_os("TALKOS_REPO_ROOT").map(PathBuf::from);
+    [
+        // The copy with its own changes, once there is one.
+        Some(paths::data_dir().join("self/source")),
+        named,
+        Some(PathBuf::from(INSTALLED_SOURCE)),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|folder| folder.join("Cargo.toml").is_file())
+}
+
+/// Put the real assistant together: real commands, real files, real models.
+pub fn assistant() -> Result<Assistant, String> {
+    paths::create_private_dir(&paths::data_dir())
+        .map_err(|e| format!("cannot use {}: {e}", paths::data_dir().display()))?;
+    let settings = Settings::load()?;
+    let source = source_code();
+    if let Some(folder) = &source {
+        // The code index resolves paths against this. Set before any thread
+        // that reads the environment exists.
+        std::env::set_var("TALKOS_REPO_ROOT", folder);
+    }
+    let cloud = CloudClient::from_settings(&settings.cloud, cloud_key())
+        .map(|client| Arc::new(client) as Arc<dyn CloudModel>);
+    let embedder = OllamaEmbedder::from_settings(&settings.local)
+        .map(|model| Arc::new(model) as Arc<dyn Embedder>);
+    let local = Arc::new(OllamaClient::from_settings(&settings.local));
+    let parts = Parts {
+        home: paths::home_dir(),
+        runner: Arc::new(BashRunner),
+        desktop: desktop::detect(),
+        apps: Box::new(apps::installed),
+        memory: MemoryCache::new().map_err(|e| e.to_string())?,
+        journal: Journal::default(),
+        gate: Gate::default(),
+        files: FileIndex::open_default().ok(),
+        embedder,
+        source_code: source,
+        log: RuntimeLogCapture::new(),
+    };
+    Ok(Assistant::new(settings, parts).with_models(Some(local), cloud))
+}

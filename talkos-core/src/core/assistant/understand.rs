@@ -1257,10 +1257,14 @@ fn looks_like_a_command(text: &str) -> bool {
         || text.contains(" | ")
         || text.contains(" && ")
         || text.contains(" > ");
+    // "cat notes/plan.txt" is a command; "cat pictures" is not.
+    let names_file = second.is_some_and(|w| w.contains('/') || has_extension(w));
     match first {
         // Also a word people start sentences with.
         "free" | "snap" | "node" | "echo" | "cat" | "talkos" | "python" | "ping" => {
-            symbols || (second.is_none() && first != "talkos" && first != "cat" && first != "snap")
+            symbols
+                || names_file
+                || (second.is_none() && first != "talkos" && first != "cat" && first != "snap")
         }
         "find" | "make" | "sort" | "head" | "tail" | "kill" | "test" | "time" => symbols,
         _ => PROGRAMS.contains(&first),
@@ -2157,8 +2161,10 @@ mod tests {
 
     #[test]
     fn commands_can_still_be_typed() {
+        assert!(!matches!(u("cat pictures"), Some(Intent::Command(_))));
         for text in [
             "ls -la",
+            "cat Documents/plan.txt",
             "git status",
             "./run.sh",
             "sudo apt update",
