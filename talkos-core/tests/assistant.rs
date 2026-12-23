@@ -805,6 +805,61 @@ fn an_order_is_never_answered_with_a_promise() {
 }
 
 #[test]
+fn the_window_and_the_dock_share_the_screen() {
+    let mut s = setup(&[]);
+    for (name, value) in [
+        ("gnome.shell.extensions.dash-to-dock manualhide", "false"),
+        ("gnome.shell.extensions.dash-to-dock dock-fixed", "true"),
+        (
+            "gnome.shell.extensions.dash-to-dock dock-position",
+            "'LEFT'",
+        ),
+        ("talkos.desktop window-place", "'free'"),
+        ("talkos.desktop window-above", "true"),
+        ("talkos.desktop window-rect", "(51, 31, 1078, 720)"),
+    ] {
+        s.setting(&format!("org.{name}"), value);
+    }
+    let side = "org.gnome.shell.extensions.dash-to-dock dock-position";
+    let hidden = "org.gnome.shell.extensions.dash-to-dock manualhide";
+    let placed = |s: &Setup| {
+        let ran = s.runner.pretended.lock().unwrap();
+        let last = ran.iter().rev().find(|c| c.contains("Desktop.Place"));
+        last.and_then(|c| c.rsplit(' ').next().map(String::from))
+            .unwrap_or_default()
+    };
+    for (said, terminal, dock) in [
+        ("terminal on top, bar at the bottom", "top", "'BOTTOM'"),
+        ("put it along the bar", "bottom", "'BOTTOM'"),
+        ("smart terminal opposite the bar", "top", "'BOTTOM'"),
+        (
+            "half smart terminal half desktop with the ubuntu bar at the bottom",
+            "top",
+            "'BOTTOM'",
+        ),
+        (
+            "smart terminal on the bottom half and the dock on the right",
+            "bottom",
+            "'RIGHT'",
+        ),
+        ("smart terminal right along the bar", "right", "'RIGHT'"),
+        ("put the terminal opposite the dock", "left", "'RIGHT'"),
+    ] {
+        let reply = s.say(said);
+        assert!(reply.ok, "{said}: {reply:?}");
+        assert_eq!(placed(&s), terminal, "{said}: {reply:?}");
+        assert_eq!((s.now(side), s.now(hidden)), (dock.into(), "false".into()));
+    }
+    let reply = s.say("no bar");
+    assert_eq!(s.now(hidden), "true", "{reply:?}");
+    s.say("undo that");
+    assert_eq!(s.now(hidden), "false");
+    // Undo puts the window back too, to where it was loose.
+    s.say("undo that");
+    assert_eq!(placed(&s), "free");
+}
+
+#[test]
 fn the_desktop_is_put_together_piece_by_piece() {
     const DOCK: &str = "org.gnome.shell.extensions.dash-to-dock";
     let mut s = setup(&[]);

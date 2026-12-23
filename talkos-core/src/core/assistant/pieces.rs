@@ -175,8 +175,10 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     if asks.contains(&words[0]) {
         return None;
     }
+    // Just "the bar" is the one with the apps, unless it is at the top.
+    let some_bar = has(&["bar", "bars"]) && !has(&["top", "topbar", "panel", "icons", "clock"]);
     let piece = match (
-        has(&["dock", "taskbar", "launcher", "sidebar"]),
+        has(&["dock", "taskbar", "launcher", "sidebar"]) || some_bar,
         has(&["topbar", "panel"]),
         has(&["icons"]),
         has(&["clock"]),
@@ -188,6 +190,10 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         _ => return None,
     };
     const PLACES: &[&str] = &["left", "right", "bottom", "top"];
+    // "Put it along the bar" is about my own window.
+    if has(&["along"]) && !has(PLACES) {
+        return None;
+    }
     const HIDES: &[&str] = &[
         "hide", "remove", "lose", "no", "disable", "without", "kill", "delete", "close",
     ];

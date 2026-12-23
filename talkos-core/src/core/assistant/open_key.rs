@@ -14,6 +14,8 @@ pub(super) enum Wish {
     Which,
     /// Whether Super alone opens TalkOS. Otherwise it is Ubuntu's.
     Super(bool),
+    /// Whether Super and Tab show all windows. Otherwise they switch apps.
+    SuperTab(bool),
 }
 
 pub(super) fn understand(text: &str) -> Option<Wish> {
@@ -39,6 +41,24 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
             *word == "super" && ["key", "back", "to", "should", "opens", "button"].contains(&next)
         });
     let asks = has(&["what", "what's", "whats", "which", "how"]);
+    let tab = has(&["tab"]) && (has(&["super", "windows", "win"]) || low.contains("super tab"));
+    if tab && !has(&["browser", "firefox", "alt"]) {
+        if asks {
+            return Some(Wish::Which);
+        }
+        if has(&[
+            "switch", "switches", "apps", "ubuntu", "ubuntu's", "back", "stop", "don't", "dont",
+            "normal", "flip", "flips", "off", "original",
+        ]) {
+            return Some(Wish::SuperTab(false));
+        }
+        return has(&["all", "overview", "windows", "show", "shows", "on"])
+            .then_some(Wish::SuperTab(true));
+    }
+    // "What do the keys do?"
+    if asks && (low.ends_with("keys do") || (has(&["keys", "shortcuts"]) && words.len() <= 5)) {
+        return Some(Wish::Which);
+    }
     let opens = has(&[
         "open", "opens", "start", "starts", "bring", "brings", "show", "shows", "get", "call",
         "launch", "use", "for",
@@ -84,45 +104,62 @@ impl Assistant {
     pub(super) fn open_key(&mut self, wish: Wish) -> Reply {
         match wish {
             Wish::Which => {
-                let ours = self.super_is_ours();
                 let reply = Reply::say(self.keys_in_words()).for_anyone();
-                match ours {
+                let reply = match self.key_is_ours("super-key") {
                     true => reply.choice("Give Super back to Ubuntu", "give super back to ubuntu"),
                     false => {
                         reply.choice("Let Super open you too", "use the super key to open you")
                     }
+                };
+                match self.key_is_ours("super-tab") {
+                    true => {
+                        reply.choice("Let Super and Tab switch apps", "let super tab switch apps")
+                    }
+                    false => reply.choice(
+                        "Let Super and Tab show all windows",
+                        "super tab shows all windows",
+                    ),
                 }
             }
-            Wish::Super(on) => {
-                let command = |on: bool| format!("gsettings set org.talkos.desktop super-key {on}");
-                let before = self.super_is_ours();
+            Wish::Super(on) | Wish::SuperTab(on) => {
+                let key = match wish {
+                    Wish::Super(_) => "super-key",
+                    _ => "super-tab",
+                };
+                let command = |on: bool| format!("gsettings set org.talkos.desktop {key} {on}");
+                let before = self.key_is_ours(key);
                 let outcome = self.run_quietly(&command(on));
                 if !outcome.success() {
                     return Reply::sorry("The key didn't change.").details(outcome.stderr);
                 }
                 let says = self.keys_in_words();
-                let about = "the key that opens me".to_string();
+                let about = "the keys".to_string();
                 self.remember_change(&says, about, Vec::new(), vec![command(before)])
             }
         }
     }
 
-    fn super_is_ours(&self) -> bool {
-        let now = self.run_quietly("gsettings get org.talkos.desktop super-key");
+    fn key_is_ours(&self, key: &str) -> bool {
+        let now = self.look_up(&format!("gsettings get org.talkos.desktop {key}"));
         now.stdout.trim() == "true"
     }
 
     /// Which keys open this window, as things are now.
     pub(super) fn keys_in_words(&self) -> String {
         let key = spoken_key(&self.settings.desktop.hotkey);
-        if self.super_is_ours() {
-            format!(
-                "A tap of Super, the Windows key, opens me, and so does {key}. Two quick taps \
-                 show all your windows."
-            )
-        } else {
-            format!("{key} opens me. Super is the Windows key, and alone it's Ubuntu's.")
-        }
+        let opens = match self.key_is_ours("super-key") {
+            true => {
+                format!("A tap of Super, the Windows key, opens me, and so does {key}.")
+            }
+            false => {
+                format!("{key} opens me. Super is the Windows key, and alone it's Ubuntu's.")
+            }
+        };
+        let tab = match self.key_is_ours("super-tab") {
+            true => "Super and Tab show all your windows, with the search for apps.",
+            false => "Super and Tab switch between apps.",
+        };
+        format!("{opens} {tab} Alt and Tab switch between windows.")
     }
 }
 
@@ -138,6 +175,9 @@ mod tests {
             "what's the shortcut to open talkos",
             "how do i open you",
             "what is the action key",
+            "what do the keys do?",
+            "what is win key tab do",
+            "what does super tab do",
         ] {
             assert_eq!(understand(text), Some(Wish::Which), "{text}");
         }
@@ -158,7 +198,16 @@ mod tests {
         ] {
             assert_eq!(understand(text), Some(Wish::Super(false)), "{text}");
         }
+        for (text, on) in [
+            ("let super tab switch apps", false),
+            ("make windows key tab switch between apps again", false),
+            ("super tab shows all windows", true),
+            ("make super tab show the overview", true),
+        ] {
+            assert_eq!(understand(text), Some(Wish::SuperTab(on)), "{text}");
+        }
         for text in [
+            "open a new tab in firefox",
             "make the super mario folder",
             "how do i open a file",
             "what is the super key",

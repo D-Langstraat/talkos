@@ -973,9 +973,9 @@ impl OsCanon {
         self.add_how(
             "how do i open talkos",
             "A tap of Super, the Windows key, opens this window from anywhere, and so do \
-             Super and Space together. Escape hides it. Two quick taps of Super, or \
-             \"show my windows\", show Ubuntu's overview. \"Give Super back to Ubuntu\" \
-             does that. Everything also works in a terminal: type talkos and what you \
+             Super and Space together. Escape hides it. Super and Tab, or \"show my \
+             windows\", show all windows in Ubuntu's overview. \"Give Super back to \
+             Ubuntu\" does that. Everything also works in a terminal: type talkos and what you \
              want.",
             "open key keys keyboard shortcut window start super windows button hide \
              close desktop",

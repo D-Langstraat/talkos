@@ -6,6 +6,7 @@
 // is put back in disable(). If TalkOS doesn't open, the usual overview does,
 // so Super never does nothing.
 
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GnomeDesktop from 'gi://GnomeDesktop';
@@ -17,8 +18,6 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-// Two taps of Super within this many microseconds are one wish: the overview.
-const DOUBLE_TAP = 450000;
 const PROGRAM = '/usr/bin/talkos-overlay';
 
 // Open windows, for "switch to the browser" and "close the calculator". There
@@ -60,6 +59,7 @@ export default class TalkosDesktop extends Extension {
         this._settings = this.getSettings();
         this._startWithoutOverview();
         this._takeSuper();
+        this._takeSuperTab();
         this._screen();
         this._offerWindows();
         this._placeOurs();
@@ -71,6 +71,7 @@ export default class TalkosDesktop extends Extension {
         Main.overview.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
         this._super(false);
+        this._superTab(false);
         this._topBar(true);
         this._clock?.destroy();
         this._clock = null;
@@ -83,7 +84,6 @@ export default class TalkosDesktop extends Extension {
         GLib.unlink(KEY_FILE);
         this._key = null;
         this._places = null;
-        this._opening = null;
         this._settings = null;
     }
 
@@ -115,17 +115,33 @@ export default class TalkosDesktop extends Extension {
         this._superIsOurs = ours;
     }
 
-    _openTalkos() {
-        // TalkOS opens at the first tap, so nobody waits for a second one.
-        const now = GLib.get_monotonic_time();
-        const second = now - (this._tapped ?? 0) < DOUBLE_TAP;
-        this._tapped = second ? 0 : now;
-        if (second) {
-            this._opening?.force_exit();
-            this._ours()?.delete(global.get_current_time());
-            Main.overview.show();
+    // Super and Tab show all windows, the way they do on Windows. The switchers
+    // stay loaded, for Alt and Tab and for whoever gave them other keys.
+    _takeSuperTab() {
+        const apply = () => this._superTab(this._settings.get_boolean('super-tab'));
+        this._settings.connectObject('changed::super-tab', apply, this);
+        apply();
+    }
+
+    _superTab(ours) {
+        if (ours === !!this._superTabIsOurs)
             return;
-        }
+        const usual = Main.wm._startSwitcher.bind(Main.wm);
+        const withSuper = Clutter.ModifierType.MOD4_MASK | Clutter.ModifierType.SUPER_MASK;
+        const handler = !ours ? usual : (display, window, event, binding) => {
+            if (binding.get_mask() & withSuper)
+                Main.overview.toggle();
+            else if (!Main.overview.visible)
+                usual(display, window, event, binding);
+        };
+        const modes = ours ? Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW
+            : Shell.ActionMode.NORMAL;
+        for (const name of ['switch-applications', 'switch-applications-backward'])
+            Main.wm.setCustomKeybindingHandler(name, modes, handler);
+        this._superTabIsOurs = ours;
+    }
+
+    _openTalkos() {
         // A window that is open and can't be typed in right now comes here.
         if (this._toFront())
             return;
@@ -136,14 +152,10 @@ export default class TalkosDesktop extends Extension {
             launcher.setenv('XDG_ACTIVATION_TOKEN',
                 context.get_startup_notify_id(null, []) ?? '', true);
             const process = launcher.spawnv([PROGRAM]);
-            this._opening = process;
             process.wait_check_async(null, (_, result) => {
-                const stopped = process.get_if_signaled();
                 try {
                     process.wait_check_finish(result);
                 } catch (e) {
-                    if (stopped)
-                        return;
                     logError(e, 'TalkOS did not open');
                     Main.overview.show();
                 }
@@ -329,6 +341,13 @@ export default class TalkosDesktop extends Extension {
             this._settings.set_string('window-place', 'free');
             this._keepRect(window);
         }, this);
+        // The dock moved, came or went, or the screen changed. The window
+        // shares what is left with everything else.
+        global.display.connectObject('workareas-changed', () => {
+            const window = this._ours();
+            if (window && !window.minimized && !window.fullscreen && !isMaximized(window))
+                this._stayClear(window);
+        }, this);
     }
 
     // From behind other windows, from another workspace or out of the
@@ -352,6 +371,19 @@ export default class TalkosDesktop extends Extension {
             new GLib.Variant('(iiii)', [x, y, width, height]));
     }
 
+    _stayClear(window) {
+        if (this._settings.get_string('window-place') !== 'free') {
+            this._applyPlace(window);
+            return;
+        }
+        const area = window.get_work_area_current_monitor();
+        const now = window.get_frame_rect();
+        const to = inside(area, now);
+        if (to.x !== now.x || to.y !== now.y ||
+            to.width !== now.width || to.height !== now.height)
+            window.move_resize_frame(false, to.x, to.y, to.width, to.height);
+    }
+
     _applyPlace(window) {
         if (this._settings.get_boolean('window-above'))
             window.make_above();
@@ -364,16 +396,14 @@ export default class TalkosDesktop extends Extension {
             if (width < 100 || height < 100)
                 return;
             // A screen may be smaller now, or gone.
-            const w = Math.min(width, area.width);
-            const h = Math.min(height, area.height);
-            window.move_resize_frame(true,
-                Math.min(Math.max(x, area.x), area.x + area.width - w),
-                Math.min(Math.max(y, area.y), area.y + area.height - h), w, h);
+            const to = inside(area, {x, y, width, height});
+            window.move_resize_frame(true, to.x, to.y, to.width, to.height);
             return;
         }
+        // Half of what the dock and the top bar leave free.
         const wide = place === 'top' || place === 'bottom';
-        const width = wide ? area.width : Math.round(area.width * 0.4);
-        const height = wide ? Math.round(area.height * 0.45) : area.height;
+        const width = wide ? area.width : Math.round(area.width / 2);
+        const height = wide ? Math.round(area.height / 2) : area.height;
         window.move_resize_frame(true,
             place === 'right' ? area.x + area.width - width : area.x,
             place === 'bottom' ? area.y + area.height - height : area.y,
@@ -456,6 +486,17 @@ export default class TalkosDesktop extends Extension {
         }
         return true;
     }
+}
+
+function inside(area, {x, y, width, height}) {
+    const w = Math.min(width, area.width);
+    const h = Math.min(height, area.height);
+    return {
+        x: Math.min(Math.max(x, area.x), area.x + area.width - w),
+        y: Math.min(Math.max(y, area.y), area.y + area.height - h),
+        width: w,
+        height: h,
+    };
 }
 
 function isOurs(window) {

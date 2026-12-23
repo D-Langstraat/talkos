@@ -56,6 +56,8 @@ fn parts(text: &str, only_then: bool) -> Option<Vec<String>> {
         let joins = match low.as_str() {
             "then" | "afterwards" => true,
             "and" | "&" | "also" | "plus" => !only_then,
+            // "Terminal on the top half with the bar at the bottom."
+            "with" => !only_then && text.split_whitespace().any(|w| w.starts_with("bar")),
             _ => false,
         };
         let ends = word.ends_with([';', '.', '!']) || (!only_then && word.ends_with(','));

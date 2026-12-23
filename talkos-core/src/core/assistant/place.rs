@@ -6,6 +6,7 @@
 use super::engine::Assistant;
 use super::reply::Reply;
 use super::windows::call;
+use crate::core::desktop::pieces::{self, Side};
 
 /// What the window should do. The words are what the extension knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,6 +16,10 @@ pub(super) enum Place {
     /// Only asks what there is.
     Options,
     To(&'static str),
+    /// Against the same edge as the dock, right beside it.
+    AlongTheDock,
+    /// On the other side of the screen.
+    OppositeTheDock,
 }
 
 pub(super) fn understand(text: &str) -> Option<Place> {
@@ -66,6 +71,9 @@ pub(super) fn understand(text: &str) -> Option<Place> {
         | "never on top" => return Some(Place::To("not-above")),
         _ => {}
     }
+    if let Some(place) = beside_the_dock(&words) {
+        return Some(place);
+    }
     // Its own window, by any of its names. Another app has a name of its own.
     let own = |rest: &[&str]| {
         rest.iter().all(|w| {
@@ -88,6 +96,26 @@ pub(super) fn understand(text: &str) -> Option<Place> {
         "middle" | "center" | "centre" => Some("middle"),
         _ => None,
     };
+    // "Smart terminal on the top half", and "half terminal, half desktop",
+    // which is the upper half as long as nobody says otherwise.
+    let bare: Vec<&str> = words
+        .iter()
+        .map(|w| w.trim_matches(','))
+        .filter(|w| !["on", "in", "side", "edge", "half", "and", "desktop", "with"].contains(w))
+        .collect();
+    let calls_itself = bare
+        .iter()
+        .any(|w| ["terminal", "talkos", "yourself", "paco"].contains(w));
+    if calls_itself && own(&bare[..1]) {
+        let halves = words.iter().filter(|w| **w == "half").count();
+        let sides: Vec<&str> = bare.iter().copied().filter_map(side).collect();
+        let others: Vec<&str> = bare.iter().copied().filter(|w| side(w).is_none()).collect();
+        match sides.as_slice() {
+            [one] if own(&others) => return Some(Place::To(one)),
+            [] if halves == 2 && own(&others) => return Some(Place::To("top")),
+            _ => {}
+        }
+    }
     let (first, rest) = words.split_first()?;
     match *first {
         "snap" | "dock" | "move" | "go" | "put" | "stick" | "place" | "sit" => {
@@ -129,6 +157,30 @@ pub(super) fn understand(text: &str) -> Option<Place> {
     }
 }
 
+/// "Put it along the bar", "smart terminal opposite the bar".
+fn beside_the_dock(words: &[&str]) -> Option<Place> {
+    if !words.iter().any(|w| ["bar", "dock", "taskbar"].contains(w))
+        || words.iter().any(|w| ["top", "bottom", "left"].contains(w))
+    {
+        return None;
+    }
+    let mut place = None;
+    for word in words {
+        match *word {
+            "opposite" | "across" | "away" | "other" => place = Some(Place::OppositeTheDock),
+            "along" | "alongside" | "beside" | "next" | "against" | "near" => {
+                place = place.or(Some(Place::AlongTheDock));
+            }
+            "put" | "snap" | "move" | "place" | "stick" | "dock" | "sit" | "go" | "bar"
+            | "taskbar" | "task" | "ubuntu" | "smart" | "terminal" | "talkos" | "yourself"
+            | "window" | "this" | "your" | "paco" | "from" | "side" | "right" | "on" | "screen"
+            | "half" | "with" | "and" | "i" | "want" => {}
+            _ => return None,
+        }
+    }
+    place
+}
+
 impl Assistant {
     pub(super) fn place(&mut self, place: Place) -> Reply {
         let how = match place {
@@ -153,7 +205,28 @@ impl Assistant {
                 }
             }
             Place::To(how) => how,
+            Place::AlongTheDock | Place::OppositeTheDock => {
+                let along = place == Place::AlongTheDock;
+                match (pieces::now(&|c| self.look_up(c)).dock, along) {
+                    (Some((true, Side::Bottom)), true) => "bottom",
+                    (Some((true, Side::Left)), true) | (Some((true, Side::Right)), false) => "left",
+                    (Some((true, Side::Right)), true) | (Some((true, Side::Left)), false) => {
+                        "right"
+                    }
+                    (Some((true, _)), _) => "top",
+                    _ => {
+                        return Reply::say("The dock is out of sight, so pick a side yourself.")
+                            .choice("Top", "snap to the top")
+                            .choice("Bottom", "snap to the bottom")
+                            .choice("Left", "snap to the left")
+                            .choice("Right", "snap to the right")
+                    }
+                }
+            }
         };
+        let was = self.look_up("gsettings get org.talkos.desktop window-place");
+        let above = self.look_up("gsettings get org.talkos.desktop window-above");
+        let rect = self.look_up("gsettings get org.talkos.desktop window-rect");
         let outcome = self.run_quietly(&call("Place", &format!(" {how}")));
         if !outcome.success() {
             return Reply::sorry(
@@ -162,14 +235,31 @@ impl Assistant {
                  edges.",
             );
         }
-        Reply::say(match how {
+        let was = was.stdout.trim().trim_matches('\'').to_string();
+        let back = match how {
+            "above" | "not-above" => match above.stdout.trim() {
+                "true" => call("Place", " above"),
+                _ => call("Place", " not-above"),
+            },
+            _ if ["top", "bottom", "left", "right"].contains(&was.as_str()) => {
+                call("Place", &format!(" {was}"))
+            }
+            _ => format!(
+                "gsettings set org.talkos.desktop window-place free; \
+                 gsettings set org.talkos.desktop window-rect '{}'; {}",
+                rect.stdout.trim().replace('\'', ""),
+                call("Place", " free")
+            ),
+        };
+        let says = match how {
             "above" => "I stay on top of other windows.",
             "not-above" => "Other windows can cover me now.",
             "free" => "Loose again. Drag me where you like.",
             "bigger" => "Bigger. I'll remember it.",
             "smaller" => "Smaller. I'll remember it.",
             _ => "Here, and next time too. \"Unsnap\" lets go.",
-        })
+        };
+        self.remember_change(says, "where I am".into(), Vec::new(), vec![back])
     }
 }
 
@@ -200,10 +290,37 @@ mod tests {
             ("move the report to documents", None),
             ("go to the top", None),
             ("make a folder", None),
+            ("smart terminal on the top half", Some("top")),
+            ("put the smart terminal on the bottom half", Some("bottom")),
+            ("terminal on the right", Some("right")),
+            ("half smart terminal half desktop", Some("top")),
+            ("terminal on top", Some("top")),
+            ("open the terminal", None),
+            ("terminal", None),
         ] {
             let want = place.map(Place::To);
             assert_eq!(understand(said), want, "{said}");
         }
         assert_eq!(understand("window options"), Some(Place::Options));
+        for (said, place) in [
+            ("put it along the bar", Some(Place::AlongTheDock)),
+            (
+                "smart terminal right along the bar",
+                Some(Place::AlongTheDock),
+            ),
+            (
+                "smart terminal opposite the bar",
+                Some(Place::OppositeTheDock),
+            ),
+            (
+                "put the terminal opposite the dock",
+                Some(Place::OppositeTheDock),
+            ),
+            ("snap next to the dock", Some(Place::AlongTheDock)),
+            ("put firefox next to the dock", None),
+            ("add the bar", None),
+        ] {
+            assert_eq!(understand(said), place, "{said}");
+        }
     }
 }

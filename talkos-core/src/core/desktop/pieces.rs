@@ -310,6 +310,7 @@ pub fn carry_over(run: Run<'_>) {
         let kept = run(&format!("dconf read /org/talkos/desktop/{key}"));
         kept.success() && !kept.stdout.trim().is_empty()
     };
+    let mut keys = vec!["carried-over"];
     for key in [
         "hide-top-bar",
         "show-clock",
@@ -317,10 +318,20 @@ pub fn carry_over(run: Run<'_>) {
         "icons-hidden",
     ] {
         if !own(key) {
+            keys.push(key);
+        }
+    }
+    // All in one go. GNOME can lock up when a setting changes while it tidies
+    // its memory, so there should be few such moments.
+    let lines: String = keys.iter().map(|key| format!("{key}=true\\n")).collect();
+    let at_once = run(&format!(
+        "printf '[/]\\n{lines}' | dconf load /org/talkos/desktop/"
+    ));
+    if !at_once.success() {
+        for key in keys.iter().rev() {
             run(&format!("gsettings set {OURS} {key} true"));
         }
     }
-    run(&format!("gsettings set {OURS} carried-over true"));
 }
 
 #[cfg(test)]
