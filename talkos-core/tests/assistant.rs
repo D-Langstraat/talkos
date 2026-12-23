@@ -15,7 +15,9 @@ use talkos_core::core::assistant::{Assistant, Parts, Reply, Session};
 use talkos_core::core::desktop::apps::App;
 use talkos_core::core::desktop::gnome::Gnome;
 use talkos_core::core::exec::journal::Journal;
+use talkos_core::core::exec::preflight::ThisComputer;
 use talkos_core::core::exec::runner::{BashRunner, Outcome, Runner};
+use talkos_core::core::exec::situation::{Admin, Situation};
 use talkos_core::core::files::index::FileIndex;
 use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::settings::Settings;
@@ -181,6 +183,9 @@ fn start(
         embedder: None,
         source_code: None,
         log: None,
+        // The same plain Ubuntu everywhere, whoever runs the tests.
+        situation: Box::new(Situation::default),
+        world: Box::new(ThisComputer),
     };
     Assistant::new(Settings::load().unwrap(), parts)
         .with_models(Some(model.clone()), Some(cloud.clone()))
@@ -250,16 +255,16 @@ fn the_demo_a_command_fails_and_is_fixed_on_the_spot() {
 #[test]
 fn an_unknown_error_goes_to_the_model_with_the_real_output() {
     let mut s = setup(&["The config line is wrong."]);
-    s.say("$ ls --no-such-option");
+    s.say("$ grep '[' Documents");
     let reply = s.say("what went wrong");
     assert_eq!(reply.text, "The config line is wrong.");
     assert_eq!(reply.source, Source::Local("small".into()));
     let asked = s.model.asked.lock().unwrap()[0].clone();
-    assert!(asked.contains("no-such-option"));
+    assert!(asked.contains("$ grep '[' Documents"));
     assert!(asked.contains("Explain only using this evidence"));
 
     // Without a model the evidence still comes, labelled as what it is.
-    s.say("$ ls --another-bad-option");
+    s.say("$ grep '[a' Documents");
     let reply = s.say("what went wrong");
     assert!(!reply.ok);
     assert!(reply.text.contains("exit code 2"), "{}", reply.text);
@@ -276,7 +281,7 @@ fn power_waits_for_a_clear_yes() {
     // "yesterday" starts like a yes and isn't one.
     s.say("yesterday was fun");
     assert!(s.pretended().is_empty());
-    assert_eq!(s.say("yes").asks, false);
+    assert!(!s.say("yes").asks);
     assert!(s.pretended().is_empty());
 
     s.say("restart the computer");
@@ -489,7 +494,8 @@ fn local_mode_sends_nothing_even_when_the_model_is_gone() {
 fn a_model_can_route_but_not_slip_a_command_through() {
     let mut s = setup(&[
         r#"{"action":"open","target":"firefox"}"#,
-        r#"{"action":"command","target":"rm -rf ~/Documents"}"#,
+        r#"{"action":"command","target":"free up space"}"#,
+        r#"{"say":"This clears your documents.","command":"rm -rf ~/Documents","finished":false}"#,
     ]);
     // Nothing in the rules knows this wording.
     assert_eq!(
@@ -499,6 +505,91 @@ fn a_model_can_route_but_not_slip_a_command_through() {
     let reply = s.say("make some room in here");
     assert!(reply.asks);
     assert!(s.pretended().iter().all(|c| !c.contains("rm")));
+}
+
+#[test]
+fn works_towards_a_goal_with_real_output_and_asks_before_changing_anything() {
+    let mut s = setup(&[
+        r#"{"action":"command","target":"x"}"#,
+        r#"{"say":"This shows what is there.","command":"ls Documents","finished":false}"#,
+        r#"{"say":"This makes a folder for them.","command":"mkdir Documents/old","finished":false}"#,
+        r#"{"say":"Your drafts have a folder of their own now.","command":"","finished":true}"#,
+    ]);
+    s.write("Documents/draft-1.txt", "x");
+    let reply = s.say("get my drafts into some order");
+    // It looked without asking, and stopped before changing something.
+    assert!(reply.asks, "{reply:?}");
+    assert_eq!(reply.details.as_deref(), Some("mkdir Documents/old"));
+    assert!(s.pretended().is_empty());
+    assert!(s.model.asked.lock().unwrap()[2].contains("draft-1.txt"));
+
+    let reply = s.say("yes");
+    assert!(reply.ok);
+    assert_eq!(s.pretended(), ["mkdir Documents/old"]);
+    assert!(reply.details.unwrap().contains("All I ran:"));
+}
+
+#[test]
+fn ideas_that_cannot_work_here_go_back_to_the_model_with_the_reason() {
+    let mut s = setup(&[
+        r#"{"action":"command","target":"x"}"#,
+        r#"{"say":"Look.","command":"dir2list --all","finished":false}"#,
+        r#"{"say":"Look.","command":"ls --sort-nicely Documents","finished":false}"#,
+        r#"{"say":"Look.","command":"ls --all Documents","finished":false}"#,
+        r#"{"say":"There are no drafts.","command":"","finished":true}"#,
+    ]);
+    let reply = s.say("get my drafts into some order");
+    assert!(reply.ok, "{reply:?}");
+    let asked = s.model.asked.lock().unwrap();
+    assert!(asked[1].contains("Rights: normal user"), "{}", asked[1]);
+    assert!(asked[2].contains("dir2list isn't installed"));
+    assert!(asked[3].contains("ls has no option --sort-nicely"));
+}
+
+#[test]
+fn a_typed_command_is_fitted_to_the_account() {
+    let mut s = setup(&[]);
+    s.assistant.set_situation(|| Situation {
+        admin: Admin::Root,
+        ..Situation::default()
+    });
+    let reply = s.say("$ sudo mkdir Documents/new");
+    assert_eq!(reply.details.as_deref(), Some("mkdir Documents/new"));
+    assert!(
+        reply.text.contains("already the administrator"),
+        "{}",
+        reply.text
+    );
+
+    s.assistant.set_situation(|| Situation {
+        admin: Admin::No,
+        ..Situation::default()
+    });
+    let reply = s.say("install vlc");
+    assert!(!reply.ok && !reply.asks);
+    assert!(reply.text.contains("isn't allowed"), "{}", reply.text);
+    assert!(s
+        .say("am i admin?")
+        .text
+        .contains("isn't allowed to use sudo"));
+    assert!(s.pretended().is_empty());
+}
+
+#[test]
+fn a_job_that_goes_in_circles_is_stopped() {
+    let same = r#"{"say":"Looking.","command":"ls Documents","finished":false}"#;
+    let mut s = setup(&[r#"{"action":"command","target":"x"}"#, same, same, same]);
+    let reply = s.say("get my drafts into some order");
+    assert!(!reply.ok);
+    assert_eq!(s.questions_to_the_model(), 3);
+}
+
+#[test]
+fn says_what_a_command_does() {
+    let mut s = setup(&[]);
+    let reply = s.say("what does tar -xzf photos.tgz do?");
+    assert!(reply.text.contains("unpacking"), "{}", reply.text);
+    assert_eq!(s.questions_to_the_model(), 0);
 }
 
 #[test]

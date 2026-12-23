@@ -14,7 +14,9 @@ use talkos_core::core::assistant::{Assistant, Parts};
 use talkos_core::core::capture::RuntimeLogCapture;
 use talkos_core::core::desktop::{self, apps};
 use talkos_core::core::exec::journal::Journal;
+use talkos_core::core::exec::preflight::ThisComputer;
 use talkos_core::core::exec::runner::BashRunner;
+use talkos_core::core::exec::situation::Situation;
 use talkos_core::core::files::index::FileIndex;
 use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::paths;
@@ -68,6 +70,8 @@ pub fn assistant() -> Result<Assistant, String> {
         embedder,
         source_code: source,
         log: RuntimeLogCapture::new(),
+        situation: Box::new(Situation::now),
+        world: Box::new(ThisComputer),
     };
     Ok(Assistant::new(settings, parts).with_models(Some(local), cloud))
 }

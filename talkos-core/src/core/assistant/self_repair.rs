@@ -642,7 +642,10 @@ mod tests {
             edit("src/greet.txt", "l", "x"),
             edit("src/greet.txt", "", "x"),
         ] {
-            assert!(shop.try_out("no", &[bad.clone()]).is_err(), "{bad:?}");
+            assert!(
+                shop.try_out("no", std::slice::from_ref(&bad)).is_err(),
+                "{bad:?}"
+            );
         }
     }
 }

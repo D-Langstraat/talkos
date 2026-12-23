@@ -13,5 +13,7 @@
 pub mod journal;
 pub mod lexer;
 pub mod plan;
+pub mod preflight;
 pub mod runner;
 pub mod safety;
+pub mod situation;

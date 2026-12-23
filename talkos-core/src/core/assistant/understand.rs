@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use super::intent::{Fact, FileChange, FileRequest, Intent, What};
 use super::learned::Lesson;
+use super::recipes::recipe;
 use crate::core::desktop::{Level, PowerAction, SystemAction};
 use crate::core::files::find::Kind;
 use crate::core::settings::AiMode;
@@ -54,6 +55,7 @@ fn recognise(said: &Said) -> Option<Intent> {
 fn one(said: &Said) -> Option<Intent> {
     learning(said)
         .or_else(|| about_talkos(said))
+        .or_else(|| terminal(said))
         .or_else(|| explain(said))
         .or_else(|| failure(said))
         .or_else(|| chats(said))
@@ -383,6 +385,40 @@ fn learning(said: &Said) -> Option<Intent> {
         return None;
     }
     Some(Intent::Forget(gone.without_article().text()))
+}
+
+/// Help with the command line: known jobs, and what a command does.
+fn terminal(said: &Said) -> Option<Intent> {
+    if let Some(plan) = recipe(&said.low, &said.raw) {
+        return Some(Intent::Recipe {
+            summary: plan.summary,
+            command: plan.commands.join(" && "),
+        });
+    }
+    let command = if let Some(rest) = said.after_any(&["what does", "what would"]) {
+        let last = rest.low.last()?.as_str();
+        let rest = rest
+            .after_any(&["the command", "this command do", "this command"])
+            .unwrap_or(rest.clone());
+        if matches!(last, "do" | "mean") && rest.ends(last) {
+            rest.slice(0, rest.low.len() - 1)
+        } else {
+            rest
+        }
+    } else {
+        said.after_any(&[
+            "explain the command",
+            "explain this command",
+            "is it safe to run",
+            "teach me",
+            "how does the command",
+        ])?
+    };
+    let text = command.text();
+    let first = command.low.first()?.as_str();
+    let known =
+        PROGRAMS.contains(&first) || crate::core::assistant::teach::describe(&text).is_some();
+    known.then_some(Intent::DescribeCommand(text))
 }
 
 /// "explain 2", "explain that", "explain notes.txt", "what does run.sh do".
@@ -841,6 +877,29 @@ fn facts(said: &Said) -> Option<Intent> {
         "what's my computer",
     ]) {
         return fact(Fact::System);
+    }
+    if said.is_any(&[
+        "am i admin",
+        "am i an admin",
+        "am i the admin",
+        "am i root",
+        "am i administrator",
+        "am i the administrator",
+        "am i an administrator",
+        "do i have admin rights",
+        "can i use sudo",
+        "what shell am i using",
+        "what shell is this",
+        "which shell am i using",
+        "what terminal is this",
+        "is this a virtual machine",
+        "am i in a virtual machine",
+        "is this a vm",
+        "am i in a container",
+        "am i in admin mode",
+        "what kind of terminal is this",
+    ]) {
+        return fact(Fact::Situation);
     }
     None
 }
@@ -2096,6 +2155,8 @@ mod tests {
     fn facts_from_the_system() {
         for (text, fact) in [
             ("what time is it?", Fact::Time),
+            ("am I in admin mode?", Fact::Situation),
+            ("what shell am i using", Fact::Situation),
             ("what day is it", Fact::Date),
             ("how much battery do i have", Fact::Battery),
             ("how much disk space do i have left", Fact::DiskSpace),
@@ -2177,6 +2238,25 @@ mod tests {
     }
 
     #[test]
+    fn help_with_the_command_line() {
+        assert!(
+            matches!(u("can you install vlc please"), Some(Intent::Recipe { command, .. }) if command == "sudo apt-get install -y vlc")
+        );
+        for text in [
+            "what does tar -xzf photos.tgz do?",
+            "what does this command do: tar -xzf photos.tgz",
+            "explain the command tar -xzf photos.tgz",
+        ] {
+            assert_eq!(
+                u(text),
+                Some(Intent::DescribeCommand("tar -xzf photos.tgz".into())),
+                "{text}"
+            );
+        }
+        assert_eq!(u("what does love mean"), None);
+    }
+
+    #[test]
     fn several_requests_in_one_sentence() {
         assert_eq!(
             u("open firefox and turn the volume up"),
@@ -2227,6 +2307,10 @@ mod tests {
             Some(Intent::System(SystemAction::Volume(Level::Set(40))))
         );
         assert_eq!(Intent::from_model("power", "explode"), None);
+        assert!(matches!(
+            Intent::from_model("command", "rm -rf /"),
+            Some(Intent::WorkOn(_))
+        ));
         assert_eq!(Intent::from_model("format_disk", "/dev/sda"), None);
         assert_eq!(Intent::from_model("open", " "), None);
         assert_eq!(Intent::from_model("chat", "hello"), None);

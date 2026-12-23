@@ -61,7 +61,7 @@ impl Evidence {
             .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
             .unwrap_or_default();
         Self::new(
-            format!("the command `{}` at {when}", shorten(&record.command, 60)),
+            format!("the command \"{}\" at {when}", shorten(&record.command, 60)),
             text,
         )
     }
@@ -144,7 +144,7 @@ mod tests {
             },
         );
         let evidence = Evidence::command(&record);
-        assert!(evidence.origin.contains("`cargo build`"));
+        assert!(evidence.origin.contains("\"cargo build\""));
         assert!(evidence.text.contains("exit code 101"));
         assert!(evidence.text.contains("could not find `Cargo.toml`"));
     }

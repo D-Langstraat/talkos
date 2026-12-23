@@ -1,0 +1,420 @@
+//! The TalkOS window.
+//!
+//! One line to type in, one answer below it, and nothing else. Pressing the
+//! quick key again, or Escape, puts it away. The conversation lives in the
+//! service, so closing the window loses nothing.
+
+mod toggle;
+
+use std::sync::{Arc, Mutex};
+
+use iced::futures::channel::mpsc;
+use iced::keyboard::{self, key};
+use iced::widget::{
+    button, column, container, operation, row, scrollable, space, text, text_input,
+};
+use iced::{
+    border, event, window, Background, Color, Element, Event, Fill, Font, Padding, Shadow, Size,
+    Subscription, Task, Theme,
+};
+
+use talkos_core::core::assistant::brain::Source;
+use talkos_core::core::assistant::{Progress, Reply};
+use talkos_core::core::paths;
+use talkos_core::core::settings::AiMode;
+use talkos_service::client::Client;
+
+const WIDTH: f32 = 720.0;
+const RESTING: f32 = 76.0;
+const OPEN: f32 = 460.0;
+const INPUT: &str = "say";
+
+const PAPER: Color = Color::from_rgb8(0x16, 0x1a, 0x21);
+const INSET: Color = Color::from_rgb8(0x0e, 0x11, 0x16);
+const LINE: Color = Color::from_rgb8(0x2c, 0x33, 0x3f);
+const INK: Color = Color::from_rgb8(0xec, 0xef, 0xf4);
+const FAINT: Color = Color::from_rgb8(0x93, 0x9d, 0xad);
+const ACCENT: Color = Color::from_rgb8(0x5e, 0xc8, 0xb4);
+const CLOUD: Color = Color::from_rgb8(0xf0, 0xb4, 0x5b);
+
+fn main() -> iced::Result {
+    // A second press of the quick key closes the window that is open.
+    let Some(presses) = toggle::first_or_close() else {
+        return Ok(());
+    };
+    let presses = Arc::new(Mutex::new(Some(presses)));
+    iced::application(
+        move || App::new(Arc::clone(&presses)),
+        App::update,
+        App::view,
+    )
+    .title("TalkOS")
+    .subscription(App::subscription)
+    .theme(App::theme)
+    .window(window::Settings {
+        size: Size::new(WIDTH, RESTING),
+        position: window::Position::Centered,
+        resizable: false,
+        decorations: false,
+        level: window::Level::AlwaysOnTop,
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: "talkos-overlay".to_string(),
+            ..Default::default()
+        },
+        ..window::Settings::default()
+    })
+    .run()
+}
+
+#[derive(Debug, Clone)]
+enum Message {
+    Connected(Result<(Shared, String, AiMode), String>),
+    Typed(String),
+    Send,
+    Say(String),
+    Progress(Progress),
+    Answered(Result<Box<Reply>, String>),
+    Key(keyboard::Key),
+    Stray(String),
+    Close,
+}
+
+/// The line to the service, handed to a thread for the length of a request.
+#[derive(Clone)]
+struct Shared(Arc<Mutex<Client>>);
+
+impl std::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Shared")
+    }
+}
+
+#[derive(Default)]
+struct App {
+    client: Option<Shared>,
+    greeting: String,
+    mode: AiMode,
+    input: String,
+    /// What was asked, shown above the answer.
+    asked: String,
+    /// The answer as it arrives.
+    streaming: String,
+    doing: Option<String>,
+    reply: Option<Reply>,
+    busy: bool,
+    open: bool,
+    said: Vec<String>,
+    /// How far back the up arrow has gone.
+    back: usize,
+}
+
+impl App {
+    fn new(presses: Arc<Mutex<Option<mpsc::UnboundedReceiver<()>>>>) -> (Self, Task<Message>) {
+        let connect = in_background(|send| {
+            let client = Client::open(&paths::socket_path(), Some(paths::home_dir()));
+            send(Message::Connected(client.map(|(client, welcome)| {
+                let client = Shared(Arc::new(Mutex::new(client)));
+                (client, welcome.greeting, welcome.mode)
+            })));
+        });
+        let presses = presses.lock().ok().and_then(|mut p| p.take());
+        let toggles = presses.map_or_else(Task::none, |presses| {
+            Task::stream(presses).map(|()| Message::Close)
+        });
+        let app = Self {
+            greeting: "One moment…".to_string(),
+            ..Self::default()
+        };
+        (
+            app,
+            Task::batch([connect, toggles, operation::focus(INPUT)]),
+        )
+    }
+
+    fn theme(&self) -> Theme {
+        Theme::custom(
+            "TalkOS",
+            iced::theme::Palette {
+                background: PAPER,
+                text: INK,
+                primary: ACCENT,
+                success: ACCENT,
+                warning: CLOUD,
+                danger: Color::from_rgb8(0xe5, 0x7a, 0x7a),
+            },
+        )
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        iced::event::listen_with(|event, status, _| match event {
+            Event::Keyboard(keyboard::Event::KeyPressed { key, text, .. }) => {
+                match (key, text, status) {
+                    // Typing goes to the line even after a click elsewhere.
+                    (keyboard::Key::Character(_), Some(text), event::Status::Ignored) => {
+                        Some(Message::Stray(text.to_string()))
+                    }
+                    (key, ..) => Some(Message::Key(key)),
+                }
+            }
+            _ => None,
+        })
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Connected(Ok((client, greeting, mode))) => {
+                self.client = Some(client);
+                self.greeting = greeting;
+                self.mode = mode;
+                Task::none()
+            }
+            Message::Connected(Err(e)) => {
+                self.reply = Some(Reply::sorry(format!("I can't start: {e}")));
+                self.expand()
+            }
+            Message::Typed(typed) => {
+                self.input = typed;
+                self.back = 0;
+                Task::none()
+            }
+            Message::Send => {
+                let words = self.input.trim().to_string();
+                self.say(words)
+            }
+            Message::Say(words) => self.say(words),
+            Message::Progress(Progress::Doing(what)) => {
+                self.doing = Some(what);
+                Task::none()
+            }
+            Message::Progress(Progress::Text(piece)) => {
+                self.doing = None;
+                self.streaming.push_str(&piece);
+                Task::none()
+            }
+            Message::Answered(answer) => {
+                self.busy = false;
+                self.doing = None;
+                let reply = match answer {
+                    Ok(reply) => *reply,
+                    Err(e) => {
+                        // The service may have restarted; the next press
+                        // connects again.
+                        self.client = None;
+                        Reply::sorry(e)
+                    }
+                };
+                if reply.step_aside && reply.ok && !reply.asks {
+                    return iced::exit();
+                }
+                self.reply = Some(reply);
+                operation::focus(INPUT)
+            }
+            Message::Key(keyboard::Key::Named(key::Named::Escape)) | Message::Close => iced::exit(),
+            Message::Key(keyboard::Key::Named(key::Named::ArrowUp)) => self.recall(1),
+            Message::Key(keyboard::Key::Named(key::Named::ArrowDown)) => self.recall(-1),
+            Message::Key(_) => Task::none(),
+            Message::Stray(text) => {
+                if text.chars().all(|c| !c.is_control()) {
+                    self.input.push_str(&text);
+                }
+                operation::focus(INPUT).chain(operation::move_cursor_to_end(INPUT))
+            }
+        }
+    }
+
+    fn say(&mut self, words: String) -> Task<Message> {
+        if words.is_empty() || self.busy {
+            return Task::none();
+        }
+        let Some(Shared(client)) = self.client.clone() else {
+            return Task::none();
+        };
+        self.asked = words.clone();
+        self.said.push(words.clone());
+        self.back = 0;
+        self.input.clear();
+        self.streaming.clear();
+        self.reply = None;
+        self.busy = true;
+        let ask = in_background(move |send| {
+            let mut client = client.lock().unwrap_or_else(|e| e.into_inner());
+            let answer = client
+                .say(&words, &mut |progress| send(Message::Progress(progress)))
+                .map(Box::new)
+                .map_err(|e| format!("I lost the connection: {e}. Close me and try again."));
+            send(Message::Answered(answer));
+        });
+        Task::batch([self.expand(), ask])
+    }
+
+    /// Bring back something said before, like a terminal does.
+    fn recall(&mut self, step: isize) -> Task<Message> {
+        self.back = self.back.saturating_add_signed(step).min(self.said.len());
+        self.input = match self.back {
+            0 => String::new(),
+            n => self.said[self.said.len() - n].clone(),
+        };
+        operation::move_cursor_to_end(INPUT)
+    }
+
+    fn expand(&mut self) -> Task<Message> {
+        if self.open {
+            return Task::none();
+        }
+        self.open = true;
+        window::latest().and_then(|id| window::resize(id, Size::new(WIDTH, OPEN)))
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let (mode, color) = match self.mode {
+            AiMode::Local => ("local", ACCENT),
+            AiMode::Cloud => ("cloud", CLOUD),
+            AiMode::Auto => ("local first", CLOUD),
+        };
+        let hint = if self.open {
+            "What next?"
+        } else {
+            &self.greeting
+        };
+        let field = text_input(hint, &self.input)
+            .id(INPUT)
+            .on_input(Message::Typed)
+            .on_submit(Message::Send)
+            .size(22)
+            .padding(Padding::from([10, 4]))
+            .style(|_, _| text_input::Style {
+                background: Background::Color(PAPER),
+                border: border::width(0),
+                icon: FAINT,
+                placeholder: FAINT,
+                value: INK,
+                selection: Color { a: 0.35, ..ACCENT },
+            });
+        let top = row![
+            text("›").size(26).color(ACCENT),
+            field,
+            text(mode).size(13).color(color),
+        ]
+        .spacing(12)
+        .align_y(iced::Center);
+
+        let mut page = column![container(top).height(RESTING - 2.0).align_y(iced::Center)]
+            .padding(Padding::from([0, 20]));
+        if self.open {
+            page = page.push(self.answer());
+        }
+        container(page)
+            .width(Fill)
+            .height(Fill)
+            .style(|_| container::Style {
+                background: Some(Background::Color(PAPER)),
+                border: border::width(1).color(LINE),
+                ..container::Style::default()
+            })
+            .into()
+    }
+
+    fn answer(&self) -> Element<'_, Message> {
+        let mut body = column![].spacing(12).width(Fill);
+        if !self.asked.is_empty() {
+            body = body.push(text(&self.asked).size(14).color(FAINT));
+        }
+        let Some(reply) = &self.reply else {
+            let line = match &self.doing {
+                Some(doing) => text(format!("{doing}…")).size(17).color(FAINT),
+                None if self.streaming.is_empty() => text("…").size(17).color(FAINT),
+                None => text(&self.streaming).size(17),
+            };
+            return scrollable(body.push(line))
+                .height(Fill)
+                .anchor_bottom()
+                .into();
+        };
+
+        body = body.push(text(&reply.text).size(17));
+        if let Some(details) = &reply.details {
+            body = body.push(
+                container(text(details).size(13).font(Font::MONOSPACE))
+                    .padding(12)
+                    .width(Fill)
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(INSET)),
+                        border: border::rounded(8),
+                        ..container::Style::default()
+                    }),
+            );
+        }
+        let yes_no = reply.asks;
+        let choices = reply.choices.iter().enumerate().map(|(i, choice)| {
+            let label = if yes_no {
+                choice.label.clone()
+            } else {
+                format!("{}  {}", i + 1, choice.label)
+            };
+            let main = yes_no && choice.say == "yes";
+            button(text(label).size(14))
+                .padding(Padding::from([7, 14]))
+                .on_press(Message::Say(choice.say.clone()))
+                .style(move |_, status| choice_style(main, status))
+                .into()
+        });
+        if !reply.choices.is_empty() {
+            let choices: Element<'_, Message> = if yes_no {
+                row(choices).spacing(8).into()
+            } else {
+                column(choices).spacing(6).into()
+            };
+            body = body.push(choices);
+        }
+
+        // Who answered, how fast, and from what.
+        let color = match reply.source {
+            Source::Cloud(_) => CLOUD,
+            _ => FAINT,
+        };
+        let took = match reply.took_ms {
+            ms if ms < 1000 => format!("{ms} ms"),
+            ms => format!("{:.1} s", ms as f64 / 1000.0),
+        };
+        let mut footer = format!("{} · {took}", reply.source.label());
+        if !reply.evidence.is_empty() {
+            footer = format!("from {} · {footer}", reply.evidence.join(", "));
+        }
+        column![
+            scrollable(body).height(Fill),
+            text(footer).size(12).color(color),
+            space().height(12),
+        ]
+        .spacing(8)
+        .into()
+    }
+}
+
+fn choice_style(main: bool, status: button::Status) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    let (background, ink, line) = match (main, hovered) {
+        (true, false) => (ACCENT, INSET, ACCENT),
+        (true, true) => (Color::from_rgb8(0x7a, 0xd9, 0xc7), INSET, ACCENT),
+        (false, false) => (PAPER, INK, LINE),
+        (false, true) => (LINE, INK, LINE),
+    };
+    button::Style {
+        background: Some(Background::Color(background)),
+        text_color: ink,
+        border: border::rounded(8).width(1).color(line),
+        shadow: Shadow::default(),
+        ..button::Style::default()
+    }
+}
+
+/// Run something slow on its own thread, turning what it sends into messages.
+fn in_background(work: impl FnOnce(&dyn Fn(Message)) + Send + 'static) -> Task<Message> {
+    let (sender, receiver) = mpsc::unbounded();
+    std::thread::spawn(move || {
+        work(&|message| {
+            // Nobody is listening once the window has closed.
+            let _ = sender.unbounded_send(message);
+        });
+    });
+    Task::stream(receiver)
+}

@@ -12,6 +12,7 @@ use std::time::Duration;
 use crate::core::exec::journal::Record;
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::exec::runner::Runner;
+use crate::core::exec::situation::{Admin, Place, Situation};
 use crate::core::text::{edit_distance, is_typo_of, shorten};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +52,7 @@ pub fn programs() -> BTreeSet<String> {
 pub fn diagnose(
     record: &Record,
     programs: &BTreeSet<String>,
+    situation: &Situation,
     runner: &dyn Runner,
 ) -> Option<Diagnosis> {
     let output = format!("{}\n{}", record.stdout_tail, record.stderr_tail);
@@ -62,6 +64,9 @@ pub fn diagnose(
         return Some(Diagnosis::new(
             "It was still going after 15 minutes, so I stopped it.",
         ));
+    }
+    if let Some(found) = wrong_shell(record, &output, &lower) {
+        return Some(found);
     }
     if record.exit_code == Some(127) || has("command not found") {
         return Some(missing_program(record, &output, programs, runner));
@@ -85,10 +90,69 @@ pub fn diagnose(
         );
     }
     if has("are you root") || has("must be run as root") || has("superuser privileges") {
-        return Some(needs_admin(command));
+        return Some(needs_admin(command, situation));
+    }
+    if has("is not in the sudoers file") || has("may not run sudo") {
+        return Some(Diagnosis::new(
+            "This account isn't allowed to act as administrator. Someone with an \
+             administrator account on this computer has to do it, or give this one the right.",
+        ));
+    }
+    if has("a terminal is required to read the password") || has("no password was provided") {
+        return Some(Diagnosis::new(
+            "It needs your password and had no way to ask for it. \
+             Run it in a terminal, where you can type it.",
+        ));
+    }
+    if has("not been booted with systemd") || has("failed to connect to bus") {
+        return Some(Diagnosis::new(match situation.place {
+            Place::Container(_) => {
+                "This is a container, and containers don't run systemd, so there are no \
+                 services to control."
+            }
+            _ => {
+                "The service manager can't be reached from here. That happens in a shell \
+                 that isn't a full login, such as one opened with su."
+            }
+        }));
+    }
+    if let Some(unit) =
+        after(&output, "Unit ").filter(|_| has("could not be found") || has("not found"))
+    {
+        return Some(Diagnosis::new(format!(
+            "There's no service called {} on this computer.",
+            unit.trim_end_matches(".service")
+        )));
+    }
+    if has("cannot open display")
+        || has("could not connect to display")
+        || has("no protocol specified")
+    {
+        return Some(Diagnosis::new(
+            if situation.remote || situation.desktop.is_empty() {
+                "That program opens a window, and there's no desktop on this connection to open it on."
+            } else {
+                "That program opens a window, but this account isn't the one using the desktop."
+            },
+        ));
+    }
+    if has("exec format error") {
+        return Some(Diagnosis::new(format!(
+            "That program was built for another kind of processor or system. This is {} on {}.",
+            situation.system, situation.processor
+        )));
+    }
+    if has("read-only file system") {
+        return Some(Diagnosis::new(
+            "That place can only be read, not changed, even by the administrator. \
+             It's usually a disc image, a snap, or a drive with errors.",
+        ));
+    }
+    if let Some(found) = unknown_option(record, &output, runner) {
+        return Some(found);
     }
     if has("permission denied") || has("operation not permitted") {
-        return Some(permission(record));
+        return Some(permission(record, situation));
     }
     if has("no space left on device") {
         return Some(Diagnosis::new(
@@ -289,7 +353,7 @@ fn missing_program(
     ))
 }
 
-fn permission(record: &Record) -> Diagnosis {
+fn permission(record: &Record, situation: &Situation) -> Diagnosis {
     let first = record.command.split_whitespace().next().unwrap_or_default();
     let script = Path::new(&record.cwd).join(first);
     if first.contains('/') && script.is_file() && !is_executable(&script) {
@@ -298,23 +362,193 @@ fn permission(record: &Record) -> Diagnosis {
             vec![format!("chmod +x {}", quote(first)), record.command.clone()],
         );
     }
-    needs_admin(&record.command)
+    needs_admin(&record.command, situation)
 }
 
-fn needs_admin(command: &str) -> Diagnosis {
-    let diagnosis = Diagnosis::new("That needs administrator rights.");
-    // `sudo a | b` would only raise the first part, so offer it for simple
-    // commands and leave the rest to the user.
-    let simple = !command.contains(['|', '&', ';', '>', '<', '`', '$', '\n']);
-    if simple && !command.trim_start().starts_with("sudo ") {
-        diagnosis.with_fix(
-            "Run it again as administrator",
-            vec![format!("sudo {}", command.trim())],
-        )
-    } else {
-        diagnosis
+fn needs_admin(command: &str, situation: &Situation) -> Diagnosis {
+    if command.trim_start().starts_with("sudo ") {
+        return Diagnosis::new(if command.contains('>') {
+            "sudo covers the program but not the > part, which your own account still does."
+        } else {
+            "It was refused even with administrator rights, so something protects that file."
+        });
+    }
+    match situation.admin {
+        Admin::Root => Diagnosis::new(
+            "It was refused even though you're the administrator, so something protects that file.",
+        ),
+        Admin::No | Admin::NoSudo => {
+            Diagnosis::new("That needs administrator rights, and this account doesn't have them.")
+        }
+        Admin::CanAsk => {
+            let diagnosis = Diagnosis::new(
+                "That needs administrator rights. You have them, but this command didn't use them.",
+            );
+            // `sudo a | b` would only raise the first part, so offer it for
+            // simple commands and leave the rest to the user.
+            if command.contains(['|', '&', ';', '>', '<', '`', '$', '\n']) {
+                diagnosis
+            } else {
+                diagnosis.with_fix(
+                    "Run it again as administrator",
+                    vec![format!("sudo {}", command.trim())],
+                )
+            }
+        }
     }
 }
+
+/// Right command, wrong shell: Windows habits, Windows files, or Bash code
+/// run by something that isn't Bash.
+fn wrong_shell(record: &Record, output: &str, lower: &str) -> Option<Diagnosis> {
+    let mut words = record.command.split_whitespace();
+    let first = words.next()?;
+    if output.contains("\\r': command not found")
+        || lower.contains("^m: bad interpreter")
+        || (lower.contains("bad interpreter") && output.contains('\r'))
+    {
+        let diagnosis = Diagnosis::new(
+            "That script was saved on Windows, and the invisible line endings it adds confuse Bash.",
+        );
+        let script = if ["bash", "sh", "."].contains(&first) {
+            words.next()?
+        } else {
+            first
+        };
+        return Some(if Path::new(&record.cwd).join(script).is_file() {
+            let name = quote(script);
+            diagnosis.with_fix(
+                "Take the Windows line endings out and run it again",
+                vec![format!("sed -i 's/\\r$//' {name}"), record.command.clone()],
+            )
+        } else {
+            diagnosis
+        });
+    }
+    let missing = record.exit_code == Some(127) || lower.contains("command not found");
+    if missing {
+        if let Some(here) = from_windows(first) {
+            let diagnosis = Diagnosis::new(format!(
+                "{first} is a Windows command, and this is Bash on Linux. Here it's {here}."
+            ));
+            // Paths and options differ too, so only a bare command carries over.
+            let rest: Vec<&str> = words.collect();
+            let same_shape = rest.iter().all(|w| {
+                !w.starts_with(['/', '-']) && !w.contains(['\\', '%', '$', '|', ';', '&'])
+            });
+            return Some(
+                if same_shape && !["del", "erase", "Remove-Item"].contains(&first) {
+                    let command = std::iter::once(here)
+                        .chain(rest)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    diagnosis.with_fix("Run the Linux version", vec![command])
+                } else {
+                    diagnosis
+                },
+            );
+        }
+    }
+    let by_sh = lower.contains("[[: not found")
+        || lower.contains("source: not found")
+        || (lower.contains("syntax error")
+            && lower.contains("unexpected")
+            && !lower.contains("bash:")
+            && first == "sh");
+    if by_sh {
+        let diagnosis = Diagnosis::new(
+            "That script is written for Bash, but it was run with sh, which knows less.",
+        );
+        return Some(match record.command.strip_prefix("sh ") {
+            Some(rest) => diagnosis.with_fix("Run it with Bash", vec![format!("bash {rest}")]),
+            None => diagnosis,
+        });
+    }
+    None
+}
+
+/// What a Windows or PowerShell command is called here.
+pub fn from_windows(name: &str) -> Option<&'static str> {
+    Some(match name.to_lowercase().as_str() {
+        "get-childitem" | "gci" => "ls",
+        "get-content" | "gc" | "type" => "cat",
+        "set-location" | "chdir" => "cd",
+        "get-location" => "pwd",
+        "copy-item" | "copy" | "xcopy" | "robocopy" => "cp",
+        "move-item" | "move" | "ren" | "rename" => "mv",
+        "remove-item" | "del" | "erase" => "rm",
+        "cls" | "clear-host" => "clear",
+        "ipconfig" => "ip address",
+        "tasklist" | "get-process" => "ps aux",
+        "taskkill" | "stop-process" => "kill",
+        "findstr" | "select-string" => "grep",
+        "tracert" => "tracepath",
+        "systeminfo" => "hostnamectl",
+        "write-host" | "write-output" => "echo",
+        "get-help" => "man",
+        "where" | "get-command" => "which",
+        "notepad" => "nano",
+        "winget" | "choco" => "apt",
+        "get-service" => "systemctl list-units --type=service",
+        _ => return None,
+    })
+}
+
+/// "unrecognized option '--colour'": name it, and find the one that was meant.
+fn unknown_option(record: &Record, output: &str, runner: &dyn Runner) -> Option<Diagnosis> {
+    let quoted = |marker: &str| {
+        let rest = &output[output.find(marker)? + marker.len()..];
+        between(rest, "'", "'").or_else(|| after(rest, " "))
+    };
+    let option = quoted("unrecognized option")
+        .or_else(|| quoted("unknown option"))
+        .or_else(|| {
+            quoted("invalid option --").map(|o| format!("-{}", o.trim_start_matches('-')))
+        })?;
+    let program = output
+        .split(':')
+        .next()?
+        .trim()
+        .rsplit('/')
+        .next()?
+        .to_string();
+    let program = if plain_name(&program) {
+        program
+    } else {
+        record.command.split_whitespace().next()?.to_string()
+    };
+    let diagnosis = Diagnosis::new(format!("{program} has no option {option}."));
+    if !option.starts_with("--") || !HAS_HELP.contains(&program.as_str()) {
+        return Some(diagnosis);
+    }
+    let help = runner
+        .run(
+            &format!("{program} --help"),
+            Path::new("/"),
+            Duration::from_secs(2),
+        )
+        .stdout;
+    let meant = help
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|w| w.starts_with("--") && is_typo_of(&option, w))
+        .min_by_key(|w| edit_distance(&option, w));
+    Some(match meant {
+        Some(meant) => Diagnosis::new(format!(
+            "{program} has no option {option}. I think you meant {meant}."
+        ))
+        .with_fix(
+            "Run it with the option corrected",
+            vec![record.command.replacen(&option, meant, 1)],
+        ),
+        None => diagnosis,
+    })
+}
+
+/// Programs that only print when asked for --help.
+pub(super) const HAS_HELP: &[&str] = &[
+    "ls", "cp", "mv", "rm", "mkdir", "grep", "sort", "du", "df", "tar", "sed", "head", "tail",
+    "wc", "touch", "chmod", "chown", "ln", "cat", "diff", "uniq", "free", "lsblk", "stat",
+];
 
 fn missing_file(record: &Record, output: &str) -> Diagnosis {
     let line = output
@@ -440,7 +674,7 @@ mod tests {
             .map(|p| p.to_string())
             .collect();
         let record = Record::new(command, cwd, &outcome);
-        diagnose(&record, &programs, &DryRunner::default())
+        diagnose(&record, &programs, &Situation::default(), &BashRunner)
             .unwrap_or_else(|| panic!("not recognised: {record:?}"))
     }
 
@@ -469,7 +703,7 @@ mod tests {
         );
         let outcome = BashRunner.run("cowsayx hi", Path::new("/"), Duration::from_secs(5));
         let record = Record::new("cowsayx hi", Path::new("/"), &outcome);
-        let found = diagnose(&record, &BTreeSet::new(), &runner).unwrap();
+        let found = diagnose(&record, &BTreeSet::new(), &Situation::default(), &runner).unwrap();
         assert_eq!(
             fix(&found),
             ["sudo apt-get install -y cowsay", "cowsayx hi"]
@@ -508,7 +742,12 @@ mod tests {
                     ..Outcome::default()
                 },
             );
-            diagnose(&record, &BTreeSet::new(), &DryRunner::default())
+            diagnose(
+                &record,
+                &BTreeSet::new(),
+                &Situation::default(),
+                &DryRunner::default(),
+            )
         };
         for text in [
             "E: Could not get lock /var/lib/dpkg/lock-frontend",
@@ -542,18 +781,75 @@ mod tests {
                 ..Outcome::default()
             },
         );
-        let found = diagnose(&record, &BTreeSet::new(), &DryRunner::default()).unwrap();
+        let found = diagnose(
+            &record,
+            &BTreeSet::new(),
+            &Situation::default(),
+            &DryRunner::default(),
+        )
+        .unwrap();
         assert!(found.fix.is_none());
     }
 
     #[test]
-    fn administrator_rights_are_offered_only_for_simple_commands() {
+    fn administrator_rights_are_explained_by_who_is_asking() {
+        let as_a = |admin| Situation {
+            admin,
+            ..Situation::default()
+        };
+        let ask = |command: &str, admin| needs_admin(command, &as_a(admin));
+        let normal = ask("apt install vlc", Admin::CanAsk);
+        assert!(normal.meaning.contains("didn't use them"));
+        assert_eq!(fix(&normal), ["sudo apt install vlc"]);
+        assert!(ask("echo x | tee /etc/hosts", Admin::CanAsk).fix.is_none());
+        assert!(ask("sudo echo x > /etc/hosts", Admin::CanAsk)
+            .meaning
+            .contains("not the > part"));
+        let guest = ask("apt install vlc", Admin::No);
+        assert!(guest.fix.is_none() && guest.meaning.contains("doesn't have them"));
+        assert!(ask("rm /x", Admin::Root).fix.is_none());
+    }
+
+    #[test]
+    fn windows_habits_are_understood() {
+        let found = real("ipconfig", Path::new("/"));
+        assert!(found.meaning.contains("Windows command"));
+        assert_eq!(fix(&found), ["ip address"]);
+        let found = real("Get-ChildItem -Recurse", Path::new("/"));
+        assert!(found.meaning.contains("Here it's ls"));
+        assert!(found.fix.is_none());
+        assert!(real("del notes.txt", Path::new("/")).fix.is_none());
+    }
+
+    #[test]
+    fn scripts_for_another_shell_or_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        write("windows.sh", "echo hi\r\nls\r\nfrobnicate\r\n");
+        let found = real("bash windows.sh", dir.path());
+        assert!(found.meaning.contains("saved on Windows"), "{found:?}");
         assert_eq!(
-            fix(&needs_admin("apt install vlc")),
-            ["sudo apt install vlc"]
+            fix(&found),
+            ["sed -i 's/\\r$//' windows.sh", "bash windows.sh"]
         );
-        assert!(needs_admin("echo x | tee /etc/hosts").fix.is_none());
-        assert!(needs_admin("sudo ls").fix.is_none());
+        write("modern.sh", "if [[ a == b ]]; then echo; fi\nfalse\n");
+        let found = real("sh modern.sh", dir.path());
+        assert_eq!(fix(&found), ["bash modern.sh"]);
+        write("other", "\x7fELF\x02\x01\x01garbage");
+        let found = real("chmod +x other && ./other", dir.path());
+        assert!(
+            found.meaning.contains("another kind of processor"),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_mistyped_option_is_corrected() {
+        let found = real("ls --recurisve", Path::new("/etc/apt"));
+        assert_eq!(fix(&found), ["ls --recursive"]);
+        assert!(real("ls --frobnicate", Path::new("/"))
+            .meaning
+            .contains("no option --frobnicate"));
     }
 
     #[test]

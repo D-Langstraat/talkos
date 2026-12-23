@@ -265,8 +265,10 @@ mod tests {
 
     #[test]
     fn settings_survive_a_round_trip() {
-        let mut settings = Settings::default();
-        settings.local = LocalSettings::large();
+        let mut settings = Settings {
+            local: LocalSettings::large(),
+            ..Settings::default()
+        };
         settings.files.indexed_folders = vec!["~/Documents".into()];
         let text = toml::to_string_pretty(&settings).unwrap();
         assert_eq!(toml::from_str::<Settings>(&text).unwrap(), settings);

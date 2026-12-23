@@ -21,7 +21,9 @@ use super::gate::{Gate, Personal};
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::learned::{notice, Care, Learned, Lesson};
 use super::reply::{Progress, Reply};
+use super::teach;
 use super::understand::understand;
+use super::work::Job;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::canon::resolver::CanonResolver;
 use crate::core::capture::RuntimeLogCapture;
@@ -30,8 +32,10 @@ use crate::core::desktop::apps::{self, App, Found};
 use crate::core::desktop::{Desktop, Level, PowerAction, SystemAction};
 use crate::core::exec::journal::{Journal, Record};
 use crate::core::exec::plan::{quote, Plan, PlanResult};
+use crate::core::exec::preflight::{self, Problem, World};
 use crate::core::exec::runner::Runner;
 use crate::core::exec::safety::{self, Risk};
+use crate::core::exec::situation::Situation;
 use crate::core::files::find::{self, Hit, Kind, Query};
 use crate::core::files::index::FileIndex;
 use crate::core::memory::MemoryCache;
@@ -54,6 +58,9 @@ pub(super) type OnProgress<'a> = &'a mut dyn FnMut(Progress);
 pub struct Parts {
     pub home: PathBuf,
     pub runner: Arc<dyn Runner>,
+    /// Reads the facts about this computer and account.
+    pub situation: Box<dyn Fn() -> Situation + Send>,
+    pub world: Box<dyn World + Send>,
     pub desktop: Arc<dyn Desktop>,
     pub apps: Box<dyn Fn() -> Vec<App> + Send>,
     pub memory: MemoryCache,
@@ -101,6 +108,7 @@ pub(super) enum Pending {
     UndoSelfChange,
     ForgetEverything,
     Learn(Lesson),
+    Job(Job),
 }
 
 pub(super) struct Turn {
@@ -151,6 +159,12 @@ impl Assistant {
         self.brain.local = local;
         self.brain.cloud = cloud;
         self
+    }
+
+    /// Pretend to be on another kind of computer or account.
+    #[cfg(feature = "testing")]
+    pub fn set_situation(&mut self, situation: impl Fn() -> Situation + Send + 'static) {
+        self.parts.situation = Box::new(situation);
     }
 
     pub fn mode(&self) -> AiMode {
@@ -229,8 +243,11 @@ impl Assistant {
         }
         if might_be_an_order(text) {
             progress(Progress::Doing("Working out what you mean".into()));
-            if let Some(intent) = self.ask_for_an_action(text) {
-                return self.act(session, intent, progress);
+            match self.ask_for_an_action(text) {
+                // The user's own words are a better goal than a retelling.
+                Some(Intent::WorkOn(_)) => return self.work_on(session, Job::new(text), progress),
+                Some(intent) => return self.act(session, intent, progress),
+                None => {}
             }
         }
         self.chat(session, text, progress)
@@ -259,6 +276,11 @@ impl Assistant {
                 let summary = "Run this command".to_string();
                 self.propose(session, Plan::new(summary, vec![command]), progress)
             }
+            Intent::WorkOn(goal) => self.work_on(session, Job::new(&goal), progress),
+            Intent::Recipe { summary, command } => {
+                self.propose(session, Plan::new(summary, vec![command]), progress)
+            }
+            Intent::DescribeCommand(command) => self.describe_command(session, &command, progress),
             Intent::ExplainFailure => self.explain_failure(session, false, progress),
             Intent::FixFailure => self.fix_failure(session, progress),
             Intent::Explain(what) => self.explain(session, what, progress),
@@ -344,6 +366,18 @@ impl Assistant {
             Pending::UndoSelfChange => self.do_undo_self_change(progress),
             Pending::ForgetEverything => self.forget_matching(""),
             Pending::Learn(lesson) => self.keep_lesson(lesson),
+            Pending::Job(job) => {
+                if job.is_destructive() && answer != Confirmation::Firm {
+                    session.pending = Some(Pending::Job(job));
+                    return Reply {
+                        asks: true,
+                        ..Reply::say(
+                            "This step can't be undone, so please type confirm to go ahead, or no.",
+                        )
+                    };
+                }
+                self.work_on(session, job, progress)
+            }
         }
     }
 
@@ -354,6 +388,10 @@ impl Assistant {
         plan: Plan,
         progress: OnProgress,
     ) -> Reply {
+        let (plan, notes) = match self.fit(session, plan) {
+            Ok(fitted) => fitted,
+            Err((command, problem)) => return Reply::sorry(problem.meaning).details(command),
+        };
         let rating = plan.assess();
         if rating.is_forbidden() {
             return Reply::sorry(format!(
@@ -368,7 +406,8 @@ impl Assistant {
         if !rating.needs_confirmation() {
             return self.run_plan(session, &plan, progress);
         }
-        let mut text = format!("{}?", plan.summary.trim_end_matches('.'));
+        let mut text = notes;
+        text.push_str(&format!("{}?", plan.summary.trim_end_matches('.')));
         if rating.sudo {
             text.push_str(" It needs your password.");
         }
@@ -386,6 +425,35 @@ impl Assistant {
         let preview = plan.commands.join("\n");
         session.pending = Some(Pending::Plan(plan));
         reply.details(preview)
+    }
+
+    /// Fit a plan to this computer before anyone sees it: the rights this
+    /// account has, the services there are, the state of the disk and network.
+    pub(super) fn fit(
+        &self,
+        session: &Session,
+        mut plan: Plan,
+    ) -> Result<(Plan, String), (String, Problem)> {
+        let situation = (self.parts.situation)();
+        let cwd = self.cwd(session);
+        let mut notes = String::new();
+        for (i, command) in plan.commands.iter_mut().enumerate() {
+            match preflight::prepare(command, &cwd, &situation, self.parts.world.as_ref()) {
+                Ok((better, why)) => {
+                    *command = better;
+                    for note in why {
+                        if !notes.contains(&note) {
+                            notes.push_str(&note);
+                            notes.push(' ');
+                        }
+                    }
+                }
+                Err(problem) if i == 0 => return Err((command.clone(), problem)),
+                // An earlier step may well put this right.
+                Err(_) => {}
+            }
+        }
+        Ok((plan, notes))
     }
 
     fn run_plan(&mut self, session: &mut Session, plan: &Plan, progress: OnProgress) -> Reply {
@@ -429,15 +497,28 @@ impl Assistant {
     // -- explaining -------------------------------------------------------
 
     fn diagnose(&self, record: &Record) -> Option<Diagnosis> {
-        diagnose::diagnose(record, &diagnose::programs(), self.parts.runner.as_ref())
+        diagnose::diagnose(
+            record,
+            &diagnose::programs(),
+            &(self.parts.situation)(),
+            self.parts.runner.as_ref(),
+        )
     }
 
     /// Say what a failure means and, when there is a remedy, ask to run it.
     fn offer_fix(&mut self, session: &mut Session, found: Diagnosis) -> Reply {
         match found.fix {
             Some(plan) if !plan.assess().is_forbidden() => {
+                let (plan, notes) = match self.fit(session, plan) {
+                    Ok(fitted) => fitted,
+                    // The remedy wouldn't work here either.
+                    Err((_, problem)) => {
+                        return Reply::sorry(format!("{} {}", found.meaning, problem.meaning))
+                            .choice("Explain more", "explain that")
+                    }
+                };
                 let shown = plan.commands.join(" && ");
-                let text = format!("{} Want me to run {shown}?", found.meaning);
+                let text = format!("{} {notes}Want me to run {shown}?", found.meaning);
                 session.pending = Some(Pending::Plan(plan));
                 Reply {
                     ok: false,
@@ -517,7 +598,10 @@ impl Assistant {
 
     /// The command itself, and the code its error points at.
     fn failure_evidence(&self, record: &Record) -> Vec<Evidence> {
-        let mut evidence = vec![Evidence::command(record)];
+        let mut evidence = vec![
+            Evidence::command(record),
+            Evidence::public("this computer", (self.parts.situation)().for_model()),
+        ];
         for (file, line) in diagnose::code_places(record).into_iter().take(2) {
             if let Some(text) = readable(&file) {
                 evidence.push(Evidence::new(
@@ -573,12 +657,20 @@ impl Assistant {
                 } else {
                     // A model wrote it, so it is shown first even if harmless.
                     let plan = Plan::new(why.clone(), vec![command.to_string()]);
+                    let (plan, notes) = match self.fit(session, plan) {
+                        Ok(fitted) => fitted,
+                        Err((command, problem)) => {
+                            return Reply::sorry(format!("{why} {}", problem.meaning))
+                                .details(command)
+                        }
+                    };
+                    let command = plan.commands.join("\n");
                     if plan.assess().is_forbidden() {
                         return Reply::sorry("The fix the model came up with isn't safe to run.")
                             .details(command);
                     }
-                    let reply =
-                        Reply::ask(format!("{why} Want me to try this?"), "yes").details(command);
+                    let reply = Reply::ask(format!("{why} {notes}Want me to try this?"), "yes")
+                        .details(command);
                     session.pending = Some(Pending::Plan(plan));
                     reply
                 };
@@ -591,6 +683,26 @@ impl Assistant {
                 Reply::sorry(format!("I don't know a fix for this one by heart. {why}"))
             }
         }
+    }
+
+    fn describe_command(
+        &mut self,
+        session: &mut Session,
+        command: &str,
+        progress: OnProgress,
+    ) -> Reply {
+        let verdict = teach::verdict(command);
+        if let Some(steps) = teach::describe(command) {
+            return Reply::say(format!("{steps}\n{verdict}"))
+                .choice("Run it", format!("$ {command}"));
+        }
+        let evidence = vec![Evidence::new("the command you typed", command)];
+        let mut reply =
+            self.explain_evidence(session, "Say what this command does.", evidence, progress);
+        if !reply.asks {
+            reply.text = format!("{} {verdict}", reply.text);
+        }
+        reply
     }
 
     fn explain(&mut self, session: &mut Session, what: What, progress: OnProgress) -> Reply {
@@ -1039,6 +1151,7 @@ impl Assistant {
                     }
                 }
             }
+            Fact::Situation => Reply::say((self.parts.situation)().in_words()),
             Fact::System => {
                 let out = self.run_quietly(
                     ". /etc/os-release; echo \"$PRETTY_NAME\"; echo \"Linux $(uname -r)\"; \
@@ -2173,7 +2286,7 @@ pub(super) fn tokens(text: &str) -> usize {
     text.len().div_ceil(4)
 }
 
-fn last_lines(text: &str, count: usize) -> String {
+pub(super) fn last_lines(text: &str, count: usize) -> String {
     let lines: Vec<&str> = text.trim_end().lines().collect();
     match lines.len().checked_sub(count) {
         Some(skipped) if skipped > 0 => {

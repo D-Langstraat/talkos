@@ -26,6 +26,7 @@ members = [
     "talkos-core",
     "talkos-shell",
     "talkos-service",
+    "talkos-overlay",
     "llm/ollama",
     "llm/cloud",
 ]

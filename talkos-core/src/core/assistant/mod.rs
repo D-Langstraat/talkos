@@ -8,9 +8,12 @@ pub mod explain;
 pub mod gate;
 pub mod intent;
 pub mod learned;
+pub mod recipes;
 pub mod reply;
 pub mod self_repair;
+pub mod teach;
 pub mod understand;
+mod work;
 
 pub use engine::{Assistant, Parts, Session};
 pub use reply::{Choice, Progress, Reply};

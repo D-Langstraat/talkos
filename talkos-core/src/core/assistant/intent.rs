@@ -28,6 +28,15 @@ pub enum Intent {
     Files(FileChange),
     /// A command line, typed as one.
     Command(String),
+    /// A goal to reach at the command line, step by step.
+    WorkOn(String),
+    /// A known job at the command line: what it does and the command.
+    Recipe {
+        summary: String,
+        command: String,
+    },
+    /// "What does this command do?"
+    DescribeCommand(String),
     /// "What went wrong?"
     ExplainFailure,
     /// "Fix it."
@@ -91,6 +100,8 @@ pub enum Fact {
     Busy,
     Network,
     System,
+    /// Rights, shell and kind of system: "am I the administrator?"
+    Situation,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -191,7 +202,7 @@ pub const MODEL_ACTIONS: &[ModelAction] = &[
     },
     ModelAction {
         name: "command",
-        help: "anything else on the computer; target = one Bash command that does it",
+        help: "anything else to do or find out on the computer; target = the goal in plain words",
     },
 ];
 
@@ -251,7 +262,7 @@ impl Intent {
             "disk_space" => Some(Intent::Fact(Fact::DiskSpace)),
             "memory_use" => Some(Intent::Fact(Fact::Memory)),
             "busy" => Some(Intent::Fact(Fact::Busy)),
-            "command" => named().map(Intent::Command),
+            "command" => named().map(Intent::WorkOn),
             _ => None,
         }
     }

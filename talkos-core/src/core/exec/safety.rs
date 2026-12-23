@@ -87,7 +87,7 @@ pub fn assess(command: &str) -> Assessment {
         .map(|(r, _)| *r)
         .max()
         .unwrap_or(Risk::ReadOnly);
-    findings.items.sort_by(|a, b| b.0.cmp(&a.0));
+    findings.items.sort_by_key(|item| std::cmp::Reverse(item.0));
     let mut reasons: Vec<String> = Vec::new();
     for (_, reason) in findings.items {
         if !reasons.contains(&reason) {

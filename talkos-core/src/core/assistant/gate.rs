@@ -57,6 +57,61 @@ pub enum Refused {
     Failed(LlmError),
 }
 
+/// Words that say who and where the user is, and what stands in for them.
+struct Names(Vec<(String, &'static str)>);
+
+impl Names {
+    fn of_this_computer() -> Self {
+        let mut names = Vec::new();
+        let home = paths::home_dir();
+        if let Some(user) = home.file_name().map(|n| n.to_string_lossy().into_owned()) {
+            names.push((home.display().to_string(), "~"));
+            names.push((user, "user"));
+        }
+        let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
+        names.push((host.trim().to_string(), "computer"));
+        // Longest first, so a name inside another doesn't spoil it.
+        names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+        Self(names)
+    }
+
+    /// Replace the names wherever they stand as whole words.
+    fn hide(&self, text: &str) -> String {
+        const COMMON: [&str; 7] = [
+            "root",
+            "user",
+            "home",
+            "ubuntu",
+            "admin",
+            "localhost",
+            "computer",
+        ];
+        let part_of_word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        let mut text = text.to_string();
+        for (name, stand_in) in &self.0 {
+            if name.len() < 3 || COMMON.contains(&name.as_str()) {
+                continue;
+            }
+            let mut hidden = String::with_capacity(text.len());
+            let mut rest = 0;
+            for (at, _) in text.match_indices(name.as_str()) {
+                let end = at + name.len();
+                if part_of_word(text[..at].chars().next_back())
+                    || part_of_word(text[end..].chars().next())
+                {
+                    continue;
+                }
+                hidden.push_str(&text[rest..at]);
+                hidden.push_str(stand_in);
+                rest = end;
+            }
+            hidden.push_str(&text[rest..]);
+            text = hidden;
+        }
+        text
+    }
+}
+
 #[derive(Clone)]
 pub struct Gate {
     ledger: PathBuf,
@@ -88,9 +143,10 @@ impl Gate {
         if !personal.is_empty() && !agreed {
             return Err(Refused::NeedsConsent(personal.to_vec()));
         }
-        request.prompt = redact(&request.prompt);
+        let names = Names::of_this_computer();
+        request.prompt = names.hide(&redact(&request.prompt));
         for message in request.messages.iter_mut().flatten() {
-            message.content = redact(&message.content);
+            message.content = names.hide(&redact(&message.content));
         }
         let text = match &request.messages {
             Some(messages) => messages
@@ -150,6 +206,20 @@ impl Gate {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn names_of_the_user_and_computer_stay_home() {
+        let names = Names(vec![
+            ("robins-laptop".into(), "computer"),
+            ("/home/robin".into(), "~"),
+            ("robin".into(), "user"),
+        ]);
+        let text = "robin@robins-laptop:/home/robin/plan.txt is owned by robin, not robinson";
+        assert_eq!(
+            names.hide(text),
+            "user@computer:~/plan.txt is owned by user, not robinson"
+        );
+    }
     use crate::core::ai_router::LlmChatMessage;
     use std::sync::Mutex;
 

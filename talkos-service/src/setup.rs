@@ -1,7 +1,7 @@
 //! Fitting TalkOS into the desktop: the quick key, the minimal look, and
 //! taking both away again.
 
-use std::collections::BTreeMap;
+use std::collections::btree_map::{BTreeMap, Entry};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -104,9 +104,9 @@ impl Setup<'_> {
             .unwrap_or_default();
         for (schema, key) in keys {
             let name = format!("{schema} {key}");
-            if !before.contains_key(&name) {
-                let value = self.run(&format!("gsettings get {name}"))?;
-                before.insert(name, value);
+            if let Entry::Vacant(empty) = before.entry(name) {
+                let value = self.run(&format!("gsettings get {}", empty.key()))?;
+                empty.insert(value);
             }
         }
         paths::create_private_dir(&paths::data_dir()).map_err(|e| e.to_string())?;

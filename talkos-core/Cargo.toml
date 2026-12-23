@@ -91,6 +91,8 @@ tree-sitter-rust = "0.20"
 
 [dev-dependencies]
 tempfile = "3.10"
+# This crate itself, with the helpers its own integration tests need.
+talkos-core = { path = ".", features = ["testing"] }
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3", features = ["processenv", "handleapi", "winbase", "fileapi", "winnt"] }
