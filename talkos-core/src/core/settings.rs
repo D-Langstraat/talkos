@@ -60,6 +60,7 @@ pub struct Settings {
     pub desktop: DesktopSettings,
     pub commands: CommandSettings,
     pub terminal: TerminalSettings,
+    pub screen: ScreenSettings,
     pub self_repair: SelfSettings,
 }
 
@@ -185,6 +186,30 @@ pub struct CommandSettings {
     /// "more", "normal" or "less". Losing data, sending something out and
     /// commands that can't be judged ask in every case.
     pub ask: Asking,
+    /// "never", "asked" or "always": when to show the commands that carried
+    /// out a request.
+    pub show: Showing,
+}
+
+/// When the commands behind an answer are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Showing {
+    Never,
+    /// "Show me what you ran."
+    #[default]
+    Asked,
+    Always,
+}
+
+/// Seeing what the user sees.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ScreenSettings {
+    /// Read the text of the window in front, when asked and only then.
+    pub look: bool,
+    /// Reading aids for apps were off before this turned them on.
+    pub access_was_off: bool,
 }
 
 /// What the user does in an ordinary terminal.

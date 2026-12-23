@@ -295,6 +295,7 @@ impl Assistant {
         let witness = (rating.needs_confirmation() && !rating.sudo)
             .then(|| Witness::before(&command, &cwd, &self.parts.home))
             .flatten();
+        self.ran.borrow_mut().extend(plan.commands.iter().cloned());
         let result = plan.run(self.parts.runner.as_ref(), &mut cwd, &self.parts.journal);
         if rating.needs_confirmation() {
             // What was looked at before may look different now.

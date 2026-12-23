@@ -77,6 +77,13 @@ impl Runner for CarefulRunner {
                 ..Outcome::default()
             };
         }
+        if first == "gjs" {
+            return Outcome {
+                exit_code: Some(0),
+                stdout: "Card declined\nCheck the expiry date and try again.".into(),
+                ..Outcome::default()
+            };
+        }
         if command.contains("org.talkos.Desktop.Scale") {
             return Outcome {
                 exit_code: Some(0),
@@ -1175,7 +1182,7 @@ fn does_things_at_a_set_time() {
     assert_eq!(s.assistant.do_what_is_due(soon), 0);
     assert!(s.pretended()[before..]
         .iter()
-        .any(|c| c.starts_with("notify-send")));
+        .any(|c| c.contains("Notifications.Notify")));
 
     // Undo right after takes the plan away again.
     s.say("remind me in 10 minutes to check the oven");
@@ -1195,4 +1202,70 @@ fn does_things_at_a_set_time() {
         reply.text
     );
     assert_eq!(s.questions_to_the_model(), 0);
+}
+
+#[test]
+fn commands_are_shown_the_way_the_user_likes() {
+    let mut s = setup(&[]);
+    assert!(s.say("open firefox").details.is_none());
+    let reply = s.say("show me what you ran");
+    assert!(reply.details.unwrap().contains("firefox.desktop"));
+
+    s.setting("org.gnome.desktop.interface text-scaling-factor", "1.0");
+    s.say("always show commands");
+    let reply = s.say("make the text bigger");
+    assert!(
+        reply
+            .details
+            .as_deref()
+            .unwrap_or_default()
+            .contains("gsettings set"),
+        "{reply:?}"
+    );
+
+    s.say("never show commands");
+    s.write("Documents/plan.txt", "x");
+    let reply = s.say("install vlc");
+    assert!(reply.asks && reply.details.is_none(), "{reply:?}");
+    s.say("no");
+    // Except where something would be lost for good.
+    let reply = s.say("$ rm Documents/plan.txt");
+    assert!(reply.asks && reply.details.unwrap().contains("rm Documents"));
+    s.say("no");
+    s.restart();
+    assert!(s.say("open firefox").details.is_none());
+    s.say("show commands only when i ask");
+}
+
+#[test]
+fn looks_at_the_screen_only_when_allowed_and_asked() {
+    let mut s = setup(&["The card's date is wrong.", "Same thing."]);
+    const ACCESS: &str = "org.gnome.desktop.interface toolkit-accessibility";
+    s.setting(ACCESS, "false");
+    *s.runner.windows.lock().unwrap() =
+        "([(uint64 7, 'Firefox', 'Checkout', ''), (9, 'Files', 'Home', '')],)".into();
+    let looked = |s: &Setup| {
+        let ran = s.runner.pretended.lock().unwrap();
+        ran.iter().filter(|c| c.starts_with("gjs")).count()
+    };
+    let reply = s.say("what's on my screen?");
+    assert!(reply.asks && looked(&s) == 0, "{reply:?}");
+    assert!(!s.say("no").asks);
+    assert_eq!(looked(&s), 0);
+
+    s.say("what's on my screen?");
+    let reply = s.say("just this once");
+    assert_eq!(reply.text, "The card's date is wrong.");
+    assert!(reply.evidence[0].contains("Checkout"), "{reply:?}");
+    let asked = s.model.asked.lock().unwrap().last().unwrap().clone();
+    assert!(asked.contains("Check the expiry date") && asked.contains("Files: Home"));
+
+    // Once was once.
+    assert!(s.say("what am i looking at").asks);
+    s.say("yes");
+    assert_eq!(looked(&s), 2);
+    assert_eq!(s.now(ACCESS), "true");
+    s.say("don't look at my screen");
+    assert_eq!(s.now(ACCESS), "false");
+    assert!(s.say("what am i looking at").asks);
 }

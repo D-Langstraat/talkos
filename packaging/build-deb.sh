@@ -50,7 +50,7 @@ Architecture: $arch
 Maintainer: The TalkOS authors <noreply@github.com>
 Installed-Size: $(du -sk "$stage/usr" | cut -f1)
 Depends: libc6 (>= 2.39), bash, git, rsync, zenity, dbus-user-session, libglib2.0-bin, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libxcursor1, libxi6, libxrandr2, fonts-dejavu-core | fonts-ubuntu
-Recommends: playerctl, network-manager, command-not-found, wireplumber
+Recommends: at-spi2-core, gir1.2-atspi-2.0, gjs, playerctl, network-manager, command-not-found, wireplumber
 Suggests: cargo
 Section: utils
 Priority: optional

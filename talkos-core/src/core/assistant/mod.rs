@@ -9,6 +9,7 @@ pub mod facts;
 pub mod gate;
 pub mod intent;
 pub mod learned;
+pub mod look;
 pub mod make;
 pub mod matches;
 pub mod recipes;

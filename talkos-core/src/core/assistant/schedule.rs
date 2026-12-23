@@ -814,12 +814,12 @@ impl Assistant {
         for plan in due {
             let late = now - plan.next > LATE;
             if plan.remind {
-                self.notify(&plan.request);
+                self.notify(&plan.request, true);
             } else if late {
-                self.notify(&format!(
-                    "I missed this while the computer was off: {}",
-                    plan.request
-                ));
+                self.notify(
+                    &format!("I missed this while the computer was off: {}", plan.request),
+                    true,
+                );
             } else {
                 let mut session = Session::default();
                 let reply = self.handle(&mut session, &plan.request, &mut |_| {});
@@ -828,17 +828,22 @@ impl Assistant {
                 } else {
                     reply.text
                 };
-                self.notify(&text);
+                self.notify(&text, false);
             }
             done += 1;
         }
         done
     }
 
-    fn notify(&self, text: &str) {
-        let shown = self.run_quietly(&format!(
-            "notify-send --app-name=TalkOS Paco {}",
-            quote(text)
+    /// A reminder stays until it is dismissed.
+    fn notify(&self, text: &str, stays: bool) {
+        let shown = self.look_up(&format!(
+            "gdbus call --session --timeout 5 --dest org.freedesktop.Notifications \
+             --object-path /org/freedesktop/Notifications \
+             --method org.freedesktop.Notifications.Notify -- TalkOS 0 utilities-terminal Paco {} '[]' \
+             \"{{'urgency': <byte {}>}}\" -1",
+            quote(&serde_json::Value::from(text).to_string()),
+            if stays { 2 } else { 1 }
         ));
         if !shown.success() {
             self.log("WARN", &format!("no notification: {}", shown.stderr.trim()));

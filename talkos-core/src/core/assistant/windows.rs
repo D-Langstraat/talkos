@@ -71,8 +71,12 @@ pub(super) struct Window {
 }
 
 impl Window {
+    pub(super) fn is_showing(&self) -> bool {
+        !self.hidden
+    }
+
     /// "Files: Home", without saying the app twice.
-    fn label(&self) -> String {
+    pub(super) fn label(&self) -> String {
         if self.title.contains(&self.app) || self.app.is_empty() {
             shorten(&self.title, 60)
         } else {
@@ -87,6 +91,17 @@ fn call(method: &str, rest: &str) -> String {
          --timeout 2 --dest org.talkos.Desktop --object-path /org/talkos/Desktop \
          --method org.talkos.Desktop.{method} \"$key\"{rest}"
     )
+}
+
+/// A call to the desktop without the key, for showing. Everything else stays
+/// as it ran.
+pub(super) fn in_short(command: &str) -> String {
+    match command.split_once("org.talkos.Desktop.") {
+        Some((_, rest)) if command.starts_with("key=") => {
+            format!("org.talkos.Desktop.{}", rest.replacen(" \"$key\"", "", 1))
+        }
+        _ => command.to_string(),
+    }
 }
 
 /// Lists the open windows, and shows that the extension runs.
@@ -104,7 +119,7 @@ impl Assistant {
         if !self.parts.desktop.has_preferences() {
             return Vec::new();
         }
-        let outcome = self.run_quietly(&list_command());
+        let outcome = self.look_up(&list_command());
         if !outcome.success() {
             return Vec::new();
         }
@@ -156,7 +171,7 @@ impl Assistant {
     pub(super) fn order_windows(&mut self, session: &mut Session, order: Order) -> Reply {
         let open = self.windows();
         if open.is_empty() {
-            return if self.run_quietly(&list_command()).success() {
+            return if self.look_up(&list_command()).success() {
                 Reply::say("No windows are open.")
             } else {
                 Reply::sorry(

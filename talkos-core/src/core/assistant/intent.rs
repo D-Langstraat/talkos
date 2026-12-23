@@ -10,7 +10,7 @@ use crate::core::desktop::preferences::{self, Ask};
 use crate::core::desktop::{Level, PowerAction, SystemAction};
 use crate::core::exec::consent::Asking;
 use crate::core::files::find::Kind;
-use crate::core::settings::AiMode;
+use crate::core::settings::{AiMode, Showing};
 use crate::core::undo::PutBack;
 
 /// A request in a form the assistant can act on.
@@ -80,6 +80,10 @@ pub enum Intent {
     WatchTerminal(bool),
     /// How often to ask before a change.
     Ask(Asking),
+    /// When to show the commands that ran.
+    ShowCommands(Showing),
+    /// "Show me what you ran."
+    WhatYouRan,
     /// Delete all of it.
     Nuke,
     /// Forget what matches these words; empty means everything.

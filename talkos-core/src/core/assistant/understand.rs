@@ -21,7 +21,7 @@ use crate::core::desktop::preferences;
 use crate::core::desktop::{Level, PowerAction, SystemAction};
 use crate::core::exec::consent::Asking;
 use crate::core::files::find::Kind;
-use crate::core::settings::AiMode;
+use crate::core::settings::{AiMode, Showing};
 use crate::core::text::is_typo_of;
 use crate::core::undo::PutBack;
 
@@ -47,7 +47,8 @@ fn recognise(said: &Said) -> Option<Intent> {
     let said = said.without_politeness();
     // "don't shut down" asks for nothing.
     let forbids = said.starts_any(&["don't", "dont", "do not", "never", "stop asking"]);
-    if said.is_empty() || (forbids && !said.starts("do not disturb")) {
+    let about_commands = said.has_any(&["command", "commands", "bash"]) && said.has_phrase("show");
+    if said.is_empty() || (forbids && !about_commands && !said.starts("do not disturb")) {
         return None;
     }
     if let Some(all) = several(&said) {
@@ -245,6 +246,43 @@ fn about_talkos(said: &Said) -> Option<Intent> {
         "ask as usual",
     ]) {
         return Some(Intent::Ask(Asking::Normal));
+    }
+    if said.is_any(&[
+        "show me what you ran",
+        "show what you ran",
+        "what did you run",
+        "what did you just run",
+        "what commands did you run",
+        "what command did you run",
+        "which commands did you run",
+        "show me the command",
+        "show me the commands",
+        "show the command",
+        "show the commands",
+        "show me the bash",
+        "show the bash",
+        "what bash did you run",
+        "how did you do that",
+    ]) {
+        return Some(Intent::WhatYouRan);
+    }
+    if said.has_any(&["command", "commands", "bash"]) {
+        let rule = |how| Some(Intent::ShowCommands(how));
+        if said.starts_any(&["always show", "show me every", "show every", "show me all"]) {
+            return rule(Showing::Always);
+        }
+        if said.starts_any(&[
+            "never show",
+            "hide",
+            "stop showing",
+            "don't show",
+            "i don't want to see",
+        ]) {
+            return rule(Showing::Never);
+        }
+        if said.starts("show") && said.has_phrase("when i ask") {
+            return rule(Showing::Asked);
+        }
     }
     if said.has_any(&["mic", "microphone", "listening", "listen"]) {
         let off = [

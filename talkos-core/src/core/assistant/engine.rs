@@ -8,6 +8,7 @@
 //! Nothing that changes the computer happens on a model's word. Commands are
 //! rated by their text, and whatever could lose work waits for a clear yes.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use super::explain::{self, Evidence};
 use super::gate::{Gate, Personal};
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::learned::{Care, KeptAs, Learned, Lesson};
+use super::look;
 use super::make::{self, Making, NewPaper, Tree};
 use super::reply::{Progress, Reply};
 use super::schedule::{self, Schedules};
@@ -29,7 +31,7 @@ use super::speech::{self, Speaker};
 use super::teach;
 use super::understand::{all_of_a_kind, understand};
 use super::voice;
-use super::windows::Move;
+use super::windows::{self, Move};
 use super::work::Job;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::canon::resolver::CanonResolver;
@@ -56,10 +58,10 @@ use crate::core::paths;
 use crate::core::prompt_builder::PromptBuilder;
 use crate::core::semantic_search::meaning::Embedder;
 use crate::core::semantic_search::{chat_indexer, SemanticSearchService};
-use crate::core::settings::{AiMode, Settings, VoiceSettings};
+use crate::core::settings::{AiMode, Settings, Showing, VoiceSettings};
 use crate::core::stores::{self, Part};
 use crate::core::text::shorten;
-use crate::core::undo::{Change, Hand, PutBack, Set, UndoLog};
+use crate::core::undo::{Change, Hand, Place, PutBack, Set, UndoLog};
 use crate::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
 
 /// A fact should be quick to read; a stuck probe must not hold up the answer.
@@ -146,6 +148,8 @@ pub(super) enum Pending {
     PaperIn(NewPaper, PathBuf),
     /// Something for later, with one thing left to ask.
     When(schedule::Draft),
+    /// May I look? And what was asked about it.
+    Look(String),
     /// Folders to make, once there is a place for them.
     Tree(Tree),
     /// Windows to close, or an app to stop by force.
@@ -172,6 +176,9 @@ pub struct Status {
 
 pub struct Assistant {
     speaker: Speaker,
+    /// What carried out this request, for "show me what you ran". Only in
+    /// memory, and without what TalkOS looks up for itself.
+    pub(super) ran: RefCell<Vec<String>>,
     /// Commands that just ran in the user's terminals, newest last. Never
     /// written down here.
     seen: VecDeque<Record>,
@@ -195,6 +202,7 @@ impl Assistant {
             brain,
             learned,
             speaker: Speaker::default(),
+            ran: RefCell::default(),
             seen: VecDeque::new(),
             conversation,
             settings,
@@ -302,7 +310,13 @@ impl Assistant {
         self.remember("user", text, false);
         runner::carry_on();
 
+        if !matches!(understand(text), Some(Intent::WhatYouRan)) {
+            self.ran.borrow_mut().clear();
+        }
         let mut reply = self.answer(session, text, progress);
+        if !matches!(understand(text), Some(Intent::WhatYouRan)) {
+            reply = self.show_or_hide_commands(session, reply);
+        }
         if runner::carry_on() {
             session.pending = None;
             reply = Reply {
@@ -353,6 +367,14 @@ impl Assistant {
                         }
                     }
                 }
+                None if matches!(pending, Pending::Look(_))
+                    && pick(text, &session.choices).as_deref().unwrap_or(text)
+                        == "just this once" =>
+                {
+                    if let Pending::Look(ask) = pending {
+                        return self.look(session, &ask, progress);
+                    }
+                }
                 // The next thing said is the name, or the place.
                 None if matches!(pending, Pending::Name(_) | Pending::Tree(_))
                     && text.split_whitespace().count() <= 8 =>
@@ -383,6 +405,9 @@ impl Assistant {
             if known || !matches!(wish, Wish::Open { sure: false } | Wish::Show) {
                 return self.setup(session, &name, wish);
             }
+        }
+        if let Some(wish) = look::understand(text) {
+            return self.sight(session, wish, progress);
         }
         match schedule::about_plans(text) {
             Some(schedule::Asks::Show) => return self.show_plans(),
@@ -543,6 +568,8 @@ impl Assistant {
                 },
             ),
             Intent::Ask(how) => self.set_asking(how),
+            Intent::ShowCommands(how) => self.set_showing(how),
+            Intent::WhatYouRan => self.what_i_ran(),
             Intent::WatchTerminal(on) => self.watch_terminal(on),
             Intent::Listen(on) => self.set_voice(|v| v.listen = on, voice::microphone(on)),
             Intent::WhatWasSent => self.what_was_sent(),
@@ -646,6 +673,7 @@ impl Assistant {
             Pending::Learn(lesson) => self.keep_lesson(lesson, false),
             Pending::AnotherOne(lesson) => self.keep_lesson(lesson, true),
             Pending::Windows { ids, action } => self.finish_windows(&ids, action),
+            Pending::Look(ask) => self.look_after_yes(session, &ask, progress),
             Pending::Job(job) => {
                 if job.is_destructive() && answer != Confirmation::Firm {
                     session.pending = Some(Pending::Job(job));
@@ -779,6 +807,7 @@ impl Assistant {
     fn run_plan(&mut self, session: &mut Session, plan: &Plan, progress: OnProgress) -> Reply {
         progress(Progress::Doing(plan.summary.clone()));
         let mut cwd = self.cwd(session);
+        self.ran.borrow_mut().extend(plan.commands.iter().cloned());
         let result = plan.run(self.parts.runner.as_ref(), &mut cwd, &self.parts.journal);
         session.cwd = Some(cwd);
         let mut reply = self.report(session, plan, &result);
@@ -1206,6 +1235,13 @@ impl Assistant {
     }
 
     pub(super) fn run_quietly(&self, command: &str) -> crate::core::exec::runner::Outcome {
+        self.ran.borrow_mut().push(windows::in_short(command));
+        self.look_up(command)
+    }
+
+    /// The same for what TalkOS checks for itself. Nobody asked for that, so
+    /// it isn't shown.
+    pub(super) fn look_up(&self, command: &str) -> crate::core::exec::runner::Outcome {
         self.parts
             .runner
             .run(command, &self.parts.home, PROBE_TIMEOUT)
@@ -1651,6 +1687,16 @@ impl Assistant {
         if outcome.set.is_empty() {
             return Reply::say(outcome.says);
         }
+        self.ran
+            .borrow_mut()
+            .extend(outcome.set.iter().map(|set| match &set.place {
+                Place::Setting { schema, key } => {
+                    format!("gsettings set {schema} {key} {}", quote(&set.after))
+                }
+                Place::File { file, key } => {
+                    format!("{}: {key} = {}", paths::friendly(file), set.after)
+                }
+            }));
         self.remember_change(&outcome.says, about.to_string(), outcome.set, Vec::new())
     }
 
@@ -2085,7 +2131,7 @@ impl Assistant {
         }
         // The kernel's own complaints about disks and memory are rare, and
         // worth hearing. Everyday errors in the log are not.
-        if self.run_quietly("journalctl -k -b -n 1 -q").stdout.trim() != "" {
+        if self.look_up("journalctl -k -b -n 1 -q").stdout.trim() != "" {
             looked.push("the system log");
         }
         let kernel = self.run_quietly(
@@ -2961,6 +3007,55 @@ impl Assistant {
             .collect()
     }
 
+    fn set_showing(&mut self, how: Showing) -> Reply {
+        let mut settings = self.settings.clone();
+        settings.commands.show = how;
+        if let Err(e) = settings.save() {
+            return Reply::sorry(format!("I couldn't save that: {e}."));
+        }
+        self.settings = settings;
+        self.ran.borrow_mut().clear();
+        Reply::say(voice::showing(how))
+    }
+
+    fn what_i_ran(&self) -> Reply {
+        let ran = self.ran.borrow();
+        if ran.is_empty() {
+            return Reply::say("Nothing. I had that one in my head.");
+        }
+        Reply::say("This is what did it.").details(ran.join("\n"))
+    }
+
+    /// The commands behind an answer, shown or hidden the way the user likes.
+    fn show_or_hide_commands(&self, session: &Session, mut reply: Reply) -> Reply {
+        let ran = self.ran.borrow();
+        match self.settings.commands.show {
+            Showing::Asked => {}
+            Showing::Always if ran.is_empty() => {}
+            Showing::Always => {
+                let ran = format!("Ran:\n{}", last_or_first(&ran.join("\n"), 12));
+                reply.details = Some(match reply.details {
+                    Some(details) => format!("{details}\n\n{ran}"),
+                    None => ran,
+                });
+            }
+            Showing::Never => {
+                // What can't be undone is always shown in full.
+                let harmless = match &session.pending {
+                    Some(Pending::Plan(plan)) => !plan.assess().is_destructive(),
+                    Some(Pending::Job(job)) => !job.is_destructive(),
+                    _ => false,
+                };
+                reply.details = match reply.details {
+                    Some(_) if reply.asks && harmless => None,
+                    Some(details) => without_commands(&details),
+                    None => None,
+                };
+            }
+        }
+        reply
+    }
+
     fn set_asking(&mut self, how: Asking) -> Reply {
         let mut settings = self.settings.clone();
         settings.commands.ask = how;
@@ -3320,6 +3415,27 @@ fn mid_sentence(text: &str) -> String {
         .next()
         .map(|first| first.to_lowercase().chain(letters).collect())
         .unwrap_or_default()
+}
+
+/// What a command printed, without the command.
+fn without_commands(details: &str) -> Option<String> {
+    let shown = details.split("All I ran:").next().unwrap_or_default();
+    let kept: Vec<&str> = shown
+        .lines()
+        .filter(|l| {
+            let about = [
+                "$ ",
+                "in /",
+                "in ~",
+                "exit code ",
+                "--- output",
+                "--- errors",
+            ];
+            !about.iter().any(|start| l.starts_with(start))
+        })
+        .collect();
+    let kept = kept.join("\n").trim().to_string();
+    (!kept.is_empty()).then_some(kept)
 }
 
 /// Just a hello, with nothing in it to answer.

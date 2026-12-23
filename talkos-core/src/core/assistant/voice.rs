@@ -8,6 +8,7 @@
 //! upsetting, only the plain line is used and the humor waits.
 
 use crate::core::exec::consent::Asking;
+use crate::core::settings::Showing;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The next line in turn, so that the same moment doesn't always sound alike.
@@ -91,6 +92,14 @@ pub fn asking(how: Asking) -> &'static str {
         Asking::More => "I'll ask before every change.",
         Asking::Normal => "Back to one yes for each job.",
         Asking::Less => "I'll ask less. Deleting for good, sending things out and anything I can't judge still need your yes.",
+    }
+}
+
+pub fn showing(how: Showing) -> &'static str {
+    match how {
+        Showing::Always => "I'll show every command I run for you.",
+        Showing::Asked => "I'll keep commands to myself, until you say show me what you ran.",
+        Showing::Never => "No commands, then. Only what can't be undone still shows what it does.",
     }
 }
 
