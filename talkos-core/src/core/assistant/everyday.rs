@@ -1511,10 +1511,15 @@ impl Assistant {
             .collect();
         let address = format!("'file://{}'", address.join("/"));
         let mut set = Vec::new();
-        for key in ["picture-uri", "picture-uri-dark"] {
+        // The bare desktop shows no picture until this says how.
+        let zoom = "'zoom'".to_string();
+        for (key, value) in [
+            ("picture-uri", &address),
+            ("picture-uri-dark", &address),
+            ("picture-options", &zoom),
+        ] {
             let before = self.look_up(&format!("gsettings get {schema} {key}"));
-            let wrote =
-                self.run_quietly(&format!("gsettings set {schema} {key} {}", quote(&address)));
+            let wrote = self.run_quietly(&format!("gsettings set {schema} {key} {}", quote(value)));
             if !before.success() || !wrote.success() {
                 return Reply::sorry("The desktop didn't take that picture.")
                     .details(wrote.stderr.trim().to_string());
@@ -1526,7 +1531,7 @@ impl Assistant {
                     key: key.to_string(),
                 },
                 before: Some(before.stdout.trim().to_string()),
-                after: address.clone(),
+                after: value.clone(),
             });
         }
         let shown = paths::friendly(&picture);
@@ -2018,7 +2023,12 @@ impl Assistant {
         let done = summary.replacen("Sort", "Sorted", 1) + ".";
         let mut plan = Plan::new(summary, forward).with_undo(done, back);
         plan.show_first = moved > MANY_FILES;
-        self.propose(session, plan, progress)
+        let reply = self.propose(session, plan, progress);
+        if reply.ok && !reply.asks {
+            reply.choice("Open it", format!("open {shown}"))
+        } else {
+            reply
+        }
     }
 }
 

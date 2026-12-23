@@ -1456,6 +1456,11 @@ fn a_picture_becomes_the_background_and_goes_back() {
         let old = "file:///usr/share/backgrounds/old.png".to_string();
         s.runner.settings.lock().unwrap().insert(key(name), old);
     }
+    s.runner
+        .settings
+        .lock()
+        .unwrap()
+        .insert(key("picture-options"), "'none'".into());
     std::fs::create_dir_all(s.home.join("Pictures")).unwrap();
     s.write("Pictures/Beach Day.jpg", "x");
     let now = |s: &Setup| s.runner.settings.lock().unwrap()[&key("picture-uri-dark")].clone();
