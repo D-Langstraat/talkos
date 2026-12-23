@@ -1289,6 +1289,9 @@ fn the_demo_script_works() {
     assert!(s.say("yes").details.unwrap().contains("Book the room."));
     assert!(s.say("am i admin?").ok);
     assert!(s.say("install cowsay").asks);
+    let reply = s.say("yes");
+    assert_eq!(reply.text, "cowsay is installed.");
+    assert!(s.say("uninstall cowsay").asks);
     s.say("no");
 
     let folders = "make folders for the last 25 years, each with q1 to q4, and the months of each \

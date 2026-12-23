@@ -836,6 +836,19 @@ impl Assistant {
                 let about = mid_sentence(undo.done.trim_end_matches('.'));
                 return self.remember_change(&text, about, Vec::new(), undo.commands.clone());
             }
+            if let [command] = plan.commands.as_slice() {
+                if let Some(name) = one_word_after(command, "sudo apt-get install -y ") {
+                    let mut reply = Reply::say(format!("{name} is installed."));
+                    if matches!(apps::find(&(self.parts.apps)(), name), Found::One(_)) {
+                        reply = reply.choice("Open it", format!("open {name}"));
+                    }
+                    return reply.choice("Uninstall it", format!("uninstall {name}"));
+                }
+                if let Some(name) = one_word_after(command, "sudo apt-get remove -y ") {
+                    return Reply::say(format!("{name} is off this computer."))
+                        .choice("Install it again", format!("install {name}"));
+                }
+            }
             let changed = plan.assess().needs_confirmation();
             let text = match (changed, output.is_empty()) {
                 (true, _) => voice::done(),
@@ -3454,6 +3467,12 @@ fn is_a_way_out(text: &str) -> bool {
         "help",
     ]
     .contains(&low.as_str())
+}
+
+/// "vlc" from "sudo apt-get install -y vlc".
+fn one_word_after<'c>(command: &'c str, start: &str) -> Option<&'c str> {
+    let name = command.strip_prefix(start)?;
+    (!name.is_empty() && !name.contains(char::is_whitespace)).then_some(name)
 }
 
 /// What a command printed, without the command.

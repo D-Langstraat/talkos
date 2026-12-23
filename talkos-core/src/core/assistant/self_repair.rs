@@ -436,7 +436,8 @@ impl Assistant {
                 "This is your own code. The user asks for this change: {request}\n\
                  Propose the smallest edit that does it. Copy the text to replace exactly from \
                  the evidence, long enough to appear only once in its file. `file` is the path \
-                 named with the evidence, without the line numbers."
+                 named with the evidence, without the line numbers. `why` is one short sentence \
+                 to the user about what will be different, without words like evidence."
             ),
             &evidence,
             &self.persona(),
