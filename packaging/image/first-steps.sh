@@ -20,6 +20,12 @@ export BUILD_SYSTEM="Ubuntu"
 export FLAVOUR="talkos"
 CASPER
 echo talkos > /etc/hostname
+# TalkOS is based on Ubuntu and isn't Ubuntu, so its logo doesn't show while
+# starting. These are two empty pictures.
+for logo in watermark bgrt-fallback; do
+    base64 -d > "/usr/share/plymouth/themes/spinner/$logo.png" <<< "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="
+done
+
 # There is no package archive on the stick, so casper needn't look for one.
 rm -f /usr/share/initramfs-tools/scripts/casper-bottom/41apt_build_cache_cdrom
 update-initramfs -u -k all

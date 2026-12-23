@@ -27,19 +27,23 @@ use crate::interprocess_communication::messages::{SearchOptions, SearchScope, Se
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
-/// Files a self-change may not touch: the safety checks, the gate to the
-/// cloud, this file, and the tests and settings that watch over them.
+/// Files a self-change may not touch: what decides if a command is safe, what
+/// may leave the computer or be looked at, how things are undone and deleted,
+/// this file, what is installed, and the tests that watch over all of it.
 const PROTECTED: &[&str] = &[
-    "exec/safety.rs",
-    "exec/lexer.rs",
-    "exec/runner.rs",
-    "assistant/gate.rs",
-    "assistant/self_repair.rs",
-    "tests/privacy.rs",
-    ".github/",
-    "build.rs",
-    "Cargo.toml",
-    "Cargo.lock",
+    "/core/exec/",
+    "/core/undo.rs",
+    "/core/stores.rs",
+    "/assistant/gate.rs",
+    "/assistant/look.rs",
+    "/assistant/look.js",
+    "/assistant/self_repair.rs",
+    "/tests/",
+    "/packaging/",
+    "/.github/",
+    "/build.rs",
+    "/Cargo.toml",
+    "/Cargo.lock",
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -96,7 +100,7 @@ impl<'a> Workshop<'a> {
                 format!("git clone --quiet --no-hardlinks {from} {to}")
             } else {
                 format!(
-                    "cp -r {from} {to} && cd {to} && git init --quiet && git add -A && {} -m 'As installed'",
+                    "cp -r {from} {to} && cd {to} && git init --quiet && git add -A -f . && {} -m 'As installed'",
                     Self::COMMIT
                 )
             };
@@ -239,7 +243,11 @@ fn make(root: &Path, edit: &Edit) -> Result<(), String> {
     if !inside || !root.join(path).is_file() {
         return Err(format!("there is no file {}", edit.file));
     }
-    let slashed = format!("/{}", edit.file);
+    // As the file system reads it, so "exec//safety.rs" doesn't slip by.
+    let slashed: String = path
+        .components()
+        .map(|c| format!("/{}", c.as_os_str().to_string_lossy()))
+        .collect();
     if PROTECTED.iter().any(|p| slashed.contains(p)) {
         return Err(format!(
             "{} keeps you safe, so I'm not able to change it myself",
@@ -561,9 +569,9 @@ mod tests {
     fn original() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        std::fs::create_dir_all(root.join("src/exec")).unwrap();
+        std::fs::create_dir_all(root.join("src/core/exec")).unwrap();
         std::fs::write(root.join("src/greet.txt"), "Hello thre\n").unwrap();
-        std::fs::write(root.join("src/exec/safety.rs"), "never\n").unwrap();
+        std::fs::write(root.join("src/core/exec/safety.rs"), "never\n").unwrap();
         dir
     }
 
@@ -654,8 +662,13 @@ mod tests {
             &settings,
         )
         .unwrap();
+        for file in ["src/core/exec/safety.rs", "src/core//exec/safety.rs"] {
+            let refused = shop.try_out("no", &[edit(file, "never", "always")]);
+            assert!(refused.unwrap_err().contains("keeps you safe"), "{file}");
+        }
         for bad in [
-            edit("src/exec/safety.rs", "never", "always"),
+            edit("src/core/exec/safety.rs", "never", "always"),
+            edit("src/core//exec/safety.rs", "never", "always"),
             edit("../escape.txt", "a", "b"),
             edit("/etc/hosts", "localhost", "x"),
             edit("src/greet.txt", "not there", "x"),
