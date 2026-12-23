@@ -8,6 +8,7 @@ pub mod everyday;
 pub mod explain;
 pub mod facts;
 pub mod gate;
+pub mod get_model;
 pub mod intent;
 pub mod learned;
 pub mod look;

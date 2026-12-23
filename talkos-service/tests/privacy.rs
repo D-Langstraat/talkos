@@ -12,6 +12,10 @@ const MAY_CONNECT: &[(&str, &str)] = &[
         "the cloud model, only with a permit from the gate",
     ),
     (
+        "talkos-core/src/core/assistant/get_model.rs",
+        "the model and the program that runs it, after a yes",
+    ),
+    (
         "talkos-core/src/core/skills/builtin/system_weather.rs",
         "the weather, when asked for it",
     ),

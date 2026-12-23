@@ -12,12 +12,14 @@ use std::time::Duration;
 use talkos_core::core::ai_router::{LlmClient, LlmError, LlmRequest, LlmResponse};
 use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::gate::{CloudModel, Gate, Permit};
+use talkos_core::core::assistant::get_model::Places;
 use talkos_core::core::assistant::schedule::Schedules;
 use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::voice;
 use talkos_core::core::assistant::{Assistant, Parts, Reply, Session};
 use talkos_core::core::desktop::apps::App;
 use talkos_core::core::desktop::gnome::Gnome;
+use talkos_core::core::exec::always::Always;
 use talkos_core::core::exec::journal::Journal;
 use talkos_core::core::exec::preflight::ThisComputer;
 use talkos_core::core::exec::runner::{BashRunner, Outcome, Runner};
@@ -241,6 +243,16 @@ fn start(
         undo: UndoLog::at(home.join("undo.json")),
         setups: Setups::at(home.join("setups.json")),
         schedules: Schedules::at(home.join("schedules.json")),
+        always: Always::at(home.join("always.json")),
+        // Nothing listens there, as without a network.
+        models_from: Places {
+            site: "http://127.0.0.1:9".into(),
+            registry: "http://127.0.0.1:9".into(),
+            endpoint: "http://127.0.0.1:9".into(),
+            system_service: home.join("ollama.service"),
+            pause: std::time::Duration::from_millis(10),
+            ..Places::usual(home, &Settings::default().local)
+        },
         gate: Gate::default(),
         files: FileIndex::open_default().ok(),
         embedder: None,
@@ -385,11 +397,12 @@ fn commands_are_shown_first_and_the_worst_are_refused() {
     let mut s = setup(&[]);
     s.write("Documents/a.txt", "x");
     let reply = s.say("$ rm -r Documents");
-    assert!(reply.asks);
-    // A reflexive yes is not enough for something that can't be undone.
-    assert!(s.say("yes").asks);
+    assert!(reply.asks && reply.text.contains("can't undo"), "{reply:?}");
     assert!(s.pretended().is_empty());
-    assert!(s.say("confirm").ok);
+    assert!(!s.say("3").asks);
+    assert!(s.pretended().is_empty());
+    s.say("$ rm -r Documents");
+    assert!(s.say("1").ok);
     assert_eq!(s.pretended(), ["rm -r Documents"]);
 
     assert!(!s.say("$ rm -rf /").asks);
@@ -755,8 +768,7 @@ fn nuke_leaves_nothing_about_the_user_anywhere() {
 
     let reply = s.say("nuke everything");
     assert!(reply.asks && reply.text.contains("can't be undone"));
-    assert!(s.say("yes").asks, "a plain yes is not enough");
-    let reply = s.say("confirm");
+    let reply = s.say("yes");
     assert!(reply.ok, "{reply:?}");
 
     let mut left = Vec::new();
@@ -906,9 +918,11 @@ fn one_yes_carries_a_whole_job() {
     let reply = s.say("yes");
     assert_eq!(s.pretended().len(), 4, "{:?}", s.pretended());
     // Deleting for good is asked however much was agreed before.
-    assert!(reply.asks && reply.text.contains("confirm"), "{reply:?}");
+    assert!(reply.asks && reply.text.contains("undo"), "{reply:?}");
     assert_eq!(reply.details.as_deref(), Some("rm Documents/4.txt"));
-    assert!(s.say("yes").asks);
+    // And there is no way to have that stop asking.
+    let labels: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["Yes", "No"]);
 }
 
 #[test]
@@ -1342,7 +1356,7 @@ fn the_demo_script_works() {
     assert!(s.say("when is my flight?").text.contains("Sunday"));
     assert!(s.say("what do you store?").details.is_some());
     assert!(s.say("nuke everything").asks);
-    assert!(s.say("confirm").text.contains("Gone"));
+    assert!(s.say("yes").text.contains("Gone"));
     assert_eq!(s.questions_to_the_model(), 0);
 }
 
@@ -1554,9 +1568,54 @@ fn a_made_up_find_makes_it_really_look() {
 fn helps_to_get_a_model() {
     let mut s = setup(&[]);
     let reply = s.say("get a model");
-    // In this test every program is there and nothing is installed in it.
-    assert!(reply.asks && reply.text.contains("qwen3.5:4b"), "{reply:?}");
-    assert!(reply.details.unwrap().contains("ollama pull qwen3.5:4b"));
+    // In this test every program is there, and Ollama doesn't answer.
+    assert!(
+        !reply.ok && reply.text.contains("isn't running"),
+        "{reply:?}"
+    );
+}
+
+#[test]
+fn a_kind_of_command_can_stop_asking() {
+    let mut s = setup(&[]);
+    s.say("ask me before every change");
+    let reply = s.say("$ chmod +w Documents");
+    let labels: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels.len(), 3, "{labels:?}");
+    assert!(labels[1].contains("don't ask again"), "{labels:?}");
+    assert!(s.say("2").ok);
+    s.restart();
+    assert!(!s.say("$ chmod -w Downloads").asks, "remembered, same kind");
+    assert!(s.say("$ rm -r Documents").asks);
+    s.say("no");
+    assert!(s
+        .say("what do you run without asking?")
+        .details
+        .unwrap()
+        .contains("chmod"));
+    s.say("ask me again");
+    assert!(s.say("$ chmod -w Downloads").asks);
+}
+
+#[test]
+fn never_asking_again_about_a_loss_is_for_that_very_command() {
+    let mut s = setup(&[]);
+    assert!(s.say("$ rm -r Documents/old").asks);
+    s.say("2");
+    assert!(!s.say("$ rm -r Documents/old").asks);
+    assert!(s.say("$ rm -r Documents").asks);
+}
+
+#[test]
+fn a_new_chat_is_another_conversation() {
+    let mut s = setup(&["Hello.", "Hi."]);
+    s.say("do you think rain is nice");
+    let first = s.assistant.status().conversation;
+    assert_eq!(s.assistant.so_far(10).len(), 1);
+    assert_eq!(s.assistant.so_far(10)[0].1, "Hello.");
+    s.say("new chat");
+    assert_ne!(s.assistant.status().conversation, first);
+    assert!(!format!("{:?}", s.assistant.so_far(10)).contains("rain"));
 }
 
 #[test]

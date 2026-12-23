@@ -21,13 +21,14 @@ use super::diagnose::{self, Diagnosis};
 use super::everyday;
 use super::explain::{self, Evidence};
 use super::gate::{Gate, Personal};
+use super::get_model::{Download, Places};
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::learned::{Care, KeptAs, Learned, Lesson};
 use super::look;
 use super::make::{self, Making, NewPaper, Tree};
 use super::old_chats;
 use super::recipes;
-use super::reply::{Progress, Reply};
+use super::reply::{Choice, Progress, Reply};
 use super::schedule::{self, Schedules};
 use super::setups::{self, Item, Setups, Thing, Wish};
 use super::speech::{self, Speaker};
@@ -44,7 +45,8 @@ use crate::core::desktop::apps::{self, App, Found};
 use crate::core::desktop::panels;
 use crate::core::desktop::preferences::{self, Ask, To};
 use crate::core::desktop::{detached, Desktop, Level, PowerAction, SystemAction};
-use crate::core::exec::consent::{must_ask, Agreed, Asking, Author};
+use crate::core::exec::always::{self, Allowed, Always};
+use crate::core::exec::consent::{must_ask, Agreed, Asking};
 use crate::core::exec::journal::{Journal, Record};
 use crate::core::exec::mistakes::known_mistake;
 
@@ -93,6 +95,10 @@ pub struct Parts {
     pub setups: Setups,
     /// What happens at a set time.
     pub schedules: Schedules,
+    /// What needs no question any more.
+    pub always: Always,
+    /// Where models come from.
+    pub models_from: Places,
     pub gate: Gate,
     pub files: Option<FileIndex>,
     pub embedder: Option<Arc<dyn Embedder>>,
@@ -128,6 +134,7 @@ impl Session {
 /// Something that waits for a yes.
 pub(super) enum Pending {
     Plan(Plan),
+    GetModel(super::get_model::Needs),
     Power(PowerAction),
     /// A question that would take the user's own material to the cloud.
     Send {
@@ -175,6 +182,9 @@ pub struct Status {
     pub mode: AiMode,
     /// Paco says his answers out loud.
     pub speaks: bool,
+    /// Which conversation this is. Another one means a clean start.
+    #[serde(default)]
+    pub conversation: Option<i64>,
 }
 
 pub struct Assistant {
@@ -196,6 +206,8 @@ pub struct Assistant {
     canon: CanonResolver,
     characters: CharacterRegistry,
     pub(super) search: SemanticSearchService,
+    /// A model on its way here.
+    pub(super) download: Arc<Download>,
 }
 
 impl Assistant {
@@ -217,6 +229,7 @@ impl Assistant {
             canon: CanonResolver::new(),
             characters: CharacterRegistry::new(),
             search: SemanticSearchService::new(),
+            download: Arc::default(),
         };
         assistant.load_conversation();
         assistant
@@ -243,7 +256,25 @@ impl Assistant {
         Status {
             mode: self.brain.mode,
             speaks: self.settings.voice.speak,
+            conversation: self.conversation,
         }
+    }
+
+    /// The last things said, oldest first: what the person said, and what Paco
+    /// answered.
+    pub fn so_far(&self, most: usize) -> Vec<(String, String)> {
+        let mut all: Vec<(String, String)> = Vec::new();
+        for turn in &self.turns {
+            match turn.role {
+                "user" => all.push((turn.text.clone(), String::new())),
+                "assistant" => match all.last_mut() {
+                    Some((_, answer)) if answer.is_empty() => *answer = turn.text.clone(),
+                    _ => all.push((String::new(), turn.text.clone())),
+                },
+                _ => {}
+            }
+        }
+        all.split_off(all.len().saturating_sub(most))
     }
 
     /// A short hello. Picking up where things were left beats any other line,
@@ -347,6 +378,7 @@ impl Assistant {
         let means_more = understand(name).is_some()
             || everyday::understand(name).is_some()
             || other.contains(&name.to_lowercase().as_str())
+            || apps::kind_of(name).is_some()
             || crate::core::desktop::gnome::settings_page(&name.to_lowercase()).is_some()
             || (self.parts.apps)().iter().any(|app| {
                 // Only an exact word: a name may well look like an app's.
@@ -464,6 +496,11 @@ impl Assistant {
 
     fn answer(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
         if let Some(pending) = session.pending.take() {
+            // The number of a button is that button.
+            let picked = (session.choices.first().map(String::as_str) == Some("yes"))
+                .then(|| pick(text, &session.choices))
+                .flatten();
+            let text = picked.as_deref().unwrap_or(text);
             match confirmation(text) {
                 None if matches!(pending, Pending::Setup(_)) => {
                     if let Pending::Setup(name) = pending {
@@ -686,16 +723,12 @@ impl Assistant {
             }
             Intent::Nuke => {
                 session.pending = Some(Pending::Nuke);
-                Reply {
-                    asks: true,
-                    ..Reply::say(
-                        "That deletes our chats, what I know about you, the logs, the search index \
-                         and my changes to myself. Your own files stay. It can't be undone, so type \
-                         confirm to go ahead.",
-                    )
-                }
+                Reply::ask(
+                    "That deletes our chats, what I know about you, the logs, the search index \
+                     and my changes to myself. Your own files stay. It can't be undone. Shall I?",
+                    "yes",
+                )
                 .details(stores::list().join("\n"))
-                .choice("Cancel", "no")
             }
             Intent::WhatYouKnow => self.what_you_know(),
             Intent::Forget(words) => self.forget(session, &words),
@@ -771,18 +804,12 @@ impl Assistant {
         }
         match pending {
             Pending::Plan(plan) => {
-                // Losing data takes a word nobody types by reflex.
-                if plan.assess().is_destructive() && answer != Confirmation::Firm {
-                    session.pending = Some(Pending::Plan(plan));
-                    return Reply {
-                        asks: true,
-                        ..Reply::say(
-                            "This one can't be undone, so please type confirm to go ahead, or no.",
-                        )
-                    };
-                }
-                self.run_plan(session, &plan, progress)
+                let from_now_on = self.dont_ask_again(&plan, answer);
+                let mut reply = self.run_plan(session, &plan, progress);
+                reply.text.push_str(&from_now_on);
+                reply
             }
+            Pending::GetModel(needs) => self.start_download(needs),
             Pending::Power(action) => self.do_power(action),
             Pending::Send { question, private } => {
                 progress(Progress::Doing("Asking the cloud".into()));
@@ -808,41 +835,21 @@ impl Assistant {
                 Reply::ask_back("Which ones? Name them with commas in between.")
             }
             Pending::ForgetEverything => self.forget_matching(""),
-            Pending::Nuke if answer != Confirmation::Firm => {
-                session.pending = Some(Pending::Nuke);
-                Reply {
-                    asks: true,
-                    ..Reply::say("There's no way back from this one. Type confirm, or no.")
-                }
-            }
             Pending::Nuke => self.nuke(session),
             Pending::Learn(lesson) => self.keep_lesson(lesson, false),
             Pending::AnotherOne(lesson) => self.keep_lesson(lesson, true),
             Pending::Windows { ids, action } => self.finish_windows(&ids, action),
             Pending::Look(ask) => self.look_after_yes(session, &ask, progress),
             Pending::Job(job) => {
-                if job.is_destructive() && answer != Confirmation::Firm {
-                    session.pending = Some(Pending::Job(job));
-                    return Reply {
-                        asks: true,
-                        ..Reply::say(
-                            "This step can't be undone, so please type confirm to go ahead, or no.",
-                        )
-                    };
-                }
-                self.work_on(session, *job, progress)
+                let from_now_on = job
+                    .waiting()
+                    .map(|plan| self.dont_ask_again(plan, answer))
+                    .unwrap_or_default();
+                let mut reply = self.work_on(session, *job, progress);
+                reply.text.push_str(&from_now_on);
+                reply
             }
         }
-    }
-
-    /// Run a plan now if it only looks, or show it and ask.
-    pub(super) fn propose(
-        &mut self,
-        session: &mut Session,
-        plan: Plan,
-        progress: OnProgress,
-    ) -> Reply {
-        self.propose_as(session, plan, Author::Paco, progress)
     }
 
     /// A command the user typed. A mistake they may not see is said first.
@@ -853,22 +860,23 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         let mut plan = Plan::new("Run this command", vec![command.to_string()]);
+        plan.typed = true;
         if let Some(mistake) = known_mistake(command) {
             plan.summary = format!("{mistake} Run it anyway");
             plan.show_first = true;
         }
-        self.propose_as(session, plan, Author::User, progress)
+        self.propose(session, plan, progress)
     }
 
-    fn propose_as(
+    /// Carry out a plan, or ask first when it has to be asked.
+    pub(super) fn propose(
         &mut self,
         session: &mut Session,
         plan: Plan,
-        author: Author,
         progress: OnProgress,
     ) -> Reply {
         let typed = plan.commands.clone();
-        let (plan, notes) = match self.fit(session, plan) {
+        let (mut plan, notes) = match self.fit(session, plan) {
             Ok(fitted) => fitted,
             Err((command, problem)) => return Reply::sorry(problem.meaning).details(command),
         };
@@ -884,15 +892,13 @@ impl Assistant {
             .details(plan.commands.join("\n"));
         }
         // A command changed to fit this computer is no longer what was typed.
-        let author = if plan.commands == typed {
-            author
-        } else {
-            Author::Paco
-        };
+        plan.typed &= plan.commands == typed;
+        let author = plan.author();
         let asking = self.settings.commands.ask;
         let way_back = plan.undo.is_some() && !rating.is_destructive() && asking != Asking::More;
         let ask = !way_back && must_ask(&rating, author, asking, &Agreed::default());
-        if !ask && !plan.show_first {
+        let always = self.parts.always.covers(&plan.commands, author);
+        if always || (!ask && !plan.show_first) {
             let mut reply = self.run_plan(session, &plan, progress);
             reply.text.insert_str(0, &notes);
             return reply;
@@ -902,20 +908,14 @@ impl Assistant {
         if rating.sudo {
             text.push_str(" It needs your password.");
         }
-        let reply = if rating.is_destructive() {
+        if rating.is_destructive() {
             let why = rating.reasons.first().map_or("it deletes things", |r| r);
-            text.push_str(&format!(" Careful: {why}. Type confirm to go ahead."));
-            Reply {
-                asks: true,
-                ..Reply::say(text)
-            }
-            .choice("Cancel", "no")
-        } else {
-            if plan.undo.is_none() {
-                text.push_str(" I can't undo this one.");
-            }
-            Reply::ask(text, "yes")
-        };
+            text.push_str(&format!(" Careful: {why}."));
+        }
+        if plan.undo.is_none() {
+            text.push_str(" I can't undo this one.");
+        }
+        let reply = ask_permission(text, &plan);
         let preview = plan.commands.join("\n");
         session.pending = Some(Pending::Plan(plan));
         reply.details(preview)
@@ -948,6 +948,40 @@ impl Assistant {
             }
         }
         Ok((plan, notes))
+    }
+
+    /// "Yes, and don't ask again" is written down before it is acted on.
+    /// Returns what to say about it.
+    fn dont_ask_again(&self, plan: &Plan, answer: Confirmation) -> String {
+        if answer != Confirmation::Always {
+            return String::new();
+        }
+        let Some(allowed) = always::meaning(&plan.commands, plan.author()) else {
+            return " I'll keep asking for this one, because it can't be undone.".into();
+        };
+        let what = in_words(&allowed);
+        match self.parts.always.add(allowed) {
+            Ok(()) => format!(" I won't ask again for {what}. \"Ask me again\" takes that back."),
+            Err(e) => format!(" I couldn't write down not to ask: {e}."),
+        }
+    }
+
+    pub(super) fn what_needs_no_question(&self) -> Reply {
+        let all = self.parts.always.all();
+        if all.is_empty() {
+            return Reply::say("There's nothing you told me to stop asking about.");
+        }
+        let lines: Vec<String> = all.iter().map(|a| a.in_words()).collect();
+        Reply::say("These I run without asking, because you said so.")
+            .details(lines.join("\n"))
+            .choice("Ask me again", "ask me again")
+    }
+
+    pub(super) fn ask_again(&self) -> Reply {
+        match self.parts.always.clear() {
+            Ok(()) => Reply::say("Good. I'll ask again, for all of it."),
+            Err(e) => Reply::sorry(format!("I couldn't change that: {e}.")),
+        }
     }
 
     fn run_plan(&mut self, session: &mut Session, plan: &Plan, progress: OnProgress) -> Reply {
@@ -1041,10 +1075,10 @@ impl Assistant {
                 };
                 let shown = plan.commands.join(" && ");
                 let text = format!("{} {notes}Want me to run {shown}?", found.meaning);
-                session.pending = Some(Pending::Plan(plan));
+                session.pending = Some(Pending::Plan(plan.clone()));
                 Reply {
                     ok: false,
-                    ..Reply::ask(text, "yes")
+                    ..ask_permission(text, &plan)
                 }
                 .choice("Explain more", "explain that")
             }
@@ -1437,8 +1471,23 @@ impl Assistant {
             return self.launch(said, &apps::open_command(&direct.to_string_lossy()));
         }
 
+        let installed = (self.parts.apps)();
         let wanted = lesson.as_deref().unwrap_or(said);
-        match apps::find(&(self.parts.apps)(), wanted) {
+        let found = match apps::find(&installed, wanted) {
+            // With a slip of the fingers in it.
+            Found::Nothing => apps::kind_of(wanted)
+                .map_or(Found::Nothing, |(word, _)| apps::find(&installed, word)),
+            // Which terminal is the usual one is a setting of the system.
+            Found::One(app) if app.categories.iter().any(|c| c == "TerminalEmulator") => {
+                let is_general = apps::kind_of(wanted).is_some();
+                let id = self.look_up("xdg-terminal-exec --print-id").stdout;
+                let id = id.trim().trim_end_matches(".desktop");
+                let usual = installed.iter().find(|a| is_general && a.id == id);
+                Found::One(usual.cloned().unwrap_or(app))
+            }
+            found => found,
+        };
+        match found {
             Found::One(app) => return self.launch(&app.name, &apps::launch_command(&app)),
             Found::Several(options) => {
                 let mut reply = Reply::say("Which one?");
@@ -3682,6 +3731,10 @@ impl Assistant {
                 .evidence(evidence)
             }
             Err(NoAnswer::NeedsConsent(items)) => self.ask_to_send(session, question, items),
+            Err(NoAnswer::Unavailable(_)) if self.download.is_going() => Reply::sorry(
+                "I can talk that through once my model is here. It's still on its way.",
+            )
+            .choice("How far is it?", "how is the download?"),
             Err(NoAnswer::Unavailable(why)) => Reply::sorry(format!(
                 "{why} I can still open things, find files, change settings, run commands and explain errors."
             ))
@@ -3704,9 +3757,30 @@ impl Assistant {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Confirmation {
     Yes,
-    /// The word asked for when something can't be undone.
-    Firm,
+    /// Yes, and don't ask again.
+    Always,
     No,
+}
+
+/// A question with a button for each answer. Pressing its number is enough.
+pub(super) fn ask_permission(text: impl Into<String>, plan: &Plan) -> Reply {
+    let mut reply = Reply::ask(text, "yes");
+    if let Some(allowed) = always::meaning(&plan.commands, plan.author()) {
+        let label = format!("Yes, and don't ask again for {}", in_words(&allowed));
+        reply.choices.insert(1, Choice::new(label, "always"));
+    }
+    reply
+}
+
+fn in_words(allowed: &std::collections::BTreeSet<Allowed>) -> String {
+    let kinds: Vec<String> = allowed
+        .iter()
+        .map(|a| match a {
+            Allowed::Kind(kind) => kind.clone(),
+            Allowed::Exactly(_) => "exactly this".to_string(),
+        })
+        .collect();
+    everyday::together(&kinds)
 }
 
 /// Read a yes or no. Only a whole answer counts: "yesterday" is not a yes.
@@ -3718,19 +3792,73 @@ pub(super) fn confirmation(text: &str) -> Option<Confirmation> {
         .filter(|w| !w.is_empty() && *w != "please" && *w != "thanks")
         .map(str::to_string)
         .collect();
-    Some(match words.join(" ").as_str() {
-        "confirm" | "yes confirm" | "i confirm" => Confirmation::Firm,
-        "yes" | "y" | "yeah" | "yep" | "yup" | "ya" | "sure" | "ok" | "okay" | "do it"
-        | "go ahead" | "go for it" | "yes do it" | "yes go ahead" | "sounds good" | "si"
-        | "yes yes" | "ok do it" | "sure do it" | "run it" | "yes run it" | "try it" => {
-            Confirmation::Yes
-        }
-        "no" | "n" | "nope" | "nah" | "cancel" | "stop" | "never mind" | "nevermind" | "dont"
-        | "abort" | "no dont" | "forget it" | "leave it" | "not now" | "no stop" => {
-            Confirmation::No
-        }
-        _ => return None,
-    })
+    let said = words.join(" ");
+    let always = said.contains("dont ask again") || said.contains("dont ask me again");
+    if always
+        || matches!(
+            said.as_str(),
+            "always"
+                | "yes always"
+                | "always yes"
+                | "always confirm"
+                | "confirm always"
+                | "always allow"
+        )
+    {
+        return Some(Confirmation::Always);
+    }
+    if matches!(
+        said.as_str(),
+        "no" | "n"
+            | "nope"
+            | "nah"
+            | "cancel"
+            | "stop"
+            | "never mind"
+            | "nevermind"
+            | "dont"
+            | "abort"
+            | "no dont"
+            | "forget it"
+            | "leave it"
+            | "not now"
+            | "no stop"
+    ) {
+        return Some(Confirmation::No);
+    }
+    const YES: &[&str] = &[
+        "yes",
+        "y",
+        "yeah",
+        "yep",
+        "yup",
+        "ya",
+        "sure",
+        "ok",
+        "okay",
+        "si",
+        "confirm",
+        "confirmed",
+    ];
+    // What people put around a yes: "yes run it", "ok go ahead then".
+    const AROUND: &[&str] = &[
+        "it", "that", "this", "do", "run", "go", "ahead", "for", "install", "download", "try",
+        "now", "then", "the", "command", "i", "sounds", "good", "paco", "all",
+    ];
+    let whole = [
+        "do it",
+        "go ahead",
+        "go for it",
+        "sounds good",
+        "run it",
+        "try it",
+    ];
+    let plain = words
+        .iter()
+        .all(|w| YES.contains(&w.as_str()) || AROUND.contains(&w.as_str()));
+    let yes = whole.contains(&said.as_str())
+        || (plain && words.iter().any(|w| YES.contains(&w.as_str())));
+    yes.then_some(Confirmation::Yes)
 }
 
 /// "2" or "the second one", when there is a list to pick from.

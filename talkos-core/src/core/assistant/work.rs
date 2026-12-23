@@ -12,7 +12,7 @@ use serde_json::json;
 
 use super::brain::{NoAnswer, Question, Task};
 use super::diagnose;
-use super::engine::{last_lines, Assistant, OnProgress, Pending, Session};
+use super::engine::{ask_permission, last_lines, Assistant, OnProgress, Pending, Session};
 use super::explain::Evidence;
 use super::gate::Personal;
 use super::reply::{Progress, Reply};
@@ -81,6 +81,11 @@ impl Job {
     fn turn_down(&mut self, command: &str, reason: &str) {
         self.done.push(format!("$ {command}\nnot run: {reason}"));
         self.turned_down = Some(reason.to_string());
+    }
+
+    /// The step that waits for a yes.
+    pub fn waiting(&self) -> Option<&Plan> {
+        self.next.as_ref()
     }
 
     pub fn is_destructive(&self) -> bool {
@@ -189,17 +194,17 @@ impl Assistant {
                     .details(command);
             }
             let asking = self.settings.commands.ask;
-            if must_ask(&rating, Author::Paco, asking, &job.allowed) {
-                job.next = Some(plan);
+            if must_ask(&rating, Author::Paco, asking, &job.allowed)
+                && !self.parts.always.covers(&plan.commands, Author::Paco)
+            {
+                job.next = Some(plan.clone());
                 session.pending = Some(Pending::Job(Box::new(job)));
                 let mut reply = if rating.is_destructive() {
-                    Reply {
-                        asks: true,
-                        ..Reply::say(format!(
-                            "{notes}{say} This can't be undone, so type confirm to go ahead."
-                        ))
-                    }
-                    .choice("Cancel", "no")
+                    let why = rating.reasons.first().map_or("it deletes things", |r| r);
+                    ask_permission(
+                        format!("{notes}{say} Careful: {why}. It can't be undone. Go ahead?"),
+                        &plan,
+                    )
                 } else {
                     // Names and new files can be put back. Anything else can't
                     // be promised.
@@ -219,7 +224,7 @@ impl Assistant {
                     } else {
                         "I can't undo this step."
                     };
-                    Reply::ask(format!("{notes}{say} {undo} Go ahead?"), "yes")
+                    ask_permission(format!("{notes}{say} {undo} Go ahead?"), &plan)
                 };
                 reply.source = answer.source;
                 return reply.details(command);

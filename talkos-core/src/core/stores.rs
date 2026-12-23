@@ -73,6 +73,11 @@ pub const STORES: &[Store] = &[
         part: Part::Chats,
     },
     Store {
+        name: "always.json",
+        holds: "commands you told me to stop asking about",
+        part: Part::Records,
+    },
+    Store {
         name: "undo.json",
         holds: "what I changed for you, and how to put it back",
         part: Part::Changes,

@@ -837,18 +837,23 @@ impl Assistant {
 
     /// A reminder stays until it is dismissed.
     fn notify(&self, text: &str, stays: bool) {
-        let shown = self.look_up(&format!(
-            "gdbus call --session --timeout 5 --dest org.freedesktop.Notifications \
-             --object-path /org/freedesktop/Notifications \
-             --method org.freedesktop.Notifications.Notify -- TalkOS 0 utilities-terminal Paco {} '[]' \
-             \"{{'urgency': <byte {}>}}\" -1",
-            quote(&serde_json::Value::from(with_capital(text)).to_string()),
-            if stays { 2 } else { 1 }
-        ));
+        let shown = self.look_up(&notification(text, stays));
         if !shown.success() {
             self.log("WARN", &format!("no notification: {}", shown.stderr.trim()));
         }
     }
+}
+
+/// The command that shows a message from Paco.
+pub(super) fn notification(text: &str, stays: bool) -> String {
+    format!(
+        "gdbus call --session --timeout 5 --dest org.freedesktop.Notifications \
+         --object-path /org/freedesktop/Notifications \
+         --method org.freedesktop.Notifications.Notify -- TalkOS 0 utilities-terminal Paco {} '[]' \
+         \"{{'urgency': <byte {}>}}\" -1",
+        quote(&serde_json::Value::from(with_capital(text)).to_string()),
+        if stays { 2 } else { 1 }
+    )
 }
 
 fn with_capital(text: &str) -> String {
