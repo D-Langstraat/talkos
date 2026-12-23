@@ -90,7 +90,7 @@ impl SkillBackend for HelpSkill {
                 "commands": commands,
                 "skills": skills,
             }),
-            "Here are all available commands and skills".to_string()
+            "Here are all available commands and skills".to_string(),
         )
     }
 }

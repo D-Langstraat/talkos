@@ -27,14 +27,9 @@ use std::collections::HashSet;
 /// and are filtered to improve search quality.
 fn stopwords() -> HashSet<&'static str> {
     [
-        "the", "a", "an", "of", "to", "and", "or",
-        "is", "are", "was", "were", "be",
-        "on", "in", "at", "for", "with",
-        "that", "this", "it",
-        "do", "does", "did",
-        "me", "my", "your", "you", "we", "us",
-        "what", "how", "can", "could", "would", "should",
-        "please", "show", "tell",
+        "the", "a", "an", "of", "to", "and", "or", "is", "are", "was", "were", "be", "on", "in",
+        "at", "for", "with", "that", "this", "it", "do", "does", "did", "me", "my", "your", "you",
+        "we", "us", "what", "how", "can", "could", "would", "should", "please", "show", "tell",
     ]
     .iter()
     .copied()
@@ -194,4 +189,3 @@ mod tests {
         assert_eq!(run1, run3, "First and third runs should match");
     }
 }
-

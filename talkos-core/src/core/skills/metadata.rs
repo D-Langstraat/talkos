@@ -70,15 +70,9 @@ impl SkillLibrary {
             SkillSpec {
                 id: "system.help",
                 description: "Shows a list of available skills and capabilities.",
-                sample_phrases: &[
-                    "help",
-                    "what can you do",
-                    "list commands",
-                    "show abilities",
-                ],
+                sample_phrases: &["help", "what can you do", "list commands", "show abilities"],
                 arg_schema: serde_json::json!({}),
             },
-
             // ----------------------------------------------------------------
             // OPEN APP
             // ----------------------------------------------------------------
@@ -98,7 +92,6 @@ impl SkillLibrary {
                     }
                 }),
             },
-
             // ----------------------------------------------------------------
             // WEATHER
             // ----------------------------------------------------------------
@@ -118,7 +111,6 @@ impl SkillLibrary {
                     }
                 }),
             },
-
             // ----------------------------------------------------------------
             // TIME NOW
             // ----------------------------------------------------------------
@@ -133,7 +125,6 @@ impl SkillLibrary {
                 ],
                 arg_schema: serde_json::json!({}),
             },
-
             // ----------------------------------------------------------------
             // LIST DIR
             // ----------------------------------------------------------------
@@ -153,7 +144,6 @@ impl SkillLibrary {
                     }
                 }),
             },
-
             // ----------------------------------------------------------------
             // MEMORY DUMP
             // ----------------------------------------------------------------
@@ -168,7 +158,6 @@ impl SkillLibrary {
                 ],
                 arg_schema: serde_json::json!({}),
             },
-
             // ----------------------------------------------------------------
             // CALC / MATH EVAL
             // ----------------------------------------------------------------
@@ -188,18 +177,13 @@ impl SkillLibrary {
                     }
                 }),
             },
-
             // ----------------------------------------------------------------
             // UUID
             // ----------------------------------------------------------------
             SkillSpec {
                 id: "system.uuid",
                 description: "Generates a new UUID.",
-                sample_phrases: &[
-                    "make a uuid",
-                    "generate id",
-                    "new unique id",
-                ],
+                sample_phrases: &["make a uuid", "generate id", "new unique id"],
                 arg_schema: serde_json::json!({}),
             },
         ];

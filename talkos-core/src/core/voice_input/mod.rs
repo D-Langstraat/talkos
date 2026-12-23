@@ -136,7 +136,8 @@ impl VoiceInputBackend for StubVoiceInputBackend {
     }
 
     fn stop_capture(&self) -> Result<(), VoiceInputError> {
-        self.active.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.active
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 

@@ -2,21 +2,20 @@
 // Features: Text REPL, IPC, skills, voice pipeline, conversation memory/persistence
 // Flow: InferenceRouter -> InferenceCall -> LlmRequest -> OllamaClient -> LlmResponse
 
-use std::io::{self, Write};
-use std::sync::{Arc, Mutex};
-use std::env;
 use chrono::Utc; // For timestamps in summarization
 use clap::Parser;
-
+use std::env;
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex};
 
 use talkos_core::core::ai_router::{LlmChatMessage, LlmClient, LlmRequest};
 use talkos_core::core::inference_router::{InferenceRouter, RouteDecision};
 use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::speech_pipeline::SpeechPipeline;
-use talkos_core::core::stt::{WhisperSTTBackend, SpeechToTextBackend};
-use talkos_core::core::tts::{TtsBackend, PiperTtsBackend, OpenAiTtsBackend, VoiceRouter};
-use talkos_core::core::voice_input::CpalAudioBackend;
+use talkos_core::core::stt::{SpeechToTextBackend, WhisperSTTBackend};
+use talkos_core::core::tts::{OpenAiTtsBackend, PiperTtsBackend, TtsBackend, VoiceRouter};
 use talkos_core::core::voice_input::cpal_backend::CpalConfig;
+use talkos_core::core::voice_input::CpalAudioBackend;
 
 // Builtin skills
 use talkos_core::core::skills::registry::SkillRegistry;
@@ -25,19 +24,19 @@ use talkos_core::core::skills::builtin::echo::EchoSkill;
 use talkos_core::core::skills::builtin::open_app::OpenAppSkill;
 use talkos_core::core::skills::builtin::sys_info::SysInfoSkill;
 
-use talkos_core::core::skills::builtin::system_time::SystemTimeSkill;
-use talkos_core::core::skills::builtin::system_list_dir::ListDirSkill;
 use talkos_core::core::skills::builtin::system_calc::CalcSkill;
+use talkos_core::core::skills::builtin::system_list_dir::ListDirSkill;
 use talkos_core::core::skills::builtin::system_memory_dump::MemoryDumpSkill;
+use talkos_core::core::skills::builtin::system_time::SystemTimeSkill;
 use talkos_core::core::skills::builtin::system_weather::WeatherSkill;
 
-use talkos_core::core::skills::builtin::uuid::UuidSkill;
 use talkos_core::core::skills::builtin::help::HelpSkill;
+use talkos_core::core::skills::builtin::uuid::UuidSkill;
 
 use talkos_core::interprocess_communication::bus::IpcBus;
 use talkos_core::interprocess_communication::messages::{
-    CoreToShellMessage, IpcMessage, IpcMeta, ShellToCoreMessage,
-    SearchScope, SearchOptions, SearchSource, SearchResult, IndexStatus,
+    CoreToShellMessage, IndexStatus, IpcMessage, IpcMeta, SearchOptions, SearchResult, SearchScope,
+    SearchSource, ShellToCoreMessage,
 };
 
 use talkos_llm_ollama::OllamaClient;
@@ -45,10 +44,10 @@ use talkos_llm_ollama::OllamaClient;
 mod speech_controller;
 use speech_controller::SpeechController;
 
+use talkos_core::core::capture::history::HistoryCapture;
+use talkos_core::core::capture::runtime_log::RuntimeLogCapture;
 use talkos_core::core::characters::{CharacterRegistry, CharacterSettings};
 use talkos_core::core::prompt_builder::PromptBuilder;
-use talkos_core::core::capture::runtime_log::RuntimeLogCapture;
-use talkos_core::core::capture::history::HistoryCapture;
 use talkos_core::{repo_root, resolve_repo_path};
 
 /// A single message in conversation history
@@ -104,11 +103,11 @@ impl Message {
     /// Get a display badge for this message tier
     pub fn tier_badge(&self) -> &'static str {
         match self.summary_tier {
-            0 => "",        // No badge for original messages
-            1 => "📝",      // Single summary
-            2 => "📚",      // Super-summary
-            3 => "🏛️",      // Meta-summary
-            _ => "⚠️",      // Unexpected tier
+            0 => "",   // No badge for original messages
+            1 => "📝", // Single summary
+            2 => "📚", // Super-summary
+            3 => "🏛️", // Meta-summary
+            _ => "⚠️", // Unexpected tier
         }
     }
 }
@@ -148,14 +147,14 @@ impl ConversationConfig {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(3)
-            .clamp(1, 5)  // Enforce reasonable limits
+            .clamp(1, 5) // Enforce reasonable limits
     }
 }
 
 /// Conversation history with multi-tier token management
 #[derive(Clone)]
 pub struct ConversationHistory {
-    messages: Vec<Message>,  // Changed from Vec<(String, String)>
+    messages: Vec<Message>, // Changed from Vec<(String, String)>
     config: ConversationConfig,
     last_prune_info: Option<PruneInfo>,
 }
@@ -166,7 +165,7 @@ pub struct PruneInfo {
     messages_after: usize,
     tokens_before: usize,
     tokens_after: usize,
-    tier_created: Option<u8>,  // NEW: Track which tier was created
+    tier_created: Option<u8>, // NEW: Track which tier was created
 }
 
 impl ConversationHistory {
@@ -246,9 +245,16 @@ impl ConversationHistory {
         }
 
         // Analyze what we're summarizing
-        let summary_count = messages_to_summarize.iter().filter(|m| m.is_summary()).count();
+        let summary_count = messages_to_summarize
+            .iter()
+            .filter(|m| m.is_summary())
+            .count();
         let original_count = messages_to_summarize.len() - summary_count;
-        let max_tier = messages_to_summarize.iter().map(|m| m.summary_tier).max().unwrap_or(0);
+        let max_tier = messages_to_summarize
+            .iter()
+            .map(|m| m.summary_tier)
+            .max()
+            .unwrap_or(0);
 
         // Format messages for LLM
         let mut formatted_messages = String::new();
@@ -256,7 +262,11 @@ impl ConversationHistory {
             let prefix = if msg.is_summary() {
                 format!("[Previously Summarized - Tier {}]", msg.summary_tier)
             } else {
-                if msg.role == "user" { "User".to_string() } else { "Assistant".to_string() }
+                if msg.role == "user" {
+                    "User".to_string()
+                } else {
+                    "Assistant".to_string()
+                }
             };
             formatted_messages.push_str(&format!("{}: {}\n\n", prefix, msg.content));
         }
@@ -272,10 +282,7 @@ impl ConversationHistory {
                  the essential context. Focus on key decisions, topics, and information \
                  that would be important to remember.\n\n\
                  Conversation:\n\n{}",
-                summary_count,
-                max_tier,
-                original_count,
-                formatted_messages
+                summary_count, max_tier, original_count, formatted_messages
             )
         } else {
             // Tier-1 summary: standard compression
@@ -316,7 +323,8 @@ impl ConversationHistory {
             request.conversation_id,
             request.prompt.len()
         ));
-        let response = llm_client.generate(request)
+        let response = llm_client
+            .generate(request)
             .map_err(|e| format!("LLM tier-{} summarization failed: {}", tier, e))?;
 
         log_info(&format!(
@@ -335,10 +343,7 @@ impl ConversationHistory {
     /// 2. If yes → create higher-tier summary (multi-tier path)
     /// 3. If no → create tier-1 summary (single-tier path)
     /// 4. If no LLM → delete (fallback path)
-    pub fn prune_to_limit_with_summary(
-        &mut self,
-        llm_client: Option<&dyn LlmClient>,
-    ) {
+    pub fn prune_to_limit_with_summary(&mut self, llm_client: Option<&dyn LlmClient>) {
         if !self.needs_pruning() {
             return;
         }
@@ -372,7 +377,8 @@ impl ConversationHistory {
         let mut recent_tokens = 0;
         for i in recent_start_idx..self.messages.len() {
             let msg = &self.messages[i];
-            recent_tokens += Self::estimate_tokens(&msg.role) + Self::estimate_tokens(&msg.content) + 4;
+            recent_tokens +=
+                Self::estimate_tokens(&msg.role) + Self::estimate_tokens(&msg.content) + 4;
         }
 
         // Step 3: Handle middle messages
@@ -432,7 +438,9 @@ impl ConversationHistory {
         let tokens_after = self.token_count();
         let messages_after = self.messages.len();
 
-        let tier_created = self.messages.iter()
+        let tier_created = self
+            .messages
+            .iter()
             .filter(|m| m.is_summary())
             .map(|m| m.summary_tier)
             .max();
@@ -457,10 +465,15 @@ impl ConversationHistory {
 
         println!("[{}] Conversation history pruned:", prune_type);
         println!("  Messages: {} → {}", messages_before, messages_after);
-        println!("  Tokens: {} → {} (limit: {})", tokens_before, tokens_after, max_tokens);
-        println!("  Removed: {} messages, {} tokens",
-                 messages_before - messages_after,
-                 tokens_before - tokens_after);
+        println!(
+            "  Tokens: {} → {} (limit: {})",
+            tokens_before, tokens_after, max_tokens
+        );
+        println!(
+            "  Removed: {} messages, {} tokens",
+            messages_before - messages_after,
+            tokens_before - tokens_after
+        );
     }
 
     /// Create a single-tier (tier-1) summary
@@ -474,18 +487,22 @@ impl ConversationHistory {
         first_tokens: usize,
         recent_tokens: usize,
     ) {
-        log_info(&format!("Summarizing {} middle messages to preserve context...", end_idx - start_idx));
+        log_info(&format!(
+            "Summarizing {} middle messages to preserve context...",
+            end_idx - start_idx
+        ));
 
         match self.summarize_messages_multi_tier(start_idx, end_idx, llm, 1) {
             Ok(summary_text) => {
                 let summary_msg = Message::new_summary(
                     "assistant",
                     format!("[Summary: {}]", summary_text.trim()),
-                    1
+                    1,
                 );
 
                 let summary_tokens = Self::estimate_tokens(&summary_msg.role)
-                    + Self::estimate_tokens(&summary_msg.content) + 4;
+                    + Self::estimate_tokens(&summary_msg.content)
+                    + 4;
 
                 let total_kept = first_tokens + summary_tokens + recent_tokens;
 
@@ -502,17 +519,24 @@ impl ConversationHistory {
                         pruned_messages,
                         start_idx,
                         end_idx,
-                        max_tokens.saturating_sub(first_tokens).saturating_sub(recent_tokens),
+                        max_tokens
+                            .saturating_sub(first_tokens)
+                            .saturating_sub(recent_tokens),
                     );
                 }
             }
             Err(e) => {
-                log_warn(&format!("Summarization failed: {}. Falling back to deletion.", e));
+                log_warn(&format!(
+                    "Summarization failed: {}. Falling back to deletion.",
+                    e
+                ));
                 self.add_middle_messages_by_budget(
                     pruned_messages,
                     start_idx,
                     end_idx,
-                    max_tokens.saturating_sub(first_tokens).saturating_sub(recent_tokens),
+                    max_tokens
+                        .saturating_sub(first_tokens)
+                        .saturating_sub(recent_tokens),
                 );
             }
         }
@@ -548,7 +572,9 @@ impl ConversationHistory {
                 pruned_messages,
                 start_idx,
                 end_idx,
-                max_tokens.saturating_sub(first_tokens).saturating_sub(recent_tokens),
+                max_tokens
+                    .saturating_sub(first_tokens)
+                    .saturating_sub(recent_tokens),
             );
             return;
         }
@@ -565,11 +591,12 @@ impl ConversationHistory {
                 let summary_msg = Message::new_summary(
                     "assistant",
                     format!("[Tier-{} Summary: {}]", new_tier, summary_text.trim()),
-                    new_tier
+                    new_tier,
                 );
 
                 let summary_tokens = Self::estimate_tokens(&summary_msg.role)
-                    + Self::estimate_tokens(&summary_msg.content) + 4;
+                    + Self::estimate_tokens(&summary_msg.content)
+                    + 4;
 
                 let total_kept = first_tokens + summary_tokens + recent_tokens;
 
@@ -587,17 +614,24 @@ impl ConversationHistory {
                         pruned_messages,
                         start_idx,
                         end_idx,
-                        max_tokens.saturating_sub(first_tokens).saturating_sub(recent_tokens),
+                        max_tokens
+                            .saturating_sub(first_tokens)
+                            .saturating_sub(recent_tokens),
                     );
                 }
             }
             Err(e) => {
-                log_warn(&format!("Multi-tier summarization failed: {}. Falling back to deletion.", e));
+                log_warn(&format!(
+                    "Multi-tier summarization failed: {}. Falling back to deletion.",
+                    e
+                ));
                 self.add_middle_messages_by_budget(
                     pruned_messages,
                     start_idx,
                     end_idx,
-                    max_tokens.saturating_sub(first_tokens).saturating_sub(recent_tokens),
+                    max_tokens
+                        .saturating_sub(first_tokens)
+                        .saturating_sub(recent_tokens),
                 );
             }
         }
@@ -691,7 +725,11 @@ impl ConversationHistory {
         for msg in &self.messages {
             prompt.push_str(&format!(
                 "{}: {}\n\n",
-                if msg.role == "user" { "User" } else { "Assistant" },
+                if msg.role == "user" {
+                    "User"
+                } else {
+                    "Assistant"
+                },
                 msg.content
             ));
         }
@@ -768,12 +806,9 @@ impl ConversationHistory {
     ) -> Result<i64, Box<dyn std::error::Error>> {
         let token_count = Self::estimate_tokens(role) + Self::estimate_tokens(message) + 4;
 
-        memory.add_conversation_message(
-            conversation_id,
-            role,
-            message,
-            token_count as usize,
-        ).map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
+        memory
+            .add_conversation_message(conversation_id, role, message, token_count as usize)
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error>)
     }
 }
 
@@ -941,17 +976,24 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
                 let utc_ms = if spec == "today" {
                     // since:today => local midnight of current local date -> convert to UTC -> millis
                     let now_local = Local::now();
-                    let local_midnight = now_local.date_naive().and_hms_opt(0, 0, 0)
+                    let local_midnight = now_local
+                        .date_naive()
+                        .and_hms_opt(0, 0, 0)
                         .ok_or_else(|| "failed to create local midnight".to_string())?;
-                    let local_dt = Local.from_local_datetime(&local_midnight)
+                    let local_dt = Local
+                        .from_local_datetime(&local_midnight)
                         .earliest()
                         .ok_or_else(|| "ambiguous local midnight (DST)".to_string())?;
                     local_dt.with_timezone(&Utc).timestamp_millis()
                 } else if spec.len() > 1 && spec.ends_with('h') {
                     // since:<N>h where N >= 1
                     let n_str = &spec[..spec.len() - 1];
-                    let n: u64 = n_str.parse()
-                        .map_err(|_| format!("invalid since: spec \"{}\" (expected <N>h where N >= 1)", spec))?;
+                    let n: u64 = n_str.parse().map_err(|_| {
+                        format!(
+                            "invalid since: spec \"{}\" (expected <N>h where N >= 1)",
+                            spec
+                        )
+                    })?;
                     if n < 1 {
                         return Err(format!("invalid since: spec \"{}\" (N must be >= 1)", spec));
                     }
@@ -960,8 +1002,12 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
                 } else if spec.len() > 1 && spec.ends_with('m') {
                     // since:<N>m where N >= 1
                     let n_str = &spec[..spec.len() - 1];
-                    let n: u64 = n_str.parse()
-                        .map_err(|_| format!("invalid since: spec \"{}\" (expected <N>m where N >= 1)", spec))?;
+                    let n: u64 = n_str.parse().map_err(|_| {
+                        format!(
+                            "invalid since: spec \"{}\" (expected <N>m where N >= 1)",
+                            spec
+                        )
+                    })?;
                     if n < 1 {
                         return Err(format!("invalid since: spec \"{}\" (N must be >= 1)", spec));
                     }
@@ -971,25 +1017,37 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
                     // YYYY-MM-DD format
                     let parts: Vec<&str> = spec.split('-').collect();
                     if parts.len() != 3 {
-                        return Err(format!("invalid since: spec \"{}\" (expected YYYY-MM-DD)", spec));
+                        return Err(format!(
+                            "invalid since: spec \"{}\" (expected YYYY-MM-DD)",
+                            spec
+                        ));
                     }
-                    let year: i32 = parts[0].parse()
+                    let year: i32 = parts[0]
+                        .parse()
                         .map_err(|_| format!("invalid year in \"{}\"", spec))?;
-                    let month: u32 = parts[1].parse()
+                    let month: u32 = parts[1]
+                        .parse()
                         .map_err(|_| format!("invalid month in \"{}\"", spec))?;
-                    let day: u32 = parts[2].parse()
+                    let day: u32 = parts[2]
+                        .parse()
                         .map_err(|_| format!("invalid day in \"{}\"", spec))?;
 
                     let local_midnight = chrono::NaiveDate::from_ymd_opt(year, month, day)
                         .ok_or_else(|| format!("invalid date \"{}\"", spec))?
                         .and_hms_opt(0, 0, 0)
                         .ok_or_else(|| format!("failed to create midnight for \"{}\"", spec))?;
-                    let local_dt = Local.from_local_datetime(&local_midnight)
+                    let local_dt = Local
+                        .from_local_datetime(&local_midnight)
                         .earliest()
-                        .ok_or_else(|| format!("ambiguous local midnight for \"{}\" (DST)", spec))?;
+                        .ok_or_else(|| {
+                            format!("ambiguous local midnight for \"{}\" (DST)", spec)
+                        })?;
                     local_dt.with_timezone(&Utc).timestamp_millis()
                 } else {
-                    return Err(format!("invalid since: spec \"{}\" (expected: today, YYYY-MM-DD, <N>h, or <N>m)", spec));
+                    return Err(format!(
+                        "invalid since: spec \"{}\" (expected: today, YYYY-MM-DD, <N>h, or <N>m)",
+                        spec
+                    ));
                 };
 
                 since_value = Some(utc_ms);
@@ -1046,7 +1104,9 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
         } else {
             // Reject unquoted queries that include ':' to avoid scope ambiguity
             if candidate.contains(':') {
-                return Err("colon in query requires quotes (e.g., /search docs:\"path:src\")".to_string());
+                return Err(
+                    "colon in query requires quotes (e.g., /search docs:\"path:src\")".to_string(),
+                );
             }
             Ok(candidate.to_string())
         }
@@ -1092,10 +1152,16 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
             return Err("workspace name required".to_string());
         }
         if name.contains('/') || name.contains('\\') {
-            return Err(format!("invalid workspace \"{}\" (must not contain / or \\)", name));
+            return Err(format!(
+                "invalid workspace \"{}\" (must not contain / or \\)",
+                name
+            ));
         }
         if name.contains("..") {
-            return Err(format!("invalid workspace \"{}\" (must not contain ..)", name));
+            return Err(format!(
+                "invalid workspace \"{}\" (must not contain ..)",
+                name
+            ));
         }
         Ok(())
     }
@@ -1123,7 +1189,10 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
         let trimmed = normalized.trim_start_matches("./").trim_start_matches('/');
 
         if trimmed.is_empty() {
-            return Err("path prefix required after normalization (e.g., path:/ or path:./ are invalid)".to_string());
+            return Err(
+                "path prefix required after normalization (e.g., path:/ or path:./ are invalid)"
+                    .to_string(),
+            );
         }
 
         // Return normalized path (backend will add trailing / if needed)
@@ -1156,7 +1225,7 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
             // Split into: [sources_and_workspace_part, path_and_query]
             let before_path = &rest[..path_pos].trim();
             let after_path_keyword = &rest[path_pos + 5..]; // "path:" is 5 chars
-            // Parse sources and workspace from before_path (if any)
+                                                            // Parse sources and workspace from before_path (if any)
             let (sources, workspace) = if before_path.is_empty() {
                 (None, None)
             } else {
@@ -1167,21 +1236,28 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
 
                 // Check for duplicate workspace modifiers
                 if (in_count > 0 && workspace_count > 0) || in_count > 1 || workspace_count > 1 {
-                    return Err("duplicate workspace modifier (use only 'in:' or 'workspace:', not both)".to_string());
+                    return Err(
+                        "duplicate workspace modifier (use only 'in:' or 'workspace:', not both)"
+                            .to_string(),
+                    );
                 }
 
-                let (parsed_sources, parsed_workspace) = if let Some(pos) = before_path.find("in:").or_else(|| before_path.find("workspace:")) {
+                let (parsed_sources, parsed_workspace) = if let Some(pos) = before_path
+                    .find("in:")
+                    .or_else(|| before_path.find("workspace:"))
+                {
                     // Has workspace modifier
                     let before_workspace = &before_path[..pos].trim();
                     let after_workspace_keyword = &before_path[pos..];
 
-                    let (_workspace_keyword, workspace_and_rest) = if after_workspace_keyword.starts_with("in:") {
-                        ("in:", &after_workspace_keyword[3..])
-                    } else if after_workspace_keyword.starts_with("workspace:") {
-                        ("workspace:", &after_workspace_keyword[10..])
-                    } else {
-                        return Err("malformed workspace modifier".to_string());
-                    };
+                    let (_workspace_keyword, workspace_and_rest) =
+                        if after_workspace_keyword.starts_with("in:") {
+                            ("in:", &after_workspace_keyword[3..])
+                        } else if after_workspace_keyword.starts_with("workspace:") {
+                            ("workspace:", &after_workspace_keyword[10..])
+                        } else {
+                            return Err("malformed workspace modifier".to_string());
+                        };
 
                     // Parse sources (if any) before workspace
                     let srcs = if before_workspace.is_empty() {
@@ -1256,8 +1332,11 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
 
             // Check for wrong order - if query starts with source/workspace scope, reject
             let query_part_lower = query_part.to_ascii_lowercase();
-            if query_part_lower.starts_with("code:") || query_part_lower.starts_with("docs:") ||
-               query_part_lower.starts_with("in:") || query_part_lower.starts_with("workspace:") {
+            if query_part_lower.starts_with("code:")
+                || query_part_lower.starts_with("docs:")
+                || query_part_lower.starts_with("in:")
+                || query_part_lower.starts_with("workspace:")
+            {
                 return Err("wrong order: use [sources:][in:workspace:]path:prefix \"query\" (path must come after sources and workspace)".to_string());
             }
 
@@ -1280,7 +1359,9 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
 
     // Check for duplicate workspace modifiers
     if (in_count > 0 && workspace_count > 0) || in_count > 1 || workspace_count > 1 {
-        return Err("duplicate workspace modifier (use only 'in:' or 'workspace:', not both)".to_string());
+        return Err(
+            "duplicate workspace modifier (use only 'in:' or 'workspace:', not both)".to_string(),
+        );
     }
 
     // If workspace modifier found, parse it
@@ -1290,14 +1371,15 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
         let after_workspace_keyword = &rest[pos..];
 
         // Determine which keyword was found
-        let (_workspace_keyword, workspace_and_query) = if after_workspace_keyword.starts_with("in:") {
-            ("in:", &after_workspace_keyword[3..])
-        } else if after_workspace_keyword.starts_with("workspace:") {
-            ("workspace:", &after_workspace_keyword[10..])
-        } else {
-            // Should not happen, but handle gracefully
-            return Err("malformed workspace modifier".to_string());
-        };
+        let (_workspace_keyword, workspace_and_query) =
+            if after_workspace_keyword.starts_with("in:") {
+                ("in:", &after_workspace_keyword[3..])
+            } else if after_workspace_keyword.starts_with("workspace:") {
+                ("workspace:", &after_workspace_keyword[10..])
+            } else {
+                // Should not happen, but handle gracefully
+                return Err("malformed workspace modifier".to_string());
+            };
 
         // Phase 1: Order-dependent - check if there's a source scope after workspace (wrong order)
         // After parsing workspace, if the query part starts with "code:" or "docs:", it's wrong order
@@ -1483,8 +1565,9 @@ fn render_search_results(results: &[SearchResult]) -> String {
         let snippet = if result.snippet.is_empty() {
             "(no snippet)".to_string()
         } else {
-            result.snippet
-                .replace("\r\n", " ")  // Replace \r\n first to avoid double spaces
+            result
+                .snippet
+                .replace("\r\n", " ") // Replace \r\n first to avoid double spaces
                 .replace('\n', " ")
                 .replace('\r', " ")
                 .trim()
@@ -1516,13 +1599,13 @@ fn generate_search_suggestions(query: &str) -> Vec<String> {
 
     // Suggest removing last word
     if words.len() >= 2 {
-        let shorter = words[..words.len()-1].join(" ");
+        let shorter = words[..words.len() - 1].join(" ");
         suggestions.push(format!("/search \"{}\"", shorter));
     }
 
     // Suggest first and last word only (if 3+ words)
     if words.len() >= 3 {
-        let first_last = format!("{} {}", words[0], words[words.len()-1]);
+        let first_last = format!("{} {}", words[0], words[words.len() - 1]);
         suggestions.push(format!("/search \"{}\"", first_last));
     }
 
@@ -1534,7 +1617,7 @@ fn generate_search_suggestions(query: &str) -> Vec<String> {
 /// ST-0003 Implementation: Walk codebase with inclusion/exclusion rules
 /// Future: Generate embeddings and build vector index
 fn build_search_index(rebuild: bool) -> Result<IndexStats, SearchError> {
-    use talkos_core::core::semantic_search::indexer::{IndexConfig, walk_index_roots};
+    use talkos_core::core::semantic_search::indexer::{walk_index_roots, IndexConfig};
 
     log_debug(&format!("Building index (rebuild={})", rebuild));
 
@@ -1544,8 +1627,7 @@ fn build_search_index(rebuild: bool) -> Result<IndexStats, SearchError> {
     let config = IndexConfig::default_mvp();
 
     // Walk index roots and collect files
-    let walk_result = walk_index_roots(&config)
-        .map_err(|e| SearchError::BackendError(e))?;
+    let walk_result = walk_index_roots(&config).map_err(|e| SearchError::BackendError(e))?;
 
     let elapsed_ms = start_time.elapsed().as_millis() as u64;
 
@@ -1560,8 +1642,8 @@ fn build_search_index(rebuild: bool) -> Result<IndexStats, SearchError> {
         println!("  {} {}", status, root.display());
     }
     println!();
-                        println!("Files to index: {}", walk_result.files_to_index.len());
-                        println!("Roots scanned: {}", walk_result.roots_scanned.join(", "));
+    println!("Files to index: {}", walk_result.files_to_index.len());
+    println!("Roots scanned: {}", walk_result.roots_scanned.join(", "));
     println!();
 
     let stats = &walk_result.skip_stats;
@@ -1613,8 +1695,12 @@ fn show_expanded_snippet(result: &SearchResult) -> Result<String, std::io::Error
     use std::io::{BufRead, BufReader};
 
     // Resolve repository-relative path to absolute path
-    let abs_path = resolve_repo_path(result.workspace.as_deref(), &result.path)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("Invalid path: {}", e)))?;
+    let abs_path = resolve_repo_path(result.workspace.as_deref(), &result.path).map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("Invalid path: {}", e),
+        )
+    })?;
 
     let file = File::open(&abs_path)?;
     let reader = BufReader::new(file);
@@ -1631,7 +1717,9 @@ fn show_expanded_snippet(result: &SearchResult) -> Result<String, std::io::Error
         if line_num_1based >= start && line_num_1based <= end {
             let line_content = line?;
             // Highlight the actual match lines
-            if line_num_1based >= (result.start_line as usize) && line_num_1based <= (result.end_line as usize) {
+            if line_num_1based >= (result.start_line as usize)
+                && line_num_1based <= (result.end_line as usize)
+            {
                 output.push_str(&format!("{:4} > {}\n", line_num_1based, line_content));
             } else {
                 output.push_str(&format!("{:4}   {}\n", line_num_1based, line_content));
@@ -1667,7 +1755,7 @@ fn explain_snippet(result: &SearchResult, llm_client: &dyn LlmClient) -> Result<
         conversation_id: "explain-snippet".to_string(),
         model: None, // Use default model
         prompt,
-        max_tokens: None, // Use default
+        max_tokens: None,       // Use default
         temperature: Some(0.3), // Lower temperature for technical explanations
         top_p: None,
         stop_sequences: vec![],
@@ -1878,9 +1966,7 @@ fn build_llm_messages(
     let history_messages = history.messages();
     let exclude_last = history_messages
         .last()
-        .map(|last_msg| {
-            last_msg.role == "user" && last_msg.content.trim() == current_input.trim()
-        })
+        .map(|last_msg| last_msg.role == "user" && last_msg.content.trim() == current_input.trim())
         .unwrap_or(false);
 
     let history_end = if exclude_last {
@@ -1915,7 +2001,7 @@ fn build_llm_messages(
 fn build_llm_chat_request(
     request_id: &str,
     conversation_id: &str,
-    current_input: &str,  // Same as `prompt` in build_llm_request - e.g., inf.prompt
+    current_input: &str, // Same as `prompt` in build_llm_request - e.g., inf.prompt
     history: &ConversationHistory,
     character_registry: &CharacterRegistry,
     character_settings: &CharacterSettings,
@@ -2006,7 +2092,7 @@ fn main() {
         use talkos_core::core::ai_router::{LlmChatMessage, LlmClient, LlmRequest};
         use talkos_llm_ollama::OllamaClient;
 
-        eprintln!("Running LLM chat smoke test...");  // Status to stderr
+        eprintln!("Running LLM chat smoke test..."); // Status to stderr
 
         // Minimal init: only what's needed for OllamaClient
         let memory = MemoryCache::new().expect("Failed to initialize TalkOS memory");
@@ -2036,7 +2122,7 @@ fn main() {
 
         match llm_client.generate(request) {
             Ok(response) => {
-                println!("{}", response.text);  // LLM output to stdout (machine-readable)
+                println!("{}", response.text); // LLM output to stdout (machine-readable)
                 if response.text.contains("OK") {
                     std::process::exit(0);
                 } else {
@@ -2060,7 +2146,7 @@ fn main() {
     let character_registry = Arc::new(CharacterRegistry::new());
     let mut character_settings = match memory.load_character_settings() {
         Ok(settings) => settings,
-        Err(_) => CharacterSettings::default()
+        Err(_) => CharacterSettings::default(),
     };
     let character_name = character_registry
         .get(&character_settings.active_character)
@@ -2087,11 +2173,12 @@ fn main() {
     // Load existing conversation history from database
     let mut conversation_history = if conversation_id_db > 0 {
         match ConversationHistory::load_from_db(&memory, conversation_id_db) {
-            Ok(history) => {
-                history
-            }
+            Ok(history) => history,
             Err(e) => {
-                log_warn(&format!("Could not load conversation history: {}. Starting fresh.", e));
+                log_warn(&format!(
+                    "Could not load conversation history: {}. Starting fresh.",
+                    e
+                ));
                 ConversationHistory::new()
             }
         }
@@ -2133,8 +2220,13 @@ fn main() {
     println!("Coffee for {}: poured.", character_name);
     println!("TTS local: Piper");
     println!("TTS cloud: OpenAI");
-    println!("TTS chosen: {}",
-        if voice_config.should_use_cloud() { "Cloud (OpenAI)" } else { "Local (Piper)" }
+    println!(
+        "TTS chosen: {}",
+        if voice_config.should_use_cloud() {
+            "Cloud (OpenAI)"
+        } else {
+            "Local (Piper)"
+        }
     );
     println!("STT local: Whisper");
 
@@ -2151,7 +2243,8 @@ fn main() {
     #[cfg(not(target_os = "windows"))]
     let piper_exe = repo_root().join("models/piper/piper");
     let piper_model = repo_root().join("models/piper/en_US-lessac-low.onnx");
-    let piper_backend = Arc::new(PiperTtsBackend::new(&piper_exe, &piper_model)) as Arc<dyn TtsBackend>;
+    let piper_backend =
+        Arc::new(PiperTtsBackend::new(&piper_exe, &piper_model)) as Arc<dyn TtsBackend>;
 
     // Initialize Cloud TTS Backend (OpenAI - conditional)
     let cloud_backend: Option<Arc<dyn talkos_core::core::tts::TtsBackend>> =
@@ -2175,11 +2268,7 @@ fn main() {
         };
 
     // Create VoiceRouter (smart backend selector)
-    let tts = Arc::new(VoiceRouter::new(
-        voice_config,
-        piper_backend,
-        cloud_backend,
-    ));
+    let tts = Arc::new(VoiceRouter::new(voice_config, piper_backend, cloud_backend));
 
     // Initialize the router (initializes both backends)
     match tts.initialize() {
@@ -2196,25 +2285,26 @@ fn main() {
     let speech = Arc::new(SpeechController::new(Arc::clone(&tts)));
 
     // Voice Pipeline (Blue Snowball: 48kHz stereo)
-let audio_config = CpalConfig {
-    sample_rate: 48000,
-    channels: 2,
-    frame_size: 1440,
-};
-let audio_backend = CpalAudioBackend::new(audio_config)
-    .expect("Failed to initialize microphone");
+    let audio_config = CpalConfig {
+        sample_rate: 48000,
+        channels: 2,
+        frame_size: 1440,
+    };
+    let audio_backend =
+        CpalAudioBackend::new(audio_config).expect("Failed to initialize microphone");
 
-// Initialize Whisper STT backend
-let whisper_backend = WhisperSTTBackend::with_defaults();
-whisper_backend.initialize().unwrap_or_else(|e| {
-    let model_path = repo_root().join("models/whisper/ggml-base.en.bin");
-    panic!("Failed to initialize Whisper (check {}): {:?}", model_path.display(), e);
-});
+    // Initialize Whisper STT backend
+    let whisper_backend = WhisperSTTBackend::with_defaults();
+    whisper_backend.initialize().unwrap_or_else(|e| {
+        let model_path = repo_root().join("models/whisper/ggml-base.en.bin");
+        panic!(
+            "Failed to initialize Whisper (check {}): {:?}",
+            model_path.display(),
+            e
+        );
+    });
 
-let speech_pipeline = SpeechPipeline::new(
-    audio_backend,
-    whisper_backend,
-);
+    let speech_pipeline = SpeechPipeline::new(audio_backend, whisper_backend);
 
     // LLM Client (Ollama)
     let active_model = memory
@@ -2250,7 +2340,10 @@ let speech_pipeline = SpeechPipeline::new(
     let history_capture = HistoryCapture::new();
 
     // Search Results Cache (for open/show/explain)
-    struct LastSearchCache { query: String, results: Vec<SearchResult> }
+    struct LastSearchCache {
+        query: String,
+        results: Vec<SearchResult>,
+    }
     let mut last_search_cache: Option<LastSearchCache> = None;
 
     // REPL
@@ -2298,8 +2391,10 @@ let speech_pipeline = SpeechPipeline::new(
                 println!();
                 println!("=== Conversation History ===");
                 println!("Messages: {}", info.message_count);
-                println!("Tokens: {} / {} ({}% used)",
-                         info.token_count, info.max_tokens, info.usage_percent);
+                println!(
+                    "Tokens: {} / {} ({}% used)",
+                    info.token_count, info.max_tokens, info.usage_percent
+                );
 
                 if info.needs_pruning {
                     println!("⚠️  WARNING: Approaching token limit! Will prune on next message.");
@@ -2308,7 +2403,10 @@ let speech_pipeline = SpeechPipeline::new(
                 if let Some(ref prune) = info.last_prune {
                     println!();
                     println!("Last Prune:");
-                    println!("  Messages: {} → {}", prune.messages_before, prune.messages_after);
+                    println!(
+                        "  Messages: {} → {}",
+                        prune.messages_before, prune.messages_after
+                    );
                     println!("  Tokens: {} → {}", prune.tokens_before, prune.tokens_after);
                     if let Some(tier) = prune.tier_created {
                         println!("  Tier: {} created", tier);
@@ -2321,16 +2419,22 @@ let speech_pipeline = SpeechPipeline::new(
                     for (i, msg) in conversation_history.messages.iter().enumerate() {
                         let tokens = ConversationHistory::estimate_tokens(&msg.content);
                         let tier_badge = msg.tier_badge();
-                        println!("  [{}] {} {} ({} tokens): {}",
-                                 i + 1,
-                                 tier_badge,
-                                 if msg.role == "user" { "User" } else { "Assistant" },
-                                 tokens,
-                                 if msg.content.len() > 60 {
-                                     format!("{}...", &msg.content[..60])
-                                 } else {
-                                     msg.content.clone()
-                                 });
+                        println!(
+                            "  [{}] {} {} ({} tokens): {}",
+                            i + 1,
+                            tier_badge,
+                            if msg.role == "user" {
+                                "User"
+                            } else {
+                                "Assistant"
+                            },
+                            tokens,
+                            if msg.content.len() > 60 {
+                                format!("{}...", &msg.content[..60])
+                            } else {
+                                msg.content.clone()
+                            }
+                        );
                     }
                 } else {
                     println!("(empty)");
@@ -2343,7 +2447,9 @@ let speech_pipeline = SpeechPipeline::new(
             if cmd == "/clear" {
                 conversation_history.clear();
                 println!("[INFO] Cleared in-memory conversation history");
-                println!("[NOTE] Database history preserved. Use /new to start a fresh conversation.");
+                println!(
+                    "[NOTE] Database history preserved. Use /new to start a fresh conversation."
+                );
                 println!();
                 continue;
             }
@@ -2355,19 +2461,20 @@ let speech_pipeline = SpeechPipeline::new(
                 println!("Current: {} tokens", info.token_count);
                 println!("Limit: {} tokens", info.max_tokens);
                 println!("Usage: {}%", info.usage_percent);
-                println!("Status: {}", if info.needs_pruning {
-                    "⚠️  WILL PRUNE"
-                } else {
-                    "✓ OK"
-                });
+                println!(
+                    "Status: {}",
+                    if info.needs_pruning {
+                        "⚠️  WILL PRUNE"
+                    } else {
+                        "✓ OK"
+                    }
+                );
 
                 // Visual progress bar
                 let bar_width = 40;
                 let filled = (info.usage_percent * bar_width) / 100;
                 let empty = bar_width.saturating_sub(filled);
-                println!("Progress: [{}{}]",
-                         "█".repeat(filled),
-                         "░".repeat(empty));
+                println!("Progress: [{}{}]", "█".repeat(filled), "░".repeat(empty));
                 println!("===================");
                 println!();
                 continue;
@@ -2385,8 +2492,10 @@ let speech_pipeline = SpeechPipeline::new(
                             for conv in convos {
                                 let status = if conv.is_active { "ACTIVE" } else { "archived" };
                                 let title = conv.title.unwrap_or_else(|| "<untitled>".to_string());
-                                println!("  [{}] {} ({}) - {} messages",
-                                         conv.id, title, status, conv.message_count);
+                                println!(
+                                    "  [{}] {} ({}) - {} messages",
+                                    conv.id, title, status, conv.message_count
+                                );
                                 println!("      Created: {}", conv.created_at);
                                 println!("      Updated: {}", conv.updated_at);
                                 println!();
@@ -2453,7 +2562,9 @@ let speech_pipeline = SpeechPipeline::new(
                         delete_search = true;
                         println!();
                         println!("WARNING: This will permanently delete all TalkOS data.");
-                        println!("    All conversations, settings, and the search index will be lost.");
+                        println!(
+                            "    All conversations, settings, and the search index will be lost."
+                        );
                     }
                     _ => {
                         println!("[ERROR] Invalid choice. Cancelled.");
@@ -2487,7 +2598,10 @@ let speech_pipeline = SpeechPipeline::new(
                         if memory_db_path.exists() {
                             match std::fs::remove_file(&memory_db_path) {
                                 Ok(_) => {
-                                    println!("[INFO] Successfully deleted memory.db at {:?}", memory_db_path);
+                                    println!(
+                                        "[INFO] Successfully deleted memory.db at {:?}",
+                                        memory_db_path
+                                    );
                                     deleted_any = true;
                                     needs_restart = true;
                                 }
@@ -2500,7 +2614,10 @@ let speech_pipeline = SpeechPipeline::new(
 
                     if delete_search {
                         // Get the path to semantic_search.sqlite
-                        let search_db_path = repo_root().join(".talkos").join("semantic_index").join("semantic_search.sqlite");
+                        let search_db_path = repo_root()
+                            .join(".talkos")
+                            .join("semantic_index")
+                            .join("semantic_search.sqlite");
 
                         // Delete semantic_search.sqlite
                         if search_db_path.exists() {
@@ -2509,10 +2626,16 @@ let speech_pipeline = SpeechPipeline::new(
                                     println!("[INFO] Successfully deleted semantic_search.sqlite at {:?}", search_db_path);
                                     deleted_any = true;
                                 }
-                                Err(e) => eprintln!("[ERROR] Failed to delete semantic_search.sqlite: {}", e),
+                                Err(e) => eprintln!(
+                                    "[ERROR] Failed to delete semantic_search.sqlite: {}",
+                                    e
+                                ),
                             }
                         } else {
-                            println!("[INFO] semantic_search.sqlite does not exist at {:?}", search_db_path);
+                            println!(
+                                "[INFO] semantic_search.sqlite does not exist at {:?}",
+                                search_db_path
+                            );
                         }
                     }
 
@@ -2552,9 +2675,15 @@ let speech_pipeline = SpeechPipeline::new(
                                     Ok(new_id) => {
                                         conversation_id_db = new_id;
                                         conversation_history.clear();
-                                        log_info(&format!("Started new conversation #{}", conversation_id_db));
+                                        log_info(&format!(
+                                            "Started new conversation #{}",
+                                            conversation_id_db
+                                        ));
                                     }
-                                    Err(e) => eprintln!("[ERROR] Failed to create new conversation: {}", e),
+                                    Err(e) => eprintln!(
+                                        "[ERROR] Failed to create new conversation: {}",
+                                        e
+                                    ),
                                 }
                             }
                         }
@@ -2583,18 +2712,13 @@ let speech_pipeline = SpeechPipeline::new(
                             match ConversationHistory::load_from_db(&memory, new_id) {
                                 Ok(history) => history,
                                 Err(e) => {
-                                    log_warn(&format!(
-                                        "Could not load forked conversation: {}",
-                                        e
-                                    ));
+                                    log_warn(&format!("Could not load forked conversation: {}", e));
                                     ConversationHistory::new()
                                 }
                             };
 
                         log_info(&format!("Forked to new conversation #{}", new_id));
-                        println!(
-                            "[INFO] You can continue from this point in a new direction."
-                        );
+                        println!("[INFO] You can continue from this point in a new direction.");
                     }
                     Err(e) => eprintln!("[ERROR] Failed to fork conversation: {}", e),
                 }
@@ -2655,7 +2779,11 @@ let speech_pipeline = SpeechPipeline::new(
                                     .clone()
                                     .or_else(|| branch.title.clone())
                                     .unwrap_or_else(|| "<untitled>".to_string());
-                                let status = if branch.is_active { "ACTIVE" } else { "inactive" };
+                                let status = if branch.is_active {
+                                    "ACTIVE"
+                                } else {
+                                    "inactive"
+                                };
                                 println!(
                                     "  [{}] {} ({}) - {} messages",
                                     branch.id, name, status, branch.message_count
@@ -2707,15 +2835,15 @@ let speech_pipeline = SpeechPipeline::new(
 
                             println!(
                                 "{}{}[{}] {} ({} msgs)",
-                                indent, marker, branch.conversation.id, name, branch.conversation.message_count
+                                indent,
+                                marker,
+                                branch.conversation.id,
+                                name,
+                                branch.conversation.message_count
                             );
 
                             if !branch.children.is_empty() {
-                                println!(
-                                    "{}  └─ {} branch(es)",
-                                    indent,
-                                    branch.children.len()
-                                );
+                                println!("{}  └─ {} branch(es)", indent, branch.children.len());
                             }
                         }
 
@@ -2733,7 +2861,9 @@ let speech_pipeline = SpeechPipeline::new(
             if cmd == "/character" {
                 if parts.len() == 1 {
                     // Show current character
-                    if let Some(character) = character_registry.get(&character_settings.active_character) {
+                    if let Some(character) =
+                        character_registry.get(&character_settings.active_character)
+                    {
                         println!();
                         println!("=== Current Character ===");
                         println!("Name: {}", character.name());
@@ -2741,15 +2871,44 @@ let speech_pipeline = SpeechPipeline::new(
                         println!("Description: {}", character.description());
                         println!();
                         println!("Settings:");
-                        println!("  Humor: {}/5", character_settings.effective_humor(&*character));
-                        println!("  Verbosity: {}/5", character_settings.effective_verbosity(&*character));
-                        println!("  Directness: {}/5", character_settings.effective_directness(&*character));
-                        println!("  Energy: {}/5", character_settings.effective_energy(&*character));
-                        println!("  Proactivity: {}/5", character_settings.effective_proactivity(&*character));
+                        println!(
+                            "  Humor: {}/5",
+                            character_settings.effective_humor(&*character)
+                        );
+                        println!(
+                            "  Verbosity: {}/5",
+                            character_settings.effective_verbosity(&*character)
+                        );
+                        println!(
+                            "  Directness: {}/5",
+                            character_settings.effective_directness(&*character)
+                        );
+                        println!(
+                            "  Energy: {}/5",
+                            character_settings.effective_energy(&*character)
+                        );
+                        println!(
+                            "  Proactivity: {}/5",
+                            character_settings.effective_proactivity(&*character)
+                        );
                         println!();
                         println!("Modes:");
-                        println!("  No Jokes: {}", if character_settings.no_jokes { "ON" } else { "OFF" });
-                        println!("  Serious Mode: {}", if character_settings.serious_mode { "ON" } else { "OFF" });
+                        println!(
+                            "  No Jokes: {}",
+                            if character_settings.no_jokes {
+                                "ON"
+                            } else {
+                                "OFF"
+                            }
+                        );
+                        println!(
+                            "  Serious Mode: {}",
+                            if character_settings.serious_mode {
+                                "ON"
+                            } else {
+                                "OFF"
+                            }
+                        );
                         println!("========================");
                         println!();
                     }
@@ -2801,7 +2960,10 @@ let speech_pipeline = SpeechPipeline::new(
                 match memory.toggle_no_jokes() {
                     Ok(new_state) => {
                         character_settings.no_jokes = new_state;
-                        println!("[INFO] No jokes mode: {}", if new_state { "ON" } else { "OFF" });
+                        println!(
+                            "[INFO] No jokes mode: {}",
+                            if new_state { "ON" } else { "OFF" }
+                        );
                     }
                     Err(e) => println!("[ERROR] Failed to toggle no jokes mode: {}", e),
                 }
@@ -2812,7 +2974,10 @@ let speech_pipeline = SpeechPipeline::new(
                 match memory.toggle_serious_mode() {
                     Ok(new_state) => {
                         character_settings.serious_mode = new_state;
-                        println!("[INFO] Serious mode: {}", if new_state { "ON" } else { "OFF" });
+                        println!(
+                            "[INFO] Serious mode: {}",
+                            if new_state { "ON" } else { "OFF" }
+                        );
                     }
                     Err(e) => println!("[ERROR] Failed to toggle serious mode: {}", e),
                 }
@@ -3024,7 +3189,14 @@ let speech_pipeline = SpeechPipeline::new(
 
             // Index Commands
             // ST-0802: Support /index logs command
-            if cmd == "/index" || (trimmed.starts_with("/index ") && parts.len() == 2 && (parts[1] == "build" || parts[1] == "rebuild" || parts[1] == "logs" || parts[1] == "history")) {
+            if cmd == "/index"
+                || (trimmed.starts_with("/index ")
+                    && parts.len() == 2
+                    && (parts[1] == "build"
+                        || parts[1] == "rebuild"
+                        || parts[1] == "logs"
+                        || parts[1] == "history"))
+            {
                 // ST-0403, ST-0802, ST-0803: Send semantic index request via IPC
                 request_counter += 1;
                 let index_request_id = format!("index-{}", request_counter);
@@ -3034,10 +3206,10 @@ let speech_pipeline = SpeechPipeline::new(
                     match parts[1] {
                         "logs" => Some("logs".to_string()),
                         "history" => Some("history".to_string()),
-                        _ => None,  // Index all (current behavior)
+                        _ => None, // Index all (current behavior)
                     }
                 } else {
-                    None  // Index all (current behavior)
+                    None // Index all (current behavior)
                 };
 
                 match target.as_deref() {
@@ -3060,7 +3232,10 @@ let speech_pipeline = SpeechPipeline::new(
                 };
 
                 let wrapped = IpcMessage::ShellToCore(index_msg);
-                log_debug(&format!("Shell -> Core: SemanticIndexRequest for request_id={}", index_request_id));
+                log_debug(&format!(
+                    "Shell -> Core: SemanticIndexRequest for request_id={}",
+                    index_request_id
+                ));
 
                 let response = bus.process_ipc_message(wrapped, &router);
 
@@ -3079,8 +3254,10 @@ let speech_pipeline = SpeechPipeline::new(
                         match status {
                             IndexStatus::Ok => {
                                 // ST-0403: Print compact summary
-                                println!("Index complete: files={} chunks={} vectors={} time={}ms",
-                                    files_indexed, chunks_written, vectors_written, duration_ms);
+                                println!(
+                                    "Index complete: files={} chunks={} vectors={} time={}ms",
+                                    files_indexed, chunks_written, vectors_written, duration_ms
+                                );
                             }
                             IndexStatus::Err(error_msg) => {
                                 // ST-0403: Print error
@@ -3104,7 +3281,10 @@ let speech_pipeline = SpeechPipeline::new(
 
                 match database::open_database() {
                     Ok(conn) => {
-                        match (database::count_chunks(&conn), database::count_vectors(&conn)) {
+                        match (
+                            database::count_chunks(&conn),
+                            database::count_vectors(&conn),
+                        ) {
                             (Ok(chunks), Ok(vectors)) => {
                                 println!();
                                 println!("=== Index Statistics ===");
@@ -3131,7 +3311,10 @@ let speech_pipeline = SpeechPipeline::new(
 
                 match database::open_database() {
                     Ok(conn) => {
-                        match (database::count_chunks(&conn), database::count_vectors(&conn)) {
+                        match (
+                            database::count_chunks(&conn),
+                            database::count_vectors(&conn),
+                        ) {
                             (Ok(chunks), Ok(vectors)) => {
                                 println!();
                                 println!("=== Index Statistics ===");
@@ -3171,9 +3354,7 @@ let speech_pipeline = SpeechPipeline::new(
                     Err(_) => {
                         // Try to start Ollama
                         println!("Ollama not responding. Attempting to start...");
-                        let _ = std::process::Command::new("ollama")
-                            .arg("serve")
-                            .spawn();
+                        let _ = std::process::Command::new("ollama").arg("serve").spawn();
 
                         std::thread::sleep(std::time::Duration::from_secs(2));
 
@@ -3199,15 +3380,23 @@ let speech_pipeline = SpeechPipeline::new(
                 // Sort with current model first
                 let mut sorted_models = models.clone();
                 sorted_models.sort_by(|a, b| {
-                    if a == &current_model { std::cmp::Ordering::Less }
-                    else if b == &current_model { std::cmp::Ordering::Greater }
-                    else { a.cmp(b) }
+                    if a == &current_model {
+                        std::cmp::Ordering::Less
+                    } else if b == &current_model {
+                        std::cmp::Ordering::Greater
+                    } else {
+                        a.cmp(b)
+                    }
                 });
 
                 // Show numbered list
                 println!("\nAvailable Models:");
                 for (i, model) in sorted_models.iter().enumerate() {
-                    let current_marker = if model == &current_model { " [current]" } else { "" };
+                    let current_marker = if model == &current_model {
+                        " [current]"
+                    } else {
+                        ""
+                    };
                     println!("  {}. {}{}", i + 1, model, current_marker);
                 }
 
@@ -3230,7 +3419,8 @@ let speech_pipeline = SpeechPipeline::new(
                         let selected = sorted_models[idx - 1].clone();
 
                         // Save to KV store
-                        memory.set("llm.active_model", &selected)
+                        memory
+                            .set("llm.active_model", &selected)
                             .expect("Failed to save model selection");
 
                         println!("\n✓ Saved: {}", selected);
@@ -3249,8 +3439,7 @@ let speech_pipeline = SpeechPipeline::new(
                             // Use exec to replace current process with run.sh
                             // This avoids stdin conflicts
                             use std::os::unix::process::CommandExt;
-                            let err = std::process::Command::new("./run.sh")
-                                .exec();
+                            let err = std::process::Command::new("./run.sh").exec();
 
                             // exec only returns if it fails
                             eprintln!("Failed to restart: {}", err);
@@ -3470,12 +3659,18 @@ let speech_pipeline = SpeechPipeline::new(
 
                         // ST-0501: Validate N (after cache check)
                         if n == 0 {
-                            println!("Invalid result number: 0. Valid range: {}.", valid_range_str);
+                            println!(
+                                "Invalid result number: 0. Valid range: {}.",
+                                valid_range_str
+                            );
                             continue;
                         }
 
                         if n > max {
-                            println!("Invalid result number: {}. Valid range: {}.", n, valid_range_str);
+                            println!(
+                                "Invalid result number: {}. Valid range: {}.",
+                                n, valid_range_str
+                            );
                             continue;
                         }
 
@@ -3494,8 +3689,14 @@ let speech_pipeline = SpeechPipeline::new(
                                     Ok(abs_path) => {
                                         let abs_path_str = abs_path.display().to_string();
                                         println!();
-                                        println!("VS Code: code -g {}:{}", abs_path_str, result.start_line);
-                                        println!("Nano:    nano +{} {}", result.start_line, abs_path_str);
+                                        println!(
+                                            "VS Code: code -g {}:{}",
+                                            abs_path_str, result.start_line
+                                        );
+                                        println!(
+                                            "Nano:    nano +{} {}",
+                                            result.start_line, abs_path_str
+                                        );
                                         println!();
                                     }
                                     Err(e) => {
@@ -3503,26 +3704,30 @@ let speech_pipeline = SpeechPipeline::new(
                                     }
                                 }
                             }
-                            "show" => {
-                                match show_expanded_snippet(result) {
-                                    Ok(expanded) => {
-                                        println!();
-                                        println!("--- {}:{}-{} ---", file_path, result.start_line, result.end_line);
-                                        println!("{}", expanded);
-                                        println!("--- end ---");
-                                        println!();
-                                    }
-                                    Err(e) => {
-                                        log_error(&format!("Failed to read file: {}", e));
-                                    }
+                            "show" => match show_expanded_snippet(result) {
+                                Ok(expanded) => {
+                                    println!();
+                                    println!(
+                                        "--- {}:{}-{} ---",
+                                        file_path, result.start_line, result.end_line
+                                    );
+                                    println!("{}", expanded);
+                                    println!("--- end ---");
+                                    println!();
                                 }
-                            }
+                                Err(e) => {
+                                    log_error(&format!("Failed to read file: {}", e));
+                                }
+                            },
                             "explain" => {
                                 // One-off LLM call (not added to conversation history)
                                 match explain_snippet(result, &*llm_client) {
                                     Ok(explanation) => {
                                         println!();
-                                        println!("=== Explanation for {}:{} ===", file_path, result.start_line);
+                                        println!(
+                                            "=== Explanation for {}:{} ===",
+                                            file_path, result.start_line
+                                        );
                                         println!();
                                         println!("{}", explanation);
                                         println!();
@@ -3530,7 +3735,10 @@ let speech_pipeline = SpeechPipeline::new(
                                         println!();
                                     }
                                     Err(e) => {
-                                        log_error(&format!("LLM unavailable. Try again or check backend. ({})", e));
+                                        log_error(&format!(
+                                            "LLM unavailable. Try again or check backend. ({})",
+                                            e
+                                        ));
                                     }
                                 }
                             }
@@ -3556,10 +3764,8 @@ let speech_pipeline = SpeechPipeline::new(
         ));
 
         // Add user message to conversation history (in-memory) with smart pruning
-        conversation_history.add_user_message_with_llm(
-            trimmed.to_string(),
-            Some(&*llm_client as &dyn LlmClient)
-        );
+        conversation_history
+            .add_user_message_with_llm(trimmed.to_string(), Some(&*llm_client as &dyn LlmClient));
 
         // Save user message to database
         if conversation_id_db > 0 {
@@ -3639,7 +3845,7 @@ let speech_pipeline = SpeechPipeline::new(
                         // Add to conversation history and database, then return.
                         conversation_history.add_assistant_message_with_llm(
                             canon.answer.clone(),
-                            Some(&*llm_client as &dyn LlmClient)
+                            Some(&*llm_client as &dyn LlmClient),
                         );
 
                         // Save to database
@@ -3671,9 +3877,8 @@ let speech_pipeline = SpeechPipeline::new(
                         // Ensure we're within token limits before LLM call
                         if conversation_history.needs_pruning() {
                             println!("[INFO] Pruning conversation history before LLM call...");
-                            conversation_history.prune_to_limit_with_summary(
-                                Some(&*llm_client as &dyn LlmClient)
-                            );
+                            conversation_history
+                                .prune_to_limit_with_summary(Some(&*llm_client as &dyn LlmClient));
                         }
 
                         // Build the LlmRequest WITH CONVERSATION HISTORY
@@ -3720,7 +3925,7 @@ let speech_pipeline = SpeechPipeline::new(
                                 // Add assistant response to conversation history (in-memory) with smart pruning
                                 conversation_history.add_assistant_message_with_llm(
                                     llm_response.text.clone(),
-                                    Some(&*llm_client as &dyn LlmClient)
+                                    Some(&*llm_client as &dyn LlmClient),
                                 );
 
                                 // Save assistant message to database
@@ -3731,7 +3936,10 @@ let speech_pipeline = SpeechPipeline::new(
                                         "assistant",
                                         &llm_response.text,
                                     ) {
-                                        log_warn(&format!("Failed to save assistant message to DB: {}", e));
+                                        log_warn(&format!(
+                                            "Failed to save assistant message to DB: {}",
+                                            e
+                                        ));
                                     }
                                 }
 
@@ -3799,7 +4007,7 @@ let speech_pipeline = SpeechPipeline::new(
 
                         conversation_history.add_assistant_message_with_llm(
                             response_text.clone(),
-                            Some(&*llm_client as &dyn LlmClient)
+                            Some(&*llm_client as &dyn LlmClient),
                         );
 
                         // Save assistant message to database
@@ -3827,10 +4035,11 @@ let speech_pipeline = SpeechPipeline::new(
 
                         // Ensure we're within token limits before fallback LLM call
                         if conversation_history.needs_pruning() {
-                            println!("[INFO] Pruning conversation history before fallback LLM call...");
-                            conversation_history.prune_to_limit_with_summary(
-                                Some(&*llm_client as &dyn LlmClient)
+                            println!(
+                                "[INFO] Pruning conversation history before fallback LLM call..."
                             );
+                            conversation_history
+                                .prune_to_limit_with_summary(Some(&*llm_client as &dyn LlmClient));
                         }
 
                         // Build LLM request with the original user input
@@ -3868,7 +4077,7 @@ let speech_pipeline = SpeechPipeline::new(
                                 // Add assistant response to conversation history (in-memory) with smart pruning
                                 conversation_history.add_assistant_message_with_llm(
                                     llm_response.text.clone(),
-                                    Some(&*llm_client as &dyn LlmClient)
+                                    Some(&*llm_client as &dyn LlmClient),
                                 );
 
                                 // Save assistant message to database
@@ -3879,7 +4088,10 @@ let speech_pipeline = SpeechPipeline::new(
                                         "assistant",
                                         &llm_response.text,
                                     ) {
-                                        log_warn(&format!("Failed to save assistant message to DB: {}", e));
+                                        log_warn(&format!(
+                                            "Failed to save assistant message to DB: {}",
+                                            e
+                                        ));
                                     }
                                 }
 
@@ -4011,7 +4223,10 @@ mod tests {
     fn test_parse_search_invalid_source() {
         let result = parse_search_command("/search unknown:\"query\"");
         assert!(result.is_err());
-        assert!(result.unwrap_err().to_lowercase().contains("invalid source"));
+        assert!(result
+            .unwrap_err()
+            .to_lowercase()
+            .contains("invalid source"));
     }
 
     // Test that empty queries are rejected (both missing and empty string)
@@ -4182,7 +4397,9 @@ mod tests {
 
     #[test]
     fn test_parse_search_all_three_filters() {
-        let parsed = parse_search_command("/search code:in:talkos-core path:src/core/tts \"query\"").unwrap();
+        let parsed =
+            parse_search_command("/search code:in:talkos-core path:src/core/tts \"query\"")
+                .unwrap();
         assert_eq!(parsed.sources, Some(vec![SearchSource::Code]));
         assert_eq!(parsed.workspace, Some("talkos-core".to_string()));
         assert_eq!(parsed.path_prefix, Some("src/core/tts".to_string()));
@@ -4371,7 +4588,12 @@ mod tests {
 
         // Format using the same logic as the shell
         let mut output = Vec::new();
-        writeln!(output, "[1] {}:{}", local_result.file_path, local_result.start_line).unwrap();
+        writeln!(
+            output,
+            "[1] {}:{}",
+            local_result.file_path, local_result.start_line
+        )
+        .unwrap();
         writeln!(output, "    {}", local_result.snippet).unwrap();
         writeln!(output, "    Relevance: {:.2}", local_result.relevance).unwrap();
 
@@ -4581,7 +4803,11 @@ mod tests {
 
         // Assert rendered output does not contain \n or \r in snippet text (newline replaced with spaces)
         // The output should contain the full formatted line, so check for the snippet within it
-        assert!(output.contains("line1 line2 line3"), "Output should contain 'line1 line2 line3', got: {}", output);
+        assert!(
+            output.contains("line1 line2 line3"),
+            "Output should contain 'line1 line2 line3', got: {}",
+            output
+        );
         assert!(!output.contains("line1\nline2"));
         assert!(!output.contains("line1\r\nline2"));
 

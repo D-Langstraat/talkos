@@ -13,11 +13,11 @@
 //   - Best-effort error handling
 // ============================================================================
 
+use super::{create_session_log_path, ensure_capture_dirs};
 use std::fs::OpenOptions;
-use std::io::{Write, BufWriter};
+use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use super::{ensure_capture_dirs, create_session_log_path};
 
 /// Runtime log capture for session events
 #[derive(Clone)]
@@ -40,14 +40,13 @@ impl RuntimeLogCapture {
         let log_path = create_session_log_path();
 
         // Open file for writing (create if doesn't exist, append if exists)
-        let file = match OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-        {
+        let file = match OpenOptions::new().create(true).append(true).open(&log_path) {
             Ok(f) => f,
             Err(e) => {
-                eprintln!("[WARN] capture_failed kind=\"runtime\" err=\"Failed to open session log: {}\"", e);
+                eprintln!(
+                    "[WARN] capture_failed kind=\"runtime\" err=\"Failed to open session log: {}\"",
+                    e
+                );
                 return None;
             }
         };
@@ -74,9 +73,15 @@ impl RuntimeLogCapture {
 
         if let Ok(mut file) = self.file.lock() {
             if let Err(e) = file.write_all(line.as_bytes()) {
-                eprintln!("[WARN] capture_failed kind=\"runtime\" err=\"Failed to write log: {}\"", e);
+                eprintln!(
+                    "[WARN] capture_failed kind=\"runtime\" err=\"Failed to write log: {}\"",
+                    e
+                );
             } else if let Err(e) = file.flush() {
-                eprintln!("[WARN] capture_failed kind=\"runtime\" err=\"Failed to flush log: {}\"", e);
+                eprintln!(
+                    "[WARN] capture_failed kind=\"runtime\" err=\"Failed to flush log: {}\"",
+                    e
+                );
             }
         }
     }
@@ -94,7 +99,10 @@ impl RuntimeLogCapture {
     ///
     /// Format: `[YYYY-MM-DD HH:MM:SS][INFO]  route_decision type="<type>"`
     pub fn log_route_decision(&self, decision_type: &str) {
-        self.log_event("INFO", &format!("route_decision type=\"{}\"", decision_type));
+        self.log_event(
+            "INFO",
+            &format!("route_decision type=\"{}\"", decision_type),
+        );
     }
 
     /// Log skill start event.
@@ -108,7 +116,10 @@ impl RuntimeLogCapture {
     ///
     /// Format: `[YYYY-MM-DD HH:MM:SS][INFO]  skill_end id="<skill_id>" status="<ok|err>"`
     pub fn log_skill_end(&self, skill_id: &str, status: &str) {
-        self.log_event("INFO", &format!("skill_end id=\"{}\" status=\"{}\"", skill_id, status));
+        self.log_event(
+            "INFO",
+            &format!("skill_end id=\"{}\" status=\"{}\"", skill_id, status),
+        );
     }
 
     /// Log capture failure event.
@@ -117,6 +128,9 @@ impl RuntimeLogCapture {
     pub fn log_capture_failed(&self, kind: &str, error: &str) {
         // Escape quotes in error message
         let escaped_err = error.replace('"', "\\\"");
-        self.log_event("WARN", &format!("capture_failed kind=\"{}\" err=\"{}\"", kind, escaped_err));
+        self.log_event(
+            "WARN",
+            &format!("capture_failed kind=\"{}\" err=\"{}\"", kind, escaped_err),
+        );
     }
 }

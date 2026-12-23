@@ -14,13 +14,13 @@
 //   - Best-effort error handling (never crashes)
 // ============================================================================
 
-pub mod runtime_log;
-pub mod history;
 pub mod build_log;
+pub mod history;
+pub mod runtime_log;
 
+use crate::core::fs::repo_root::repo_root;
 use std::fs;
 use std::path::PathBuf;
-use crate::core::fs::repo_root::repo_root;
 
 /// Ensure all capture directories exist.
 ///
@@ -41,11 +41,9 @@ pub fn ensure_capture_dirs() -> Result<(), String> {
     fs::create_dir_all(&runtime_dir)
         .map_err(|e| format!("Failed to create runtime log dir: {}", e))?;
 
-    fs::create_dir_all(&build_dir)
-        .map_err(|e| format!("Failed to create build log dir: {}", e))?;
+    fs::create_dir_all(&build_dir).map_err(|e| format!("Failed to create build log dir: {}", e))?;
 
-    fs::create_dir_all(&history_dir)
-        .map_err(|e| format!("Failed to create history dir: {}", e))?;
+    fs::create_dir_all(&history_dir).map_err(|e| format!("Failed to create history dir: {}", e))?;
 
     Ok(())
 }

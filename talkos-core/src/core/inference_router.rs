@@ -28,18 +28,15 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::core::ai_router::{self, AiRouterBackend, AiRouterConfig};
 use crate::core::ai_router::arg_extract::{extract_args, ArgExtractionResult};
 use crate::core::ai_router::embedding::match_skills;
+use crate::core::ai_router::{self, AiRouterBackend, AiRouterConfig};
+use crate::core::canon::CanonResolver;
+use crate::core::characters::CharacterRegistry;
 use crate::core::memory::MemoryCache;
 use crate::core::skills::registry::SkillRegistry;
 use crate::core::skills::skill::SkillResult;
-use crate::interprocess_communication::messages::{
-    CoreToShellMessage,
-    ShellToCoreMessage,
-};
-use crate::core::canon::CanonResolver;
-use crate::core::characters::CharacterRegistry;
+use crate::interprocess_communication::messages::{CoreToShellMessage, ShellToCoreMessage};
 
 // ============================================================================
 // Helper Functions
@@ -312,38 +309,84 @@ impl InferenceRouter {
 
         // Imperative verbs that signal action intent
         let imperative_verbs = [
-            "delete", "remove", "wipe", "clear", "purge",
-            "move", "copy", "rename", "relocate",
-            "create", "make", "add", "write",
-            "run", "execute", "launch", "start", "stop", "kill",
-            "install", "uninstall", "update",
-            "set", "change", "modify", "edit",
-            "open", "close",
-            "upload", "download", "sync",
-            "email", "send", "share",
-            "format", "reset",
-            "grant", "revoke",
+            "delete",
+            "remove",
+            "wipe",
+            "clear",
+            "purge",
+            "move",
+            "copy",
+            "rename",
+            "relocate",
+            "create",
+            "make",
+            "add",
+            "write",
+            "run",
+            "execute",
+            "launch",
+            "start",
+            "stop",
+            "kill",
+            "install",
+            "uninstall",
+            "update",
+            "set",
+            "change",
+            "modify",
+            "edit",
+            "open",
+            "close",
+            "upload",
+            "download",
+            "sync",
+            "email",
+            "send",
+            "share",
+            "format",
+            "reset",
+            "grant",
+            "revoke",
         ];
 
         // Target words that actions operate on
         let targets = [
-            "file", "files", "folder", "directory", "path",
-            "memory", "memories", "conversation", "conversations", "chat", "chats",
-            "process", "service", "program",
-            "config", "preference",
+            "file",
+            "files",
+            "folder",
+            "directory",
+            "path",
+            "memory",
+            "memories",
+            "conversation",
+            "conversations",
+            "chat",
+            "chats",
+            "process",
+            "service",
+            "program",
+            "config",
+            "preference",
         ];
 
         // Dangerous scope words that amplify action intent
         let scopes = [
-            "all", "everything", "every",
-            "yesterday", "today", "this week", "last week", "last month",
-            "recursively", "permanently",
+            "all",
+            "everything",
+            "every",
+            "yesterday",
+            "today",
+            "this week",
+            "last week",
+            "last month",
+            "recursively",
+            "permanently",
         ];
 
         // Check for action verb presence
-        let has_imperative = imperative_verbs.iter().any(|verb| {
-            lower.contains(&format!("{} ", verb)) || lower.starts_with(verb)
-        });
+        let has_imperative = imperative_verbs
+            .iter()
+            .any(|verb| lower.contains(&format!("{} ", verb)) || lower.starts_with(verb));
 
         // Check for target presence
         let has_target = targets.iter().any(|target| lower.contains(target));
@@ -352,11 +395,13 @@ impl InferenceRouter {
         let has_scope = scopes.iter().any(|scope| lower.contains(scope));
 
         // Detect which verb and target
-        let detected_verb = imperative_verbs.iter()
+        let detected_verb = imperative_verbs
+            .iter()
             .find(|verb| lower.contains(&format!("{} ", verb)) || lower.starts_with(*verb))
             .map(|s| s.to_string());
 
-        let detected_target = targets.iter()
+        let detected_target = targets
+            .iter()
             .find(|target| lower.contains(*target))
             .map(|s| s.to_string());
 
@@ -364,7 +409,11 @@ impl InferenceRouter {
         // (imperative_verb AND target) OR scope
         if (has_imperative && has_target) || has_scope {
             // Special handling for ambiguous "memory" term
-            if let Some(intent) = self.resolve_memory_ambiguity(&lower, detected_verb.as_deref(), detected_target.as_deref()) {
+            if let Some(intent) = self.resolve_memory_ambiguity(
+                &lower,
+                detected_verb.as_deref(),
+                detected_target.as_deref(),
+            ) {
                 return Some(intent);
             }
 
@@ -390,17 +439,37 @@ impl InferenceRouter {
     /// Resolves ambiguity for "memory" / "memories" which can mean:
     /// 1. Filesystem operations (memories folder, files)
     /// 2. Memory feature queries (how does memory work?)
-    fn resolve_memory_ambiguity(&self, lower: &str, verb: Option<&str>, target: Option<&str>) -> Option<ActionIntent> {
+    fn resolve_memory_ambiguity(
+        &self,
+        lower: &str,
+        verb: Option<&str>,
+        target: Option<&str>,
+    ) -> Option<ActionIntent> {
         if target != Some("memory") && target != Some("memories") {
             return None;
         }
 
         // Filesystem indicators
-        let filesystem_indicators = ["folder", "file", "files", "path", "directory", "delete", "yesterday"];
+        let filesystem_indicators = [
+            "folder",
+            "file",
+            "files",
+            "path",
+            "directory",
+            "delete",
+            "yesterday",
+        ];
         let has_filesystem_context = filesystem_indicators.iter().any(|ind| lower.contains(ind));
 
         // Memory feature indicators
-        let memory_indicators = ["remember", "forget", "what do you", "tell me", "conversation", "how does"];
+        let memory_indicators = [
+            "remember",
+            "forget",
+            "what do you",
+            "tell me",
+            "conversation",
+            "how does",
+        ];
         let has_memory_context = memory_indicators.iter().any(|ind| lower.contains(ind));
 
         if has_filesystem_context {
@@ -424,19 +493,28 @@ impl InferenceRouter {
     /// rather than requesting the action be performed.
     fn is_question_about_action(&self, lower: &str) -> bool {
         let question_starters = [
-            "what can", "how do i", "how can i", "how to",
-            "tell me about", "explain", "can you explain",
-            "what does", "what is", "why does",
+            "what can",
+            "how do i",
+            "how can i",
+            "how to",
+            "tell me about",
+            "explain",
+            "can you explain",
+            "what does",
+            "what is",
+            "why does",
         ];
 
-        question_starters.iter().any(|starter| lower.starts_with(starter))
+        question_starters
+            .iter()
+            .any(|starter| lower.starts_with(starter))
     }
 
     /// Checks if a verb represents a destructive operation.
     fn is_destructive_verb(&self, verb: &Option<String>) -> bool {
         if let Some(v) = verb {
             let destructive_verbs = [
-                "delete", "remove", "wipe", "purge", "clear", "format", "reset"
+                "delete", "remove", "wipe", "purge", "clear", "format", "reset",
             ];
             destructive_verbs.iter().any(|dv| v == dv)
         } else {
@@ -459,14 +537,7 @@ impl InferenceRouter {
         ];
 
         // Cancellation phrases
-        let cancellations = [
-            "cancel",
-            "no",
-            "nevermind",
-            "never mind",
-            "stop",
-            "abort",
-        ];
+        let cancellations = ["cancel", "no", "nevermind", "never mind", "stop", "abort"];
 
         if lower == "delete" {
             return ConfirmationResult::Confirmed;
@@ -502,8 +573,8 @@ impl InferenceRouter {
                 let mut combined = serde_json::json!({ "extra": extra });
 
                 if let Some(ipc_meta) = &meta {
-                    let meta_json = serde_json::to_value(ipc_meta)
-                        .unwrap_or_else(|_| serde_json::json!({}));
+                    let meta_json =
+                        serde_json::to_value(ipc_meta).unwrap_or_else(|_| serde_json::json!({}));
                     combined["ipc_meta"] = meta_json;
                 }
 
@@ -520,14 +591,15 @@ impl InferenceRouter {
                 }
             }
 
-            ShellToCoreMessage::Shutdown { conversation_id, meta } => {
-                CoreToShellMessage::Error {
-                    request_id: None,
-                    conversation_id: Some(conversation_id),
-                    message: "Shutdown routing not implemented yet.".to_string(),
-                    meta,
-                }
-            }
+            ShellToCoreMessage::Shutdown {
+                conversation_id,
+                meta,
+            } => CoreToShellMessage::Error {
+                request_id: None,
+                conversation_id: Some(conversation_id),
+                message: "Shutdown routing not implemented yet.".to_string(),
+                meta,
+            },
 
             other => CoreToShellMessage::Error {
                 request_id: None,
@@ -654,7 +726,10 @@ impl InferenceRouter {
         // Per docs: "ACTION INTENT CHECK RUNS FIRST, BEFORE CANON"
         // ====================================================================
         if let Some(action_intent) = self.detect_action_intent(&raw_text) {
-            eprintln!("[ACTION DEBUG] [ALERT] Action intent detected: {:?}", action_intent);
+            eprintln!(
+                "[ACTION DEBUG] [ALERT] Action intent detected: {:?}",
+                action_intent
+            );
 
             if action_intent.is_destructive {
                 // Destructive action - store as pending and return preview
@@ -681,8 +756,7 @@ impl InferenceRouter {
                     prompt: format!(
                         "System note: User requested a destructive action: '{}'. \
                         Explain: '{}' Ask if they want to confirm or cancel.",
-                        action_intent.original_text,
-                        preview_message
+                        action_intent.original_text, preview_message
                     ),
                     mode: InferenceMode::Auto,
                 });
@@ -692,9 +766,7 @@ impl InferenceRouter {
                     prompt: format!(
                         "System note: User requested action '{}' but this OS capability ({} {}) \
                         is not yet implemented. Explain the limitation politely.",
-                        raw_text,
-                        action_intent.action_type,
-                        action_intent.target
+                        raw_text, action_intent.action_type, action_intent.target
                     ),
                     mode: InferenceMode::Auto,
                 });
@@ -717,25 +789,32 @@ impl InferenceRouter {
         eprintln!("[CANON DEBUG] Checking canon for: '{}'", raw_text);
 
         // Get active character ID from memory (default to "paco" if not set)
-        let active_character_id = self.memory
+        let active_character_id = self
+            .memory
             .get("active_character")
             .ok()
             .flatten()
             .map(|entry| entry.value)
             .unwrap_or_else(|| "paco".to_string());
 
-        eprintln!("[CANON DEBUG] Active character ID: '{}'", active_character_id);
+        eprintln!(
+            "[CANON DEBUG] Active character ID: '{}'",
+            active_character_id
+        );
 
         // Get the character from registry
         if let Some(character) = self.character_registry.get(&active_character_id) {
             eprintln!("[CANON DEBUG] Character found: {}", character.name());
 
             // Resolve through canon hierarchy with source tracking
-            if let Some((canon_answer, canon_source)) = self.canon_resolver.resolve_with_source(
-                &raw_text,
-                character.character_canon(),
-            ) {
-                eprintln!("[CANON DEBUG] [OK] CANON MATCH! Source: {:?}, Answer: '{}'", canon_source, canon_answer);
+            if let Some((canon_answer, canon_source)) = self
+                .canon_resolver
+                .resolve_with_source(&raw_text, character.character_canon())
+            {
+                eprintln!(
+                    "[CANON DEBUG] [OK] CANON MATCH! Source: {:?}, Answer: '{}'",
+                    canon_source, canon_answer
+                );
                 // Canon match! Return deterministic answer immediately.
                 // This bypasses all skill matching and LLM calls.
                 return RouteDecision::CanonResponse(CanonResponse {
@@ -746,7 +825,10 @@ impl InferenceRouter {
                 eprintln!("[CANON DEBUG] [FAIL] No canon match for this question");
             }
         } else {
-            eprintln!("[CANON DEBUG] [WARN] Character '{}' not found in registry!", active_character_id);
+            eprintln!(
+                "[CANON DEBUG] [WARN] Character '{}' not found in registry!",
+                active_character_id
+            );
         }
 
         // No canon match - proceed with normal routing logic
@@ -761,7 +843,9 @@ impl InferenceRouter {
             .or_else(|| req.meta.get("source").and_then(|v| v.as_str()))
             .unwrap_or("shell");
 
-        let _ = self.memory.remember_event(&raw_text, &["user_utterance"], source);
+        let _ = self
+            .memory
+            .remember_event(&raw_text, &["user_utterance"], source);
 
         // System shortcuts and explicit deterministic intents.
         // Note: we do this BEFORE updating last_user_text so that
@@ -924,15 +1008,17 @@ impl InferenceRouter {
 
         // uuid: "generate uuid", "new uuid", "make a uuid"
         if lower == "uuid"
-    || lower == "unique id"
-    || (lower.contains("uuid") && (lower.contains("generate")
-        || lower.contains("new")
-        || lower.contains("make")
-        || lower.contains("create")))
-    || (lower.contains("unique id") && (lower.contains("generate")
-        || lower.contains("new")
-        || lower.contains("make")
-        || lower.contains("create")))
+            || lower == "unique id"
+            || (lower.contains("uuid")
+                && (lower.contains("generate")
+                    || lower.contains("new")
+                    || lower.contains("make")
+                    || lower.contains("create")))
+            || (lower.contains("unique id")
+                && (lower.contains("generate")
+                    || lower.contains("new")
+                    || lower.contains("make")
+                    || lower.contains("create")))
         {
             return Some(SkillCall {
                 skill_id: "uuid".to_string(),
@@ -997,8 +1083,10 @@ impl InferenceRouter {
                 continue;
             }
 
-            let ArgExtractionResult { args, confidence: arg_conf_raw } =
-                extract_args(skill_id.as_str(), raw_text);
+            let ArgExtractionResult {
+                args,
+                confidence: arg_conf_raw,
+            } = extract_args(skill_id.as_str(), raw_text);
             let arg_conf = clamp_01(arg_conf_raw);
 
             let fused = fuse_scores(skill_score, arg_conf);

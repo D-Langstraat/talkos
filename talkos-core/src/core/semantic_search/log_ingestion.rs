@@ -18,8 +18,8 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const TAIL_GUARD_SIZE: u64 = 1024;  // bytes
-const RECENTLY_MODIFIED_THRESHOLD: u64 = 2_000;  // 2 seconds in milliseconds
+const TAIL_GUARD_SIZE: u64 = 1024; // bytes
+const RECENTLY_MODIFIED_THRESHOLD: u64 = 2_000; // 2 seconds in milliseconds
 
 /// Safely read a log file with conditional tail guard.
 ///
@@ -54,12 +54,12 @@ pub fn safe_read_log(path: &Path) -> io::Result<(Vec<u8>, u64)> {
         let safe_region_end = buffer.len().saturating_sub(TAIL_GUARD_SIZE as usize);
         match buffer[..safe_region_end].iter().rposition(|&b| b == b'\n') {
             Some(pos) => pos + 1,
-            None => 0,  // No newline in guarded region → index nothing this pass
+            None => 0, // No newline in guarded region → index nothing this pass
         }
     } else {
         match buffer.iter().rposition(|&b| b == b'\n') {
             Some(pos) => pos + 1,
-            None => buffer.len(),  // No newline at all → index entire buffer
+            None => buffer.len(), // No newline at all → index entire buffer
         }
     };
 

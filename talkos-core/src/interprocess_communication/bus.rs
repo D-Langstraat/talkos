@@ -31,12 +31,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::core::fs::repo_root::repo_root;
 use crate::core::inference_router::InferenceRouter;
 use crate::core::semantic_search::SemanticSearchService;
-use crate::core::fs::repo_root::repo_root;
 use crate::interprocess_communication::codec;
 use crate::interprocess_communication::messages::{
-    CoreToShellMessage, IpcMessage, IpcMeta, IndexStatus, LogLevel, MemoryOp, ShellToCoreMessage,
+    CoreToShellMessage, IndexStatus, IpcMessage, IpcMeta, LogLevel, MemoryOp, ShellToCoreMessage,
 };
 
 // -------------------------------------------------------------
@@ -176,7 +176,7 @@ impl IpcBus {
     // From the bus perspective, only SOME directions are valid
     // for a given entrypoint. In this in-process Shell -> Core
     // usage, we expect only ShellToCore inbound.
-// ---------------------------------------------------------
+    // ---------------------------------------------------------
     fn handle_inbound(
         &mut self,
         inbound: IpcMessage,
@@ -206,7 +206,7 @@ impl IpcBus {
     // All valid ShellToCore messages are handled here. This is
     // where we bridge from "IPC envelope" into actual TalkOS
     // subsystems like the router and memory engine.
-// ---------------------------------------------------------
+    // ---------------------------------------------------------
     fn handle_shell_to_core(
         &mut self,
         msg: ShellToCoreMessage,
@@ -336,7 +336,7 @@ impl IpcBus {
             // For now these only emit log events back to the
             // shell. In a multi-session future, they will also
             // drive per-conversation state in the Core.
-// -------------------------------------------------
+            // -------------------------------------------------
             ShellToCoreMessage::StartSession {
                 conversation_id,
                 meta,
@@ -440,23 +440,24 @@ impl IpcBus {
                 // Route to SemanticSearchService with panic protection (ST-0304F: use query_with_stats)
                 // The service already handles errors gracefully by returning empty results,
                 // but we add catch_unwind as a safety net to ensure no panics escape.
-                let (results, skipped_invalid_vectors) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.semantic_search.query_with_stats(&query, &scope, &options)
-                }))
-                .unwrap_or_else(|_| {
-                    log_error(&format!(
-                        "Semantic search panicked for request_id={}, query=\"{}\"",
-                        request_id, query
-                    ));
-                    (vec![], 0)
-                });
+                let (results, skipped_invalid_vectors) =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        self.semantic_search
+                            .query_with_stats(&query, &scope, &options)
+                    }))
+                    .unwrap_or_else(|_| {
+                        log_error(&format!(
+                            "Semantic search panicked for request_id={}, query=\"{}\"",
+                            request_id, query
+                        ));
+                        (vec![], 0)
+                    });
 
                 // Log skipped invalid vectors summary with request_id (ST-0304F)
                 if skipped_invalid_vectors > 0 {
                     log_info(&format!(
                         "semantic_search skipped_invalid_vectors={} request_id={}",
-                        skipped_invalid_vectors,
-                        request_id
+                        skipped_invalid_vectors, request_id
                     ));
                 }
 
@@ -495,8 +496,8 @@ impl IpcBus {
                     match target.as_deref() {
                         Some("logs") => {
                             // Index logs only
-                            self.semantic_search.index_logs()
-                                .map(|count| crate::core::semantic_search::service::IndexSummary {
+                            self.semantic_search.index_logs().map(|count| {
+                                crate::core::semantic_search::service::IndexSummary {
                                     files_discovered: 0,
                                     files_processed: 0,
                                     files_skipped: 0,
@@ -507,12 +508,13 @@ impl IpcBus {
                                     chunks_deleted_stale: 0,
                                     vectors_upserted: count,
                                     skip_reasons: HashMap::new(),
-                                })
+                                }
+                            })
                         }
                         Some("history") => {
                             // ST-0803: Index history only
-                            self.semantic_search.index_history()
-                                .map(|count| crate::core::semantic_search::service::IndexSummary {
+                            self.semantic_search.index_history().map(|count| {
+                                crate::core::semantic_search::service::IndexSummary {
                                     files_discovered: 0,
                                     files_processed: 0,
                                     files_skipped: 0,
@@ -523,7 +525,8 @@ impl IpcBus {
                                     chunks_deleted_stale: 0,
                                     vectors_upserted: count,
                                     skip_reasons: HashMap::new(),
-                                })
+                                }
+                            })
                         }
                         None => {
                             // ST-0890.1: Untargeted /index — code/docs, then logs, then history
@@ -533,11 +536,12 @@ impl IpcBus {
                             let _ = self.semantic_search.index_history();
                             Ok(summary)
                         }
-                        Some(other) => {
-                            Err(crate::core::semantic_search::service::IndexError::Discovery(
-                                format!("Unknown target: {}", other)
-                            ))
-                        }
+                        Some(other) => Err(
+                            crate::core::semantic_search::service::IndexError::Discovery(format!(
+                                "Unknown target: {}",
+                                other
+                            )),
+                        ),
                     }
                 }));
 
@@ -565,12 +569,7 @@ impl IpcBus {
                             "Semantic index failed: request_id={}, error={}",
                             request_id, error_msg
                         ));
-                        (
-                            IndexStatus::Err(error_msg),
-                            0,
-                            0,
-                            0,
-                        )
+                        (IndexStatus::Err(error_msg), 0, 0, 0)
                     }
                     Err(_) => {
                         let error_msg = "Indexing panicked".to_string();
@@ -578,12 +577,7 @@ impl IpcBus {
                             "Semantic index panicked: request_id={}",
                             request_id
                         ));
-                        (
-                            IndexStatus::Err(error_msg),
-                            0,
-                            0,
-                            0,
-                        )
+                        (IndexStatus::Err(error_msg), 0, 0, 0)
                     }
                 };
 
@@ -612,7 +606,7 @@ impl IpcBus {
     // Instead of returning bare strings or panicking, the bus
     // always wraps failures inside a proper protocol-level error
     // message so the Shell can display or log it.
-// ---------------------------------------------------------
+    // ---------------------------------------------------------
     fn error(&self, message: &str, meta: Option<IpcMeta>) -> IpcMessage {
         IpcMessage::CoreToShell(CoreToShellMessage::Error {
             request_id: None,
@@ -630,7 +624,7 @@ impl IpcBus {
     // do a quick smoke-test run without a real shell process.
     // It builds a hard-coded user text message, sends it through
     // the bus, and logs the result.
-// ---------------------------------------------------------
+    // ---------------------------------------------------------
     pub fn start(&mut self, router: &InferenceRouter) {
         log_info("IPC Bus starting... (legacy v0.1 stub)");
 
@@ -682,7 +676,6 @@ mod tests {
     /// Sends a SemanticSearchRequest through the real bus dispatcher.
     #[test]
     fn test_ipc_roundtrip_returns_results() {
-
         // Set up environment variable to point to temp DB
         // Note: This test requires the database module to support a test mode
         // For now, we'll test with the actual database path resolution
@@ -824,16 +817,16 @@ mod tests {
 
         // Extract results from both responses
         let results1 = match response1 {
-            IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults { results, .. }) => {
-                results
-            }
+            IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults {
+                results, ..
+            }) => results,
             _ => vec![],
         };
 
         let results2 = match response2 {
-            IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults { results, .. }) => {
-                results
-            }
+            IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults {
+                results, ..
+            }) => results,
             _ => vec![],
         };
 
@@ -918,9 +911,9 @@ mod tests {
     fn test_wrong_dims_version_skipped() {
         use crate::core::semantic_search::database;
         use crate::core::semantic_search::vectorizer::{VECTOR_DIMS, VECTOR_VERSION};
-        use tempfile::TempDir;
-        use std::fs;
         use rusqlite::params;
+        use std::fs;
+        use tempfile::TempDir;
 
         // Create a temporary database
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
@@ -930,8 +923,7 @@ mod tests {
         fs::File::create(&db_path).expect("Failed to create test DB");
 
         // Open connection and create schema
-        let conn = rusqlite::Connection::open(&db_path)
-            .expect("Failed to open test DB");
+        let conn = rusqlite::Connection::open(&db_path).expect("Failed to open test DB");
 
         // Create tables (simplified schema for test)
         conn.execute(
@@ -946,7 +938,8 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).expect("Failed to create chunks table");
+        )
+        .expect("Failed to create chunks table");
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS vectors (
@@ -958,7 +951,8 @@ mod tests {
                 FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
             )",
             [],
-        ).expect("Failed to create vectors table");
+        )
+        .expect("Failed to create vectors table");
 
         // Insert a chunk with correct dims/version
         let correct_chunk_id = "correct-chunk-1";
@@ -979,7 +973,8 @@ mod tests {
 
         // Insert vector with correct dims/version
         let correct_vector = vec![0.1f32; VECTOR_DIMS];
-        let correct_vector_bytes = crate::core::semantic_search::vectorizer::serialize_f32_le(&correct_vector);
+        let correct_vector_bytes =
+            crate::core::semantic_search::vectorizer::serialize_f32_le(&correct_vector);
         conn.execute(
             "INSERT INTO vectors (chunk_id, dims, vector, version, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -990,7 +985,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert correct vector");
+        )
+        .expect("Failed to insert correct vector");
 
         // Insert a chunk with WRONG dims
         let wrong_dims_chunk_id = "wrong-dims-chunk-1";
@@ -1012,7 +1008,8 @@ mod tests {
         // Insert vector with WRONG dims (e.g., 2048 instead of 4096)
         let wrong_dims = 2048;
         let wrong_vector = vec![0.2f32; wrong_dims];
-        let wrong_vector_bytes: Vec<u8> = wrong_vector.iter()
+        let wrong_vector_bytes: Vec<u8> = wrong_vector
+            .iter()
             .flat_map(|v| v.to_le_bytes().to_vec())
             .collect();
         conn.execute(
@@ -1025,7 +1022,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert wrong dims vector");
+        )
+        .expect("Failed to insert wrong dims vector");
 
         // Now test fetch_candidates - it should skip the wrong-dims candidate
         let scope = SearchScope {
@@ -1045,7 +1043,10 @@ mod tests {
 
         // Should only return the correct candidate, not the wrong-dims one
         assert_eq!(candidates.len(), 1, "Should only return correct candidate");
-        assert_eq!(candidates[0].chunk_id, correct_chunk_id, "Should return correct chunk");
+        assert_eq!(
+            candidates[0].chunk_id, correct_chunk_id,
+            "Should return correct chunk"
+        );
         assert_eq!(candidates[0].dims, VECTOR_DIMS, "Dims should match");
     }
 
@@ -1089,16 +1090,16 @@ mod tests {
 
         // Extract results from both responses (clone to avoid move)
         let results1 = match &response1 {
-            IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults { results, .. }) => {
-                results.clone()
-            }
+            IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults {
+                results, ..
+            }) => results.clone(),
             _ => vec![],
         };
 
         let results2 = match &response2 {
-            IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults { results, .. }) => {
-                results.clone()
-            }
+            IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults {
+                results, ..
+            }) => results.clone(),
             _ => vec![],
         };
 
@@ -1130,7 +1131,9 @@ mod tests {
             assert!(
                 (r1.score - r2.score).abs() < 1e-6,
                 "Result {}: scores should match exactly: {} vs {}",
-                i, r1.score, r2.score
+                i,
+                r1.score,
+                r2.score
             );
             assert_eq!(
                 r1.snippet, r2.snippet,
@@ -1155,22 +1158,22 @@ mod tests {
         let serialized2 = codec::encode(&response2).expect("Should serialize response2");
 
         // Deserialize and verify results are still identical
-        let deserialized1: IpcMessage = codec::decode(&serialized1)
-            .expect("Should deserialize response1");
-        let deserialized2: IpcMessage = codec::decode(&serialized2)
-            .expect("Should deserialize response2");
+        let deserialized1: IpcMessage =
+            codec::decode(&serialized1).expect("Should deserialize response1");
+        let deserialized2: IpcMessage =
+            codec::decode(&serialized2).expect("Should deserialize response2");
 
         let results1_after_serde = match deserialized1 {
-            IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults { results, .. }) => {
-                results
-            }
+            IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults {
+                results, ..
+            }) => results,
             _ => vec![],
         };
 
         let results2_after_serde = match deserialized2 {
-            IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults { results, .. }) => {
-                results
-            }
+            IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults {
+                results, ..
+            }) => results,
             _ => vec![],
         };
 
@@ -1181,16 +1184,38 @@ mod tests {
             "Results should have same length after serialization"
         );
 
-        for (i, (r1, r2)) in results1_after_serde.iter().zip(results2_after_serde.iter()).enumerate() {
-            assert_eq!(r1.path, r2.path, "After serde, result {} paths should match", i);
-            assert_eq!(r1.start_line, r2.start_line, "After serde, result {} start_line should match", i);
-            assert_eq!(r1.end_line, r2.end_line, "After serde, result {} end_line should match", i);
+        for (i, (r1, r2)) in results1_after_serde
+            .iter()
+            .zip(results2_after_serde.iter())
+            .enumerate()
+        {
+            assert_eq!(
+                r1.path, r2.path,
+                "After serde, result {} paths should match",
+                i
+            );
+            assert_eq!(
+                r1.start_line, r2.start_line,
+                "After serde, result {} start_line should match",
+                i
+            );
+            assert_eq!(
+                r1.end_line, r2.end_line,
+                "After serde, result {} end_line should match",
+                i
+            );
             assert!(
                 (r1.score - r2.score).abs() < 1e-6,
                 "After serde, result {} scores should match: {} vs {}",
-                i, r1.score, r2.score
+                i,
+                r1.score,
+                r2.score
             );
-            assert_eq!(r1.snippet, r2.snippet, "After serde, result {} snippets should match", i);
+            assert_eq!(
+                r1.snippet, r2.snippet,
+                "After serde, result {} snippets should match",
+                i
+            );
         }
     }
 
@@ -1214,9 +1239,9 @@ mod tests {
     #[test]
     #[ignore] // Ignored by default - run manually with: cargo test -- --ignored
     fn test_m1_acceptance_repo_docs_search() {
-        use tempfile::TempDir;
-        use crate::core::semantic_search::SemanticSearchService;
         use crate::core::fs::repo_root::repo_root;
+        use crate::core::semantic_search::SemanticSearchService;
+        use tempfile::TempDir;
 
         // Step 1: Create temp directory for index DB
         let temp_dir = TempDir::new().expect("Failed to create temp directory");
@@ -1239,19 +1264,33 @@ mod tests {
         // Assert indexing succeeded
         let (files_indexed, chunks_written, vectors_written) = match index_result {
             Ok(summary) => {
-                assert!(summary.files_processed > 0, "Index should process at least one file");
-                assert!(summary.chunks_upserted > 0, "Index should create at least one chunk");
-                assert!(summary.vectors_upserted > 0, "Index should create at least one vector");
+                assert!(
+                    summary.files_processed > 0,
+                    "Index should process at least one file"
+                );
+                assert!(
+                    summary.chunks_upserted > 0,
+                    "Index should create at least one chunk"
+                );
+                assert!(
+                    summary.vectors_upserted > 0,
+                    "Index should create at least one vector"
+                );
 
                 // Print index summary
-                eprintln!("INDEX: files={} chunks={} vectors={} time={}ms",
+                eprintln!(
+                    "INDEX: files={} chunks={} vectors={} time={}ms",
                     summary.files_processed,
                     summary.chunks_upserted,
                     summary.vectors_upserted,
                     index_duration_ms
                 );
 
-                (summary.files_processed, summary.chunks_upserted, summary.vectors_upserted)
+                (
+                    summary.files_processed,
+                    summary.chunks_upserted,
+                    summary.vectors_upserted,
+                )
             }
             Err(e) => {
                 panic!("Index build failed: {}", e);
@@ -1297,10 +1336,8 @@ mod tests {
                 meta: None,
             };
 
-            let search_response = bus.process_ipc_message(
-                IpcMessage::ShellToCore(search_request),
-                &router
-            );
+            let search_response =
+                bus.process_ipc_message(IpcMessage::ShellToCore(search_request), &router);
 
             // Check if correct file appears in top 5 (using ends_with matching)
             let mut found = false;
@@ -1308,7 +1345,10 @@ mod tests {
             let mut best_path = String::new();
 
             match search_response {
-                IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults { results: search_results, .. }) => {
+                IpcMessage::CoreToShell(CoreToShellMessage::SemanticSearchResults {
+                    results: search_results,
+                    ..
+                }) => {
                     for (idx, result) in search_results.iter().take(5).enumerate() {
                         if result.path.ends_with(expected_suffix) {
                             found = true;
@@ -1332,12 +1372,7 @@ mod tests {
                 pass_count += 1;
             }
 
-            results.push((
-                query.to_string(),
-                found,
-                best_rank,
-                best_path,
-            ));
+            results.push((query.to_string(), found, best_rank, best_path));
         }
 
         // Step 4: Score threshold and print compact report
@@ -1364,8 +1399,7 @@ mod tests {
         assert!(
             passed,
             "M1 Acceptance Test failed: {}/10 queries passed (threshold: {}/10)",
-            pass_count,
-            threshold
+            pass_count, threshold
         );
     }
 }

@@ -50,17 +50,17 @@ impl SkillBackend for EchoSkill {
             .unwrap_or("")
             .trim()
             .to_string();
-        
+
         // If no text provided, return a helpful message
         if echo_text.is_empty() {
             let speech = "No text to echo";
             return SkillResult::ok_with_speech(
                 "Echo called with no text",
                 json!({ "echo": args }),
-                speech.to_string()
+                speech.to_string(),
             );
         }
-        
+
         // Echo the text back via TTS
         SkillResult::ok_with_speech(
             "Echo successful",
@@ -68,7 +68,7 @@ impl SkillBackend for EchoSkill {
                 "echo": args,
                 "text": echo_text.clone()
             }),
-            echo_text
+            echo_text,
         )
     }
 }

@@ -24,7 +24,9 @@ use reqwest::blocking::Client as HttpClient;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
-use talkos_core::core::ai_router::{LlmClient, LlmError, LlmRequest, LlmResponse, validate_chat_messages};
+use talkos_core::core::ai_router::{
+    validate_chat_messages, LlmClient, LlmError, LlmRequest, LlmResponse,
+};
 
 // ============================================================================
 // Ollama Client Type
@@ -137,10 +139,7 @@ impl OllamaClient {
 
     /// Convert a high-level LlmRequest into the JSON payload expected by
     /// Ollama's /api/generate endpoint.
-    fn build_generate_body<'a>(
-        &self,
-        request: &'a LlmRequest,
-    ) -> OllamaGenerateRequest<'a> {
+    fn build_generate_body<'a>(&self, request: &'a LlmRequest) -> OllamaGenerateRequest<'a> {
         let model = self.pick_model(request);
         let max_tokens = self.pick_max_tokens(request);
         let temperature = self.pick_temperature(request);
@@ -203,10 +202,7 @@ impl OllamaClient {
 
     /// Perform the actual HTTP POST to Ollama and decode the response into
     /// an LlmResponse.
-    fn send_generate(
-        &self,
-        request: LlmRequest,
-    ) -> Result<LlmResponse, LlmError> {
+    fn send_generate(&self, request: LlmRequest) -> Result<LlmResponse, LlmError> {
         if request.stream {
             // Streaming is not implemented yet. This explicit check avoids
             // surprising behavior if callers accidentally set stream = true.
@@ -273,9 +269,7 @@ impl OllamaClient {
 
         // Compute model_used before moving fields out of request so we do not
         // borrow a partially moved value.
-        let model_used = parsed
-            .model
-            .unwrap_or_else(|| self.pick_model(&request));
+        let model_used = parsed.model.unwrap_or_else(|| self.pick_model(&request));
 
         let response = LlmResponse {
             request_id: request.request_id,
@@ -375,14 +369,10 @@ impl OllamaClient {
         let url = format!("{}/api/tags", self.endpoint.trim_end_matches('/'));
         debug!("OllamaClient fetching model list from {}", url);
 
-        let response = self
-            .http_client
-            .get(&url)
-            .send()
-            .map_err(|err| {
-                error!("OllamaClient failed to fetch models: {}", err);
-                LlmError::Transport(format!("failed to fetch models from Ollama: {}", err))
-            })?;
+        let response = self.http_client.get(&url).send().map_err(|err| {
+            error!("OllamaClient failed to fetch models: {}", err);
+            LlmError::Transport(format!("failed to fetch models from Ollama: {}", err))
+        })?;
 
         let status = response.status();
 

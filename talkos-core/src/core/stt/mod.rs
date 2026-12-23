@@ -45,16 +45,10 @@ use super::voice_input::AudioFrame;
 #[derive(Debug, Clone)]
 pub enum STTResult {
     /// Real-time partial transcript (non-final)
-    Partial {
-        text: String,
-        timestamp: SystemTime,
-    },
+    Partial { text: String, timestamp: SystemTime },
 
     /// Fully committed text (used by the inference router)
-    Final {
-        text: String,
-        timestamp: SystemTime,
-    },
+    Final { text: String, timestamp: SystemTime },
 }
 
 // ----------------------------------------------------------------------------
@@ -147,14 +141,14 @@ impl SpeechToTextBackend for StubSTTBackend {
     }
 
     fn shutdown(&self) -> Result<(), STTError> {
-        self.active.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.active
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 
     fn is_active(&self) -> bool {
         self.active.load(std::sync::atomic::Ordering::SeqCst)
     }
-    
 }
 // Backend implementations
 pub mod whisper_backend;

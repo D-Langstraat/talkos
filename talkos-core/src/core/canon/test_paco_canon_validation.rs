@@ -13,8 +13,8 @@
 mod tests {
     use super::super::os_canon::OsCanon;
     use super::super::resolver::CanonResolver;
-    use crate::core::characters::Character;
     use crate::core::characters::paco::PacoCharacter;
+    use crate::core::characters::Character;
 
     #[test]
     fn test_all_paco_canon_questions_not_in_os_canon() {
@@ -22,19 +22,19 @@ mod tests {
         let paco = PacoCharacter::new();
         let paco_canon = paco.character_canon();
         let resolver = CanonResolver::new();
-        
+
         // Get all canonical questions from Paco's canon
         let paco_questions = paco_canon.list_questions();
-        
+
         let mut conflicts = Vec::new();
-        
+
         // Test each canonical question
         for question in &paco_questions {
             // Check if OS canon resolves it
             if os_canon.contains(question) {
                 conflicts.push((question.clone(), "OS canon contains this question"));
             }
-            
+
             // Check if it resolves through the resolver to OS canon
             let layer = resolver.identify_layer(question, paco_canon);
             match layer {
@@ -54,7 +54,7 @@ mod tests {
                 }
             }
         }
-        
+
         // Report conflicts
         if !conflicts.is_empty() {
             let mut report = format!(
@@ -73,12 +73,12 @@ mod tests {
         let resolver = CanonResolver::new();
         let paco = PacoCharacter::new();
         let paco_canon = paco.character_canon();
-        
+
         // Get all canonical questions from Paco's canon
         let paco_questions = paco_canon.list_questions();
-        
+
         let mut unresolved = Vec::new();
-        
+
         for question in &paco_questions {
             match resolver.resolve(question, paco_canon) {
                 Some(_) => {
@@ -89,7 +89,7 @@ mod tests {
                 }
             }
         }
-        
+
         if !unresolved.is_empty() {
             let mut report = format!(
                 "Found {} questions in Paco's canon that don't resolve:\n\n",
@@ -107,12 +107,12 @@ mod tests {
         let resolver = CanonResolver::new();
         let paco = PacoCharacter::new();
         let paco_canon = paco.character_canon();
-        
+
         // Get all canonical questions from Paco's canon
         let paco_questions = paco_canon.list_questions();
-        
+
         let mut os_canon_resolutions = Vec::new();
-        
+
         // Test that Paco's questions resolve to CharacterCanon, not OsCanon
         for question in &paco_questions {
             if let Some((_, source)) = resolver.resolve_with_source(question, paco_canon) {
@@ -131,7 +131,7 @@ mod tests {
                 }
             }
         }
-        
+
         if !os_canon_resolutions.is_empty() {
             let mut report = format!(
                 "Found {} questions that resolve to OsCanon instead of CharacterCanon:\n\n",
@@ -144,4 +144,3 @@ mod tests {
         }
     }
 }
-

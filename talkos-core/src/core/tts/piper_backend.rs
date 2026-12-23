@@ -24,11 +24,11 @@
 //   - Models: https://github.com/rhasspy/piper/releases/tag/2023.11.14-2
 // ============================================================================
 
-use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::fs;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 use super::{TtsBackend, TtsError};
 
@@ -65,10 +65,10 @@ use super::{TtsBackend, TtsError};
 
 pub struct PiperTtsBackend {
     initialized: Mutex<bool>,
-    piper_path: PathBuf,      // Path to piper executable
-    model_path: PathBuf,      // Path to .onnx model file
-    config_path: PathBuf,     // Path to .onnx.json config file
-    temp_dir: PathBuf,        // Directory for temporary WAV files
+    piper_path: PathBuf,  // Path to piper executable
+    model_path: PathBuf,  // Path to .onnx model file
+    config_path: PathBuf, // Path to .onnx.json config file
+    temp_dir: PathBuf,    // Directory for temporary WAV files
 }
 
 impl PiperTtsBackend {
@@ -90,7 +90,7 @@ impl PiperTtsBackend {
     pub fn new<P: AsRef<Path>>(piper_path: P, model_path: P) -> Self {
         let model_path_buf = model_path.as_ref().to_path_buf();
         let config_path = Self::derive_config_path(&model_path_buf);
-        
+
         // Use system temp directory for WAV files
         let temp_dir = std::env::temp_dir();
 
@@ -116,9 +116,7 @@ impl PiperTtsBackend {
     /// Check if piper executable exists and is runnable.
     fn check_piper_available(&self) -> Result<(), TtsError> {
         // Try to run piper --version
-        let result = Command::new(&self.piper_path)
-            .arg("--version")
-            .output();
+        let result = Command::new(&self.piper_path).arg("--version").output();
 
         match result {
             Ok(output) => {
@@ -165,7 +163,7 @@ impl PiperTtsBackend {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis();
-        
+
         self.temp_dir.join(format!("talkos_tts_{}.wav", timestamp))
     }
 
@@ -210,7 +208,7 @@ impl PiperTtsBackend {
         {
             // Linux: Use aplay (ALSA player)
             let result = Command::new("aplay")
-                .arg("-q")  // Quiet mode
+                .arg("-q") // Quiet mode
                 .arg(wav_path)
                 .output();
 
@@ -236,9 +234,7 @@ impl PiperTtsBackend {
         #[cfg(target_os = "macos")]
         {
             // macOS: Use afplay (built-in)
-            let result = Command::new("afplay")
-                .arg(wav_path)
-                .output();
+            let result = Command::new("afplay").arg(wav_path).output();
 
             match result {
                 Ok(output) => {
@@ -262,7 +258,7 @@ impl PiperTtsBackend {
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         {
             Err(TtsError::SynthesisFailed(
-                "Audio playback not supported on this platform".to_string()
+                "Audio playback not supported on this platform".to_string(),
             ))
         }
     }
@@ -310,33 +306,28 @@ impl TtsBackend for PiperTtsBackend {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| TtsError::CommandFailed(format!(
-                "Failed to spawn piper process: {}",
-                e
-            )))?;
+            .map_err(|e| {
+                TtsError::CommandFailed(format!("Failed to spawn piper process: {}", e))
+            })?;
 
         // Write text to piper's stdin
         if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(text.as_bytes())
-                .map_err(|e| TtsError::SynthesisFailed(format!(
-                    "Failed to write text to piper: {}",
-                    e
-                )))?;
+            stdin.write_all(text.as_bytes()).map_err(|e| {
+                TtsError::SynthesisFailed(format!("Failed to write text to piper: {}", e))
+            })?;
         }
 
         // Wait for piper to finish generating WAV
-        let output = child.wait_with_output()
-            .map_err(|e| TtsError::CommandFailed(format!(
-                "Failed to wait for piper: {}",
-                e
-            )))?;
+        let output = child
+            .wait_with_output()
+            .map_err(|e| TtsError::CommandFailed(format!("Failed to wait for piper: {}", e)))?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            
+
             // Clean up WAV file if it was created
             let _ = fs::remove_file(&wav_path);
-            
+
             return Err(TtsError::SynthesisFailed(format!(
                 "Piper synthesis failed: {}",
                 stderr
@@ -346,7 +337,7 @@ impl TtsBackend for PiperTtsBackend {
         // Check if WAV file was created
         if !wav_path.exists() {
             return Err(TtsError::SynthesisFailed(
-                "Piper did not generate WAV file".to_string()
+                "Piper did not generate WAV file".to_string(),
             ));
         }
 

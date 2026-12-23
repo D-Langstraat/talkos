@@ -34,25 +34,15 @@ pub mod tokenizer;
 pub mod vectorizer;
 
 pub use indexer::{
-    IndexConfig,
-    FileWalkResult,
-    SkipStats,
-    SkipReason,
-    walk_index_roots,
-    get_index_dir,
+    get_index_dir, walk_index_roots, FileWalkResult, IndexConfig, SkipReason, SkipStats,
     INDEX_DIR_NAME,
 };
 
 pub use chunker::{chunk_file, verify_chunk_lines, Chunk};
 pub use history_indexer::index_history;
-pub use service::{SemanticSearchService, format_snippet};
+pub use service::{format_snippet, SemanticSearchService};
 pub use tokenizer::tokenize;
 pub use vectorizer::{
-    vectorize_tokens,
-    vectorize_text,
-    cosine,
-    serialize_f32_le,
-    deserialize_f32_le,
-    VECTOR_DIMS,
+    cosine, deserialize_f32_le, serialize_f32_le, vectorize_text, vectorize_tokens, VECTOR_DIMS,
     VECTOR_VERSION,
 };

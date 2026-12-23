@@ -23,9 +23,9 @@
 //   router.speak("Hello!")?;  // Automatically routes to correct backend
 // ============================================================================
 
-use std::sync::{Arc, Mutex};
 use super::{TtsBackend, TtsError};
 use crate::config::VoiceConfig;
+use std::sync::{Arc, Mutex};
 
 // ----------------------------------------------------------------------------
 // VoiceRouter

@@ -14,7 +14,7 @@
 //   - Test isolation via reset function
 // ============================================================================
 
-use std::path::{Path, PathBuf, Component};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 // ============================================================================
@@ -161,8 +161,12 @@ impl std::fmt::Display for RepoPathError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RepoPathError::AbsolutePath => write!(f, "Path must be relative"),
-            RepoPathError::ParentTraversal => write!(f, "Path contains parent directory (..) traversal"),
-            RepoPathError::InvalidWorkspace => write!(f, "Workspace name contains invalid characters"),
+            RepoPathError::ParentTraversal => {
+                write!(f, "Path contains parent directory (..) traversal")
+            }
+            RepoPathError::InvalidWorkspace => {
+                write!(f, "Workspace name contains invalid characters")
+            }
         }
     }
 }
@@ -190,7 +194,10 @@ impl std::error::Error for RepoPathError {}
 /// let path = resolve_repo_path(Some("talkos-core"), "src/lib.rs")?;
 /// // Returns: /home/user/dev/talkos/talkos-core/src/lib.rs
 /// ```
-pub fn resolve_repo_path(workspace: Option<&str>, rel_path: &str) -> Result<PathBuf, RepoPathError> {
+pub fn resolve_repo_path(
+    workspace: Option<&str>,
+    rel_path: &str,
+) -> Result<PathBuf, RepoPathError> {
     // 1. Validate rel_path is not absolute
     if Path::new(rel_path).is_absolute() {
         return Err(RepoPathError::AbsolutePath);
@@ -239,8 +246,8 @@ pub fn resolve_repo_path(workspace: Option<&str>, rel_path: &str) -> Result<Path
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use std::env;
+    use std::fs;
 
     #[test]
     fn test_env_override() {
@@ -414,4 +421,3 @@ mod tests {
         reset_repo_root_cache();
     }
 }
-

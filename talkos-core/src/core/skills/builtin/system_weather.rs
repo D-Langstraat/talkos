@@ -228,7 +228,11 @@ fn infer_location_from_query(query: &str) -> Option<String> {
             loc = strip_trailing_location_hints(&loc);
 
             // Strip trailing punctuation that users type.
-            while loc.ends_with('?') || loc.ends_with('!') || loc.ends_with('.') || loc.ends_with(',') {
+            while loc.ends_with('?')
+                || loc.ends_with('!')
+                || loc.ends_with('.')
+                || loc.ends_with(',')
+            {
                 loc.pop();
                 loc = loc.trim().to_string();
             }
@@ -389,7 +393,11 @@ fn contains_wordish(hay: &str, needle: &str) -> bool {
 
     for i in 0..=(h.len() - n.len()) {
         if &h[i..i + n.len()] == n {
-            let before_ok = if i == 0 { true } else { !is_ascii_alnum(h[i - 1]) };
+            let before_ok = if i == 0 {
+                true
+            } else {
+                !is_ascii_alnum(h[i - 1])
+            };
             let after_ok = if i + n.len() == h.len() {
                 true
             } else {
@@ -519,7 +527,10 @@ struct ResolvedLocation {
 // Geocoding with fallbacks
 // ----------------------------------------------------------------------------
 
-fn geocode_location(client: &reqwest::blocking::Client, name: &str) -> Result<ResolvedLocation, String> {
+fn geocode_location(
+    client: &reqwest::blocking::Client,
+    name: &str,
+) -> Result<ResolvedLocation, String> {
     let candidates = build_geocode_candidates(name);
 
     let mut last_err: Option<String> = None;
@@ -699,7 +710,7 @@ fn na_state_full_name(code: &str) -> Option<&'static str> {
         "WI" => Some("Wisconsin"),
         "WY" => Some("Wyoming"),
         "DC" => Some("District of Columbia"),
-        
+
         // Canada (10 provinces + 3 territories)
         "AB" => Some("Alberta"),
         "BC" => Some("British Columbia"),
@@ -714,7 +725,7 @@ fn na_state_full_name(code: &str) -> Option<&'static str> {
         "NT" => Some("Northwest Territories"),
         "NU" => Some("Nunavut"),
         "YT" => Some("Yukon"),
-        
+
         _ => None,
     }
 }
@@ -924,11 +935,8 @@ fn soft_fail_location_not_found(location: &str, detail: &str) -> SkillResult {
         "I couldn't find a location called {}. Try being more specific, like Denver comma Colorado, or Toronto comma Ontario.",
         location
     );
-    
-    SkillResult::error_with_speech(
-        format!("Location not found: {}", detail),
-        speech
-    )
+
+    SkillResult::error_with_speech(format!("Location not found: {}", detail), speech)
 }
 
 fn soft_fail_network(location: &str, detail: &str) -> SkillResult {
@@ -936,11 +944,8 @@ fn soft_fail_network(location: &str, detail: &str) -> SkillResult {
         "I'm having trouble connecting to the weather service for {}. Please try again in a moment.",
         location
     );
-    
-    SkillResult::error_with_speech(
-        format!("Network error: {}", detail),
-        speech
-    )
+
+    SkillResult::error_with_speech(format!("Network error: {}", detail), speech)
 }
 
 fn soft_fail_api_error(location: &str, detail: &str) -> SkillResult {
@@ -948,11 +953,8 @@ fn soft_fail_api_error(location: &str, detail: &str) -> SkillResult {
         "Sorry, I couldn't get weather information for {} right now. The weather service may be temporarily unavailable.",
         location
     );
-    
-    SkillResult::error_with_speech(
-        format!("API error: {}", detail),
-        speech
-    )
+
+    SkillResult::error_with_speech(format!("API error: {}", detail), speech)
 }
 
 // ----------------------------------------------------------------------------

@@ -34,8 +34,8 @@ use crate::core::skills::registry::SkillRegistry;
 
 // Submodules: semantic scoring and argument extraction.
 // These are used by InferenceRouter, not by the LLM backends directly.
-pub mod embedding;
 pub mod arg_extract;
+pub mod embedding;
 
 // LLM client abstractions (request/response, error, trait).
 pub mod llm_client;
@@ -43,7 +43,10 @@ pub mod llm_client;
 // Re-export convenience for external callers.
 // Commented out - currently unused
 // pub use arg_extract::{extract_args, ArgExtractionResult};
-pub use llm_client::{LlmChatMessage, LlmClient, LlmError, LlmRequest, LlmResponse, messages_to_prompt, validate_chat_messages};
+pub use llm_client::{
+    messages_to_prompt, validate_chat_messages, LlmChatMessage, LlmClient, LlmError, LlmRequest,
+    LlmResponse,
+};
 
 // ============================================================================
 // AI Router Configuration
@@ -295,12 +298,10 @@ impl AiRouterBackend for LlmCloudRouter {
                 prompt: response.text,
                 mode: InferenceMode::Cloud,
             }),
-            Err(_err) => {
-                RouteDecision::InferenceCall(InferenceCall {
-                    prompt: req.text.clone(),
-                    mode: InferenceMode::Auto,
-                })
-            }
+            Err(_err) => RouteDecision::InferenceCall(InferenceCall {
+                prompt: req.text.clone(),
+                mode: InferenceMode::Auto,
+            }),
         }
     }
 }

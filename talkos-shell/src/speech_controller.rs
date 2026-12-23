@@ -16,20 +16,20 @@
 //   speech.stop();  // Clears queued speech
 // ============================================================================
 
-use std::sync::{Arc, atomic::{AtomicU64, AtomicBool, Ordering}};
-use std::sync::mpsc::{self, Sender, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc,
+};
 use std::thread;
-use talkos_core::core::tts::{VoiceRouter, TtsBackend, TtsError};
+use talkos_core::core::tts::{TtsBackend, TtsError, VoiceRouter};
 
 // ----------------------------------------------------------------------------
 // SpeechCommand: Messages sent to the worker thread
 // ----------------------------------------------------------------------------
 #[derive(Debug)]
 enum SpeechCommand {
-    Speak {
-        job_id: u64,
-        text: String,
-    },
+    Speak { job_id: u64, text: String },
     Stop,
 }
 
@@ -78,7 +78,11 @@ impl SpeechController {
     /// This runs in a separate thread and performs blocking TTS calls.
     /// When stop_after_current is set, it drops queued speech after the
     /// current in-flight speech completes.
-    fn worker_loop(rx: Receiver<SpeechCommand>, tts: Arc<VoiceRouter>, stop_after_current: Arc<AtomicBool>) {
+    fn worker_loop(
+        rx: Receiver<SpeechCommand>,
+        tts: Arc<VoiceRouter>,
+        stop_after_current: Arc<AtomicBool>,
+    ) {
         loop {
             match rx.recv() {
                 Ok(SpeechCommand::Speak { job_id, text }) => {

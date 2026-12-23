@@ -5,10 +5,10 @@
 // CHANGES: Fixed Windows MP3 playback to use MediaPlayer instead of WMPlayer COM
 // ============================================================================
 
-use std::sync::Mutex;
-use std::process::Command;
-use std::path::PathBuf;
 use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use super::{TtsBackend, TtsError};
@@ -108,7 +108,8 @@ impl OpenAiTtsBackend {
             .unwrap()
             .as_millis();
 
-        self.temp_dir.join(format!("talkos_openai_tts_{}.mp3", timestamp))
+        self.temp_dir
+            .join(format!("talkos_openai_tts_{}.mp3", timestamp))
     }
 
     fn synthesize_to_file(&self, text: &str) -> Result<PathBuf, TtsError> {
@@ -158,14 +159,13 @@ impl OpenAiTtsBackend {
             }
         };
 
-        let audio_data = response.bytes().map_err(|e| {
-            TtsError::SynthesisFailed(format!("Failed to read audio data: {}", e))
-        })?;
+        let audio_data = response
+            .bytes()
+            .map_err(|e| TtsError::SynthesisFailed(format!("Failed to read audio data: {}", e)))?;
 
         let mp3_path = self.get_temp_mp3_path();
-        fs::write(&mp3_path, &audio_data).map_err(|e| {
-            TtsError::SynthesisFailed(format!("Failed to write MP3 file: {}", e))
-        })?;
+        fs::write(&mp3_path, &audio_data)
+            .map_err(|e| TtsError::SynthesisFailed(format!("Failed to write MP3 file: {}", e)))?;
 
         Ok(mp3_path)
     }
@@ -217,10 +217,7 @@ $mediaPlayer.Close()"#,
 
         #[cfg(target_os = "linux")]
         {
-            let result = Command::new("mpg123")
-                .arg("-q")
-                .arg(mp3_path)
-                .output();
+            let result = Command::new("mpg123").arg("-q").arg(mp3_path).output();
 
             match result {
                 Ok(output) => {
@@ -251,7 +248,10 @@ $mediaPlayer.Close()"#,
                         Ok(())
                     } else {
                         let stderr = String::from_utf8_lossy(&output.stderr);
-                        Err(TtsError::SynthesisFailed(format!("afplay failed: {}", stderr)))
+                        Err(TtsError::SynthesisFailed(format!(
+                            "afplay failed: {}",
+                            stderr
+                        )))
                     }
                 }
                 Err(e) => Err(TtsError::CommandFailed(format!(

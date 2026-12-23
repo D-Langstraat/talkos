@@ -44,7 +44,7 @@ impl VoiceMode {
 
 impl Default for VoiceMode {
     fn default() -> Self {
-        VoiceMode::Local  // Privacy-first default
+        VoiceMode::Local // Privacy-first default
     }
 }
 
@@ -104,17 +104,15 @@ impl VoiceConfig {
         // OpenAI settings
         let openai_api_key = env::var("OPENAI_API_KEY").ok();
 
-        let openai_model = env::var("TALKOS_OPENAI_MODEL")
-            .unwrap_or_else(|_| "tts-1".to_string());
+        let openai_model = env::var("TALKOS_OPENAI_MODEL").unwrap_or_else(|_| "tts-1".to_string());
 
-        let openai_voice = env::var("TALKOS_OPENAI_VOICE")
-            .unwrap_or_else(|_| "alloy".to_string());
+        let openai_voice = env::var("TALKOS_OPENAI_VOICE").unwrap_or_else(|_| "alloy".to_string());
 
         let openai_speed = env::var("TALKOS_OPENAI_SPEED")
             .ok()
             .and_then(|s| s.parse::<f32>().ok())
             .unwrap_or(1.0)
-            .clamp(0.25, 4.0);  // OpenAI API limits
+            .clamp(0.25, 4.0); // OpenAI API limits
 
         Self {
             mode,
@@ -169,7 +167,7 @@ impl VoiceConfig {
 
         match self.mode {
             VoiceMode::Local => false,
-            VoiceMode::Cloud => true,  // Caller must handle error if unavailable
+            VoiceMode::Cloud => true, // Caller must handle error if unavailable
             VoiceMode::Auto => self.is_cloud_available(),
         }
     }
@@ -212,8 +210,13 @@ impl VoiceConfig {
 
     /// Print current configuration (for debugging/startup logs).
     pub fn print_summary(&self) {
-        println!("Effective backend: {}",
-            if self.should_use_cloud() { "Cloud (OpenAI)" } else { "Local (Piper)" }
+        println!(
+            "Effective backend: {}",
+            if self.should_use_cloud() {
+                "Cloud (OpenAI)"
+            } else {
+                "Local (Piper)"
+            }
         );
 
         if self.is_cloud_available() {

@@ -9,9 +9,9 @@
 // Implements ST-0703 Order 2: Determinism & Acceptance Tests
 // ============================================================================
 
+use crate::core::semantic_search::chunker::chunk_file;
 use crate::core::semantic_search::database;
 use crate::core::semantic_search::indexer::{walk_index_roots, IndexConfig};
-use crate::core::semantic_search::chunker::chunk_file;
 use crate::core::semantic_search::vectorizer::{vectorize_text, VECTOR_DIMS, VECTOR_VERSION};
 use crate::interprocess_communication::messages::SearchSource;
 use rusqlite::Connection;
@@ -39,8 +39,7 @@ pub fn reindex_rust_code() -> Result<ReindexStats, String> {
     };
 
     // Step 1: Open database
-    let conn = database::open_database()
-        .map_err(|e| format!("Failed to open database: {}", e))?;
+    let conn = database::open_database().map_err(|e| format!("Failed to open database: {}", e))?;
 
     // Step 2: Delete all .rs chunks (vectors cascade via FK if foreign_keys=ON)
     // Note: open_database() sets PRAGMA foreign_keys=ON
@@ -58,8 +57,8 @@ pub fn reindex_rust_code() -> Result<ReindexStats, String> {
     // Step 3: Discover all .rs files
     println!("Discovering Rust files...");
     let config = IndexConfig::default_mvp();
-    let walk_result = walk_index_roots(&config)
-        .map_err(|e| format!("Failed to walk index roots: {}", e))?;
+    let walk_result =
+        walk_index_roots(&config).map_err(|e| format!("Failed to walk index roots: {}", e))?;
 
     let rs_files: Vec<_> = walk_result
         .files_to_index
@@ -120,11 +119,11 @@ pub fn reindex_rust_code() -> Result<ReindexStats, String> {
                 chunk.symbol_kind.as_deref(),
                 chunk.symbol_name.as_deref(),
                 chunk.module_path.as_deref(),
-                chunk.time_start_utc_ms,  // v4
-                chunk.time_end_utc_ms,  // v4
-                chunk.source_subtype.as_deref(),  // v4
-                chunk.byte_start,  // v4
-                chunk.byte_end,  // v4
+                chunk.time_start_utc_ms,         // v4
+                chunk.time_end_utc_ms,           // v4
+                chunk.source_subtype.as_deref(), // v4
+                chunk.byte_start,                // v4
+                chunk.byte_end,                  // v4
             )
             .map_err(|e| format!("Failed to insert chunk: {}", e))?;
 
@@ -135,7 +134,10 @@ pub fn reindex_rust_code() -> Result<ReindexStats, String> {
             stats.chunks_created += 1;
 
             // Count metadata: kind OR name OR module_path
-            if chunk.symbol_kind.is_some() || chunk.symbol_name.is_some() || chunk.module_path.is_some() {
+            if chunk.symbol_kind.is_some()
+                || chunk.symbol_name.is_some()
+                || chunk.module_path.is_some()
+            {
                 stats.chunks_with_metadata += 1;
             }
         }
@@ -156,10 +158,16 @@ pub fn reindex_rust_code() -> Result<ReindexStats, String> {
     println!("  Chunks deleted: {}", stats.chunks_deleted);
     println!("  Files discovered: {}", stats.files_discovered);
     println!("  Files chunked: {}", stats.files_chunked);
-    println!("  Files fell back to line chunker: {}", stats.files_fallback);
+    println!(
+        "  Files fell back to line chunker: {}",
+        stats.files_fallback
+    );
     println!("  Files failed to chunk: {}", stats.files_failed);
     println!("  Chunks created: {}", stats.chunks_created);
-    println!("  Chunks with symbol metadata: {}", stats.chunks_with_metadata);
+    println!(
+        "  Chunks with symbol metadata: {}",
+        stats.chunks_with_metadata
+    );
 
     Ok(stats)
 }
@@ -213,9 +221,19 @@ pub fn verify_deterministic_reindex() -> Result<(), String> {
 ///
 /// Returns: Vec<(id, path, start_line, end_line, symbol_kind, symbol_name, module_path)>
 /// Ordered by id for consistent comparison.
-fn fetch_chunk_fingerprint() -> Result<Vec<(String, String, u32, u32, Option<String>, Option<String>, Option<String>)>, String> {
-    let conn = database::open_database()
-        .map_err(|e| format!("Failed to open database: {}", e))?;
+fn fetch_chunk_fingerprint() -> Result<
+    Vec<(
+        String,
+        String,
+        u32,
+        u32,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )>,
+    String,
+> {
+    let conn = database::open_database().map_err(|e| format!("Failed to open database: {}", e))?;
 
     let mut stmt = conn
         .prepare(
@@ -246,4 +264,3 @@ fn fetch_chunk_fingerprint() -> Result<Vec<(String, String, u32, u32, Option<Str
 
     Ok(rows)
 }
-

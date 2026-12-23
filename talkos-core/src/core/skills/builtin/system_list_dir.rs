@@ -174,7 +174,10 @@ impl SkillBackend for ListDirSkill {
 
         // Order alphabetically by name
         entries.sort_by(|a, b| {
-            a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or(""))
+            a["name"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(b["name"].as_str().unwrap_or(""))
         });
 
         let data = json!({

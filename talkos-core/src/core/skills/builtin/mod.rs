@@ -24,12 +24,12 @@ pub mod open_app;
 pub mod sys_info;
 
 // System capability skills
-pub mod system_time;
-pub mod system_list_dir;
-pub mod system_calc;
-pub mod system_memory_dump;
-pub mod system_weather;
 pub mod help;
+pub mod system_calc;
+pub mod system_list_dir;
+pub mod system_memory_dump;
+pub mod system_time;
+pub mod system_weather;
 
 // User-oriented or extended builtin skills
 pub mod uuid;

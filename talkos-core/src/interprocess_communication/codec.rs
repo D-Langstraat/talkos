@@ -54,21 +54,17 @@ pub fn decode(bytes: &[u8]) -> CodecResult<IpcMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interprocess_communication::messages::{
-        IpcMessage, ShellToCoreMessage,
-    };
+    use crate::interprocess_communication::messages::{IpcMessage, ShellToCoreMessage};
 
     #[test]
     fn test_codec_roundtrip() {
-        let msg = IpcMessage::ShellToCore(
-            ShellToCoreMessage::UserText {
-                request_id: "req-1".into(),
-                conversation_id: "conv-1".into(),
-                text: "hello world".into(),
-                meta: None,
-                extra: serde_json::json!({}),
-            }
-        );
+        let msg = IpcMessage::ShellToCore(ShellToCoreMessage::UserText {
+            request_id: "req-1".into(),
+            conversation_id: "conv-1".into(),
+            text: "hello world".into(),
+            meta: None,
+            extra: serde_json::json!({}),
+        });
 
         let encoded = encode(&msg).expect("encode failed");
         let decoded = decode(&encoded).expect("decode failed");
@@ -76,21 +72,19 @@ mod tests {
         // Roundtrip must reproduce original message.
         // This ensures stable IPC contract.
         match decoded {
-            IpcMessage::ShellToCore(inner) => {
-                match inner {
-                    ShellToCoreMessage::UserText {
-                        request_id,
-                        conversation_id,
-                        text,
-                        ..
-                    } => {
-                        assert_eq!(request_id, "req-1");
-                        assert_eq!(conversation_id, "conv-1");
-                        assert_eq!(text, "hello world");
-                    }
-                    _ => panic!("unexpected variant"),
+            IpcMessage::ShellToCore(inner) => match inner {
+                ShellToCoreMessage::UserText {
+                    request_id,
+                    conversation_id,
+                    text,
+                    ..
+                } => {
+                    assert_eq!(request_id, "req-1");
+                    assert_eq!(conversation_id, "conv-1");
+                    assert_eq!(text, "hello world");
                 }
-            }
+                _ => panic!("unexpected variant"),
+            },
             _ => panic!("unexpected top-level variant"),
         }
     }

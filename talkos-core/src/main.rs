@@ -18,16 +18,16 @@
 // inference router and the shell's outbound messages.
 // ============================================================================
 
-mod core;
-mod interprocess_communication;
-mod engines;
 mod config;
+mod core;
+mod engines;
+mod interprocess_communication;
 mod util;
 
 use std::sync::Arc;
 
-use crate::core::memory::MemoryCache;
 use crate::core::inference_router::InferenceRouter;
+use crate::core::memory::MemoryCache;
 use crate::core::skills::registry::SkillRegistry;
 
 // ----------------------------------------------------------------------------
@@ -44,15 +44,15 @@ use crate::core::skills::registry::SkillRegistry;
 // ----------------------------------------------------------------------------
 
 use crate::core::skills::builtin::echo::EchoSkill;
+use crate::core::skills::builtin::help::HelpSkill;
 use crate::core::skills::builtin::open_app::OpenAppSkill;
 use crate::core::skills::builtin::sys_info::SysInfoSkill;
-use crate::core::skills::builtin::system_time::SystemTimeSkill;
-use crate::core::skills::builtin::system_list_dir::ListDirSkill;
 use crate::core::skills::builtin::system_calc::CalcSkill;
+use crate::core::skills::builtin::system_list_dir::ListDirSkill;
 use crate::core::skills::builtin::system_memory_dump::MemoryDumpSkill;
+use crate::core::skills::builtin::system_time::SystemTimeSkill;
 use crate::core::skills::builtin::system_weather::WeatherSkill;
 use crate::core::skills::builtin::uuid::UuidSkill;
-use crate::core::skills::builtin::help::HelpSkill;
 
 use crate::interprocess_communication::bus::IpcBus;
 
@@ -66,8 +66,7 @@ fn main() {
     util::logging::init();
 
     // Create and load persistent memory (SQLite-backed)
-    let memory = MemoryCache::new()
-        .expect("Failed to initialize TalkOS Memory");
+    let memory = MemoryCache::new().expect("Failed to initialize TalkOS Memory");
 
     // ------------------------------------------------------------------------
     // Build SkillRegistry
@@ -83,7 +82,12 @@ fn main() {
     registry.register("system_time", Arc::new(SystemTimeSkill));
     registry.register("list_dir", Arc::new(ListDirSkill));
     registry.register("calc", Arc::new(CalcSkill));
-    registry.register("memory_dump", Arc::new(MemoryDumpSkill { memory: memory.clone() }));
+    registry.register(
+        "memory_dump",
+        Arc::new(MemoryDumpSkill {
+            memory: memory.clone(),
+        }),
+    );
     registry.register("weather", Arc::new(WeatherSkill));
     registry.register("uuid", Arc::new(UuidSkill));
     registry.register("help", Arc::new(HelpSkill));

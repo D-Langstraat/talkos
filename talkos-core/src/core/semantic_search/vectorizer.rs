@@ -15,8 +15,8 @@
 //   4. L2-normalizes the final vector
 // ============================================================================
 
-use std::collections::HashMap;
 use blake3;
+use std::collections::HashMap;
 
 use super::tokenizer::tokenize;
 
@@ -43,8 +43,7 @@ fn hash64(token: &str) -> u64 {
     let bytes = hash.as_bytes();
     // Take first 8 bytes as u64 (little-endian)
     u64::from_le_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3],
-        bytes[4], bytes[5], bytes[6], bytes[7],
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
     ])
 }
 
@@ -181,9 +180,7 @@ pub fn deserialize_f32_le(bytes: &[u8]) -> Result<Vec<f32>, String> {
 
     let mut vec = Vec::with_capacity(bytes.len() / 4);
     for chunk in bytes.chunks_exact(4) {
-        let value = f32::from_le_bytes([
-            chunk[0], chunk[1], chunk[2], chunk[3],
-        ]);
+        let value = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         vec.push(value);
     }
     Ok(vec)
@@ -233,7 +230,11 @@ mod tests {
 
         // Check that vector is normalized (L2 norm should be ~1.0)
         let norm: f32 = vec.iter().map(|x| x * x).sum::<f32>().sqrt();
-        assert!((norm - 1.0).abs() < 1e-5, "Vector should be L2-normalized, norm = {}", norm);
+        assert!(
+            (norm - 1.0).abs() < 1e-5,
+            "Vector should be L2-normalized, norm = {}",
+            norm
+        );
     }
 
     #[test]
@@ -253,8 +254,8 @@ mod tests {
     fn test_cosine_similarity_ranking() {
         // Test texts from ST-0205 requirements
         let text_a = "tts router selects backend based on config";
-        let text_b = "router selects backend based on configuration";  // similar
-        let text_c = "banana bicycle quantum wallpaper";  // unrelated
+        let text_b = "router selects backend based on configuration"; // similar
+        let text_c = "banana bicycle quantum wallpaper"; // unrelated
 
         let v_a = vectorize_text(text_a);
         let v_b = vectorize_text(text_b);
@@ -267,7 +268,8 @@ mod tests {
         assert!(
             s_ab > s_ac,
             "Similar texts (s_ab={}) should have higher cosine similarity than unrelated (s_ac={})",
-            s_ab, s_ac
+            s_ab,
+            s_ac
         );
 
         // Optionally check that the difference is noticeable
@@ -285,7 +287,10 @@ mod tests {
         let vec = vectorize_text("hello world");
         let similarity = cosine(&vec, &vec);
         // Cosine of a vector with itself should be 1.0 (for normalized vectors)
-        assert!((similarity - 1.0).abs() < 1e-5, "Cosine of vector with itself should be 1.0");
+        assert!(
+            (similarity - 1.0).abs() < 1e-5,
+            "Cosine of vector with itself should be 1.0"
+        );
     }
 
     #[test]
@@ -345,7 +350,11 @@ mod tests {
     fn test_tf_weighting() {
         // Test that repeated tokens contribute more weight
         let tokens_single = vec!["hello".to_string()];
-        let tokens_repeated = vec!["hello".to_string(), "hello".to_string(), "hello".to_string()];
+        let tokens_repeated = vec![
+            "hello".to_string(),
+            "hello".to_string(),
+            "hello".to_string(),
+        ];
 
         let vec_single = vectorize_tokens(&tokens_single);
         let vec_repeated = vectorize_tokens(&tokens_repeated);
@@ -363,7 +372,9 @@ mod tests {
         // but after normalization, they should point in the same direction
         let similarity = cosine(&vec_single, &vec_repeated);
         // They should be very similar (same direction, different magnitudes before normalization)
-        assert!(similarity > 0.9, "Repeated tokens should produce similar direction");
+        assert!(
+            similarity > 0.9,
+            "Repeated tokens should produce similar direction"
+        );
     }
 }
-

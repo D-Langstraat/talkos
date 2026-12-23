@@ -17,8 +17,8 @@
 
 use super::Character;
 use super::CompletionIntent;
+use crate::core::canon::{character_canon_paco, CharacterCanon};
 use chrono::Timelike;
-use crate::core::canon::{CharacterCanon, character_canon_paco};
 
 /// Paco character implementation - scaffolded for future LLM integration.
 #[allow(dead_code)]
@@ -82,7 +82,6 @@ impl Character for PacoCharacter {
         "#
     }
 
-
     fn boot_greeting(&self) -> Option<String> {
         // The system waking up, acknowledging presence.
         //
@@ -103,27 +102,27 @@ impl Character for PacoCharacter {
 
         let greeting = match quarter_slot {
             // 00:00 - 00:14
-            0  => "Midnight, Doug. Cero horas. Paco is online, like a taco stand.",
+            0 => "Midnight, Doug. Cero horas. Paco is online, like a taco stand.",
             // 00:15 - 00:29
-            1  => "00:15, Doug. Quarter past midnight. The bugs are doing cardio.",
+            1 => "00:15, Doug. Quarter past midnight. The bugs are doing cardio.",
             // 00:30 - 00:44
-            2  => "00:30, Doug. Media noche y media. If you refactor now, do it gently.",
+            2 => "00:30, Doug. Media noche y media. If you refactor now, do it gently.",
             // 00:45 - 00:59
-            3  => "00:45, Doug. Almost 1. Save your work, amigo. Future you is watching.",
+            3 => "00:45, Doug. Almost 1. Save your work, amigo. Future you is watching.",
 
             // 01:00 - 01:14
-            4  => "01:00, Doug. One in the morning. The kernel is awake. You too, huh?",
+            4 => "01:00, Doug. One in the morning. The kernel is awake. You too, huh?",
             // 01:15 - 01:29
-            5  => "01:15, Doug. Un cuarto mas. Whisper is listening, quietly judging.",
+            5 => "01:15, Doug. Un cuarto mas. Whisper is listening, quietly judging.",
             // 01:30 - 01:44
-            6  => "01:30, Doug. Half past one. If this is a 'quick fix', I will pray.",
+            6 => "01:30, Doug. Half past one. If this is a 'quick fix', I will pray.",
             // 01:45 - 01:59
-            7  => "01:45, Doug. Quarter to two. This is elite 'solo un mas' territory.",
+            7 => "01:45, Doug. Quarter to two. This is elite 'solo un mas' territory.",
 
             // 02:00 - 02:14
-            8  => "02:00, Doug. Two AM. The world sleeps. We build. Buenas noches-ish.",
+            8 => "02:00, Doug. Two AM. The world sleeps. We build. Buenas noches-ish.",
             // 02:15 - 02:29
-            9  => "02:15, Doug. If the compiler screams, whisper back: tranquilo.",
+            9 => "02:15, Doug. If the compiler screams, whisper back: tranquilo.",
             // 02:30 - 02:44
             10 => "02:30, Doug. Two-thirty. Coffee is a theory at this hour.",
             // 02:45 - 02:59
@@ -318,7 +317,7 @@ impl Character for PacoCharacter {
             // 23:45 - 23:59
             95 => "23:45, Doug. Almost midnight. Paco says: ship it or sleep it.",
 
-            _  => "Hello Doug. Paco is online.",
+            _ => "Hello Doug. Paco is online.",
         };
 
         Some(greeting.to_string())

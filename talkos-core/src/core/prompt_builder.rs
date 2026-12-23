@@ -15,14 +15,13 @@
 // actual conversation.
 // ============================================================================
 
-use super::characters::{Character, CharacterSettings, prompt_guardrails::PROMPT_GUARDRAILS};
+use super::characters::{prompt_guardrails::PROMPT_GUARDRAILS, Character, CharacterSettings};
 
 // ----------------------------------------------------------------------------
 // Product Behavior Layer (Layer 2)
 // ----------------------------------------------------------------------------
 // llm prompt layer 2 : This layer ensures TalkOS behaves itself.
-const PRODUCT_BEHAVIOR: &str =
-r#"
+const PRODUCT_BEHAVIOR: &str = r#"
 Optimize for successful task completion.
 When helpful, give concrete steps or commands.
 Use tools or skills when appropriate; otherwise explain options and limits.
@@ -37,7 +36,10 @@ For open-ended philosophy questions, give a brief direct answer first, then ask 
 // Default is off unless TALKOS_PROMPT_USER_LAYER is set to 1/true/yes/on.
 fn user_layer_enabled() -> bool {
     match std::env::var("TALKOS_PROMPT_USER_LAYER") {
-        Ok(value) => matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON"),
+        Ok(value) => matches!(
+            value.as_str(),
+            "1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON"
+        ),
         Err(_) => false,
     }
 }
@@ -120,7 +122,9 @@ impl<'a> PromptBuilder<'a> {
                 layer.push_str("- **NO JOKES MODE**: Disable all humor\n");
             }
             if self.settings.serious_mode {
-                layer.push_str("- **SERIOUS MODE**: Minimize personality, maximize professionalism\n");
+                layer.push_str(
+                    "- **SERIOUS MODE**: Minimize personality, maximize professionalism\n",
+                );
             }
             layer.push_str("\n");
         }

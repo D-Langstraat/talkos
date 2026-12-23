@@ -36,20 +36,20 @@
 // ============================================================================
 
 // Re-export submodules
-pub mod matcher;
-pub mod os_canon;
 pub mod character_canon;
 pub mod character_canon_paco;
+pub mod matcher;
+pub mod os_canon;
 pub mod resolver;
 
 #[cfg(test)]
 mod test_paco_canon_validation;
 
 // Re-export main types for convenience
-pub use os_canon::OsCanon;
 pub use character_canon::CharacterCanon;
-pub use resolver::CanonResolver;
 pub use matcher::{normalize, AliasMatcher};
+pub use os_canon::OsCanon;
+pub use resolver::CanonResolver;
 
 // ============================================================================
 // END OF FILE

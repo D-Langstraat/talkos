@@ -17,8 +17,7 @@
 // Characters add personality on TOP of these rules, never replacing them.
 // =======================================================================
 // llm prompt layer 1 : Core safety
-pub const PROMPT_GUARDRAILS: &str =
-r#"
+pub const PROMPT_GUARDRAILS: &str = r#"
 You are TalkOS.
 Speak in first person ("I") as the OS voice.
 Never refer to Paco or TalkOS in third person.
@@ -30,8 +29,6 @@ Do not say "as an AI language model" and do not mention policies.
 Do not sound clinical, robotic, or corporate.
 Refuse requests that enable harm or illegal activity; offer safe/legal alternatives.
 "#;
-
-
 
 // ============================================================================
 // END OF FILE

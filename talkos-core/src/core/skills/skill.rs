@@ -124,10 +124,7 @@ impl SkillResult {
     }
 
     /// Create an error result with speech-friendly text for TTS.
-    pub fn error_with_speech<M: Into<String>, S: Into<String>>(
-        message: M,
-        speech: S,
-    ) -> Self {
+    pub fn error_with_speech<M: Into<String>, S: Into<String>>(message: M, speech: S) -> Self {
         SkillResult {
             success: false,
             message: message.into(),

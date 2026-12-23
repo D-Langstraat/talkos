@@ -158,7 +158,7 @@ fn ensure_schema(conn: &Connection) -> Result<(), DatabaseError> {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to read schema version: {}", e)))?;
 
-        match version {
+    match version {
         0 => {
             // Fresh database: create latest schema (v5)
             create_schema_v5(conn)?;
@@ -361,33 +361,30 @@ fn migrate_v3_to_v4(conn: &Connection) -> Result<(), DatabaseError> {
         "ALTER TABLE chunks ADD COLUMN time_start_utc_ms INTEGER NULL",
         [],
     )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to add time_start_utc_ms column: {}", e)))?;
+    .map_err(|e| {
+        DatabaseError::SqlFailed(format!("Failed to add time_start_utc_ms column: {}", e))
+    })?;
 
     conn.execute(
         "ALTER TABLE chunks ADD COLUMN time_end_utc_ms INTEGER NULL",
         [],
     )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to add time_end_utc_ms column: {}", e)))?;
+    .map_err(|e| {
+        DatabaseError::SqlFailed(format!("Failed to add time_end_utc_ms column: {}", e))
+    })?;
 
     // Add source subtype discriminator
-    conn.execute(
-        "ALTER TABLE chunks ADD COLUMN source_subtype TEXT NULL",
-        [],
-    )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to add source_subtype column: {}", e)))?;
+    conn.execute("ALTER TABLE chunks ADD COLUMN source_subtype TEXT NULL", [])
+        .map_err(|e| {
+            DatabaseError::SqlFailed(format!("Failed to add source_subtype column: {}", e))
+        })?;
 
     // Add byte offset storage
-    conn.execute(
-        "ALTER TABLE chunks ADD COLUMN byte_start INTEGER NULL",
-        [],
-    )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to add byte_start column: {}", e)))?;
+    conn.execute("ALTER TABLE chunks ADD COLUMN byte_start INTEGER NULL", [])
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to add byte_start column: {}", e)))?;
 
-    conn.execute(
-        "ALTER TABLE chunks ADD COLUMN byte_end INTEGER NULL",
-        [],
-    )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to add byte_end column: {}", e)))?;
+    conn.execute("ALTER TABLE chunks ADD COLUMN byte_end INTEGER NULL", [])
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to add byte_end column: {}", e)))?;
 
     // Update version metadata (CRITICAL: both places)
     conn.execute("PRAGMA user_version = 4", [])
@@ -397,7 +394,9 @@ fn migrate_v3_to_v4(conn: &Connection) -> Result<(), DatabaseError> {
         "UPDATE meta SET value = '4' WHERE key = 'schema_version'",
         [],
     )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to update meta.schema_version: {}", e)))?;
+    .map_err(|e| {
+        DatabaseError::SqlFailed(format!("Failed to update meta.schema_version: {}", e))
+    })?;
 
     println!("✅ Schema v4 migration complete");
     Ok(())
@@ -580,7 +579,9 @@ fn migrate_v4_to_v5(conn: &Connection) -> Result<(), DatabaseError> {
         "UPDATE meta SET value = '5' WHERE key = 'schema_version'",
         [],
     )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to update meta.schema_version: {}", e)))?;
+    .map_err(|e| {
+        DatabaseError::SqlFailed(format!("Failed to update meta.schema_version: {}", e))
+    })?;
 
     println!("✅ Schema v5 migration complete");
     Ok(())
@@ -721,21 +722,21 @@ pub fn generate_chunk_id(
 /// Takes pre-computed chunk ID and optional symbol metadata.
 pub fn insert_chunk(
     conn: &Connection,
-    chunk_id: &str,  // Pre-computed by chunker
+    chunk_id: &str, // Pre-computed by chunker
     source: &SearchSource,
     workspace: &str,
     path: &str,
     start_line: u32,
     end_line: u32,
     text: &str,
-    symbol_kind: Option<&str>,  // Symbol metadata
-    symbol_name: Option<&str>,  // Symbol metadata
-    module_path: Option<&str>,  // Symbol metadata
-    time_start_utc_ms: Option<i64>,  // v4: Event start time
-    time_end_utc_ms: Option<i64>,  // v4: Event end time
-    source_subtype: Option<&str>,  // v4: Source subtype
-    byte_start: Option<i64>,  // v4: Byte offset start
-    byte_end: Option<i64>,  // v4: Byte offset end
+    symbol_kind: Option<&str>,      // Symbol metadata
+    symbol_name: Option<&str>,      // Symbol metadata
+    module_path: Option<&str>,      // Symbol metadata
+    time_start_utc_ms: Option<i64>, // v4: Event start time
+    time_end_utc_ms: Option<i64>,   // v4: Event end time
+    source_subtype: Option<&str>,   // v4: Source subtype
+    byte_start: Option<i64>,        // v4: Byte offset start
+    byte_end: Option<i64>,          // v4: Byte offset end
 ) -> Result<String, DatabaseError> {
     // Use provided chunk_id (trust the chunker)
     let updated_at = chrono::Utc::now().timestamp_millis();
@@ -859,11 +860,7 @@ pub fn get_chunk(conn: &Connection, chunk_id: &str) -> SqlResult<Option<ChunkRow
 }
 
 /// Get a vector by chunk_id and version.
-pub fn get_vector(
-    conn: &Connection,
-    chunk_id: &str,
-    version: u32,
-) -> SqlResult<Option<VectorRow>> {
+pub fn get_vector(conn: &Connection, chunk_id: &str, version: u32) -> SqlResult<Option<VectorRow>> {
     conn.query_row(
         "SELECT chunk_id, dims, vector, version, updated_at FROM vectors WHERE chunk_id = ?1 AND version = ?2",
         params![chunk_id, version as i64],
@@ -922,33 +919,45 @@ pub fn delete_stale_chunks_for_file(
 
     if new_chunk_ids.is_empty() {
         // Delete all chunks for this file
-        let deleted = conn.execute(
-            "DELETE FROM chunks WHERE source = ?1 AND workspace = ?2 AND path = ?3",
-            params![source_str, workspace, path],
-        )
-        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to delete stale chunks: {}", e)))?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM chunks WHERE source = ?1 AND workspace = ?2 AND path = ?3",
+                params![source_str, workspace, path],
+            )
+            .map_err(|e| {
+                DatabaseError::SqlFailed(format!("Failed to delete stale chunks: {}", e))
+            })?;
         Ok(deleted)
     } else {
         // Use a temporary table approach for better scalability
-        conn.execute("CREATE TEMP TABLE IF NOT EXISTS temp_new_ids (id TEXT PRIMARY KEY)", [])
-            .map_err(|e| DatabaseError::SqlFailed(format!("Failed to create temp table: {}", e)))?;
+        conn.execute(
+            "CREATE TEMP TABLE IF NOT EXISTS temp_new_ids (id TEXT PRIMARY KEY)",
+            [],
+        )
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to create temp table: {}", e)))?;
 
         // Insert new chunk IDs into temp table
         for chunk_id in new_chunk_ids {
-            conn.execute("INSERT OR IGNORE INTO temp_new_ids (id) VALUES (?1)", [chunk_id])
-                .map_err(|e| DatabaseError::SqlFailed(format!("Failed to insert temp id: {}", e)))?;
+            conn.execute(
+                "INSERT OR IGNORE INTO temp_new_ids (id) VALUES (?1)",
+                [chunk_id],
+            )
+            .map_err(|e| DatabaseError::SqlFailed(format!("Failed to insert temp id: {}", e)))?;
         }
 
         // Delete chunks not in temp table
-        let deleted = conn.execute(
-            r#"
+        let deleted = conn
+            .execute(
+                r#"
             DELETE FROM chunks
             WHERE source = ?1 AND workspace = ?2 AND path = ?3
             AND id NOT IN (SELECT id FROM temp_new_ids)
             "#,
-            params![source_str, workspace, path],
-        )
-        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to delete stale chunks: {}", e)))?;
+                params![source_str, workspace, path],
+            )
+            .map_err(|e| {
+                DatabaseError::SqlFailed(format!("Failed to delete stale chunks: {}", e))
+            })?;
 
         // Clean up temp table
         conn.execute("DROP TABLE IF EXISTS temp_new_ids", [])
@@ -1017,10 +1026,7 @@ pub fn fetch_candidates(
     let source_strings: Option<Vec<String>> = if let Some(ref sources) = scope.sources {
         if !sources.is_empty() {
             // Convert SearchSource enum to DB strings
-            let strings: Vec<String> = sources
-                .iter()
-                .map(|s| s.db_str().to_string())
-                .collect();
+            let strings: Vec<String> = sources.iter().map(|s| s.db_str().to_string()).collect();
 
             // Build IN clause with placeholders
             let placeholders: Vec<String> = (0..strings.len())
@@ -1043,7 +1049,10 @@ pub fn fetch_candidates(
         // - Remove leading "./"
         // - Remove leading "/"
         // - Convert backslashes to forward slashes
-        let mut normalized = path_prefix.trim_start_matches("./").trim_start_matches('/').to_string();
+        let mut normalized = path_prefix
+            .trim_start_matches("./")
+            .trim_start_matches('/')
+            .to_string();
         normalized = normalized.replace('\\', "/");
 
         // ST-0603: If workspace filter is present, ensure prefix is workspace-prefixed.
@@ -1116,7 +1125,8 @@ pub fn fetch_candidates(
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to prepare query: {}", e)))?;
 
     // Build params vector with owned values to avoid lifetime issues
-    let mut param_values: Vec<rusqlite::types::Value> = vec![rusqlite::types::Value::Integer(vector_version as i64)];
+    let mut param_values: Vec<rusqlite::types::Value> =
+        vec![rusqlite::types::Value::Integer(vector_version as i64)];
 
     if let Some(ref workspace) = scope.workspace {
         param_values.push(rusqlite::types::Value::Text(workspace.clone()));
@@ -1138,7 +1148,10 @@ pub fn fetch_candidates(
     }
 
     // Convert to references for query_map
-    let param_refs: Vec<&dyn rusqlite::ToSql> = param_values.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
+    let param_refs: Vec<&dyn rusqlite::ToSql> = param_values
+        .iter()
+        .map(|v| v as &dyn rusqlite::ToSql)
+        .collect();
 
     let rows = stmt
         .query_map(rusqlite::params_from_iter(param_refs.iter()), |row| {
@@ -1261,7 +1274,14 @@ pub fn upsert_file_metadata(
             size_bytes=excluded.size_bytes,
             updated_at=excluded.updated_at
         "#,
-        params![source_str, workspace, path, mtime_ns, size_bytes as i64, updated_at],
+        params![
+            source_str,
+            workspace,
+            path,
+            mtime_ns,
+            size_bytes as i64,
+            updated_at
+        ],
     )
     .map_err(|e| DatabaseError::SqlFailed(format!("Failed to upsert file metadata: {}", e)))?;
 
@@ -1276,7 +1296,8 @@ pub fn cleanup_deleted_files(
     conn: &mut Connection,
     current_files: &[(SearchSource, String, String)], // (source, workspace, path)
 ) -> Result<usize, DatabaseError> {
-    let tx = conn.transaction()
+    let tx = conn
+        .transaction()
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to start transaction: {}", e)))?;
 
     // Create temp table
@@ -1310,11 +1331,14 @@ pub fn cleanup_deleted_files(
         "#,
         [],
     )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to delete chunks for removed files: {}", e)))?;
+    .map_err(|e| {
+        DatabaseError::SqlFailed(format!("Failed to delete chunks for removed files: {}", e))
+    })?;
 
     // Delete file metadata for missing files
-    let files_removed = tx.execute(
-        r#"
+    let files_removed = tx
+        .execute(
+            r#"
         DELETE FROM files
         WHERE NOT EXISTS (
             SELECT 1 FROM temp_current_files t
@@ -1323,17 +1347,18 @@ pub fn cleanup_deleted_files(
             AND t.path = files.path
         )
         "#,
-        [],
-    )
-    .map_err(|e| DatabaseError::SqlFailed(format!("Failed to delete file metadata: {}", e)))?;
+            [],
+        )
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to delete file metadata: {}", e)))?;
 
     // Drop temp table (optional, but clean)
     tx.execute("DROP TABLE IF EXISTS temp_current_files", [])
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to drop temp table: {}", e)))?;
 
     // Commit transaction
-    tx.commit()
-        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to commit cleanup transaction: {}", e)))?;
+    tx.commit().map_err(|e| {
+        DatabaseError::SqlFailed(format!("Failed to commit cleanup transaction: {}", e))
+    })?;
 
     Ok(files_removed)
 }
@@ -1443,10 +1468,7 @@ pub mod tests {
             }
             let _ = std::fs::remove_file(path);
             std::env::set_var("TALKOS_TEST_DB_PATH", path.to_string_lossy().to_string());
-            TestDbPathGuard {
-                prev,
-                _lock: lock,
-            }
+            TestDbPathGuard { prev, _lock: lock }
         }
     }
 
@@ -1527,23 +1549,29 @@ pub mod tests {
 
         // Verify metadata
         let schema_version: String = conn
-            .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
             .expect("Failed to read schema_version");
         assert_eq!(schema_version, "5");
 
         let chunker_version: String = conn
-            .query_row("SELECT value FROM meta WHERE key = 'chunker_version'", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'chunker_version'",
+                [],
+                |row| row.get(0),
+            )
             .expect("Failed to read chunker_version");
         assert_eq!(chunker_version, "mvp_line_v1");
 
         let vector_version: String = conn
-            .query_row("SELECT value FROM meta WHERE key = 'vector_version'", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'vector_version'",
+                [],
+                |row| row.get(0),
+            )
             .expect("Failed to read vector_version");
         assert_eq!(vector_version, "1");
     }
@@ -1564,11 +1592,20 @@ pub mod tests {
 
         // Should be different for different inputs
         let id3 = generate_chunk_id(&source, workspace, path, 1, 6);
-        assert_ne!(id1, id3, "Different line ranges should produce different IDs");
+        assert_ne!(
+            id1, id3,
+            "Different line ranges should produce different IDs"
+        );
 
         // Should be hex string
-        assert!(id1.len() == 64, "Chunk ID should be 64 hex characters (32 bytes)");
-        assert!(id1.chars().all(|c| c.is_ascii_hexdigit()), "Chunk ID should be hex");
+        assert!(
+            id1.len() == 64,
+            "Chunk ID should be 64 hex characters (32 bytes)"
+        );
+        assert!(
+            id1.chars().all(|c| c.is_ascii_hexdigit()),
+            "Chunk ID should be hex"
+        );
     }
 
     #[test]
@@ -1584,11 +1621,31 @@ pub mod tests {
 
         // Insert chunk
         let expected_id = generate_chunk_id(&source, workspace, path, start_line, end_line);
-        let chunk_id = insert_chunk(&conn, &expected_id, &source, workspace, path, start_line, end_line, text, None, None, None, None, None, None, None, None)
-            .expect("Failed to insert chunk");
+        let chunk_id = insert_chunk(
+            &conn,
+            &expected_id,
+            &source,
+            workspace,
+            path,
+            start_line,
+            end_line,
+            text,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("Failed to insert chunk");
 
         // Verify chunk ID matches generated ID
-        assert_eq!(chunk_id, expected_id, "Returned chunk ID should match generated ID");
+        assert_eq!(
+            chunk_id, expected_id,
+            "Returned chunk ID should match generated ID"
+        );
 
         // Read chunk back
         let chunk = get_chunk(&conn, &chunk_id)
@@ -1618,16 +1675,18 @@ pub mod tests {
         let text = "hello world";
 
         let chunk_id = generate_chunk_id(&source, workspace, path, start_line, end_line);
-        insert_chunk(&conn, &chunk_id, &source, workspace, path, start_line, end_line, text, None, None, None, None, None, None, None, None)
-            .expect("Failed to insert chunk");
+        insert_chunk(
+            &conn, &chunk_id, &source, workspace, path, start_line, end_line, text, None, None,
+            None, None, None, None, None, None,
+        )
+        .expect("Failed to insert chunk");
 
         // Insert vector
         let dims = 8;
         let vector = vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8];
         let version = 1;
 
-        insert_vector(&conn, &chunk_id, dims, &vector, version)
-            .expect("Failed to insert vector");
+        insert_vector(&conn, &chunk_id, dims, &vector, version).expect("Failed to insert vector");
 
         // Read vector back
         let vector_row = get_vector(&conn, &chunk_id, version)
@@ -1655,17 +1714,18 @@ pub mod tests {
         let text = "hello world";
 
         let chunk_id = generate_chunk_id(&source, workspace, path, start_line, end_line);
-        insert_chunk(&conn, &chunk_id, &source, workspace, path, start_line, end_line, text, None, None, None, None, None, None, None, None)
-            .expect("Failed to insert chunk");
+        insert_chunk(
+            &conn, &chunk_id, &source, workspace, path, start_line, end_line, text, None, None,
+            None, None, None, None, None, None,
+        )
+        .expect("Failed to insert chunk");
 
         let dims = 8;
         let vector = vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8];
-        insert_vector(&conn, &chunk_id, dims, &vector, 1)
-            .expect("Failed to insert vector");
+        insert_vector(&conn, &chunk_id, dims, &vector, 1).expect("Failed to insert vector");
 
         // Verify vector exists
-        let vector_row = get_vector(&conn, &chunk_id, 1)
-            .expect("Failed to read vector");
+        let vector_row = get_vector(&conn, &chunk_id, 1).expect("Failed to read vector");
         assert!(vector_row.is_some(), "Vector should exist before deletion");
 
         // Delete chunk
@@ -1676,8 +1736,7 @@ pub mod tests {
         assert!(chunk.is_none(), "Chunk should be deleted");
 
         // Verify vector is cascade deleted
-        let vector_row = get_vector(&conn, &chunk_id, 1)
-            .expect("Failed to query vector");
+        let vector_row = get_vector(&conn, &chunk_id, 1).expect("Failed to query vector");
         assert!(vector_row.is_none(), "Vector should be cascade deleted");
     }
 
@@ -1712,7 +1771,10 @@ pub mod tests {
         let vector = vec![0.1, 0.2, 0.3]; // Only 3 elements, not 8
 
         let result = insert_vector(&conn, &chunk_id, dims, &vector, 1);
-        assert!(result.is_err(), "Should fail when vector length doesn't match dims");
+        assert!(
+            result.is_err(),
+            "Should fail when vector length doesn't match dims"
+        );
     }
 
     #[test]
@@ -1724,11 +1786,46 @@ pub mod tests {
         // Insert chunks from different workspaces
         let source = SearchSource::Code;
         let chunk1_id = generate_chunk_id(&source, "talkos-core", "talkos-core/src/main.rs", 1, 5);
-        insert_chunk(&conn, &chunk1_id, &source, "talkos-core", "talkos-core/src/main.rs", 1, 5, "code1", None, None, None, None, None, None, None, None)
-            .expect("Failed to insert chunk");
-        let chunk2_id = generate_chunk_id(&source, "talkos-shell", "talkos-shell/src/main.rs", 1, 5);
-        insert_chunk(&conn, &chunk2_id, &source, "talkos-shell", "talkos-shell/src/main.rs", 1, 5, "code2", None, None, None, None, None, None, None, None)
-            .expect("Failed to insert chunk");
+        insert_chunk(
+            &conn,
+            &chunk1_id,
+            &source,
+            "talkos-core",
+            "talkos-core/src/main.rs",
+            1,
+            5,
+            "code1",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("Failed to insert chunk");
+        let chunk2_id =
+            generate_chunk_id(&source, "talkos-shell", "talkos-shell/src/main.rs", 1, 5);
+        insert_chunk(
+            &conn,
+            &chunk2_id,
+            &source,
+            "talkos-shell",
+            "talkos-shell/src/main.rs",
+            1,
+            5,
+            "code2",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("Failed to insert chunk");
 
         // Insert vectors (use VECTOR_DIMS to avoid being skipped)
         use crate::core::semantic_search::vectorizer::VECTOR_DIMS;
@@ -1745,9 +1842,14 @@ pub mod tests {
             max_time_utc_ms: None,
         };
 
-        let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
+        let (candidates, _) =
+            fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
 
-        assert_eq!(candidates.len(), 1, "Should return only talkos-core candidates");
+        assert_eq!(
+            candidates.len(),
+            1,
+            "Should return only talkos-core candidates"
+        );
         assert_eq!(candidates[0].workspace, "talkos-core");
         assert_eq!(candidates[0].chunk_id, chunk1_id);
     }
@@ -1760,11 +1862,45 @@ pub mod tests {
 
         // Insert chunks from different sources
         let chunk1_id = generate_chunk_id(&SearchSource::Code, "talkos-core", "test.rs", 1, 5);
-        insert_chunk(&conn, &chunk1_id, &SearchSource::Code, "talkos-core", "test.rs", 1, 5, "code", None, None, None, None, None, None, None, None)
-            .expect("Failed to insert chunk");
+        insert_chunk(
+            &conn,
+            &chunk1_id,
+            &SearchSource::Code,
+            "talkos-core",
+            "test.rs",
+            1,
+            5,
+            "code",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("Failed to insert chunk");
         let chunk2_id = generate_chunk_id(&SearchSource::Docs, "talkos-core", "test.md", 1, 5);
-        insert_chunk(&conn, &chunk2_id, &SearchSource::Docs, "talkos-core", "test.md", 1, 5, "docs", None, None, None, None, None, None, None, None)
-            .expect("Failed to insert chunk");
+        insert_chunk(
+            &conn,
+            &chunk2_id,
+            &SearchSource::Docs,
+            "talkos-core",
+            "test.md",
+            1,
+            5,
+            "docs",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("Failed to insert chunk");
 
         // Insert vectors (use VECTOR_DIMS to avoid being skipped)
         use crate::core::semantic_search::vectorizer::VECTOR_DIMS;
@@ -1781,7 +1917,8 @@ pub mod tests {
             max_time_utc_ms: None,
         };
 
-        let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
+        let (candidates, _) =
+            fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
 
         assert_eq!(candidates.len(), 1, "Should return only Docs candidates");
         assert_eq!(candidates[0].source, "docs");
@@ -1797,11 +1934,46 @@ pub mod tests {
         // Insert chunks with different paths
         let source = SearchSource::Code;
         let chunk1_id = generate_chunk_id(&source, "talkos-core", "talkos-core/src/main.rs", 1, 5);
-        insert_chunk(&conn, &chunk1_id, &source, "talkos-core", "talkos-core/src/main.rs", 1, 5, "code1", None, None, None, None, None, None, None, None)
-            .expect("Failed to insert chunk");
-        let chunk2_id = generate_chunk_id(&source, "talkos-core", "talkos-core/tests/test.rs", 1, 5);
-        insert_chunk(&conn, &chunk2_id, &source, "talkos-core", "talkos-core/tests/test.rs", 1, 5, "code2", None, None, None, None, None, None, None, None)
-            .expect("Failed to insert chunk");
+        insert_chunk(
+            &conn,
+            &chunk1_id,
+            &source,
+            "talkos-core",
+            "talkos-core/src/main.rs",
+            1,
+            5,
+            "code1",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("Failed to insert chunk");
+        let chunk2_id =
+            generate_chunk_id(&source, "talkos-core", "talkos-core/tests/test.rs", 1, 5);
+        insert_chunk(
+            &conn,
+            &chunk2_id,
+            &source,
+            "talkos-core",
+            "talkos-core/tests/test.rs",
+            1,
+            5,
+            "code2",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("Failed to insert chunk");
 
         // Insert vectors (use VECTOR_DIMS to avoid being skipped)
         use crate::core::semantic_search::vectorizer::VECTOR_DIMS;
@@ -1818,7 +1990,8 @@ pub mod tests {
             max_time_utc_ms: None,
         };
 
-        let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
+        let (candidates, _) =
+            fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
 
         assert_eq!(candidates.len(), 1, "Should return only src/ candidates");
         assert!(candidates[0].path.starts_with("talkos-core/src/"));
@@ -1832,15 +2005,84 @@ pub mod tests {
         let (conn, _temp_dir) = create_test_db();
 
         // Insert chunks with various combinations
-        let chunk1_id = generate_chunk_id(&SearchSource::Code, "talkos-core", "talkos-core/src/main.rs", 1, 5);
-        insert_chunk(&conn, &chunk1_id, &SearchSource::Code, "talkos-core", "talkos-core/src/main.rs", 1, 5, "code1", None, None, None, None, None, None, None, None)
-            .expect("Failed to insert chunk");
-        let chunk2_id = generate_chunk_id(&SearchSource::Docs, "talkos-core", "talkos-core/src/README.md", 1, 5);
-        insert_chunk(&conn, &chunk2_id, &SearchSource::Docs, "talkos-core", "talkos-core/src/README.md", 1, 5, "docs1", None, None, None, None, None, None, None, None)
-            .expect("Failed to insert chunk");
-        let chunk3_id = generate_chunk_id(&SearchSource::Code, "talkos-shell", "talkos-shell/src/main.rs", 1, 5);
-        insert_chunk(&conn, &chunk3_id, &SearchSource::Code, "talkos-shell", "talkos-shell/src/main.rs", 1, 5, "code2", None, None, None, None, None, None, None, None)
-            .expect("Failed to insert chunk");
+        let chunk1_id = generate_chunk_id(
+            &SearchSource::Code,
+            "talkos-core",
+            "talkos-core/src/main.rs",
+            1,
+            5,
+        );
+        insert_chunk(
+            &conn,
+            &chunk1_id,
+            &SearchSource::Code,
+            "talkos-core",
+            "talkos-core/src/main.rs",
+            1,
+            5,
+            "code1",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("Failed to insert chunk");
+        let chunk2_id = generate_chunk_id(
+            &SearchSource::Docs,
+            "talkos-core",
+            "talkos-core/src/README.md",
+            1,
+            5,
+        );
+        insert_chunk(
+            &conn,
+            &chunk2_id,
+            &SearchSource::Docs,
+            "talkos-core",
+            "talkos-core/src/README.md",
+            1,
+            5,
+            "docs1",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("Failed to insert chunk");
+        let chunk3_id = generate_chunk_id(
+            &SearchSource::Code,
+            "talkos-shell",
+            "talkos-shell/src/main.rs",
+            1,
+            5,
+        );
+        insert_chunk(
+            &conn,
+            &chunk3_id,
+            &SearchSource::Code,
+            "talkos-shell",
+            "talkos-shell/src/main.rs",
+            1,
+            5,
+            "code2",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("Failed to insert chunk");
 
         // Insert vectors (use VECTOR_DIMS to avoid being skipped)
         use crate::core::semantic_search::vectorizer::VECTOR_DIMS;
@@ -1859,7 +2101,8 @@ pub mod tests {
             max_time_utc_ms: None,
         };
 
-        let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
+        let (candidates, _) =
+            fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
 
         assert_eq!(candidates.len(), 1, "Should return only matching candidate");
         assert_eq!(candidates[0].workspace, "talkos-core");
@@ -1877,16 +2120,53 @@ pub mod tests {
         // Insert chunks across workspaces
         let source = SearchSource::Code;
         let chunk_core = generate_chunk_id(&source, "talkos-core", "talkos-core/src/main.rs", 1, 5);
-        insert_chunk(&conn, &chunk_core, &source, "talkos-core", "talkos-core/src/main.rs", 1, 5, "code1", None, None, None, None, None, None, None, None)
-            .expect("Failed to insert chunk");
-        let chunk_shell = generate_chunk_id(&source, "talkos-shell", "talkos-shell/src/main.rs", 1, 5);
-        insert_chunk(&conn, &chunk_shell, &source, "talkos-shell", "talkos-shell/src/main.rs", 1, 5, "code2", None, None, None, None, None, None, None, None)
-            .expect("Failed to insert chunk");
+        insert_chunk(
+            &conn,
+            &chunk_core,
+            &source,
+            "talkos-core",
+            "talkos-core/src/main.rs",
+            1,
+            5,
+            "code1",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("Failed to insert chunk");
+        let chunk_shell =
+            generate_chunk_id(&source, "talkos-shell", "talkos-shell/src/main.rs", 1, 5);
+        insert_chunk(
+            &conn,
+            &chunk_shell,
+            &source,
+            "talkos-shell",
+            "talkos-shell/src/main.rs",
+            1,
+            5,
+            "code2",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("Failed to insert chunk");
 
         use crate::core::semantic_search::vectorizer::VECTOR_DIMS;
         let vector = vec![0.1; VECTOR_DIMS];
-        insert_vector(&conn, &chunk_core, VECTOR_DIMS, &vector, 1).expect("Failed to insert vector");
-        insert_vector(&conn, &chunk_shell, VECTOR_DIMS, &vector, 1).expect("Failed to insert vector");
+        insert_vector(&conn, &chunk_core, VECTOR_DIMS, &vector, 1)
+            .expect("Failed to insert vector");
+        insert_vector(&conn, &chunk_shell, VECTOR_DIMS, &vector, 1)
+            .expect("Failed to insert vector");
 
         // No workspace filter; path prefix should match both workspaces
         let scope = SearchScope {
@@ -1897,9 +2177,14 @@ pub mod tests {
             max_time_utc_ms: None,
         };
 
-        let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
+        let (candidates, _) =
+            fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
 
-        assert_eq!(candidates.len(), 2, "Should return both workspaces for src/ prefix");
+        assert_eq!(
+            candidates.len(),
+            2,
+            "Should return both workspaces for src/ prefix"
+        );
         assert!(candidates.iter().any(|c| c.chunk_id == chunk_core));
         assert!(candidates.iter().any(|c| c.chunk_id == chunk_shell));
     }
@@ -1925,15 +2210,34 @@ pub mod tests {
 
         for (path, start, end) in paths {
             let chunk_id = generate_chunk_id(&source, "talkos-core", path, start, end);
-            insert_chunk(&conn, &chunk_id, &source, "talkos-core", path, start, end, "code", None, None, None, None, None, None, None, None)
-                .expect("Failed to insert chunk");
-            insert_vector(&conn, &chunk_id, VECTOR_DIMS, &vector, 1).expect("Failed to insert vector");
+            insert_chunk(
+                &conn,
+                &chunk_id,
+                &source,
+                "talkos-core",
+                path,
+                start,
+                end,
+                "code",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("Failed to insert chunk");
+            insert_vector(&conn, &chunk_id, VECTOR_DIMS, &vector, 1)
+                .expect("Failed to insert vector");
             chunk_ids.push((chunk_id, path.to_string(), start));
         }
 
         // Fetch candidates (no filters)
         let scope = SearchScope::default();
-        let (candidates, _) = fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
+        let (candidates, _) =
+            fetch_candidates(&conn, &scope, 1).expect("Failed to fetch candidates");
 
         // Should be ordered by path, then start_line
         assert_eq!(candidates.len(), 3);
@@ -2035,4 +2339,3 @@ pub mod tests {
         );
     }
 }
-

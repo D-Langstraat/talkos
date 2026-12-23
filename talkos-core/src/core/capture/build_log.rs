@@ -13,11 +13,11 @@
 //   - Best-effort error handling
 // ============================================================================
 
+use super::{create_build_log_path, ensure_capture_dirs};
 use std::fs::OpenOptions;
-use std::io::{Write, BufWriter};
+use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use super::{ensure_capture_dirs, create_build_log_path};
 
 /// Build log capture for tool process output
 pub struct BuildLogCapture {
@@ -54,7 +54,10 @@ impl BuildLogCapture {
         {
             Ok(f) => f,
             Err(e) => {
-                eprintln!("[WARN] capture_failed kind=\"build\" err=\"Failed to open build log: {}\"", e);
+                eprintln!(
+                    "[WARN] capture_failed kind=\"build\" err=\"Failed to open build log: {}\"",
+                    e
+                );
                 return None;
             }
         };
@@ -71,12 +74,18 @@ impl BuildLogCapture {
         );
 
         if let Err(e) = writer.write_all(header.as_bytes()) {
-            eprintln!("[WARN] capture_failed kind=\"build\" err=\"Failed to write header: {}\"", e);
+            eprintln!(
+                "[WARN] capture_failed kind=\"build\" err=\"Failed to write header: {}\"",
+                e
+            );
             return None;
         }
 
         if let Err(e) = writer.flush() {
-            eprintln!("[WARN] capture_failed kind=\"build\" err=\"Failed to flush header: {}\"", e);
+            eprintln!(
+                "[WARN] capture_failed kind=\"build\" err=\"Failed to flush header: {}\"",
+                e
+            );
             return None;
         }
 
@@ -91,9 +100,15 @@ impl BuildLogCapture {
     pub fn tee_output(&self, line: &str) {
         if let Ok(mut file) = self.file.lock() {
             if let Err(e) = file.write_all(line.as_bytes()) {
-                eprintln!("[WARN] capture_failed kind=\"build\" err=\"Failed to write output: {}\"", e);
+                eprintln!(
+                    "[WARN] capture_failed kind=\"build\" err=\"Failed to write output: {}\"",
+                    e
+                );
             } else if let Err(e) = file.flush() {
-                eprintln!("[WARN] capture_failed kind=\"build\" err=\"Failed to flush output: {}\"", e);
+                eprintln!(
+                    "[WARN] capture_failed kind=\"build\" err=\"Failed to flush output: {}\"",
+                    e
+                );
             }
         }
     }

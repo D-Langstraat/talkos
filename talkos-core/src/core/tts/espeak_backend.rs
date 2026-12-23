@@ -52,9 +52,9 @@ use super::{TtsBackend, TtsError};
 
 pub struct EspeakTtsBackend {
     initialized: Mutex<bool>,
-    voice: String,      // e.g., "en-us", "en-gb", "es", "fr"
-    speed: u32,         // words per minute (80-450, default: 175)
-    pitch: u32,         // 0-99 (default: 50)
+    voice: String, // e.g., "en-us", "en-gb", "es", "fr"
+    speed: u32,    // words per minute (80-450, default: 175)
+    pitch: u32,    // 0-99 (default: 50)
 }
 
 impl EspeakTtsBackend {
@@ -98,18 +98,14 @@ impl EspeakTtsBackend {
     /// Tries espeak-ng first (recommended), then espeak (legacy).
     fn check_espeak_available() -> Result<(), TtsError> {
         // Try espeak-ng first (recommended - actively maintained, better quality)
-        let result = Command::new("espeak-ng")
-            .arg("--version")
-            .output();
+        let result = Command::new("espeak-ng").arg("--version").output();
 
         if result.is_ok() {
             return Ok(());
         }
 
         // Fall back to espeak (legacy, but still works)
-        let result = Command::new("espeak")
-            .arg("--version")
-            .output();
+        let result = Command::new("espeak").arg("--version").output();
 
         match result {
             Ok(_) => Ok(()),

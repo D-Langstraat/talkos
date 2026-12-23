@@ -135,7 +135,6 @@ pub fn chunk_file(file: &FileToIndex) -> Result<Vec<Chunk>, String> {
 ///
 /// Extracted from chunk_file to reuse content already read from disk.
 fn chunk_lines(file: &FileToIndex, content: &str) -> Result<Vec<Chunk>, String> {
-
     let lines: Vec<&str> = content.lines().collect();
     let total_lines = lines.len();
 
@@ -206,9 +205,9 @@ fn chunk_lines(file: &FileToIndex, content: &str) -> Result<Vec<Chunk>, String> 
             end_line,
             text: chunk_text,
             updated_at_ms: file.modified_ms,
-            symbol_kind: None,  // Line chunks have no metadata
-            symbol_name: None,  // Line chunks have no metadata
-            module_path: None,  // Line chunks have no metadata
+            symbol_kind: None, // Line chunks have no metadata
+            symbol_name: None, // Line chunks have no metadata
+            module_path: None, // Line chunks have no metadata
             // New fields (v4) - None for code/docs chunks
             time_start_utc_ms: None,
             time_end_utc_ms: None,
@@ -267,8 +266,8 @@ pub fn verify_chunk_lines(chunk: &Chunk, file_path: &Path) -> Result<bool, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::NamedTempFile;
     use std::io::Write;
+    use tempfile::NamedTempFile;
 
     fn create_test_file(content: &str) -> NamedTempFile {
         let mut file = NamedTempFile::new().expect("Failed to create temp file");
@@ -328,7 +327,10 @@ mod tests {
         // Chunk 3: 121-200 (overlap 20, lines 120-199)
         // Chunk 4: 181-250 (overlap 20, lines 180-249)
 
-        assert!(chunks.len() >= 4, "Should have at least 4 chunks for 250 lines");
+        assert!(
+            chunks.len() >= 4,
+            "Should have at least 4 chunks for 250 lines"
+        );
 
         // Verify first chunk
         assert_eq!(chunks[0].start_line, 1);
@@ -347,7 +349,10 @@ mod tests {
 
         // Verify last chunk ends at file end
         let last_chunk = &chunks[chunks.len() - 1];
-        assert_eq!(last_chunk.end_line, 250, "Last chunk should end at file line count");
+        assert_eq!(
+            last_chunk.end_line, 250,
+            "Last chunk should end at file line count"
+        );
 
         // Verify no gaps and overlap exists
         for i in 1..chunks.len() {
@@ -374,8 +379,8 @@ mod tests {
 
         // Verify chunk text matches line range
         for chunk in &chunks {
-            let verified = verify_chunk_lines(chunk, file_path)
-                .expect("Chunk verification should succeed");
+            let verified =
+                verify_chunk_lines(chunk, file_path).expect("Chunk verification should succeed");
             assert!(verified, "Chunk text should match its line range");
         }
     }
@@ -402,7 +407,10 @@ mod tests {
         let chunks = chunk_file(&file_to_index).expect("Chunking should succeed");
 
         // Verify markdown uses different parameters (60 lines, 15 overlap)
-        assert!(chunks.len() >= 2, "Should have at least 2 chunks for 150 lines");
+        assert!(
+            chunks.len() >= 2,
+            "Should have at least 2 chunks for 150 lines"
+        );
 
         // Verify first chunk
         assert_eq!(chunks[0].start_line, 1);
@@ -416,7 +424,10 @@ mod tests {
 
         // Verify last chunk ends at file end
         let last_chunk = &chunks[chunks.len() - 1];
-        assert_eq!(last_chunk.end_line, 150, "Last chunk should end at file line count");
+        assert_eq!(
+            last_chunk.end_line, 150,
+            "Last chunk should end at file line count"
+        );
 
         // Verify overlap is correct (15 lines for Markdown)
         if chunks.len() > 1 {
@@ -453,14 +464,14 @@ mod tests {
         let chunks2 = chunk_file(&file_to_index).expect("Second chunking should succeed");
 
         // Should produce identical chunks
-        assert_eq!(chunks1.len(), chunks2.len(), "Should produce same number of chunks");
+        assert_eq!(
+            chunks1.len(),
+            chunks2.len(),
+            "Should produce same number of chunks"
+        );
 
         for (i, (chunk1, chunk2)) in chunks1.iter().zip(chunks2.iter()).enumerate() {
-            assert_eq!(
-                chunk1.id, chunk2.id,
-                "Chunk {} should have same ID",
-                i
-            );
+            assert_eq!(chunk1.id, chunk2.id, "Chunk {} should have same ID", i);
             assert_eq!(
                 chunk1.start_line, chunk2.start_line,
                 "Chunk {} should have same start_line",
@@ -537,4 +548,3 @@ mod tests {
         assert!(chunks.len() >= 0, "Should handle empty chunks gracefully");
     }
 }
-

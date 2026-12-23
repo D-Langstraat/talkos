@@ -140,7 +140,7 @@ pub struct Conversation {
 pub struct ConversationMessage {
     pub id: i64,
     pub conversation_id: i64,
-    pub role: String,  // "user" or "assistant"
+    pub role: String, // "user" or "assistant"
     pub message: String,
     pub timestamp: String,
     pub token_count: i64,
@@ -199,7 +199,7 @@ impl MemoryCache {
         engine.init_tables()?;
         Ok(engine)
     }
-        // -------------------------------------------------------------
+    // -------------------------------------------------------------
     // Export: Full Episodic Memory Dump (JSON)
     // -------------------------------------------------------------
     //
@@ -263,8 +263,7 @@ impl MemoryCache {
             out.push(r.map_err(|e| MemoryError::SqlFailed(e.to_string()))?);
         }
 
-        serde_json::to_string_pretty(&out)
-            .map_err(|e| MemoryError::SqlFailed(e.to_string()))
+        serde_json::to_string_pretty(&out).map_err(|e| MemoryError::SqlFailed(e.to_string()))
     }
 
     // -------------------------------------------------------------
@@ -372,7 +371,9 @@ impl MemoryCache {
             .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         let rows = stmt
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         let mut out = HashMap::new();
@@ -421,11 +422,8 @@ impl MemoryCache {
     pub fn delete(&self, key: &str) -> Result<(), MemoryError> {
         let conn = self.open_conn()?;
 
-        conn.execute(
-            r#"DELETE FROM kv_memory WHERE key = ?1"#,
-            params![key],
-        )
-        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        conn.execute(r#"DELETE FROM kv_memory WHERE key = ?1"#, params![key])
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         Ok(())
     }
@@ -454,8 +452,8 @@ impl MemoryCache {
         let conn = self.open_conn()?;
 
         let timestamp = Utc::now().to_rfc3339();
-        let tags_json = serde_json::to_string(tags)
-            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        let tags_json =
+            serde_json::to_string(tags).map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         conn.execute(
             r#"
@@ -713,7 +711,10 @@ impl MemoryCache {
     }
 
     /// Get conversation metadata
-    pub fn get_conversation(&self, conversation_id: i64) -> Result<Option<Conversation>, MemoryError> {
+    pub fn get_conversation(
+        &self,
+        conversation_id: i64,
+    ) -> Result<Option<Conversation>, MemoryError> {
         let conn = self.open_conn()?;
 
         let result = conn
@@ -1093,39 +1094,46 @@ impl MemoryCache {
     // ---------------------------------------------------------
 
     /// Load character settings from database
-    pub fn load_character_settings(&self) -> Result<crate::core::characters::CharacterSettings, MemoryError> {
+    pub fn load_character_settings(
+        &self,
+    ) -> Result<crate::core::characters::CharacterSettings, MemoryError> {
         let conn = self.open_conn()?;
 
-        let result = conn.query_row(
-            r#"
+        let result = conn
+            .query_row(
+                r#"
             SELECT active_character, humor_override, verbosity_override,
                    directness_override, energy_override, proactivity_override,
                    no_jokes, serious_mode, temp_instructions
             FROM character_settings
             WHERE user_id = 1
             "#,
-            [],
-            |row| {
-                Ok(crate::core::characters::CharacterSettings {
-                    active_character: row.get(0)?,
-                    humor_override: row.get(1)?,
-                    verbosity_override: row.get(2)?,
-                    directness_override: row.get(3)?,
-                    energy_override: row.get(4)?,
-                    proactivity_override: row.get(5)?,
-                    no_jokes: row.get::<_, i64>(6)? != 0,
-                    serious_mode: row.get::<_, i64>(7)? != 0,
-                    temp_instructions: row.get(8)?,
-                })
-            },
-        ).optional()
-        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+                [],
+                |row| {
+                    Ok(crate::core::characters::CharacterSettings {
+                        active_character: row.get(0)?,
+                        humor_override: row.get(1)?,
+                        verbosity_override: row.get(2)?,
+                        directness_override: row.get(3)?,
+                        energy_override: row.get(4)?,
+                        proactivity_override: row.get(5)?,
+                        no_jokes: row.get::<_, i64>(6)? != 0,
+                        serious_mode: row.get::<_, i64>(7)? != 0,
+                        temp_instructions: row.get(8)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         Ok(result.unwrap_or_default())
     }
 
     /// Save character settings to database
-    pub fn save_character_settings(&self, settings: &crate::core::characters::CharacterSettings) -> Result<(), MemoryError> {
+    pub fn save_character_settings(
+        &self,
+        settings: &crate::core::characters::CharacterSettings,
+    ) -> Result<(), MemoryError> {
         let conn = self.open_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
 
@@ -1328,8 +1336,7 @@ fn resolve_db_path() -> Result<PathBuf, MemoryError> {
 /// Ensure target directory exists, creating it if needed.
 fn ensure_dir_exists(path: &Path) -> Result<(), MemoryError> {
     if !path.exists() {
-        fs::create_dir_all(path)
-            .map_err(|e| MemoryError::OpenDbFailed(e.to_string()))?;
+        fs::create_dir_all(path).map_err(|e| MemoryError::OpenDbFailed(e.to_string()))?;
     }
     Ok(())
 }
