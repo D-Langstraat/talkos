@@ -75,7 +75,9 @@ impl Default for WhisperConfig {
 /// Convert stereo audio to mono by averaging channels
 fn stereo_to_mono(stereo_samples: &[f32]) -> Vec<f32> {
     stereo_samples
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|chunk| (chunk[0] + chunk[1]) / 2.0)
         .collect()
 }

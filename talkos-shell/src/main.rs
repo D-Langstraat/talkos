@@ -385,8 +385,7 @@ impl ConversationHistory {
         // Step 2: Calculate recent messages
         let recent_start_idx = self.messages.len().saturating_sub(min_messages_to_keep);
         let mut recent_tokens = 0;
-        for i in recent_start_idx..self.messages.len() {
-            let msg = &self.messages[i];
+        for msg in &self.messages[recent_start_idx..] {
             recent_tokens +=
                 Self::estimate_tokens(&msg.role) + Self::estimate_tokens(&msg.content) + 4;
         }
@@ -439,9 +438,7 @@ impl ConversationHistory {
         }
 
         // Step 4: Add recent messages
-        for i in recent_start_idx..self.messages.len() {
-            pruned_messages.push(self.messages[i].clone());
-        }
+        pruned_messages.extend_from_slice(&self.messages[recent_start_idx..]);
 
         // Update and log
         self.messages = pruned_messages;

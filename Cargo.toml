@@ -39,7 +39,7 @@ members = [
 # consistent behavior across machines.
 # ----------------------------------------------------------------------------
 [workspace.package]
-rust-version = "1.81"
+rust-version = "1.88"
 
 # ============================================================================
 # Workspace-Wide Shared Dependencies

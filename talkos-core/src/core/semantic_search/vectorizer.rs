@@ -179,7 +179,7 @@ pub fn deserialize_f32_le(bytes: &[u8]) -> Result<Vec<f32>, String> {
     }
 
     let mut vec = Vec::with_capacity(bytes.len() / 4);
-    for chunk in bytes.chunks_exact(4) {
+    for chunk in bytes.as_chunks::<4>().0 {
         let value = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         vec.push(value);
     }
