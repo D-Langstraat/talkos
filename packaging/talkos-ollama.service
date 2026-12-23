@@ -1,0 +1,16 @@
+[Unit]
+Description=Ollama, the program that runs TalkOS's model
+Documentation=https://docs.ollama.com/linux
+# "get a model" puts it there, and turns this service on.
+ConditionPathExists=%h/.local/share/talkos-ollama/program/bin/ollama
+
+[Service]
+# One that was installed for the whole computer comes first.
+ExecCondition=/bin/sh -c '! test -e /etc/systemd/system/ollama.service'
+Environment=OLLAMA_MODELS=%h/.local/share/talkos-ollama/models
+ExecStart=%h/.local/share/talkos-ollama/program/bin/ollama serve
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

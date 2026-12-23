@@ -3,12 +3,13 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::consent::Author;
 use super::journal::{Journal, Record};
 use super::runner::{Outcome, Runner};
 use super::safety::{self, Assessment, Risk};
 
 /// Long enough for a big copy, short enough that a stuck command ends.
-const STEP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const STEP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
@@ -19,6 +20,8 @@ pub struct Plan {
     pub undo: Option<Undo>,
     /// Worth showing first, however harmless each command is.
     pub show_first: bool,
+    /// The user typed exactly this.
+    pub typed: bool,
 }
 
 /// The way back from a plan. A plan that has one needs no question first.
@@ -64,6 +67,7 @@ impl Plan {
             commands,
             undo: None,
             show_first: false,
+            typed: false,
         }
     }
 
@@ -73,6 +77,15 @@ impl Plan {
             commands,
         });
         self
+    }
+
+    /// Who came up with the exact text.
+    pub fn author(&self) -> Author {
+        if self.typed {
+            Author::User
+        } else {
+            Author::Paco
+        }
     }
 
     /// The rating of the riskiest command, with every reason.

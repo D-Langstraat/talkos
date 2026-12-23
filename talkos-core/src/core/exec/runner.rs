@@ -42,7 +42,17 @@ pub fn stop() {
 }
 
 pub fn stopping() -> bool {
-    STOP.load(Ordering::Relaxed)
+    !ON_MY_OWN.get() && STOP.load(Ordering::Relaxed)
+}
+
+thread_local! {
+    static ON_MY_OWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// This thread works in the background, so stopping what the user is waiting
+/// for leaves it alone.
+pub fn on_my_own() {
+    ON_MY_OWN.set(true);
 }
 
 /// A new request begins. Returns whether the last one was stopped.
@@ -50,14 +60,86 @@ pub fn carry_on() -> bool {
     STOP.swap(false, Ordering::Relaxed)
 }
 
+/// What the command that the user waits for is printing right now.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Live {
+    /// Its last line.
+    pub line: String,
+    /// From 0 to 1, when that line has a percentage in it.
+    pub share: Option<f32>,
+}
+
+static LIVE: Mutex<Option<(Instant, Live)>> = Mutex::new(None);
+
+/// `None` when nothing runs, or only since a moment ago.
+pub fn live() -> Option<Live> {
+    let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    live.as_ref()
+        .filter(|(since, _)| since.elapsed() > Duration::from_millis(600))
+        .map(|(_, live)| live.clone())
+}
+
+fn set_live(live: Option<(Instant, Live)>) {
+    *LIVE.lock().unwrap_or_else(|e| e.into_inner()) = live;
+}
+
+/// Read what just came in. Programs draw a bar by starting the same line over
+/// and over, so the newest piece of the line is what counts.
+fn look_at(piece: &[u8]) {
+    let text = String::from_utf8_lossy(piece);
+    let Some(line) = text
+        .split(['\n', '\r'])
+        .rev()
+        .map(without_colors)
+        .find(|line| !line.trim().is_empty())
+    else {
+        return;
+    };
+    let share = percentage(&line);
+    let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, live)) = live.as_mut() {
+        live.share = share;
+        live.line = line.trim().chars().take(120).collect();
+    }
+}
+
+fn without_colors(line: &str) -> String {
+    let mut out = String::new();
+    let mut letters = line.chars();
+    while let Some(c) = letters.next() {
+        if c == '\u{1b}' {
+            // Up to the letter that ends the sequence.
+            for c in letters.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else if !c.is_control() || c == '\t' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The last "42%" or "42.5 %" in a line.
+fn percentage(line: &str) -> Option<f32> {
+    let before = line[..line.rfind('%')?].trim_end();
+    let start = before
+        .rfind(|c: char| !c.is_ascii_digit() && c != '.')
+        .map_or(0, |i| {
+            i + before[i..].chars().next().map_or(1, char::len_utf8)
+        });
+    let number: f32 = before[start..].parse().ok()?;
+    (0.0..=100.0).contains(&number).then_some(number / 100.0)
+}
+
 /// The real thing.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BashRunner;
 
-/// Every `sudo` in a command becomes `sudo -A`, unless it must not ask.
-const ASK_IN_A_WINDOW: &str = "() { case \"$1\" in \
-    -n | -A | --non-interactive | --askpass) command sudo \"$@\" ;; \
-    *) command sudo -A \"$@\" ;; esac; }";
+/// Holds a `sudo` that asks for the password in a window. It comes first on the
+/// PATH, so scripts that a command starts find it too, whatever shell they use.
+const OUR_SUDO: &str = "/usr/lib/talkos/bin";
 
 impl Runner for BashRunner {
     fn run(&self, command: &str, cwd: &Path, timeout: Duration) -> Outcome {
@@ -70,8 +152,8 @@ impl Runner for BashRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if std::env::var_os("SUDO_ASKPASS").is_some() {
-            // The sudo of Ubuntu 26.04 only asks in a window when told to.
-            bash.env("BASH_FUNC_sudo%%", ASK_IN_A_WINDOW);
+            let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+            bash.env("PATH", format!("{OUR_SUDO}:{path}"));
         }
         #[cfg(unix)]
         {
@@ -89,8 +171,12 @@ impl Runner for BashRunner {
                 }
             }
         };
-        let stdout = collect(child.stdout.take());
-        let stderr = collect(child.stderr.take());
+        let watched = !ON_MY_OWN.get();
+        if watched {
+            set_live(Some((started, Live::default())));
+        }
+        let stdout = collect(child.stdout.take(), watched);
+        let stderr = collect(child.stderr.take(), watched);
 
         let deadline = started + timeout;
         let mut pause = Duration::from_millis(2);
@@ -114,6 +200,10 @@ impl Runner for BashRunner {
                 Err(_) => break (None, false),
             }
         };
+
+        if watched {
+            set_live(None);
+        }
 
         // Something the command left in the background may hold the pipes
         // open. Take what has arrived instead of waiting for it.
@@ -142,7 +232,7 @@ fn kill_group(child: &mut std::process::Child) {
     let _ = child.kill();
 }
 
-fn collect<R: Read + Send + 'static>(pipe: Option<R>) -> mpsc::Receiver<Vec<u8>> {
+fn collect<R: Read + Send + 'static>(pipe: Option<R>, watched: bool) -> mpsc::Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel();
     if let Some(mut pipe) = pipe {
         std::thread::spawn(move || {
@@ -151,6 +241,9 @@ fn collect<R: Read + Send + 'static>(pipe: Option<R>) -> mpsc::Receiver<Vec<u8>>
             while let Ok(n) = pipe.read(&mut buffer) {
                 if n == 0 {
                     break;
+                }
+                if watched {
+                    look_at(&buffer[..n]);
                 }
                 // Keep draining past the limit so the command is not blocked.
                 let take = n.min(OUTPUT_LIMIT - kept);
@@ -223,26 +316,16 @@ mod tests {
     }
 
     #[test]
-    fn sudo_asks_in_a_window() {
-        // With a stand-in for sudo that says what it was given.
-        let dir = tempfile::tempdir().unwrap();
-        let sudo = dir.path().join("sudo");
-        std::fs::write(&sudo, "#!/bin/sh\necho got \"$@\"\n").unwrap();
-        let shell = |command: &str| {
-            let out = Command::new("bash")
-                .args(["-c", &format!("chmod +x sudo; PATH=.:$PATH; {command}")])
-                .current_dir(dir.path())
-                .env("BASH_FUNC_sudo%%", ASK_IN_A_WINDOW)
-                .output()
-                .unwrap();
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
-        };
+    fn reads_how_far_a_program_is() {
+        assert_eq!(percentage("######    42.5%"), Some(0.425));
         assert_eq!(
-            shell("sudo apt-get install -y x"),
-            "got -A apt-get install -y x"
+            percentage("pulling 81fb60c7daa8:  7% ▕█   ▏ 230 MB"),
+            Some(0.07)
         );
-        assert_eq!(shell("true && sudo -n true"), "got -n true");
-        assert_eq!(shell("bash -c 'sudo id' | cat"), "got -A id");
+        assert_eq!(percentage("é100%"), Some(1.0));
+        assert_eq!(percentage("sure, 250%"), None);
+        assert_eq!(percentage("no number %"), None);
+        assert_eq!(without_colors("\u{1b}[1;32mok\u{1b}[0m"), "ok");
     }
 
     #[test]

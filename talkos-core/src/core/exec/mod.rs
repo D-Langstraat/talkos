@@ -11,6 +11,7 @@
 //!    [`journal`] records what happened, so "why did that fail?" has a real
 //!    answer.
 
+pub mod always;
 pub mod consent;
 pub mod journal;
 pub mod lexer;
