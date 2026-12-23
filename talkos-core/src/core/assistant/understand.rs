@@ -1878,7 +1878,15 @@ impl Said {
                 .unwrap_or(word);
             if !word.is_empty() {
                 said.raw.push(word.to_string());
-                said.low.push(word.to_lowercase());
+                let low = word.to_lowercase();
+                said.low.push(match low.as_str() {
+                    "whats" => "what's".into(),
+                    "hows" => "how's".into(),
+                    "whos" => "who's".into(),
+                    "wheres" => "where's".into(),
+                    "whens" => "when's".into(),
+                    _ => low,
+                });
             }
         }
         said

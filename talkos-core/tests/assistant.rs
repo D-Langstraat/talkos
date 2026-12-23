@@ -1269,3 +1269,50 @@ fn looks_at_the_screen_only_when_allowed_and_asked() {
     assert_eq!(s.now(ACCESS), "false");
     assert!(s.say("what am i looking at").asks);
 }
+
+/// The demo in docs/DEMO.md, up to where it needs a model. It is what people
+/// see first.
+#[test]
+fn the_demo_script_works() {
+    let mut s = setup(&[]);
+    s.write("Documents/notes.txt", "Book the room.");
+    s.setting("org.gnome.desktop.interface color-scheme", "'default'");
+    assert!(s.say("open firefox").step_aside);
+    assert!(s.say("whats taking up space").ok);
+    assert!(s.say("make everything dark").ok);
+    assert!(s.say("undo").ok);
+    s.say("$ cat Documents/notse.txt");
+    let reply = s.say("what went wrong?");
+    assert!(reply.text.contains("notes.txt"), "{reply:?}");
+    assert!(s.say("yes").details.unwrap().contains("Book the room."));
+    assert!(s.say("am i admin?").ok);
+    assert!(s.say("install cowsay").asks);
+    s.say("no");
+
+    let folders = "make folders for the last 25 years, each with q1 to q4, and the months of each \
+                   quarter in them";
+    let reply = s.say(folders);
+    assert!(reply.asks && reply.text.contains("425"), "{reply:?}");
+    let reply = s.say("documents");
+    assert!(
+        reply.asks && reply.text.contains("425 folders in ~/Documents:"),
+        "{reply:?}"
+    );
+    assert!(s.say("yes").ok);
+    assert!(s.say("undo").ok);
+
+    s.say("for work i need firefox and calculator");
+    assert!(s.say("open my work apps every day at 8").asks);
+    assert!(s.say("morning").text.contains("Weekends"));
+    assert!(s.say("monday to friday").ok);
+    assert!(s.say("it's time for work").step_aside);
+
+    assert!(s.say("my flight is on Friday").text.contains("Friday"));
+    assert!(s.say("no, my flight is on Sunday").text.contains("Sunday"));
+    s.restart();
+    assert!(s.say("when is my flight?").text.contains("Sunday"));
+    assert!(s.say("what do you store?").details.is_some());
+    assert!(s.say("nuke everything").asks);
+    assert!(s.say("confirm").text.contains("Gone"));
+    assert_eq!(s.questions_to_the_model(), 0);
+}

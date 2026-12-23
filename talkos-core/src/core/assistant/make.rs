@@ -171,7 +171,10 @@ impl Heard<'_> {
         // "starting in january for q1" says what, not where.
         let what = self.low[from..to].iter().any(|w| {
             let month = MONTHS.iter().any(|m| m[3..].eq_ignore_ascii_case(w));
-            month || w == "for" || w == "each" || w.starts_with("quarter") || w.starts_with("q1")
+            let quarter = w
+                .strip_prefix('q')
+                .is_some_and(|n| ["1", "2", "3", "4"].contains(&&n[..n.len().min(1)]));
+            month || w == "for" || w == "each" || w.starts_with("quarter") || quarter
         });
         (!what && !vague.contains(&name.to_lowercase().as_str()) && to - from <= 4)
             .then_some((at, name))

@@ -377,6 +377,7 @@ impl Assistant {
                 }
                 // The next thing said is the name, or the place.
                 None if matches!(pending, Pending::Name(_) | Pending::Tree(_))
+                    && !is_a_way_out(text)
                     && text.split_whitespace().count() <= 8 =>
                 {
                     let said = pick(text, &session.choices).unwrap_or_else(|| text.to_string());
@@ -657,7 +658,11 @@ impl Assistant {
             // A yes is no name, no place and no time.
             Pending::When(draft) => self.schedule(session, draft),
             Pending::Name(wanted) => self.make_paper(session, wanted),
-            Pending::Tree(tree) => self.make(session, Making::Tree(tree)),
+            // "Yes" to "where should they go?" means the first place offered.
+            Pending::Tree(tree) => {
+                let place = tree.place.clone().or_else(|| Some("Documents".into()));
+                self.make(session, Making::Tree(Tree { place, ..tree }))
+            }
             Pending::Setup(name) => {
                 session.pending = Some(Pending::Setup(name));
                 Reply::ask_back("Which ones? Name them with commas in between.")
@@ -3434,6 +3439,21 @@ fn which_settings() -> Reply {
         mine.len()
     ))
     .details(details)
+}
+
+/// Said instead of a name: never mind, or take something back.
+fn is_a_way_out(text: &str) -> bool {
+    let low = text.trim().trim_end_matches(['.', '!']).to_lowercase();
+    [
+        "undo",
+        "undo that",
+        "never mind",
+        "nevermind",
+        "forget it",
+        "nothing",
+        "help",
+    ]
+    .contains(&low.as_str())
 }
 
 /// What a command printed, without the command.

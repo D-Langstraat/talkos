@@ -188,6 +188,28 @@ impl Lesson {
     }
 }
 
+const DAYS_AND_MONTHS: &[&str] = &[
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+
 /// Spot a lasting fact in something said in passing.
 pub fn notice(text: &str) -> Option<Lesson> {
     const LASTING: &[&str] = &[
@@ -273,9 +295,19 @@ pub fn notice(text: &str) -> Option<Lesson> {
         let first = value.split_whitespace().next()?;
         let named =
             value.starts_with("a ") || value.starts_with("called ") || value.starts_with("named ");
+        // "The flight is on Friday" lasts, "the light is on" passes.
+        let dated = first == "on"
+            && value.split_whitespace().nth(1).is_some_and(|day| {
+                let day = day.trim_end_matches(',');
+                day.starts_with(|c: char| c.is_ascii_digit())
+                    || (day == "the" && value.contains(|c: char| c.is_ascii_digit()))
+                    || DAYS_AND_MONTHS
+                        .iter()
+                        .any(|d| day == *d || (day.len() >= 3 && day == &d[..3]))
+            });
         return (lasting
             && subject.split_whitespace().count() <= 4
-            && (named || !PASSING.contains(&first)))
+            && (named || dated || !PASSING.contains(&first)))
         .then(note)?;
     }
     let starts = [
@@ -1218,12 +1250,15 @@ mod tests {
             "my dog is called Rex.",
             "I live in Oslo",
             "my favorite color is green",
+            "my flight is on Friday",
+            "my exam is on the 4th",
         ] {
             assert!(notice(text).is_some(), "{text}");
         }
         for text in [
             "my sister is mad at me",
             "my computer is slow",
+            "my brother is on the phone",
             "my dog is so funny",
             "is my birthday in June?",
             "I love this song",
