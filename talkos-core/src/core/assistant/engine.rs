@@ -19,10 +19,11 @@ use super::diagnose::{self, Diagnosis};
 use super::explain::{self, Evidence};
 use super::gate::{Gate, Personal};
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
-use super::learned::{notice, Care, Learned, Lesson};
+use super::learned::{Care, KeptAs, Learned, Lesson};
 use super::reply::{Progress, Reply};
 use super::teach;
 use super::understand::understand;
+use super::voice;
 use super::work::Job;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::canon::resolver::CanonResolver;
@@ -108,6 +109,8 @@ pub(super) enum Pending {
     UndoSelfChange,
     ForgetEverything,
     Learn(Lesson),
+    /// Yes: in addition to what is known. No: in its place.
+    AnotherOne(Lesson),
     Job(Job),
 }
 
@@ -171,12 +174,37 @@ impl Assistant {
         self.brain.mode
     }
 
-    /// A short hello, by name when there is one.
+    /// A short hello. Picking up where things were left beats any other line,
+    /// so that is tried first; then Paco has something to say about the hour.
     pub fn greeting(&self) -> String {
-        match self.learned.name() {
-            Some(name) => format!("Hey {name}. What do you need?"),
-            None => "Hey. What do you need?".to_string(),
+        let name = self.learned.name();
+        let hey = name.map_or(String::new(), |name| format!("Hey {name}. "));
+        let now = chrono::Local::now();
+        if let Some(news) = self.learned.coming_up(now.date_naive()) {
+            return format!("{hey}{news}");
         }
+        if let Some(record) = self.unfinished_business(now.timestamp_millis()) {
+            return format!(
+                "{hey}\"{}\" still isn't fixed. Want to look at it?",
+                shorten(&record.command, 32)
+            );
+        }
+        self.characters
+            .get("paco")
+            .and_then(|paco| paco.boot_greeting(name))
+            .map(|line| voice::without_clock(&line, name))
+            .unwrap_or_else(|| format!("{hey}What do you need?"))
+    }
+
+    /// The last command, if it failed in the last day and a while ago: right
+    /// after a failure the user knows.
+    fn unfinished_business(&self, now_ms: i64) -> Option<Record> {
+        const MINUTE: i64 = 60_000;
+        let record = self.parts.journal.last().filter(Record::failed)?;
+        let age = now_ms - record.time_utc_ms;
+        (30 * MINUTE..24 * 60 * MINUTE)
+            .contains(&age)
+            .then_some(record)
     }
 
     /// Answer what someone said.
@@ -235,7 +263,7 @@ impl Assistant {
         if let Some(intent) = understand(text) {
             return self.act(session, intent, progress);
         }
-        if let Some(lesson) = notice(text) {
+        if let Some(lesson) = self.learned.notice(text) {
             return self.learn(session, lesson);
         }
         if let Some(answer) = self.canon_answer(text) {
@@ -338,10 +366,13 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         if answer == Confirmation::No {
+            if let Pending::AnotherOne(lesson) = pending {
+                return self.keep_lesson(lesson, false);
+            }
             if let Pending::SelfChange(proposal) = &pending {
                 proposal.discard();
             }
-            return Reply::say("Okay, I left it alone.");
+            return Reply::say(voice::left_alone());
         }
         match pending {
             Pending::Plan(plan) => {
@@ -365,7 +396,8 @@ impl Assistant {
             Pending::SelfChange(proposal) => self.apply_self_change(proposal, progress),
             Pending::UndoSelfChange => self.do_undo_self_change(progress),
             Pending::ForgetEverything => self.forget_matching(""),
-            Pending::Learn(lesson) => self.keep_lesson(lesson),
+            Pending::Learn(lesson) => self.keep_lesson(lesson, false),
+            Pending::AnotherOne(lesson) => self.keep_lesson(lesson, true),
             Pending::Job(job) => {
                 if job.is_destructive() && answer != Confirmation::Firm {
                     session.pending = Some(Pending::Job(job));
@@ -469,9 +501,9 @@ impl Assistant {
         if result.success() {
             let changed = plan.assess().needs_confirmation();
             let text = match (changed, output.is_empty()) {
-                (true, _) => "Done.",
-                (false, true) => "It ran fine and had nothing to say.",
-                (false, false) => "Here you go.",
+                (true, _) => voice::done(),
+                (false, true) => voice::nothing_to_say(),
+                (false, false) => voice::here_it_is(),
             };
             return Reply::say(text).details(output);
         }
@@ -561,7 +593,7 @@ impl Assistant {
     ) -> Reply {
         progress(Progress::Doing("Looking at what happened".into()));
         let Some(record) = self.last_failure() else {
-            return Reply::say("Nothing has failed that I know of. What did you see?");
+            return Reply::say(voice::nothing_failed());
         };
         let evidence = self.failure_evidence(&record);
         let origins: Vec<String> = evidence.iter().map(|e| e.origin.clone()).collect();
@@ -1683,6 +1715,10 @@ impl Assistant {
                     .lines()
                     .filter(|line| !asked.is_empty() && !line.ends_with(&asked))
                     .collect();
+                let mut text = text.join("\n");
+                if let Some(now) = self.learned.overtaken(&text) {
+                    text.push_str(&format!("\n(Out of date. {now})"));
+                }
                 let when = hit
                     .time_ms
                     .and_then(chrono::DateTime::from_timestamp_millis)
@@ -1692,8 +1728,7 @@ impl Assistant {
                             .to_string()
                     })
                     .unwrap_or_else(|| "earlier".to_string());
-                (!text.is_empty())
-                    .then(|| Evidence::new(format!("our chat on {when}"), text.join("\n")))
+                (!text.is_empty()).then(|| Evidence::new(format!("our chat on {when}"), text))
             })
             .take(4)
             .collect();
@@ -1722,7 +1757,18 @@ impl Assistant {
 
     fn learn(&mut self, session: &mut Session, lesson: Lesson) -> Reply {
         match lesson.care() {
-            Care::Keep => self.keep_lesson(lesson),
+            Care::Keep => {
+                if let Some((name, whose)) = self.learned.unclear(&lesson) {
+                    session.pending = Some(Pending::AnotherOne(lesson));
+                    return Reply {
+                        asks: true,
+                        ..Reply::say(format!("Is {name} another {whose}?"))
+                    }
+                    .choice("Yes, another", "yes")
+                    .choice("No, the same", "no");
+                }
+                self.keep_lesson(lesson, false)
+            }
             Care::Never => {
                 // It was said, so it is in the chat already. Take it out.
                 self.erase_from_chats(&lesson);
@@ -1737,17 +1783,20 @@ impl Assistant {
         }
     }
 
-    fn keep_lesson(&mut self, lesson: Lesson) -> Reply {
+    fn keep_lesson(&mut self, lesson: Lesson, another: bool) -> Reply {
         let said = match &lesson {
             Lesson::CallMe(name) => format!("Nice to meet you, {name}."),
             Lesson::Brief(true) => "Short it is.".to_string(),
             Lesson::Brief(false) => "Okay, I'll say more.".to_string(),
             Lesson::Means { word, app } => format!("Got it: {word} means {app}."),
-            Lesson::Note(_) => format!("{} I'll remember that.", lesson.describe()),
+            Lesson::Note(_) => format!("{} {}", lesson.describe(), voice::will_remember()),
         };
-        match self.learned.add(lesson, &self.parts.memory) {
-            Ok(None) => Reply::say(said),
-            Ok(Some(old)) => Reply::say(format!("{said} Before, I had: {}", old.describe())),
+        match self.learned.add(lesson, another, &self.parts.memory) {
+            Ok(KeptAs::New) => Reply::say(said),
+            Ok(KeptAs::Same) => Reply::say(voice::knew_that()),
+            Ok(KeptAs::Changed(old)) => Reply::say(format!("{said} {old}")),
+            Ok(KeptAs::Corrected(old)) => Reply::say(format!("{said} I had it as: {old}")),
+            Ok(KeptAs::Over(old)) => Reply::say(format!("Noted. {old}")),
             Err(e) => Reply::sorry(format!("I couldn't keep that: {e}.")),
         }
     }
@@ -1778,7 +1827,7 @@ impl Assistant {
                 for lesson in &gone {
                     self.erase_from_chats(lesson);
                 }
-                Reply::say("Forgotten, here and in our old chats.")
+                Reply::say(voice::forgotten())
             }
             Err(e) => Reply::sorry(format!("I couldn't do that: {e}.")),
         }

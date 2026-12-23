@@ -80,7 +80,7 @@ impl Assistant {
             Ok(id) => {
                 self.conversation = Some(id);
                 self.turns.clear();
-                Reply::say("Fresh start. I still know what we talked about before.")
+                Reply::say(super::voice::fresh_start())
             }
             Err(e) => Reply::sorry(format!("I couldn't start a new chat: {e}.")),
         }

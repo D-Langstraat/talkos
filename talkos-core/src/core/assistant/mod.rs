@@ -5,6 +5,7 @@ mod conversation;
 pub mod diagnose;
 pub mod engine;
 pub mod explain;
+pub mod facts;
 pub mod gate;
 pub mod intent;
 pub mod learned;
@@ -13,6 +14,7 @@ pub mod reply;
 pub mod self_repair;
 pub mod teach;
 pub mod understand;
+pub mod voice;
 mod work;
 
 pub use engine::{Assistant, Parts, Session};

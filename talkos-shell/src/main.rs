@@ -9,6 +9,7 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
 use talkos_core::core::ai_router::{LlmChatMessage, LlmClient, LlmRequest};
+use talkos_core::core::assistant::learned::Learned;
 use talkos_core::core::inference_router::{InferenceRouter, RouteDecision};
 use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::speech_pipeline::SpeechPipeline;
@@ -2146,7 +2147,7 @@ fn main() {
 
     // Show boot greeting
     if let Some(character) = character_registry.get(&character_settings.active_character) {
-        if let Some(greeting) = character.boot_greeting() {
+        if let Some(greeting) = character.boot_greeting(Learned::load(&memory).name()) {
             println!();
             println!("{}", greeting);
         }
@@ -2754,7 +2755,7 @@ fn main() {
                                         Ok(()) => {
                                             println!("[INFO] Switched to character: {}", new_id);
                                             if let Some(character) = character_registry.get(new_id) {
-                                                if let Some(greeting) = character.boot_greeting() {
+                                                if let Some(greeting) = character.boot_greeting(Learned::load(&memory).name()) {
                                                     println!("{}", greeting);
                                                 }
                                             }

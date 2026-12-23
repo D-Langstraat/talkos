@@ -280,7 +280,12 @@ impl App {
             .id(INPUT)
             .on_input(Message::Typed)
             .on_submit(Message::Send)
-            .size(22)
+            // A long hello has to fit on the one line there is.
+            .size(if self.input.is_empty() && hint.len() > 56 {
+                16
+            } else {
+                22
+            })
             .padding(Padding::from([10, 4]))
             .style(|_, _| text_input::Style {
                 background: Background::Color(PAPER),

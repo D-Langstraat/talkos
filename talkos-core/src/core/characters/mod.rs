@@ -66,8 +66,9 @@ pub trait Character: Send + Sync {
     /// This is injected AFTER kernel and product layers.
     fn character_layer_prompt(&self) -> &str;
 
-    /// Optional boot greeting (shown once on startup)
-    fn boot_greeting(&self) -> Option<String> {
+    /// Optional boot greeting (shown once on startup), with the user's name
+    /// when they have told it
+    fn boot_greeting(&self, _name: Option<&str>) -> Option<String> {
         None
     }
 

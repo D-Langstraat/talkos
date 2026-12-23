@@ -5,8 +5,10 @@
 //! delete. Facts are noticed in ordinary talk as well as after "remember that",
 //! and noticing one is always said out loud. Recall needs no model.
 
+use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 
+use super::facts::{self, Fact, Statement, Tense};
 use crate::core::memory::MemoryCache;
 
 const KEY: &str = "assistant.learned";
@@ -26,14 +28,37 @@ pub enum Lesson {
     Note(String),
 }
 
-/// A lesson and the day it was learned.
+/// A lesson, the day it was learned and, if it is over, the day it ended.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Kept {
     lesson: Lesson,
     since: String,
-    /// What it replaced, so that forgetting reaches old versions too.
+    #[serde(default)]
+    learned_ms: i64,
+    /// What the note says, when it is of a kind that can change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fact: Option<Fact>,
+    /// True once and not any more. Kept, because "where did I work before?"
+    /// is a fair question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended: Option<String>,
+    /// Mistakes it replaced, so that forgetting reaches them too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     before: Vec<Lesson>,
+}
+
+/// What came of keeping a lesson.
+#[derive(Debug, Clone, PartialEq)]
+pub enum KeptAs {
+    New,
+    /// Known already.
+    Same,
+    /// The world changed; the old version is history now.
+    Changed(String),
+    /// The old version was wrong.
+    Corrected(String),
+    /// Something is over, and nothing took its place.
+    Over(String),
 }
 
 /// How a fact may be kept.
@@ -55,7 +80,21 @@ impl Lesson {
             Lesson::Brief(true) => "You like short answers.".to_string(),
             Lesson::Brief(false) => "You like fuller answers.".to_string(),
             Lesson::Means { word, app } => format!("When you say {word}, you mean {app}."),
-            Lesson::Note(text) => sentence(&to_second_person(text)),
+            Lesson::Note(text) => match self.statement() {
+                Some(s) if s.fact.kind.is_empty() => sentence(&to_second_person(text)),
+                Some(s) => s.fact.in_words(s.tense).map_or_else(
+                    || sentence(&to_second_person(without_marker(text))),
+                    |t| sentence(&t),
+                ),
+                None => sentence(&to_second_person(text)),
+            },
+        }
+    }
+
+    fn statement(&self) -> Option<Statement> {
+        match self {
+            Lesson::Note(text) => facts::read(text),
+            _ => None,
         }
     }
 
@@ -81,12 +120,7 @@ impl Lesson {
             (Lesson::Means { word: a, .. }, Lesson::Means { word: b, .. }) => a == b,
             (Lesson::Note(a), Lesson::Note(b)) => {
                 let subjects = (Self::subject(a), Self::subject(b));
-                a.eq_ignore_ascii_case(b)
-                    || matches!(subjects, (Some(a), Some(b)) if a == b)
-                    // "I live in ..." and "I work at ..." have one answer too.
-                    || ["i live in ", "i live at ", "i work at ", "i work for "]
-                        .iter()
-                        .any(|s| a.to_lowercase().starts_with(s) && b.to_lowercase().starts_with(s))
+                a.eq_ignore_ascii_case(b) || matches!(subjects, (Some(a), Some(b)) if a == b)
             }
             _ => false,
         }
@@ -208,7 +242,23 @@ pub fn notice(text: &str) -> Option<Lesson> {
         return None;
     }
     let note = || Some(Lesson::Note(text.to_string()));
-    if let Some(rest) = lower.strip_prefix("my ") {
+    let known_kind = facts::read(text).is_some_and(|s| {
+        let kind = s.fact.kind.as_str();
+        // Someone called only by name is for `Learned::notice` to judge.
+        let mine = s.fact.whose == "you"
+            || facts::RELATIONS
+                .iter()
+                .any(|r| s.fact.whose.split(' ').any(|w| w == *r));
+        mine && (["home", "work", "occupation"].contains(&kind) || kind.starts_with("plan for "))
+    });
+    if known_kind {
+        return note();
+    }
+    let rest = ["no, ", "no ", "actually, ", "actually ", "i meant "]
+        .iter()
+        .find_map(|m| lower.strip_prefix(m))
+        .unwrap_or(&lower);
+    if let Some(rest) = rest.strip_prefix("my ") {
         let (subject, value) = [" is ", " are "]
             .iter()
             .filter_map(|verb| rest.split_once(verb))
@@ -226,11 +276,6 @@ pub fn notice(text: &str) -> Option<Lesson> {
         .then(note)?;
     }
     let starts = [
-        "i live in ",
-        "i live at ",
-        "i work at ",
-        "i work for ",
-        "i work as ",
         "i'm from ",
         "i am from ",
         "i was born ",
@@ -264,7 +309,61 @@ impl Learned {
             .flatten()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        Self { kept }
+        let mut learned = Self { kept };
+        // Notes from before facts were read, or by older rules.
+        for kept in learned.kept.iter_mut().filter(|k| k.fact.is_none()) {
+            let read = kept.lesson.statement();
+            kept.fact = read.filter(|s| s.tense == Tense::Now).map(|s| s.fact);
+        }
+        learned
+    }
+
+    fn current(&self) -> impl Iterator<Item = &Kept> {
+        self.kept.iter().filter(|k| k.ended.is_none())
+    }
+
+    fn history(&self) -> impl Iterator<Item = &Kept> {
+        self.kept.iter().filter(|k| k.ended.is_some())
+    }
+
+    /// Spot a lasting fact, including one about someone the user has named
+    /// before, or the end of something known.
+    pub fn notice(&self, text: &str) -> Option<Lesson> {
+        if let Some(lesson) = notice(text) {
+            return Some(lesson);
+        }
+        let Statement { fact, tense, .. } = facts::read(text)?;
+        let known = if fact.kind.is_empty() {
+            tense == Tense::Over && self.current().any(|k| ends(&fact, k))
+        } else {
+            fact.whose != "you"
+                && self.current().any(|k| {
+                    k.fact.as_ref().is_some_and(|f| {
+                        f.whose == fact.whose
+                            || (f.kind == "name" && f.value.eq_ignore_ascii_case(&fact.whose))
+                    })
+                })
+        };
+        known.then(|| Lesson::Note(text.trim().to_string()))
+    }
+
+    /// A second value for something people can have several of. The user knows
+    /// which it is: a second dog, or the right name of the first one.
+    pub fn unclear(&self, lesson: &Lesson) -> Option<(String, String)> {
+        let new = lesson.statement()?;
+        if new.correction || new.tense == Tense::Over || !new.fact.may_be_another() {
+            return None;
+        }
+        let known = self
+            .current()
+            .filter_map(|k| k.fact.as_ref())
+            .filter(|f| f.same_question(&new.fact))
+            .collect::<Vec<_>>();
+        match known.as_slice() {
+            [] => None,
+            several if several.iter().any(|f| f.same_value(&new.fact)) => None,
+            _ => Some((new.fact.value.clone(), new.fact.whose.clone())),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -272,42 +371,133 @@ impl Learned {
     }
 
     fn lessons(&self) -> impl Iterator<Item = &Lesson> {
-        self.kept.iter().map(|k| &k.lesson)
-    }
-
-    fn notes(&self) -> impl Iterator<Item = &str> {
-        self.lessons().filter_map(|l| match l {
-            Lesson::Note(text) => Some(text.as_str()),
-            _ => None,
-        })
+        self.current().map(|k| &k.lesson)
     }
 
     /// Everything, one line each, with the day it was learned.
     pub fn list(&self) -> Vec<String> {
-        self.kept
-            .iter()
-            .map(|k| format!("{}  ({})", k.lesson.describe(), k.since))
-            .collect()
+        let now = self
+            .current()
+            .map(|k| format!("{}  ({})", k.lesson.describe(), k.since));
+        let before = self
+            .history()
+            .map(|k| format!("{}  (before)", k.in_the_past()));
+        now.chain(before).collect()
     }
 
-    /// Keep a lesson. Returns the one it replaced, if any.
-    pub fn add(&mut self, lesson: Lesson, memory: &MemoryCache) -> Result<Option<Lesson>, String> {
-        let old = self
-            .kept
-            .iter()
-            .position(|k| k.lesson.replaced_by(&lesson))
-            .map(|i| self.kept.remove(i))
-            .filter(|old| old.lesson != lesson);
-        let replaced = old.as_ref().map(|old| old.lesson.clone());
-        let mut before = old.as_ref().map_or_else(Vec::new, |old| old.before.clone());
-        before.extend(replaced.clone());
-        self.kept.push(Kept {
+    /// Keep a lesson, closing or replacing what it makes untrue. `another`
+    /// says that a second value joins the first instead.
+    pub fn add(
+        &mut self,
+        lesson: Lesson,
+        another: bool,
+        memory: &MemoryCache,
+    ) -> Result<KeptAs, String> {
+        self.add_at(lesson, another, chrono::Local::now(), memory)
+    }
+
+    fn add_at(
+        &mut self,
+        lesson: Lesson,
+        another: bool,
+        now: chrono::DateTime<chrono::Local>,
+        memory: &MemoryCache,
+    ) -> Result<KeptAs, String> {
+        let today = now.format("%b %-d, %Y").to_string();
+        let said = lesson.statement();
+        let mut kept = Kept {
             lesson,
-            since: chrono::Local::now().format("%b %-d, %Y").to_string(),
-            before,
+            since: today.clone(),
+            learned_ms: now.timestamp_millis(),
+            fact: said.as_ref().map(|s| s.fact.clone()),
+            ended: None,
+            before: Vec::new(),
+        };
+
+        if let Some(Statement {
+            fact,
+            tense: Tense::Over,
+            ..
+        }) = &said
+        {
+            let over = self
+                .kept
+                .iter()
+                .position(|k| k.ended.is_none() && ends(fact, k));
+            let result = match over {
+                Some(i) => {
+                    self.kept[i].ended = Some(today);
+                    KeptAs::Over(self.kept[i].in_the_past())
+                }
+                None if fact.kind.is_empty() => KeptAs::Same,
+                None => {
+                    // History that was never news: "I used to live in Oslo".
+                    kept.ended = Some(String::new());
+                    let text = kept.in_the_past();
+                    if self.history().any(|k| k.fact == kept.fact) {
+                        return Ok(KeptAs::Same);
+                    }
+                    self.kept.push(kept);
+                    KeptAs::Over(text)
+                }
+            };
+            self.save(memory)?;
+            return Ok(result);
+        }
+
+        let clash = |k: &Kept| {
+            k.ended.is_none()
+                && match (&k.fact, &kept.fact) {
+                    (Some(old), Some(new)) => old.same_question(new),
+                    _ => k.lesson.replaced_by(&kept.lesson),
+                }
+        };
+        let same = self.kept.iter().any(|k| {
+            clash(k)
+                && match (&k.fact, &kept.fact) {
+                    (Some(old), Some(new)) => old.same_value(new),
+                    _ => k.lesson == kept.lesson,
+                }
         });
+        if same {
+            // Hearing it again makes it fresh.
+            if let Some(k) = self.kept.iter_mut().find(|k| {
+                k.ended.is_none()
+                    && (k.fact.is_some() && k.fact == kept.fact || k.lesson == kept.lesson)
+            }) {
+                k.learned_ms = kept.learned_ms;
+                k.since = kept.since;
+            }
+            self.save(memory)?;
+            return Ok(KeptAs::Same);
+        }
+        let old = (!another)
+            .then(|| self.kept.iter().position(clash))
+            .flatten();
+        let result = match old {
+            None => KeptAs::New,
+            Some(i) => {
+                let text = self.kept[i].lesson.describe();
+                let mistake = match (&said, &kept.fact) {
+                    (Some(said), Some(fact)) => {
+                        said.correction || fact.is_fixed() || fact.may_be_another()
+                    }
+                    _ => true,
+                };
+                if mistake {
+                    let old = self.kept.remove(i);
+                    kept.before = old.before;
+                    kept.before.push(old.lesson);
+                    KeptAs::Corrected(text)
+                } else {
+                    self.kept[i].ended = Some(today);
+                    KeptAs::Changed(self.kept[i].in_the_past())
+                }
+            }
+        };
+        self.kept.push(kept);
         self.save(memory)?;
-        Ok(replaced)
+        Ok(result)
     }
 
     /// Forget what matches the words, or everything when there are none.
@@ -323,7 +513,21 @@ impl Learned {
             let text = kept.lesson.describe() + extra;
             fits(&wanted, &key_words(&text))
         };
-        let (gone, stay): (Vec<Kept>, Vec<Kept>) = self.kept.drain(..).partition(matches);
+        // Forgetting where someone lives means where they lived before too.
+        let closed: Vec<Fact> = self
+            .current()
+            .filter(|k| matches(k))
+            .filter_map(|k| k.fact.clone())
+            .collect();
+        let goes = |kept: &Kept| {
+            matches(kept)
+                || kept.ended.is_some()
+                    && kept
+                        .fact
+                        .as_ref()
+                        .is_some_and(|f| closed.iter().any(|c| c.same_question(f)))
+        };
+        let (gone, stay): (Vec<Kept>, Vec<Kept>) = self.kept.drain(..).partition(goes);
         self.kept = stay;
         self.save(memory)?;
         Ok(gone
@@ -373,7 +577,14 @@ impl Learned {
         let own = words
             .iter()
             .any(|w| ["my", "i", "me", "mine", "our"].contains(w));
-        if !asks || !(own || first.starts_with("who")) {
+        // Or about someone the user has told about by name.
+        let known = self.kept.iter().filter_map(|k| k.fact.as_ref()).any(|f| {
+            words
+                .iter()
+                .map(|w| w.trim_end_matches(['?', ',']).trim_end_matches("'s"))
+                .any(|w| f.whose == w || (f.kind == "name" && f.value.eq_ignore_ascii_case(w)))
+        });
+        if !asks || !(own || known || first.starts_with("who")) {
             return None;
         }
         if own && (lower.contains("my name") || lower.contains("who am i")) {
@@ -385,24 +596,160 @@ impl Learned {
         if wanted.is_empty() {
             return None;
         }
-        self.notes()
-            .filter(|note| fits(&wanted, &key_words(note)))
-            // The note that says the least else is the closest one.
-            .min_by_key(|note| key_words(note).len())
-            .map(|note| sentence(&to_second_person(note)))
+        let find = |past: bool| {
+            self.kept
+                .iter()
+                .filter(|k| k.ended.is_some() == past && k.answers(&wanted))
+                // The note that says the least else is the closest one, and
+                // of those the newest.
+                .min_by_key(|k| (k.words().len(), std::cmp::Reverse(k.learned_ms)))
+        };
+        let once = [
+            " before",
+            "used to",
+            "previous",
+            "former",
+            " old ",
+            "did i live",
+            "did i work",
+            " last job",
+        ]
+        .iter()
+        .any(|sign| lower.contains(sign));
+        if once {
+            let wanted: Vec<String> = wanted
+                .iter()
+                .filter(|w| {
+                    ![
+                        "before",
+                        "used",
+                        "previous",
+                        "previously",
+                        "former",
+                        "old",
+                        "last",
+                    ]
+                    .contains(&w.as_str())
+                })
+                .cloned()
+                .collect();
+            let mut past: Vec<&Kept> = self.history().filter(|k| k.answers(&wanted)).collect();
+            past.sort_by_key(|k| std::cmp::Reverse(k.learned_ms));
+            if past.is_empty() || wanted.is_empty() {
+                return None;
+            }
+            let said: Vec<String> = past
+                .iter()
+                .take(3)
+                .map(|k| k.in_the_past_with_date())
+                .collect();
+            return Some(said.join(" "));
+        }
+        if let Some(kept) = find(false) {
+            let mut answer = kept.on_the_day(chrono::Local::now().date_naive());
+            if let Some(age) = kept.stale() {
+                answer.push_str(&format!(" That's from {age}. Still true?"));
+            }
+            return Some(answer);
+        }
+        // "Do I still live in Oslo?"
+        let past = find(true)?;
+        let fact = past.fact.as_ref()?;
+        let now = self
+            .current()
+            .find(|k| k.fact.as_ref().is_some_and(|f| f.same_question(fact)))
+            .map(|k| format!(" {}", k.lesson.describe()))
+            .unwrap_or_default();
+        Some(format!(
+            "Not any more. {}{now}",
+            past.in_the_past_with_date()
+        ))
+    }
+
+    /// Whether something said earlier has been overtaken by what is known now.
+    /// A search finds what sounds alike; this is what keeps it honest.
+    pub fn overtaken(&self, passage: &str) -> Option<String> {
+        let words = |text: &str| {
+            text.to_lowercase()
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let passage = words(passage);
+        let says = |value: &str| {
+            let value = words(value);
+            !value.is_empty() && passage.windows(value.len()).any(|w| w == value)
+        };
+        let newer = |fact: &Fact| {
+            self.current()
+                .filter(|k| k.fact.as_ref().is_some_and(|f| f.same_question(fact)))
+                .map(|k| k.lesson.describe())
+                .next()
+        };
+        let closed = self.history().filter_map(|k| {
+            let fact = k.fact.as_ref().filter(|f| says(&f.value))?;
+            Some(newer(fact).unwrap_or_else(|| k.in_the_past()))
+        });
+        let corrected = self
+            .current()
+            .filter(|k| {
+                k.before
+                    .iter()
+                    .filter_map(Lesson::statement)
+                    .any(|old| says(&old.fact.value))
+            })
+            .map(|k| k.lesson.describe());
+        let mut now: Vec<String> = Vec::new();
+        for line in closed.chain(corrected) {
+            if !now.contains(&line) {
+                now.push(line);
+            }
+        }
+        (!now.is_empty()).then(|| now.join(" "))
+    }
+
+    /// Something known that is today or tomorrow, or was yesterday and is worth
+    /// asking about.
+    pub fn coming_up(&self, today: NaiveDate) -> Option<String> {
+        const ASK_AFTER: &[&str] = &["interview", "exam", "presentation", "wedding", "flight"];
+        let on = |day: Option<NaiveDate>| {
+            self.current().find_map(|k| {
+                let fact = k.fact.as_ref()?;
+                (k.date(today)? == day?).then(|| match fact.whose.as_str() {
+                    "you" => (format!("Your {}", fact.kind), fact),
+                    whose => (format!("Your {whose}'s {}", fact.kind), fact),
+                })
+            })
+        };
+        if let Some((what, _)) = on(Some(today)) {
+            return Some(format!("{what} is today."));
+        }
+        if let Some((what, _)) = on(today.succ_opt()) {
+            return Some(format!("{what} is tomorrow."));
+        }
+        let (what, fact) = on(today.pred_opt())?;
+        ASK_AFTER
+            .iter()
+            .any(|kind| fact.kind.ends_with(kind))
+            .then(|| format!("{what} was yesterday. How did it go?"))
     }
 
     /// The few lines worth telling a model for this question.
     pub fn for_prompt(&self, question: &str) -> String {
         const ENOUGH: usize = 5;
         let wanted = key_words(question);
-        let mut notes: Vec<(usize, &str)> = self
-            .notes()
-            .map(|note| {
-                let words = key_words(note);
+        let mut notes: Vec<(usize, &Kept)> = self
+            .kept
+            .iter()
+            .filter(|k| matches!(k.lesson, Lesson::Note(_)))
+            .map(|kept| {
+                let words = kept.words();
                 let shared = wanted.iter().filter(|w| words.contains(w)).count();
-                (shared, note)
+                (shared, kept)
             })
+            // The past only matters when it is what the question is about.
+            .filter(|(shared, kept)| kept.ended.is_none() || *shared > 0)
             .collect();
         // Newest first among equals.
         notes.reverse();
@@ -411,13 +758,167 @@ impl Learned {
         if let Some(name) = self.name() {
             lines.push(format!("- The user goes by {name}."));
         }
-        lines.extend(
-            notes
-                .iter()
-                .take(ENOUGH)
-                .map(|(_, note)| format!("- The user said: {note}")),
-        );
+        lines.extend(notes.iter().take(ENOUGH).map(|(_, kept)| {
+            match (&kept.lesson, &kept.ended) {
+                (_, Some(_)) => format!("- No longer true: {}", kept.in_the_past_with_date()),
+                (Lesson::Note(note), None) => format!("- The user said: {note} ({})", kept.since),
+                (other, None) => format!("- {}", other.describe()),
+            }
+        }));
         lines.join("\n")
+    }
+}
+
+/// Whether a statement that something is over is about this. "I left Acme"
+/// doesn't say what Acme was, so the value alone decides.
+fn ends(over: &Fact, kept: &Kept) -> bool {
+    kept.fact.as_ref().is_some_and(|f| {
+        f.same_value(over) && f.whose == over.whose && (over.kind.is_empty() || f.kind == over.kind)
+    })
+}
+
+impl Kept {
+    fn words(&self) -> Vec<String> {
+        let also = self
+            .fact
+            .as_ref()
+            .map_or(String::new(), |f| format!("{} {}", f.kind, f.also_called()));
+        let text = match &self.lesson {
+            Lesson::Note(text) => text.as_str(),
+            _ => "",
+        };
+        key_words(&format!("{text} {also}"))
+    }
+
+    fn answers(&self, wanted: &[String]) -> bool {
+        // "Where do I work?" is not about where Ana works.
+        let about_them = self.fact.as_ref().is_none_or(|f| {
+            f.whose == "you"
+                || key_words(&format!("{} {}", f.whose, f.value))
+                    .iter()
+                    .any(|w| wanted.contains(w))
+        });
+        matches!(self.lesson, Lesson::Note(_)) && about_them && fits(wanted, &self.words())
+    }
+
+    fn in_the_past(&self) -> String {
+        let text = self.fact.as_ref().and_then(|f| f.in_words(Tense::Over));
+        text.map_or_else(|| self.lesson.describe(), |t| sentence(&t))
+    }
+
+    fn in_the_past_with_date(&self) -> String {
+        match &self.ended {
+            Some(day) if !day.is_empty() => {
+                format!("{}, until {day}.", self.in_the_past().trim_end_matches('.'))
+            }
+            _ => self.in_the_past(),
+        }
+    }
+
+    /// The day this is about. "Friday" and "tomorrow" count from the day it was
+    /// said; a birthday comes round every year.
+    fn date(&self, today: NaiveDate) -> Option<NaiveDate> {
+        const MONTHS: [&str; 12] = [
+            "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+        ];
+        const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+        let fact = self.fact.as_ref()?;
+        let value = fact.value.to_lowercase();
+        let mut words = value
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty() && !["on", "the", "next", "this", "of"].contains(w));
+        let first = words.next()?;
+        let said = chrono::DateTime::from_timestamp_millis(self.learned_ms)?
+            .with_timezone(&chrono::Local)
+            .date_naive();
+        let is = |names: &[&str]| {
+            names.iter().position(|n| {
+                first.starts_with(n) && first.len() >= 3 && first.chars().all(char::is_alphabetic)
+            })
+        };
+        if first == "today" {
+            return Some(said);
+        }
+        if first == "tomorrow" {
+            return said.succ_opt();
+        }
+        if first.len() > 3 && first.ends_with("day") || first.len() == 3 {
+            if let Some(day) = is(&DAYS) {
+                let ahead =
+                    (day as i64 - i64::from(said.weekday().num_days_from_monday())).rem_euclid(7);
+                return said.checked_add_signed(chrono::Duration::days(if ahead == 0 {
+                    7
+                } else {
+                    ahead
+                }));
+            }
+        }
+        let month = is(&MONTHS)? as u32 + 1;
+        let digits: String = words
+            .next()?
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        let day: u32 = digits.parse().ok()?;
+        let year = words
+            .next()
+            .and_then(|y| y.parse::<i32>().ok())
+            .filter(|y| *y > 1900);
+        let every_year = ["birthday", "anniversary"]
+            .iter()
+            .any(|k| fact.kind.ends_with(k));
+        if every_year {
+            // Around new year the nearest one may be in the next or last year.
+            return [today.year(), today.year() + 1, today.year() - 1]
+                .into_iter()
+                .filter_map(|y| NaiveDate::from_ymd_opt(y, month, day))
+                .min_by_key(|d| (*d - today).num_days().abs());
+        }
+        let date = NaiveDate::from_ymd_opt(year.unwrap_or(said.year()), month, day)?;
+        if year.is_none() && date < said {
+            return NaiveDate::from_ymd_opt(said.year() + 1, month, day);
+        }
+        Some(date)
+    }
+
+    /// The fact as it stands on a day. "My interview is tomorrow" stops being
+    /// true at midnight.
+    fn on_the_day(&self, today: NaiveDate) -> String {
+        let relative = self.fact.as_ref().is_some_and(|f| {
+            let value = f.value.to_lowercase();
+            ["today", "tomorrow"].iter().any(|w| value.starts_with(w))
+                || value
+                    .trim_start_matches("on ")
+                    .trim_start_matches("next ")
+                    .split(' ')
+                    .next()
+                    .is_some_and(|w| w.ends_with("day"))
+        });
+        let text = self.lesson.describe();
+        let (true, Some(date)) = (relative, self.date(today)) else {
+            return text;
+        };
+        let day = date.format("%A, %B %-d");
+        let subject = text.split(" is ").next().unwrap_or(&text);
+        match (date - today).num_days() {
+            0 => format!("{subject} is today."),
+            1 => format!("{subject} is tomorrow, {day}."),
+            2.. => format!("{subject} is on {day}."),
+            _ => format!("{subject} was on {day}."),
+        }
+    }
+
+    /// The month it was learned, once that is long enough ago to ask again.
+    fn stale(&self) -> Option<String> {
+        const A_YEAR: i64 = 365 * 24 * 60 * 60 * 1000;
+        let old =
+            self.learned_ms > 0 && chrono::Utc::now().timestamp_millis() - self.learned_ms > A_YEAR;
+        let changes = self.fact.as_ref().is_some_and(Fact::goes_stale);
+        (old && changes).then(|| {
+            chrono::DateTime::from_timestamp_millis(self.learned_ms)
+                .map(|t| t.format("%B %Y").to_string())
+                .unwrap_or_default()
+        })
     }
 }
 
@@ -429,13 +930,88 @@ fn fits(wanted: &[String], words: &[String]) -> bool {
 /// The words that carry meaning, in a form that ignores endings.
 fn key_words(text: &str) -> Vec<String> {
     const SMALL: &[&str] = &[
-        "the", "a", "an", "my", "your", "our", "i", "you", "me", "we", "it", "is", "are", "was",
-        "were", "be", "do", "does", "did", "of", "in", "on", "at", "to", "for", "and", "or",
-        "what", "whats", "when", "whens", "where", "wheres", "who", "whos", "which", "how", "that",
-        "this", "s", "m", "re", "tell", "remind", "about", "again", "know", "remember", "with",
-        "from", "there", "again", "please", "go", "said", "am", "will", "have", "has", "had",
-        "can", "by", "so", "as", "day", "date", "time", "say", "tells", "told", "put", "keep",
-        "kept", "find", "get", "got", "ever", "think", "need",
+        "the",
+        "a",
+        "an",
+        "my",
+        "your",
+        "our",
+        "i",
+        "you",
+        "me",
+        "we",
+        "it",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "do",
+        "does",
+        "did",
+        "of",
+        "in",
+        "on",
+        "at",
+        "to",
+        "for",
+        "and",
+        "or",
+        "what",
+        "whats",
+        "when",
+        "whens",
+        "where",
+        "wheres",
+        "who",
+        "whos",
+        "which",
+        "how",
+        "that",
+        "this",
+        "s",
+        "m",
+        "re",
+        "tell",
+        "remind",
+        "about",
+        "again",
+        "know",
+        "remember",
+        "with",
+        "from",
+        "there",
+        "again",
+        "please",
+        "go",
+        "said",
+        "am",
+        "will",
+        "have",
+        "has",
+        "had",
+        "can",
+        "by",
+        "so",
+        "as",
+        "day",
+        "date",
+        "time",
+        "say",
+        "tells",
+        "told",
+        "put",
+        "keep",
+        "kept",
+        "find",
+        "get",
+        "got",
+        "ever",
+        "think",
+        "need",
+        "still",
+        "now",
+        "currently",
     ];
     // Different words for the same question.
     const SAME: &[(&str, &str)] = &[
@@ -470,6 +1046,15 @@ fn key_words(text: &str) -> Vec<String> {
         }
     }
     words
+}
+
+/// "no, my flight is on Sunday" without the "no".
+fn without_marker(text: &str) -> &str {
+    let lower = text.to_ascii_lowercase();
+    ["no, ", "no ", "actually, ", "actually ", "i meant "]
+        .iter()
+        .find(|m| lower.starts_with(**m))
+        .map_or(text, |m| &text[m.len()..])
 }
 
 /// "my sister is Ana" said back: "your sister is Ana".
@@ -509,6 +1094,7 @@ fn sentence(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
 
     fn memory() -> (tempfile::TempDir, MemoryCache) {
         let dir = tempfile::tempdir().unwrap();
@@ -525,12 +1111,14 @@ mod tests {
         let (_dir, memory) = memory();
         let mut learned = Learned::load(&memory);
         learned
-            .add(note("my sister's name is Ana"), &memory)
+            .add(note("my sister's name is Ana"), false, &memory)
             .unwrap();
         learned
-            .add(note("my sister's birthday is May 4"), &memory)
+            .add(note("my sister's birthday is May 4"), false, &memory)
             .unwrap();
-        learned.add(Lesson::CallMe("Sam".into()), &memory).unwrap();
+        learned
+            .add(Lesson::CallMe("Sam".into()), false, &memory)
+            .unwrap();
 
         let again = Learned::load(&memory);
         let recall = |q: &str| again.recall(q);
@@ -553,19 +1141,24 @@ mod tests {
         let (_dir, memory) = memory();
         let mut learned = Learned::load(&memory);
         learned
-            .add(note("my flight is on Friday"), &memory)
+            .add(note("my flight is on Friday"), false, &memory)
             .unwrap();
         let old = learned
-            .add(note("my flight is on Sunday"), &memory)
+            .add(note("my flight is on Sunday"), false, &memory)
             .unwrap();
-        assert_eq!(old, Some(note("my flight is on Friday")));
-        assert_eq!(learned.list().len(), 1);
+        assert_eq!(old, KeptAs::Changed("Your flight was on Friday.".into()));
         assert_eq!(
             learned.recall("when is my flight").unwrap(),
-            "Your flight is on Sunday."
+            learned
+                .current()
+                .next()
+                .unwrap()
+                .on_the_day(chrono::Local::now().date_naive())
         );
-        learned.add(note("I live in Oslo"), &memory).unwrap();
-        learned.add(note("I live in Bergen"), &memory).unwrap();
+        learned.add(note("I live in Oslo"), false, &memory).unwrap();
+        learned
+            .add(note("I live in Bergen"), false, &memory)
+            .unwrap();
         assert_eq!(
             learned.recall("where do I live").unwrap(),
             "You live in Bergen."
@@ -576,8 +1169,12 @@ mod tests {
     fn forgetting_is_real() {
         let (_dir, memory) = memory();
         let mut learned = Learned::load(&memory);
-        learned.add(note("my dog is called Rex"), &memory).unwrap();
-        learned.add(Lesson::CallMe("Sam".into()), &memory).unwrap();
+        learned
+            .add(note("my dog is called Rex"), false, &memory)
+            .unwrap();
+        learned
+            .add(Lesson::CallMe("Sam".into()), false, &memory)
+            .unwrap();
         assert_eq!(learned.forget("my dog", &memory).unwrap().len(), 1);
         assert_eq!(Learned::load(&memory).recall("what is my dog called"), None);
         learned.forget("", &memory).unwrap();
@@ -622,17 +1219,160 @@ mod tests {
         let mut learned = Learned::load(&memory);
         for i in 0..20 {
             learned
-                .add(note(&format!("fact number {i} here")), &memory)
+                .add(note(&format!("fact number {i} here")), false, &memory)
                 .unwrap();
         }
-        learned.add(note("my dog is called Rex"), &memory).unwrap();
+        learned
+            .add(note("my dog is called Rex"), false, &memory)
+            .unwrap();
         for i in 20..40 {
             learned
-                .add(note(&format!("fact number {i} here")), &memory)
+                .add(note(&format!("fact number {i} here")), false, &memory)
                 .unwrap();
         }
         let prompt = learned.for_prompt("what should I feed my dog");
         assert_eq!(prompt.lines().count(), 5);
         assert!(prompt.lines().next().unwrap().contains("Rex"));
+    }
+
+    #[test]
+    fn what_is_true_now_wins_over_what_sounds_alike() {
+        let (_dir, memory) = memory();
+        let mut learned = Learned::load(&memory);
+        let mut say = |text: &str| {
+            let lesson = learned.notice(text)?;
+            Some(learned.add(lesson, false, &memory).unwrap())
+        };
+        say("I work at Acme").unwrap();
+        assert_eq!(
+            say("I got a new job at Initech"),
+            Some(KeptAs::Changed("You used to work at Acme.".into()))
+        );
+        say("we decided on Rome for the trip").unwrap();
+        say("let's go with Lisbon for the trip instead").unwrap();
+        say("I live in Oslo").unwrap();
+        // None of these may become facts.
+        assert_eq!(say("if I worked at NASA I'd never shut up about it"), None);
+        assert_eq!(say("I live in Narnia lol"), None);
+        assert_eq!(say("Ana works at the bank"), None);
+        assert_eq!(say("I left early"), None);
+        // Someone else's, once they are known.
+        say("my sister's name is Ana").unwrap();
+        say("Ana works at Globex").unwrap();
+        assert_eq!(
+            say("I left Oslo"),
+            Some(KeptAs::Over("You used to live in Oslo.".into()))
+        );
+
+        let again = Learned::load(&memory);
+        let recall = |q: &str| again.recall(q);
+        assert_eq!(recall("where do I work?").unwrap(), "You work at Initech.");
+        assert_eq!(
+            recall("who is my employer").unwrap(),
+            "You work at Initech."
+        );
+        assert!(recall("where did I work before?")
+            .unwrap()
+            .starts_with("You used to work at Acme, until"));
+        assert!(recall("do I still work at Acme?")
+            .unwrap()
+            .starts_with("Not any more."));
+        assert_eq!(
+            recall("what's my plan for the trip").unwrap(),
+            "The plan for the trip is Lisbon."
+        );
+        assert_eq!(
+            recall("where do I live"),
+            Some(recall("do I still live in Oslo").unwrap())
+        );
+
+        let note = again
+            .overtaken("You: my commute to Acme is an hour")
+            .unwrap();
+        assert_eq!(note, "You work at Initech.");
+        assert_eq!(again.overtaken("You: Initech has good coffee"), None);
+        assert!(again
+            .for_prompt("where did I work")
+            .contains("No longer true: You used to work at Acme"));
+    }
+
+    #[test]
+    fn a_second_dog_is_asked_about() {
+        let (_dir, memory) = memory();
+        let mut learned = Learned::load(&memory);
+        learned
+            .add(note("my dog is called Rex"), false, &memory)
+            .unwrap();
+        let second = note("my dog is called Fido");
+        assert_eq!(
+            learned.unclear(&second),
+            Some(("Fido".into(), "dog".into()))
+        );
+        assert_eq!(learned.unclear(&note("no, my dog is called Fido")), None);
+        assert_eq!(learned.unclear(&note("my dog is called Rex")), None);
+        learned.add(second, true, &memory).unwrap();
+        assert_eq!(learned.list().len(), 2);
+    }
+
+    #[test]
+    fn an_old_answer_admits_its_age() {
+        let (_dir, memory) = memory();
+        let mut learned = Learned::load(&memory);
+        let long_ago = chrono::Local::now() - chrono::Duration::days(500);
+        learned
+            .add_at(note("I live in Oslo"), false, long_ago, &memory)
+            .unwrap();
+        learned
+            .add_at(note("my birthday is June 9"), false, long_ago, &memory)
+            .unwrap();
+        assert!(learned
+            .recall("where do I live")
+            .unwrap()
+            .ends_with("Still true?"));
+        assert_eq!(
+            learned.recall("when is my birthday").unwrap(),
+            "Your birthday is June 9."
+        );
+    }
+
+    #[test]
+    fn dates_are_noticed_when_they_come() {
+        let (_dir, memory) = memory();
+        let mut learned = Learned::load(&memory);
+        // A Wednesday.
+        let said = chrono::Local
+            .with_ymd_and_hms(2027, 4, 28, 12, 0, 0)
+            .unwrap();
+        for text in [
+            "my sister's birthday is May 4",
+            "my interview is on Friday",
+            "my exam is tomorrow",
+        ] {
+            learned.add_at(note(text), false, said, &memory).unwrap();
+        }
+        let day = |m, d| NaiveDate::from_ymd_opt(2027, m, d).unwrap();
+        for (when, expected) in [
+            (day(4, 29), Some("Your exam is today.")),
+            (day(4, 30), Some("Your interview is today.")),
+            (
+                day(5, 1),
+                Some("Your interview was yesterday. How did it go?"),
+            ),
+            (day(5, 2), None),
+            (day(5, 3), Some("Your sister's birthday is tomorrow.")),
+            (day(5, 4), Some("Your sister's birthday is today.")),
+        ] {
+            assert_eq!(learned.coming_up(when).as_deref(), expected, "{when}");
+        }
+        let next_year = NaiveDate::from_ymd_opt(2028, 5, 4).unwrap();
+        assert!(learned.coming_up(next_year).unwrap().contains("birthday"));
+        let exam = learned
+            .current()
+            .find(|k| k.lesson.describe().contains("exam"))
+            .unwrap();
+        assert_eq!(
+            exam.on_the_day(day(5, 20)),
+            "Your exam was on Thursday, April 29."
+        );
     }
 }
