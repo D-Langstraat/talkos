@@ -883,6 +883,67 @@ fn preference(said: &Said) -> Option<Intent> {
     ]) {
         return Some(Intent::WhatYouChanged);
     }
+    if said.is_any(&[
+        "show my open windows",
+        "show open windows",
+        "show my windows",
+        "show windows",
+        "open windows",
+        "what's open",
+        "what is open",
+        "what windows are open",
+        "which windows are open",
+        "what do i have open",
+        "list my windows",
+    ]) {
+        return Some(Intent::ShowWindows);
+    }
+    if let Some(what) = said.after_any(&[
+        "switch to",
+        "switch over to",
+        "go to the window",
+        "bring up",
+        "go back to",
+        "show",
+    ]) {
+        let what = what.without_article();
+        let window = what.low.first().is_some_and(|w| w == "window") && what.low.len() == 2;
+        if window || (!said.starts("show") && (1..=3).contains(&what.low.len())) {
+            return Some(Intent::ToWindow(what.text()));
+        }
+    }
+    if said.is_any(&[
+        "bare desktop",
+        "bare screen",
+        "clear the screen",
+        "clear my screen",
+        "clean desktop",
+        "minimal desktop",
+        "go minimal",
+        "hide everything",
+        "give me a bare desktop",
+        "give me a bare screen",
+        "make the desktop bare",
+        "turn on the bare desktop",
+    ]) {
+        return Some(Intent::BareDesktop(true));
+    }
+    if said.is_any(&[
+        "normal desktop",
+        "usual desktop",
+        "ubuntu desktop",
+        "give me the normal desktop",
+        "give me the normal desktop back",
+        "give me the usual desktop",
+        "give me my desktop back",
+        "bring back the desktop",
+        "bring back the normal desktop",
+        "bring my desktop back",
+        "go back to the normal desktop",
+        "turn off the bare desktop",
+    ]) {
+        return Some(Intent::BareDesktop(false));
+    }
     if let Some(what) = said.after_any(&["undo the", "undo my", "undo"]) {
         if let Some(name) = preferences::named(&what.low) {
             return Some(Intent::PutBack(PutBack::About(name)));

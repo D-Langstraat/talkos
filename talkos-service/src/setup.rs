@@ -45,6 +45,9 @@ const KEYS: &[(&str, &str)] = &[
 /// Ubuntu's dock and desktop icons. Not everyone has them.
 const EXTRAS: &[&str] = &["ubuntu-dock@ubuntu.com", "ding@rastersoft.com"];
 
+/// Our own GNOME extension: a bare screen, a corner clock and the Super key.
+const BARE: &str = "desktop@talkos";
+
 /// Settings to put back, so removing TalkOS leaves no trace.
 fn before_file() -> PathBuf {
     talkos_core::core::stores::at("desktop-before.json")
@@ -94,7 +97,11 @@ impl Setup<'_> {
         }
         if minimal {
             match self.minimal_look() {
-                Ok(()) => done.push("the screen is cleared down to what you need".to_string()),
+                Ok(true) => done.push("a bare screen, and the Super key opens TalkOS".to_string()),
+                Ok(false) => done.push(
+                    "a bare screen, and from your next login the Super key opens TalkOS"
+                        .to_string(),
+                ),
                 Err(e) => failed.push(e),
             }
         }
@@ -124,7 +131,9 @@ impl Setup<'_> {
         std::fs::write(&file, text).map_err(|e| e.to_string())
     }
 
-    fn minimal_look(&self) -> Result<(), String> {
+    /// Clear the screen. Returns whether all of it works right away: GNOME
+    /// finds a newly installed extension at the next login.
+    pub fn minimal_look(&self) -> Result<bool, String> {
         self.save_before(LOOK.iter().map(|(schema, key, _)| (*schema, *key)))?;
         for (schema, key, value) in LOOK {
             self.run(&format!("gsettings set {schema} {key} {}", quote(value)))?;
@@ -133,12 +142,40 @@ impl Setup<'_> {
             // Missing on a plain GNOME, which is fine.
             let _ = self.run(&format!("gnome-extensions disable {extra}"));
         }
+        if self.run(&format!("gnome-extensions enable {BARE}")).is_ok() {
+            return Ok(true);
+        }
+        self.run(&format!(
+            "list=$(gsettings get org.gnome.shell enabled-extensions); \
+             case \"$list\" in *{BARE}*) ;; \
+             '@as []'|'[]') gsettings set org.gnome.shell enabled-extensions \"['{BARE}']\" ;; \
+             *) gsettings set org.gnome.shell enabled-extensions \"${{list%]}}, '{BARE}']\" ;; esac"
+        ))?;
+        Ok(false)
+    }
+
+    /// The desktop as it was before the bare screen. The quick key stays.
+    pub fn usual_look(&self) -> Result<(), String> {
+        let _ = self.run(&format!("gnome-extensions disable {BARE}"));
+        let before: BTreeMap<String, String> = std::fs::read_to_string(before_file())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        for (schema, key, _) in LOOK {
+            if let Some(value) = before.get(&format!("{schema} {key}")) {
+                self.run(&format!("gsettings set {schema} {key} {}", quote(value)))?;
+            }
+        }
+        for extra in EXTRAS {
+            let _ = self.run(&format!("gnome-extensions enable {extra}"));
+        }
         Ok(())
     }
 
     /// Put the desktop back the way it was.
     pub fn remove(&self) -> Result<(), String> {
         let _ = self.run("systemctl --user disable --now talkosd");
+        let _ = self.run(&format!("gnome-extensions disable {BARE}"));
         remove_shell_hook(&paths::home_dir().join(".bashrc")).map_err(|e| e.to_string())?;
         for command in Gnome.remove_hotkey_commands() {
             self.run(&command)?;

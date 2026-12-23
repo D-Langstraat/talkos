@@ -26,6 +26,11 @@ pub enum Intent {
     System(SystemAction),
     /// A setting, changed by asking: "make the text bigger".
     Change(Ask),
+    ShowWindows,
+    /// Bring an open window to the front.
+    ToWindow(String),
+    /// Nothing on the screen but a clock, or the usual desktop.
+    BareDesktop(bool),
     /// Settings back to how they were.
     PutBack(PutBack),
     /// "What settings did you change?"

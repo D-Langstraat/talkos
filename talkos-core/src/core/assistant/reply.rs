@@ -62,6 +62,14 @@ impl Reply {
     }
 
     /// A question that a yes or a no settles.
+    /// A question that takes an answer in words.
+    pub fn ask_back(text: impl Into<String>) -> Self {
+        Self {
+            asks: true,
+            ..Self::say(text)
+        }
+    }
+
     pub fn ask(text: impl Into<String>, yes: &str) -> Self {
         Self {
             asks: true,

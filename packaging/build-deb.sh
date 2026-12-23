@@ -27,6 +27,12 @@ done
 install -D -m 755 packaging/askpass.sh "$stage/usr/lib/talkos/askpass"
 install -D -m 644 packaging/talkosd.service "$stage/usr/lib/systemd/user/talkosd.service"
 install -D -m 644 packaging/talkos.desktop "$stage/usr/share/applications/talkos.desktop"
+extension="usr/share/gnome-shell/extensions/desktop@talkos"
+for file in extension.js metadata.json stylesheet.css; do
+    install -D -m 644 "packaging/desktop@talkos/$file" "$stage/$extension/$file"
+done
+install -D -m 644 packaging/desktop@talkos/schemas/org.talkos.desktop.gschema.xml \
+    "$stage/usr/share/glib-2.0/schemas/org.talkos.desktop.gschema.xml"
 install -D -m 644 packaging/copyright "$stage/usr/share/doc/talkos/copyright"
 
 # TalkOS can read its own code to explain itself and to propose changes.

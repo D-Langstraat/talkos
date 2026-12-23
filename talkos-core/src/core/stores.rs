@@ -63,6 +63,11 @@ pub const STORES: &[Store] = &[
         part: Part::Changes,
     },
     Store {
+        name: "setups.json",
+        holds: "apps and files you open together, like for work",
+        part: Part::Chats,
+    },
+    Store {
         name: "undo.json",
         holds: "what I changed for you, and how to put it back",
         part: Part::Changes,

@@ -12,6 +12,7 @@ pub mod learned;
 pub mod recipes;
 pub mod reply;
 pub mod self_repair;
+pub mod setups;
 pub mod speech;
 pub mod teach;
 pub mod understand;

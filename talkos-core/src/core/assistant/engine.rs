@@ -22,6 +22,7 @@ use super::gate::{Gate, Personal};
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::learned::{Care, KeptAs, Learned, Lesson};
 use super::reply::{Progress, Reply};
+use super::setups::{self, Item, Setups, Thing, Wish};
 use super::speech::{self, Speaker};
 use super::teach;
 use super::understand::understand;
@@ -77,6 +78,8 @@ pub struct Parts {
     pub journal: Journal,
     /// What was changed, and how to put it back.
     pub undo: UndoLog,
+    /// What opens together.
+    pub setups: Setups,
     pub gate: Gate,
     pub files: Option<FileIndex>,
     pub embedder: Option<Arc<dyn Embedder>>,
@@ -119,6 +122,8 @@ pub(super) enum Pending {
     SelfChange(super::self_repair::Proposal),
     UndoSelfChange,
     PutBack,
+    /// What belongs to this setup?
+    Setup(String),
     ForgetEverything,
     Nuke,
     Learn(Lesson),
@@ -312,6 +317,11 @@ impl Assistant {
     fn answer(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
         if let Some(pending) = session.pending.take() {
             match confirmation(text) {
+                None if matches!(pending, Pending::Setup(_)) => {
+                    if let Pending::Setup(name) = pending {
+                        return self.setup(session, &name, Wish::Is(setups::split_list(text)));
+                    }
+                }
                 Some(answer) => return self.settle(session, pending, answer, progress),
                 // Anything else is a new request, and the old one is dropped.
                 None => self.log("INFO", "pending request dropped"),
@@ -322,6 +332,12 @@ impl Assistant {
         if let Some(picked) = pick(text, &session.choices) {
             session.choices.clear();
             return self.answer(session, &picked, progress);
+        }
+        if let Some((name, wish)) = setups::understand(text) {
+            let known = self.parts.setups.all().contains_key(&name);
+            if known || !matches!(wish, Wish::Open { sure: false } | Wish::Show) {
+                return self.setup(session, &name, wish);
+            }
         }
         let intent = understand(text);
         // Something they told me beats a search: "where did I put the spare
@@ -362,6 +378,13 @@ impl Assistant {
             Intent::SearchChats(topic) => self.search_chats(session, &topic),
             Intent::System(action) => self.switch(&action),
             Intent::Change(ask) => self.change_setting(&ask),
+            Intent::ShowWindows => self.show_windows(),
+            Intent::ToWindow(said) => match self.switch_window(&said) {
+                Some(reply) => reply,
+                // Not open yet, so opening it is what was meant.
+                None => self.open(&said),
+            },
+            Intent::BareDesktop(on) => self.bare_desktop(on),
             Intent::PutBack(what) => self.put_back(session, &what),
             Intent::WhatYouChanged => self.what_i_changed(),
             Intent::Power(action) => self.power(session, action),
@@ -506,6 +529,10 @@ impl Assistant {
             Pending::SelfChange(proposal) => self.apply_self_change(proposal, progress),
             Pending::UndoSelfChange => self.do_undo_self_change(progress),
             Pending::PutBack => self.do_put_back(1, None),
+            Pending::Setup(name) => {
+                session.pending = Some(Pending::Setup(name));
+                Reply::ask_back("Which ones? Name them with commas in between.")
+            }
             Pending::ForgetEverything => self.forget_matching(""),
             Pending::Nuke if answer != Confirmation::Firm => {
                 session.pending = Some(Pending::Nuke);
@@ -1198,6 +1225,237 @@ impl Assistant {
         Reply::sorry(missing).choice("What went wrong?", "what went wrong")
     }
 
+    // -- setups ------------------------------------------------------------
+
+    fn setup(&mut self, session: &mut Session, name: &str, wish: Wish) -> Reply {
+        let mut all = self.parts.setups.all();
+        let known = all.contains_key(name);
+        let mut missing = Vec::new();
+        let said = match wish {
+            Wish::Open { .. } => {
+                return match all.get(name) {
+                    Some(items) => self.open_setup(name, &items.clone()),
+                    None => {
+                        session.pending = Some(Pending::Setup(name.to_string()));
+                        Reply::ask_back(format!(
+                            "I don't know what you need for {name} yet. Which apps, files or sites should I open?"
+                        ))
+                    }
+                }
+            }
+            Wish::Show => {
+                return match all.get(name) {
+                    Some(items) => Reply::say(format!("For {name}: {}.", names(items)))
+                        .choice("Open them", format!("open my {name} apps")),
+                    None => Reply::say(format!("I don't have a {name} setup.")),
+                }
+            }
+            Wish::Forget => {
+                if all.remove(name).is_none() {
+                    return Reply::say(format!("I don't have a {name} setup."));
+                }
+                format!("I forgot your {name} setup.")
+            }
+            Wish::Remove(things) => {
+                let Some(items) = all.get_mut(name) else {
+                    return Reply::say(format!("I don't have a {name} setup."));
+                };
+                let before = items.len();
+                items.retain(|item| {
+                    !things
+                        .iter()
+                        .any(|thing| item.name.to_lowercase().contains(&thing.to_lowercase()))
+                });
+                if items.len() == before {
+                    return Reply::say(format!("That isn't in it. For {name}: {}.", names(items)));
+                }
+                format!("Done. For {name}: {}.", names(items))
+            }
+            Wish::Is(things) | Wish::Add(things) if things.is_empty() => {
+                return Reply::sorry("I didn't catch which ones.");
+            }
+            Wish::Is(things) => {
+                let mut items = Vec::new();
+                for thing in things {
+                    match self.find_thing(&thing) {
+                        Some(item) if !items.contains(&item) => items.push(item),
+                        Some(_) => {}
+                        None => missing.push(thing),
+                    }
+                }
+                if items.is_empty() {
+                    return Reply::sorry(format!(
+                        "I can't find {} on this computer, so there's nothing to keep.",
+                        missing.join(" or ")
+                    ));
+                }
+                let said = format!("Got it. For {name}: {}.", names(&items));
+                all.insert(name.to_string(), items);
+                said
+            }
+            Wish::Add(things) => {
+                let mut items = all.remove(name).unwrap_or_default();
+                for thing in things {
+                    match self.find_thing(&thing) {
+                        Some(item) if !items.contains(&item) => items.push(item),
+                        Some(_) => {}
+                        None => missing.push(thing),
+                    }
+                }
+                let said = format!("For {name}: {}.", names(&items));
+                if !items.is_empty() {
+                    all.insert(name.to_string(), items);
+                }
+                said
+            }
+        };
+        if let Err(e) = self.parts.setups.save(&all) {
+            return Reply::sorry(format!("I couldn't save that: {e}."));
+        }
+        let mut reply = Reply::say(said);
+        if !missing.is_empty() {
+            reply.text.push_str(&format!(
+                " I can't find {} on this computer, so I left that out.",
+                missing.join(" or ")
+            ));
+        }
+        if all.contains_key(name) {
+            if !known {
+                let example = match name {
+                    "work" => "it's time for work".to_string(),
+                    _ => format!("set me up for {name}"),
+                };
+                reply
+                    .text
+                    .push_str(&format!(" Say {example} and I'll open all of it."));
+            }
+            reply = reply.choice("Open them now", format!("open my {name} apps"));
+        }
+        reply
+    }
+
+    fn open_setup(&mut self, name: &str, items: &[Item]) -> Reply {
+        let installed = (self.parts.apps)();
+        let open = self.windows();
+        let mut failed = Vec::new();
+        for item in items {
+            // Something that is already open only needs to come forward.
+            if let (Thing::App(_), Some(window)) = (
+                &item.thing,
+                open.iter().find(|window| window.app == item.name),
+            ) {
+                self.run_quietly(&show_window(window.id));
+                continue;
+            }
+            let command = match &item.thing {
+                Thing::App(id) => match installed.iter().find(|app| app.id == *id) {
+                    Some(app) => apps::launch_command(app),
+                    None => {
+                        failed.push(format!("{} isn't installed any more", item.name));
+                        continue;
+                    }
+                },
+                Thing::Path(path) if !path.exists() => {
+                    failed.push(format!("{} is gone", item.name));
+                    continue;
+                }
+                Thing::Path(path) => apps::open_command(&path.to_string_lossy()),
+                Thing::Site(address) => apps::open_command(address),
+            };
+            if !self.run_quietly(&command).success() {
+                failed.push(format!("{} didn't open", item.name));
+            }
+        }
+        if failed.is_empty() {
+            return Reply::say(format!("Opening {}. Have a good one.", names(items)))
+                .stepping_aside();
+        }
+        Reply::sorry(format!(
+            "Your {name} setup is open, but {}.",
+            failed.join(", and ")
+        ))
+    }
+
+    /// What someone means by a word in a list: an app, a place or a site.
+    fn find_thing(&self, said: &str) -> Option<Item> {
+        if let Some(address) = web_address(said) {
+            return Some(Item {
+                name: said.to_string(),
+                thing: Thing::Site(address),
+            });
+        }
+        let lower = said.to_lowercase();
+        let named = self.learned.app_for(&lower).unwrap_or(said).to_string();
+        let app = match apps::find(&(self.parts.apps)(), &named) {
+            Found::One(app) => Some(app),
+            // Any of them is what the user calls it. The first fits best.
+            Found::Several(options) => options.into_iter().next(),
+            Found::Nothing => None,
+        };
+        let place = lower.trim_end_matches(" folder");
+        if place != lower || app.is_none() {
+            let path = self
+                .known_folder(place)
+                .or_else(|| Some(self.parts.home.join(paths::expand_home(said))))
+                .filter(|path| path.exists());
+            if let Some(path) = path {
+                return Some(Item {
+                    name: paths::friendly(&path),
+                    thing: Thing::Path(path),
+                });
+            }
+        }
+        app.map(|app| Item {
+            name: app.name,
+            thing: Thing::App(app.id),
+        })
+    }
+
+    // -- windows ------------------------------------------------------------
+
+    /// Open windows, the last used first. Empty when the desktop won't say.
+    fn windows(&self) -> Vec<Window> {
+        if !self.parts.desktop.has_preferences() {
+            return Vec::new();
+        }
+        let outcome = self.run_quietly(&format!("{DESKTOP_CALL}.Windows"));
+        if !outcome.success() {
+            return Vec::new();
+        }
+        read_windows(&outcome.stdout)
+    }
+
+    fn show_windows(&mut self) -> Reply {
+        let open = self.windows();
+        if open.is_empty() {
+            return Reply::say("I see no open windows.");
+        }
+        let mut reply = Reply::say("Which one?");
+        for window in open.iter().take(9) {
+            let label = match window.title.contains(&window.app) {
+                true => shorten(&window.title, 60),
+                false => shorten(&format!("{}: {}", window.app, window.title), 60),
+            };
+            reply = reply.choice(label, format!("show window {}", window.id));
+        }
+        reply
+    }
+
+    fn switch_window(&mut self, said: &str) -> Option<Reply> {
+        let open = self.windows();
+        let lower = said.to_lowercase();
+        let window = open
+            .iter()
+            .find(|w| lower == format!("window {}", w.id))
+            .or_else(|| open.iter().find(|w| w.app.to_lowercase().contains(&lower)))
+            .or_else(|| {
+                open.iter()
+                    .find(|w| w.title.to_lowercase().contains(&lower))
+            })?;
+        let shown = self.run_quietly(&show_window(window.id)).success();
+        shown.then(|| Reply::say(format!("Here's {}.", window.app)).stepping_aside())
+    }
+
     // -- settings ---------------------------------------------------------
 
     fn hand(&self) -> Hand<'_> {
@@ -1271,6 +1529,25 @@ impl Assistant {
                 ))
             }
         }
+    }
+
+    fn bare_desktop(&mut self, on: bool) -> Reply {
+        let command = |on: bool| format!("talkos --bare {}", if on { "on" } else { "off" });
+        let outcome = self.run_quietly(&command(on));
+        if !outcome.success() {
+            return Reply::sorry("The desktop didn't change.").details(outcome.stderr);
+        }
+        let (says, about) = match on {
+            true => (
+                outcome.stdout.trim().to_string(),
+                "the bare desktop".to_string(),
+            ),
+            false => (
+                "Your usual desktop is back.".to_string(),
+                "the usual desktop".to_string(),
+            ),
+        };
+        self.remember_change(&says, about, Vec::new(), vec![command(!on)])
     }
 
     fn put_back(&mut self, session: &mut Session, what: &PutBack) -> Reply {
@@ -2809,6 +3086,67 @@ fn back_again(from: &Path, to: &Path) -> String {
     )
 }
 
+const DESKTOP_CALL: &str = "gdbus call --session --timeout 2 --dest org.talkos.Desktop \
+                            --object-path /org/talkos/Desktop --method org.talkos.Desktop";
+
+#[derive(Debug, Clone, PartialEq)]
+struct Window {
+    id: u64,
+    app: String,
+    title: String,
+}
+
+fn show_window(id: u64) -> String {
+    format!("{DESKTOP_CALL}.Activate {id}")
+}
+
+/// Read `([(uint64 7, 'Files', 'Home'), (9, "it's", 'x')],)`.
+fn read_windows(text: &str) -> Vec<Window> {
+    let mut words: Vec<String> = Vec::new();
+    // The type stands in front of the first number, as in "uint64 7".
+    let text = text.replace("uint64 ", "");
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' | '"' => {
+                let mut word = String::from("=");
+                while let Some(next) = chars.next() {
+                    match next {
+                        '\\' => word.extend(chars.next()),
+                        end if end == c => break,
+                        other => word.push(other),
+                    }
+                }
+                words.push(word);
+            }
+            c if c.is_ascii_digit() => match words.last_mut() {
+                Some(number) if number.starts_with('#') => number.push(c),
+                _ => words.push(format!("#{c}")),
+            },
+            _ => {}
+        }
+    }
+    words
+        .chunks_exact(3)
+        .filter_map(|three| {
+            Some(Window {
+                id: three[0].strip_prefix('#')?.parse().ok()?,
+                app: three[1].strip_prefix('=')?.to_string(),
+                title: three[2].strip_prefix('=')?.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// "Firefox, Files and Terminal"
+fn names(items: &[Item]) -> String {
+    let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
+    match names.as_slice() {
+        [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.join(""),
+    }
+}
+
 fn calculate(expression: &str) -> Reply {
     match meval::eval_str(expression) {
         Ok(value) if value.is_finite() => {
@@ -2929,4 +3267,19 @@ fn indent(text: &str) -> String {
         .collect::<String>()
         .trim_end()
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_windows_the_desktop_lists() {
+        let text = r#"([(uint64 64, 'Files', 'Home'), (9, 'Text Editor', "it's \"x\" (1).txt"), (12, '', '')],)"#;
+        let windows = read_windows(text);
+        assert_eq!(windows.len(), 3);
+        assert_eq!((windows[0].id, windows[0].app.as_str()), (64, "Files"));
+        assert_eq!(windows[1].title, r#"it's "x" (1).txt"#);
+        assert!(read_windows("(@a(tss) [],)").is_empty());
+    }
 }

@@ -21,6 +21,7 @@ const USAGE: &str = "\
 talkos                  talk to your computer
 talkos <what you want>  say one thing, like: talkos open my downloads
 talkos --setup          bind the quick key (add --minimal for the clean screen)
+talkos --bare on|off    a bare screen with a clock, or your usual desktop
 talkos --remove         put the desktop back the way it was
 talkos --check          see what is working
 talkos --fresh          forget this computer's chats, facts and logs
@@ -44,10 +45,15 @@ fn main() {
             Ok(())
         }
         ["--setup", rest @ ..] => setup(rest.contains(&"--minimal")),
-        ["--remove"] => Setup {
-            runner: &BashRunner,
-        }
-        .remove(),
+        ["--bare", "on"] => desktop().minimal_look().map(|now| {
+            if now {
+                println!("Bare screen. Tap Super to talk to me.");
+            } else {
+                println!("Bare screen. From your next login, a tap of Super opens me.");
+            }
+        }),
+        ["--bare", "off"] => desktop().usual_look(),
+        ["--remove"] => desktop().remove(),
         ["--check"] => check(),
         ["--fresh", rest @ ..] => fresh(rest.contains(&"--yes")),
         ["--terminal"] => std::process::exit(terminal::run(&paths::socket_path())),
@@ -68,6 +74,12 @@ fn main() {
     if let Err(e) = result {
         eprintln!("{e}");
         std::process::exit(1);
+    }
+}
+
+fn desktop() -> Setup<'static> {
+    Setup {
+        runner: &BashRunner,
     }
 }
 

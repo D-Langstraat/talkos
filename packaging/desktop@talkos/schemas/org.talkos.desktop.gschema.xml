@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <enum id="org.talkos.desktop.Corner">
+    <value nick="top-left" value="0"/>
+    <value nick="top-right" value="1"/>
+    <value nick="bottom-left" value="2"/>
+    <value nick="bottom-right" value="3"/>
+  </enum>
+  <schema id="org.talkos.desktop" path="/org/talkos/desktop/">
+    <key name="super-key" type="b">
+      <default>true</default>
+      <summary>A tap of the Super key opens TalkOS</summary>
+    </key>
+    <key name="hide-top-bar" type="b">
+      <default>true</default>
+      <summary>Hide the top bar</summary>
+    </key>
+    <key name="show-clock" type="b">
+      <default>true</default>
+      <summary>Show a small clock in a corner</summary>
+    </key>
+    <key name="clock-corner" enum="org.talkos.desktop.Corner">
+      <default>'top-right'</default>
+      <summary>Where the clock is</summary>
+    </key>
+  </schema>
+</schemalist>

@@ -12,6 +12,7 @@ use std::time::Duration;
 use talkos_core::core::ai_router::{LlmClient, LlmError, LlmRequest, LlmResponse};
 use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::gate::{CloudModel, Gate, Permit};
+use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::{Assistant, Parts, Reply, Session};
 use talkos_core::core::desktop::apps::App;
 use talkos_core::core::desktop::gnome::Gnome;
@@ -31,6 +32,8 @@ struct CarefulRunner {
     pretended: Mutex<Vec<String>>,
     /// The desktop's settings, as "schema key" and value.
     settings: Mutex<HashMap<String, String>>,
+    /// What the desktop would say about open windows.
+    windows: Mutex<String>,
 }
 
 impl CarefulRunner {
@@ -66,6 +69,13 @@ impl Runner for CarefulRunner {
             return BashRunner.run(command, cwd, timeout);
         }
         self.pretended.lock().unwrap().push(command.to_string());
+        if command.ends_with("org.talkos.Desktop.Windows") {
+            return Outcome {
+                exit_code: Some(0),
+                stdout: self.windows.lock().unwrap().clone(),
+                ..Outcome::default()
+            };
+        }
         if first == "gsettings" {
             return self.gsettings(command);
         }
@@ -162,6 +172,7 @@ fn setup(answers: &[&str]) -> Setup {
         home: home.clone(),
         pretended: Mutex::default(),
         settings: Mutex::default(),
+        windows: Mutex::default(),
     });
     let model = Arc::new(Model {
         answers: Mutex::new(answers.iter().map(|a| a.to_string()).collect()),
@@ -212,6 +223,7 @@ fn start(
         memory: MemoryCache::new().unwrap(),
         journal: Journal::default(),
         undo: UndoLog::at(home.join("undo.json")),
+        setups: Setups::at(home.join("setups.json")),
         gate: Gate::default(),
         files: FileIndex::open_default().ok(),
         embedder: None,
@@ -904,4 +916,70 @@ fn undo_is_honest_about_commands() {
     );
     s.say("no");
     assert!(s.home.join("Downloads/plan.txt").exists());
+}
+
+#[test]
+fn time_for_work_opens_everything_at_once() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("Documents/budget")).unwrap();
+    let reply = s.say("it's time for work");
+    assert!(reply.asks && reply.text.contains("don't know"), "{reply:?}");
+    let reply = s.say("firefox, VS Code, ~/Documents/budget, github.com and photoshop");
+    assert!(reply.ok, "{reply:?}");
+    assert!(reply.text.contains("Firefox, VS Code"), "{}", reply.text);
+    assert!(
+        reply.text.contains("can't find photoshop"),
+        "{}",
+        reply.text
+    );
+    // The file says what the things are, not how to run them.
+    let kept = std::fs::read_to_string(s.home.join("setups.json")).unwrap();
+    assert!(kept.contains("\"app\": \"firefox\"") && !kept.contains("gio"));
+
+    s.restart();
+    // Firefox is open already, so it only comes forward.
+    *s.runner.windows.lock().unwrap() = "([(uint64 7, 'Firefox', 'News')],)".into();
+    let before = s.pretended().len();
+    let reply = s.say("time for work");
+    assert!(reply.ok && reply.step_aside, "{reply:?}");
+    let ran = s.pretended()[before..].join("\n");
+    assert!(
+        ran.contains("Activate 7") && !ran.contains("firefox.desktop"),
+        "{ran}"
+    );
+    assert!(ran.contains("code_code.desktop") && ran.contains("Documents/budget"));
+    assert!(ran.contains("https://github.com"));
+    assert_eq!(s.questions_to_the_model(), 0);
+
+    s.say("add spotify to my work apps");
+    s.say("remove github.com from my work apps");
+    let reply = s.say("what are my work apps?");
+    assert!(
+        reply.text.contains("Spotify") && !reply.text.contains("github"),
+        "{reply:?}"
+    );
+    s.say("forget my work setup");
+    assert!(s.say("time for work").text.contains("don't know"));
+    s.say("no");
+
+    // Without a setup of that name it is ordinary talk.
+    let before = s.pretended().len();
+    s.say("time for lunch");
+    assert_eq!(s.pretended().len(), before);
+}
+
+#[test]
+fn finds_and_switches_to_open_windows() {
+    let mut s = setup(&[]);
+    *s.runner.windows.lock().unwrap() =
+        "([(uint64 7, 'Firefox', 'News'), (9, 'Files', 'Downloads')],)".into();
+    let reply = s.say("show my open windows");
+    assert_eq!(reply.choices.len(), 2);
+    let reply = s.say("2");
+    assert_eq!(reply.text, "Here's Files.");
+    assert!(s.pretended().last().unwrap().ends_with("Activate 9"));
+    s.say("switch to firefox");
+    assert!(s.pretended().last().unwrap().ends_with("Activate 7"));
+    // Not open: opening it is what was meant.
+    assert_eq!(s.say("switch to spotify").text, "Opening Spotify.");
 }

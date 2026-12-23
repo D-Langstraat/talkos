@@ -65,6 +65,8 @@ const INTERFACE: &str = "org.gnome.desktop.interface";
 const MOUSE: &str = "org.gnome.desktop.peripherals.mouse";
 const TOUCHPAD: &str = "org.gnome.desktop.peripherals.touchpad";
 const DOCK: &str = "org.gnome.shell.extensions.dash-to-dock";
+/// The bare desktop's own settings, from the extension in packaging/.
+const BARE: &str = "org.talkos.desktop";
 const HELPERS: &str = "org.gnome.desktop.a11y.applications";
 
 const SETTINGS: &[Setting] = &[
@@ -219,6 +221,35 @@ const SETTINGS: &[Setting] = &[
         kind: Kind::Switch("false", "true"),
     },
     Setting {
+        name: "top bar",
+        said: &["top bar", "top panel", "menu bar"],
+        places: &[(BARE, "hide-top-bar")],
+        kind: Kind::Switch("false", "true"),
+    },
+    Setting {
+        name: "corner clock",
+        said: &["corner clock", "clock in the corner"],
+        places: &[(BARE, "show-clock")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "place of the clock",
+        said: &["clock corner", "place of the clock"],
+        places: &[(BARE, "clock-corner")],
+        kind: Kind::Choice(&[
+            ("top-left", "'top-left'"),
+            ("top-right", "'top-right'"),
+            ("bottom-left", "'bottom-left'"),
+            ("bottom-right", "'bottom-right'"),
+        ]),
+    },
+    Setting {
+        name: "super key",
+        said: &["super key", "windows key", "win key"],
+        places: &[(BARE, "super-key")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
         name: "screen timeout",
         said: &["screen timeout", "screen off"],
         places: &[("org.gnome.desktop.session", "idle-delay")],
@@ -291,6 +322,9 @@ const SAYINGS: &[(&str, &str, To)] = &[
     ("hide the dock", "dock hiding", To::On),
     ("show the dock", "dock hiding", To::Off),
     ("always show the dock", "dock hiding", To::Off),
+    ("show the clock", "corner clock", To::On),
+    ("hide the clock", "corner clock", To::Off),
+    ("i want a clock", "corner clock", To::On),
 ];
 
 /// Ways to say that the screen should stay on.
@@ -383,6 +417,9 @@ pub fn understand(words: &[String]) -> Option<Ask> {
             to,
         })
     };
+    if let Some(corner) = clock_corner(words) {
+        return ask("place of the clock", To::Exactly(corner));
+    }
     if let Some((_, setting, to)) = SAYINGS.iter().find(|(saying, ..)| *saying == text) {
         return ask(setting, to.clone());
     }
@@ -537,6 +574,29 @@ pub fn from_model(target: &str) -> Option<Ask> {
 pub fn names() -> String {
     let names: Vec<&str> = SETTINGS.iter().map(|s| s.name).collect();
     names.join(", ")
+}
+
+/// "put the clock in the bottom left corner"
+fn clock_corner(words: &[String]) -> Option<String> {
+    let has = |word: &str| words.iter().any(|w| w == word);
+    let one = |a: &'static str, b: &'static str| match (has(a), has(b)) {
+        (true, false) => Some(a),
+        (false, true) => Some(b),
+        _ => None,
+    };
+    let known = ["corner", "top", "bottom", "left", "right"];
+    let fits = words
+        .iter()
+        .all(|w| known.contains(&w.as_str()) || w == "clock" || FILLER.contains(&w.as_str()));
+    (has("clock") && fits)
+        .then(|| {
+            Some(format!(
+                "{}-{}",
+                one("top", "bottom")?,
+                one("left", "right")?
+            ))
+        })
+        .flatten()
 }
 
 /// "turn off the screen after 10 minutes", in minutes.
@@ -868,6 +928,12 @@ fn say(setting: &Setting, value: &str) -> String {
         ("screen timeout", time) => format!("The screen turns off after {time} now."),
         ("clock", _) if value.starts_with("24") => "The clock counts to 24 now.".into(),
         ("clock", _) => "The clock counts to 12 now.".into(),
+        ("place of the clock", corner) => {
+            format!(
+                "The clock is in the {} corner now.",
+                corner.replace('-', " ")
+            )
+        }
         ("dock", side) => format!("The dock is at the {side} now."),
         (name @ ("animations" | "event sounds" | "seconds on the clock"), value) => {
             format!("{} are {value} now.", capital(name))
@@ -1018,6 +1084,13 @@ mod tests {
             ),
             ("move the dock to the bottom", "dock", exactly("bottom")),
             ("hide the dock", "dock hiding", To::On),
+            (
+                "put the clock in the bottom left corner",
+                "place of the clock",
+                exactly("bottom-left"),
+            ),
+            ("hide the clock", "corner clock", To::Off),
+            ("show the top bar", "top bar", To::On),
             ("keep the screen on", "screen timeout", exactly("0")),
             (
                 "turn off the screen after 10 minutes",
