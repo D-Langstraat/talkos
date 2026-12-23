@@ -13,7 +13,7 @@ mkdir -p ~/Documents && echo "Book the room. Bring the laptop." > ~/Documents/no
 
 ## The script
 
-1. **One key.** On the bare screen, press the Super key and type `open files`. The window steps aside and the file manager is there. (Without the bare screen it is Super+Space.)
+1. **One key.** On the bare screen, press the Super key. The first time, Paco says who he is and asks what to call you, so give a name. Then type `open files`. The window steps aside and the file manager is there. (Without the bare screen it is Super+Space.)
 
 2. **It understands you, you don't learn its syntax.** Super again: `whats taking up space`, then `make everything dark`, then `undo`.
 

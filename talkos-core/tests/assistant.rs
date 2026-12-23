@@ -1491,3 +1491,22 @@ fn putting_a_file_in_a_folder_never_renames_it() {
     s.say("put a.txt in the taxes folder");
     assert!(s.home.join("Documents/taxes/a.txt").exists());
 }
+
+#[test]
+fn the_first_time_paco_asks_for_a_name_and_only_then() {
+    let mut s = setup(&[]);
+    assert!(s.assistant.greeting().contains("What should I call you?"));
+    let reply = s.say("sam");
+    assert!(reply.text.contains("Nice to meet you, Sam"), "{reply:?}");
+    assert!(!s.assistant.greeting().contains("What should I call you?"));
+    // After a restart it is still not the first time.
+    s.restart();
+    assert!(!s.assistant.greeting().contains("What should I call you?"));
+
+    drop(s);
+    // Someone who starts with a request gets it, and is not called Files.
+    let mut s = setup(&[]);
+    let reply = s.say("2 + 2");
+    assert_eq!(reply.text, "4");
+    assert!(!s.say("sam").text.contains("Nice to meet you"));
+}

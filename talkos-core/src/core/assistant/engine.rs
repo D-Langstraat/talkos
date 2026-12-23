@@ -189,6 +189,8 @@ pub struct Assistant {
     pub(super) brain: Brain,
     pub(super) learned: Learned,
     pub(super) turns: Vec<Turn>,
+    /// The words being answered are the first ones ever said here.
+    first_words: bool,
     pub(super) conversation: Option<i64>,
     canon: CanonResolver,
     characters: CharacterRegistry,
@@ -210,6 +212,7 @@ impl Assistant {
             settings,
             parts,
             turns: Vec::new(),
+            first_words: false,
             canon: CanonResolver::new(),
             characters: CharacterRegistry::new(),
             search: SemanticSearchService::new(),
@@ -245,6 +248,11 @@ impl Assistant {
     /// A short hello. Picking up where things were left beats any other line,
     /// so that is tried first; then Paco has something to say about the hour.
     pub fn greeting(&self) -> String {
+        if self.is_new_here() {
+            return "I'm Paco. Say what you want in plain words, and I'll do it. \
+                    What should I call you?"
+                .to_string();
+        }
         let name = self.learned.name();
         let hey = name.map_or(String::new(), |name| format!("Hey {name}. "));
         let now = chrono::Local::now();
@@ -264,6 +272,54 @@ impl Assistant {
             .unwrap_or_else(|| format!("{hey}What do you need?"))
     }
 
+    /// Nobody has said anything here yet.
+    fn is_new_here(&self) -> bool {
+        self.turns.is_empty()
+            && self.learned.is_empty()
+            && self
+                .parts
+                .memory
+                .conversations_with_messages_after(0)
+                .is_ok_and(|all| all.is_empty())
+    }
+
+    /// The answer to "what should I call you?", which is only asked once.
+    fn first_name(&self, text: &str) -> Option<String> {
+        let said = text.trim().trim_end_matches(['.', '!']);
+        let low = said.to_lowercase();
+        let start = ["i'm ", "i am ", "it's ", "just "]
+            .iter()
+            .find(|start| low.starts_with(**start))
+            .map_or(0, |start| start.len());
+        let name = said.get(start..)?.trim();
+        let plain = name.chars().count() <= 24
+            && (1..=2).contains(&name.split_whitespace().count())
+            && name
+                .chars()
+                .all(|c| c.is_alphabetic() || c == ' ' || c == '-' || c == '\'');
+        let other = [
+            "test", "testing", "nothing", "none", "skip", "later", "maybe", "why", "what", "who",
+            "ok", "okay", "cool", "nice", "here", "ready", "fine", "good", "lost", "new here",
+        ];
+        let means_more = understand(name).is_some()
+            || everyday::understand(name).is_some()
+            || other.contains(&name.to_lowercase().as_str())
+            || crate::core::desktop::gnome::settings_page(&name.to_lowercase()).is_some()
+            || !matches!(apps::find(&(self.parts.apps)(), name), Found::Nothing);
+        (plain && !means_more).then(|| {
+            // "sam" is Sam, "McKay" stays as typed.
+            name.split_whitespace()
+                .map(|part| {
+                    let mut letters = part.chars();
+                    letters.next().map_or(String::new(), |first| {
+                        first.to_uppercase().collect::<String>() + letters.as_str()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    }
+
     /// A few things worth saying now, for someone who doesn't know what to say.
     pub fn suggestions(&self) -> Vec<String> {
         let failed = self
@@ -273,6 +329,8 @@ impl Assistant {
             .is_some_and(|record| record.failed());
         let first = if failed {
             "what went wrong?"
+        } else if self.is_new_here() {
+            "open files"
         } else {
             "what's taking up space?"
         };
@@ -309,6 +367,7 @@ impl Assistant {
             &format!("input_received cmd=\"{}\"", text.replace('"', "'")),
         );
         self.speaker.hush();
+        self.first_words = self.is_new_here();
         self.remember("user", text, false);
         runner::carry_on();
 
@@ -399,6 +458,13 @@ impl Assistant {
         }
         if is_a_hello(text) {
             return Reply::say(self.greeting());
+        }
+        if let Some(name) = self.first_name(text).filter(|_| self.first_words) {
+            let reply = self.learn(session, Lesson::CallMe(name));
+            return reply
+                .choice("What can you do?", "what can you do?")
+                .choice("What do you keep?", "what do you store?")
+                .choice("That's not my name", "forget my name");
         }
         if let Some(picked) = pick(text, &session.choices) {
             session.choices.clear();
