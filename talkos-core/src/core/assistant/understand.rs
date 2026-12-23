@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use super::intent::{Fact, FileChange, FileRequest, Intent, What};
+use super::intent::{Fact, FileChange, FileRequest, Intent, What, Zoom};
 use super::learned::Lesson;
 use super::recipes::recipe;
 use super::windows::{Move, Order, Which};
@@ -779,6 +779,48 @@ fn windows(said: &Said) -> Option<Intent> {
     order(action, what.which_window())
 }
 
+/// "I want the screen bigger", "set the display to 125 percent"
+fn screen_size(said: &Said) -> Option<Zoom> {
+    let other = [
+        "text",
+        "font",
+        "letters",
+        "clock",
+        "screenshot",
+        "keyboard",
+        "brightness",
+        "reader",
+        "bright",
+        "brighter",
+        "pointer",
+        "window",
+    ];
+    if !said.has_any(&["screen", "display", "monitor"]) || said.has_any(&other) {
+        return None;
+    }
+    let percent = said.low.iter().find_map(|w| {
+        let number: u32 = w.trim_end_matches('%').parse().ok()?;
+        (100..=300).contains(&number).then_some(number)
+    });
+    let sized = ["percent", "%", "scale", "scaling", "zoom"];
+    let marked = said.has_any(&sized) || said.low.iter().any(|w| w.ends_with('%'));
+    if let Some(percent) = percent.filter(|_| marked) {
+        return Some(Zoom::Percent(percent));
+    }
+    if said.has_any(&["normal", "usual", "original"]) && said.has_any(&["size", "scale"]) {
+        return Some(Zoom::Percent(100));
+    }
+    let small = said.has_phrase("too small") || said.has_phrase("zoom in");
+    let big = said.has_phrase("too big") || said.has_phrase("zoom out");
+    if small || said.has_any(&["bigger", "larger", "enlarge"]) {
+        Some(Zoom::More)
+    } else if big || said.has("smaller") {
+        Some(Zoom::Less)
+    } else {
+        None
+    }
+}
+
 fn chats(said: &Said) -> Option<Intent> {
     let topic = said.after_any(&[
         "what did we say about",
@@ -1023,6 +1065,9 @@ fn preference(said: &Said) -> Option<Intent> {
         if let Some(name) = preferences::named(&what.low) {
             return Some(Intent::PutBack(PutBack::About(name)));
         }
+    }
+    if let Some(zoom) = screen_size(said) {
+        return Some(Intent::Scale(zoom));
     }
     if let Some(dark) = preferences::understand_dark(&said.low) {
         return Some(Intent::System(SystemAction::DarkMode(dark)));
@@ -2655,6 +2700,25 @@ mod tests {
         );
         assert_eq!(u("explain gravity"), None);
         assert_eq!(u("tell me about rust"), None);
+    }
+
+    #[test]
+    fn a_bigger_screen() {
+        for (text, zoom) in [
+            ("i want the screen bigger", Some(Zoom::More)),
+            ("make my screen smaller", Some(Zoom::Less)),
+            ("set the display to 125 percent", Some(Zoom::Percent(125))),
+            ("scale my screen to 150%", Some(Zoom::Percent(150))),
+            ("everything on the screen is too small", Some(Zoom::More)),
+            ("make the text on the screen bigger", None),
+            ("make the screen brighter", None),
+        ] {
+            let found = match understand(text) {
+                Some(Intent::Scale(zoom)) => Some(zoom),
+                _ => None,
+            };
+            assert_eq!(found, zoom, "{text}");
+        }
     }
 
     #[test]

@@ -36,6 +36,12 @@ const INTERFACE = `
       <arg type="s" name="action" direction="in"/>
       <arg type="b" name="done" direction="out"/>
     </method>
+    <method name="Scale">
+      <arg type="s" name="key" direction="in"/>
+      <arg type="s" name="wish" direction="in"/>
+      <arg type="u" name="now" direction="out"/>
+      <arg type="u" name="was" direction="out"/>
+    </method>
   </interface>
 </node>`;
 
@@ -279,6 +285,23 @@ export default class TalkosDesktop extends Extension {
         }
     }
 
+    // "bigger", "smaller" or a percentage. The numbers that come back are how
+    // big everything is now and how big it was.
+    ScaleAsync([key, wish], invocation) {
+        try {
+            this._check(key);
+        } catch (e) {
+            invocation.return_dbus_error('org.talkos.Error', e.message);
+            return;
+        }
+        changeScale(wish).then(
+            ([now, was]) => invocation.return_value(new GLib.Variant('(uu)', [now, was])),
+            e => {
+                logError(e, 'the screen size did not change');
+                invocation.return_dbus_error('org.talkos.Error', e.message);
+            });
+    }
+
     _rememberPlace(window) {
         const {x, y, width, height} = window.get_frame_rect();
         this._places.set(window.get_id(), {x, y, width, height, full: isMaximized(window)});
@@ -297,6 +320,63 @@ export default class TalkosDesktop extends Extension {
         }
         return true;
     }
+}
+
+function displayConfig(method, params) {
+    return new Promise((resolve, reject) => {
+        Gio.DBus.session.call('org.gnome.Mutter.DisplayConfig',
+            '/org/gnome/Mutter/DisplayConfig', 'org.gnome.Mutter.DisplayConfig',
+            method, params, null, Gio.DBusCallFlags.NONE, -1, null,
+            (bus, result) => {
+                try {
+                    resolve(bus.call_finish(result).recursiveUnpack());
+                } catch (e) {
+                    reject(e);
+                }
+            });
+    });
+}
+
+// The main screen, one step at a time, only through sizes it supports. GNOME
+// asks whether to keep the change, and undoes it when nobody answers.
+async function changeScale(wish) {
+    const [serial, monitors, logical] = await displayConfig('GetCurrentState', null);
+    const modeOf = connector => {
+        const [, modes] = monitors.find(([[name]]) => name === connector);
+        return modes.find(mode => mode[6]['is-current']);
+    };
+    const main = logical.find(monitor => monitor[4]) ?? logical[0];
+    const was = main[2];
+    const mode = modeOf(main[5][0][0]);
+    const sizes = [...mode[5]].sort((a, b) => a - b);
+    const near = (a, b) => Math.abs(a - b) < 0.02;
+    let now;
+    if (wish === 'bigger')
+        now = sizes.find(size => size > was + 0.15);
+    else if (wish === 'smaller')
+        now = sizes.findLast(size => size < was - 0.15);
+    else
+        now = sizes.find(size => near(size, Number(wish) / 100));
+    const percent = size => Math.round(size * 100);
+    if (!now || near(now, was))
+        return [percent(was), percent(was)];
+    if (logical.length > 1 && logical.some(monitor => monitor[1] !== logical[0][1]))
+        throw new Error('These screens are not side by side.');
+    // A bigger screen takes less room, so the ones beside it move along.
+    let left = 0;
+    const next = [...logical].sort((a, b) => a[0] - b[0]).map(monitor => {
+        const [, y, scale, transform, primary, parts] = monitor;
+        const size = monitor === main ? now : scale;
+        const [, across, down] = modeOf(parts[0][0]);
+        const x = left;
+        left += Math.round((transform % 2 ? down : across) / size);
+        return [x, y, size, transform, primary,
+            parts.map(([connector]) => [connector, modeOf(connector)[0], {}])];
+    });
+    const KEEP_AFTER_ASKING = 2;
+    await displayConfig('ApplyMonitorsConfig', new GLib.Variant(
+        '(uua(iiduba(ssa{sv}))a{sv})', [serial, KEEP_AFTER_ASKING, next, {}]));
+    return [percent(now), percent(was)];
 }
 
 // GNOME 49 changed how these are called.

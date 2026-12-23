@@ -76,6 +76,13 @@ impl Runner for CarefulRunner {
                 ..Outcome::default()
             };
         }
+        if command.contains("org.talkos.Desktop.Scale") {
+            return Outcome {
+                exit_code: Some(0),
+                stdout: "(uint32 125, uint32 100)".into(),
+                ..Outcome::default()
+            };
+        }
         if first == "gsettings" {
             return self.gsettings(command);
         }
@@ -993,6 +1000,16 @@ fn finds_and_switches_to_open_windows() {
     assert!(s.pretended().last().unwrap().ends_with(" 7 show"));
     // Not open: opening it is what was meant.
     assert_eq!(s.say("switch to spotify").text, "Opening Spotify.");
+}
+
+#[test]
+fn a_bigger_screen_can_go_back() {
+    let mut s = setup(&[]);
+    let reply = s.say("i want the screen bigger");
+    assert!(reply.text.contains("125%"), "{}", reply.text);
+    assert!(s.pretended().last().unwrap().ends_with(" bigger"));
+    s.say("undo that");
+    assert!(s.pretended().last().unwrap().ends_with(" 100"));
 }
 
 #[test]

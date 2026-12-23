@@ -7,6 +7,7 @@
 
 pub mod apps;
 pub mod gnome;
+pub mod panels;
 pub mod preferences;
 
 use std::sync::Arc;

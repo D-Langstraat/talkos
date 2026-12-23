@@ -32,6 +32,8 @@ pub enum Intent {
     ToWindow(String),
     /// "Minimize everything", "close Firefox", "put Files and Notes side by side"
     Windows(Order),
+    /// "I want the screen bigger"
+    Scale(Zoom),
     /// Nothing on the screen but a clock, or the usual desktop.
     BareDesktop(bool),
     /// Settings back to how they were.
@@ -92,6 +94,15 @@ pub enum Intent {
     Help,
     /// Several requests in one sentence, in order.
     Several(Vec<Intent>),
+}
+
+/// How big everything on the screen is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Zoom {
+    More,
+    Less,
+    /// 100, 125, 150 and so on.
+    Percent(u32),
 }
 
 /// What to explain.

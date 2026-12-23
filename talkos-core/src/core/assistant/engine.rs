@@ -35,8 +35,9 @@ use crate::core::canon::resolver::CanonResolver;
 use crate::core::capture::RuntimeLogCapture;
 use crate::core::characters::CharacterRegistry;
 use crate::core::desktop::apps::{self, App, Found};
+use crate::core::desktop::panels;
 use crate::core::desktop::preferences::{self, Ask, To};
-use crate::core::desktop::{Desktop, Level, PowerAction, SystemAction};
+use crate::core::desktop::{detached, Desktop, Level, PowerAction, SystemAction};
 use crate::core::exec::consent::{must_ask, Agreed, Asking, Author};
 use crate::core::exec::journal::{Journal, Record};
 use crate::core::exec::mistakes::known_mistake;
@@ -415,6 +416,9 @@ impl Assistant {
                 return reply;
             }
         }
+        if let Some(reply) = self.settings_page_for(text) {
+            return reply;
+        }
         // These can only mean work on files, so there is nothing to ask first.
         if is_file_work(text) {
             return self.work_on(session, Job::new(text), progress);
@@ -448,6 +452,7 @@ impl Assistant {
                 None => self.open(session, &said, progress),
             },
             Intent::Windows(order) => self.order_windows(session, order),
+            Intent::Scale(zoom) => self.scale(zoom),
             Intent::BareDesktop(on) => self.bare_desktop(on),
             Intent::PutBack(what) => self.put_back(session, &what),
             Intent::WhatYouChanged => self.what_i_changed(),
@@ -1534,7 +1539,7 @@ impl Assistant {
         }
     }
 
-    fn change_setting(&mut self, ask: &Ask) -> Reply {
+    pub(super) fn change_setting(&mut self, ask: &Ask) -> Reply {
         if !self.parts.desktop.has_preferences() {
             return Reply::sorry(format!(
                 "I don't know where {} keeps that setting yet.",
@@ -1543,6 +1548,61 @@ impl Assistant {
         }
         let outcome = self.hand().change(ask);
         self.changed(&ask.setting, outcome)
+    }
+
+    /// What TalkOS has no setting for still has a page in GNOME's Settings.
+    fn settings_page_for(&mut self, text: &str) -> Option<Reply> {
+        let lower = text.to_lowercase();
+        let names = |w: &str| lower.split(|c: char| !c.is_alphanumeric()).any(|x| x == w);
+        let starts = [
+            "change ",
+            "set ",
+            "set up ",
+            "setup ",
+            "add a ",
+            "add an ",
+            "connect ",
+            "configure ",
+            "choose ",
+            "manage ",
+            "pick ",
+            "i want to change ",
+            "i need to change ",
+            "i want to set ",
+            "where do i change ",
+            "where can i change ",
+            "how do i change ",
+            "how can i change ",
+        ];
+        let asks = names("settings") || starts.iter().any(|s| lower.starts_with(s));
+        let files = [
+            "file", "files", "folder", "folders", "document", "word", "line",
+        ];
+        if !asks || files.iter().any(|w| names(w)) || !self.parts.desktop.has_preferences() {
+            return None;
+        }
+        let panels = panels::installed();
+        let panel = match panels::best(&panels, text) {
+            Some(panel) => panel,
+            None if names("settings") => {
+                let open = self.parts.desktop.settings_command(None)?;
+                return Some(self.launch("Settings", &open));
+            }
+            None => return None,
+        };
+        let opened = self.run_quietly(&detached(&panel.command)).success();
+        Some(if opened {
+            Reply::say(format!(
+                "I can't change that one myself yet, but this is the page for it: {}.",
+                panel.name
+            ))
+            .stepping_aside()
+        } else {
+            Reply::sorry(format!(
+                "It's under {} in Settings, but that didn't open.",
+                panel.name
+            ))
+        })
     }
 
     fn dark(&mut self, dark: bool) -> Reply {
