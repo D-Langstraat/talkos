@@ -104,6 +104,11 @@ pub(super) fn in_short(command: &str) -> String {
     }
 }
 
+/// Brings the TalkOS window to the front. Says true when it wasn't there yet.
+pub fn front_command() -> String {
+    call("Place", " front")
+}
+
 /// Lists the open windows, and shows that the extension runs.
 pub fn list_command() -> String {
     call("Windows", "")

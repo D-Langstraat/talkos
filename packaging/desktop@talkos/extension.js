@@ -1,5 +1,5 @@
-// The TalkOS desktop: window control by asking and, when wanted, a bare
-// screen with a small clock where the Super key opens TalkOS.
+// The TalkOS desktop: window control by asking and, when wanted, a Super key
+// that opens TalkOS and a bare screen with a small clock.
 //
 // GNOME lets no program move another's windows, and gives a tap of Super to
 // its own overview, so this small extension does both. Everything it changes
@@ -17,6 +17,8 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+// Two taps of Super within this many microseconds are one wish: the overview.
+const DOUBLE_TAP = 450000;
 const PROGRAM = '/usr/bin/talkos-overlay';
 
 // Open windows, for "switch to the browser" and "close the calculator". There
@@ -80,10 +82,11 @@ export default class TalkosDesktop extends Extension {
         GLib.unlink(KEY_FILE);
         this._key = null;
         this._places = null;
+        this._opening = null;
         this._settings = null;
     }
 
-    // The screen and the Super key are left alone unless it is a bare desktop.
+    // The screen is left alone unless it is a bare desktop.
     _wants(key) {
         return this._settings.get_boolean('bare') && this._settings.get_boolean(key);
     }
@@ -95,10 +98,8 @@ export default class TalkosDesktop extends Extension {
             if (this._superIsOurs)
                 this._openTalkos();
         }, this);
-        const apply = () => this._super(this._wants('super-key'));
-        this._settings.connectObject(
-            'changed::super-key', apply,
-            'changed::bare', apply, this);
+        const apply = () => this._super(this._settings.get_boolean('super-key'));
+        this._settings.connectObject('changed::super-key', apply, this);
         apply();
     }
 
@@ -119,20 +120,34 @@ export default class TalkosDesktop extends Extension {
     }
 
     _openTalkos() {
-        if (Main.overview.visible) {
-            Main.overview.hide();
+        // TalkOS opens at the first tap, so nobody waits for a second one.
+        const now = GLib.get_monotonic_time();
+        const second = now - (this._tapped ?? 0) < DOUBLE_TAP;
+        this._tapped = second ? 0 : now;
+        if (second) {
+            this._opening?.force_exit();
+            this._ours()?.delete(global.get_current_time());
+            Main.overview.show();
             return;
         }
+        // A window that is open and can't be typed in right now comes here.
+        if (this._toFront())
+            return;
+        Main.overview.hide();
         try {
             const context = global.create_app_launch_context(0, -1);
             const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
             launcher.setenv('XDG_ACTIVATION_TOKEN',
                 context.get_startup_notify_id(null, []) ?? '', true);
             const process = launcher.spawnv([PROGRAM]);
+            this._opening = process;
             process.wait_check_async(null, (_, result) => {
+                const stopped = process.get_if_signaled();
                 try {
                     process.wait_check_finish(result);
                 } catch (e) {
+                    if (stopped)
+                        return;
                     logError(e, 'TalkOS did not open');
                     Main.overview.show();
                 }
@@ -312,6 +327,17 @@ export default class TalkosDesktop extends Extension {
         }, this);
     }
 
+    // From behind other windows, from another workspace or out of the
+    // overview. False when there is no window, or it has the keys already.
+    _toFront() {
+        const window = this._ours();
+        if (!window || (window.has_focus() && !Main.overview.visible))
+            return false;
+        window.change_workspace(global.workspace_manager.get_active_workspace());
+        Main.activateWindow(window);
+        return true;
+    }
+
     _ours() {
         return global.display.list_all_windows().find(isOurs);
     }
@@ -350,10 +376,17 @@ export default class TalkosDesktop extends Extension {
             width, height);
     }
 
-    // A side, "free", "middle", "bigger", "smaller", "above" or "not-above".
+    // A side, "free", "middle", "bigger", "smaller", "above", "not-above" or
+    // "front", or "overview" for all windows at once.
     Place(key, how) {
         this._check(key);
         const window = this._ours();
+        if (how === 'front')
+            return this._toFront();
+        if (how === 'overview') {
+            Main.overview.show();
+            return true;
+        }
         if (how === 'above' || how === 'not-above') {
             this._settings.set_boolean('window-above', how === 'above');
         } else if (['bigger', 'smaller', 'middle'].includes(how)) {

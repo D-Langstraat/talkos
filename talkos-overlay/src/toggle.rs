@@ -3,12 +3,23 @@
 use std::os::unix::net::{UnixListener, UnixStream};
 
 use iced::futures::channel::mpsc;
+use talkos_core::core::assistant::windows;
 use talkos_core::core::paths;
 
-/// If a window is open, ask it to close and return `None`. Otherwise become
+/// If a window is open and can be typed in, ask it to close and return `None`. Otherwise become
 /// the window, and hear about later presses of the key.
 pub fn first_or_close() -> Option<mpsc::UnboundedReceiver<()>> {
     let path = paths::socket_path().with_file_name("talkos-overlay.sock");
+    // Behind another window or on another workspace, it is wanted, not in the
+    // way.
+    if path.exists() {
+        let front = std::process::Command::new("sh")
+            .args(["-c", &windows::front_command()])
+            .output();
+        if front.is_ok_and(|said| said.stdout.starts_with(b"(true")) {
+            return None;
+        }
+    }
     if UnixStream::connect(&path).is_ok() {
         return None;
     }

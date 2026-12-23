@@ -140,7 +140,13 @@ pub fn clear(parts: &[Part]) -> Result<(), String> {
 
 /// Everything about the user, wherever it is.
 pub fn clear_all() -> Result<(), String> {
-    clear(&[Part::Chats, Part::Search, Part::Records, Part::Changes])?;
+    clear(&[
+        Part::Chats,
+        Part::Search,
+        Part::Records,
+        Part::Keys,
+        Part::Changes,
+    ])?;
     super::keys::remove()
 }
 

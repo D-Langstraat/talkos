@@ -31,9 +31,11 @@ use super::icons;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::learned::{Care, KeptAs, Learned, Lesson};
 use super::look;
+use super::looks;
 use super::make::{self, Making, NewPaper, Tree};
 use super::names;
 use super::old_chats;
+use super::open_key;
 use super::place;
 use super::recipes;
 use super::reply::{Choice, Progress, Reply};
@@ -53,6 +55,7 @@ use crate::core::characters::CharacterRegistry;
 use crate::core::desktop::apps::{self, App, Found};
 use crate::core::desktop::panels;
 use crate::core::desktop::preferences::{self, Ask, To};
+use crate::core::desktop::spoken_key;
 use crate::core::desktop::{detached, Desktop, Level, PowerAction, SystemAction};
 use crate::core::exec::always::{self, Allowed, Always};
 use crate::core::exec::consent::{must_ask, Agreed, Asking};
@@ -330,9 +333,11 @@ impl Assistant {
     /// so that is tried first; then Paco has something to say about the hour.
     pub fn greeting(&self) -> String {
         if self.is_new_here() {
-            return "I'm Paco. Say what you want in plain words, and I'll do it. \
-                    What should I call you?"
-                .to_string();
+            let key = spoken_key(&self.settings.desktop.hotkey);
+            return format!(
+                "I'm Paco. Say what you want in plain words, and I'll do it. The Windows key opens \
+                 me any time, and so does {key}. What should I call you?"
+            );
         }
         let name = self.learned.name();
         let hey = name.map_or(String::new(), |name| format!("Hey {name}. "));
@@ -730,6 +735,12 @@ impl Assistant {
         let bare = unwrapped(text).map(|(bare, _)| bare);
         if let Some(wish) = chats::understand(bare.as_deref().unwrap_or(text)) {
             return self.chats(session, wish);
+        }
+        if let Some(wish) = looks::understand(bare.as_deref().unwrap_or(text)) {
+            return self.looks(wish);
+        }
+        if let Some(wish) = open_key::understand(bare.as_deref().unwrap_or(text)) {
+            return self.open_key(wish);
         }
         if let Some(where_to) = place::understand(bare.as_deref().unwrap_or(text)) {
             return self.place(where_to);
@@ -2256,23 +2267,33 @@ impl Assistant {
         }
     }
 
-    fn bare_desktop(&mut self, on: bool) -> Reply {
+    pub(super) fn bare_desktop(&mut self, on: bool) -> Reply {
         let command = |on: bool| format!("talkos --bare {}", if on { "on" } else { "off" });
         let outcome = self.run_quietly(&command(on));
         if !outcome.success() {
             return Reply::sorry("The desktop didn't change.").details(outcome.stderr);
         }
+        let keys = self.keys_in_words();
         let (says, about) = match on {
             true => (
-                outcome.stdout.trim().to_string(),
+                format!(
+                    "{} {keys} \"Usual desktop\" brings the rest back.",
+                    outcome.stdout.trim()
+                ),
                 "the bare desktop".to_string(),
             ),
             false => (
-                "Your usual desktop is back.".to_string(),
+                format!(
+                    "Ubuntu's bar, dock and icons are back. {keys} \"Bare desktop\" hides them again."
+                ),
                 "the usual desktop".to_string(),
             ),
         };
-        self.remember_change(&says, about, Vec::new(), vec![command(!on)])
+        let mut reply = self.remember_change(&says, about, Vec::new(), vec![command(!on)]);
+        for choice in &mut reply.choices {
+            choice.label = "Switch back".to_string();
+        }
+        reply
     }
 
     pub(super) fn put_back(&mut self, session: &mut Session, what: &PutBack) -> Reply {
@@ -4846,6 +4867,10 @@ pub(crate) fn is_built_in(text: &str) -> bool {
         || old_chats::understand(text).is_some()
         || chats::understand(text).is_some()
         || place::understand(text).is_some()
+        || open_key::understand(text).is_some()
+        || looks::understand(text).is_some()
+        || whereis::asked(text).is_some_and(|(_, certain)| certain)
+        || about::asks_which_version(text)
         || icons::understand(text).is_some()
         || setups::understand(text).is_some()
 }

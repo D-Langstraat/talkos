@@ -98,6 +98,7 @@ const ABILITIES: &[Ability] = &[
     can(CHATS, "forget what I know about you", "forget facts know about me delete memory", "forget everything about me"),
     can(CHATS, "show what I store and where, and delete all of it", "store stored data privacy keep kept nuke", "what do you store?"),
     can(MYSELF, "move, snap and resize my own window, and keep it on top", "move snap window top bottom left right side bigger smaller resize drag", "snap to the right"),
+    can(MYSELF, "open with the Super key alone, or leave that key to Ubuntu", "key super windows open shortcut hotkey button", "what key opens you?"),
     can(MYSELF, "speak answers out loud, or be quiet", "speak voice talk loud read quiet mute silent hear", "speak out loud"),
     can(MYSELF, "use a voice in the cloud, or the one on this computer", "voice cloud local openai key speak talk", "use the cloud voice"),
     can(MYSELF, "keep or remove your key for the cloud", "key api openai cloud", "remove my openai key"),

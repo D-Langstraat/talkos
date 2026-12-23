@@ -849,7 +849,7 @@ pub(super) fn notification(text: &str, stays: bool) -> String {
     format!(
         "gdbus call --session --timeout 5 --dest org.freedesktop.Notifications \
          --object-path /org/freedesktop/Notifications \
-         --method org.freedesktop.Notifications.Notify -- TalkOS 0 utilities-terminal Paco {} '[]' \
+         --method org.freedesktop.Notifications.Notify -- TalkOS 0 talkos Paco {} '[]' \
          \"{{'urgency': <byte {}>}}\" -1",
         quote(&serde_json::Value::from(with_capital(text)).to_string()),
         if stays { 2 } else { 1 }

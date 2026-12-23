@@ -1032,7 +1032,7 @@ fn finds_and_switches_to_open_windows() {
     let mut s = setup(&[]);
     *s.runner.windows.lock().unwrap() =
         "([(uint64 7, 'Firefox', 'News', ''), (9, 'Files', 'Downloads', '')],)".into();
-    let reply = s.say("show my open windows");
+    let reply = s.say("what windows are open");
     assert_eq!(reply.choices.len(), 2);
     let reply = s.say("2");
     assert_eq!(reply.text, "Here's Files.");

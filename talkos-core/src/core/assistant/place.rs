@@ -10,6 +10,8 @@ use super::windows::call;
 /// What the window should do. The words are what the extension knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Place {
+    /// All windows at once, the way Ubuntu shows them.
+    Overview,
     /// Only asks what there is.
     Options,
     To(&'static str),
@@ -24,6 +26,22 @@ pub(super) fn understand(text: &str) -> Option<Place> {
         .collect();
     let said = words.join(" ");
     match said.as_str() {
+        "show my windows"
+        | "show my open windows"
+        | "show open windows"
+        | "show windows"
+        | "show all windows"
+        | "show all my windows"
+        | "show me my windows"
+        | "all windows"
+        | "all my windows"
+        | "show overview"
+        | "overview"
+        | "open overview"
+        | "activities"
+        | "show activities"
+        | "open activities"
+        | "show me all my windows" => return Some(Place::Overview),
         "window options" | "window" | "window settings" | "move window" | "move this window"
         | "move yourself" | "where can you be" => return Some(Place::Options),
         "stay on top"
@@ -127,6 +145,12 @@ impl Assistant {
                 .choice("Smaller", "make this window smaller")
                 .choice("Always on top", "stay on top")
                 .choice("Not always on top", "don't stay on top")
+            }
+            Place::Overview => {
+                return match self.run_quietly(&call("Place", " overview")).success() {
+                    true => Reply::say("All your windows.").stepping_aside(),
+                    false => self.show_windows(),
+                }
             }
             Place::To(how) => how,
         };

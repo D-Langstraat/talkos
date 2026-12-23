@@ -48,9 +48,9 @@ fn main() {
         ["--setup", rest @ ..] => setup(rest.contains(&"--minimal")),
         ["--bare", "on"] => desktop().minimal_look().map(|now| {
             if now {
-                println!("Bare screen. Tap Super to talk to me.");
+                println!("Bare screen: Ubuntu's bar, dock and icons are out of the way.");
             } else {
-                println!("Bare screen. From your next login, a tap of Super opens me.");
+                println!("Bare screen, and the bar goes away when you log in next.");
             }
         }),
         ["--bare", "off"] => desktop().usual_look(),

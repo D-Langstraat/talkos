@@ -30,6 +30,11 @@ install -D -m 644 packaging/talkos-ollama.service \
     "$stage/usr/lib/systemd/user/talkos-ollama.service"
 install -D -m 644 packaging/talkosd.service "$stage/usr/lib/systemd/user/talkosd.service"
 install -D -m 644 packaging/talkos.desktop "$stage/usr/share/applications/talkos.desktop"
+icons="$stage/usr/share/icons/hicolor"
+install -D -m 644 packaging/icons/talkos.svg "$icons/scalable/apps/talkos.svg"
+for size in 16 24 32 48 64 128 256; do
+    install -D -m 644 "packaging/icons/talkos-$size.png" "$icons/${size}x$size/apps/talkos.png"
+done
 extension="usr/share/gnome-shell/extensions/desktop@talkos"
 for file in extension.js metadata.json stylesheet.css; do
     install -D -m 644 "packaging/desktop@talkos/$file" "$stage/$extension/$file"

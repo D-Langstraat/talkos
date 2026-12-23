@@ -1103,10 +1103,7 @@ fn preference(said: &Said) -> Option<Intent> {
         return Some(Intent::WhatYouChanged);
     }
     if said.is_any(&[
-        "show my open windows",
-        "show open windows",
-        "show my windows",
-        "show windows",
+        "list open windows",
         "open windows",
         "what's open",
         "what is open",

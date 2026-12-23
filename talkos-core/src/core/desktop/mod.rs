@@ -72,6 +72,15 @@ impl PowerAction {
 }
 
 /// Translates requests into command lines for one desktop.
+/// `<Super>space` the way people say it.
+pub fn spoken_key(key: &str) -> String {
+    key.replace("<Super>", "Super+")
+        .replace("<Control>", "Ctrl+")
+        .replace("<Alt>", "Alt+")
+        .replace("<Shift>", "Shift+")
+        .replace("space", "Space")
+}
+
 pub trait Desktop: Send + Sync {
     fn name(&self) -> &'static str;
 
