@@ -672,7 +672,12 @@ fn a_typed_command_is_fitted_to_the_account() {
         .say("am i admin?")
         .text
         .contains("isn't allowed to use sudo"));
-    assert_eq!(s.pretended().len(), 1);
+    // It only looked whether Ubuntu has it.
+    let ran = s.pretended();
+    assert!(
+        ran[1..].iter().all(|c| c.starts_with("apt-cache show ")),
+        "{ran:?}"
+    );
 }
 
 #[test]
@@ -1441,4 +1446,43 @@ fn many_files_get_a_new_ending() {
     s.say("undo");
     let has = |name: &str| s.home.join("Documents").join(name).exists();
     assert!(has("a.txt") && has("it's b.TXT") && !has("a.md"));
+}
+
+#[test]
+fn a_picture_becomes_the_background_and_goes_back() {
+    let mut s = setup(&[]);
+    let key = |name: &str| format!("org.gnome.desktop.background {name}");
+    for name in ["picture-uri", "picture-uri-dark"] {
+        let old = "file:///usr/share/backgrounds/old.png".to_string();
+        s.runner.settings.lock().unwrap().insert(key(name), old);
+    }
+    std::fs::create_dir_all(s.home.join("Pictures")).unwrap();
+    s.write("Pictures/Beach Day.jpg", "x");
+    let now = |s: &Setup| s.runner.settings.lock().unwrap()[&key("picture-uri-dark")].clone();
+    let reply = s.say("set my background to Beach Day.jpg");
+    assert!(reply.ok, "{reply:?}");
+    assert!(now(&s).contains("/Pictures/Beach%20Day.jpg"), "{}", now(&s));
+    s.say("undo");
+    assert!(now(&s).contains("/old.png"), "{}", now(&s));
+}
+
+#[test]
+fn a_new_request_is_not_taken_for_a_name() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("Documents")).unwrap();
+    assert!(s.say("open a new document").asks);
+    s.say("open a spreadsheet");
+    let made = std::fs::read_dir(s.home.join("Documents")).unwrap().count();
+    assert_eq!(made, 0);
+}
+
+#[test]
+fn putting_a_file_in_a_folder_never_renames_it() {
+    let mut s = setup(&[]);
+    s.write("Documents/a.txt", "x");
+    let reply = s.say("put a.txt in the taxes folder");
+    assert!(!reply.ok && s.home.join("Documents/a.txt").exists());
+    std::fs::create_dir_all(s.home.join("Documents/taxes")).unwrap();
+    s.say("put a.txt in the taxes folder");
+    assert!(s.home.join("Documents/taxes/a.txt").exists());
 }

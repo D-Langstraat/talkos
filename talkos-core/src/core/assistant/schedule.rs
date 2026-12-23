@@ -900,6 +900,9 @@ pub fn about_plans(text: &str) -> Option<Asks> {
         .iter()
         .find_map(|v| low.strip_prefix(v))?;
     let all = [
+        "my reminders",
+        "the reminders",
+        "my plans",
         "all my reminders",
         "all reminders",
         "all my plans",

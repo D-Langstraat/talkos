@@ -9,10 +9,12 @@ use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
 
 use super::engine::{Assistant, OnProgress, Session, MANY_FILES};
 use super::reply::Reply;
+use crate::core::desktop::apps::{self, Found};
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::files::find::{self, Kind, Query};
 use crate::core::paths;
 use crate::core::settings::AiMode;
+use crate::core::undo::{Place, Set};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Everyday {
@@ -42,6 +44,15 @@ pub enum Everyday {
     ShowList(String),
     Tidy(String),
     Updates,
+    AppsHere,
+    IsInstalled(String),
+    WebSearch {
+        words: String,
+        google: bool,
+    },
+    Wallpaper(String),
+    /// Looked up with one harmless command, and how to say it.
+    Name(&'static str, &'static str),
     /// "rename all the txt files in documents to md"
     NewEnding {
         from: String,
@@ -277,6 +288,10 @@ pub fn understand(text: &str) -> Option<Everyday> {
     ]) {
         return Some(Everyday::Updates);
     }
+    let today = Local::now().date_naive();
+    if let Some(answer) = chance(&words).or_else(|| calendar_fact(&said, today)) {
+        return Some(Everyday::Say(answer));
+    }
     if let Some(answer) = small_talk(&said) {
         return Some(Everyday::Say(answer.to_string()));
     }
@@ -289,6 +304,100 @@ pub fn understand(text: &str) -> Option<Everyday> {
         "what did i work on today",
     ]) {
         return Some(Everyday::WhatIDid(0));
+    }
+    if same(&[
+        "what's my username",
+        "what is my username",
+        "what's my user name",
+        "who am i logged in as",
+    ]) {
+        return Some(Everyday::Name("You're signed in as", "id -un"));
+    }
+    if same(&[
+        "what's my computer's name",
+        "what is my computer's name",
+        "what's this computer called",
+        "what's my computer called",
+        "what's the name of this computer",
+        "what's my hostname",
+    ]) {
+        return Some(Everyday::Name("This computer is called", "uname -n"));
+    }
+    if same(&[
+        "what apps do i have",
+        "what programs do i have",
+        "which apps do i have",
+        "show my apps",
+        "show me my apps",
+        "list my apps",
+        "what's installed",
+        "what apps are installed",
+    ]) {
+        return Some(Everyday::AppsHere);
+    }
+    if let Some(name) = after(&words, &["is", "do i have"])
+        .and_then(|rest| rest.strip_suffix(" installed").map(str::to_string))
+        .filter(|name| name.split(' ').count() <= 3)
+    {
+        return Some(Everyday::IsInstalled(name));
+    }
+    if let Some(search) = web_search(&words) {
+        return Some(search);
+    }
+    if let Some(picture) = wallpaper(text, &said) {
+        return Some(Everyday::Wallpaper(picture));
+    }
+    if same(&[
+        "free up some space",
+        "free up space",
+        "make some space",
+        "make some room",
+        "my disk is full",
+        "i'm out of space",
+        "i'm running out of space",
+        "clean up my computer",
+        "clean my computer",
+    ]) {
+        return Some(Everyday::Offer(
+            "Let's see what can go. Nothing leaves without you saying so.",
+            &[
+                ("What's taking up space", "what's taking up space"),
+                ("My biggest files", "show me my biggest files"),
+                ("Old downloads", "delete old downloads"),
+                ("Empty the trash", "empty the trash"),
+            ],
+        ));
+    }
+    if same(&[
+        "what's on my calendar",
+        "what is on my calendar",
+        "do i have any meetings",
+        "do i have any meetings today",
+        "what's my schedule",
+        "what's on my schedule",
+        "show my calendar",
+        "show me my calendar",
+    ]) {
+        return Some(Everyday::Offer(
+            "I can't read your calendar yet. I can open it, or tell you what you've asked me to do.",
+            &[
+                ("Open it", "open calendar"),
+                ("What's planned", "what's planned"),
+            ],
+        ));
+    }
+    let writes_to = after(&words, &["call", "phone", "text", "message", "email"]);
+    // "call me Sam" is a name, "text files" are files.
+    if writes_to.is_some_and(|rest| {
+        ["mom", "mum", "dad", "my ", "him", "her", "them"]
+            .iter()
+            .any(|who| rest.starts_with(who))
+            || (rest.contains(" i'm ") || rest.contains(" that "))
+    }) {
+        return Some(Everyday::Say(
+            "I can't call or write to anyone yet. I can write the words for you to send, if you tell me what to say."
+                .to_string(),
+        ));
     }
     if let Some(ask) = new_ending(&words) {
         return Some(ask);
@@ -337,12 +446,72 @@ fn small_talk(said: &str) -> Option<&'static str> {
         "good night" | "goodnight" | "good night paco" => {
             "Good night. I'll be here when you're back."
         }
+        "make me an admin" | "make me an administrator" => {
+            "Only someone who is an administrator here can do that, under Users in Settings."
+        }
         "bye" | "goodbye" | "see you" | "see you later" | "see you tomorrow" => {
             "See you. I'll keep your place."
         }
         "i'm bored" | "im bored" => {
             "Ask me something you've always wondered about. Or say \"what can you do\" and pick one."
         }
+        _ => return None,
+    })
+}
+
+/// A coin, a die, or a number between two others.
+fn chance(words: &[String]) -> Option<String> {
+    let one_of = |count: u64| {
+        use std::hash::{BuildHasher, Hasher};
+        // Random enough for a coin: every new state starts with new keys.
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
+            % count
+    };
+    match words.join(" ").as_str() {
+        "flip a coin" | "toss a coin" | "heads or tails" => {
+            return Some(["Heads.", "Tails."][one_of(2) as usize].to_string())
+        }
+        "roll a die" | "roll a dice" | "roll the dice" | "throw a die" => {
+            return Some(format!("{}.", one_of(6) + 1))
+        }
+        _ => {}
+    }
+    let rest = after(
+        words,
+        &[
+            "pick a number between",
+            "pick a number from",
+            "give me a number between",
+        ],
+    )?;
+    let (low, high) = rest
+        .split_once(" and ")
+        .or_else(|| rest.split_once(" to "))?;
+    let (low, high): (u64, u64) = (low.parse().ok()?, high.parse().ok()?);
+    (low < high && high < 1_000_000_000).then(|| format!("{}.", low + one_of(high - low + 1)))
+}
+
+fn calendar_fact(said: &str, today: NaiveDate) -> Option<String> {
+    let day = |ahead: i64| {
+        (today + chrono::Duration::days(ahead))
+            .format("%A, %B %-d")
+            .to_string()
+    };
+    Some(match said {
+        "what day is it tomorrow"
+        | "what day is tomorrow"
+        | "what's tomorrow's date"
+        | "what is tomorrow's date" => format!("Tomorrow is {}.", day(1)),
+        "what day was it yesterday" | "what day was yesterday" | "what was yesterday's date" => {
+            format!("Yesterday was {}.", day(-1))
+        }
+        "what week is it" | "what week number is it" | "which week is it" => {
+            format!("Week {}.", today.iso_week().week())
+        }
+        "what year is it" => format!("It's {}.", today.year()),
+        "what month is it" => format!("It's {}.", today.format("%B")),
         _ => return None,
     })
 }
@@ -382,6 +551,62 @@ fn after(words: &[String], starts: &[&str]) -> Option<String> {
         (words.len() >= count && start.split(' ').zip(words).all(|(s, w)| s == w))
             .then(|| words[count..].join(" "))
     })
+}
+
+fn web_search(words: &[String]) -> Option<Everyday> {
+    if let Some(rest) = after(words, &["google"]) {
+        return (!rest.is_empty()).then_some(Everyday::WebSearch {
+            words: rest,
+            google: true,
+        });
+    }
+    let rest = after(
+        words,
+        &[
+            "search the web for",
+            "search the internet for",
+            "search online for",
+            "look online for",
+            "look on the web for",
+            "search the web",
+        ],
+    )
+    .or_else(|| {
+        let rest = after(words, &["look up", "search for", "search", "find"])?;
+        [" online", " on the web", " on the internet"]
+            .iter()
+            .find_map(|end| rest.strip_suffix(end))
+            .map(str::to_string)
+    })?;
+    (!rest.is_empty()).then_some(Everyday::WebSearch {
+        words: rest,
+        google: false,
+    })
+}
+
+/// The picture in "set my background to beach.jpg".
+fn wallpaper(text: &str, said: &str) -> Option<String> {
+    let names = ["background", "wallpaper", "desktop picture"];
+    if !names.iter().any(|name| said.contains(name)) {
+        return None;
+    }
+    let typed: Vec<&str> = text
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| ",!?\"'".contains(c))
+                .trim_end_matches('.')
+        })
+        .collect();
+    let picture = [".jpg", ".jpeg", ".png", ".webp"];
+    // A name may have spaces: from the word after "to" or "use" to the ending.
+    let end = typed
+        .iter()
+        .position(|w| picture.iter().any(|p| w.to_lowercase().ends_with(p)))?;
+    let start = typed[..end]
+        .iter()
+        .rposition(|w| ["to", "use", "make", "put", "set"].contains(&w.to_lowercase().as_str()))
+        .map_or(end, |at| at + 1);
+    Some(typed[start..=end].join(" "))
 }
 
 fn new_ending(words: &[String]) -> Option<Everyday> {
@@ -1098,6 +1323,29 @@ impl Assistant {
             Everyday::NewEnding { from, to, folder } => {
                 self.new_ending(session, &from, &to, folder.as_deref(), progress)
             }
+            Everyday::Name(what, command) => {
+                let told = self.run_quietly(command);
+                match told.stdout.trim() {
+                    "" => Reply::sorry("I couldn't work that out."),
+                    name => Reply::say(format!("{what} {name}.")),
+                }
+            }
+            Everyday::AppsHere => self.apps_here(),
+            Everyday::IsInstalled(name) => self.is_installed(&name),
+            Everyday::WebSearch { words, google } => {
+                let engine = if google {
+                    "https://www.google.com/search?q="
+                } else {
+                    // The one that keeps no record of who asked.
+                    "https://duckduckgo.com/?q="
+                };
+                let address = format!("{engine}{}", for_an_address(&words));
+                self.launch(
+                    &format!("a web search for {words}"),
+                    &apps::open_command(&address),
+                )
+            }
+            Everyday::Wallpaper(name) => self.wallpaper(&name),
             Everyday::Updates => self.updates(),
             Everyday::LastFile => self.last_file(),
             Everyday::WhatIDid(days) => self.what_you_did(days),
@@ -1137,6 +1385,102 @@ impl Assistant {
                 "I don't know {shown} by its time. Which big city is near it?"
             )),
         }
+    }
+
+    fn apps_here(&mut self) -> Reply {
+        let mut names: Vec<String> = (self.parts.apps)().into_iter().map(|a| a.name).collect();
+        names.sort_by_key(|name| name.to_lowercase());
+        names.dedup();
+        if names.is_empty() {
+            return Reply::sorry("I don't see any apps with a window here.");
+        }
+        Reply::say(format!("{} of them. Say \"open\" and a name.", names.len()))
+            .details(names.join(", "))
+    }
+
+    fn is_installed(&mut self, name: &str) -> Reply {
+        if let Found::One(app) = apps::find(&(self.parts.apps)(), name) {
+            return Reply::say(format!("Yes, {} is here.", app.name))
+                .choice("Open it", format!("open {}", app.name));
+        }
+        let package = name.to_lowercase().replace(' ', "-");
+        let plain = package.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && package
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
+        if plain {
+            let version = self.run_quietly(&format!(
+                "dpkg-query -W -f '${{db:Status-Abbrev}} ${{Version}}' {package} 2>/dev/null"
+            ));
+            if let Some(version) = version.stdout.trim().strip_prefix("ii ") {
+                return Reply::say(format!("Yes, {package} {} is installed.", version.trim()));
+            }
+        }
+        let reply = Reply::say(format!(
+            "No, I don't see {} on this computer.",
+            capital(name)
+        ));
+        if plain {
+            reply.choice("Install it", format!("install {package}"))
+        } else {
+            reply
+        }
+    }
+
+    /// A picture behind the windows, for the light and the dark style.
+    fn wallpaper(&mut self, name: &str) -> Reply {
+        if !self.parts.desktop.has_preferences() {
+            return Reply::sorry("I don't know where this desktop keeps its background yet.");
+        }
+        let direct = self.parts.home.join(paths::expand_home(name));
+        let picture = if direct.is_file() {
+            Some(direct)
+        } else {
+            let query = Query {
+                words: name.split_whitespace().map(str::to_string).collect(),
+                kind: Some(Kind::Picture),
+                ..Query::default()
+            };
+            find::search(&self.parts.home, &query, 1)
+                .pop()
+                .map(|hit| hit.path)
+        };
+        let Some(picture) = picture else {
+            return Reply::sorry(format!("I can't find a picture called {name}."));
+        };
+        let schema = "org.gnome.desktop.background";
+        let address: Vec<String> = picture
+            .to_string_lossy()
+            .split('/')
+            .map(for_an_address)
+            .collect();
+        let address = format!("'file://{}'", address.join("/"));
+        let mut set = Vec::new();
+        for key in ["picture-uri", "picture-uri-dark"] {
+            let before = self.look_up(&format!("gsettings get {schema} {key}"));
+            let wrote =
+                self.run_quietly(&format!("gsettings set {schema} {key} {}", quote(&address)));
+            if !before.success() || !wrote.success() {
+                return Reply::sorry("The desktop didn't take that picture.")
+                    .details(wrote.stderr.trim().to_string());
+            }
+            set.push(Set {
+                what: "background".to_string(),
+                place: Place::Setting {
+                    schema: schema.to_string(),
+                    key: key.to_string(),
+                },
+                before: Some(before.stdout.trim().to_string()),
+                after: address.clone(),
+            });
+        }
+        let shown = paths::friendly(&picture);
+        self.remember_change(
+            &format!("{shown} is your background now."),
+            "background".to_string(),
+            set,
+            Vec::new(),
+        )
     }
 
     fn updates(&mut self) -> Reply {
@@ -1270,7 +1614,7 @@ impl Assistant {
         match newest {
             Some(hit) => self.launch(
                 &paths::friendly(&hit.path),
-                &crate::core::desktop::apps::open_command(&hit.path.to_string_lossy()),
+                &apps::open_command(&hit.path.to_string_lossy()),
             ),
             None => Reply::say("I don't see a file that changed in the last two months."),
         }
@@ -1593,6 +1937,16 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
         .write_all(text.as_bytes())
 }
 
+/// Text as it has to be inside a web or file address.
+fn for_an_address(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b if b.is_ascii_alphanumeric() || b"-._~".contains(&b) => (b as char).to_string(),
+            b => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 fn folder_of(path: &Path) -> String {
     path.parent().map(paths::friendly).unwrap_or_default()
 }
@@ -1762,6 +2116,51 @@ mod tests {
         ] {
             assert_eq!(understand(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn the_web_and_the_background() {
+        let web = |words: &str, google| {
+            Some(Everyday::WebSearch {
+                words: words.into(),
+                google,
+            })
+        };
+        assert_eq!(understand("google pasta & wine"), web("pasta & wine", true));
+        assert_eq!(understand("look up pasta online"), web("pasta", false));
+        assert_eq!(for_an_address("pasta & wine"), "pasta%20%26%20wine");
+        for (said, picture) in [
+            ("set my background to Beach Day.jpg", "Beach Day.jpg"),
+            (
+                "use ~/Pictures/cat.png as my wallpaper",
+                "~/Pictures/cat.png",
+            ),
+        ] {
+            assert_eq!(
+                understand(said),
+                Some(Everyday::Wallpaper(picture.into())),
+                "{said}"
+            );
+        }
+        for other in [
+            "change my wallpaper",
+            "search my files for taxes",
+            "find the pdf about taxes",
+            "call me sam",
+            "text files in documents",
+            "is my computer ok",
+        ] {
+            assert_eq!(understand(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn chance_stays_in_its_range() {
+        for _ in 0..50 {
+            let said = chance(&words("pick a number between 3 and 5")).unwrap();
+            assert!(["3.", "4.", "5."].contains(&said.as_str()), "{said}");
+        }
+        assert_eq!(chance(&words("pick a number between 5 and 3")), None);
     }
 
     #[test]

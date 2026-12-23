@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::lexer::{self, Command, Script};
 use super::plan::quote;
+use super::safety;
 use super::situation::{self, Admin, Situation};
 use crate::core::text::{edit_distance, is_typo_of};
 
@@ -161,14 +162,25 @@ fn sudo(command: &str, script: &Script, situation: &Situation) -> Option<Problem
             .get(1)
             .is_some_and(|w| !w.text.starts_with('-') && !w.text.contains('='))
     });
+    let without = command.replace("sudo ", "");
+    let only_looks = plain
+        && script.commands.iter().all(|c| {
+            past_sudo(c)
+                .first()
+                .is_some_and(|name| LOOKS_FREELY.contains(name))
+        })
+        && safety::assess(&without).risk == safety::Risk::ReadOnly;
+    if only_looks {
+        return Some(Problem::fixed(
+            "Looking at that needs no administrator rights, so I left sudo out.",
+            without,
+        ));
+    }
     match situation.admin {
-        Admin::Root if plain => {
-            let without = command.replace("sudo ", "");
-            Some(Problem::fixed(
-                "You're already the administrator here, so I left sudo out.",
-                without,
-            ))
-        }
+        Admin::Root if plain => Some(Problem::fixed(
+            "You're already the administrator here, so I left sudo out.",
+            without,
+        )),
         Admin::Root | Admin::CanAsk => None,
         Admin::No => Some(Problem::stuck(
             "That needs administrator rights, and this account isn't allowed to use them. \
@@ -180,6 +192,35 @@ fn sudo(command: &str, script: &Script, situation: &Situation) -> Option<Problem
         )),
     }
 }
+
+/// Programs that show an ordinary user the same as an administrator, as long
+/// as they only look.
+const LOOKS_FREELY: &[&str] = &[
+    "ip",
+    "nmcli",
+    "resolvectl",
+    "ping",
+    "df",
+    "free",
+    "uptime",
+    "ps",
+    "top",
+    "uname",
+    "lsblk",
+    "lscpu",
+    "lsusb",
+    "lspci",
+    "hostnamectl",
+    "timedatectl",
+    "apt-cache",
+    "dpkg",
+    "systemctl",
+    "sort",
+    "head",
+    "tail",
+    "grep",
+    "wc",
+];
 
 /// Verbs of systemctl that change something.
 const SERVICE_CHANGES: &[&str] = &[
@@ -552,6 +593,26 @@ mod tests {
         )
         .map(|(command, _)| command)
         .map_err(|p| p.meaning)
+    }
+
+    #[test]
+    fn looking_needs_no_password() {
+        for (typed, better) in [
+            ("sudo ip -s route show", "ip -s route show"),
+            ("sudo ps aux | head", "ps aux | head"),
+            ("sudo systemctl status ssh", "systemctl status ssh"),
+        ] {
+            assert_eq!(ready(typed, Admin::CanAsk).as_deref(), Ok(better));
+        }
+        for needed in [
+            "sudo ip link set eth0 down",
+            "sudo systemctl restart ssh",
+            "sudo dmesg",
+            "sudo cat /etc/shadow",
+            "sudo tail /var/log/auth.log && sudo apt-get update",
+        ] {
+            assert_eq!(ready(needed, Admin::CanAsk).as_deref(), Ok(needed));
+        }
     }
 
     #[test]

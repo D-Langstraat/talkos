@@ -1239,6 +1239,24 @@ fn switches(said: &Said) -> Option<Intent> {
 }
 
 fn facts(said: &Said) -> Option<Intent> {
+    // "What is the difference between RAM and disk space" is about computers,
+    // not about this one.
+    if said.starts_any(&[
+        "what is the difference",
+        "what's the difference",
+        "why does a",
+        "why do",
+        "how does a",
+        "how do computers",
+        "what does",
+        "what is a",
+        "what's a",
+        "what is an",
+        "what's an",
+    ]) && !said.has_any(&["my", "this"])
+    {
+        return None;
+    }
     let fact = |fact| Some(Intent::Fact(fact));
     if said.is_any(&[
         "time",
@@ -1329,6 +1347,8 @@ fn facts(said: &Said) -> Option<Intent> {
             "how's my computer doing",
             "is my computer okay",
             "is my computer ok",
+            // A last "ok" is dropped as a filler word.
+            "is my computer",
         ])
     {
         return fact(Fact::Health);
@@ -1369,6 +1389,10 @@ fn facts(said: &Said) -> Option<Intent> {
         "what computer is this",
         "what system is this",
         "what version is this",
+        "what version of ubuntu is this",
+        "what version of ubuntu do i have",
+        "which ubuntu is this",
+        "what ubuntu version is this",
         "what os is this",
         "system info",
         "show system info",
@@ -1525,6 +1549,22 @@ fn file_changes(said: &Said) -> Option<Intent> {
         return change(FileChange::Move {
             from: what.file_name()?,
             to: place.file_name()?,
+        });
+    }
+    if let Some(rest) = said.after_any(&["put"]) {
+        // "put a.txt in the taxes folder", never "put the dock on the left".
+        let (what, place) = rest.split_at_any(&["in", "into", "inside"])?;
+        let name = what.file_name()?;
+        let is_a_file = name
+            .rsplit_once('.')
+            .is_some_and(|(stem, end)| !stem.is_empty() && (1..=5).contains(&end.len()));
+        if !is_a_file {
+            return None;
+        }
+        return change(FileChange::Move {
+            from: name,
+            // Into a folder that is there, never to a new name.
+            to: format!("{}/", place.file_name()?.trim_end_matches('/')),
         });
     }
     if let Some(rest) = said.after_any(&["delete", "remove", "trash", "throw away", "get rid of"]) {

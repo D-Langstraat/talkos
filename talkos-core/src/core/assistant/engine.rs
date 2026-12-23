@@ -380,6 +380,7 @@ impl Assistant {
                 // The next thing said is the name, or the place.
                 None if matches!(pending, Pending::Name(_) | Pending::Tree(_))
                     && !is_a_way_out(text)
+                    && !is_another_request(text)
                     && text.split_whitespace().count() <= 8 =>
                 {
                     let said = pick(text, &session.choices).unwrap_or_else(|| text.to_string());
@@ -535,6 +536,7 @@ impl Assistant {
             Intent::Command(command) => self.propose_command(session, &command, progress),
             Intent::WorkOn(goal) => self.work_on(session, Job::new(&goal), progress),
             Intent::Recipe { summary, command } => {
+                let command = self.where_it_is(command);
                 let mut plan = Plan::new(summary, vec![command]);
                 plan.undo = recipes::undo_for(&plan.commands[0]);
                 self.propose(session, plan, progress)
@@ -1380,6 +1382,36 @@ impl Assistant {
             .to_string_lossy()
             .into_owned();
         self.launch(&name, &apps::open_command(&hit.path.to_string_lossy()))
+    }
+
+    /// Ubuntu has two places for software. What isn't in the first may be in
+    /// the second, like Spotify.
+    fn where_it_is(&mut self, command: String) -> String {
+        let Some(name) = command.strip_prefix("sudo apt-get install -y ") else {
+            return command;
+        };
+        let known = self.look_up(&format!("apt-cache show --no-all-versions {name}"));
+        if known.success() {
+            return command;
+        }
+        let snap = self.look_up(&format!("snap info {name}"));
+        let stable = snap
+            .stdout
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("latest/stable:"));
+        match stable {
+            Some(line) if snap.success() && !line.ends_with('\u{2013}') => {
+                // Some say of themselves that they need the run of the system.
+                let whole = if line.ends_with("classic") {
+                    " --classic"
+                } else {
+                    ""
+                };
+                format!("sudo snap install {name}{whole}")
+            }
+            _ => command,
+        }
     }
 
     pub(super) fn launch(&mut self, name: &str, command: &str) -> Reply {
@@ -2522,6 +2554,12 @@ impl Assistant {
                     Err(reply) => return *reply,
                 };
                 // "rename a to b" stays in the same folder.
+                let into = to.strip_suffix('/').filter(|name| !name.contains('/'));
+                if let Some(name) = into.filter(|name| self.folder(name).is_none()) {
+                    return Reply::sorry(format!("I can't find a folder called {name}."))
+                        .choice("Make it", format!("make a folder called {name}"));
+                }
+                let to = into.unwrap_or(&to).to_string();
                 let target = match self.folder(&to).filter(|_| !to.contains('.')) {
                     Some(folder) => folder,
                     None if to.contains('/') => self.cwd(session).join(paths::expand_home(&to)),
@@ -2751,7 +2789,23 @@ impl Assistant {
     }
 
     fn destination(&self, session: &Session, said: &str) -> PathBuf {
-        self.known_folder(&said.to_lowercase())
+        let low = said.to_lowercase();
+        // Not made yet, and still a place everyone knows.
+        let usual = [
+            "documents",
+            "downloads",
+            "desktop",
+            "pictures",
+            "music",
+            "videos",
+        ];
+        if usual.contains(&low.as_str()) && self.known_folder(&low).is_none() {
+            let name = low[..1].to_uppercase() + &low[1..];
+            if let Err(e) = std::fs::create_dir(self.parts.home.join(&name)) {
+                self.log("WARN", &format!("couldn't make {name}: {e}"));
+            }
+        }
+        self.known_folder(&low)
             .unwrap_or_else(|| self.cwd(session).join(paths::expand_home(said)))
     }
 
@@ -3529,6 +3583,17 @@ fn which_settings() -> Reply {
         mine.len()
     ))
     .details(details)
+}
+
+/// Said instead of a name: something else to do.
+fn is_another_request(text: &str) -> bool {
+    const ORDERS: &[&str] = &[
+        "open", "show", "make", "find", "delete", "move", "copy", "turn", "close", "what",
+        "what's", "how", "why", "install",
+    ];
+    let mut words = text.split_whitespace();
+    let first = words.next().unwrap_or_default().to_lowercase();
+    ORDERS.contains(&first.as_str()) && words.next().is_some()
 }
 
 /// Said instead of a name: never mind, or take something back.
