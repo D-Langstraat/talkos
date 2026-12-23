@@ -181,6 +181,23 @@ pub struct MemoryCache {
     db_path: Arc<PathBuf>,
 }
 
+/// A chat that was had somewhere else.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OldChat {
+    /// What it was called there, so it never comes in twice.
+    pub id: String,
+    pub title: String,
+    pub messages: Vec<OldMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OldMessage {
+    pub role: &'static str,
+    pub text: String,
+    /// RFC 3339, in UTC.
+    pub when: String,
+}
+
 impl MemoryCache {
     /// Construct a new MemoryCache instance and ensure that
     /// all required tables exist.
@@ -856,6 +873,86 @@ impl MemoryCache {
         Ok(())
     }
 
+    /// Add finished chats from somewhere else, with their own dates. Says how
+    /// many were new: a chat that came in before is left as it is.
+    pub fn add_old_chats(&self, chats: &[OldChat]) -> Result<usize, MemoryError> {
+        let mut conn = self.open_conn()?;
+        let mut add = || -> rusqlite::Result<usize> {
+            let tx = conn.transaction()?;
+            let mut new = 0;
+            for chat in chats {
+                let known = tx
+                    .query_row("SELECT 1 FROM old_chats WHERE id = ?1", [&chat.id], |_| {
+                        Ok(())
+                    })
+                    .optional()?
+                    .is_some();
+                let (Some(first), Some(last)) = (chat.messages.first(), chat.messages.last())
+                else {
+                    continue;
+                };
+                if known {
+                    continue;
+                }
+                tx.execute(
+                    "INSERT INTO conversations
+                     (created_at, updated_at, is_active, title, message_count)
+                     VALUES (?1, ?2, 0, ?3, ?4)",
+                    params![
+                        first.when,
+                        last.when,
+                        chat.title,
+                        chat.messages.len() as i64
+                    ],
+                )?;
+                let conversation = tx.last_insert_rowid();
+                let title = format!("An old chat called \"{}\".", chat.title);
+                let messages = chat
+                    .messages
+                    .iter()
+                    .map(|m| (m.role, m.text.as_str(), m.when.as_str()))
+                    // It stands in for a summary, so that none has to be made.
+                    .chain([("summary", title.as_str(), last.when.as_str())]);
+                for (role, text, when) in messages {
+                    tx.execute(
+                        "INSERT INTO conversation_messages
+                         (conversation_id, role, message, timestamp, token_count)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![conversation, role, text, when, (text.len() / 4) as i64],
+                    )?;
+                }
+                tx.execute(
+                    "INSERT INTO old_chats (id, conversation_id) VALUES (?1, ?2)",
+                    params![chat.id, conversation],
+                )?;
+                new += 1;
+            }
+            tx.commit()?;
+            Ok(new)
+        };
+        add().map_err(|e| MemoryError::SqlFailed(e.to_string()))
+    }
+
+    /// Delete every chat that came from somewhere else, and say which.
+    pub fn forget_old_chats(&self) -> Result<Vec<i64>, MemoryError> {
+        let gone = self.ids(
+            "SELECT conversation_id FROM old_chats ORDER BY conversation_id",
+            params![],
+        )?;
+        let conn = self.open_conn()?;
+        conn.execute_batch(
+            "BEGIN;
+             DELETE FROM conversation_messages
+             WHERE conversation_id IN (SELECT conversation_id FROM old_chats);
+             DELETE FROM conversations
+             WHERE id IN (SELECT conversation_id FROM old_chats);
+             DELETE FROM old_chats;
+             COMMIT;",
+        )
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        Ok(gone)
+    }
+
     /// Auto-generate conversation title from first user message
     fn maybe_set_conversation_title(&self, conversation_id: i64) -> Result<(), MemoryError> {
         let conn = self.open_conn()?;
@@ -1335,6 +1432,11 @@ impl MemoryCache {
                 timestamp TEXT NOT NULL,
                 token_count INTEGER NOT NULL,
                 FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS old_chats (
+                id TEXT PRIMARY KEY,
+                conversation_id INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS character_settings (

@@ -25,6 +25,7 @@ use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::learned::{Care, KeptAs, Learned, Lesson};
 use super::look;
 use super::make::{self, Making, NewPaper, Tree};
+use super::old_chats;
 use super::recipes;
 use super::reply::{Progress, Reply};
 use super::schedule::{self, Schedules};
@@ -527,6 +528,9 @@ impl Assistant {
         }
         if let Some(wish) = look::understand(text) {
             return self.sight(session, wish, progress);
+        }
+        if let Some(wish) = old_chats::understand(text) {
+            return self.old_chats(session, wish, progress);
         }
         // Another way to say something I know, or a small thing of its own.
         let reworded = everyday::reword(text);
@@ -3047,9 +3051,15 @@ impl Assistant {
                     .time_ms
                     .and_then(chrono::DateTime::from_timestamp_millis)
                     .map(|t| {
-                        t.with_timezone(&chrono::Local)
-                            .format("%B %-d, %-I:%M %p")
-                            .to_string()
+                        let t = t.with_timezone(&chrono::Local);
+                        let this_year = chrono::Local::now().format("%Y").to_string();
+                        // Long ago, the year says more than the hour.
+                        let how = if t.format("%Y").to_string() == this_year {
+                            "%B %-d, %-I:%M %p"
+                        } else {
+                            "%B %-d, %Y"
+                        };
+                        t.format(how).to_string()
                     })
                     .unwrap_or_else(|| "earlier".to_string());
                 (!text.is_empty()).then(|| Evidence::new(format!("our chat on {when}"), text))

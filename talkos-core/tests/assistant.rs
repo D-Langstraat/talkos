@@ -1550,3 +1550,25 @@ fn helps_to_get_a_model() {
     assert!(reply.asks && reply.text.contains("qwen3.5:4b"), "{reply:?}");
     assert!(reply.details.unwrap().contains("ollama pull qwen3.5:4b"));
 }
+
+#[test]
+fn old_chats_from_elsewhere_are_found_and_forgotten() {
+    let mut s = setup(&[]);
+    let old = r#"[{"uuid":"a1","name":"Boat trip","created_at":"2025-06-01T10:00:00Z","chat_messages":[
+        {"sender":"human","text":"We rented the blue boat from Harbor Hank.","created_at":"2025-06-01T10:00:00Z"},
+        {"sender":"assistant","text":"Sounds like a good day out.","created_at":"2025-06-01T10:00:05Z"}]}]"#;
+    assert!(s.say("import my chats").text.contains("export"));
+    s.write("Downloads/conversations.json", old);
+    let reply = s.say("import my chats");
+    assert!(reply.text.contains("1 old chat"), "{reply:?}");
+    let reply = s.say("what did we say about the boat");
+    let found = reply.details.clone().unwrap_or_default();
+    assert!(found.contains("Harbor Hank"), "{reply:?}");
+    assert!(found.contains("2025"), "{found}");
+    assert!(s.say("import my chats").text.contains("already"));
+
+    assert!(s.say("forget my old chats").text.contains("Gone"));
+    std::fs::remove_file(s.home.join("Downloads/conversations.json")).unwrap();
+    let reply = s.say("what did we say about the boat");
+    assert!(!format!("{reply:?}").contains("Harbor Hank"), "{reply:?}");
+}

@@ -13,6 +13,7 @@ pub mod learned;
 pub mod look;
 pub mod make;
 pub mod matches;
+pub mod old_chats;
 pub mod recipes;
 pub mod reply;
 pub mod schedule;
