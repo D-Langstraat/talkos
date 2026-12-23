@@ -100,12 +100,26 @@ pub fn erase_all() -> Result<(), String> {
     erase("source IN ('chat', 'chat_summary', 'logs', 'history')", &[])
 }
 
-/// Drop the indexed copy of one conversation.
-pub fn erase_chat(id: i64) -> Result<(), String> {
-    erase(
-        "source IN ('chat', 'chat_summary') AND path = ?1",
-        &[&format!("chat/{id}")],
-    )
+/// Drop the indexed copy of these conversations.
+pub fn erase_chats(ids: &[i64]) -> Result<(), String> {
+    let mut conn = database::open_database().map_err(|e| e.to_string())?;
+    let mut remove = || -> rusqlite::Result<()> {
+        let tx = conn.transaction()?;
+        tx.execute_batch("CREATE TEMP TABLE gone (path TEXT PRIMARY KEY)")?;
+        for id in ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO gone VALUES (?1)",
+                [format!("chat/{id}")],
+            )?;
+        }
+        tx.execute_batch(
+            "DELETE FROM chunks WHERE source IN ('chat', 'chat_summary')
+                 AND path IN (SELECT path FROM gone);
+             DROP TABLE gone;",
+        )?;
+        tx.commit()
+    };
+    remove().map_err(|e| e.to_string())
 }
 
 fn erase(which: &str, args: &[&dyn rusqlite::ToSql]) -> Result<(), String> {

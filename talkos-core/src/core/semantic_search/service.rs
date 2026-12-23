@@ -257,6 +257,14 @@ impl SemanticSearchService {
         for (rank, id) in self.ranked_ids(query, scope, &wide).into_iter().enumerate() {
             *ranks.entry(id).or_default() += join(rank);
         }
+        // A long message hides one telling line from a comparison of the whole,
+        // so rare words count by themselves too.
+        for (rank, id) in by_rare_words(&conn, query, scope, wide.top_k)
+            .into_iter()
+            .enumerate()
+        {
+            *ranks.entry(id).or_default() += 1.5 * join(rank);
+        }
         if let Some(model) = model {
             let nearest = self
                 .meaning
@@ -499,6 +507,72 @@ impl Passage {
         )
         .ok()
     }
+}
+
+/// The passages with the rarest words of the query in them, best first.
+fn by_rare_words(
+    conn: &rusqlite::Connection,
+    query: &str,
+    scope: &SearchScope,
+    limit: usize,
+) -> Vec<String> {
+    let mut words: Vec<String> = query
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() > 2)
+        .map(str::to_string)
+        .collect();
+    words.sort();
+    words.dedup();
+    let sources = match &scope.sources {
+        // Chats only: code and logs have rules of their own.
+        Some(sources)
+            if !sources.is_empty()
+                && sources
+                    .iter()
+                    .all(|s| matches!(s, SearchSource::Chat | SearchSource::ChatSummary)) =>
+        {
+            let names: Vec<String> = sources
+                .iter()
+                .map(|s| format!("'{}'", s.db_str()))
+                .collect();
+            names.join(",")
+        }
+        _ => return Vec::new(),
+    };
+    let all: f64 = conn
+        .query_row(
+            &format!("SELECT COUNT(*) FROM chunks WHERE source IN ({sources})"),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0.0);
+    let mut scores: HashMap<String, f64> = HashMap::new();
+    for word in words.iter().take(8) {
+        let with_it = || -> rusqlite::Result<Vec<String>> {
+            conn.prepare_cached(&format!(
+                "SELECT id FROM chunks WHERE source IN ({sources})
+                 AND instr(lower(text), ' ' || ?1) > 0"
+            ))?
+            .query_map([word], |r| r.get(0))?
+            .collect()
+        };
+        let Ok(ids) = with_it() else {
+            continue;
+        };
+        // In most of them, so it says nothing.
+        let weight = (all / (ids.len() as f64 + 1.0)).ln();
+        if weight < 0.7 {
+            continue;
+        }
+        for id in ids {
+            *scores.entry(id).or_default() += weight;
+        }
+    }
+    let mut ranked: Vec<(String, f64)> = scores.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ranked.truncate(limit);
+    ranked.into_iter().map(|(id, _)| id).collect()
 }
 
 impl SemanticSearchService {

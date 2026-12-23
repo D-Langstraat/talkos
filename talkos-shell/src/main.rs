@@ -2431,7 +2431,7 @@ fn main() {
                             if let Err(e) = Learned::load(&memory).forget_chat(id, &memory) {
                                 log_warn(&format!("Facts from it are still kept: {e}"));
                             }
-                            if let Err(e) = chat_indexer::erase_chat(id) {
+                            if let Err(e) = chat_indexer::erase_chats(&[id]) {
                                 log_warn(&format!("Still in the search index: {e}"));
                             }
                             println!("[INFO] Deleted conversation #{}", id);

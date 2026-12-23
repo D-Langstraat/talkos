@@ -3089,6 +3089,60 @@ impl Assistant {
             .choice("Sum it up", "explain that")
     }
 
+    /// What was said before that has the words of this question in it.
+    fn recall_talk(&mut self, question: &str) -> Vec<Evidence> {
+        let words = telling_words(question);
+        if words.is_empty() {
+            return Vec::new();
+        }
+        if let Err(e) = self.search.index_chats(&self.parts.memory) {
+            self.log("WARN", &format!("chat index update failed: {e:?}"));
+        }
+        let scope = SearchScope {
+            sources: Some(vec![SearchSource::Chat]),
+            ..SearchScope::default()
+        };
+        let options = SearchOptions {
+            top_k: 12,
+            min_score: Some(0.12),
+        };
+        let embedder = self.parts.embedder.as_deref();
+        let found = self
+            .search
+            .find(&words.join(" "), &scope, &options, embedder);
+        let asked = question.trim();
+        found
+            .into_iter()
+            .filter_map(|hit| {
+                // Only what they said themselves counts, and the question is
+                // in there by now too.
+                let lines: Vec<&str> = hit
+                    .text
+                    .lines()
+                    .filter(|l| l.starts_with("user: ") && !l.ends_with(asked))
+                    .collect();
+                let said = lines.iter().max_by_key(|line| overlap(line, &words))?;
+                // One shared word is chance, unless there is only one.
+                (overlap(said, &words) >= words.len().min(2)).then(|| {
+                    let when = hit
+                        .time_ms
+                        .and_then(chrono::DateTime::from_timestamp_millis)
+                        .map_or_else(
+                            || "earlier".to_string(),
+                            |t| {
+                                t.with_timezone(&chrono::Local)
+                                    .format("%B %-d, %Y")
+                                    .to_string()
+                            },
+                        );
+                    let said = said.trim_start_matches("user: ");
+                    Evidence::new(format!("our chat on {when}"), shorten(said, 400))
+                })
+            })
+            .take(3)
+            .collect()
+    }
+
     fn learn(&mut self, session: &mut Session, lesson: Lesson) -> Reply {
         match lesson.care() {
             Care::Keep => {
@@ -3511,6 +3565,25 @@ impl Assistant {
             .saturating_sub(tokens(&system) + tokens(text));
         // Newest first, as far as they fit. Private turns stay home.
         let keep_private = self.brain.mode == AiMode::Local;
+        let recalled = if keep_private && asks_about_their_life(text) {
+            self.recall_talk(text)
+        } else {
+            Vec::new()
+        };
+        if !recalled.is_empty() {
+            let lines: Vec<String> = recalled
+                .iter()
+                .map(|e| format!("{}:\n{}", e.origin, e.text))
+                .collect();
+            let part = format!(
+                "This may be about something from earlier chats with the user. If one of these \
+                 answers it, answer from it and say when that was. If none does, say you don't \
+                 know.\n{}\n",
+                lines.join("\n")
+            );
+            budget = budget.saturating_sub(tokens(&part));
+            system.push_str(&part);
+        }
         let mut history = Vec::new();
         for turn in self.turns.iter().rev().skip(1) {
             if turn.private && !keep_private {
@@ -3537,10 +3610,18 @@ impl Assistant {
             messages,
             ..Question::default()
         };
-        let reply = self.finish_answer(session, question, false, false, progress);
+        let mut reply = self.finish_answer(session, question, false, false, progress);
+        if reply.ok && !recalled.is_empty() {
+            reply
+                .evidence
+                .extend(recalled.iter().map(|e| e.origin.clone()));
+        }
         // Talk doesn't look either, so a count or a find in it is made up. Then
         // it is time to really look.
-        if reply.ok && says_it_looked(&reply.text) {
+        if reply.ok
+            && says_it_looked(&reply.text)
+            && (might_be_an_order(text) || is_about_the_computer(text))
+        {
             self.log(
                 "WARN",
                 &format!("not looked up, not said: {}", shorten(&reply.text, 200)),
@@ -3744,6 +3825,67 @@ fn is_a_way_out(text: &str) -> bool {
         "help",
     ]
     .contains(&low.as_str())
+}
+
+/// "What did my aunt keep behind the mill?"
+fn asks_about_their_life(text: &str) -> bool {
+    let low = text.trim().to_lowercase();
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let asks = [
+        "who", "what", "when", "where", "which", "why", "how", "did", "do", "does", "was", "were",
+        "is", "are", "have", "had", "who's", "what's", "where's", "when's",
+    ];
+    let theirs = ["my", "we", "our", "i", "me", "us"];
+    words.first().is_some_and(|w| asks.contains(w))
+        && words.iter().any(|w| theirs.contains(w))
+        && !low.starts_with("how do i ")
+        && !is_about_the_computer(text)
+}
+
+fn is_about_the_computer(text: &str) -> bool {
+    let low = text.to_lowercase();
+    [
+        "file", "folder", "document", "download", "computer", "laptop", "system", "disk", "memory",
+        "program", "process", "app", "desktop", "ubuntu", "wifi", "screen",
+    ]
+    .iter()
+    .any(|thing| {
+        low.split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == *thing || w.strip_suffix('s') == Some(thing))
+    })
+}
+
+/// The words in a question that say what it is about.
+fn telling_words(question: &str) -> Vec<String> {
+    const SMALL: &[&str] = &[
+        "what", "when", "where", "which", "whose", "does", "have", "were", "with", "that", "this",
+        "they", "them", "then", "there", "about", "from", "your", "said", "tell", "told", "many",
+        "much", "will", "would", "could", "should", "been", "ever", "again", "last", "time",
+    ];
+    question
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() > 3 && !SMALL.contains(w))
+        .map(str::to_string)
+        .collect()
+}
+
+/// How many of the words are in a line, also as "rented" for "rent".
+fn overlap(line: &str, words: &[String]) -> usize {
+    let line = line.to_lowercase();
+    let there: Vec<&str> = line.split(|c: char| !c.is_alphanumeric()).collect();
+    words
+        .iter()
+        .filter(|word| {
+            let stem = word.trim_end_matches('s');
+            there
+                .iter()
+                .any(|w| w.strip_prefix(stem).is_some_and(|rest| rest.len() <= 3))
+        })
+        .count()
 }
 
 /// "I found 12 PDF files in your Documents folder."

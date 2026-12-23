@@ -68,6 +68,11 @@ const STORIES: &[(&str, &str)] = &[
         "the landlord agreed to paint the balcony before spring",
         "landlord balcony paint",
     ),
+    // This one hides in the middle of a long message about other things.
+    (
+        "my aunt keeps three beehives behind the mill",
+        "what does my aunt keep behind the mill",
+    ),
 ];
 
 const SMALL_TALK: &[&str] = &[
@@ -139,7 +144,14 @@ fn live_through(chats: usize) -> Outcome {
             }
         }
         if let Some(i) = (0..STORIES.len()).find(|i| chat == chats * (i + 1) / 7) {
-            say("user", STORIES[i].0);
+            let story = STORIES[i].0;
+            if story.starts_with("my aunt") {
+                let rest = "The guitar budget and the kitchen notes need a museum podcast. ";
+                let rest = rest.repeat(10);
+                say("user", &format!("{rest}Oh, and {story}. {rest}"));
+            } else {
+                say("user", story);
+            }
         }
     }
     println!("{chats} chats written in {:?}", started.elapsed());

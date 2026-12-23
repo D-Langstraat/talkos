@@ -1567,8 +1567,18 @@ fn old_chats_from_elsewhere_are_found_and_forgotten() {
     assert!(found.contains("2025"), "{found}");
     assert!(s.say("import my chats").text.contains("already"));
 
+    // A plain question about their life looks there by itself.
+    s.model
+        .answers
+        .lock()
+        .unwrap()
+        .push("From Harbor Hank, on June 1, 2025.".into());
+    let reply = s.say("who did we rent the blue boat from?");
+    assert!(s.last_question().contains("rented the blue boat"));
+    assert!(reply.evidence[0].contains("June 1, 2025"), "{reply:?}");
+
     assert!(s.say("forget my old chats").text.contains("Gone"));
     std::fs::remove_file(s.home.join("Downloads/conversations.json")).unwrap();
     let reply = s.say("what did we say about the boat");
-    assert!(!format!("{reply:?}").contains("Harbor Hank"), "{reply:?}");
+    assert!(!format!("{reply:?}").contains("We rented"), "{reply:?}");
 }

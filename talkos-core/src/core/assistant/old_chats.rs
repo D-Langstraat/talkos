@@ -369,6 +369,7 @@ impl Assistant {
         if all.new == 0 {
             return Reply::say(match all.known {
                 0 => "There are no chats in there.".to_string(),
+                1 => "I know that one already.".to_string(),
                 n => format!("I know all {n} of those already."),
             });
         }
@@ -422,10 +423,8 @@ impl Assistant {
             Ok(gone) => gone,
             Err(e) => return Reply::sorry(format!("I couldn't: {e}.")),
         };
-        for id in &gone {
-            if let Err(e) = chat_indexer::erase_chat(*id) {
-                return Reply::sorry(format!("They're gone, but not from search yet. {e}"));
-            }
+        if let Err(e) = chat_indexer::erase_chats(&gone) {
+            return Reply::sorry(format!("They're gone, but not from search yet. {e}"));
         }
         self.brain.forget_answers();
         Reply::say(match gone.len() {
