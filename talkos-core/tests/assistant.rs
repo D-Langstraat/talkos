@@ -1756,7 +1756,7 @@ fn a_new_chat_is_another_conversation() {
     s.say("do you think rain is nice");
     let first = s.assistant.status().conversation;
     assert_eq!(s.assistant.so_far(10).len(), 1);
-    assert_eq!(s.assistant.so_far(10)[0].1, "Hello.");
+    assert_eq!(s.assistant.so_far(10)[0].answer, "Hello.");
     s.say("new chat");
     assert_ne!(s.assistant.status().conversation, first);
     assert!(!format!("{:?}", s.assistant.so_far(10)).contains("rain"));
@@ -1960,11 +1960,11 @@ fn chats_can_be_seen_opened_and_deleted() {
 
     let reply = s.say("show our full chat");
     let talk = reply.talk.unwrap();
-    assert!(talk.iter().any(|(asked, _)| asked.contains("red bicycle")));
-    assert!(!talk.iter().any(|(asked, _)| asked.contains("zeppelin")));
+    assert!(talk.iter().any(|said| said.asked.contains("red bicycle")));
+    assert!(!talk.iter().any(|said| said.asked.contains("zeppelin")));
 
     let reply = s.say(&format!("open chat {old}"));
-    assert!(reply.talk.unwrap()[1].0.contains("zeppelin"));
+    assert!(reply.talk.unwrap()[1].asked.contains("zeppelin"));
     assert_eq!(s.assistant.status().conversation, Some(old));
 
     // It says what it learned there, and that is a choice of its own.
@@ -1973,7 +1973,7 @@ fn chats_can_be_seen_opened_and_deleted() {
         reply.asks && reply.details.as_ref().unwrap().contains("Ingrid"),
         "{reply:?}"
     );
-    assert_eq!(reply.choices.len(), 3);
+    assert_eq!(reply.choices.len(), 4);
     assert!(s.say("2").ok);
     assert_eq!(everywhere(&s, "zeppelin"), Vec::<PathBuf>::new());
     assert_eq!(everywhere(&s, "ingrid"), Vec::<PathBuf>::new());
@@ -1985,6 +1985,80 @@ fn chats_can_be_seen_opened_and_deleted() {
     s.say("delete all chats");
     assert!(s.say("yes").ok);
     assert_eq!(everywhere(&s, "bicycle"), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_chat_can_go_without_a_question_and_come_back_in_time() {
+    let mut s = setup(&["Nice.", "Fine.", "Good."]);
+    s.say("do you think a red bicycle is nice");
+    let first = s.assistant.status().conversation;
+    let reply = s.say("delete this chat");
+    let labels: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["Yes", "Yes, and don't ask again for chats", "No"]);
+    let reply = s.say("2");
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    assert_ne!(s.assistant.status().conversation, first);
+
+    // No question any more, but a few seconds to change one's mind.
+    s.say("do you think a blue kayak is nice");
+    let second = s.assistant.status().conversation;
+    let reply = s.say("delete this chat");
+    assert!(!reply.asks && reply.choices[0].label == "Undo", "{reply:?}");
+    assert!(s
+        .say("show my chats")
+        .chats
+        .iter()
+        .all(|c| Some(c.id) != second));
+    let reply = s.say(&reply.choices[0].say);
+    assert_eq!(s.assistant.status().conversation, second);
+    assert!(reply.talk.unwrap()[0].asked.contains("kayak"));
+
+    // Stopping in between doesn't keep it.
+    s.say("delete this chat");
+    s.restart();
+    s.assistant.finish_leaving(true);
+    let data = s.home.join("../data");
+    assert!(!everything_written(&data).contains("kayak"));
+    assert!(!s.say("bring that chat back").ok);
+
+    // All at once always asks, and the question can come back.
+    s.say("do you think a green hat is nice");
+    assert!(s.say("delete all chats").asks);
+    s.say("no");
+    assert!(s.say("ask before deleting chats").ok);
+    assert!(s.say("delete this chat").asks);
+}
+
+#[test]
+fn what_is_about_the_window_stays_out_of_the_chat() {
+    let mut s = setup(&["Nice."]);
+    s.say("do you think a red bicycle is nice");
+    for ask in [
+        "show my chats",
+        "window options",
+        "copy that",
+        "put the newest messages at the bottom",
+        "can i ask you to show my chats",
+    ] {
+        s.say(ask);
+    }
+    let old = s.assistant.status().conversation.unwrap();
+    s.say("can i ask you to start a new chat");
+    let talk = s.say(&format!("open chat {old}")).talk.unwrap();
+    let asked: Vec<&str> = talk.iter().map(|said| said.asked.as_str()).collect();
+    assert_eq!(asked, ["do you think a red bicycle is nice"]);
+    assert!(talk[0].at.is_some());
+}
+
+#[test]
+fn answers_and_chats_can_be_copied() {
+    let mut s = setup(&["Nice."]);
+    s.say("do you think a red bicycle is nice");
+    assert_eq!(s.say("copy that").copy.as_deref(), Some("Nice."));
+    // Asking to copy is not what gets copied.
+    assert_eq!(s.say("copy the last answer").copy.as_deref(), Some("Nice."));
+    let chat = s.say("copy this chat").copy.unwrap();
+    assert!(chat.ends_with("red bicycle is nice\nPaco: Nice."), "{chat}");
 }
 
 const KEY: &str = "sk-pretend-0123456789-only-for-a-test";

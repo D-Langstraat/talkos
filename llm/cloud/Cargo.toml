@@ -1,6 +1,6 @@
 [package]
 name = "talkos-llm-cloud"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version.workspace = true
 description = "Cloud model client for TalkOS, for any service with an OpenAI-style chat endpoint"

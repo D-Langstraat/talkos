@@ -62,6 +62,8 @@ pub struct Settings {
     pub terminal: TerminalSettings,
     pub screen: ScreenSettings,
     pub weather: WeatherSettings,
+    pub window: WindowSettings,
+    pub chats: ChatSettings,
     pub self_repair: SelfSettings,
 }
 
@@ -199,6 +201,23 @@ pub struct WeatherSettings {
     pub town: String,
     /// "c" or "f", once it was said. Until then what is usual here.
     pub unit: String,
+}
+
+/// The Smart Terminal's own window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WindowSettings {
+    /// The newest message, its buttons and the line to type in are at the
+    /// bottom. Otherwise all three are at the top.
+    pub newest_at_bottom: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ChatSettings {
+    /// Delete one chat without asking first. It can come back for a few
+    /// seconds. Deleting all of them always asks.
+    pub delete_without_asking: bool,
 }
 
 /// Running commands for the user.

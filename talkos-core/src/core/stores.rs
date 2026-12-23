@@ -75,6 +75,11 @@ pub const STORES: &[Store] = &[
         part: Part::Chats,
     },
     Store {
+        name: "leaving.json",
+        holds: "which chat you just deleted, for the seconds you can undo it",
+        part: Part::Chats,
+    },
+    Store {
         name: "always.json",
         holds: "commands you told me to stop asking about",
         part: Part::Records,

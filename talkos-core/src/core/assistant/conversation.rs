@@ -44,6 +44,7 @@ impl Assistant {
             text: text.to_string(),
             private,
             sent: None,
+            at: chrono::Utc::now().timestamp(),
         });
     }
 
@@ -71,6 +72,7 @@ impl Assistant {
                 // them stay on this computer.
                 private: true,
                 sent: None,
+                at: seconds(&m.timestamp).unwrap_or_default(),
             })
             .collect();
     }
@@ -145,7 +147,9 @@ impl Assistant {
             );
         }
         let mut kept = self.turns.split_off(self.turns.len() - KEEP_AFTER_SUMMARY);
+        let at = self.turns.last().map_or(0, |turn| turn.at);
         self.turns = vec![Turn {
+            at,
             role: "summary",
             text: summary,
             private: true,
@@ -204,6 +208,13 @@ impl Assistant {
         };
         self.brain.ask_here(&question)
     }
+}
+
+/// When a stored message was said, in seconds since 1970.
+pub(super) fn seconds(time: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(time)
+        .ok()
+        .map(|time| time.timestamp())
 }
 
 fn transcript<'a>(turns: impl Iterator<Item = (&'a str, &'a str)>) -> String {

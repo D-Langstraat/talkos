@@ -40,16 +40,16 @@ const TROUBLE: &str = "When something goes wrong";
 const CHATS: &str = "Chats and memory";
 const MYSELF: &str = "Myself";
 
-/// What each group shows first, and the button for it.
-const FIRST: &[(&str, &str, &str)] = &[
-    (EVERYDAY, "Weather", "what's the weather"),
-    (FILES, "Open a folder", "open my downloads"),
-    (APPS, "Open an app", "open the calculator"),
-    (LOOKS, "Go dark", "make everything dark"),
-    (MACHINE, "Check this computer", "how is my computer doing"),
-    (TROUBLE, "Explain an error", "what went wrong?"),
-    (CHATS, "See our chats", "show all chats"),
-    (MYSELF, "All my skills", "show me all your skills"),
+/// Each group, and in a few words what is in it.
+const GROUPS: &[(&str, &str)] = &[
+    (EVERYDAY, "the weather, sums, the time, timers, lists"),
+    (FILES, "open, find, make, move, tidy up, get back"),
+    (APPS, "open, close, switch, all for work at once"),
+    (LOOKS, "dark or light, sizes, each piece of the desktop"),
+    (MACHINE, "how it's doing, disk space, programs, commands"),
+    (TROUBLE, "explain an error, fix it, a slow internet"),
+    (CHATS, "see, name and delete chats, what I know about you"),
+    (MYSELF, "my window, my key, my voice, my model"),
 ];
 
 const ABILITIES: &[Ability] = &[
@@ -92,12 +92,14 @@ const ABILITIES: &[Ability] = &[
     can(CHATS, "list all chats", "list see all chat chats conversation conversations history", "show all chats"),
     can(CHATS, "start a new chat", "start new fresh chat conversation", "start a new chat"),
     can(CHATS, "delete chats for good", "delete erase remove clear forget chat chats conversation history", "delete this chat"),
+    can(CHATS, "copy an answer, a command or this whole chat", "copy clipboard paste answer command chat text", "copy that"),
     can(CHATS, "find what was said in earlier chats", "said talked remember told earlier chat chats last", "what did we say about the trip"),
     can(CHATS, "bring in chats from other assistants", "import bring chats chatgpt claude old", "import my old chats"),
     can(CHATS, "remember facts about you", "remember know fact facts about me", "remember that the printer is upstairs"),
     can(CHATS, "forget what I know about you", "forget facts know about me delete memory", "forget everything about me"),
     can(CHATS, "show what I store and where, and delete all of it", "store stored data privacy keep kept nuke", "what do you store?"),
     can(MYSELF, "move, snap and resize my own window, and keep it on top", "move snap window top bottom left right side bigger smaller resize drag", "snap to the right"),
+    can(MYSELF, "put the newest message at the top or at the bottom", "newest latest message messages order top bottom input", "put the newest messages at the bottom"),
     can(MYSELF, "open with the Super key alone, or leave that key to Ubuntu", "key super windows open shortcut hotkey button", "what key opens you?"),
     can(MYSELF, "speak answers out loud, or be quiet", "speak voice talk loud read quiet mute silent hear", "speak out loud"),
     can(MYSELF, "use a voice in the cloud, or the one on this computer", "voice cloud local openai key speak talk", "use the cloud voice"),
@@ -108,30 +110,89 @@ const ABILITIES: &[Ability] = &[
     can(MYSELF, "make a unique ID", "uuid unique id identifier", "make a uuid"),
 ];
 
-/// "What skills do you have?" The short version, with one to try from each
-/// group, or all of them.
-pub(super) fn skills(all: bool) -> Reply {
-    let mut lines = Vec::new();
-    for (group, _, _) in FIRST {
-        let these = ABILITIES.iter().filter(|a| a.group == *group);
-        if all {
-            lines.push(group.to_string());
-            lines.extend(these.map(|a| format!("  {}: \"{}\"", a.what, a.say)));
-            lines.push(String::new());
-        } else {
-            let some: Vec<&str> = these.map(|a| a.what).take(4).collect();
-            lines.push(format!("{group}: {}", some.join("; ")));
-        }
-    }
-    if all {
-        return Reply::say("All my skills, each with what to say.")
-            .details(lines.join("\n").trim_end().to_string());
-    }
-    FIRST.iter().fold(
-        Reply::say("These are my skills. Press one to try it, or say it your own way.")
-            .details(lines.join("\n")),
-        |reply, (_, label, say)| reply.choice(*label, *say),
+/// "What skills do you have?" One line for each group, to press.
+pub(super) fn skills() -> Reply {
+    GROUPS.iter().fold(
+        Reply::say("These are my skills. Press one to see more, or just say what you want."),
+        |reply, (group, some)| {
+            reply.choice(
+                format!("{group}: {some}"),
+                format!("show your skills for {}", group.to_lowercase()),
+            )
+        },
     )
+}
+
+/// The skills in one group, each with something to say that works.
+pub(super) fn in_group(group: &str) -> Reply {
+    let these = ABILITIES.iter().filter(|a| a.group == group);
+    these
+        .fold(
+            Reply::say(format!("{group}. Press one to try it.")),
+            |reply, ability| {
+                let mut what = ability.what.to_string();
+                if let Some(first) = what.get_mut(0..1) {
+                    first.make_ascii_uppercase();
+                }
+                reply.choice(format!("{what}: \"{}\"", ability.say), ability.say)
+            },
+        )
+        .choice("All groups", "what skills do you have")
+}
+
+/// All of them, to read.
+pub(super) fn all_skills() -> Reply {
+    let mut lines = Vec::new();
+    for (group, _) in GROUPS {
+        lines.push(format!("\n{group}"));
+        let these = ABILITIES.iter().filter(|a| a.group == *group);
+        lines.extend(these.map(|a| format!("{}: \"{}\"", a.what, a.say)));
+    }
+    Reply::say(format!(
+        "All my skills, each with what to say.\n{}",
+        lines.join("\n")
+    ))
+}
+
+/// "Show your skills for files": the group that is meant.
+pub(super) fn group_in(text: &str) -> Option<&'static str> {
+    let low = text.trim().to_lowercase();
+    let about = [
+        "show your skills for ",
+        "show me your skills for ",
+        "show your skills with ",
+        "show me your skills with ",
+        "what are your skills for ",
+        "what are your skills with ",
+        "what skills do you have for ",
+        "what skills do you have with ",
+        "what can you do with ",
+    ]
+    .iter()
+    .find_map(|start| low.strip_prefix(start))?
+    .trim_end_matches(['?', '.', '!'])
+    .trim_start_matches("my ")
+    .trim_start_matches("the ");
+    let words: &[(&str, &str)] = &[
+        ("everyday", EVERYDAY),
+        ("everyday things", EVERYDAY),
+        ("files", FILES),
+        ("folders", FILES),
+        ("apps", APPS),
+        ("windows", APPS),
+        ("settings", LOOKS),
+        ("desktop", LOOKS),
+        ("computer", MACHINE),
+        ("errors", TROUBLE),
+        ("chats", CHATS),
+        ("memory", CHATS),
+        ("yourself", MYSELF),
+    ];
+    GROUPS
+        .iter()
+        .map(|(group, _)| *group)
+        .find(|group| group.to_lowercase() == about)
+        .or_else(|| words.iter().find(|(word, _)| *word == about).map(|w| w.1))
 }
 
 /// The few that a question may be about, best first.
@@ -251,7 +312,7 @@ mod tests {
                 I::Scale(_) => "make everything on the screen",
                 I::PutBack(_) | I::WhatYouChanged => "undo what I changed",
                 I::Power(_) => "restart, shut down",
-                I::Fact(_) => "say how this computer",
+                I::Fact(_) | I::Installed => "say how this computer",
                 I::Files(_) => "move, copy, rename",
                 I::Command(_) | I::DescribeCommand(_) => "run commands",
                 I::WorkOn(_) | I::Recipe { .. } => "install and update",
@@ -272,7 +333,12 @@ mod tests {
                 I::NewChat => "start a new chat",
                 I::WatchTerminal(_) => "explain errors",
                 // About the talking itself, or made of the others.
-                I::Listen(_) | I::Help | I::AllSkills | I::RestartTalkos | I::Several(_) => "",
+                I::Listen(_)
+                | I::Help
+                | I::AllSkills
+                | I::SkillsIn(_)
+                | I::RestartTalkos
+                | I::Several(_) => "",
             }
         }
         fn of_everyday(ask: &E) -> &'static str {
@@ -336,12 +402,14 @@ mod tests {
 
     #[test]
     fn the_first_ones_work() {
-        for (group, _, say) in FIRST {
-            assert!(is_built_in(say), "{group}: \"{say}\" means nothing");
+        let short = skills();
+        assert_eq!(short.choices.len(), GROUPS.len());
+        for (choice, (group, _)) in short.choices.iter().zip(GROUPS) {
+            assert_eq!(group_in(&choice.say), Some(*group));
+            assert!(is_built_in(&choice.say), "{}", choice.say);
+            assert!(in_group(group).choices.len() > 2, "{group}");
         }
-        let short = skills(false);
-        assert_eq!(short.choices.len(), FIRST.len());
-        assert!(skills(true).details.unwrap().contains("weather"));
+        assert!(all_skills().text.contains("weather"));
     }
 
     #[test]

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::brain::Source;
 use super::chats::ChatLine;
+use super::said_at::Said;
 
 /// Something the user can pick instead of typing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,7 +40,10 @@ pub struct Reply {
     /// A whole conversation, in place of what is in the window: what was said,
     /// and the answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub talk: Option<Vec<(String, String)>>,
+    pub talk: Option<Vec<Said>>,
+    /// For the clipboard. Only a window can put it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<String>,
     pub source: Source,
     pub took_ms: u64,
     /// The request was carried out or answered.

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::Matches;
+use talkos_core::core::assistant::said_at::Said;
 use talkos_core::core::assistant::{Assistant, Progress, Reply, Session, Status};
 use talkos_core::core::exec::runner;
 use talkos_core::core::keys::Secret;
@@ -29,7 +30,7 @@ pub enum Client {
 pub struct Welcome {
     pub greeting: String,
     pub suggestions: Vec<String>,
-    pub so_far: Vec<(String, String)>,
+    pub so_far: Vec<Said>,
     pub status: Status,
 }
 

@@ -103,6 +103,10 @@ pub enum Intent {
     Help,
     /// Every skill, with what to say for it.
     AllSkills,
+    /// Those of one group.
+    SkillsIn(String),
+    /// "When did I install this OS?"
+    Installed,
     /// Several requests in one sentence, in order.
     Several(Vec<Intent>),
 }

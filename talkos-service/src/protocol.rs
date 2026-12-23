@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::Matches;
+use talkos_core::core::assistant::said_at::Said;
 use talkos_core::core::assistant::{Progress, Reply, Status};
 use talkos_core::core::exec::journal::Record;
 use talkos_core::core::keys::Secret;
@@ -44,7 +45,7 @@ pub enum FromService {
         suggestions: Vec<String>,
         /// The conversation so far: what was said, and the answer.
         #[serde(default)]
-        so_far: Vec<(String, String)>,
+        so_far: Vec<Said>,
         status: Status,
     },
     Progress(Progress),

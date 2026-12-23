@@ -295,8 +295,12 @@ impl Screen {
             }
             println!("{}", reply.text);
         }
-        for (asked, answer) in reply.talk.iter().flatten() {
-            println!("You:  {asked}\nPaco: {answer}\n");
+        for said in reply.talk.iter().flatten() {
+            println!("You:  {}\nPaco: {}\n", said.asked, said.answer);
+        }
+        // There is no clipboard here, so the text itself is what helps.
+        if let Some(copy) = &reply.copy {
+            println!("{copy}");
         }
         for chat in &reply.chats {
             println!("  chat {:<5} {}  ({})", chat.id, chat.title, chat.when);

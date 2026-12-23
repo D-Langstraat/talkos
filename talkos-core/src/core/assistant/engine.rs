@@ -23,6 +23,7 @@ use super::brain::{Brain, NoAnswer, Question, Task};
 use super::chats;
 use super::claims;
 use super::cloud_voice::{self, KeyFor};
+use super::copying;
 use super::diagnose::{self, Diagnosis};
 use super::everyday;
 use super::explain::{self, Evidence};
@@ -40,6 +41,7 @@ use super::pieces;
 use super::place;
 use super::recipes;
 use super::reply::{Choice, Progress, Reply};
+use super::said_at::Said;
 use super::schedule::{self, Schedules};
 use super::setups::{self, Item, Setups, Thing, Wish};
 use super::speech::{self, Speaker};
@@ -204,6 +206,8 @@ pub(super) struct Turn {
     /// How it was put to the model, when that was more than the text. The next
     /// question has to begin the same way, or the model reads it all again.
     pub sent: Option<String>,
+    /// In seconds since 1970.
+    pub at: i64,
 }
 
 /// How TalkOS is set right now, for whatever shows it.
@@ -218,9 +222,19 @@ pub struct Status {
     /// Which conversation this is. Another one means a clean start.
     #[serde(default)]
     pub conversation: Option<i64>,
+    #[serde(default)]
+    pub newest_at_bottom: bool,
+    /// The clock of this desktop goes to 24.
+    #[serde(default)]
+    pub counts_to_24: bool,
 }
 
 pub struct Assistant {
+    /// The newest answer and what it showed, for "copy that".
+    pub(super) last_answer: Option<(String, Option<String>)>,
+    pub(super) counts_to_24: bool,
+    /// This request is part of the chat, and not only about the window.
+    pub(super) kept_request: bool,
     pub(super) speaker: Speaker,
     /// This answer was said out loud on the way.
     pub(super) spoke_already: bool,
@@ -254,6 +268,9 @@ impl Assistant {
             brain,
             learned,
             speaker: Speaker::default(),
+            last_answer: None,
+            counts_to_24: false,
+            kept_request: true,
             spoke_already: false,
             ran: RefCell::default(),
             seen: VecDeque::new(),
@@ -294,6 +311,8 @@ impl Assistant {
             speaks: self.settings.voice.speak,
             cloud_voice: self.settings.voice.speak && self.settings.voice.cloud,
             conversation: self.conversation,
+            newest_at_bottom: self.settings.window.newest_at_bottom,
+            counts_to_24: self.counts_to_24,
         }
     }
 
@@ -317,18 +336,29 @@ impl Assistant {
 
     /// The last things said, oldest first: what the person said, and what Paco
     /// answered.
-    pub fn so_far(&self, most: usize) -> Vec<(String, String)> {
-        let mut all: Vec<(String, String)> = Vec::new();
+    pub fn so_far(&self, most: usize) -> Vec<Said> {
+        let mut all: Vec<Said> = Vec::new();
         for turn in &self.turns {
+            let at = Some(turn.at);
             match turn.role {
-                "user" => all.push((turn.text.clone(), String::new())),
+                "user" => all.push(Said {
+                    asked: turn.text.clone(),
+                    at,
+                    ..Said::default()
+                }),
                 "assistant" => match all.last_mut() {
-                    Some((_, answer)) if answer.is_empty() => *answer = turn.text.clone(),
-                    _ => all.push((String::new(), turn.text.clone())),
+                    Some(said) if said.answer.is_empty() => said.answer = turn.text.clone(),
+                    _ => all.push(Said {
+                        answer: turn.text.clone(),
+                        at,
+                        ..Said::default()
+                    }),
                 },
                 _ => {}
             }
         }
+        // Stopped before it had an answer.
+        all.retain(|said| !said.answer.is_empty());
         all.split_off(all.len().saturating_sub(most))
     }
 
@@ -511,7 +541,13 @@ impl Assistant {
         );
         self.speaker.hush();
         self.first_words = self.is_new_here();
-        self.remember("user", text, false);
+        // What is only about the window or the list of chats isn't talk.
+        let about_a_chat = matches!(session.pending, Some(Pending::DeleteChats(_)))
+            && (confirmation(text).is_some() || pick(text, &session.choices).is_some());
+        self.kept_request = !about_a_chat && !is_housekeeping(text);
+        if self.kept_request {
+            self.remember("user", text, false);
+        }
         runner::carry_on();
 
         if !matches!(understand(text), Some(Intent::WhatYouRan)) {
@@ -535,7 +571,12 @@ impl Assistant {
 
         self.speak(&mut reply);
         let private = reply.details.is_some() || !reply.evidence.is_empty();
-        self.remember("assistant", &reply.text, private);
+        if self.kept_request {
+            self.remember("assistant", &reply.text, private);
+        }
+        if reply.copy.is_none() {
+            self.last_answer = Some((reply.text.clone(), reply.details.clone()));
+        }
         let level = if reply.ok { "INFO" } else { "WARN" };
         self.log(
             level,
@@ -662,6 +703,22 @@ impl Assistant {
                         return self.look(session, &ask, progress);
                     }
                 }
+                _ if matches!(pending, Pending::DeleteChats(_))
+                    && text == "yes, and don't ask again" =>
+                {
+                    if let Pending::DeleteChats(doomed) = pending {
+                        self.settings.chats.delete_without_asking = true;
+                        if let Err(e) = self.settings.save() {
+                            self.log("WARN", &format!("setting not kept: {e}"));
+                        }
+                        let mut reply = self.delete_chats(&doomed, false);
+                        reply.text.push_str(
+                            " From now on one chat goes without a question, with a few seconds \
+                             to undo. \"Ask before deleting chats\" brings the question back.",
+                        );
+                        return reply;
+                    }
+                }
                 _ if matches!(pending, Pending::DeleteChats(_)) && text == "yes, everything" => {
                     if let Pending::DeleteChats(doomed) = pending {
                         return self.delete_chats(&doomed, true);
@@ -752,6 +809,12 @@ impl Assistant {
         let bare = unwrapped(text).map(|(bare, _)| bare);
         if let Some(wish) = chats::understand(bare.as_deref().unwrap_or(text)) {
             return self.chats(session, wish);
+        }
+        if let Some(wish) = copying::understand(bare.as_deref().unwrap_or(text)) {
+            return self.copy(wish);
+        }
+        if let Some(on_top) = copying::newest_on_top(bare.as_deref().unwrap_or(text)) {
+            return self.put_newest(on_top);
         }
         if let Some(wish) = pieces::understand(bare.as_deref().unwrap_or(text)) {
             return self.pieces(wish);
@@ -913,6 +976,8 @@ impl Assistant {
                 | Intent::NewChat
                 | Intent::Help
                 | Intent::AllSkills
+                | Intent::SkillsIn(_)
+                | Intent::Installed
         ) && !matches!(intent, Intent::Fact(Fact::FolderSize(_)));
         let mut reply = self.carry_out(session, intent, progress);
         reply.anyones |= for_anyone;
@@ -946,6 +1011,7 @@ impl Assistant {
                 Reply::say("Back in a second.")
             }
             Intent::Fact(fact) => self.fact(&fact),
+            Intent::Installed => when_installed(),
             Intent::Files(change) => self.change_files(session, change),
             Intent::Command(command) => self.propose_command(session, &command, progress),
             Intent::WorkOn(goal) => self.work_on(session, Job::new(&goal), progress),
@@ -1009,8 +1075,9 @@ impl Assistant {
             Intent::Calculate(expression) => calculate(&expression),
             Intent::Weather(place) => self.weather(session, place),
             Intent::NewChat => self.new_chat(),
-            Intent::Help => abilities::skills(false),
-            Intent::AllSkills => abilities::skills(true),
+            Intent::Help => abilities::skills(),
+            Intent::SkillsIn(group) => abilities::in_group(&group),
+            Intent::AllSkills => abilities::all_skills(),
             Intent::Several(intents) => self.several(session, intents, progress),
         }
     }
@@ -2294,6 +2361,10 @@ impl Assistant {
             PutBack::Everything => self.do_put_back(usize::MAX, None),
             PutBack::About(name) => self.put_back_about(name),
             PutBack::Last => {
+                // A chat that just went is what "undo" is about.
+                if let Some(reply) = self.bring_back() {
+                    return reply;
+                }
                 let Some(last) = open.next() else {
                     return Reply::say("There's nothing for me to undo.");
                 };
@@ -3910,6 +3981,12 @@ impl Assistant {
 
     /// Let the model read what every question starts with, so the first one
     /// doesn't have to wait for that.
+    /// How this desktop writes the time, for the times beside messages.
+    pub fn look_at_the_clock(&mut self) {
+        let format = self.look_up("gsettings get org.gnome.desktop.interface clock-format");
+        self.counts_to_24 = format.stdout.contains("24h");
+    }
+
     pub fn get_ready(&self) {
         let Some(local) = self.brain.local.clone() else {
             return;
@@ -4761,6 +4838,17 @@ pub(super) fn not_done(order: &str) -> Reply {
         )
 }
 
+/// Only about the window or the list of chats, so it doesn't belong in a chat.
+fn is_housekeeping(text: &str) -> bool {
+    let bare = unwrapped(text).map(|(bare, _)| bare);
+    let text = bare.as_deref().unwrap_or(text);
+    chats::understand(text).is_some()
+        || place::understand(text).is_some()
+        || copying::understand(text).is_some()
+        || copying::newest_on_top(text).is_some()
+        || matches!(understand(text), Some(Intent::NewChat))
+}
+
 /// "Add the bar", not "can you add a bar?"
 fn is_told_to(text: &str) -> bool {
     let low = text.trim().to_lowercase();
@@ -4914,6 +5002,8 @@ pub(crate) fn is_built_in(text: &str) -> bool {
         || place::understand(text).is_some()
         || open_key::understand(text).is_some()
         || pieces::understand(text).is_some()
+        || copying::understand(text).is_some()
+        || copying::newest_on_top(text).is_some()
         || whereis::asked(text).is_some_and(|(_, certain)| certain)
         || about::asks_which_version(text)
         || icons::understand(text).is_some()
@@ -5253,6 +5343,25 @@ fn web_address(said: &str) -> Option<String> {
 }
 
 /// The number, and the day it was put on this computer.
+/// When this Ubuntu was put on this computer. Its main folder was made then.
+fn when_installed() -> Reply {
+    let made = std::fs::metadata("/").and_then(|root| root.created());
+    match made {
+        Ok(made) => {
+            let made = chrono::DateTime::<chrono::Local>::from(made);
+            let when = chats::day_and_time(&made.to_rfc3339());
+            // "today, 6:33 AM" and "June 1, 2025"
+            let when = when.replacen(", ", " at ", usize::from(when.ends_with('M')));
+            let on = match when.starts_with("today") || when.starts_with("yesterday") {
+                true => "",
+                false => "on ",
+            };
+            Reply::say(format!("This Ubuntu was installed {on}{when}."))
+        }
+        Err(_) => Reply::sorry("This disk doesn't keep when it was set up."),
+    }
+}
+
 fn which_version() -> String {
     let number = env!("CARGO_PKG_VERSION");
     let installed = std::fs::metadata("/var/lib/dpkg/info/talkos.list")

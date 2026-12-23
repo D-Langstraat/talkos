@@ -1,10 +1,12 @@
 //! The TalkOS window.
 //!
-//! One line to type in, one answer below it, and nothing else. Pressing the
+//! One line to type in, the newest answer right beside it, and older ones after
+//! that. Pressing the
 //! quick key again, or Escape, puts it away. The conversation lives in the
 //! service, so closing the window loses nothing.
 
 mod toggle;
+mod words;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,23 +15,25 @@ use std::time::Duration;
 use iced::futures::channel::mpsc;
 use iced::keyboard::{self, key};
 use iced::widget::{
-    button, column, container, mouse_area, operation, row, scrollable, space, stack, text,
+    button, column, container, mouse_area, operation, pin, row, scrollable, space, stack, text,
     text_input, Column,
 };
 use iced::{
-    border, event, mouse, window, Background, Color, Element, Event, Fill, Font, Length, Padding,
-    Shadow, Size, Subscription, Task, Theme,
+    border, clipboard, event, mouse, window, Background, Color, Element, Event, Fill, Font, Length,
+    Padding, Point, Shadow, Shrink, Size, Subscription, Task, Theme,
 };
 
 use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::chats::ChatLine;
 use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::{Match, Matches};
+use talkos_core::core::assistant::said_at::{self, Said};
 use talkos_core::core::assistant::{Progress, Reply, Status};
 use talkos_core::core::keys::{self, Secret};
 use talkos_core::core::paths;
 use talkos_core::core::settings::AiMode;
 use talkos_service::client::{Client, Welcome};
+use words::{words, Piece, Words};
 
 /// How big it is the first time. After that it is as big as it was left.
 const FIRST: Size = Size::new(880.0, 680.0);
@@ -38,6 +42,14 @@ const LEAST: Size = Size::new(480.0, 320.0);
 const EDGE: f32 = 6.0;
 const INPUT: &str = "say";
 const TALK: &str = "talk";
+/// Closer than this to the newest message is there.
+const NEAR: f32 = 24.0;
+/// The pieces of one exchange, in the order they are read.
+const ASKED: u8 = 0;
+const ANSWER: u8 = 1;
+const DETAILS: u8 = 2;
+/// Where the pointer was last seen.
+static POINTER: Mutex<Point> = Mutex::new(Point::ORIGIN);
 /// Older exchanges than this many stay in the chat, not in the window.
 const SHOWN: usize = 60;
 
@@ -97,6 +109,29 @@ enum Message {
     /// Pressed on an edge.
     Pull(window::Direction),
     Resized(Size),
+    /// The left button went down, or up again.
+    Pressed,
+    Released,
+    /// The right button, and where.
+    Menu(Point),
+    CopySelected,
+    /// One piece of text, or only the command in it.
+    Copy(Piece),
+    SelectAll,
+    /// Ctrl+V outside the line, or from the menu.
+    Paste,
+    /// What the line would hold with what was just pasted.
+    PastedInto(String),
+    /// What is on the clipboard, and what the line would hold.
+    Clip(Option<String>, Option<String>),
+    DropBlock,
+    /// "Copied" has been there long enough.
+    CopiedIsOld,
+    Scrolled(scrollable::Viewport),
+    ToNewest,
+    NoMenu,
+    /// Half a minute went by, so the times may read differently.
+    Older,
     Close,
 }
 
@@ -122,10 +157,26 @@ struct App {
     matches: Matches,
     /// The match that Enter takes. None means the text itself.
     picked: Option<usize>,
-    /// The conversation above the newest answer.
+    /// The conversation before the newest answer, oldest first.
     past: Vec<Exchange>,
-    /// What was asked, shown above the answer.
+    /// What was asked, shown with the answer.
     asked: String,
+    /// The number of the newest exchange, and when it began.
+    number: i64,
+    at: Option<i64>,
+    selection: words::Shared,
+    copied: Option<Piece>,
+    /// The menu of the right button, open here.
+    menu: Option<Point>,
+    /// Several pasted lines, which wait beside the line until Enter.
+    block: Option<String>,
+    /// How far the view is from the newest message.
+    away: f32,
+    /// Someone reads further back while an answer comes in. Then the view
+    /// holds on to the other end, so nothing moves under their eyes.
+    reading: bool,
+    /// An answer came in out of view.
+    news: bool,
     /// The answer as it arrives.
     streaming: String,
     doing: Option<String>,
@@ -179,6 +230,8 @@ fn keep_size(size: Size) {
 /// Something said, and what came back.
 #[derive(Debug, Clone, Default)]
 struct Exchange {
+    number: i64,
+    at: Option<i64>,
     asked: String,
     answer: String,
     details: Option<String>,
@@ -252,19 +305,50 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        iced::event::listen_with(|event, status, _| match event {
+        let events = iced::event::listen_with(|event, status, _| match event {
             Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
-            Event::Keyboard(keyboard::Event::KeyPressed { key, text, .. }) => {
-                match (key, text, status) {
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                // Only noted, for a menu that may open here.
+                if let Ok(mut at) = POINTER.lock() {
+                    *at = position;
+                }
+                None
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                Some(Message::Pressed)
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                Some(Message::Released)
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                let at = POINTER.lock().map(|at| *at).unwrap_or_default();
+                Some(Message::Menu(at))
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                text,
+                modifiers,
+                ..
+            }) => {
+                let own = status == event::Status::Ignored;
+                match (key, text) {
+                    (keyboard::Key::Character(c), _) if modifiers.command() => match c.as_str() {
+                        "c" | "C" => Some(Message::CopySelected),
+                        "a" if own => Some(Message::SelectAll),
+                        "v" | "V" if own => Some(Message::Paste),
+                        _ => None,
+                    },
                     // Typing goes to the line even after a click elsewhere.
-                    (keyboard::Key::Character(_), Some(text), event::Status::Ignored) => {
+                    (keyboard::Key::Character(_), Some(text)) if own => {
                         Some(Message::Stray(text.to_string()))
                     }
-                    (key, ..) => Some(Message::Key(key)),
+                    (key, _) => Some(Message::Key(key)),
                 }
             }
             _ => None,
-        })
+        });
+        let time = Subscription::run(half_minutes);
+        Subscription::batch([events, time])
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -274,8 +358,8 @@ impl App {
                 self.greeting = welcome.greeting.clone();
                 self.suggestions = welcome.suggestions.clone();
                 self.status = welcome.status;
-                self.past = as_exchanges(&welcome.so_far);
-                operation::snap_to_end(TALK)
+                self.show_talk(&welcome.so_far);
+                self.show_newest()
             }
             Message::Connected(Err(e)) => {
                 self.reply = Some(Reply::sorry(format!("I can't start: {e}")));
@@ -305,6 +389,7 @@ impl App {
                 if let Some(answer) = self.button_of(&typed) {
                     return self.say(answer);
                 }
+                self.selection.borrow_mut().clear();
                 self.input = typed;
                 self.back = 0;
                 self.match_input();
@@ -327,6 +412,11 @@ impl App {
                     Some(found) => found.say.clone(),
                     None => self.input.trim().to_string(),
                 };
+                let words = match self.block.take() {
+                    Some(block) if words.is_empty() => block,
+                    Some(block) => format!("{words}\n{block}"),
+                    None => words,
+                };
                 self.say(words)
             }
             Message::Say(words) => self.say(words),
@@ -344,7 +434,7 @@ impl App {
                 self.job = None;
                 self.waiting.store(false, Ordering::Relaxed);
                 self.doing = None;
-                let reply = match answer {
+                let mut reply = match answer {
                     Ok((reply, status)) => {
                         // Another conversation starts with an empty window.
                         if status.conversation != self.status.conversation {
@@ -353,7 +443,7 @@ impl App {
                         self.status = status;
                         let mut reply = *reply;
                         if let Some(talk) = reply.talk.take() {
-                            self.past = as_exchanges(&talk);
+                            self.show_talk(&talk);
                         }
                         reply
                     }
@@ -367,8 +457,111 @@ impl App {
                 if reply.step_aside && reply.ok && !reply.asks {
                     return iced::exit();
                 }
+                let copy = reply.copy.take().map_or_else(Task::none, clipboard::write);
                 self.reply = Some(reply);
-                Task::batch([operation::focus(INPUT), operation::snap_to_end(TALK)])
+                self.news = self.away > NEAR;
+                Task::batch([operation::focus(INPUT), copy])
+            }
+            Message::Pressed => {
+                let mut selection = self.selection.borrow_mut();
+                let on_words = std::mem::take(&mut selection.pressed);
+                if !on_words && self.menu.is_none() {
+                    selection.clear();
+                }
+                Task::none()
+            }
+            Message::Released => {
+                // What is selected can be pasted with the middle button, as
+                // everywhere on Linux.
+                match self.selected() {
+                    Some(text) => clipboard::write_primary(text),
+                    None => Task::none(),
+                }
+            }
+            Message::Menu(at) => {
+                self.menu = Some(at);
+                Task::none()
+            }
+            Message::CopySelected => {
+                self.menu = None;
+                self.selected().map_or_else(Task::none, clipboard::write)
+            }
+            Message::Copy(piece) => {
+                self.menu = None;
+                let Some(text) = self.text_of(piece) else {
+                    return Task::none();
+                };
+                self.copied = Some(piece);
+                Task::batch([
+                    clipboard::write(text),
+                    in_background(|send| {
+                        std::thread::sleep(Duration::from_millis(1600));
+                        send(Message::CopiedIsOld);
+                    }),
+                ])
+            }
+            Message::CopiedIsOld => {
+                self.copied = None;
+                Task::none()
+            }
+            Message::SelectAll => {
+                self.menu = None;
+                let ends = {
+                    let pieces = self.pieces();
+                    pieces.first().zip(pieces.last()).map(|(a, b)| (a.0, b.0))
+                };
+                if let Some((first, last)) = ends {
+                    self.selection.borrow_mut().select_all(first, last);
+                }
+                Task::none()
+            }
+            Message::Paste => {
+                self.menu = None;
+                clipboard::read().map(|clip| Message::Clip(clip, None))
+            }
+            Message::PastedInto(line) => {
+                clipboard::read().map(move |clip| Message::Clip(clip, Some(line.clone())))
+            }
+            Message::Clip(clip, line) => {
+                let clip = clip.unwrap_or_default();
+                let clip = clip.trim_matches(['\n', '\r']);
+                // Several lines never go in as one, and never run by themselves.
+                if clip.contains('\n') && self.hidden().is_none() && !keys::is_a_key(clip) {
+                    self.block = Some(clip.replace('\r', ""));
+                } else {
+                    let line = line.unwrap_or_else(|| {
+                        let plain: String = clip.chars().filter(|c| !c.is_control()).collect();
+                        format!("{}{plain}", self.input)
+                    });
+                    self.input = line;
+                    self.back = 0;
+                    if keys::is_a_key(&self.input) {
+                        self.matches = Matches::default();
+                    } else {
+                        self.match_input();
+                    }
+                }
+                operation::focus(INPUT).chain(operation::move_cursor_to_end(INPUT))
+            }
+            Message::DropBlock => {
+                self.block = None;
+                operation::focus(INPUT)
+            }
+            Message::Scrolled(view) => self.scrolled(&view),
+            Message::ToNewest => self.show_newest(),
+            Message::Older => Task::none(),
+            Message::NoMenu => {
+                self.menu = None;
+                Task::none()
+            }
+            // The nearest thing goes first.
+            Message::Key(keyboard::Key::Named(key::Named::Escape))
+                if self.menu.is_some() || self.block.is_some() =>
+            {
+                if self.menu.take().is_none() {
+                    self.block = None;
+                }
+                Task::none()
             }
             // One key to stop: first what is running, then the window.
             Message::Key(keyboard::Key::Named(key::Named::Escape)) if self.busy => {
@@ -405,6 +598,7 @@ impl App {
                 if let Some(answer) = self.button_of(&text) {
                     return self.say(answer);
                 }
+                self.selection.borrow_mut().clear();
                 if text.chars().all(|c| !c.is_control()) {
                     self.input.push_str(&text);
                     self.match_input();
@@ -424,6 +618,107 @@ impl App {
         }
         let number = typed.parse::<usize>().ok()?.checked_sub(1)?;
         reply.choices.get(number).map(|choice| choice.say.clone())
+    }
+
+    /// Everything that can be selected, in the order it is read.
+    fn pieces(&self) -> Vec<(Piece, &str)> {
+        let mut all: Vec<(Piece, &str)> = Vec::new();
+        for exchange in &self.past {
+            let place = self.place(exchange.number);
+            all.push(((place, ASKED), &exchange.asked));
+            all.push(((place, ANSWER), &exchange.answer));
+            if let Some(details) = &exchange.details {
+                all.push(((place, DETAILS), details));
+            }
+        }
+        let place = self.place(self.number);
+        all.push(((place, ASKED), &self.asked));
+        match &self.reply {
+            Some(reply) => {
+                all.push(((place, ANSWER), &reply.text));
+                if let Some(details) = &reply.details {
+                    all.push(((place, DETAILS), details));
+                }
+            }
+            None => all.push(((place, ANSWER), &self.streaming)),
+        }
+        all.retain(|(_, text)| !text.is_empty());
+        all.sort_by_key(|(piece, _)| *piece);
+        all
+    }
+
+    /// Where an exchange stands from top to bottom.
+    fn place(&self, number: i64) -> i64 {
+        if self.status.newest_at_bottom {
+            number
+        } else {
+            -number
+        }
+    }
+
+    fn selected(&self) -> Option<String> {
+        let selection = self.selection.borrow();
+        if selection.is_empty() {
+            return None;
+        }
+        let text = selection.text(self.pieces().into_iter());
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// For the clipboard: an answer as it is, and of what was shown with it
+    /// only the commands, when it has any.
+    fn text_of(&self, piece: Piece) -> Option<String> {
+        let pieces = self.pieces();
+        let (_, text) = pieces.iter().find(|(p, _)| *p == piece)?;
+        Some(match piece.1 {
+            DETAILS => only_commands(text).unwrap_or_else(|| text.to_string()),
+            _ => text.to_string(),
+        })
+    }
+
+    /// The conversation from the service, in place of the one here.
+    fn show_talk(&mut self, talk: &[Said]) {
+        self.selection.borrow_mut().clear();
+        self.past = talk
+            .iter()
+            .map(|said| {
+                self.number += 1;
+                Exchange {
+                    number: self.number,
+                    at: said.at,
+                    asked: said.asked.clone(),
+                    answer: said.answer.clone(),
+                    details: None,
+                }
+            })
+            .collect();
+        self.number += 1;
+    }
+
+    fn show_newest(&mut self) -> Task<Message> {
+        self.reading = false;
+        self.news = false;
+        self.away = 0.0;
+        operation::scroll_to(TALK, scrollable::AbsoluteOffset { x: 0.0, y: 0.0 })
+    }
+
+    fn scrolled(&mut self, view: &scrollable::Viewport) -> Task<Message> {
+        // The offset counts from the end that the view holds on to.
+        let (held, other) = (view.absolute_offset().y, view.absolute_offset_reversed().y);
+        self.away = if self.reading { other } else { held };
+        if self.away <= NEAR {
+            self.news = false;
+        }
+        let hold_on = |y| operation::scroll_to(TALK, scrollable::AbsoluteOffset { x: 0.0, y });
+        if self.busy && !self.reading && self.away > NEAR {
+            self.reading = true;
+            return hold_on(other);
+        }
+        if self.reading && self.away <= 1.0 {
+            self.reading = false;
+            return hold_on(0.0);
+        }
+        Task::none()
     }
 
     /// What the hidden box asks for, while it is open.
@@ -490,6 +785,8 @@ impl App {
         };
         if let Some(reply) = self.reply.take() {
             self.past.push(Exchange {
+                number: self.number,
+                at: self.at,
                 asked: std::mem::take(&mut self.asked),
                 answer: reply.text,
                 details: reply.details,
@@ -497,6 +794,8 @@ impl App {
             let extra = self.past.len().saturating_sub(SHOWN);
             self.past.drain(..extra);
         }
+        self.number += 1;
+        self.at = Some(now());
         self.asked = shown;
         self.back = 0;
         self.input.clear();
@@ -514,7 +813,7 @@ impl App {
             .map_err(|e| format!("I lost the connection: {e}. Close me and try again."));
             send(Message::Answered(answer));
         });
-        Task::batch([ask, operation::snap_to_end(TALK)])
+        Task::batch([ask, self.show_newest()])
     }
 
     /// Bring back something said before, like a terminal does.
@@ -560,6 +859,7 @@ impl App {
             .secure(hidden.is_some() || keys::is_a_key(&self.input))
             .id(INPUT)
             .on_input(Message::Typed)
+            .on_paste(Message::PastedInto)
             .on_submit(Message::Send)
             .size(22)
             .padding(Padding::from([10, 4]))
@@ -575,11 +875,12 @@ impl App {
             .spacing(12)
             .align_y(iced::Center);
 
-        let page = column![
-            strip,
-            container(top).height(60).align_y(iced::Center),
-            self.answer()
-        ]
+        let line = container(top).height(60).align_y(iced::Center);
+        let page = if self.status.newest_at_bottom {
+            column![strip, self.middle(), self.pasted(), line]
+        } else {
+            column![strip, line, self.pasted(), self.middle()]
+        }
         .padding(Padding::from([4, 20]));
         let page = container(page)
             .width(Fill)
@@ -589,7 +890,83 @@ impl App {
                 border: border::width(1).color(LINE),
                 ..container::Style::default()
             });
-        stack![page, edges()].into()
+        let mut layers = stack![page, edges()];
+        if let Some(at) = self.menu {
+            layers = layers.push(self.menu_at(at));
+        }
+        layers.into()
+    }
+
+    /// What the right button offers.
+    fn menu_at(&self, at: Point) -> Element<'_, Message> {
+        let mut items = column![].width(180);
+        let under = self.selection.borrow().under;
+        if self.selected().is_some() {
+            items = items.push(menu_item("Copy", Message::CopySelected));
+        } else if let Some(piece) = under.filter(|piece| self.text_of(*piece).is_some()) {
+            let what = match piece.1 {
+                ASKED => "Copy what I said",
+                ANSWER => "Copy this answer",
+                _ => "Copy this",
+            };
+            items = items.push(menu_item(what, Message::Copy(piece)));
+        }
+        items = items
+            .push(menu_item("Select all", Message::SelectAll))
+            .push(menu_item("Paste", Message::Paste));
+        let menu = container(items).padding(4).style(|_| container::Style {
+            background: Some(Background::Color(INSET)),
+            border: border::rounded(8).width(1).color(LINE),
+            ..container::Style::default()
+        });
+        // Kept inside the window.
+        let size = self.size.0.unwrap_or(FIRST);
+        let x = at.x.min(size.width - 196.0).max(0.0);
+        let y = at.y.min(size.height - 120.0).max(0.0);
+        let away =
+            mouse_area(container(space()).width(Fill).height(Fill)).on_press(Message::NoMenu);
+        stack![away, pin(menu).x(x).y(y)].into()
+    }
+
+    /// Several lines that were pasted, to look over first.
+    fn pasted(&self) -> Element<'_, Message> {
+        let Some(block) = &self.block else {
+            return space().into();
+        };
+        let count = block.lines().count();
+        let mut shown = block.lines().take(6).collect::<Vec<_>>().join("\n");
+        if count > 6 {
+            shown.push_str("\n…");
+        }
+        let about = row![
+            text(format!(
+                "{count} lines pasted. Nothing runs until you press Enter."
+            ))
+            .size(12)
+            .color(FAINT)
+            .width(Fill),
+            quiet("remove", Message::DropBlock),
+        ]
+        .align_y(iced::Center);
+        container(column![about, text(shown).size(13).font(Font::MONOSPACE)].spacing(6))
+            .padding(12)
+            .width(Fill)
+            .style(inset)
+            .into()
+    }
+
+    /// Matches while something is typed, and otherwise the conversation.
+    fn middle(&self) -> Element<'_, Message> {
+        if self.shown_matches().is_empty() {
+            return self.talk();
+        }
+        match self.status.newest_at_bottom {
+            true => container(self.offers())
+                .height(Fill)
+                .align_bottom(Fill)
+                .into(),
+            false => self.offers(),
+        }
     }
 
     /// Apps, files and more that fit what is being typed.
@@ -622,7 +999,12 @@ impl App {
             None => "Enter says it as it is. Down chooses one of these.",
         };
         column![
-            column(rows).spacing(2).height(Fill),
+            column(rows)
+                .spacing(2)
+                .height(match self.status.newest_at_bottom {
+                    true => Shrink,
+                    false => Fill,
+                }),
             text(hint).size(12).color(FAINT),
             space().height(12),
         ]
@@ -632,10 +1014,8 @@ impl App {
 
     /// Before anything is said: Paco, and a few things to say for whoever
     /// doesn't know where to start.
-    fn hello<'a>(&'a self, mut body: Column<'a, Message>) -> Column<'a, Message> {
-        body = body
-            .push(text(&self.greeting).size(20))
-            .push(space().height(6));
+    fn hello(&self) -> Column<'_, Message> {
+        let mut body = column![text(&self.greeting).size(20), space().height(6)].spacing(12);
         for idea in &self.suggestions {
             body = body.push(
                 button(text(idea).size(15))
@@ -661,32 +1041,81 @@ impl App {
             .into()
     }
 
-    fn answer(&self) -> Element<'_, Message> {
-        if !self.shown_matches().is_empty() {
-            return self.offers();
-        }
-        let mut body = column![].spacing(12).width(Fill);
+    /// The conversation, with its newest end at the line to type in.
+    fn talk(&self) -> Element<'_, Message> {
+        let mut parts: Vec<Element<'_, Message>> = Vec::new();
         for exchange in &self.past {
-            body = body.push(earlier(exchange));
+            parts.push(self.earlier(exchange));
         }
-        if self.asked.is_empty() && self.reply.is_none() {
-            return column![
-                talk(self.hello(body)),
-                self.on_its_way(),
-                space().height(12),
-            ]
-            .into();
+        let newest = if self.asked.is_empty() && self.reply.is_none() {
+            self.hello().into()
+        } else {
+            self.newest()
+        };
+        parts.push(column![newest, self.on_its_way()].spacing(8).into());
+        let at_bottom = self.status.newest_at_bottom;
+        if !at_bottom {
+            parts.reverse();
         }
-        if !self.asked.is_empty() {
-            body = body.push(text(&self.asked).size(14).color(FAINT));
+        let body = column(parts)
+            .spacing(18)
+            .width(Fill)
+            .padding(Padding::ZERO.bottom(12));
+        let bar = scrollable::Scrollbar::new()
+            .width(6)
+            .scroller_width(6)
+            .spacing(10);
+        // Held at the newest end, or at the other one while someone reads.
+        let end = at_bottom != self.reading;
+        let talk = scrollable(body)
+            .id(TALK)
+            .height(if at_bottom { Shrink } else { Fill })
+            .direction(scrollable::Direction::Vertical(bar.anchor(if end {
+                scrollable::Anchor::End
+            } else {
+                scrollable::Anchor::Start
+            })))
+            .on_scroll(Message::Scrolled);
+        let talk = container(talk).height(Fill).align_y(if at_bottom {
+            iced::alignment::Vertical::Bottom
+        } else {
+            iced::alignment::Vertical::Top
+        });
+        let news = self.news.then(|| {
+            let where_to = if at_bottom {
+                "New answer below"
+            } else {
+                "New answer above"
+            };
+            button(text(where_to).size(13))
+                .padding(Padding::from([5, 14]))
+                .on_press(Message::ToNewest)
+                .style(|_, status| choice_style(true, status))
+        });
+        match (news, at_bottom) {
+            (None, _) => talk.into(),
+            (Some(news), true) => column![talk, news].spacing(6).into(),
+            (Some(news), false) => column![news, talk].spacing(6).into(),
         }
+    }
+
+    /// The newest exchange, with everything that can be pressed.
+    fn newest(&self) -> Element<'_, Message> {
+        let place = self.place(self.number);
+        let mut body = column![].spacing(12).width(Fill);
+        let asked = self.header(&self.asked, place, self.at);
         let Some(reply) = &self.reply else {
-            let line = match &self.doing {
+            body = body.push(asked);
+            let line: Element<'_, Message> = match &self.doing {
                 Some(doing) => text(format!("{doing}… Esc stops it."))
                     .size(17)
-                    .color(FAINT),
-                None if self.streaming.is_empty() => text("…").size(17).color(FAINT),
-                None => text(&self.streaming).size(17),
+                    .color(FAINT)
+                    .into(),
+                None if self.streaming.is_empty() => text("…").size(17).color(FAINT).into(),
+                None => self
+                    .piece(&self.streaming, (place, ANSWER))
+                    .size(17.0)
+                    .into(),
             };
             body = body.push(line);
             if self.streaming.is_empty() {
@@ -696,58 +1125,224 @@ impl App {
                     body = body.push(text(&job.text).size(12).font(Font::MONOSPACE).color(FAINT));
                 }
             }
-            return talk(body);
+            return body.into();
         };
 
-        body = body.push(text(&reply.text).size(17));
-        if let Some(details) = &reply.details {
-            body = body.push(as_it_is(details));
-        }
-        let choices = reply.choices.iter().enumerate().map(|(i, choice)| {
-            let label = format!("{}  {}", i + 1, choice.label);
-            let main = reply.asks && choice.say == "yes";
-            button(text(label).size(14))
-                .padding(Padding::from([7, 14]))
-                .on_press(Message::Say(choice.say.clone()))
-                .style(move |_, status| choice_style(main, status))
-                .into()
+        let answer = self.piece(&reply.text, (place, ANSWER)).size(17.0);
+        let buttons = (!reply.choices.is_empty()).then(|| {
+            column(reply.choices.iter().enumerate().map(|(i, choice)| {
+                let label = format!("{}  {}", i + 1, choice.label);
+                let main = reply.asks && choice.say == "yes";
+                button(text(label).size(14))
+                    .padding(Padding::from([7, 14]))
+                    .on_press(Message::Say(choice.say.clone()))
+                    .style(move |_, status| choice_style(main, status))
+                    .into()
+            }))
+            .spacing(6)
         });
-        if !reply.chats.is_empty() {
-            body = body.push(column(reply.chats.iter().map(chat_line)).spacing(2));
+        // A question stands right beside its buttons, and so does what it is
+        // about, so nobody says yes without having seen it. A list to pick
+        // from is a question too.
+        let together = reply.asks || reply.choices.len() > 4 || self.status.newest_at_bottom;
+        let long = reply
+            .details
+            .as_ref()
+            .is_some_and(|details| details.lines().count() > 8);
+        let details = reply
+            .details
+            .as_ref()
+            .map(|details| self.as_it_is(details, (place, DETAILS)));
+        let mut later = None;
+        if together {
+            body = body.push(asked).push(answer);
+            match details {
+                // The first lines of it above the buttons, and all below.
+                Some(all) if long && !self.status.newest_at_bottom => {
+                    let first: Vec<&str> = reply
+                        .details
+                        .as_deref()
+                        .unwrap_or_default()
+                        .lines()
+                        .take(4)
+                        .collect();
+                    body = body.push(
+                        container(
+                            text(format!("{}\n…", first.join("\n")))
+                                .size(13)
+                                .font(Font::MONOSPACE),
+                        )
+                        .padding(12)
+                        .width(Fill)
+                        .style(inset),
+                    );
+                    later = Some(all);
+                }
+                Some(all) => body = body.push(all),
+                None => {}
+            }
+        } else {
+            if let Some(buttons) = buttons {
+                body = body.push(buttons);
+            }
+            body = body.push(asked).push(answer);
+            if let Some(details) = details {
+                body = body.push(details);
+            }
+            return self.with_chats_and_source(body, reply).into();
         }
-        if !reply.choices.is_empty() {
-            body = body.push(column(choices).spacing(6));
+        let mut body = if reply.chats.is_empty() {
+            body
+        } else {
+            body.push(self.chats(reply))
+        };
+        if let Some(buttons) = buttons {
+            body = body.push(buttons);
         }
+        if let Some(later) = later {
+            body = body.push(later);
+        }
+        body.push(source_line(reply)).into()
+    }
 
-        // Who answered, how fast, and from what.
-        let color = match reply.source {
-            Source::Cloud(_) => CLOUD,
-            _ => FAINT,
-        };
-        let took = match reply.took_ms {
-            ms if ms < 1000 => format!("{ms} ms"),
-            ms => format!("{:.1} s", ms as f64 / 1000.0),
-        };
-        let mut footer = format!("{} · {took}", reply.source.label());
-        if !reply.evidence.is_empty() {
-            footer = format!("from {} · {footer}", reply.evidence.join(", "));
+    fn with_chats_and_source<'a>(
+        &'a self,
+        mut body: Column<'a, Message>,
+        reply: &'a Reply,
+    ) -> Column<'a, Message> {
+        if !reply.chats.is_empty() {
+            body = body.push(self.chats(reply));
         }
-        column![
-            talk(body),
-            self.on_its_way(),
-            text(footer).size(12).color(color),
-            space().height(12),
+        body.push(source_line(reply))
+    }
+
+    fn chats<'a>(&'a self, reply: &'a Reply) -> Element<'a, Message> {
+        column(reply.chats.iter().map(|chat| self.chat_line(chat)))
+            .spacing(2)
+            .into()
+    }
+
+    /// What was said, with a way to copy the answer and the time.
+    fn header<'a>(&'a self, asked: &'a str, place: i64, at: Option<i64>) -> Element<'a, Message> {
+        let when = at.map(|at| self.when(at)).unwrap_or_default();
+        row![
+            self.piece(asked, (place, ASKED)).size(14.0).color(FAINT),
+            self.copy_button((place, ANSWER)),
+            text(when).size(12).color(FAINT),
         ]
-        .spacing(8)
+        .spacing(14)
+        .align_y(iced::Top)
+        .into()
+    }
+
+    fn when(&self, at: i64) -> String {
+        said_at::beside(at, said_at::now(), self.status.counts_to_24)
+    }
+
+    fn copy_button(&self, piece: Piece) -> Element<'_, Message> {
+        if self.copied == Some(piece) {
+            return text("copied").size(12).color(ACCENT).into();
+        }
+        quiet("copy", Message::Copy(piece))
+    }
+
+    fn piece<'a>(&self, text: &'a str, piece: Piece) -> Words<'a> {
+        words(text, piece, &self.selection).color(INK)
+    }
+
+    /// An exchange from before: readable, without its buttons.
+    fn earlier<'a>(&'a self, exchange: &'a Exchange) -> Element<'a, Message> {
+        let place = self.place(exchange.number);
+        let mut body = column![self.header(&exchange.asked, place, exchange.at)]
+            .spacing(6)
+            .width(Fill);
+        body = body.push(self.piece(&exchange.answer, (place, ANSWER)).size(16.0));
+        if let Some(details) = &exchange.details {
+            body = body.push(self.as_it_is(details, (place, DETAILS)));
+        }
+        body.into()
+    }
+
+    /// Commands and their output.
+    fn as_it_is<'a>(&'a self, details: &'a str, piece: Piece) -> Element<'a, Message> {
+        let words = self.piece(details, piece).size(13.0).font(Font::MONOSPACE);
+        container(row![words, self.copy_button(piece)].spacing(12))
+            .padding(12)
+            .width(Fill)
+            .style(inset)
+            .into()
+    }
+
+    /// One chat in the list: a press opens it, and another one deletes it.
+    fn chat_line<'a>(&'a self, chat: &'a ChatLine) -> Element<'a, Message> {
+        let when = match (chat.open, chat.at) {
+            (true, _) => "this one".to_string(),
+            (false, Some(at)) => self.when(at),
+            (false, None) => chat.when.clone(),
+        };
+        let title = row![
+            text(&chat.title).size(15).width(Fill),
+            text(when).size(12).color(FAINT),
+        ]
+        .spacing(12)
+        .align_y(iced::Center);
+        let plain = |hovered: Option<Color>| {
+            move |_: &Theme, status: button::Status| {
+                let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: lit.then_some(Background::Color(LINE)),
+                    text_color: hovered.filter(|_| lit).unwrap_or(INK),
+                    border: border::rounded(8),
+                    ..button::Style::default()
+                }
+            }
+        };
+        let say = if chat.open {
+            "show our chat".to_string()
+        } else {
+            format!("open chat {}", chat.id)
+        };
+        row![
+            button(title)
+                .width(Fill)
+                .padding(Padding::from([8, 12]))
+                .on_press(Message::Say(say))
+                .style(plain(None)),
+            button(text("delete").size(12))
+                .padding(Padding::from([9, 12]))
+                .on_press(Message::Say(format!("delete chat {}", chat.id)))
+                .style(plain(Some(CLOUD))),
+        ]
+        .align_y(iced::Center)
         .into()
     }
 }
 
 /// A word to press, at the top.
 fn small<'a>(label: &'a str, say: &'a str) -> Element<'a, Message> {
+    quiet(label, Message::Say(say.to_string()))
+}
+
+fn menu_item(label: &str, message: Message) -> Element<'_, Message> {
+    button(text(label).size(14))
+        .width(Fill)
+        .padding(Padding::from([7, 12]))
+        .on_press(message)
+        .style(|_, status| button::Style {
+            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                .then_some(Background::Color(LINE)),
+            text_color: INK,
+            border: border::rounded(6),
+            ..button::Style::default()
+        })
+        .into()
+}
+
+/// A word to press that stays in the background.
+fn quiet(label: &str, message: Message) -> Element<'_, Message> {
     button(text(label).size(12))
-        .padding(Padding::from([3, 0]))
-        .on_press(Message::Say(say.to_string()))
+        .padding(0)
+        .on_press(message)
         .style(|_, status| button::Style {
             background: None,
             text_color: match status {
@@ -757,47 +1352,6 @@ fn small<'a>(label: &'a str, say: &'a str) -> Element<'a, Message> {
             ..button::Style::default()
         })
         .into()
-}
-
-/// One chat in the list: a press opens it, and another one deletes it.
-fn chat_line(chat: &ChatLine) -> Element<'_, Message> {
-    let title = row![
-        text(&chat.title).size(15).width(Fill),
-        text(if chat.open { "this one" } else { &chat.when })
-            .size(12)
-            .color(FAINT),
-    ]
-    .spacing(12)
-    .align_y(iced::Center);
-    let plain = |hovered: Option<Color>| {
-        move |_: &Theme, status: button::Status| {
-            let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: lit.then_some(Background::Color(LINE)),
-                text_color: hovered.filter(|_| lit).unwrap_or(INK),
-                border: border::rounded(8),
-                ..button::Style::default()
-            }
-        }
-    };
-    let say = if chat.open {
-        "show our chat".to_string()
-    } else {
-        format!("open chat {}", chat.id)
-    };
-    row![
-        button(title)
-            .width(Fill)
-            .padding(Padding::from([8, 12]))
-            .on_press(Message::Say(say))
-            .style(plain(None)),
-        button(text("delete").size(12))
-            .padding(Padding::from([9, 12]))
-            .on_press(Message::Say(format!("delete chat {}", chat.id)))
-            .style(plain(Some(CLOUD))),
-    ]
-    .align_y(iced::Center)
-    .into()
 }
 
 /// Thin borders to pull at, above everything else. What is between them lets
@@ -834,53 +1388,54 @@ fn edges() -> Element<'static, Message> {
     .into()
 }
 
-fn as_exchanges(talk: &[(String, String)]) -> Vec<Exchange> {
-    talk.iter()
-        .map(|(asked, answer)| Exchange {
-            asked: asked.clone(),
-            answer: answer.clone(),
-            details: None,
-        })
-        .collect()
-}
-
-/// The conversation, with the newest part in view and a bar to look back.
-fn talk(body: Column<'_, Message>) -> Element<'_, Message> {
-    let bar = scrollable::Scrollbar::new()
-        .width(6)
-        .scroller_width(6)
-        .spacing(10);
-    scrollable(body)
-        .id(TALK)
-        .height(Fill)
-        .direction(scrollable::Direction::Vertical(bar))
-        .into()
-}
-
-/// An exchange from before: readable, without its buttons.
-fn earlier(exchange: &Exchange) -> Element<'_, Message> {
-    let mut body = column![].spacing(6).width(Fill);
-    if !exchange.asked.is_empty() {
-        body = body.push(text(&exchange.asked).size(14).color(FAINT));
+/// Who answered, how fast, and from what.
+fn source_line(reply: &Reply) -> Element<'_, Message> {
+    let color = match reply.source {
+        Source::Cloud(_) => CLOUD,
+        _ => FAINT,
+    };
+    let took = match reply.took_ms {
+        ms if ms < 1000 => format!("{ms} ms"),
+        ms => format!("{:.1} s", ms as f64 / 1000.0),
+    };
+    let mut line = format!("{} · {took}", reply.source.label());
+    if !reply.evidence.is_empty() {
+        line = format!("from {} · {line}", reply.evidence.join(", "));
     }
-    body = body.push(text(&exchange.answer).size(16));
-    if let Some(details) = &exchange.details {
-        body = body.push(as_it_is(details));
-    }
-    body.push(space().height(8)).into()
+    text(line).size(12).color(color).into()
 }
 
-/// Commands and their output.
-fn as_it_is(details: &str) -> Element<'_, Message> {
-    container(text(details).size(13).font(Font::MONOSPACE))
-        .padding(12)
-        .width(Fill)
-        .style(|_| container::Style {
-            background: Some(Background::Color(INSET)),
-            border: border::rounded(8),
-            ..container::Style::default()
-        })
-        .into()
+fn inset(_: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(INSET)),
+        border: border::rounded(8),
+        ..container::Style::default()
+    }
+}
+
+/// The commands in what an answer shows, without the sign in front of them.
+fn only_commands(details: &str) -> Option<String> {
+    let lines: Vec<&str> = details
+        .lines()
+        .filter_map(|line| line.strip_prefix("$ "))
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+fn now() -> i64 {
+    said_at::now().timestamp()
+}
+
+/// So that "9:06" becomes "9:06 AM" while the window stays open.
+fn half_minutes() -> impl iced::futures::Stream<Item = Message> {
+    let (sender, receiver) = mpsc::unbounded();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(30));
+        if sender.unbounded_send(Message::Older).is_err() {
+            return;
+        }
+    });
+    receiver
 }
 
 /// How far something is, or that it goes on when nobody knows how far.

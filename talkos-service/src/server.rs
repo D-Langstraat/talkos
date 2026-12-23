@@ -104,14 +104,20 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
         started: Instant::now(),
         last_request: AtomicU64::new(0),
     });
-    shared.assistant().carry_over_desktop();
+    {
+        let mut assistant = shared.assistant();
+        assistant.carry_over_desktop();
+        assistant.finish_leaving(true);
+    }
     shared.look_around();
     let quiet = Arc::clone(&shared);
     std::thread::spawn(move || quiet_work(&quiet));
     let clock = Arc::clone(&shared);
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(5));
-        clock.assistant().do_what_is_due_now();
+        let mut assistant = clock.assistant();
+        assistant.do_what_is_due_now();
+        assistant.finish_leaving(false);
     });
     for stream in listener.incoming().flatten() {
         let shared = Arc::clone(&shared);
@@ -158,7 +164,8 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
             ToService::Hello { cwd } => {
                 session.cwd = cwd.filter(|folder| folder.is_dir());
                 shared.look_around();
-                let assistant = shared.assistant();
+                let mut assistant = shared.assistant();
+                assistant.look_at_the_clock();
                 send(&FromService::Hello {
                     greeting: assistant.greeting(),
                     suggestions: assistant.suggestions(),

@@ -8,9 +8,12 @@
 use chrono::{Local, NaiveDate, TimeZone};
 use serde::{Deserialize, Serialize};
 
+use super::conversation::seconds;
 use super::engine::{last_lines, Assistant, Pending, Session};
 use super::everyday::day_before;
+use super::leaving;
 use super::reply::{Choice, Reply};
+use super::said_at::Said;
 use crate::core::memory::{Conversation, ConversationMessage};
 use crate::core::semantic_search::chat_indexer;
 use crate::core::stores;
@@ -25,6 +28,10 @@ pub(super) enum Wish {
     Show(Which),
     Open(Which),
     Delete(Which),
+    /// The one that was just deleted, back again.
+    BringBack,
+    /// Whether deleting one asks first.
+    AskFirst(bool),
     /// "Clear the chat" may mean the window or the words in it.
     Clear,
 }
@@ -46,10 +53,19 @@ pub struct ChatLine {
     pub id: i64,
     pub title: String,
     pub when: String,
+    /// The same in seconds since 1970, for a window that stays open.
+    #[serde(default)]
+    pub at: Option<i64>,
     /// How many times something was said.
     pub said: usize,
     /// It is the one that is going on.
     pub open: bool,
+}
+
+impl Doomed {
+    pub(super) fn of(ids: Vec<i64>) -> Self {
+        Self { ids, facts: false }
+    }
 }
 
 /// What deleting would take away.
@@ -78,6 +94,33 @@ fn understand_on(text: &str, today: NaiveDate) -> Option<Wish> {
         words.pop();
     }
     let said = words.join(" ");
+    if [
+        "bring that chat back",
+        "bring the chat back",
+        "undo deleting the chat",
+        "undelete the chat",
+    ]
+    .contains(&said.as_str())
+    {
+        return Some(Wish::BringBack);
+    }
+    let about_asking =
+        said.contains("delet") && (said.contains("chat") || said.contains("conversation"));
+    if about_asking {
+        if ["ask before", "ask me before", "ask first", "always ask"]
+            .iter()
+            .any(|ask| said.contains(ask))
+            && !said.contains("don't ask")
+        {
+            return Some(Wish::AskFirst(true));
+        }
+        if ["don't ask", "stop asking", "without asking", "never ask"]
+            .iter()
+            .any(|no| said.contains(no))
+        {
+            return Some(Wish::AskFirst(false));
+        }
+    }
     const CHAT: &[&str] = &["chat", "conversation", "talk", "discussion"];
     const CHATS: &[&str] = &["chats", "conversations", "talks", "discussions"];
     if [
@@ -240,6 +283,20 @@ impl Assistant {
                 Ok(found) => self.ask_to_delete(session, &found, which == Which::All),
                 Err(reply) => *reply,
             },
+            Wish::BringBack => self
+                .bring_back()
+                .unwrap_or_else(|| Reply::sorry("That one is gone for good already.")),
+            Wish::AskFirst(ask) => {
+                self.settings.chats.delete_without_asking = !ask;
+                match self.settings.save() {
+                    Ok(()) if ask => Reply::say("I ask before I delete a chat."),
+                    Ok(()) => Reply::say(
+                        "One chat goes without a question now, with a few seconds to undo. All \
+                         of them at once still asks.",
+                    ),
+                    Err(e) => Reply::sorry(format!("I couldn't keep that: {e}.")),
+                }
+            }
             Wish::Clear => {
                 let id = self.conversation;
                 let mut reply = self.new_chat();
@@ -261,7 +318,13 @@ impl Assistant {
             .memory
             .list_conversations(usize::MAX >> 1)
             .unwrap_or_default();
-        all.retain(|chat| chat.message_count > 0 || Some(chat.id) == self.conversation);
+        let leaving = leaving::ids();
+        all.retain(|chat| {
+            (chat.message_count > 0 || Some(chat.id) == self.conversation)
+                && !leaving.contains(&chat.id)
+        });
+        // The one that is open is the newest, whatever the clock says.
+        all.sort_by_key(|chat| Some(chat.id) != self.conversation);
         all
     }
 
@@ -270,6 +333,7 @@ impl Assistant {
             id: chat.id,
             title: chat.title.clone().unwrap_or_else(|| "No title".into()),
             when: day_and_time(&chat.updated_at),
+            at: seconds(&chat.updated_at),
             said: chat.message_count as usize,
             open: Some(chat.id) == self.conversation,
         }
@@ -332,7 +396,7 @@ impl Assistant {
                 let topic = topic.to_lowercase();
                 let found = all.into_iter().filter(|c| {
                     let mut messages = self.messages(c.id);
-                    if Some(c.id) == self.conversation {
+                    if Some(c.id) == self.conversation && self.kept_request {
                         messages.pop();
                     }
                     messages
@@ -355,6 +419,18 @@ impl Assistant {
             .memory
             .load_conversation_messages(id)
             .unwrap_or_default()
+    }
+
+    /// All of the chat that is going on.
+    pub(super) fn this_chat(&self) -> Vec<Said> {
+        let mut messages = self
+            .conversation
+            .map(|id| self.messages(id))
+            .unwrap_or_default();
+        if self.kept_request && messages.last().is_some_and(|m| m.role == "user") {
+            messages.pop();
+        }
+        in_pairs(&messages)
     }
 
     /// Everything that was said, in order.
@@ -382,7 +458,7 @@ impl Assistant {
             .collect();
         let mine = found.iter().any(|c| Some(c.id) == self.conversation);
         // The request itself isn't part of what it asks to see.
-        if mine && messages.last().is_some_and(|m| m.role == "user") {
+        if mine && self.kept_request && messages.last().is_some_and(|m| m.role == "user") {
             messages.pop();
         }
         let talk = in_pairs(&messages);
@@ -421,6 +497,13 @@ impl Assistant {
 
     fn ask_to_delete(&mut self, session: &mut Session, found: &[Conversation], all: bool) -> Reply {
         let ids: Vec<i64> = found.iter().map(|c| c.id).collect();
+        if let ([one], false, true) = (
+            ids.as_slice(),
+            all,
+            self.settings.chats.delete_without_asking,
+        ) {
+            return self.let_go(*one);
+        }
         let facts = self.learned.from_chats(&ids);
         let what = match found {
             _ if all => format!("Delete all {} chats", found.len()),
@@ -435,6 +518,10 @@ impl Assistant {
             format!("{what}? It's gone for good, also from search and the logs."),
             "yes",
         );
+        let dont_ask = Choice::new(
+            "Yes, and don't ask again for chats",
+            "yes, and don't ask again",
+        );
         if !facts.is_empty() {
             reply.text.push_str(&format!(
                 " I also learned something from {}, listed below.",
@@ -445,7 +532,12 @@ impl Assistant {
                 Choice::new("Yes, and forget that too", "yes, everything"),
                 Choice::new("No", "no"),
             ];
+            if ids.len() == 1 {
+                reply.choices.insert(2, dont_ask);
+            }
             reply = reply.details(facts.join("\n"));
+        } else if ids.len() == 1 {
+            reply.choices.insert(1, dont_ask);
         } else if found.len() > 1 {
             let lines: Vec<String> = found
                 .iter()
@@ -481,7 +573,11 @@ impl Assistant {
     }
 
     /// Out of the database, the search index, the logs and what is in mind.
-    fn really_delete(&mut self, doomed: &Doomed, with_facts: bool) -> Result<(), String> {
+    pub(super) fn really_delete(
+        &mut self,
+        doomed: &Doomed,
+        with_facts: bool,
+    ) -> Result<(), String> {
         let mut said: Vec<String> = Vec::new();
         for id in &doomed.ids {
             said.extend(self.messages(*id).into_iter().map(|m| m.message));
@@ -513,14 +609,23 @@ impl Assistant {
 }
 
 /// What was said and what was answered, side by side.
-fn in_pairs(messages: &[ConversationMessage]) -> Vec<(String, String)> {
-    let mut all: Vec<(String, String)> = Vec::new();
+fn in_pairs(messages: &[ConversationMessage]) -> Vec<Said> {
+    let mut all: Vec<Said> = Vec::new();
     for message in messages {
+        let at = seconds(&message.timestamp);
         match message.role.as_str() {
-            "user" => all.push((message.message.clone(), String::new())),
+            "user" => all.push(Said {
+                asked: message.message.clone(),
+                at,
+                ..Said::default()
+            }),
             "assistant" => match all.last_mut() {
-                Some((_, answer)) if answer.is_empty() => *answer = message.message.clone(),
-                _ => all.push((String::new(), message.message.clone())),
+                Some(said) if said.answer.is_empty() => said.answer = message.message.clone(),
+                _ => all.push(Said {
+                    answer: message.message.clone(),
+                    at,
+                    ..Said::default()
+                }),
             },
             // A summary is a note to the model.
             _ => {}
@@ -540,7 +645,7 @@ fn local_day(time: &str) -> Option<NaiveDate> {
 }
 
 /// "today, 8:07 AM", "Monday, 3:15 PM", "June 1, 2025"
-fn day_and_time(time: &str) -> String {
+pub(super) fn day_and_time(time: &str) -> String {
     let Some(time) = local(time) else {
         return "earlier".into();
     };

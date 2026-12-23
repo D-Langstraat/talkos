@@ -271,7 +271,6 @@ pub(super) fn only_offers(sentence: &str) -> bool {
         }
         ["i'm" | "i'd", "be", "happy" | "glad", ..]
         | ["i'm" | "i'd", "happy" | "glad" | "ready" | "able", "to", ..]
-        | ["i'd", "be", "happy" | "glad", ..]
         | ["i", "am", "able", "to", ..]
         | ["shall" | "should", "i", ..]
         | ["want" | "need", "me", "to", ..] => true,

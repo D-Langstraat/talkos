@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use super::abilities;
 use super::cloud_voice::{key_wish, voice_wish};
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, Zoom};
 use super::learned::Lesson;
@@ -163,6 +164,63 @@ fn how_much_to_ask(said: &Said) -> Option<Intent> {
     None
 }
 
+/// "When did I install this OS?", and not "when did I install Firefox".
+fn asks_when_installed(said: &Said) -> bool {
+    let has = |any: &[&str]| said.low.iter().any(|w| any.contains(&w.as_str()));
+    let system = has(&["os", "ubuntu", "linux", "system", "computer", "machine"]);
+    let known = said.low.iter().all(|w| {
+        [
+            "when",
+            "did",
+            "i",
+            "we",
+            "you",
+            "was",
+            "is",
+            "install",
+            "installed",
+            "set",
+            "up",
+            "setup",
+            "this",
+            "the",
+            "my",
+            "os",
+            "ubuntu",
+            "linux",
+            "system",
+            "operating",
+            "computer",
+            "machine",
+            "how",
+            "old",
+            "long",
+            "ago",
+            "have",
+            "had",
+            "put",
+            "on",
+            "it",
+            "what",
+            "day",
+            "date",
+            "time",
+            "first",
+            "installation",
+            "of",
+        ]
+        .contains(&w.as_str())
+    });
+    let asks = has(&["when"])
+        || (has(&["how"]) && has(&["old"]))
+        || (has(&["how"]) && has(&["long"]) && has(&["ago"]))
+        || (has(&["what"]) && has(&["day", "date"]));
+    let about = has(&["install", "installed", "installation", "setup"])
+        || (has(&["set", "put"]) && has(&["up", "on"]))
+        || has(&["old"]);
+    asks && known && system && about
+}
+
 fn about_talkos(said: &Said) -> Option<Intent> {
     if said.is_any(&[
         "help",
@@ -192,6 +250,12 @@ fn about_talkos(said: &Said) -> Option<Intent> {
         "tell me what you can do",
     ]) {
         return Some(Intent::Help);
+    }
+    if let Some(group) = abilities::group_in(&said.text()) {
+        return Some(Intent::SkillsIn(group.to_string()));
+    }
+    if asks_when_installed(said) {
+        return Some(Intent::Installed);
     }
     if said.is_any(&[
         "show me all your skills",
