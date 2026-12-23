@@ -92,3 +92,98 @@ fn read(stream: &std::net::TcpStream) -> Option<Received> {
     request.body = String::from_utf8_lossy(&body).into_owned();
     Some(request)
 }
+
+/// How the pretend voice service behaves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Behaves {
+    Well,
+    /// Refuses the key when someone connects.
+    WrongKey,
+    /// Lets someone in and then says there is no money.
+    NoBalance,
+    /// Doesn't know the option that makes it start sooner.
+    Old,
+}
+
+/// A stand-in for the voice in the cloud, over a real WebSocket.
+pub struct FakeVoice {
+    pub endpoint: String,
+    /// Everything that arrived, and the key it came with.
+    pub got: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakeVoice {
+    pub fn start(behaves: Behaves) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("no free port");
+        let endpoint = format!("ws://{}/v1/realtime", listener.local_addr().unwrap());
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&got);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let log = Arc::clone(&log);
+                std::thread::spawn(move || serve_voice(stream, behaves, &log));
+            }
+        });
+        Self { endpoint, got }
+    }
+
+    pub fn got(&self) -> String {
+        self.got.lock().unwrap().join("\n")
+    }
+}
+
+// The library decides how big its error is.
+#[allow(clippy::result_large_err)]
+fn serve_voice(stream: std::net::TcpStream, behaves: Behaves, log: &Mutex<Vec<String>>) {
+    use tungstenite::handshake::server::{ErrorResponse, Request, Response};
+    use tungstenite::Message;
+    let greet = |request: &Request, response: Response| {
+        let key = request.headers().get("Authorization");
+        let key = key.and_then(|k| k.to_str().ok()).unwrap_or_default();
+        log.lock().unwrap().push(format!("{} {key}", request.uri()));
+        if behaves == Behaves::WrongKey {
+            let body =
+                r#"{"error":{"code":"invalid_api_key","message":"Incorrect API key provided"}}"#;
+            let mut refusal = ErrorResponse::new(Some(body.to_string()));
+            *refusal.status_mut() = tungstenite::http::StatusCode::UNAUTHORIZED;
+            refusal
+                .headers_mut()
+                .insert("Content-Length", body.len().into());
+            return Err(refusal);
+        }
+        Ok(response)
+    };
+    let Ok(mut line) = tungstenite::accept_hdr(stream, greet) else {
+        return;
+    };
+    let mut ready = false;
+    while let Ok(message) = line.read() {
+        let Message::Text(text) = message else {
+            continue;
+        };
+        log.lock().unwrap().push(text.to_string());
+        let mut say = |answer: &str| line.send(Message::text(answer)).is_ok();
+        if text.contains("session.update") {
+            if behaves == Behaves::Old && text.contains("reasoning") {
+                say(
+                    r#"{"type":"error","error":{"type":"invalid_request_error","code":"unknown_parameter","param":"session.reasoning","message":"Unknown parameter"}}"#,
+                );
+            } else {
+                ready = true;
+                say(r#"{"type":"session.updated"}"#);
+            }
+        } else if text.contains("response.create") && behaves == Behaves::NoBalance {
+            say(
+                r#"{"type":"response.done","response":{"status":"failed","status_details":{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}}}"#,
+            );
+        } else if text.contains("response.create") && ready {
+            // Two silent samples each.
+            say(r#"{"type":"response.output_audio.delta","delta":"AAAAAA=="}"#);
+            say(r#"{"type":"response.output_audio.delta","delta":"AAAAAA=="}"#);
+            say(
+                r#"{"type":"response.output_audio_transcript.done","transcript":"as it was said"}"#,
+            );
+            say(r#"{"type":"response.done","response":{"status":"completed"}}"#);
+        }
+    }
+}

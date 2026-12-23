@@ -24,10 +24,11 @@ use talkos_core::core::exec::preflight::ThisComputer;
 use talkos_core::core::exec::runner::BashRunner;
 use talkos_core::core::exec::situation::Situation;
 use talkos_core::core::files::index::FileIndex;
+use talkos_core::core::keys::cloud_key;
 use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::paths;
 use talkos_core::core::semantic_search::meaning::Embedder;
-use talkos_core::core::settings::{cloud_key, Settings};
+use talkos_core::core::settings::{CloudSettings, Settings};
 use talkos_core::core::stores;
 use talkos_core::core::undo::UndoLog;
 use talkos_llm_cloud::CloudClient;
@@ -61,8 +62,11 @@ pub fn assistant() -> Result<Assistant, String> {
         // that reads the environment exists.
         std::env::set_var("TALKOS_REPO_ROOT", folder);
     }
-    let cloud = CloudClient::from_settings(&settings.cloud, cloud_key())
-        .map(|client| Arc::new(client) as Arc<dyn CloudModel>);
+    let cloud_from = |settings: &CloudSettings, key: Option<String>| {
+        CloudClient::from_settings(settings, key)
+            .map(|client| Arc::new(client) as Arc<dyn CloudModel>)
+    };
+    let cloud = cloud_from(&settings.cloud, cloud_key());
     let embedder = OllamaEmbedder::from_settings(&settings.local)
         .map(|model| Arc::new(model) as Arc<dyn Embedder>);
     let local = Arc::new(OllamaClient::from_settings(&settings.local));
@@ -79,6 +83,8 @@ pub fn assistant() -> Result<Assistant, String> {
         always: Always::at(stores::at("always.json")),
         models_from: Places::usual(&paths::home_dir(), &settings.local),
         gate: Gate::default(),
+        cloud_from: Box::new(cloud_from),
+        voice_endpoint: None,
         files: FileIndex::open_default().ok(),
         embedder,
         source_code: source,

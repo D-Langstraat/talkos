@@ -2070,9 +2070,7 @@ fn main() {
             if !voice_config.privacy_never_send_to_cloud {
                 Some(Arc::new(OpenAiTtsBackend::new(
                     api_key.clone(),
-                    voice_config.openai_model.clone(),
-                    voice_config.openai_voice.clone(),
-                    voice_config.openai_speed,
+                    &voice_config.openai_voice,
                 )))
             } else {
                 log_info("Cloud TTS disabled (privacy setting)");

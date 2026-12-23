@@ -254,6 +254,8 @@ fn start(
             ..Places::usual(home, &Settings::default().local)
         },
         gate: Gate::default(),
+        cloud_from: Box::new(|_, _| None),
+        voice_endpoint: std::env::var("TALKOS_TEST_VOICE").ok(),
         files: FileIndex::open_default().ok(),
         embedder: None,
         source_code: None,
@@ -1850,4 +1852,137 @@ fn chats_can_be_seen_opened_and_deleted() {
     s.say("delete all chats");
     assert!(s.say("yes").ok);
     assert_eq!(everywhere(&s, "bicycle"), Vec::<PathBuf>::new());
+}
+
+const KEY: &str = "sk-pretend-0123456789-only-for-a-test";
+
+/// Every file that TalkOS wrote, as one text.
+fn everything_written(folder: &Path) -> String {
+    let mut all = String::new();
+    for entry in std::fs::read_dir(folder).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            all.push_str(&everything_written(&path));
+        } else if !path.ends_with("cloud.key") {
+            all.push_str(&String::from_utf8_lossy(&std::fs::read(&path).unwrap()));
+        }
+    }
+    all
+}
+
+#[test]
+fn the_cloud_voice_is_turned_on_in_one_box_and_off_again() {
+    use talkos_core::core::keys::Secret;
+    use talkos_core::testing::{Behaves, FakeVoice};
+    let service = FakeVoice::start(Behaves::Well);
+    let mut s = setup(&[]);
+    std::env::set_var("TALKOS_TEST_VOICE", &service.endpoint);
+    s.restart();
+    let data = PathBuf::from(std::env::var("TALKOS_DATA_DIR").unwrap());
+
+    let reply = s.say("i want to change to cloud for voice");
+    assert!(reply.secret.is_some() && reply.asks, "{}", reply.text);
+    assert!(reply.text.contains("OpenAI") && reply.text.contains("bill"));
+    assert!(service.got().is_empty());
+
+    // Something else than a key keeps the box open.
+    let reply = s
+        .assistant
+        .handle_secret(&mut s.session, &Secret::new("hello"), &mut |_| {});
+    assert!(!reply.ok || reply.secret.is_some(), "{}", reply.text);
+
+    let reply = s
+        .assistant
+        .handle_secret(&mut s.session, &Secret::new(KEY), &mut |_| {});
+    assert!(reply.ok && reply.secret.is_none(), "{}", reply.text);
+    assert!(s.assistant.status().cloud_voice);
+    assert!(service.got().contains(KEY));
+    assert!(!everything_written(&data).contains(KEY));
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(data.join("cloud.key")).unwrap();
+    assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+
+    // What is said is on the list of what left.
+    let sent = s.say("what was sent to the cloud?");
+    assert!(sent.text.contains("cloud voice"), "{}", sent.text);
+
+    // It is still there after a restart, and one ask turns it back.
+    s.restart();
+    assert!(s.assistant.status().cloud_voice);
+    let reply = s.say("use the local voice");
+    assert!(
+        reply.ok && !s.assistant.status().cloud_voice,
+        "{}",
+        reply.text
+    );
+    // With a key it takes no box.
+    let reply = s.say("use the cloud voice");
+    assert!(reply.ok && reply.secret.is_none(), "{}", reply.text);
+
+    let reply = s.say("remove my openai key");
+    assert!(
+        reply.ok && !data.join("cloud.key").exists(),
+        "{}",
+        reply.text
+    );
+    assert!(!s.assistant.status().cloud_voice);
+    std::env::remove_var("TALKOS_TEST_VOICE");
+}
+
+#[test]
+fn the_cloud_voice_hears_nothing_private_until_it_may() {
+    use talkos_core::core::keys::Secret;
+    use talkos_core::testing::{Behaves, FakeVoice};
+    let service = FakeVoice::start(Behaves::Well);
+    let mut s = setup(&[]);
+    std::env::set_var("TALKOS_TEST_VOICE", &service.endpoint);
+    s.restart();
+    std::fs::create_dir_all(s.home.join("Secretplans")).unwrap();
+    s.say("use the cloud voice");
+    s.assistant
+        .handle_secret(&mut s.session, &Secret::new(KEY), &mut |_| {});
+    s.say("where is secretplans");
+    s.say("remember that my sister's birthday is on May 3");
+    s.say("when is my sister's birthday");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let got = service.got().to_lowercase();
+    assert!(
+        !got.contains("secretplans") && !got.contains("may 3"),
+        "{got}"
+    );
+    // An answer that is the same for everyone.
+    s.say("who invented talkos");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(service.got().contains("invented"), "{}", service.got());
+
+    s.say("use the cloud voice for everything");
+    s.say("where is secretplans");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let got = service.got().to_lowercase();
+    assert!(got.contains("home folder"), "{got}");
+    std::env::remove_var("TALKOS_TEST_VOICE");
+}
+
+#[test]
+fn a_key_that_fails_says_why_and_isnt_kept() {
+    use talkos_core::testing::{Behaves, FakeVoice};
+    for (behaves, says, kept) in [
+        (Behaves::WrongKey, "doesn't accept", false),
+        (Behaves::NoBalance, "no money", true),
+    ] {
+        let service = FakeVoice::start(behaves);
+        let mut s = setup(&[]);
+        std::env::set_var("TALKOS_TEST_VOICE", &service.endpoint);
+        s.restart();
+        let data = PathBuf::from(std::env::var("TALKOS_DATA_DIR").unwrap());
+        // Pasted straight into the chat, it still stays out of the chat.
+        let reply = s.say(&format!("my key is {KEY}"));
+        assert!(!reply.ok || reply.secret.is_some(), "{}", reply.text);
+        assert!(reply.text.contains(says), "{}", reply.text);
+        assert!(!s.assistant.status().cloud_voice);
+        assert_eq!(data.join("cloud.key").exists(), kept);
+        assert!(!everything_written(&data).contains(KEY));
+        std::env::remove_var("TALKOS_TEST_VOICE");
+        drop(s);
+    }
 }

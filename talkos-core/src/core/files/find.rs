@@ -102,6 +102,16 @@ pub struct Hit {
     score: u32,
 }
 
+impl Hit {
+    /// Has exactly this name, with or without an ending.
+    pub fn is_called(&self, name: &str) -> bool {
+        let same = |part: Option<&std::ffi::OsStr>| {
+            part.is_some_and(|part| part.to_string_lossy().to_lowercase() == name.to_lowercase())
+        };
+        same(self.path.file_name()) || !self.is_folder && same(self.path.file_stem())
+    }
+}
+
 /// Look through `root`, best match first.
 pub fn search(root: &Path, query: &Query, limit: usize) -> Vec<Hit> {
     let words: Vec<String> = query.words.iter().map(|w| w.to_lowercase()).collect();

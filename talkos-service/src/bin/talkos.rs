@@ -10,6 +10,7 @@ use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::{Progress, Reply};
 use talkos_core::core::exec::journal::{Journal, Record};
 use talkos_core::core::exec::runner::{BashRunner, Outcome};
+use talkos_core::core::keys::Secret;
 use talkos_core::core::paths;
 use talkos_core::core::settings::Settings;
 use talkos_core::core::undo::{Hand, UndoLog};
@@ -112,7 +113,13 @@ fn converse() -> Result<(), String> {
             return Ok(());
         }
         if !text.is_empty() {
-            screen.converse(&mut client, text)?;
+            let mut reply = screen.converse(&mut client, text)?;
+            while let Some(what) = &reply.secret {
+                match hidden_line(what) {
+                    Some(secret) => reply = screen.hand_over(&mut client, secret)?,
+                    None => break,
+                }
+            }
         }
     }
 }
@@ -150,6 +157,10 @@ fn say_once(text: &str) -> Result<(), String> {
     let mut reply = screen.converse(&mut client, text)?;
     // One question may need one answer; without a person there, none is given.
     while reply.asks && std::io::stdin().is_terminal() {
+        if let Some(secret) = reply.secret.as_deref().and_then(hidden_line) {
+            reply = screen.hand_over(&mut client, secret)?;
+            continue;
+        }
         print!("{} ", screen.accent("›"));
         let _ = std::io::stdout().flush();
         let mut line = String::new();
@@ -168,6 +179,35 @@ fn say_once(text: &str) -> Result<(), String> {
     } else {
         std::process::exit(1);
     }
+}
+
+/// Read a line without showing it. Nothing typed means something else will be
+/// said instead.
+fn hidden_line(what: &str) -> Option<Secret> {
+    if !std::io::stdin().is_terminal() {
+        return None;
+    }
+    print!("{what}, or press Enter to leave it (nothing shows while you type): ");
+    let _ = std::io::stdout().flush();
+    // SAFETY: plain system calls on a struct that lives on this stack.
+    let before = unsafe {
+        let mut now: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(libc::STDIN_FILENO, &mut now) != 0 {
+            return None;
+        }
+        let before = now;
+        now.c_lflag &= !libc::ECHO;
+        if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &now) != 0 {
+            return None;
+        }
+        before
+    };
+    let mut line = String::new();
+    let read = std::io::stdin().read_line(&mut line);
+    // SAFETY: as above.
+    unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &before) };
+    println!();
+    (read.is_ok() && !line.trim().is_empty()).then(|| Secret::new(line.trim()))
 }
 
 /// Prints replies, with color only when a person is looking.
@@ -199,6 +239,14 @@ impl Screen {
 
     fn accent(&self, text: &str) -> String {
         self.paint("36", text)
+    }
+
+    fn hand_over(&self, client: &mut Client, secret: Secret) -> Result<Reply, String> {
+        let answer = client
+            .secret(secret, &mut |_| {})
+            .map_err(|e| format!("I lost the connection to TalkOS: {e}"))?;
+        self.show(&answer.0, "");
+        Ok(answer.0)
     }
 
     fn converse(&self, client: &mut Client, text: &str) -> Result<Reply, String> {
@@ -347,7 +395,7 @@ fn check() -> Result<(), String> {
     }
     let cloud = talkos_llm_cloud::CloudClient::from_settings(
         &settings.cloud,
-        talkos_core::core::settings::cloud_key(),
+        talkos_core::core::keys::cloud_key(),
     );
     show(true, "mode", &settings.ai.mode.to_string());
     show(

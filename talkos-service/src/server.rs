@@ -184,12 +184,19 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 send(&FromService::Matches(matches))?;
             }
             ToService::Saw(record) => shared.assistant().saw(record),
-            ToService::Say(text) => {
+            ToService::Say(_) | ToService::Secret(_) => {
                 let mut gone = false;
                 let mut assistant = shared.assistant();
-                let reply = assistant.handle(&mut session, &text, &mut |progress| {
+                let mut on_progress = |progress| {
                     gone |= gone || send(&FromService::Progress(progress)).is_err();
-                });
+                };
+                let reply = match &request {
+                    ToService::Secret(secret) => {
+                        assistant.handle_secret(&mut session, secret, &mut on_progress)
+                    }
+                    ToService::Say(text) => assistant.handle(&mut session, text, &mut on_progress),
+                    _ => continue,
+                };
                 let status = assistant.status();
                 drop(assistant);
                 shared.touch();

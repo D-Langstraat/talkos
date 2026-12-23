@@ -51,6 +51,14 @@ pub struct Reply {
     /// misunderstood. Someone else may have a better idea.
     #[serde(skip)]
     pub missed: bool,
+    /// A box for something that must not be seen, with this on it. What is
+    /// typed there never becomes part of the chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    /// Whether it holds something of the user's own: a file's name, a list,
+    /// a fact, what a command printed. Not known counts as yes.
+    #[serde(skip)]
+    pub anyones: bool,
     /// Something opened, so a window over it can get out of the way.
     #[serde(default)]
     pub step_aside: bool,
@@ -111,6 +119,12 @@ impl Reply {
 
     pub fn choice(mut self, label: impl Into<String>, say: impl Into<String>) -> Self {
         self.choices.push(Choice::new(label, say));
+        self
+    }
+
+    /// Nothing of the user's own is in it.
+    pub fn for_anyone(mut self) -> Self {
+        self.anyones = true;
         self
     }
 

@@ -1,8 +1,8 @@
 //! User settings, read from `~/.config/talkos/config.toml`.
 //!
-//! Every field has a default, so a missing or partial file works. The cloud
-//! key is deliberately not a setting: it is read from the environment or from
-//! a separate file, so sharing or backing up the settings never leaks it.
+//! Every field has a default, so a missing or partial file works, and every
+//! default is the most private choice there is. The cloud key is deliberately
+//! not a setting (see `keys.rs`), so sharing the settings never leaks it.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -146,6 +146,11 @@ pub struct CloudSettings {
     pub timeout_secs: u64,
 }
 
+impl CloudSettings {
+    /// What thinks in the cloud when the user turns that on and names nothing.
+    pub const USUAL_MODEL: &'static str = "gpt-6-luna";
+}
+
 impl Default for CloudSettings {
     fn default() -> Self {
         Self {
@@ -176,6 +181,13 @@ pub struct VoiceSettings {
     /// Whether the microphone may be used at all. Speaking to TalkOS is
     /// experimental and only the shell can do it.
     pub listen: bool,
+    /// Say them with a voice in the cloud. The words go to its maker.
+    pub cloud: bool,
+    /// The cloud voice may also say what comes from the user's own files,
+    /// lists, chats and commands. Otherwise the voice here says those.
+    pub cloud_says_everything: bool,
+    /// Which of the cloud voices. Empty means the one that suits Paco.
+    pub cloud_voice: String,
     /// A Piper voice file, for a better sound than Ubuntu's own.
     pub piper_voice: String,
 }
@@ -269,8 +281,8 @@ impl Default for SelfSettings {
 
 const FILE_HEADER: &str = "\
 # TalkOS settings. Every line is optional; delete one to get its default.
-# The cloud key does not belong here: put it in a file called cloud.key next to
-# this one, or in the TALKOS_CLOUD_KEY environment variable.
+# The cloud key does not belong here: say \"use the cloud voice\" and paste it
+# into the hidden box.
 
 ";
 
@@ -305,15 +317,6 @@ impl Settings {
             })
             .map_err(|e| format!("cannot save {}: {}", path.display(), e))
     }
-}
-
-/// The user's cloud key, if they have set one.
-pub fn cloud_key() -> Option<String> {
-    let from_env = std::env::var("TALKOS_CLOUD_KEY").ok();
-    from_env
-        .or_else(|| std::fs::read_to_string(paths::config_dir().join("cloud.key")).ok())
-        .map(|key| key.trim().to_string())
-        .filter(|key| !key.is_empty())
 }
 
 #[cfg(test)]

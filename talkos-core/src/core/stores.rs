@@ -17,6 +17,8 @@ pub enum Part {
     Search,
     /// What happened: commands, errors, what went to the cloud.
     Records,
+    /// The user's key for a service in the cloud.
+    Keys,
     /// Changes TalkOS made to itself.
     Changes,
     /// Needed to put the desktop back when TalkOS is removed. Stays.
@@ -78,6 +80,11 @@ pub const STORES: &[Store] = &[
         part: Part::Records,
     },
     Store {
+        name: "cloud.key",
+        holds: "your key for the cloud voice and the cloud model",
+        part: Part::Keys,
+    },
+    Store {
         name: "undo.json",
         holds: "what I changed for you, and how to put it back",
         part: Part::Changes,
@@ -133,7 +140,8 @@ pub fn clear(parts: &[Part]) -> Result<(), String> {
 
 /// Everything about the user, wherever it is.
 pub fn clear_all() -> Result<(), String> {
-    clear(&[Part::Chats, Part::Search, Part::Records, Part::Changes])
+    clear(&[Part::Chats, Part::Search, Part::Records, Part::Changes])?;
+    super::keys::remove()
 }
 
 fn remove(path: &Path) -> Result<(), String> {

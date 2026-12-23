@@ -21,10 +21,11 @@ use super::about::{self, About};
 use super::brain::{Brain, NoAnswer, Question, Task};
 use super::chats;
 use super::claims;
+use super::cloud_voice::{self, KeyFor};
 use super::diagnose::{self, Diagnosis};
 use super::everyday;
 use super::explain::{self, Evidence};
-use super::gate::{Gate, Personal};
+use super::gate::{CloudModel, Gate, Personal, ALOUD};
 use super::get_model::{Download, Places};
 use super::icons;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
@@ -42,9 +43,10 @@ use super::speech::{self, Speaker};
 use super::teach;
 use super::understand::{all_of_a_kind, understand};
 use super::voice;
+use super::whereis;
 use super::windows::{self, Move};
 use super::work::Job;
-use crate::core::ai_router::LlmChatMessage;
+use crate::core::ai_router::{LlmChatMessage, LlmRequest};
 use crate::core::canon::resolver::CanonResolver;
 use crate::core::capture::RuntimeLogCapture;
 use crate::core::characters::CharacterRegistry;
@@ -65,12 +67,13 @@ use crate::core::exec::safety::{self, Risk};
 use crate::core::exec::situation::Situation;
 use crate::core::files::find::{self, Hit, Kind, Query};
 use crate::core::files::index::FileIndex;
+use crate::core::keys::{self, Secret};
 use crate::core::memory::MemoryCache;
 use crate::core::paths;
 use crate::core::prompt_builder::PromptBuilder;
 use crate::core::semantic_search::meaning::Embedder;
 use crate::core::semantic_search::{chat_indexer, SemanticSearchService};
-use crate::core::settings::{AiMode, Settings, Showing, VoiceSettings};
+use crate::core::settings::{AiMode, CloudSettings, Settings, Showing, VoiceSettings};
 use crate::core::stores::{self, Part};
 use crate::core::text::shorten;
 use crate::core::undo::{Change, Hand, Place, PutBack, Set, UndoLog};
@@ -84,6 +87,8 @@ const SHOWN_LINES: usize = 40;
 pub(super) const MANY_FILES: usize = 10;
 
 pub(super) type OnProgress<'a> = &'a mut dyn FnMut(Progress);
+
+pub type CloudFrom = dyn Fn(&CloudSettings, Option<String>) -> Option<Arc<dyn CloudModel>> + Send;
 
 /// What the assistant works with. Tests swap in parts that only pretend.
 pub struct Parts {
@@ -107,6 +112,10 @@ pub struct Parts {
     /// Where models come from.
     pub models_from: Places,
     pub gate: Gate,
+    /// Makes the way to the cloud model from the settings and the key.
+    pub cloud_from: Box<CloudFrom>,
+    /// Another address for the cloud voice than the real one, for tests.
+    pub voice_endpoint: Option<String>,
     pub files: Option<FileIndex>,
     pub embedder: Option<Arc<dyn Embedder>>,
     /// Where TalkOS's own source code is, if it is on this computer.
@@ -143,6 +152,8 @@ pub(super) enum Pending {
     Plan(Plan),
     GetModel(super::get_model::Needs),
     Power(PowerAction),
+    /// The hidden box is open, for a key.
+    Key(KeyFor),
     /// A question that would take the user's own material to the cloud.
     Send {
         question: Question,
@@ -195,13 +206,18 @@ pub struct Status {
     pub mode: AiMode,
     /// Paco says his answers out loud.
     pub speaks: bool,
+    /// With the voice in the cloud.
+    #[serde(default)]
+    pub cloud_voice: bool,
     /// Which conversation this is. Another one means a clean start.
     #[serde(default)]
     pub conversation: Option<i64>,
 }
 
 pub struct Assistant {
-    speaker: Speaker,
+    pub(super) speaker: Speaker,
+    /// This answer was said out loud on the way.
+    pub(super) spoke_already: bool,
     /// What carried out this request, for "show me what you ran". Only in
     /// memory, and without what TalkOS looks up for itself.
     pub(super) ran: RefCell<Vec<String>>,
@@ -232,6 +248,7 @@ impl Assistant {
             brain,
             learned,
             speaker: Speaker::default(),
+            spoke_already: false,
             ran: RefCell::default(),
             seen: VecDeque::new(),
             conversation,
@@ -269,6 +286,7 @@ impl Assistant {
         Status {
             mode: self.brain.mode,
             speaks: self.settings.voice.speak,
+            cloud_voice: self.settings.voice.speak && self.settings.voice.cloud,
             conversation: self.conversation,
         }
     }
@@ -472,6 +490,10 @@ impl Assistant {
     pub fn handle(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
         let started = Instant::now();
         let text = text.trim();
+        // A key in the chat stays out of the chat.
+        if let Some(key) = keys::in_text(text) {
+            return self.handle_secret(session, &key, progress);
+        }
         if text.is_empty() {
             return Reply::say(self.greeting());
         }
@@ -503,12 +525,7 @@ impl Assistant {
         }
         session.choices = reply.choices.iter().map(|c| c.say.clone()).collect();
 
-        if self.settings.voice.speak {
-            let words = speech::out_loud(&reply);
-            if let Err(e) = self.speaker.say(&words, &self.settings.voice) {
-                self.log("WARN", &format!("could not speak: {e}"));
-            }
-        }
+        self.speak(&mut reply);
         let private = reply.details.is_some() || !reply.evidence.is_empty();
         self.remember("assistant", &reply.text, private);
         let level = if reply.ok { "INFO" } else { "WARN" };
@@ -523,6 +540,55 @@ impl Assistant {
             ),
         );
         reply
+    }
+
+    /// The answer to what was typed into a hidden box. What that was goes
+    /// nowhere: not into the chat, not into a log.
+    pub fn handle_secret(
+        &mut self,
+        session: &mut Session,
+        secret: &Secret,
+        progress: OnProgress,
+    ) -> Reply {
+        self.speaker.hush();
+        self.log("INFO", "a key was typed into the hidden box");
+        self.remember("user", "(a key, typed into the hidden box)", true);
+        let started = Instant::now();
+        let mut reply = self.take_secret(session, secret, progress);
+        reply.took_ms = started.elapsed().as_millis() as u64;
+        session.choices = reply.choices.iter().map(|c| c.say.clone()).collect();
+        self.speak(&mut reply);
+        self.remember("assistant", &reply.text, false);
+        reply
+    }
+
+    /// Say the answer out loud, when that is on. The cloud voice gets only
+    /// what the user lets it have.
+    fn speak(&mut self, reply: &mut Reply) {
+        if let Some(trouble) = self.speaker.trouble() {
+            reply.text = format!(
+                "{}\n\nMy cloud voice didn't work: {trouble}. I used the one here.",
+                reply.text
+            );
+        }
+        if std::mem::take(&mut self.spoke_already) || !self.settings.voice.speak {
+            return;
+        }
+        let voice = &self.settings.voice;
+        let words = speech::out_loud(reply);
+        let own = !reply.anyones || !reply.evidence.is_empty() || reply.details.is_some();
+        let cloud = (!own || voice.cloud_says_everything)
+            .then(|| self.cloud_voice())
+            .flatten();
+        let said = match cloud {
+            Some(cloud) => self
+                .speaker
+                .say_with(cloud, &self.parts.gate, &words, voice),
+            None => self.speaker.say(&words, voice),
+        };
+        if let Err(e) = said {
+            self.log("WARN", &format!("could not speak: {e}"));
+        }
     }
 
     /// What I know by heart comes first. When that finds nothing, it isn't
@@ -599,6 +665,16 @@ impl Assistant {
                     return self.make(session, answered(pending, &said));
                 }
                 Some(answer) => return self.settle(session, pending, answer, progress),
+                // While the box is open, someone may ask where keys come from.
+                None if matches!(pending, Pending::Key(_)) => {
+                    session.pending = Some(pending);
+                    let picked = pick(text, &session.choices);
+                    let text = picked.as_deref().unwrap_or(text);
+                    match understand(text) {
+                        Some(Intent::Key(wish)) => return self.about_key(session, wish),
+                        _ => session.pending = None,
+                    }
+                }
                 // Anything else is a new request, and the old one is dropped.
                 None => self.log("INFO", "pending request dropped"),
             }
@@ -698,6 +774,11 @@ impl Assistant {
                 return Reply::say(answer);
             }
         }
+        if let Some((name, true)) = whereis::asked(text) {
+            if let Some(reply) = self.where_is(session, &name, true) {
+                return reply;
+            }
+        }
         let folders = matches!(
             intent,
             None | Some(Intent::Files(FileChange::MakeFolder { .. }))
@@ -735,14 +816,22 @@ impl Assistant {
         if let Some(app) = apps::only_a_name(text, &(self.parts.apps)()) {
             return self.open(session, &app, progress);
         }
+        if about::asks_which_version(text) {
+            return Reply::say(which_version()).for_anyone();
+        }
         if let Some(answer) = self.canon_answer(text) {
-            return Reply::say(answer);
+            return Reply::say(answer).for_anyone();
         }
         // How TalkOS works is known. A model would guess.
         match self.about(text) {
-            Some(About::Known(answer)) => return Reply::say(answer),
+            Some(About::Known(answer)) => return Reply::say(answer).for_anyone(),
             Some(About::WithCanon(_)) => return self.chat(session, text, progress),
             None => {}
+        }
+        if let Some((name, _)) = whereis::asked(text) {
+            if let Some(reply) = self.where_is(session, &name, false) {
+                return reply;
+            }
         }
         // A question about this computer is answered by looking.
         if asks_about_this_computer(text) {
@@ -776,6 +865,34 @@ impl Assistant {
     // -- acting -----------------------------------------------------------
 
     fn act(&mut self, session: &mut Session, intent: Intent, progress: OnProgress) -> Reply {
+        // These answers name nothing of the user's own.
+        let for_anyone = matches!(
+            intent,
+            Intent::System(_)
+                | Intent::Change(_)
+                | Intent::Scale(_)
+                | Intent::BareDesktop(_)
+                | Intent::Power(_)
+                | Intent::RestartTalkos
+                | Intent::Fact(_)
+                | Intent::Speak(_)
+                | Intent::Voice(_)
+                | Intent::SetMode(_)
+                | Intent::Ask(_)
+                | Intent::ShowCommands(_)
+                | Intent::WhichSettings
+                | Intent::Calculate(_)
+                | Intent::Weather(_)
+                | Intent::NewChat
+                | Intent::Help
+                | Intent::AllSkills
+        ) && !matches!(intent, Intent::Fact(Fact::FolderSize(_)));
+        let mut reply = self.carry_out(session, intent, progress);
+        reply.anyones |= for_anyone;
+        reply
+    }
+
+    fn carry_out(&mut self, session: &mut Session, intent: Intent, progress: OnProgress) -> Reply {
         match intent {
             Intent::Open(target) => self.open(session, &target, progress),
             Intent::FindFiles(request) => self.find_files(session, &request),
@@ -843,7 +960,9 @@ impl Assistant {
             }
             Intent::WhatYouKnow => self.what_you_know(),
             Intent::Forget(words) => self.forget(session, &words),
-            Intent::SetMode(mode) => self.set_mode(mode),
+            Intent::SetMode(mode) => self.set_mode(session, mode),
+            Intent::Voice(wish) => self.change_voice(session, wish, progress),
+            Intent::Key(wish) => self.about_key(session, wish),
             Intent::Speak(on) => self.set_voice(
                 |v| v.speak = on,
                 if on {
@@ -915,6 +1034,10 @@ impl Assistant {
             return Reply::say(voice::left_alone());
         }
         match pending {
+            Pending::Key(what_for) => match answer {
+                Confirmation::No => Reply::say("Okay, then I stay with what's here."),
+                _ => cloud_voice::ask_for_key(session, what_for),
+            },
             Pending::Plan(plan) => {
                 let from_now_on = self.dont_ask_again(&plan, answer);
                 let mut reply = self.run_plan(session, &plan, progress);
@@ -2502,7 +2625,10 @@ impl Assistant {
                 let mut lines = out.stdout.lines();
                 let text = match (lines.next(), lines.next()) {
                     (Some(system), Some(kernel)) if !system.is_empty() => {
-                        format!("This is TalkOS, on {system}. The kernel is {kernel}.")
+                        format!(
+                            "This is TalkOS {}, on {system}. The kernel is {kernel}.",
+                            env!("CARGO_PKG_VERSION")
+                        )
                     }
                     _ => "This is TalkOS, based on Ubuntu.".to_string(),
                 };
@@ -2661,14 +2787,19 @@ impl Assistant {
             },
             None => self.parts.home.clone(),
         };
-        let query = Query {
+        let mut query = Query {
             words: request.words.clone(),
             kind: request.kind,
             changed_since: request.within.map(|within| SystemTime::now() - within),
             larger_than: None,
             largest_first: request.largest_first,
         };
-        let hits = find::search(&root, &query, 9);
+        let mut hits = find::search(&root, &query, 9);
+        if hits.is_empty() && query.kind.is_some() && !query.words.is_empty() {
+            // People say file for a folder, and document for a sheet.
+            query.kind = None;
+            hits = find::search(&root, &query, 9);
+        }
         if hits.is_empty() {
             let what = match (request.words.join(" "), request.kind) {
                 (words, _) if !words.is_empty() => format!("anything called {words}"),
@@ -2683,28 +2814,17 @@ impl Assistant {
                 reply.choice("Look inside files", format!("find files about {words}"))
             };
         }
-        session.results = hits
-            .iter()
-            .filter_map(|hit| {
-                Some(Evidence::new(
-                    paths::friendly(&hit.path),
-                    readable(&hit.path)?,
-                ))
-            })
-            .collect();
+        if !request.largest_first {
+            return self.these_places(session, &hits, &request.words.join(" "));
+        }
         let mut reply = Reply::say(match hits.len() {
-            1 => "Found it.".to_string(),
-            9 => "Here are the closest ones.".to_string(),
-            n => format!("I found {n}."),
+            1 => "This is the only one.".to_string(),
+            _ => "Here are the biggest ones.".to_string(),
         });
         for hit in &hits {
             let path = paths::friendly(&hit.path);
-            let label = if request.largest_first {
-                format!("{path}  ({})", find::human_size(hit.size))
-            } else {
-                path.clone()
-            };
-            reply = reply.choice(label, format!("open {path}"));
+            let size = find::human_size(hit.size);
+            reply = reply.choice(format!("{path}  ({size})"), format!("open {path}"));
         }
         reply
     }
@@ -3491,7 +3611,7 @@ impl Assistant {
         }
     }
 
-    fn set_voice(&mut self, change: impl Fn(&mut VoiceSettings), said: &str) -> Reply {
+    pub(super) fn set_voice(&mut self, change: impl Fn(&mut VoiceSettings), said: &str) -> Reply {
         change(&mut self.settings.voice);
         match self.settings.save() {
             Ok(()) => Reply::say(said),
@@ -3600,14 +3720,37 @@ impl Assistant {
         Reply::say(voice::asking(how))
     }
 
-    fn set_mode(&mut self, mode: AiMode) -> Reply {
+    pub(super) fn set_mode(&mut self, session: &mut Session, mode: AiMode) -> Reply {
         let mut settings = self.settings.clone();
         settings.ai.mode = mode;
         if mode != AiMode::Local && self.brain.cloud.is_none() {
-            return Reply::sorry(
-                "The cloud isn't set up yet. Put a model name under [cloud] in the settings file and your key in cloud.key next to it.",
-            )
-            .details(paths::friendly(&Settings::path()));
+            let Some(key) = keys::cloud_key() else {
+                return cloud_voice::ask_for_key(session, KeyFor::Model(mode));
+            };
+            if settings.cloud.model.is_empty() {
+                settings.cloud.model = CloudSettings::USUAL_MODEL.to_string();
+            }
+            let Some(cloud) = (self.parts.cloud_from)(&settings.cloud, Some(key)) else {
+                return Reply::sorry("The address of the cloud in the settings file isn't right.")
+                    .details(paths::friendly(&Settings::path()));
+            };
+            // One short question tells whether key and balance are fine.
+            let hello = LlmRequest {
+                messages: Some(vec![LlmChatMessage::new("user", "Say only: ready.")]),
+                ..LlmRequest::default()
+            };
+            if let Err(e) = self.parts.gate.send(&cloud, hello, &[], false, &mut |_| {}) {
+                let why = match e {
+                    super::gate::Refused::Failed(e) => e.to_string(),
+                    super::gate::Refused::NeedsConsent(_) => "it needs a yes first".into(),
+                };
+                return Reply::sorry(format!(
+                    "The cloud didn't answer, so I stay with the model here. {why}."
+                ))
+                .choice("Change the key", "change my openai key")
+                .choice("Try again", "use the cloud");
+            }
+            self.brain.cloud = Some(cloud);
         }
         if let Err(e) = settings.save() {
             return Reply::sorry(format!("I couldn't save that: {e}."));
@@ -3649,6 +3792,7 @@ impl Assistant {
                     })
                     .unwrap_or_default();
                 let question = entry.text.rsplit("[user]\n").next().unwrap_or(&entry.text);
+                let question = question.strip_prefix(ALOUD).unwrap_or(question);
                 let with = if entry.included.is_empty() {
                     String::new()
                 } else {
@@ -3661,10 +3805,25 @@ impl Assistant {
                 )
             })
             .collect();
+        let aloud = sent.iter().filter(|e| e.text.starts_with(ALOUD)).count();
+        let count = |n: usize, what: &str| match n {
+            0 => None,
+            1 => Some(format!("1 {what}")),
+            n => Some(format!("{n} {what}s")),
+        };
+        let what: Vec<String> = [
+            count(sent.len() - aloud, "question"),
+            count(aloud, "answer that I said with the cloud voice"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let what = what.join(" and ").replace(
+            "answer that I said with the cloud voices",
+            "answers that I said with the cloud voice",
+        );
         Reply::say(format!(
-            "{} question{} went to the cloud. The newest are below, and the full text is in the file.",
-            sent.len(),
-            if sent.len() == 1 { "" } else { "s" }
+            "This left the computer: {what}. The newest are below, and the full text is in the file."
         ))
         .details(lines.join("\n"))
         .evidence(vec![paths::friendly(&stores::at("logs").join("cloud.jsonl"))])
@@ -3959,6 +4118,18 @@ impl Assistant {
         if reply.ok && about.is_none() && wants_to_look(&reply.text) {
             return self.work_on(session, Job::question(text), progress);
         }
+        // Said by a voice in the cloud, this would tell its maker something
+        // about the user only when it repeats something of theirs.
+        let own = std::iter::once(facts.as_str())
+            .chain(recalled.iter().map(|e| e.text.as_str()))
+            .chain(
+                self.turns
+                    .iter()
+                    .filter(|t| t.private)
+                    .map(|t| t.text.as_str()),
+            )
+            .any(|theirs| comes_from(&reply.text, theirs, text));
+        reply.anyones = !own;
         if reply.ok {
             // Only what the answer took from it is a source.
             reply.evidence.extend(
@@ -4988,6 +5159,18 @@ fn web_address(said: &str) -> Option<String> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "-.".contains(c));
     fits.then(|| format!("https://{said}"))
+}
+
+/// The number, and the day it was put on this computer.
+fn which_version() -> String {
+    let number = env!("CARGO_PKG_VERSION");
+    let installed = std::fs::metadata("/var/lib/dpkg/info/talkos.list")
+        .and_then(|list| list.modified())
+        .map(|time| chrono::DateTime::<chrono::Local>::from(time).format("%B %-d"));
+    match installed {
+        Ok(day) => format!("TalkOS {number}, installed on {day}."),
+        Err(_) => format!("TalkOS {number}."),
+    }
 }
 
 /// A file's text, unless it is too big, not text, or looks like a secret.

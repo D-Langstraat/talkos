@@ -26,6 +26,7 @@ use talkos_core::core::assistant::chats::ChatLine;
 use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::{Match, Matches};
 use talkos_core::core::assistant::{Progress, Reply, Status};
+use talkos_core::core::keys::{self, Secret};
 use talkos_core::core::paths;
 use talkos_core::core::settings::AiMode;
 use talkos_service::client::{Client, Welcome};
@@ -294,6 +295,12 @@ impl App {
                 self.size.0 = Some(size);
                 Task::none()
             }
+            // What goes into the hidden box is matched with nothing.
+            Message::Typed(typed) if self.hidden().is_some() || keys::is_a_key(&typed) => {
+                self.input = typed;
+                self.matches = Matches::default();
+                Task::none()
+            }
             Message::Typed(typed) => {
                 if let Some(answer) = self.button_of(&typed) {
                     return self.say(answer);
@@ -310,6 +317,9 @@ impl App {
                     self.matches = matches;
                 }
                 Task::none()
+            }
+            Message::Send if self.hidden().is_some() || keys::is_a_key(&self.input) => {
+                self.say_hidden()
             }
             Message::Send => {
                 let picked = self.picked.and_then(|i| self.shown_matches().get(i));
@@ -416,8 +426,18 @@ impl App {
         reply.choices.get(number).map(|choice| choice.say.clone())
     }
 
+    /// What the hidden box asks for, while it is open.
+    fn hidden(&self) -> Option<&str> {
+        self.reply
+            .as_ref()
+            .and_then(|reply| reply.secret.as_deref())
+    }
+
     fn match_input(&mut self) {
         self.picked = None;
+        if self.hidden().is_some() {
+            return;
+        }
         if self.input.trim().is_empty() {
             self.matches = Matches::default();
         } else if let Some(typing) = &self.typing {
@@ -439,6 +459,32 @@ impl App {
         if words.is_empty() || self.busy {
             return Task::none();
         }
+        self.said.push(words.clone());
+        self.send(words.clone(), move |client, progress| {
+            client.say(&words, progress)
+        })
+    }
+
+    /// Hand over what is in the hidden box. It isn't kept here, not even for
+    /// the up arrow, and the chat only shows that there was something.
+    fn say_hidden(&mut self) -> Task<Message> {
+        if self.input.trim().is_empty() || self.busy {
+            return Task::none();
+        }
+        let secret = Secret::new(std::mem::take(&mut self.input));
+        self.send(
+            "••••••••".to_string(),
+            move |client, progress| client.secret(secret, progress),
+        )
+    }
+
+    fn send(
+        &mut self,
+        shown: String,
+        ask: impl FnOnce(&mut Client, &mut dyn FnMut(Progress)) -> std::io::Result<(Reply, Status)>
+            + Send
+            + 'static,
+    ) -> Task<Message> {
         let Some(Shared(client)) = self.client.clone() else {
             return Task::none();
         };
@@ -451,8 +497,7 @@ impl App {
             let extra = self.past.len().saturating_sub(SHOWN);
             self.past.drain(..extra);
         }
-        self.asked = words.clone();
-        self.said.push(words.clone());
+        self.asked = shown;
         self.back = 0;
         self.input.clear();
         self.matches = Matches::default();
@@ -462,10 +507,11 @@ impl App {
         self.waiting.store(true, Ordering::Relaxed);
         let ask = in_background(move |send| {
             let mut client = client.lock().unwrap_or_else(|e| e.into_inner());
-            let answer = client
-                .say(&words, &mut |progress| send(Message::Progress(progress)))
-                .map(|(reply, status)| (Box::new(reply), status))
-                .map_err(|e| format!("I lost the connection: {e}. Close me and try again."));
+            let answer = ask(&mut client, &mut |progress| {
+                send(Message::Progress(progress))
+            })
+            .map(|(reply, status)| (Box::new(reply), status))
+            .map_err(|e| format!("I lost the connection: {e}. Close me and try again."));
             send(Message::Answered(answer));
         });
         Task::batch([ask, operation::snap_to_end(TALK)])
@@ -488,7 +534,9 @@ impl App {
             AiMode::Auto => ("local first", CLOUD),
         };
         // Each says how it is now, and a press is the same as saying it.
-        let voice = if self.status.speaks {
+        let voice = if self.status.cloud_voice {
+            small("Paco speaks from the cloud", "be quiet")
+        } else if self.status.speaks {
             small("Paco speaks", "be quiet")
         } else {
             small("Paco is quiet", "talk to me")
@@ -507,7 +555,9 @@ impl App {
         .height(26)
         .spacing(16)
         .align_y(iced::Center);
-        let field = text_input("Say what you want", &self.input)
+        let hidden = self.hidden();
+        let field = text_input(hidden.unwrap_or("Say what you want"), &self.input)
+            .secure(hidden.is_some() || keys::is_a_key(&self.input))
             .id(INPUT)
             .on_input(Message::Typed)
             .on_submit(Message::Send)

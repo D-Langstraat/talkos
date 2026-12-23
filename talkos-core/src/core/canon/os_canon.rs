@@ -150,10 +150,7 @@ impl OsCanon {
             "Yes. TalkOS has one identity; characters change voice, not truth.",
         );
 
-        self.add_fact(
-            "what version is talkos",
-            "TalkOS is under active development. Versioning is tracked in Git and release tags.",
-        );
+        self.add_fact("what version is talkos", "This is TalkOS {version}.");
 
         // ====================================================================
         // SECTION 2: PURPOSE & PHILOSOPHY
@@ -639,10 +636,7 @@ impl OsCanon {
         // DATA, CLOUD, TRAINING, SHARING
         // ====================================================================
 
-        self.add_fact(
-            "do you send my data to the cloud",
-            "Only if you explicitly choose a cloud engine or request a network action.",
-        );
+        self.add_fact("do you send my data to the cloud", "{leaves} {cloud_voice}");
 
         self.add_fact(
             "do you train on my data",
@@ -753,7 +747,7 @@ impl OsCanon {
 
         self.add_fact(
             "will talkos support multiple conversations",
-            "Yes. Multi-conversation and branching workflows are core goals.",
+            "It does. \"New chat\" starts another one and \"show my chats\" lists them all.",
         );
 
         self.add_fact(
@@ -1035,6 +1029,22 @@ impl OsCanon {
              everything.",
             "voice speak talk loud sound listen hear microphone mic speech mute quiet",
             &[("talkos-core/src/core/settings.rs", "pub speak: bool")],
+        );
+
+        self.add_how(
+            "how does the cloud voice work",
+            "There are two voices. The one on this computer is the usual one, and nothing \
+             leaves for it. \"Use the cloud voice\" switches to one from OpenAI: it needs \
+             your own key, they get the words I say out loud, and they bill you, usually \
+             less than a cent an answer. \"Use the local voice\" switches back. {cloud_voice}",
+            "cloud voice openai key cost costs price local speak talk bill billed paid pay",
+            &[
+                ("talkos-core/src/core/settings.rs", "pub cloud: bool"),
+                (
+                    "talkos-core/src/core/tts/openai_backend.rs",
+                    "api.openai.com",
+                ),
+            ],
         );
 
         self.add_how(

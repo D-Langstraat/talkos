@@ -51,6 +51,7 @@ fn only_named_files_can_reach_the_network() {
         "TcpListener",
         "hyper::",
         "ureq",
+        "tungstenite",
     ];
     for file in files {
         let name = file

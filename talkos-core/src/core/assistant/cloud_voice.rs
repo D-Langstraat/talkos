@@ -1,0 +1,478 @@
+//! Turning the cloud voice on and off, and the key that it needs.
+//!
+//! The voice on this computer is the default. The other one belongs to a
+//! company: it hears the words it says and sends the user a bill. So turning
+//! it on is always the user's own doing, says plainly what leaves, and is as
+//! easy to turn back. What comes from the user's own things stays with the
+//! voice here until the user says otherwise.
+
+use super::engine::{Assistant, OnProgress, Pending, Session};
+use super::reply::{Progress, Reply};
+use crate::core::desktop::apps;
+use crate::core::keys::{self, Secret};
+use crate::core::settings::AiMode;
+use crate::core::tts::openai_backend::{CloudVoice, Trouble, DEFAULT_VOICE, VOICES};
+
+/// Where someone makes a key.
+const KEY_PAGE: &str = "https://platform.openai.com/api-keys";
+const BILLING_PAGE: &str = "https://platform.openai.com/settings/organization/billing";
+const KEY_BOX: &str = "Paste your OpenAI key here";
+const FIRST_WORDS: &str = "There. This is me with the cloud voice.";
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum VoiceWish {
+    Cloud,
+    /// The voice on this computer.
+    Here,
+    /// Whether the cloud voice says everything, or only what isn't private.
+    Everything(bool),
+    /// One of the voices by name.
+    Named(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum KeyWish {
+    Give,
+    Remove,
+    IsThereOne,
+    WhereFrom,
+    AddMoney,
+}
+
+/// What the key is wanted for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyFor {
+    Voice,
+    Model(AiMode),
+}
+
+/// "I want to change to cloud for voice", in whatever words.
+pub fn voice_wish(text: &str) -> Option<VoiceWish> {
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let voice = &[
+        "voice", "voices", "speech", "talking", "speaking", "tts", "speak", "talk",
+    ];
+    if !has(voice) || words.len() > 14 {
+        return None;
+    }
+    // A question about it is for the canon.
+    let asks = &[
+        "how", "what", "what's", "why", "who", "which", "does", "is", "are", "when",
+    ];
+    if words.first().is_some_and(|w| asks.contains(w)) {
+        return None;
+    }
+    let turns_off = has(&[
+        "off", "stop", "disable", "don't", "without", "no", "quit", "not",
+    ]);
+    if has(&["cloud", "openai", "online"]) {
+        if has(&["everything", "all"]) {
+            return Some(VoiceWish::Everything(!turns_off));
+        }
+        if low.contains("keep my things") {
+            return Some(VoiceWish::Everything(false));
+        }
+        return Some(match turns_off || low.contains("from cloud to local") {
+            true => VoiceWish::Here,
+            false => VoiceWish::Cloud,
+        });
+    }
+    let wants = &[
+        "use", "switch", "change", "go", "back", "want", "set", "give", "try", "make", "turn",
+    ];
+    if has(&["local", "offline", "robot", "robo", "computer's"]) && (has(wants) || words.len() <= 3)
+    {
+        return Some(VoiceWish::Here);
+    }
+    if !has(wants) {
+        return None;
+    }
+    VOICES
+        .iter()
+        .find(|name| words.contains(name))
+        .map(|name| VoiceWish::Named(name.to_string()))
+}
+
+/// "Change my key", "remove my OpenAI key", "where do I get a key?"
+pub fn key_wish(text: &str) -> Option<KeyWish> {
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    if low == "open the openai billing page" {
+        return Some(KeyWish::AddMoney);
+    }
+    // Keys are also on the keyboard, on a ring and in SSH.
+    let kind = has(&["openai", "api", "cloud"]);
+    let named = low.contains("my key") || low.contains("the key") || low.contains("a key");
+    let other = has(&[
+        "ssh", "press", "gpg", "car", "house", "door", "spare", "shortcut", "board",
+    ]);
+    if !has(&["key", "keys"]) || other || !(kind || named) || words.len() > 12 {
+        return None;
+    }
+    if has(&["where", "how"]) && has(&["get", "find", "make", "one", "buy", "create"]) {
+        return kind
+            .then_some(KeyWish::WhereFrom)
+            .or(named.then_some(KeyWish::WhereFrom));
+    }
+    if !kind && !matches!(words.last(), Some(&"key" | &"keys" | &"please")) {
+        return None;
+    }
+    if has(&["remove", "delete", "forget", "clear", "erase"]) {
+        return Some(KeyWish::Remove);
+    }
+    if has(&[
+        "change", "replace", "enter", "add", "paste", "update", "set", "new", "give", "put",
+    ]) {
+        return Some(KeyWish::Give);
+    }
+    (kind && has(&["have", "stored", "saved"])).then_some(KeyWish::IsThereOne)
+}
+
+impl Assistant {
+    /// The cloud voice, when it is on and there is a key.
+    pub(super) fn cloud_voice(&self) -> Option<CloudVoice> {
+        let voice = &self.settings.voice;
+        let key = voice.cloud.then(keys::cloud_key).flatten()?;
+        Some(self.voice_with(key))
+    }
+
+    fn voice_with(&self, key: String) -> CloudVoice {
+        let mut voice = CloudVoice::new(key, &self.settings.voice.cloud_voice);
+        if let Some(endpoint) = &self.parts.voice_endpoint {
+            voice.endpoint.clone_from(endpoint);
+        }
+        voice
+    }
+
+    pub(super) fn change_voice(
+        &mut self,
+        session: &mut Session,
+        wish: VoiceWish,
+        progress: OnProgress,
+    ) -> Reply {
+        match wish {
+            VoiceWish::Cloud => match keys::cloud_key() {
+                Some(key) => self.start_cloud_voice(session, &Secret::new(key), progress),
+                None => ask_for_key(session, KeyFor::Voice),
+            },
+            VoiceWish::Here => {
+                let was_on = self.settings.voice.cloud;
+                let reply = self.set_voice(
+                    |v| {
+                        v.cloud = false;
+                        v.speak = true;
+                    },
+                    if was_on {
+                        "Back to the voice on this computer. What I say stays here."
+                    } else {
+                        "That's the voice I use: the one on this computer."
+                    },
+                );
+                match was_on && keys::cloud_key().is_some() {
+                    true => reply.choice("Remove my key too", "remove my openai key"),
+                    false => reply,
+                }
+            }
+            VoiceWish::Everything(all) => self.set_voice(
+                |v| v.cloud_says_everything = all,
+                if all {
+                    "Everything I say out loud goes to OpenAI now, also what comes from your \
+                     files, lists and chats. \"Keep my things off the cloud voice\" turns that back."
+                } else {
+                    "What comes from your files, lists and chats I say with the voice on this \
+                     computer. The rest goes to OpenAI."
+                },
+            ),
+            VoiceWish::Named(name) => {
+                let reply = self.set_voice(|v| v.cloud_voice.clone_from(&name), "");
+                if !reply.ok {
+                    return reply;
+                }
+                if !self.settings.voice.cloud {
+                    return Reply::say(format!("I'll use {name} when the cloud voice is on."))
+                        .choice("Turn it on", "use the cloud voice");
+                }
+                Reply::say(format!("This is {name}.")).for_anyone()
+            }
+        }
+    }
+
+    pub(super) fn about_key(&mut self, session: &mut Session, wish: KeyWish) -> Reply {
+        match wish {
+            KeyWish::Give => ask_for_key(session, KeyFor::Voice),
+            KeyWish::WhereFrom => {
+                // The box stays open while the user is on that page.
+                let waiting = session.pending.is_none();
+                let opened = self.visit(KEY_PAGE);
+                let words = if opened {
+                    "That's the page where OpenAI makes keys. Sign in, press Create new secret \
+                     key, copy it, and paste it here."
+                } else {
+                    "OpenAI makes keys at platform.openai.com, under API keys. Copy a new one \
+                     and paste it here."
+                };
+                if waiting {
+                    session.pending = Some(Pending::Key(KeyFor::Voice));
+                }
+                key_box(words)
+            }
+            KeyWish::AddMoney => match self.visit(BILLING_PAGE) {
+                true => Reply::say("That's your billing page at OpenAI. Then try me again.")
+                    .choice("Try again", "use the cloud voice"),
+                false => Reply::sorry(
+                    "I couldn't open a browser. It's under Billing at platform.openai.com.",
+                ),
+            },
+            KeyWish::IsThereOne => match keys::cloud_key() {
+                Some(_) => {
+                    Reply::say("Yes, there's a key for OpenAI on this computer. I don't show it.")
+                        .choice("Replace it", "change my openai key")
+                        .choice("Remove it", "remove my openai key")
+                }
+                None => Reply::say("No, I have no key for OpenAI."),
+            },
+            KeyWish::Remove => {
+                if let Err(e) = keys::remove() {
+                    return Reply::sorry(e);
+                }
+                self.settings.voice.cloud = false;
+                self.settings.voice.cloud_says_everything = false;
+                self.settings.ai.mode = AiMode::Local;
+                self.brain.mode = AiMode::Local;
+                self.brain.cloud = None;
+                match self.settings.save() {
+                    Ok(()) => Reply::say(
+                        "Your key is gone from this computer, and nothing goes to the cloud any \
+                         more. At OpenAI it still works until you delete it there.",
+                    ),
+                    Err(e) => Reply::sorry(format!("The key is gone. {e}.")),
+                }
+            }
+        }
+    }
+
+    /// Open a page of ours in the browser. `false` when that didn't work.
+    fn visit(&self, page: &str) -> bool {
+        self.run_quietly(&apps::open_command(page)).success()
+    }
+
+    /// What was typed into the hidden box.
+    pub fn take_secret(
+        &mut self,
+        session: &mut Session,
+        secret: &Secret,
+        progress: OnProgress,
+    ) -> Reply {
+        let what_for = match session.pending.take() {
+            Some(Pending::Key(what_for)) => what_for,
+            // Pasted into the chat without being asked.
+            _ => KeyFor::Voice,
+        };
+        if !keys::is_a_key(secret.reveal()) {
+            session.pending = Some(Pending::Key(what_for));
+            return key_box(
+                "That doesn't look like a key from OpenAI. Those start with sk- and are long. \
+                 Paste it again.",
+            );
+        }
+        match what_for {
+            KeyFor::Voice => self.start_cloud_voice(session, secret, progress),
+            KeyFor::Model(mode) => match keys::keep(secret) {
+                Ok(()) => self.set_mode(session, mode),
+                Err(e) => Reply::sorry(e),
+            },
+        }
+    }
+
+    /// Say something with the key. That checks the key, the balance and the
+    /// voice at once, and the user hears what they get.
+    fn start_cloud_voice(
+        &mut self,
+        session: &mut Session,
+        key: &Secret,
+        progress: OnProgress,
+    ) -> Reply {
+        progress(Progress::Doing("Trying the key".into()));
+        let voice = self.voice_with(key.reveal().trim().to_string());
+        let gate = self.parts.gate.clone();
+        let tried = self.speaker.try_out(&voice, &gate, FIRST_WORDS);
+        let had_it = keys::cloud_key().as_deref() == Some(key.reveal().trim());
+        match tried {
+            Ok(()) => {
+                if let Err(e) = keys::keep(key) {
+                    return Reply::sorry(e);
+                }
+                self.settings.voice.cloud = true;
+                self.settings.voice.speak = true;
+                if let Err(e) = self.settings.save() {
+                    self.log("WARN", &e);
+                }
+                self.spoke_already = true;
+                Reply::say(
+                    "The cloud voice is on. It's an AI voice from OpenAI: they get the words I \
+                     say out loud and bill your key, usually less than a cent an answer. Should \
+                     it also say what comes from your files, lists and chats?",
+                )
+                .choice("Yes, everything", "use the cloud voice for everything")
+                .choice(
+                    "No, keep my things here",
+                    "keep my things off the cloud voice",
+                )
+                .choice("Back to the local voice", "use the local voice")
+            }
+            Err(Trouble::NoBalance) => {
+                // The key is good, so nobody has to paste it twice.
+                let kept = keys::keep(key);
+                Reply::sorry(match kept {
+                    Ok(()) => {
+                        "The key works, but there's no money on that OpenAI account. I kept the \
+                         key. Add some there, then try again. Until then I use the voice here."
+                    }
+                    Err(_) => "The key works, but there's no money on that OpenAI account.",
+                })
+                .choice("Open the billing page", "open the openai billing page")
+                .choice("Try again", "use the cloud voice")
+            }
+            Err(Trouble::Unreachable) if had_it => {
+                Reply::sorry("I can't reach OpenAI right now, so I stay with the voice here.")
+                    .choice("Try again", "use the cloud voice")
+            }
+            Err(trouble) => {
+                session.pending = Some(Pending::Key(KeyFor::Voice));
+                key_box(match trouble {
+                    Trouble::WrongKey => {
+                        "OpenAI doesn't accept that key, so I didn't keep it. Paste it again, or \
+                         make a new one."
+                            .to_string()
+                    }
+                    Trouble::NotAllowed => {
+                        "OpenAI knows that key, but it isn't allowed to use the voice. Make one \
+                         with all permissions and paste it."
+                            .to_string()
+                    }
+                    Trouble::Unreachable => {
+                        "I can't reach OpenAI, so I couldn't check the key and didn't keep it. \
+                         Look at your internet and paste it again."
+                            .to_string()
+                    }
+                    other => format!("That didn't work, and I didn't keep the key. {other}"),
+                })
+            }
+        }
+    }
+}
+
+/// Ask for the key: what it is for, who sends the bill, and where it goes.
+pub(super) fn ask_for_key(session: &mut Session, what_for: KeyFor) -> Reply {
+    session.pending = Some(Pending::Key(what_for));
+    key_box(match what_for {
+        KeyFor::Voice => {
+            "The cloud voice is made by OpenAI, and it needs a key from your account there. They \
+             bill you for what I say with it, usually less than a cent an answer. Paste the key. \
+             It stays on this computer, and never shows in our chat."
+        }
+        KeyFor::Model(_) => {
+            "Thinking in the cloud needs a key from your account at OpenAI, and they bill you \
+             for each question. Paste the key. It stays on this computer, and never shows in our \
+             chat."
+        }
+    })
+}
+
+fn key_box(text: impl Into<String>) -> Reply {
+    Reply {
+        secret: Some(KEY_BOX.to_string()),
+        ..Reply::ask_back(text)
+    }
+    .choice("Where do I get one?", "where do i get an openai key")
+    .choice("Not now", "no")
+}
+
+/// The voice that says something when none was picked.
+pub fn usual_voice() -> &'static str {
+    DEFAULT_VOICE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cloud_voice_can_be_asked_for_in_many_ways() {
+        for text in [
+            "use the cloud voice",
+            "i want to change to cloud for voice",
+            "switch to the cloud voice",
+            "turn on cloud voice",
+            "change your voice to the cloud one",
+            "cloud voice",
+            "talk with the cloud voice",
+            "set voice to cloud please",
+        ] {
+            assert_eq!(voice_wish(text), Some(VoiceWish::Cloud), "{text}");
+        }
+        for text in [
+            "use the local voice",
+            "turn off the cloud voice",
+            "go back to the local voice",
+            "local voice",
+            "i don't want the cloud voice",
+            "switch back to the robot voice",
+            "stop using the cloud voice",
+        ] {
+            assert_eq!(voice_wish(text), Some(VoiceWish::Here), "{text}");
+        }
+        assert_eq!(
+            voice_wish("use the cloud voice for everything"),
+            Some(VoiceWish::Everything(true))
+        );
+        assert_eq!(
+            voice_wish("keep my things off the cloud voice"),
+            Some(VoiceWish::Everything(false))
+        );
+        assert_eq!(
+            voice_wish("change your voice to echo"),
+            Some(VoiceWish::Named("echo".into()))
+        );
+        for text in [
+            "what does the cloud voice cost?",
+            "talk to me",
+            "speak",
+            "is the cloud on",
+            "what is the local voice",
+        ] {
+            assert_eq!(voice_wish(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_key_for_the_cloud_is_no_other_key() {
+        for (text, wish) in [
+            ("change my openai key", Some(KeyWish::Give)),
+            ("replace my key", Some(KeyWish::Give)),
+            ("i want to enter my api key", Some(KeyWish::Give)),
+            ("remove my openai key", Some(KeyWish::Remove)),
+            ("forget my api key", Some(KeyWish::Remove)),
+            (
+                "do you have my openai key stored?",
+                Some(KeyWish::IsThereOne),
+            ),
+            ("where do i get an openai key", Some(KeyWish::WhereFrom)),
+            ("where did I put the spare key", None),
+            ("change the key that opens you", None),
+            ("make an ssh key", None),
+            ("delete the file called key", None),
+        ] {
+            assert_eq!(key_wish(text), wish, "{text}");
+        }
+    }
+}

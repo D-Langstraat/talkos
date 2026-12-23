@@ -55,6 +55,7 @@ pub mod undo;
 // Provides durable KV memory and episodic event logging with timestamped
 // records stored in a local SQLite database. Used heavily by routing,
 // conversation tracking, and system skills.
+pub mod keys;
 pub mod memory;
 
 // ----------------------------------------------------------------------------

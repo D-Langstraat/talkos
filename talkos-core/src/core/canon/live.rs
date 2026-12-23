@@ -71,6 +71,18 @@ pub fn fill_in(text: &str, settings: &Settings) -> String {
         ),
         ("{screen}", on(settings.screen.look)),
         ("{terminal}", on(settings.terminal.watch)),
+        (
+            "{cloud_voice}",
+            match (settings.voice.cloud, settings.voice.cloud_says_everything) {
+                (false, _) => "The cloud voice is off, so what I say out loud stays here too.",
+                (true, false) => {
+                    "The cloud voice is on: OpenAI gets what I say out loud, but not what comes \
+                     from your files, lists and chats."
+                }
+                (true, true) => "The cloud voice is on: OpenAI gets everything I say out loud.",
+            }
+            .into(),
+        ),
         ("{mic}", on(settings.voice.listen)),
         ("{voice}", on(settings.voice.speak)),
         (

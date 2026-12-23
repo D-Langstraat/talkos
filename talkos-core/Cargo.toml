@@ -78,6 +78,9 @@ libc = "0.2"
 # WEATHER API + HTTP CLIENT
 # ----------------------------------------------------------------------------
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+# The cloud voice speaks over a WebSocket.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+base64 = "0.22"
 
 # ----------------------------------------------------------------------------
 # LOCAL CRATE-SPECIFIC DEPENDENCIES

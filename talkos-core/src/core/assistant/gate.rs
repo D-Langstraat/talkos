@@ -19,6 +19,9 @@ use crate::core::paths;
 /// When the ledger passes this, the older half is dropped.
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
+/// How an entry starts that was said out loud, not asked.
+pub const ALOUD: &str = "[said out loud]\n";
+
 /// Proof that a request went through the gate.
 pub struct Permit(());
 
@@ -171,6 +174,23 @@ impl Gate {
         cloud
             .ask(&Permit(()), request, on_text)
             .map_err(Refused::Failed)
+    }
+
+    /// Let a voice on another computer say this. The user agreed to that by
+    /// turning the cloud voice on, so there is no question here, but every
+    /// word is written down like a question is, and secrets stay out.
+    pub fn aloud(&self, host: &str, model: &str, text: &str) -> Result<(String, Permit), String> {
+        let text = redact(text);
+        let entry = Sent {
+            time_utc_ms: chrono::Utc::now().timestamp_millis(),
+            host: host.to_string(),
+            model: model.to_string(),
+            included: Vec::new(),
+            text: format!("{ALOUD}{text}"),
+        };
+        self.record(&entry)
+            .map_err(|e| format!("not sent, because it could not be recorded: {e}"))?;
+        Ok((text, Permit(())))
     }
 
     fn record(&self, entry: &Sent) -> std::io::Result<()> {

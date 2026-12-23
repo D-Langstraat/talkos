@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use super::cloud_voice::{key_wish, voice_wish};
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, Zoom};
 use super::learned::Lesson;
 use super::recipes::recipe;
@@ -227,6 +228,13 @@ fn about_talkos(said: &Said) -> Option<Intent> {
         "reboot yourself",
     ]) {
         return Some(Intent::RestartTalkos);
+    }
+    let words = said.low.join(" ");
+    if let Some(wish) = voice_wish(&words) {
+        return Some(Intent::Voice(wish));
+    }
+    if let Some(wish) = key_wish(&words) {
+        return Some(Intent::Key(wish));
     }
     if said.is_any(&[
         "be quiet",

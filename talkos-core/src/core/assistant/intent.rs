@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::cloud_voice::{KeyWish, VoiceWish};
 use super::learned::Lesson;
 use super::windows::Order;
 use crate::core::desktop::preferences::{self, Ask};
@@ -91,6 +92,10 @@ pub enum Intent {
     /// Forget what matches these words; empty means everything.
     Forget(String),
     SetMode(AiMode),
+    /// The cloud voice, or the one on this computer.
+    Voice(VoiceWish),
+    /// The user's key for the cloud.
+    Key(KeyWish),
     WhatWasSent,
     ReadFolder(String),
     ForgetFolder(String),

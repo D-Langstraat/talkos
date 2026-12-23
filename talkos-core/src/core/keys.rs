@@ -1,0 +1,122 @@
+//! The user's key for a service in the cloud.
+//!
+//! It is typed into a hidden box, checked, and kept in one file that only the
+//! user can read. It is not a setting, so sharing the settings never shares
+//! it, and nothing shows it, logs it or remembers it. Nuke removes it.
+
+use std::io::Write;
+use std::path::PathBuf;
+
+use super::{paths, stores};
+
+const FILE: &str = "cloud.key";
+
+/// Text that must not end up in a chat, a log or on the screen.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+
+    /// The text itself, for the one place that needs it.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret")
+    }
+}
+
+/// Where a key was put by hand before there was a box for it.
+fn old_place() -> PathBuf {
+    paths::config_dir().join(FILE)
+}
+
+/// The user's key, if they gave one.
+pub fn cloud_key() -> Option<String> {
+    let read = |path: PathBuf| std::fs::read_to_string(path).ok();
+    std::env::var("TALKOS_CLOUD_KEY")
+        .ok()
+        .or_else(|| read(stores::at(FILE)))
+        .or_else(|| read(old_place()))
+        .map(|key| key.trim().to_string())
+        .filter(|key| !key.is_empty())
+}
+
+/// Keep a key, in place of the one before.
+pub fn keep(key: &Secret) -> Result<(), String> {
+    let path = stores::at(FILE);
+    let save = || -> std::io::Result<()> {
+        paths::create_private_dir(&paths::data_dir())?;
+        let new = path.with_extension("key.new");
+        let _ = std::fs::remove_file(&new);
+        let mut options = std::fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        writeln!(options.open(&new)?, "{}", key.reveal().trim())?;
+        std::fs::rename(&new, &path)?;
+        let _ = std::fs::remove_file(old_place());
+        Ok(())
+    };
+    save().map_err(|e| format!("I couldn't keep the key: {e}"))
+}
+
+/// Remove the key, wherever it is.
+pub fn remove() -> Result<(), String> {
+    for path in [stores::at(FILE), old_place()] {
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("I couldn't remove {}: {e}", path.display()));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Is this a key that someone pasted, and nothing else? Then it belongs in
+/// the hidden box, not in the chat.
+pub fn is_a_key(text: &str) -> bool {
+    let text = text.trim();
+    text.len() >= 20
+        && ["sk-", "sk_"].iter().any(|start| text.starts_with(start))
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// A key somewhere in what was said, like "my key is sk-...".
+pub fn in_text(text: &str) -> Option<Secret> {
+    text.split_whitespace()
+        .map(|word| word.trim_matches(|c| "\"'.,;:()".contains(c)))
+        .find(|word| is_a_key(word))
+        .map(Secret::new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_secret_doesnt_show_in_a_log() {
+        let secret = Secret::new("sk-not-a-real-key-at-all");
+        assert_eq!(format!("{secret:?}"), "Secret");
+    }
+
+    #[test]
+    fn a_pasted_key_is_noticed() {
+        assert!(is_a_key(" sk-proj-abcDEF123_456-789xyz\n"));
+        assert!(!is_a_key("sk-1"));
+        assert!(!is_a_key("sk-learn is a python library for machines"));
+        assert!(!is_a_key("what is an api key"));
+    }
+}

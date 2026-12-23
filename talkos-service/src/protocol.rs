@@ -7,6 +7,7 @@ use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::Matches;
 use talkos_core::core::assistant::{Progress, Reply, Status};
 use talkos_core::core::exec::journal::Record;
+use talkos_core::core::keys::Secret;
 
 /// From a terminal or the window to the service.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18,6 +19,9 @@ pub enum ToService {
         cwd: Option<PathBuf>,
     },
     Say(String),
+    /// Typed into a hidden box. Answered like something said, and kept out of
+    /// the chat and the logs.
+    Secret(Secret),
     /// What the user has typed so far. Answered with
     /// [`FromService::Matches`], whatever else is going on.
     Typing(String),

@@ -5,6 +5,7 @@ mod about;
 pub mod brain;
 pub mod chats;
 mod claims;
+pub mod cloud_voice;
 mod conversation;
 pub mod diagnose;
 pub mod engine;
@@ -33,6 +34,7 @@ pub mod teach;
 pub mod understand;
 pub mod voice;
 mod weather;
+mod whereis;
 pub mod windows;
 mod work;
 

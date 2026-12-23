@@ -52,8 +52,7 @@ impl VoiceMode {
 ///   - TALKOS_VOICE_MODE: "local" | "cloud" | "auto" (default: "local")
 ///   - TALKOS_PRIVACY_NEVER_SEND_TO_CLOUD: "1" | "0" (default: "0")
 ///   - OPENAI_API_KEY: OpenAI API key (required for cloud mode)
-///   - TALKOS_OPENAI_MODEL: TTS model (default: "tts-1")
-///   - TALKOS_OPENAI_VOICE: Voice name (default: "alloy")
+///   - TALKOS_OPENAI_VOICE: Voice name (default: "cedar")
 ///   - TALKOS_OPENAI_SPEED: Speech speed 0.25-4.0 (default: "1.0")
 #[derive(Debug, Clone)]
 pub struct VoiceConfig {
@@ -68,11 +67,8 @@ pub struct VoiceConfig {
     /// OpenAI API key (required for cloud mode)
     pub openai_api_key: Option<String>,
 
-    /// OpenAI TTS model to use ("tts-1" or "tts-1-hd")
-    pub openai_model: String,
-
     /// OpenAI voice selection
-    /// Options: "alloy", "echo", "fable", "onyx", "nova", "shimmer"
+    /// Options: see `VOICES` in core/tts/openai_backend.rs
     pub openai_voice: String,
 
     /// Speech speed multiplier (0.25 to 4.0)
@@ -99,9 +95,7 @@ impl VoiceConfig {
         // OpenAI settings
         let openai_api_key = env::var("OPENAI_API_KEY").ok();
 
-        let openai_model = env::var("TALKOS_OPENAI_MODEL").unwrap_or_else(|_| "tts-1".to_string());
-
-        let openai_voice = env::var("TALKOS_OPENAI_VOICE").unwrap_or_else(|_| "alloy".to_string());
+        let openai_voice = env::var("TALKOS_OPENAI_VOICE").unwrap_or_else(|_| "cedar".to_string());
 
         let openai_speed = env::var("TALKOS_OPENAI_SPEED")
             .ok()
@@ -113,7 +107,6 @@ impl VoiceConfig {
             mode,
             privacy_never_send_to_cloud,
             openai_api_key,
-            openai_model,
             openai_voice,
             openai_speed,
         }
@@ -130,8 +123,7 @@ impl VoiceConfig {
             mode,
             privacy_never_send_to_cloud,
             openai_api_key,
-            openai_model: "tts-1".to_string(),
-            openai_voice: "alloy".to_string(),
+            openai_voice: "cedar".to_string(),
             openai_speed: 1.0,
         }
     }
@@ -215,7 +207,7 @@ impl VoiceConfig {
         );
 
         if self.is_cloud_available() {
-            // println!("Model/Voice:          {}/{}", self.openai_model, self.openai_voice);
+            // println!("Model/Voice:          {}", self.openai_voice);
         }
     }
 }

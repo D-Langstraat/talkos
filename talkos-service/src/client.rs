@@ -9,6 +9,7 @@ use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::Matches;
 use talkos_core::core::assistant::{Assistant, Progress, Reply, Session, Status};
 use talkos_core::core::exec::runner;
+use talkos_core::core::keys::Secret;
 
 use crate::protocol::{FromService, ToService};
 
@@ -139,7 +140,28 @@ impl Client {
             let reply = assistant.handle(session, text, on_progress);
             return Ok((reply, assistant.status()));
         }
-        let message = ToService::Say(text.to_string());
+        self.wait_for_answer(ToService::Say(text.to_string()), on_progress)
+    }
+
+    /// What was typed into the hidden box that a reply asked for.
+    pub fn secret(
+        &mut self,
+        secret: Secret,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> std::io::Result<(Reply, Status)> {
+        if let Client::Own(own) = self {
+            let (assistant, session) = own.as_mut();
+            let reply = assistant.handle_secret(session, &secret, on_progress);
+            return Ok((reply, assistant.status()));
+        }
+        self.wait_for_answer(ToService::Secret(secret), on_progress)
+    }
+
+    fn wait_for_answer(
+        &mut self,
+        message: ToService,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> std::io::Result<(Reply, Status)> {
         // The service may have been restarted since. What couldn't be sent was
         // never heard, so saying it again is safe.
         if self.send(&message).is_err() {

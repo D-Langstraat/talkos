@@ -156,6 +156,43 @@ const PLAIN: &[&str] = &[
     "explain",
 ];
 
+/// "What version of talk os is this?" in whatever words. The number is known,
+/// so nobody has to look it up.
+pub fn asks_which_version(text: &str) -> bool {
+    let low = text.to_lowercase().replace("talk os", "talkos");
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |all: &[&str]| words.iter().any(|w| all.contains(w));
+    if !has(&["version", "versions", "build", "release"]) || words.len() > 12 {
+        return false;
+    }
+    // Of something else, or not about which one this is.
+    let other = &[
+        "ubuntu", "linux", "kernel", "python", "gnome", "ollama", "new", "newer", "newest",
+        "latest", "update", "folder", "file", "project", "a", "old", "older", "history",
+    ];
+    if has(other) {
+        return false;
+    }
+    if has(&["talkos", "paco", "you", "your"]) {
+        return has(&["version", "release"]) || !has(&["to", "for", "me", "can"]);
+    }
+    matches!(
+        words.as_slice(),
+        ["what" | "which", "version"]
+            | [
+                "what" | "which",
+                "version" | "build" | "release",
+                "is",
+                "this"
+            ]
+            | ["version"]
+            | ["what", "s" | "is", "the", "version"]
+    )
+}
+
 /// What a question about TalkOS gets.
 #[derive(Debug, Clone, PartialEq)]
 pub enum About {
@@ -288,6 +325,30 @@ mod tests {
         match ask(question) {
             Some(About::Known(text)) => text,
             other => panic!("{question}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_version_can_be_asked_for_in_many_ways() {
+        for text in [
+            "what version of talk os is this?",
+            "what version is this",
+            "which version of TalkOS do I have",
+            "talkos version",
+            "what version are you",
+            "what's the version",
+            "which release of talkos is installed?",
+            "version",
+        ] {
+            assert!(asks_which_version(text), "{text}");
+        }
+        for text in [
+            "what version of ubuntu is this",
+            "is there a newer version of talkos",
+            "can you build a version of my resume for me",
+            "what is a version",
+        ] {
+            assert!(!asks_which_version(text), "{text}");
         }
     }
 
