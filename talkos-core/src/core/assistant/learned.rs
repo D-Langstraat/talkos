@@ -572,6 +572,15 @@ impl Learned {
             .collect())
     }
 
+    /// What was learned in these conversations, in words.
+    pub fn from_chats(&self, chats: &[i64]) -> Vec<String> {
+        self.kept
+            .iter()
+            .filter(|k| k.chat.is_some_and(|chat| chats.contains(&chat)))
+            .map(|k| k.lesson.describe())
+            .collect()
+    }
+
     /// Forget what was learned in a conversation that is being deleted.
     pub fn forget_chat(&mut self, chat: i64, memory: &MemoryCache) -> Result<(), String> {
         self.kept.retain(|k| k.chat != Some(chat));

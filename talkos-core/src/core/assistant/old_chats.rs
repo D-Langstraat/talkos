@@ -269,7 +269,7 @@ impl Assistant {
                 };
                 if files.is_empty() {
                     return match named {
-                        Some(name) => Reply::sorry(format!("I can't find {name}.")),
+                        Some(name) => Reply::missed(format!("I can't find {name}.")),
                         None => Reply::say(
                             "I don't see them on this computer yet. Claude and ChatGPT both let you \
                              export your data in their settings, and mail you a zip. Put it in \

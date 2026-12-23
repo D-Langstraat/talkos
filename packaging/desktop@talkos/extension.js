@@ -36,6 +36,11 @@ const INTERFACE = `
       <arg type="s" name="action" direction="in"/>
       <arg type="b" name="done" direction="out"/>
     </method>
+    <method name="Place">
+      <arg type="s" name="key" direction="in"/>
+      <arg type="s" name="how" direction="in"/>
+      <arg type="b" name="done" direction="out"/>
+    </method>
     <method name="Scale">
       <arg type="s" name="key" direction="in"/>
       <arg type="s" name="wish" direction="in"/>
@@ -54,6 +59,7 @@ export default class TalkosDesktop extends Extension {
         this._takeSuper();
         this._bareScreen();
         this._offerWindows();
+        this._placeOurs();
     }
 
     disable() {
@@ -285,6 +291,99 @@ export default class TalkosDesktop extends Extension {
         }
     }
 
+    // -- TalkOS's own window ----------------------------------------------
+
+    // On Wayland a program can't place its own window or see where it is, so
+    // the place is kept and given back here.
+    _placeOurs() {
+        global.display.connectObject('window-created', (_, window) => {
+            const actor = window.get_compositor_private();
+            actor?.connectObject('first-frame', () => {
+                if (isOurs(window))
+                    this._applyPlace(window);
+            }, this);
+        }, this);
+        global.display.connectObject('grab-op-end', (_, window) => {
+            if (!window || !isOurs(window))
+                return;
+            // Moved or resized by hand, so it is where the user wants it.
+            this._settings.set_string('window-place', 'free');
+            this._keepRect(window);
+        }, this);
+    }
+
+    _ours() {
+        return global.display.list_all_windows().find(isOurs);
+    }
+
+    _keepRect(window) {
+        const {x, y, width, height} = window.get_frame_rect();
+        this._settings.set_value('window-rect',
+            new GLib.Variant('(iiii)', [x, y, width, height]));
+    }
+
+    _applyPlace(window) {
+        if (this._settings.get_boolean('window-above'))
+            window.make_above();
+        else
+            window.unmake_above();
+        const area = window.get_work_area_current_monitor();
+        const place = this._settings.get_string('window-place');
+        if (place === 'free') {
+            const [x, y, width, height] = this._settings.get_value('window-rect').deepUnpack();
+            if (width < 100 || height < 100)
+                return;
+            // A screen may be smaller now, or gone.
+            const w = Math.min(width, area.width);
+            const h = Math.min(height, area.height);
+            window.move_resize_frame(true,
+                Math.min(Math.max(x, area.x), area.x + area.width - w),
+                Math.min(Math.max(y, area.y), area.y + area.height - h), w, h);
+            return;
+        }
+        const wide = place === 'top' || place === 'bottom';
+        const width = wide ? area.width : Math.round(area.width * 0.4);
+        const height = wide ? Math.round(area.height * 0.45) : area.height;
+        window.move_resize_frame(true,
+            place === 'right' ? area.x + area.width - width : area.x,
+            place === 'bottom' ? area.y + area.height - height : area.y,
+            width, height);
+    }
+
+    // A side, "free", "middle", "bigger", "smaller", "above" or "not-above".
+    Place(key, how) {
+        this._check(key);
+        const window = this._ours();
+        if (how === 'above' || how === 'not-above') {
+            this._settings.set_boolean('window-above', how === 'above');
+        } else if (['bigger', 'smaller', 'middle'].includes(how)) {
+            if (!window)
+                return false;
+            const area = window.get_work_area_current_monitor();
+            const now = window.get_frame_rect();
+            const by = {bigger: 1.25, smaller: 0.8, middle: 1}[how];
+            const width = Math.min(area.width, Math.max(480, Math.round(now.width * by)));
+            const height = Math.min(area.height, Math.max(320, Math.round(now.height * by)));
+            // Around its own middle, or the screen's.
+            const x = how === 'middle' ? area.x + (area.width - width) / 2
+                : now.x + (now.width - width) / 2;
+            const y = how === 'middle' ? area.y + (area.height - height) / 2
+                : now.y + (now.height - height) / 2;
+            this._settings.set_string('window-place', 'free');
+            this._settings.set_value('window-rect', new GLib.Variant('(iiii)',
+                [Math.round(x), Math.round(y), width, height]));
+        } else if (['free', 'top', 'bottom', 'left', 'right'].includes(how)) {
+            if (window && this._settings.get_string('window-place') === 'free')
+                this._keepRect(window);
+            this._settings.set_string('window-place', how);
+        } else {
+            return false;
+        }
+        if (window)
+            this._applyPlace(window);
+        return true;
+    }
+
     // "bigger", "smaller" or a percentage. The numbers that come back are how
     // big everything is now and how big it was.
     ScaleAsync([key, wish], invocation) {
@@ -320,6 +419,10 @@ export default class TalkosDesktop extends Extension {
         }
         return true;
     }
+}
+
+function isOurs(window) {
+    return window.get_wm_class() === 'talkos-overlay';
 }
 
 function displayConfig(method, params) {

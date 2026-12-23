@@ -13,8 +13,10 @@ Made from the code by a test. TalkOS changes these by itself, and "undo" puts th
 | do not disturb | turn do not disturb on |
 | dock | set dock to left |
 | dock hiding | turn dock hiding on |
+| drive icons | turn drive icons on |
 | event sounds | turn event sounds on |
 | high contrast | turn high contrast mode on |
+| home icon | turn home icon on |
 | left-handed mouse | turn left-handed mouse on |
 | magnifier | turn screen magnifier on |
 | night light | turn night light on |
@@ -31,4 +33,5 @@ Made from the code by a test. TalkOS changes these by itself, and "undo" puts th
 | tap to click | turn tap to click on |
 | text size | make the text size bigger |
 | top bar | turn top bar on |
+| trash icon | turn trash icon on |
 | weekday on the clock | turn weekday on the clock on |

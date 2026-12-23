@@ -104,6 +104,23 @@ impl UndoLog {
         std::fs::write(&self.path, text).map_err(|e| e.to_string())
     }
 
+    /// What was said in a chat that is deleted goes from here too. The change
+    /// itself stays, so it can still be undone.
+    pub fn forget_words(&self, said: &[String]) -> Result<(), String> {
+        let mut all = self.all();
+        let mut any = false;
+        for change in &mut all {
+            if said.contains(&change.asked) {
+                change.asked.clear();
+                any = true;
+            }
+        }
+        if any {
+            self.save(all)?;
+        }
+        Ok(())
+    }
+
     pub fn add(&self, change: Change) -> Result<(), String> {
         let mut all = self.all();
         all.push(change);

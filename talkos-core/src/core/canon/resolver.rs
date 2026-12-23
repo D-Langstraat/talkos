@@ -26,7 +26,9 @@
 // ============================================================================
 
 use super::character_canon::CharacterCanon;
+use super::live::fill_in;
 use super::os_canon::OsCanon;
+use crate::core::settings::Settings;
 
 // ----------------------------------------------------------------------------
 // CanonResolver
@@ -72,6 +74,7 @@ impl CanonResolver {
 
         // Layer 1: OS Canon (highest priority)
         if let Some(answer) = self.os_canon.resolve(question) {
+            let answer = fill_in(&answer, &Settings::load().unwrap_or_default());
             return Some((answer, CanonSource::OsCanon));
         }
 
@@ -91,7 +94,7 @@ impl CanonResolver {
     pub fn resolve(&self, question: &str, character_canon: &CharacterCanon) -> Option<String> {
         // Layer 1: OS Canon (highest priority)
         if let Some(answer) = self.os_canon.resolve(question) {
-            return Some(answer);
+            return Some(fill_in(&answer, &Settings::load().unwrap_or_default()));
         }
 
         // Layer 2: Character Canon
@@ -101,6 +104,78 @@ impl CanonResolver {
 
         // No canon match - proceed to normal routing
         None
+    }
+
+    /// The facts of both canons that a question seems to be about, the closest
+    /// first. For questions that match none of them exactly.
+    ///
+    /// A word that few facts use says more than one that many share. The
+    /// system canon comes before the character's when they fit equally well.
+    pub fn related<'a>(
+        &'a self,
+        words: &[&str],
+        character_canon: &'a CharacterCanon,
+    ) -> Vec<Related<'a>> {
+        let system = self
+            .os_canon
+            .entries()
+            .map(|(question, answer, others, how)| {
+                let said = how.map_or("", |how| how.words);
+                (question, answer, others, said, how.is_some(), true)
+            });
+        let character = character_canon
+            .entries()
+            .map(|(question, answer, others)| (question, answer, others, "", false, false));
+        let mut found: Vec<(Vec<bool>, Related)> = system
+            .chain(character)
+            .map(|(question, answer, others, said, how, system)| {
+                let has: Vec<bool> = words
+                    .iter()
+                    .map(|word| {
+                        std::iter::once(question)
+                            .chain(others.iter().copied())
+                            .chain(std::iter::once(said))
+                            .flat_map(str::split_whitespace)
+                            .any(|known| same_word(known, word))
+                    })
+                    .collect();
+                let fact = Related {
+                    question,
+                    answer,
+                    how,
+                    system,
+                    score: 0.0,
+                    covers: has.iter().filter(|h| **h).count(),
+                };
+                (has, fact)
+            })
+            .collect();
+        let shared: Vec<usize> = (0..words.len())
+            .map(|i| found.iter().filter(|(has, _)| has[i]).count())
+            .collect();
+        let all = found.len() as f32;
+        for (has, fact) in &mut found {
+            fact.score = has
+                .iter()
+                .zip(&shared)
+                .filter(|(has, _)| **has)
+                .map(|(_, shared)| (all / *shared as f32).ln())
+                .sum();
+        }
+        let mut found: Vec<Related> = found
+            .into_iter()
+            .map(|(_, fact)| fact)
+            .filter(|fact| fact.covers > 0)
+            .collect();
+        // The question itself last, because a map has no order of its own.
+        found.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then(b.how.cmp(&a.how))
+                .then(b.system.cmp(&a.system))
+                .then(a.question.cmp(b.question))
+        });
+        found
     }
 
     /// Check if a question has any canonical answer
@@ -134,6 +209,29 @@ impl CanonResolver {
     pub fn os_canon(&self) -> &OsCanon {
         &self.os_canon
     }
+}
+
+/// A fact that a question seems to be about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Related<'a> {
+    pub question: &'a str,
+    pub answer: &'a str,
+    /// It says how TalkOS works, and follows the code.
+    pub how: bool,
+    /// From the system canon, which wins over the character's.
+    pub system: bool,
+    pub score: f32,
+    /// How many words of the question it has.
+    pub covers: usize,
+}
+
+/// The same word, also with another ending: "remembers", "stored".
+fn same_word(known: &str, word: &str) -> bool {
+    known == word
+        || (known.len() > 3
+            && word
+                .strip_prefix(known)
+                .is_some_and(|end| ["s", "d", "ed", "es", "ing", "red"].contains(&end)))
 }
 
 impl Default for CanonResolver {

@@ -13,14 +13,16 @@ use std::time::Duration;
 use iced::futures::channel::mpsc;
 use iced::keyboard::{self, key};
 use iced::widget::{
-    button, column, container, operation, row, scrollable, space, text, text_input, Column,
+    button, column, container, mouse_area, operation, row, scrollable, space, stack, text,
+    text_input, Column,
 };
 use iced::{
-    border, event, window, Background, Color, Element, Event, Fill, Font, Length, Padding, Shadow,
-    Size, Subscription, Task, Theme,
+    border, event, mouse, window, Background, Color, Element, Event, Fill, Font, Length, Padding,
+    Shadow, Size, Subscription, Task, Theme,
 };
 
 use talkos_core::core::assistant::brain::Source;
+use talkos_core::core::assistant::chats::ChatLine;
 use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::{Match, Matches};
 use talkos_core::core::assistant::{Progress, Reply, Status};
@@ -28,10 +30,11 @@ use talkos_core::core::paths;
 use talkos_core::core::settings::AiMode;
 use talkos_service::client::{Client, Welcome};
 
-const WIDTH: f32 = 720.0;
-/// The same from the start. A window that grows would end up off centre,
-/// because only the desktop may place windows on Wayland.
-const HEIGHT: f32 = 560.0;
+/// How big it is the first time. After that it is as big as it was left.
+const FIRST: Size = Size::new(880.0, 680.0);
+const LEAST: Size = Size::new(480.0, 320.0);
+/// How close to the edge a press resizes the window.
+const EDGE: f32 = 6.0;
 const INPUT: &str = "say";
 const TALK: &str = "talk";
 /// Older exchanges than this many stay in the chat, not in the window.
@@ -60,9 +63,10 @@ fn main() -> iced::Result {
     .subscription(App::subscription)
     .theme(App::theme)
     .window(window::Settings {
-        size: Size::new(WIDTH, HEIGHT),
+        size: last_size().unwrap_or(FIRST),
+        min_size: Some(LEAST),
         position: window::Position::Centered,
-        resizable: false,
+        resizable: true,
         decorations: false,
         level: window::Level::AlwaysOnTop,
         platform_specific: window::settings::PlatformSpecific {
@@ -87,6 +91,11 @@ enum Message {
     /// Time has passed, and this is how far things are.
     Tick(Option<Going>, Option<Going>),
     Stray(String),
+    /// Pressed on the top line: the window comes along.
+    Drag,
+    /// Pressed on an edge.
+    Pull(window::Direction),
+    Resized(Size),
     Close,
 }
 
@@ -129,6 +138,41 @@ struct App {
     said: Vec<String>,
     /// How far back the up arrow has gone.
     back: usize,
+    /// How big the window is now, once it is known.
+    size: KeptSize,
+}
+
+/// Written down when the window closes, however that happens.
+#[derive(Default)]
+struct KeptSize(Option<Size>);
+
+impl Drop for KeptSize {
+    fn drop(&mut self) {
+        if let Some(size) = self.0 {
+            keep_size(size);
+        }
+    }
+}
+
+/// How big the window was is not about the user, so it is with the settings.
+fn size_file() -> std::path::PathBuf {
+    paths::config_dir().join("window")
+}
+
+fn last_size() -> Option<Size> {
+    let text = std::fs::read_to_string(size_file()).ok()?;
+    let (width, height) = text.trim().split_once('x')?;
+    let size = Size::new(width.parse().ok()?, height.parse().ok()?);
+    let fits = (LEAST.width..=8000.0).contains(&size.width)
+        && (LEAST.height..=8000.0).contains(&size.height);
+    fits.then_some(size)
+}
+
+fn keep_size(size: Size) {
+    let text = format!("{}x{}", size.width.round(), size.height.round());
+    // Not worth a word when it fails: next time it has the usual size.
+    let _ = std::fs::create_dir_all(paths::config_dir());
+    let _ = std::fs::write(size_file(), text);
 }
 
 /// Something said, and what came back.
@@ -208,6 +252,7 @@ impl App {
 
     fn subscription(&self) -> Subscription<Message> {
         iced::event::listen_with(|event, status, _| match event {
+            Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
             Event::Keyboard(keyboard::Event::KeyPressed { key, text, .. }) => {
                 match (key, text, status) {
                     // Typing goes to the line even after a click elsewhere.
@@ -228,15 +273,7 @@ impl App {
                 self.greeting = welcome.greeting.clone();
                 self.suggestions = welcome.suggestions.clone();
                 self.status = welcome.status;
-                self.past = welcome
-                    .so_far
-                    .iter()
-                    .map(|(asked, answer)| Exchange {
-                        asked: asked.clone(),
-                        answer: answer.clone(),
-                        details: None,
-                    })
-                    .collect();
+                self.past = as_exchanges(&welcome.so_far);
                 operation::snap_to_end(TALK)
             }
             Message::Connected(Err(e)) => {
@@ -247,6 +284,14 @@ impl App {
                 self.ticks += 1;
                 self.job = job;
                 self.download = download;
+                Task::none()
+            }
+            Message::Drag => window::latest().and_then(window::drag),
+            Message::Pull(direction) => {
+                window::latest().and_then(move |id| window::drag_resize(id, direction))
+            }
+            Message::Resized(size) => {
+                self.size.0 = Some(size);
                 Task::none()
             }
             Message::Typed(typed) => {
@@ -296,7 +341,11 @@ impl App {
                             self.past.clear();
                         }
                         self.status = status;
-                        *reply
+                        let mut reply = *reply;
+                        if let Some(talk) = reply.talk.take() {
+                            self.past = as_exchanges(&talk);
+                        }
+                        reply
                     }
                     Err(e) => {
                         // The service may have restarted; the next press
@@ -438,23 +487,26 @@ impl App {
             AiMode::Cloud => ("cloud", CLOUD),
             AiMode::Auto => ("local first", CLOUD),
         };
-        // A press turns Paco's voice on or off, the same as saying so.
-        let (label, say) = if self.status.speaks {
-            ("voice on", "be quiet")
+        // Each says how it is now, and a press is the same as saying it.
+        let voice = if self.status.speaks {
+            small("Paco speaks", "be quiet")
         } else {
-            ("voice off", "talk to me")
+            small("Paco is quiet", "talk to me")
         };
-        let voice = button(text(label).size(13))
-            .padding(0)
-            .on_press(Message::Say(say.to_string()))
-            .style(|_, status| button::Style {
-                background: None,
-                text_color: match status {
-                    button::Status::Hovered | button::Status::Pressed => INK,
-                    _ => FAINT,
-                },
-                ..button::Style::default()
-            });
+        let strip = row![
+            small("chats", "show my chats"),
+            small("new chat", "new chat"),
+            small("window", "window options"),
+            // The rest of the line is what to hold on to.
+            mouse_area(container(space().width(Fill)).height(Fill).width(Fill))
+                .on_press(Message::Drag)
+                .interaction(mouse::Interaction::Grab),
+            voice,
+            text(mode).size(12).color(color),
+        ]
+        .height(26)
+        .spacing(16)
+        .align_y(iced::Center);
         let field = text_input("Say what you want", &self.input)
             .id(INPUT)
             .on_input(Message::Typed)
@@ -469,29 +521,25 @@ impl App {
                 value: INK,
                 selection: Color { a: 0.35, ..ACCENT },
             });
-        let top = row![
-            text("›").size(26).color(ACCENT),
-            field,
-            text(mode).size(13).color(color),
-            voice,
-        ]
-        .spacing(12)
-        .align_y(iced::Center);
+        let top = row![text("›").size(26).color(ACCENT), field,]
+            .spacing(12)
+            .align_y(iced::Center);
 
         let page = column![
-            container(top).height(76).align_y(iced::Center),
+            strip,
+            container(top).height(60).align_y(iced::Center),
             self.answer()
         ]
-        .padding(Padding::from([0, 20]));
-        container(page)
+        .padding(Padding::from([4, 20]));
+        let page = container(page)
             .width(Fill)
             .height(Fill)
             .style(|_| container::Style {
                 background: Some(Background::Color(PAPER)),
                 border: border::width(1).color(LINE),
                 ..container::Style::default()
-            })
-            .into()
+            });
+        stack![page, edges()].into()
     }
 
     /// Apps, files and more that fit what is being typed.
@@ -614,6 +662,9 @@ impl App {
                 .style(move |_, status| choice_style(main, status))
                 .into()
         });
+        if !reply.chats.is_empty() {
+            body = body.push(column(reply.chats.iter().map(chat_line)).spacing(2));
+        }
         if !reply.choices.is_empty() {
             body = body.push(column(choices).spacing(6));
         }
@@ -640,6 +691,107 @@ impl App {
         .spacing(8)
         .into()
     }
+}
+
+/// A word to press, at the top.
+fn small<'a>(label: &'a str, say: &'a str) -> Element<'a, Message> {
+    button(text(label).size(12))
+        .padding(Padding::from([3, 0]))
+        .on_press(Message::Say(say.to_string()))
+        .style(|_, status| button::Style {
+            background: None,
+            text_color: match status {
+                button::Status::Hovered | button::Status::Pressed => INK,
+                _ => FAINT,
+            },
+            ..button::Style::default()
+        })
+        .into()
+}
+
+/// One chat in the list: a press opens it, and another one deletes it.
+fn chat_line(chat: &ChatLine) -> Element<'_, Message> {
+    let title = row![
+        text(&chat.title).size(15).width(Fill),
+        text(if chat.open { "this one" } else { &chat.when })
+            .size(12)
+            .color(FAINT),
+    ]
+    .spacing(12)
+    .align_y(iced::Center);
+    let plain = |hovered: Option<Color>| {
+        move |_: &Theme, status: button::Status| {
+            let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: lit.then_some(Background::Color(LINE)),
+                text_color: hovered.filter(|_| lit).unwrap_or(INK),
+                border: border::rounded(8),
+                ..button::Style::default()
+            }
+        }
+    };
+    let say = if chat.open {
+        "show our chat".to_string()
+    } else {
+        format!("open chat {}", chat.id)
+    };
+    row![
+        button(title)
+            .width(Fill)
+            .padding(Padding::from([8, 12]))
+            .on_press(Message::Say(say))
+            .style(plain(None)),
+        button(text("delete").size(12))
+            .padding(Padding::from([9, 12]))
+            .on_press(Message::Say(format!("delete chat {}", chat.id)))
+            .style(plain(Some(CLOUD))),
+    ]
+    .align_y(iced::Center)
+    .into()
+}
+
+/// Thin borders to pull at, above everything else. What is between them lets
+/// presses through.
+fn edges() -> Element<'static, Message> {
+    use mouse::Interaction::{
+        ResizingDiagonallyDown, ResizingDiagonallyUp, ResizingHorizontally, ResizingVertically,
+    };
+    use window::Direction::{East, North, NorthEast, NorthWest, South, SouthEast, SouthWest, West};
+    let edge = |width: Length, height: Length, direction, pointer| {
+        mouse_area(container(space()).width(width).height(height))
+            .on_press(Message::Pull(direction))
+            .interaction(pointer)
+    };
+    let thin = Length::Fixed(EDGE);
+    column![
+        row![
+            edge(thin, thin, NorthWest, ResizingDiagonallyDown),
+            edge(Fill, thin, North, ResizingVertically),
+            edge(thin, thin, NorthEast, ResizingDiagonallyUp),
+        ],
+        row![
+            edge(thin, Fill, West, ResizingHorizontally),
+            space().width(Fill),
+            edge(thin, Fill, East, ResizingHorizontally),
+        ]
+        .height(Fill),
+        row![
+            edge(thin, thin, SouthWest, ResizingDiagonallyUp),
+            edge(Fill, thin, South, ResizingVertically),
+            edge(thin, thin, SouthEast, ResizingDiagonallyDown),
+        ],
+    ]
+    .into()
+}
+
+fn as_exchanges(talk: &[(String, String)]) -> Vec<Exchange> {
+    talk.iter()
+        .map(|(asked, answer)| Exchange {
+            asked: asked.clone(),
+            answer: answer.clone(),
+            details: None,
+        })
+        .collect()
 }
 
 /// The conversation, with the newest part in view and a bar to look back.

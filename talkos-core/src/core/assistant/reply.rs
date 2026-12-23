@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::brain::Source;
+use super::chats::ChatLine;
 
 /// Something the user can pick instead of typing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +33,13 @@ pub struct Reply {
     pub evidence: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<Choice>,
+    /// Chats to open or delete, in a list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chats: Vec<ChatLine>,
+    /// A whole conversation, in place of what is in the window: what was said,
+    /// and the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub talk: Option<Vec<(String, String)>>,
     pub source: Source,
     pub took_ms: u64,
     /// The request was carried out or answered.
@@ -39,6 +47,10 @@ pub struct Reply {
     /// The assistant waits for a yes or no.
     #[serde(default)]
     pub asks: bool,
+    /// It understood the request and found nothing, so it may have
+    /// misunderstood. Someone else may have a better idea.
+    #[serde(skip)]
+    pub missed: bool,
     /// Something opened, so a window over it can get out of the way.
     #[serde(default)]
     pub step_aside: bool,
@@ -61,7 +73,14 @@ impl Reply {
         }
     }
 
-    /// A question that a yes or a no settles.
+    /// Nothing by that name, as far as I looked.
+    pub fn missed(text: impl Into<String>) -> Self {
+        Self {
+            missed: true,
+            ..Self::sorry(text)
+        }
+    }
+
     /// A question that takes an answer in words.
     pub fn ask_back(text: impl Into<String>) -> Self {
         Self {
@@ -70,6 +89,7 @@ impl Reply {
         }
     }
 
+    /// A question that a yes or a no settles.
     pub fn ask(text: impl Into<String>, yes: &str) -> Self {
         Self {
             asks: true,

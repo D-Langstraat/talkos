@@ -27,10 +27,11 @@
 //
 // Design Intent:
 //   Certain questions must NEVER hit the LLM. They must return
-//   exact, deterministic, authoritative answers.
+//   exact, deterministic, authoritative answers. A question that comes
+//   close goes to the LLM together with the facts it is about.
 //
-// Version: 2.8.1 - EXPANDED COVERAGE
-// Coverage: 136 Q&A pairs across 9 canonical sections
+// Version: 2.9.0 - HOW IT WORKS
+// Coverage: 152 Q&A pairs across 10 canonical sections
 // Aliases: ~340 semantic variations (conversational patterns handled by normalize())
 // ============================================================================
 
@@ -51,6 +52,17 @@ pub struct OsCanon {
 
     /// Alias resolver for OS canon questions
     aliases: AliasMatcher,
+
+    /// What finds and checks the facts about how TalkOS works
+    how: HashMap<String, How>,
+}
+
+/// What comes with a fact that follows the code.
+pub struct How {
+    /// Words that questions about it use.
+    pub words: &'static str,
+    /// A file, and a text that has to be in it.
+    pub checks: &'static [(&'static str, &'static str)],
 }
 
 impl OsCanon {
@@ -59,6 +71,7 @@ impl OsCanon {
         let mut canon = Self {
             facts: HashMap::new(),
             aliases: AliasMatcher::new(),
+            how: HashMap::new(),
         };
 
         // Initialize all OS-level canon facts
@@ -289,26 +302,6 @@ impl OsCanon {
         // ACCESS & PERMISSIONS
         // ====================================================================
 
-        self.add_fact(
-            "what can you access",
-            "I only access what you explicitly provide or explicitly authorize. I do not silently access files, accounts, or private data."
-        );
-
-        self.add_fact(
-            "can you read my files",
-            "Not by default. I only work with files you provide or actions you explicitly authorize."
-        );
-
-        self.add_fact(
-            "can you see my screen",
-            "No. I do not see your screen unless you explicitly provide content to me.",
-        );
-
-        self.add_fact(
-            "can you run commands automatically",
-            "No. I require explicit intent before I execute commands or perform actions.",
-        );
-
         // ====================================================================
         // SECTION 4: TRUTH, MEMORY, AND UNCERTAINTY
         // ====================================================================
@@ -360,7 +353,7 @@ impl OsCanon {
 
         self.add_fact(
             "can talkos forget things",
-            "Yes. I forget deliberately to preserve accuracy, relevance, performance, and user control."
+            "Yes. I forget when you say so, for one thing or for everything. By myself I only replace a fact when you tell me a newer one."
         );
 
         self.add_fact(
@@ -370,27 +363,27 @@ impl OsCanon {
 
         self.add_fact(
             "what is pinned memory",
-            "Pinned memory is user-confirmed information I'm allowed to retain long-term without automatic deletion. It never overrides OS canon."
+            "There is no separate pinned memory any more. What you tell me about yourself is kept as facts, each with a date. It never overrides OS canon."
         );
 
         self.add_fact(
             "how is pinned memory created",
-            "Pinned memory is created only through explicit user instruction or direct confirmation."
+            "By telling me. A lasting fact, like a birthday, is kept when you say it, and I ask first when it's sensitive."
         );
 
         self.add_fact(
             "can pinned memory be inferred",
-            "No. I do not infer, guess, or silently promote pinned memory.",
+            "No. I keep what you say, not what I guess from it.",
         );
 
         self.add_fact(
             "can pinned memory be changed",
-            "Yes. Users can modify or delete pinned memory at any time.",
+            "Yes. Tell me what is right and it replaces the old fact, or say forget and it's gone.",
         );
 
         self.add_fact(
             "what happens when pinned memory conflicts with user correction",
-            "The correction wins immediately. I update pinned memory to match the user's instruction."
+            "The correction wins immediately. The old fact is closed and the new one counts.",
         );
 
         self.add_fact(
@@ -409,7 +402,7 @@ impl OsCanon {
 
         self.add_fact(
             "what is the order of truth",
-            "OS canon is highest authority. Character canon cannot override OS canon. Pinned memory and summaries are assistive and do not override canon."
+            "OS canon is highest authority. Character canon cannot override OS canon. Memory and summaries are assistive and do not override canon."
         );
 
         self.add_fact(
@@ -506,7 +499,7 @@ impl OsCanon {
 
         self.add_fact(
             "does talkos ask for confirmation on destructive operations",
-            "Yes. I ask for confirmation before destructive actions.",
+            "Yes. I ask for confirmation before destructive actions, unless you told me not to ask again for exactly that command.",
         );
 
         self.add_fact(
@@ -526,7 +519,7 @@ impl OsCanon {
 
         self.add_fact(
             "can talkos store pinned memory without asking",
-            "No. I only store pinned memory with explicit confirmation.",
+            "I keep a fact when you tell me one, and I say so. Sensitive ones I ask about first. Passwords and card numbers I never keep.",
         );
 
         self.add_fact(
@@ -551,12 +544,12 @@ impl OsCanon {
 
         self.add_fact(
             "can users disable memory",
-            "Yes. You can limit or disable non-essential memory features, and I remain functional.",
+            "Not with one switch yet. You can delete any of it at any time, and I remain functional without it.",
         );
 
         self.add_fact(
             "can memory be exported",
-            "Yes. You can request an export of stored memory in a readable format.",
+            "Not with one command yet. It is an ordinary SQLite file, memory.db in ~/.local/share/talkos, so you can copy it or open it with other programs.",
         );
 
         // ====================================================================
@@ -565,17 +558,7 @@ impl OsCanon {
 
         self.add_fact(
             "how do i change characters",
-            "You can switch characters explicitly. Changing characters changes voice, not truth.",
-        );
-
-        self.add_fact(
-            "how do i turn off cloud",
-            "You can choose local-only operation. Cloud is optional and must be explicitly enabled."
-        );
-
-        self.add_fact(
-            "how do i delete my memory",
-            "You can delete or disable memory at any time. I do not retain hidden memory about you."
+            "For now there is only Paco. Changing characters changes voice, not truth, and more voices are planned.",
         );
 
         // ====================================================================
@@ -669,11 +652,6 @@ impl OsCanon {
         self.add_fact(
             "do you share my data",
             "No. I do not share your data without explicit intent.",
-        );
-
-        self.add_fact(
-            "where is my data stored",
-            "Local-first. Data is stored on your machine unless you explicitly choose otherwise.",
         );
 
         // ====================================================================
@@ -780,7 +758,7 @@ impl OsCanon {
 
         self.add_fact(
             "will talkos remember past interactions",
-            "Yes. Long-term memory with user control is a design goal.",
+            "It does. Long-term memory stays on your computer, under your control.",
         );
 
         self.add_fact(
@@ -801,6 +779,331 @@ impl OsCanon {
         self.add_fact(
             "will talkos support multiple characters",
             "Yes. Multiple characters are a core design goal.",
+        );
+
+        // ====================================================================
+        // SECTION 10: HOW IT WORKS (CAPABILITIES)
+        // ====================================================================
+        //
+        // What TalkOS does and how. Unlike the sections above, this follows
+        // the code. Each fact has:
+        //   - the answer, where {names} are filled in with how this computer
+        //     is set up right now (see `fill_in` in live.rs)
+        //   - words that questions about it use, to find it in any phrasing
+        //   - checks: a file and a text that has to be in it. When the code
+        //     changes and the text is gone, a test fails. Read the fact, make
+        //     it true again, and only then change the check.
+        // What stands in "quotes" is something to say to Paco, and a test
+        // makes sure that it means something.
+
+        self.add_how(
+            "how do you remember our chats",
+            "Every message is written to a small database on this computer: memory.db, \
+             in ~/.local/share/talkos. When you ask about something from before, I \
+             search all our chats by their words{by_meaning}. Longer chats also get a \
+             short summary when the computer is idle. \"What do you store\" lists it all.",
+            "remember memory memories recall history chat conversation input type typed \
+             say said message store save saved keep kept record database db sqlite past \
+             earlier searchable embedding vector vectors hnsw index",
+            &[
+                ("talkos-core/src/core/stores.rs", "\"memory.db\""),
+                ("talkos-core/src/core/paths.rs", "dirs::data_dir()"),
+                ("talkos-core/src/core/semantic_search/hnsw.rs", "Hnsw"),
+                ("talkos-core/src/core/settings.rs", "\"nomic-embed-text\""),
+            ],
+        );
+
+        self.add_how(
+            "how do you learn facts about me",
+            "When you tell me something lasting, like where you live or a birthday, I \
+             keep it as a fact with a date. A newer one replaces the old one, and the \
+             old one stays as history. \"What do you know about me\" shows them, and \
+             \"forget\" with the thing removes one.",
+            "fact facts learn learned birthday name know preferences notice remember \
+             wrong old outdated",
+            &[
+                ("talkos-core/src/core/assistant/learned.rs", "pub fn recall"),
+                ("talkos-core/src/core/assistant/facts.rs", "Tense::Over"),
+            ],
+        );
+
+        self.add_how(
+            "how do i delete my memory",
+            "You decide what stays. \"New chat\" starts clean but keeps the old one, \
+             \"forget\" with a thing removes that thing, and \"nuke everything\" deletes \
+             every chat, fact, log and index that I keep. Your own files stay as they \
+             are. A nuke can't be undone.",
+            "forget delete erase remove wipe nuke clear gone history data chats",
+            &[
+                ("talkos-core/src/core/stores.rs", "pub fn clear_all"),
+                (
+                    "talkos-core/src/core/assistant/engine.rs",
+                    "It can't be undone. Shall I?",
+                ),
+            ],
+        );
+
+        self.add_how(
+            "where is my data stored",
+            "All I keep is in one folder, ~/.local/share/talkos: {stores}. Settings are \
+             in ~/.config/talkos/config.toml. \"What do you store\" shows the sizes.",
+            "store stored keep kept save saved data place folder disk settings config \
+             log logs file",
+            &[
+                ("talkos-core/src/core/stores.rs", "pub const STORES"),
+                ("talkos-core/src/core/paths.rs", "dirs::config_dir()"),
+            ],
+        );
+
+        self.add_how(
+            "what leaves this computer",
+            "{leaves} There is no account, no tracking and no telemetry. I go online by \
+             myself only for what you ask: the weather, which sends the name of the \
+             place, and getting a model. A web search opens in your own browser.",
+            "send sends sent leave leaves internet online upload share private privacy \
+             spy spying track tracking telemetry company companies sell server servers \
+             secure secret offline anthropic google microsoft openai advertising ads \
+             hacker hackers",
+            &[
+                ("talkos-core/src/core/assistant/gate.rs", "Permit"),
+                ("talkos-service/tests/privacy.rs", "MAY_CONNECT"),
+                (
+                    "talkos-core/src/core/skills/builtin/system_weather.rs",
+                    "api.open-meteo.com",
+                ),
+            ],
+        );
+
+        self.add_how(
+            "how do i turn off cloud",
+            "I'm set to {mode}. With the cloud on, questions can go to a model at a \
+             service you pick, with your own key. I ask before anything from your \
+             files, logs or chats goes along, and take out secrets and names. \"What was \
+             sent\" shows every word, and \"local only\" turns it off.",
+            "cloud openai api key chatgpt gpt claude gemini bigger stronger service \
+             online local",
+            &[
+                ("talkos-core/src/core/settings.rs", "AiMode::Local"),
+                ("talkos-core/src/core/assistant/gate.rs", "cloud.jsonl"),
+            ],
+        );
+
+        self.add_how(
+            "what can you access",
+            "I can find files by name. {folders} Reading the text of the window in \
+             front is {screen}, seeing commands in your terminal is {terminal}, and the \
+             microphone is {mic}. I take no pictures and never use the camera. Each of \
+             these changes when you say so.",
+            "see watch watching look access read file files folder folders document \
+             documents screen hear listen listening mic microphone camera window webcam",
+            &[
+                ("talkos-core/src/core/settings.rs", "pub indexed_folders"),
+                ("talkos-core/src/core/settings.rs", "pub look: bool"),
+                ("talkos-core/src/core/settings.rs", "pub listen: bool"),
+            ],
+        );
+
+        self.add_how(
+            "can you see my terminal",
+            "Seeing what runs in your own terminals is {terminal}. One line in \
+             ~/.bashrc tells me about a command and its output, so you can ask \"what \
+             went wrong\" without copying anything. It stays in memory, and only failed \
+             commands are written down. \"Stop watching my terminal\" turns it off.",
+            "terminal terminals bash shell bashrc command commands failed copy paste \
+             watch see error",
+            &[("talkos-core/src/core/settings.rs", "pub watch: bool")],
+        );
+
+        self.add_how(
+            "what model do you use",
+            "I'm Paco. For open questions I think with {model}, a language model that \
+             Ollama runs on this computer, without a graphics card if there is none. \
+             Opening things, finding files, settings, sums and common errors I do \
+             without it, which is why those are instant.",
+            "model language llm ai brain ollama qwen chatgpt gpt claude gemini think smart \
+             artificial intelligence neural trained engine slow fast cpu gpu",
+            &[
+                ("talkos-core/src/core/settings.rs", "\"qwen3.5:4b\""),
+                ("llm/ollama/src/lib.rs", "/api/chat"),
+            ],
+        );
+
+        self.add_how(
+            "how do i get or remove a model",
+            "\"Get a model\" downloads Ollama and the models after one yes, and goes on \
+             where it stopped when the connection drops. An Ollama that I put there \
+             lives in ~/.local/share/talkos-ollama and needs no password. \"Remove the \
+             model\" takes it out again. One that you installed yourself I only use.",
+            "get download install model ollama remove uninstall size big update bigger \
+             smaller change",
+            &[
+                (
+                    "talkos-core/src/core/assistant/get_model.rs",
+                    ".local/share/talkos-ollama",
+                ),
+                ("packaging/talkos-ollama.service", "OLLAMA_MODELS"),
+            ],
+        );
+
+        self.add_how(
+            "can you run commands automatically",
+            "What only looks, I just do. What changes something I can't take back, I \
+             show first: 1 is yes, 2 is yes and don't ask again, 3 is no. The worst \
+             commands, like wiping a disk, I refuse. When a command needs your \
+             password, Ubuntu asks for it in a window, and I never see it. \"What do you \
+             run without asking\" lists what you said yes to for good.",
+            "command commands run permission permissions approve approval ask sudo \
+             password break dangerous damage harm control safe confirm allowed buttons \
+             always yes",
+            &[
+                ("talkos-core/src/core/exec/consent.rs", "pub fn must_ask"),
+                ("talkos-core/src/core/exec/always.rs", "pub enum Allowed"),
+                ("packaging/sudo.sh", "sudo -A"),
+            ],
+        );
+
+        self.add_how(
+            "how does undo work",
+            "\"Undo that\" takes back the last thing I did: a setting, a file that was \
+             moved, copied or renamed, a folder I made. Deleted files go to the trash. \
+             \"What did you change\" shows the list. A command that sends something or \
+             overwrites a file has no way back, so I ask before those.",
+            "undo mistake mistakes wrong back restore trash revert reverse changed \
+             change",
+            &[
+                ("talkos-core/src/core/stores.rs", "\"undo.json\""),
+                ("talkos-core/src/core/exec/witness.rs", "way_back"),
+            ],
+        );
+
+        self.add_how(
+            "how do i open talkos",
+            "Super and Space open this window, and Escape hides it. The Super key is \
+             the Windows key. On the bare desktop, which \"bare desktop\" turns on, the \
+             Super key alone opens it. Everything also works in a terminal: type talkos \
+             and what you want.",
+            "open key keys keyboard shortcut window start super windows button hide \
+             close desktop",
+            &[
+                ("talkos-core/src/core/settings.rs", "<Super>space"),
+                ("talkos-overlay/src/main.rs", "Named::Escape"),
+            ],
+        );
+
+        self.add_how(
+            "what settings can you change",
+            "I change {settings} settings of the desktop when you ask in plain words, \
+             like \"make everything dark\", and \"undo that\" puts it back. For the rest I \
+             open the right page of Ubuntu's Settings. I also open, close and arrange \
+             apps and windows.",
+            "setting settings dark mode desktop dock font theme wallpaper change volume \
+             brightness wifi apps windows",
+            &[(
+                "talkos-core/src/core/desktop/preferences.rs",
+                "pub fn names",
+            )],
+        );
+
+        self.add_how(
+            "can you do things at a set time",
+            "I can remind you, or do something at a time: \"remind me at 5 to call \
+             home\". \"What's planned\" shows the list. When the time comes, the same \
+             rules hold as when you ask in person, so nothing risky happens by itself.",
+            "schedule scheduled time remind reminder reminders timer every day morning \
+             plan plans later",
+            &[("talkos-core/src/core/stores.rs", "\"schedules.json\"")],
+        );
+
+        self.add_how(
+            "how do you explain errors",
+            "When something fails I read the real error, the file it points at and what \
+             is on this computer. Common errors I explain without a model. For the \
+             others the model gets exactly that evidence, and under the answer it says \
+             where it came from. \"What went wrong\" starts it, and \"fix it\" offers the \
+             way out.",
+            "explain error errors wrong failed fix crash log logs evidence problem",
+            &[
+                ("talkos-core/src/core/assistant/diagnose.rs", "pub fn"),
+                ("talkos-core/src/core/assistant/explain.rs", "Evidence"),
+            ],
+        );
+
+        self.add_how(
+            "can you speak out loud",
+            "Speaking out loud is {voice}. \"Talk to me\" turns it on and \"be quiet\" \
+             stops it. The microphone is {mic}, and nothing needs it: typing does \
+             everything.",
+            "voice speak talk loud sound listen hear microphone mic speech mute quiet",
+            &[("talkos-core/src/core/settings.rs", "pub speak: bool")],
+        );
+
+        self.add_how(
+            "how does talkos change its own code",
+            "I can read my own code and suggest a change to it. It gets tried on a copy \
+             with all its tests, you see the difference and say yes, and one word \
+             brings the old version back. The parts that keep you safe I can't change \
+             that way.",
+            "code yourself change improve fix update better own source self",
+            &[
+                ("talkos-core/src/core/assistant/self_repair.rs", "Undo"),
+                ("talkos-core/src/core/stores.rs", "\"self\""),
+            ],
+        );
+
+        self.add_how(
+            "what is talkos made of",
+            "TalkOS is open source, under the Apache 2.0 license, and written in Rust. \
+             It's based on Ubuntu: a layer that builds AI into the normal system, with \
+             Paco as its voice. This is version {version}, and it's early and \
+             experimental.",
+            "talkos paco open source free cost price pay license github ubuntu linux \
+             based built rust distro app program os operating system software made \
+             written language",
+            &[
+                ("talkos-core/Cargo.toml", "license = \"Apache-2.0\""),
+                ("README.md", "TalkOS is based on Ubuntu."),
+            ],
+        );
+
+        self.add_how(
+            "what can talkos not do yet",
+            "I can't send mail or messages, buy things, or read web pages myself. A web \
+             search I open in your browser. Without a model I can't hold an open \
+             conversation, and with a small one I'm slower and can be wrong, so I look \
+             things up on this computer when I can.",
+            "cannot unable limits limit email emails mail buy call phone browse web \
+             search book calendar",
+            &[(
+                "talkos-core/src/core/assistant/everyday.rs",
+                "https://duckduckgo.com/?q=",
+            )],
+        );
+
+        self.add_how(
+            "how do i uninstall talkos",
+            "In a terminal, talkos --remove puts the desktop, the keys and ~/.bashrc \
+             back the way they were. After that, sudo apt remove talkos takes out the \
+             program. Your chats stay until you nuke them first.",
+            "uninstall remove rid delete disable off talkos without",
+            &[(
+                "talkos-service/src/bin/talkos.rs",
+                "[\"--remove\"] => desktop().remove()",
+            )],
+        );
+
+        self.add_how(
+            "can you read my files",
+            "I can find any file by its name. {folders} \"Read my documents folder\" allows one, \
+             and \"stop reading my documents\" takes it back.",
+            "read file files folder folders document documents inside contents index allow",
+            &[("talkos-core/src/core/settings.rs", "pub indexed_folders")],
+        );
+        self.add_how(
+            "can you see my screen",
+            "Reading the window in front is {screen}. Once you allow it, I read its text when you \
+             ask about it, and only then. I take no pictures and keep nothing of it.",
+            "see screen window look watch read picture screenshot",
+            &[("talkos-core/src/core/settings.rs", "pub look: bool")],
         );
     }
 
@@ -2125,6 +2428,31 @@ impl OsCanon {
         );
     }
 
+    /// Add a fact about how TalkOS works, with what finds and checks it.
+    fn add_how(
+        &mut self,
+        question: &str,
+        answer: &str,
+        words: &'static str,
+        checks: &'static [(&'static str, &'static str)],
+    ) {
+        self.add_fact(question, answer);
+        self.how
+            .insert(super::matcher::normalize(question), How { words, checks });
+    }
+
+    /// Every fact with the questions that lead to it.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &str, Vec<&str>, Option<&How>)> {
+        self.facts.iter().map(|(question, answer)| {
+            (
+                question.as_str(),
+                answer.as_str(),
+                self.aliases.leading_to(question),
+                self.how.get(question),
+            )
+        })
+    }
+
     /// Add a canonical fact
     fn add_fact(&mut self, question: &str, answer: &str) {
         let normalized = super::matcher::normalize(question);
@@ -2333,8 +2661,48 @@ mod tests {
         assert!(canon.resolve("do you manipulate users").is_some());
         assert!(canon.resolve("are you trying to keep me engaged").is_some());
     }
-}
 
-// ============================================================================
-// END OF FILE
-// ============================================================================
+    /// When this fails, the code that a fact describes has changed. Read the
+    /// fact, make it true again, and only then change its check.
+    #[test]
+    fn how_it_works_matches_the_code() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap();
+        let canon = OsCanon::new();
+        assert!(canon.how.len() > 20);
+        for (question, how) in &canon.how {
+            assert!(
+                !how.words.is_empty() && !how.checks.is_empty(),
+                "{question}"
+            );
+            for (file, text) in how.checks {
+                let code = std::fs::read_to_string(root.join(file)).unwrap_or_default();
+                assert!(
+                    code.contains(text),
+                    "{question}: {file} no longer has {text}"
+                );
+            }
+            let shown = super::super::live::fill_in(
+                &canon.facts[question],
+                &crate::core::settings::Settings::default(),
+            );
+            assert!(!shown.contains(['{', '}']), "{question}: {shown}");
+        }
+    }
+
+    /// What the canon tells people to say has to mean something.
+    #[test]
+    fn what_the_canon_says_to_say_is_understood() {
+        use crate::core::assistant::engine::is_built_in;
+        let canon = OsCanon::new();
+        for question in canon.how.keys() {
+            for said in canon.facts[question].split('"').skip(1).step_by(2) {
+                assert!(
+                    said == "forget" || is_built_in(said),
+                    "{question}: \"{said}\" means nothing"
+                );
+            }
+        }
+    }
+}

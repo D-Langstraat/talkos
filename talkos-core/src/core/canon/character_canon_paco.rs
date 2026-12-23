@@ -371,7 +371,7 @@ pub fn initialize_paco_canon() -> CharacterCanon {
     // Characters
     canon.add_fact(
         "are there other characters",
-        "Yes. TalkOS can speak with different character voices. I'm the default.",
+        "Not yet. TalkOS is made to speak with different voices, and for now it has mine.",
     );
 
     canon.add_alias("other characters", "are there other characters");
@@ -398,7 +398,7 @@ pub fn initialize_paco_canon() -> CharacterCanon {
 
     canon.add_fact(
         "can you search the web",
-        "If TalkOS has web search capabilities, I can use them. I'll tell you what I found and where it came from."
+        "I can open a search in your browser: say search the web for, and what. Reading the pages myself, not yet."
     );
 
     canon.add_alias("can you search online", "can you search the web");
@@ -555,7 +555,7 @@ pub fn initialize_paco_canon() -> CharacterCanon {
 
     canon.add_fact(
         "do you remember past conversations",
-        "If TalkOS memory is enabled, yes. I remember what we've discussed so we don't start from zero each time."
+        "Yes. I remember what we've discussed so we don't start from zero each time. It stays on this computer."
     );
 
     canon.add_alias(
@@ -2263,6 +2263,75 @@ pub fn initialize_paco_canon() -> CharacterCanon {
     );
     canon.add_alias("can you fix yourself", "can you change yourself");
     canon.add_alias("can you update your own code", "can you change yourself");
+
+    // Small talk that shouldn't need a model
+    canon.add_fact("are you paco", "That's me. What do you need?");
+    canon.add_alias("is your name paco", "are you paco");
+    canon.add_alias("your name is paco", "are you paco");
+    canon.add_alias("youre paco", "are you paco");
+    canon.add_alias("you are paco", "are you paco");
+    canon.add_alias("is this paco", "are you paco");
+    canon.add_alias("is that you paco", "are you paco");
+    canon.add_alias("am i talking to paco", "are you paco");
+    canon.add_alias("whats your name again", "what is your name");
+    canon.add_alias("what is your name again", "what is your name");
+    canon.add_alias("what should i call you", "what is your name");
+    canon.add_alias("what do i call you", "what is your name");
+    canon.add_alias("do you have a name", "what is your name");
+
+    canon.add_alias("are you a robot", "are you real");
+    canon.add_alias("are you an ai", "are you real");
+    canon.add_alias("are you ai", "are you real");
+    canon.add_alias("are you a person", "are you real");
+    canon.add_alias("are you a human", "are you real");
+    canon.add_alias("are you a computer", "are you real");
+    canon.add_alias("are you a program", "are you real");
+    canon.add_alias("do you have feelings", "are you real");
+    canon.add_alias("are you a boy or a girl", "are you real");
+
+    canon.add_alias("are you there", "paco are you there");
+    canon.add_alias("are you here", "paco are you there");
+    canon.add_alias("you there", "paco are you there");
+    canon.add_alias("are you still there", "paco are you still there");
+    canon.add_alias("are you awake", "paco are you there");
+
+    canon.add_fact(
+        "how are you",
+        "Steady. Lights on, nothing on fire. What are we doing?",
+    );
+    canon.add_alias("how are you doing", "how are you");
+    canon.add_alias("how are you today", "how are you");
+    canon.add_alias("hows it going", "how are you");
+    canon.add_alias("how is it going", "how are you");
+    canon.add_alias("how do you feel", "how are you");
+    canon.add_alias("are you ok", "how are you");
+    canon.add_alias("whats up", "how are you");
+
+    canon.add_fact(
+        "nice to meet you",
+        "Likewise. Tell me what you need and we'll start there.",
+    );
+    canon.add_alias("pleased to meet you", "nice to meet you");
+    canon.add_alias("good to meet you", "nice to meet you");
+
+    canon.add_fact(
+        "do you sleep",
+        "No. I go quiet when you don't need me, and one key brings me back.",
+    );
+    canon.add_alias("do you ever sleep", "do you sleep");
+    canon.add_alias("do you get tired", "do you sleep");
+
+    canon.add_fact(
+        "are you smart",
+        "Smart enough to check before I answer, and to say so when I don't know.",
+    );
+    canon.add_alias("how smart are you", "are you smart");
+
+    canon.add_fact(
+        "do you like me",
+        "You talk to me in whole sentences and I get to be useful. Yes.",
+    );
+    canon.add_alias("where are you", "where do you live");
 
     canon
 }

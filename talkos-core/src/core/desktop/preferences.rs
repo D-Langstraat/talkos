@@ -65,6 +65,8 @@ const INTERFACE: &str = "org.gnome.desktop.interface";
 const MOUSE: &str = "org.gnome.desktop.peripherals.mouse";
 const TOUCHPAD: &str = "org.gnome.desktop.peripherals.touchpad";
 const DOCK: &str = "org.gnome.shell.extensions.dash-to-dock";
+/// What is on Ubuntu's desktop.
+const ICONS: &str = "org.gnome.shell.extensions.ding";
 /// The bare desktop's own settings, from the extension in packaging/.
 const BARE: &str = "org.talkos.desktop";
 const HELPERS: &str = "org.gnome.desktop.a11y.applications";
@@ -219,6 +221,24 @@ const SETTINGS: &[Setting] = &[
         said: &["dock hiding"],
         places: &[(DOCK, "dock-fixed")],
         kind: Kind::Switch("false", "true"),
+    },
+    Setting {
+        name: "home icon",
+        said: &["home icon", "home folder icon"],
+        places: &[(ICONS, "show-home")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "trash icon",
+        said: &["trash icon", "trash can icon"],
+        places: &[(ICONS, "show-trash")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "drive icons",
+        said: &["drive icons", "drive icon", "disk icons"],
+        places: &[(ICONS, "show-volumes")],
+        kind: Kind::Switch("true", "false"),
     },
     Setting {
         name: "top bar",

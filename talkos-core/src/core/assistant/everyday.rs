@@ -1225,6 +1225,32 @@ fn day_named(said: &str, today: NaiveDate) -> Option<NaiveDate> {
     }
 }
 
+/// The last time that day was, counting back from `today`.
+pub(super) fn day_before(said: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let said = said
+        .trim()
+        .trim_start_matches("last ")
+        .trim_start_matches("on ");
+    match said {
+        "today" | "this morning" | "tonight" | "this afternoon" => return Some(today),
+        "yesterday" | "last night" | "night" => return today.pred_opt(),
+        "the day before yesterday" => return today.checked_sub_days(chrono::Days::new(2)),
+        _ => {}
+    }
+    let next = day_named(said, today)?;
+    if next <= today {
+        return Some(next);
+    }
+    if said.parse::<Weekday>().is_ok() {
+        return next.checked_sub_days(chrono::Days::new(7));
+    }
+    // With a year it is that very day, and otherwise the last one.
+    if said.split_whitespace().count() > 2 {
+        return None;
+    }
+    next.with_year(next.year() - 1)
+}
+
 /// A date inside a longer sentence: "Your birthday is March 3."
 fn day_within(sentence: &str, today: NaiveDate) -> Option<NaiveDate> {
     let words = words(sentence);
@@ -1778,7 +1804,7 @@ impl Assistant {
                 .map(|hit| hit.path)
         };
         let Some(picture) = picture else {
-            return Reply::sorry(format!("I can't find a picture called {name}."));
+            return Reply::missed(format!("I can't find a picture called {name}."));
         };
         let schema = "org.gnome.desktop.background";
         let address: Vec<String> = picture
@@ -1822,7 +1848,7 @@ impl Assistant {
 
     fn files_with(&mut self, words: &str, said: &str) -> Reply {
         let Some(folder) = self.folder(said) else {
-            return Reply::sorry(format!("I can't find a folder called {said}."));
+            return Reply::missed(format!("I can't find a folder called {said}."));
         };
         let out = self.run_quietly(&format!(
             "grep -rIilsF --exclude-dir='.*' -- {} {} | head -n 50",
@@ -1855,7 +1881,7 @@ impl Assistant {
         let folder = match said {
             Some(said) => match self.folder(said) {
                 Some(folder) => folder,
-                None => return Reply::sorry(format!("I can't find a folder called {said}.")),
+                None => return Reply::missed(format!("I can't find a folder called {said}.")),
             },
             None => self.parts.home.clone(),
         };
@@ -2047,7 +2073,7 @@ impl Assistant {
                 .is_some_and(|n| n.to_string_lossy().to_lowercase() == wanted)
         });
         let Some(thrown) = found else {
-            return Reply::sorry(format!("I don't see {name} in the trash."));
+            return Reply::missed(format!("I don't see {name} in the trash."));
         };
         let shown = paths::friendly(&thrown.was);
         if thrown.was.exists() {
@@ -2108,7 +2134,7 @@ impl Assistant {
     /// A dated zip of a folder, next to it.
     fn back_up(&mut self, session: &mut Session, said: &str, progress: OnProgress) -> Reply {
         let Some(folder) = self.folder(said) else {
-            return Reply::sorry(format!("I can't find a folder called {said}."));
+            return Reply::missed(format!("I can't find a folder called {said}."));
         };
         let name = folder
             .file_name()
@@ -2326,7 +2352,7 @@ impl Assistant {
         let folder = match said {
             Some(said) => match self.folder(said) {
                 Some(folder) => folder,
-                None => return Reply::sorry(format!("I can't find a folder called {said}.")),
+                None => return Reply::missed(format!("I can't find a folder called {said}.")),
             },
             None => self.cwd(session),
         };

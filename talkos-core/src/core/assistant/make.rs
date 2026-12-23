@@ -513,7 +513,7 @@ impl Assistant {
             Spot::Here(folder) => (folder, false),
             Spot::Missing(folder) if folder.parent().is_some_and(Path::is_dir) => (folder, true),
             Spot::Missing(_) => {
-                return Reply::sorry(format!("I can't find a folder called {place}."))
+                return Reply::missed(format!("I can't find a folder called {place}."))
             }
             Spot::Several(folders) => {
                 return which_folder(&folders, |folder| {

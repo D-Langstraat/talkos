@@ -316,6 +316,15 @@ impl AliasMatcher {
             normalized
         }
     }
+
+    /// The other phrasings of a question.
+    pub fn leading_to(&self, canonical: &str) -> Vec<&str> {
+        self.aliases
+            .iter()
+            .filter(|(_, to)| *to == canonical)
+            .map(|(alias, _)| alias.as_str())
+            .collect()
+    }
 }
 
 impl Default for AliasMatcher {

@@ -1,6 +1,8 @@
 //! The assistant: one brain behind every way of talking to TalkOS.
 
+pub mod about;
 pub mod brain;
+pub mod chats;
 mod conversation;
 pub mod diagnose;
 pub mod engine;
@@ -9,12 +11,14 @@ pub mod explain;
 pub mod facts;
 pub mod gate;
 pub mod get_model;
+mod icons;
 pub mod intent;
 pub mod learned;
 pub mod look;
 pub mod make;
 pub mod matches;
 pub mod old_chats;
+mod place;
 pub mod recipes;
 pub mod reply;
 pub mod schedule;

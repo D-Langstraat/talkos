@@ -117,7 +117,9 @@ pub fn erase_chats(ids: &[i64]) -> Result<(), String> {
                  AND path IN (SELECT path FROM gone);
              DROP TABLE gone;",
         )?;
-        tx.commit()
+        tx.commit()?;
+        // Old pages stay readable in the journal until it is written back.
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
     };
     remove().map_err(|e| e.to_string())
 }

@@ -88,6 +88,17 @@ impl CharacterCanon {
         self.facts.contains_key(&canonical_question)
     }
 
+    /// Every fact with the questions that lead to it.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &str, Vec<&str>)> {
+        self.facts.iter().map(|(question, answer)| {
+            (
+                question.as_str(),
+                answer.as_str(),
+                self.aliases.leading_to(question),
+            )
+        })
+    }
+
     /// Get all canonical questions this character can answer
     pub fn list_questions(&self) -> Vec<String> {
         let mut questions: Vec<String> = self.facts.keys().cloned().collect();

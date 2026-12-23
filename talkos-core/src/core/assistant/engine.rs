@@ -16,17 +16,21 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::json;
 
+use super::about::{self, About};
 use super::brain::{Brain, NoAnswer, Question, Task};
+use super::chats;
 use super::diagnose::{self, Diagnosis};
 use super::everyday;
 use super::explain::{self, Evidence};
 use super::gate::{Gate, Personal};
 use super::get_model::{Download, Places};
+use super::icons;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::learned::{Care, KeptAs, Learned, Lesson};
 use super::look;
 use super::make::{self, Making, NewPaper, Tree};
 use super::old_chats;
+use super::place;
 use super::recipes;
 use super::reply::{Choice, Progress, Reply};
 use super::schedule::{self, Schedules};
@@ -147,6 +151,7 @@ pub(super) enum Pending {
     /// What belongs to this setup?
     Setup(String),
     ForgetEverything,
+    DeleteChats(super::chats::Doomed),
     Nuke,
     Learn(Lesson),
     /// Yes: in addition to what is known. No: in its place.
@@ -258,6 +263,24 @@ impl Assistant {
             speaks: self.settings.voice.speak,
             conversation: self.conversation,
         }
+    }
+
+    /// Who is who in a chat: the name Paco was told, and Paco.
+    fn with_names(&self, chat: &str) -> String {
+        let you = self.learned.name().unwrap_or("You");
+        chat.lines()
+            .map(|line| {
+                let said = |role: &str| line.strip_prefix(role);
+                if let Some(rest) = said("user: ") {
+                    format!("{you}: {rest}")
+                } else if let Some(rest) = said("assistant: ") {
+                    format!("Paco: {rest}")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// The last things said, oldest first: what the person said, and what Paco
@@ -494,7 +517,25 @@ impl Assistant {
         reply
     }
 
+    /// What I know by heart comes first. When that finds nothing, it isn't
+    /// the end: a model may understand what was meant, and can look further.
     fn answer(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
+        let answers_a_question = session.pending.is_some();
+        let reply = self.first_answer(session, text, progress);
+        if !reply.missed || answers_a_question || runner::stopping() {
+            return reply;
+        }
+        progress(Progress::Doing("Looking further".into()));
+        let further = self.work_on(session, Job::after_a_miss(text, &reply.text), progress);
+        // Its own miss says it better than a job that got nowhere.
+        if further.ok || further.asks {
+            further
+        } else {
+            reply
+        }
+    }
+
+    fn first_answer(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
         if let Some(pending) = session.pending.take() {
             // The number of a button is that button.
             let picked = (session.choices.first().map(String::as_str) == Some("yes"))
@@ -521,6 +562,11 @@ impl Assistant {
                 {
                     if let Pending::Look(ask) = pending {
                         return self.look(session, &ask, progress);
+                    }
+                }
+                _ if matches!(pending, Pending::DeleteChats(_)) && text == "yes, everything" => {
+                    if let Pending::DeleteChats(doomed) = pending {
+                        return self.delete_chats(&doomed, true);
                     }
                 }
                 // The next thing said is the name, or the place.
@@ -568,6 +614,18 @@ impl Assistant {
         }
         if let Some(wish) = old_chats::understand(text) {
             return self.old_chats(session, wish, progress);
+        }
+        let bare = unwrapped(text).map(|(bare, _)| bare);
+        if let Some(wish) = chats::understand(bare.as_deref().unwrap_or(text)) {
+            return self.chats(session, wish);
+        }
+        if let Some(where_to) = place::understand(bare.as_deref().unwrap_or(text)) {
+            return self.place(where_to);
+        }
+        if let Some(wish) = icons::understand(bare.as_deref().unwrap_or(text)) {
+            if let Some(reply) = self.icon(&wish) {
+                return reply;
+            }
         }
         // Another way to say something I know, or a small thing of its own.
         let reworded = everyday::reword(text);
@@ -627,6 +685,13 @@ impl Assistant {
             }
             return self.work_on(session, Job::new(text), progress);
         }
+        // The same request in a politer or more careful wrapping.
+        if let Some((bare, only_asks)) = unwrapped(text).filter(|(bare, _)| is_built_in(bare)) {
+            if only_asks {
+                return Reply::say("Yes, I can.").choice("Do it", bare);
+            }
+            return self.first_answer(session, &bare, progress);
+        }
         if let Some(lesson) = self.learned.notice(text) {
             return self.learn(session, lesson);
         }
@@ -636,6 +701,16 @@ impl Assistant {
         }
         if let Some(answer) = self.canon_answer(text) {
             return Reply::say(answer);
+        }
+        // How TalkOS works is known. A model would guess.
+        match self.about(text) {
+            Some(About::Known(answer)) => return Reply::say(answer),
+            Some(About::WithCanon(_)) => return self.chat(session, text, progress),
+            None => {}
+        }
+        // A question about this computer is answered by looking.
+        if asks_about_this_computer(text) {
+            return self.work_on(session, Job::question(text), progress);
         }
         if asks_how(text) {
             progress(Progress::Doing("Looking up how".into()));
@@ -835,6 +910,7 @@ impl Assistant {
                 Reply::ask_back("Which ones? Name them with commas in between.")
             }
             Pending::ForgetEverything => self.forget_matching(""),
+            Pending::DeleteChats(doomed) => self.delete_chats(&doomed, false),
             Pending::Nuke => self.nuke(session),
             Pending::Learn(lesson) => self.keep_lesson(lesson, false),
             Pending::AnotherOne(lesson) => self.keep_lesson(lesson, true),
@@ -896,7 +972,14 @@ impl Assistant {
         let author = plan.author();
         let asking = self.settings.commands.ask;
         let way_back = plan.undo.is_some() && !rating.is_destructive() && asking != Asking::More;
-        let ask = !way_back && must_ask(&rating, author, asking, &Agreed::default());
+        let ask = !way_back
+            && must_ask(
+                &plan.commands.join(" && "),
+                &rating,
+                author,
+                asking,
+                &Agreed::default(),
+            );
         let always = self.parts.always.covers(&plan.commands, author);
         if always || (!ask && !plan.show_first) {
             let mut reply = self.run_plan(session, &plan, progress);
@@ -1202,7 +1285,7 @@ impl Assistant {
                 .unwrap_or_default()
                 .trim()
                 .to_string();
-            if let Some(wrong) = self.wont_work(&command) {
+            if let Some(wrong) = self.wont_work(session, &command) {
                 question
                     .messages
                     .push(LlmChatMessage::new("assistant", first.text.clone()));
@@ -1374,7 +1457,7 @@ impl Assistant {
                 .find(|hit| !hit.is_folder)
             {
                 Some(hit) => hit.path,
-                None => return Err(Box::new(Reply::sorry(format!("I can't find {name}.")))),
+                None => return Err(Box::new(Reply::missed(format!("I can't find {name}.")))),
             }
         };
         let shown = paths::friendly(&path);
@@ -1454,6 +1537,7 @@ impl Assistant {
             .trim_start_matches("my ")
             .trim_start_matches("the ")
             .trim_end_matches(" folder")
+            .trim_end_matches(" directory")
             .to_string();
 
         if let Some(url) = web_address(said) {
@@ -1534,7 +1618,7 @@ impl Assistant {
             [] => match apps::package_for(&lower) {
                 Some(package) => Reply::sorry(format!("There's no {said} here yet."))
                     .choice("Install one", format!("install {package}")),
-                None => Reply::sorry(format!(
+                None => Reply::missed(format!(
                     "I can't find an app or file called {said}. What would you call it?"
                 )),
             },
@@ -2241,7 +2325,7 @@ impl Assistant {
             }
             Fact::FolderSize(folder) => {
                 let Some(path) = self.folder(folder) else {
-                    return Reply::sorry(format!("I can't find a folder called {folder}."));
+                    return Reply::missed(format!("I can't find a folder called {folder}."));
                 };
                 let command = format!(
                     "du -axb --max-depth=1 {} 2>/dev/null | sort -rn | head -9",
@@ -2457,7 +2541,10 @@ impl Assistant {
                 .unwrap_or_else(|| self.parts.home.join(name))
         };
         let path = match said {
-            "home" | "home directory" => self.parts.home.clone(),
+            "home" | "home directory" | "directory" | "folder" | "home folder" | "user folder"
+            | "user directory" | "personal folder" | "own folder" | "main folder" | "~" => {
+                self.parts.home.clone()
+            }
             "documents" => standard(dirs::document_dir(), "Documents"),
             "downloads" | "download" => standard(dirs::download_dir(), "Downloads"),
             "desktop" => standard(dirs::desktop_dir(), "Desktop"),
@@ -2493,7 +2580,7 @@ impl Assistant {
         let root = match &request.folder {
             Some(said) => match self.folder(said) {
                 Some(path) => path,
-                None => return Reply::sorry(format!("I can't find a folder called {said}.")),
+                None => return Reply::missed(format!("I can't find a folder called {said}.")),
             },
             None => self.parts.home.clone(),
         };
@@ -2511,7 +2598,7 @@ impl Assistant {
                 (_, Some(kind)) => format!("any {} like that", kind.plural()),
                 _ => "anything like that".to_string(),
             };
-            let reply = Reply::sorry(format!("I didn't find {what}."));
+            let reply = Reply::missed(format!("I didn't find {what}."));
             return if request.words.is_empty() {
                 reply
             } else {
@@ -2604,7 +2691,7 @@ impl Assistant {
         match change {
             FileChange::List(said) => {
                 let Some(folder) = self.folder(&said) else {
-                    return Reply::sorry(format!("I can't find a folder called {said}."));
+                    return Reply::missed(format!("I can't find a folder called {said}."));
                 };
                 let mut names: Vec<String> = std::fs::read_dir(&folder)
                     .into_iter()
@@ -2642,7 +2729,7 @@ impl Assistant {
                     Some(said) => match self.folder(&said) {
                         Some(path) => path,
                         None => {
-                            return Reply::sorry(format!("I can't find a folder called {said}."))
+                            return Reply::missed(format!("I can't find a folder called {said}."))
                         }
                     },
                     None => self.cwd(session),
@@ -2732,7 +2819,7 @@ impl Assistant {
                 // "rename a to b" stays in the same folder.
                 let into = to.strip_suffix('/').filter(|name| !name.contains('/'));
                 if let Some(name) = into.filter(|name| self.folder(name).is_none()) {
-                    return Reply::sorry(format!("I can't find a folder called {name}."))
+                    return Reply::missed(format!("I can't find a folder called {name}."))
                         .choice("Make it", format!("make a folder called {name}"));
                 }
                 let to = into.unwrap_or(&to).to_string();
@@ -2814,7 +2901,7 @@ impl Assistant {
         let root = match folder {
             Some(said) => match self.folder(said) {
                 Some(path) => path,
-                None => return Reply::sorry(format!("I can't find a folder called {said}.")),
+                None => return Reply::missed(format!("I can't find a folder called {said}.")),
             },
             None => self.cwd(session),
         };
@@ -2950,7 +3037,7 @@ impl Assistant {
         };
         let mut hits = find::search(root.unwrap_or(&self.parts.home), &query, 4);
         match hits.len() {
-            0 => Err(Box::new(Reply::sorry(format!("I can't find {said}.")))),
+            0 => Err(Box::new(Reply::missed(format!("I can't find {said}.")))),
             1 => Ok(hits.remove(0).path),
             _ => {
                 let list: Vec<String> = hits.iter().map(|h| paths::friendly(&h.path)).collect();
@@ -2987,7 +3074,7 @@ impl Assistant {
 
     fn read_folder(&mut self, said: &str, progress: OnProgress) -> Reply {
         let Some(path) = self.folder(said) else {
-            return Reply::sorry(format!("I can't find a folder called {said}."));
+            return Reply::missed(format!("I can't find a folder called {said}."));
         };
         let shown = paths::friendly(&path);
         if path == self.parts.home {
@@ -3092,6 +3179,9 @@ impl Assistant {
         }
         let mut seen = std::collections::HashSet::new();
         found.retain(|p| seen.insert(p.text.clone()));
+        // The best ones, but in the order in which they were said.
+        found.truncate(5);
+        found.sort_by_key(|p| p.time_ms);
         let hits: Vec<Evidence> = found
             .into_iter()
             .filter_map(|hit| {
@@ -3100,7 +3190,7 @@ impl Assistant {
                     .lines()
                     .filter(|line| !asked.is_empty() && !line.ends_with(&asked))
                     .collect();
-                let mut text = text.join("\n");
+                let mut text = self.with_names(&text.join("\n"));
                 if let Some(now) = self.learned.overtaken(&text) {
                     text.push_str(&format!("\n(Out of date. {now})"));
                 }
@@ -3505,6 +3595,18 @@ impl Assistant {
 
     // -- talking ----------------------------------------------------------
 
+    /// What the canon has on a question that none of its facts match exactly.
+    fn about(&self, text: &str) -> Option<About> {
+        let settings = self.parts.memory.load_character_settings().ok()?;
+        let character = self.characters.get(&settings.active_character)?;
+        about::read(
+            text,
+            &self.canon,
+            character.character_canon(),
+            &self.settings,
+        )
+    }
+
     fn canon_answer(&self, text: &str) -> Option<String> {
         let settings = self.parts.memory.load_character_settings().ok()?;
         let character = self.characters.get(&settings.active_character)?;
@@ -3515,7 +3617,17 @@ impl Assistant {
             "who are you" => "tell me who you are",
             _ => text,
         };
-        self.canon.resolve(text, character.character_canon())
+        let canon = character.character_canon();
+        self.canon.resolve(text, canon).or_else(|| {
+            // "Paco, who are you?", "so you're Paco, right?"
+            let name = character.name().to_lowercase();
+            let bare = asked.replace(',', " ");
+            let bare = bare.trim_end_matches(['?', '!', '.', ' ']);
+            let bare = bare
+                .strip_prefix(&format!("{name} "))
+                .or_else(|| bare.strip_suffix(&format!(" {name}")))?;
+            self.canon.resolve(bare, canon)
+        })
     }
 
     /// How to speak, and what is worth knowing for this question.
@@ -3616,13 +3728,28 @@ impl Assistant {
             Some(false) => system.push_str("Answer in full, with the detail that helps.\n"),
             None => {}
         }
+        let about = self.about(text);
+        if let Some(About::WithCanon(facts)) = &about {
+            system.push_str(&format!(
+                "This may be about TalkOS, the system you are part of, or about you. These facts \
+                 are your canon: they are true, and those marked [system] win. Answer from them \
+                 in your own voice, in a sentence or two. What they don't say about TalkOS or \
+                 you, you don't know: say so instead of guessing. Give no command.\n{facts}\n"
+            ));
+        } else {
+            system.push_str(
+                "If the answer depends on this very computer, such as its date of installation, \
+                 what is on it, how it is set up, how it is doing or what happened on it, then \
+                 don't answer: write only the word LOOK, and it will be looked up.\n",
+            );
+        }
         let mut budget = self
             .brain
             .prompt_budget()
             .saturating_sub(tokens(&system) + tokens(text));
         // Newest first, as far as they fit. Private turns stay home.
         let keep_private = self.brain.mode == AiMode::Local;
-        let recalled = if keep_private && asks_about_their_life(text) {
+        let recalled = if keep_private && about.is_none() && asks_about_their_life(text) {
             self.recall_talk(text)
         } else {
             Vec::new()
@@ -3667,15 +3794,36 @@ impl Assistant {
             messages,
             ..Question::default()
         };
-        let mut reply = self.finish_answer(session, question, false, false, progress);
-        if reply.ok && !recalled.is_empty() {
-            reply
-                .evidence
-                .extend(recalled.iter().map(|e| e.origin.clone()));
+        let mut held = String::new();
+        let mut reply = self.finish_answer(session, question, false, false, &mut |step| {
+            // Nobody should see the word that only says to go and look.
+            match step {
+                Progress::Text(piece) if held.len() < LOOK.len() => {
+                    held.push_str(&piece);
+                    if !LOOK.starts_with(held.trim()) {
+                        progress(Progress::Text(held.clone()));
+                        held.push_str(LOOK);
+                    }
+                }
+                other => progress(other),
+            }
+        });
+        if reply.ok && about.is_none() && wants_to_look(&reply.text) {
+            return self.work_on(session, Job::question(text), progress);
+        }
+        if reply.ok {
+            // Only what the answer took from it is a source.
+            reply.evidence.extend(
+                recalled
+                    .iter()
+                    .filter(|e| comes_from(&reply.text, &e.text, text))
+                    .map(|e| e.origin.clone()),
+            );
         }
         // Talk doesn't look either, so a count or a find in it is made up. Then
         // it is time to really look.
         if reply.ok
+            && about.is_none()
             && says_it_looked(&reply.text)
             && (might_be_an_order(text) || is_about_the_computer(text))
         {
@@ -3683,7 +3831,12 @@ impl Assistant {
                 "WARN",
                 &format!("not looked up, not said: {}", shorten(&reply.text, 200)),
             );
-            return self.work_on(session, Job::new(text), progress);
+            let job = if might_be_an_order(text) {
+                Job::new(text)
+            } else {
+                Job::question(text)
+            };
+            return self.work_on(session, job, progress);
         }
         // Talk changes nothing. A model that says it did is wrong every time.
         let short = text.split_whitespace().count() < 4;
@@ -3984,15 +4137,142 @@ fn asks_about_their_life(text: &str) -> bool {
 
 fn is_about_the_computer(text: &str) -> bool {
     let low = text.to_lowercase();
-    [
-        "file", "folder", "document", "download", "computer", "laptop", "system", "disk", "memory",
-        "program", "process", "app", "desktop", "ubuntu", "wifi", "screen",
-    ]
-    .iter()
-    .any(|thing| {
+    THINGS_HERE.iter().any(|thing| {
         low.split(|c: char| !c.is_alphanumeric())
             .any(|w| w == *thing || w.strip_suffix('s') == Some(thing))
     })
+}
+
+const THINGS_HERE: &[&str] = &[
+    "file",
+    "folder",
+    "directory",
+    "directories",
+    "document",
+    "download",
+    "computer",
+    "laptop",
+    "machine",
+    "pc",
+    "vm",
+    "system",
+    "os",
+    "disk",
+    "drive",
+    "partition",
+    "memory",
+    "ram",
+    "swap",
+    "program",
+    "process",
+    "processes",
+    "app",
+    "application",
+    "package",
+    "desktop",
+    "ubuntu",
+    "linux",
+    "kernel",
+    "shell",
+    "bash",
+    "wifi",
+    "network",
+    "ip",
+    "port",
+    "firewall",
+    "ssh",
+    "vpn",
+    "bluetooth",
+    "screen",
+    "monitor",
+    "resolution",
+    "cpu",
+    "processor",
+    "core",
+    "gpu",
+    "graphics",
+    "driver",
+    "battery",
+    "fan",
+    "temperature",
+    "usb",
+    "printer",
+    "device",
+    "keyboard",
+    "mouse",
+    "service",
+    "user",
+    "account",
+    "login",
+    "browser",
+    "timezone",
+    "boot",
+    "uptime",
+    "update",
+    "installed",
+    "install",
+    "installation",
+    "crash",
+    "crashes",
+    "log",
+];
+
+/// The model's way of saying that this has to be looked up.
+const LOOK: &str = "LOOK";
+
+fn wants_to_look(answer: &str) -> bool {
+    let word = answer.trim().trim_matches(|c: char| !c.is_alphanumeric());
+    word == LOOK
+        || answer.trim_start().starts_with("LOOK\n")
+        || answer.trim_end().ends_with("\nLOOK")
+}
+
+/// "When did I install this os?", "is ssh running here": about this one, not
+/// about computers in general, and something to find out rather than to do.
+fn asks_about_this_computer(text: &str) -> bool {
+    let low = text.trim().to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let asks = [
+        "what", "what's", "whats", "when", "where", "where's", "which", "who", "who's", "how",
+        "is", "are", "do", "does", "did", "am", "was", "were", "has", "have",
+    ];
+    let here = ["this", "my", "here", "i", "our", "the"];
+    let to_do = [
+        "how do i ",
+        "how can i ",
+        "how to ",
+        "how do you ",
+        "how would i ",
+        "how should i ",
+    ];
+    words.len() > 2
+        && words.first().is_some_and(|w| asks.contains(w))
+        && words.iter().any(|w| here.contains(w))
+        && is_about_the_computer(&low)
+        && !to_do.iter().any(|start| low.starts_with(start))
+        && ![
+            "should i",
+            "do i need",
+            "what does",
+            "what is the difference",
+            "the best",
+            "do you",
+        ]
+        .iter()
+        .any(|general| low.contains(general))
+}
+
+/// Whether an answer uses something from a passage that wasn't in the question.
+fn comes_from(answer: &str, passage: &str, question: &str) -> bool {
+    let asked = telling_words(question);
+    let new: Vec<String> = telling_words(passage)
+        .into_iter()
+        .filter(|w| !asked.contains(w))
+        .collect();
+    overlap(answer, &new) > 0
 }
 
 /// The words in a question that say what it is about.
@@ -4077,7 +4357,7 @@ fn says_it_looked(answer: &str) -> bool {
 }
 
 /// "I've deleted the folder", "Undoing 425 folders."
-fn says_it_acted(answer: &str) -> bool {
+pub(super) fn says_it_acted(answer: &str) -> bool {
     const ACTS: &[&str] = &[
         "add",
         "chang",
@@ -4264,6 +4544,105 @@ fn is_file_work(text: &str) -> bool {
 }
 
 /// "How do I …?": a command to learn from, not only to run.
+/// Whether TalkOS knows what this means without a model.
+pub(crate) fn is_built_in(text: &str) -> bool {
+    let reworded = everyday::reword(text);
+    let text = reworded.as_deref().unwrap_or(text);
+    let this_year = chrono::Datelike::year(&chrono::Local::now());
+    understand(text).is_some()
+        || everyday::understand(text).is_some()
+        || schedule::about_plans(text).is_some()
+        || schedule::understand(text).is_some()
+        || make::understand(text, this_year).is_some()
+        || look::understand(text).is_some()
+        || old_chats::understand(text).is_some()
+        || chats::understand(text).is_some()
+        || place::understand(text).is_some()
+        || icons::understand(text).is_some()
+}
+
+/// What is asked for in "can I ask you to open Firefox", and whether it only
+/// asks if that is possible.
+fn unwrapped(text: &str) -> Option<(String, bool)> {
+    const ASKS_FOR_IT: &[&str] = &[
+        "can i ask you to ",
+        "could i ask you to ",
+        "may i ask you to ",
+        "can i get you to ",
+        "can i have you ",
+        "could i have you ",
+        "i would like you to ",
+        "i'd like you to ",
+        "id like you to ",
+        "i want you to ",
+        "i need you to ",
+        "i was hoping you could ",
+        "i was wondering if you could ",
+        "i wonder if you could ",
+        "do you think you could ",
+        "do you think you can ",
+        "would you be able to ",
+        "would you be so kind to ",
+        "would you be so kind as to ",
+        "would it be ok to ",
+        "will you ",
+        "would you ",
+        "could you maybe ",
+        "can you maybe ",
+        "can you ",
+        "could you ",
+        "you can ",
+        "let's ",
+        "lets ",
+        "go ahead and ",
+        "please ",
+        "can we ",
+        "could we ",
+        "help me ",
+        "i want to ",
+        "i'd like to ",
+        "id like to ",
+        "i would like to ",
+        "i need to ",
+    ];
+    const ASKS_WHETHER: &[&str] = &[
+        "are you able to ",
+        "is it possible to ",
+        "is it possible for you to ",
+        "would it be possible to ",
+        "is there a way to ",
+        "is there any way to ",
+        "do you know how to ",
+        "are you capable of ",
+        "can talkos ",
+        "can paco ",
+        "does talkos ",
+        "am i able to ",
+        "can i ",
+    ];
+    let mut rest = text.trim();
+    let mut only_asks = false;
+    let mut found = false;
+    while let Some((start, whether)) = ASKS_FOR_IT
+        .iter()
+        .map(|start| (*start, false))
+        .chain(ASKS_WHETHER.iter().map(|start| (*start, true)))
+        .find(|(start, _)| {
+            rest.get(..start.len())
+                .is_some_and(|said| said.replace('\u{2019}', "'").eq_ignore_ascii_case(start))
+        })
+    {
+        rest = rest[start.len()..].trim_start();
+        only_asks |= whether;
+        found = true;
+    }
+    let mut rest = rest.trim_end_matches(['?', '.', '!', ' ']);
+    for end in [" for me", " please", " or not"] {
+        rest = rest.strip_suffix(end).unwrap_or(rest);
+    }
+    (found && !rest.is_empty()).then(|| (rest.to_string(), only_asks))
+}
+
 fn asks_how(text: &str) -> bool {
     let lower = text.trim().to_lowercase();
     [

@@ -38,6 +38,7 @@
 // Re-export submodules
 pub mod character_canon;
 pub mod character_canon_paco;
+pub mod live;
 pub mod matcher;
 pub mod os_canon;
 pub mod resolver;

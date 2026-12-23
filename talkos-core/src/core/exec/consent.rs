@@ -6,8 +6,9 @@
 //!
 //! 1. Looking, building, and making something new that is easy to remove just
 //!    happen, and are reported.
-//! 2. Other changes take one yes for a whole job. It is asked again only when
-//!    a step does a new kind of thing.
+//! 2. Other changes are shown and take a yes. That yes covers exactly what was
+//!    shown. A step that a model comes up with afterwards, with another target
+//!    or a wider reach, is a new question.
 //! 3. Losing data, sending something off this computer, and anything that
 //!    can't be recognised always ask. No setting turns that off.
 //!
@@ -29,7 +30,7 @@ pub enum Asking {
     #[default]
     Normal,
     /// Not for changes to the user's own things; administrator rights still
-    /// take one yes for each job.
+    /// ask.
     Less,
 }
 
@@ -42,26 +43,29 @@ pub enum Author {
     Paco,
 }
 
-/// The kinds of change the user has said yes to in one job.
+/// What the user has said yes to in one job, word for word.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Agreed {
-    kinds: BTreeSet<String>,
-    sudo: bool,
+    commands: BTreeSet<String>,
 }
 
 impl Agreed {
-    /// A yes to one step is a yes to more steps like it.
-    pub fn add(&mut self, rating: &Assessment) {
-        self.kinds.extend(rating.reasons.iter().cloned());
-        self.sudo |= rating.sudo;
+    pub fn add(&mut self, command: &str) {
+        self.commands.insert(command.trim().to_string());
     }
 
-    fn covers(&self, rating: &Assessment) -> bool {
-        (self.sudo || !rating.sudo) && rating.reasons.iter().all(|r| self.kinds.contains(r))
+    fn covers(&self, command: &str) -> bool {
+        self.commands.contains(command.trim())
     }
 }
 
-pub fn must_ask(rating: &Assessment, author: Author, asking: Asking, agreed: &Agreed) -> bool {
+pub fn must_ask(
+    command: &str,
+    rating: &Assessment,
+    author: Author,
+    asking: Asking,
+    agreed: &Agreed,
+) -> bool {
     if rating.is_destructive() {
         return true;
     }
@@ -77,8 +81,8 @@ pub fn must_ask(rating: &Assessment, author: Author, asking: Asking, agreed: &Ag
     if rating.leaves || rating.unsure {
         return true;
     }
-    let trusted = asking == Asking::Less && (!rating.sudo || agreed.sudo);
-    !trusted && !agreed.covers(rating)
+    let trusted = asking == Asking::Less && !rating.sudo;
+    !trusted && !agreed.covers(command)
 }
 
 #[cfg(test)]
@@ -91,9 +95,9 @@ mod tests {
     fn asks(command: &str, author: Author, asking: Asking, after: &[&str]) -> bool {
         let mut agreed = Agreed::default();
         for command in after {
-            agreed.add(&assess(command));
+            agreed.add(command);
         }
-        must_ask(&assess(command), author, asking, &agreed)
+        must_ask(command, &assess(command), author, asking, &agreed)
     }
 
     #[test]
@@ -163,25 +167,27 @@ mod tests {
     }
 
     #[test]
-    fn one_yes_covers_more_of_the_same() {
+    fn a_yes_covers_what_was_shown_and_nothing_else() {
         let sure = |command, after: &[&str]| !asks(command, Author::Paco, Asking::Normal, after);
-        assert!(!sure("sudo apt-get install -y vlc", &[]));
-        assert!(sure(
-            "sudo apt-get install -y gimp",
-            &["sudo apt-get install -y vlc"]
-        ));
-        assert!(sure("cp a b", &["cp c d"]));
-        // A new kind of change is a new question.
-        assert!(!sure("kill 1234", &["cp c d"]));
-        assert!(!sure("sudo cp a /etc/b", &["cp c d"]));
+        assert!(!sure("cp a b", &[]));
+        assert!(sure("cp a b", &["cp a b"]));
+        for wider in [
+            "cp a c",
+            "cp *.png b",
+            "find . -name '*.png' -exec cp -- {} new-{} \\;",
+            "sudo cp a b",
+            "cp a b && cp c d",
+        ] {
+            assert!(!sure(wider, &["cp a b"]), "{wider}");
+        }
     }
 
     #[test]
-    fn asking_less_still_means_one_yes_for_the_administrator() {
+    fn asking_less_is_about_your_own_things() {
         let less = |command, after: &[&str]| asks(command, Author::Paco, Asking::Less, after);
         assert!(!less("cp a b", &[]));
         assert!(less("sudo cp a /etc/b", &[]));
-        assert!(!less("sudo systemctl restart cups", &["sudo cp a /etc/b"]));
+        assert!(less("sudo systemctl restart cups", &["sudo cp a /etc/b"]));
     }
 
     #[test]

@@ -85,7 +85,7 @@ impl Window {
     }
 }
 
-fn call(method: &str, rest: &str) -> String {
+pub(super) fn call(method: &str, rest: &str) -> String {
     format!(
         "key=\"$(cat \"$XDG_RUNTIME_DIR/talkos-desktop-key\")\" && gdbus call --session \
          --timeout 2 --dest org.talkos.Desktop --object-path /org/talkos/Desktop \

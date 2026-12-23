@@ -177,9 +177,11 @@ fn about_talkos(said: &Said) -> Option<Intent> {
         "start over",
         "start fresh",
         "start a new conversation",
-        "forget this conversation",
-        "clear the chat",
-        "clear chat",
+        "open a new chat",
+        "begin a new chat",
+        "make a new chat",
+        "fresh chat",
+        "another chat",
     ]) {
         return Some(Intent::NewChat);
     }
@@ -389,6 +391,8 @@ fn about_talkos(said: &Said) -> Option<Intent> {
     }
     if said.is_any(&[
         "what did you send",
+        "what was sent",
+        "what was sent to the cloud",
         "what have you sent",
         "what left my computer",
         "what left this computer",

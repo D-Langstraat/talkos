@@ -873,6 +873,25 @@ impl MemoryCache {
         Ok(())
     }
 
+    /// Delete conversations with all that belongs to them. A copy brought in
+    /// from elsewhere can be read again afterwards.
+    pub fn delete_conversations(&self, ids: &[i64]) -> Result<(), MemoryError> {
+        let mut conn = self.open_conn()?;
+        let mut delete = || -> rusqlite::Result<()> {
+            let tx = conn.transaction()?;
+            for id in ids {
+                tx.execute(
+                    "DELETE FROM conversation_messages WHERE conversation_id = ?1",
+                    [id],
+                )?;
+                tx.execute("DELETE FROM old_chats WHERE conversation_id = ?1", [id])?;
+                tx.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
+            }
+            tx.commit()
+        };
+        delete().map_err(|e| MemoryError::SqlFailed(e.to_string()))
+    }
+
     /// Add finished chats from somewhere else, with their own dates. Says how
     /// many were new: a chat that came in before is left as it is.
     pub fn add_old_chats(&self, chats: &[OldChat]) -> Result<usize, MemoryError> {

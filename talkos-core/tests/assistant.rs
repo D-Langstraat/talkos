@@ -896,29 +896,20 @@ fn a_model_picks_a_setting_but_only_from_the_list() {
 }
 
 #[test]
-fn one_yes_carries_a_whole_job() {
-    let step = |n: u32| {
-        format!(
-            r#"{{"about":"Protect it.","command":"chmod -w Documents/{n}.txt","finished":false}}"#
-        )
-    };
-    let steps = [step(1), step(2), step(3)];
+fn a_job_shows_each_change_first() {
     let mut s = setup(&[
         r#"{"action":"command","target":"x"}"#,
         r#"{"about":"A folder for them.","command":"mkdir Documents/safe","finished":false}"#,
-        &steps[0],
-        &steps[1],
-        &steps[2],
+        r#"{"about":"Protects them.","command":"chmod -w Documents/1.txt Documents/2.txt","finished":false}"#,
         r#"{"about":"Now the old one goes.","command":"rm Documents/4.txt","finished":false}"#,
     ]);
     let reply = s.say("get my drafts into some order");
-    // Making a folder is no question. Changing rights is, once.
+    // Making a folder is no question. Changing rights is.
     assert_eq!(s.pretended(), ["mkdir Documents/safe"]);
     assert!(reply.asks, "{reply:?}");
     let reply = s.say("yes");
-    assert_eq!(s.pretended().len(), 4, "{:?}", s.pretended());
-    // Deleting for good is asked however much was agreed before.
-    assert!(reply.asks && reply.text.contains("undo"), "{reply:?}");
+    assert_eq!(s.pretended().len(), 2, "{:?}", s.pretended());
+    assert!(reply.asks && reply.text.contains("undone"), "{reply:?}");
     assert_eq!(reply.details.as_deref(), Some("rm Documents/4.txt"));
     // And there is no way to have that stop asking.
     let labels: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();
@@ -1648,4 +1639,197 @@ fn old_chats_from_elsewhere_are_found_and_forgotten() {
     std::fs::remove_file(s.home.join("Downloads/conversations.json")).unwrap();
     let reply = s.say("what did we say about the boat");
     assert!(!format!("{reply:?}").contains("We rented"), "{reply:?}");
+}
+
+#[test]
+fn a_yes_is_not_a_yes_to_the_next_idea() {
+    let mut s = setup(&[
+        r#"{"action":"command","target":"x"}"#,
+        r#"{"about":"Copies the picture.","command":"cp Pictures/home.png Desktop/home.png","finished":false}"#,
+        // It fails, and the model tries something wider.
+        r#"{"about":"Copies all pictures.","command":"find Pictures -name '*.png' -exec cp -- {} Desktop/new-{} \\;","finished":false}"#,
+    ]);
+    s.write("Pictures/home.png", "x");
+    let reply = s.say("get the house picture onto my desktop");
+    assert!(reply.asks, "{reply:?}");
+    let reply = s.say("yes");
+    assert!(reply.asks, "a wider command is a new question: {reply:?}");
+    assert!(reply.details.unwrap().contains("find Pictures"));
+    s.say("no");
+    let mut ran = s.pretended();
+    ran.retain(|c| c.contains("find"));
+    assert!(ran.is_empty(), "{ran:?}");
+}
+
+#[test]
+fn never_offers_to_copy_what_is_not_there() {
+    let mut s = setup(&[
+        r#"{"action":"command","target":"x"}"#,
+        r#"{"about":"Copies it.","command":"cp Pictures/home.png Documents/home.png","finished":false}"#,
+        r#"{"about":"I will rename the copied image file to home.png.","command":"","finished":true}"#,
+    ]);
+    let reply = s.say("get the house picture into my documents");
+    assert!(!reply.asks && !reply.ok, "{reply:?}");
+    assert!(reply.text.contains("Nothing has changed"), "{reply:?}");
+    assert!(s.last_question().contains("There is no Pictures/home.png"));
+}
+
+#[test]
+fn an_exit_code_is_no_proof() {
+    let mut s = setup(&[
+        r#"{"action":"command","target":"x"}"#,
+        r#"{"about":"Copies them.","command":"cp Pictures/*.jpg Documents || true","finished":false}"#,
+        r#"{"about":"I copied the pictures.","command":"","finished":true}"#,
+    ]);
+    s.write("Pictures/home.png", "x");
+    let reply = s.say("get the pictures into my documents");
+    assert!(reply.asks, "{reply:?}");
+    let reply = s.say("yes");
+    assert!(
+        !reply.ok && reply.text.contains("Nothing has changed"),
+        "{reply:?}"
+    );
+}
+
+#[test]
+fn a_miss_is_not_the_end() {
+    let mut s = setup(&[
+        r#"{"about":"Looks.","command":"ls Documents","finished":false}"#,
+        r#"{"about":"The bike papers are in Documents.","command":"","finished":true}"#,
+    ]);
+    s.write("Documents/velo.txt", "x");
+    let reply = s.say("open the bike papers");
+    assert_eq!(reply.text, "The bike papers are in Documents.");
+    assert!(s.last_question().contains("bike papers"));
+    // Without a model, the first answer stands.
+    let reply = s.say("open the bike papers");
+    assert!(reply.text.contains("I can't find"), "{reply:?}");
+}
+
+#[test]
+fn plain_words_for_the_home_folder() {
+    let mut s = setup(&[]);
+    for said in [
+        "show me my directory",
+        "open my home folder",
+        "open home",
+        "open my home directory",
+    ] {
+        let reply = s.say(said);
+        assert!(reply.ok && reply.step_aside, "{said}: {reply:?}");
+    }
+    assert_eq!(s.questions_to_the_model(), 0);
+}
+
+#[test]
+fn questions_about_this_computer_are_looked_up() {
+    let mut s = setup(&[
+        r#"{"about":"You installed it in 2024.","command":"","finished":true}"#,
+        r#"{"about":"Looks.","command":"mkdir Documents/x","finished":false}"#,
+        r#"{"about":"Looks.","command":"ls Documents","finished":false}"#,
+        r#"{"about":"On March 3.","command":"","finished":true}"#,
+    ]);
+    let reply = s.say("when did i install this os?");
+    // Not without looking, and nothing changes for a question.
+    assert_eq!(reply.text, "On March 3.");
+    assert!(s.pretended().iter().all(|c| !c.contains("mkdir")));
+    assert!(reply.evidence.is_empty());
+}
+
+#[test]
+fn the_model_can_say_that_it_has_to_look() {
+    let mut s = setup(&[
+        "LOOK",
+        r#"{"about":"Looks.","command":"ls Documents","finished":false}"#,
+        r#"{"about":"Two of them.","command":"","finished":true}"#,
+    ]);
+    assert_eq!(s.say("which of the pens is leaking").text, "Two of them.");
+}
+
+#[test]
+fn polite_words_reach_the_same_thing() {
+    let mut s = setup(&["Hello."]);
+    s.say("do you think rain is nice");
+    let first = s.assistant.status().conversation;
+    assert!(s.say("can i ask you to start a new chat?").ok);
+    assert_ne!(s.assistant.status().conversation, first);
+    for said in [
+        "would you be able to open my downloads folder",
+        "could I ask you to open my downloads folder please?",
+        "I was wondering if you could open my downloads folder",
+    ] {
+        assert!(s.say(said).step_aside, "{said}");
+    }
+    // A question whether it can gets a yes, and the thing itself on a button.
+    let reply = s.say("are you able to make everything dark?");
+    assert!(reply.text.starts_with("Yes"), "{reply:?}");
+    assert_eq!(reply.choices[0].say, "make everything dark");
+}
+
+#[test]
+fn chats_can_be_seen_opened_and_deleted() {
+    let mut s = setup(&["Lovely.", "Lovely.", "Lovely.", "Lovely."]);
+    let everywhere = |s: &Setup, word: &str| -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut folders = vec![s.home.join("../data")];
+        while let Some(folder) = folders.pop() {
+            for path in std::fs::read_dir(folder)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+            {
+                if path.is_dir() {
+                    folders.push(path);
+                } else if String::from_utf8_lossy(&std::fs::read(&path).unwrap())
+                    .to_lowercase()
+                    .contains(word)
+                {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    };
+    s.say("my sister's name is Ingrid");
+    s.say("do you think Ingrid would like the zeppelin museum in the harbour");
+    s.say("$ cat Documents/zeppelin.txt");
+    s.assistant.quiet_work();
+    s.say("what did we say about the zeppelin museum");
+    s.say("new chat");
+    s.say("do you think a red bicycle is nice");
+    s.assistant.quiet_work();
+    assert!(!everywhere(&s, "zeppelin").is_empty());
+
+    let list = s.say("show my chats").chats;
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert!(list[0].open && list[1].title.contains("Ingrid"), "{list:?}");
+    let old = list[1].id;
+
+    let reply = s.say("show our full chat");
+    let talk = reply.talk.unwrap();
+    assert!(talk.iter().any(|(asked, _)| asked.contains("red bicycle")));
+    assert!(!talk.iter().any(|(asked, _)| asked.contains("zeppelin")));
+
+    let reply = s.say(&format!("open chat {old}"));
+    assert!(reply.talk.unwrap()[1].0.contains("zeppelin"));
+    assert_eq!(s.assistant.status().conversation, Some(old));
+
+    // It says what it learned there, and that is a choice of its own.
+    let reply = s.say("can you delete the chat?");
+    assert!(
+        reply.asks && reply.details.as_ref().unwrap().contains("Ingrid"),
+        "{reply:?}"
+    );
+    assert_eq!(reply.choices.len(), 3);
+    assert!(s.say("2").ok);
+    assert_eq!(everywhere(&s, "zeppelin"), Vec::<PathBuf>::new());
+    assert_eq!(everywhere(&s, "ingrid"), Vec::<PathBuf>::new());
+    assert_ne!(s.assistant.status().conversation, Some(old));
+
+    // Cleared from the window is not gone, and it says so.
+    let reply = s.say("clear the chat");
+    assert!(reply.text.contains("still saved"), "{reply:?}");
+    s.say("delete all chats");
+    assert!(s.say("yes").ok);
+    assert_eq!(everywhere(&s, "bicycle"), Vec::<PathBuf>::new());
 }

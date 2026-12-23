@@ -190,6 +190,42 @@ pub fn scrub_records(wording: &str) -> std::io::Result<()> {
     if wording.trim().is_empty() {
         return Ok(());
     }
+    drop_lines(&|line| line.contains(&wording))
+}
+
+/// Remove everything from the records that was said in a chat.
+///
+/// Logs cut long texts short and put quotes in another form, so a line goes
+/// when it holds the beginning of what was said. A word as short as "yes" is
+/// only taken where it is all that was said.
+pub fn scrub_said(said: &[String]) -> std::io::Result<()> {
+    const LONG_ENOUGH: usize = 12;
+    let mut parts: Vec<String> = Vec::new();
+    for text in said {
+        let text = text.trim().trim_start_matches("$ ").to_lowercase();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if line.chars().count() < LONG_ENOUGH {
+                parts.push(format!("cmd=\"{line}\""));
+                parts.push(format!("text=\"{line}\""));
+                continue;
+            }
+            let start: String = line.chars().take(80).collect();
+            parts.push(start.replace('"', "'"));
+            parts.push(start.replace('"', " "));
+            parts.push(start.replace('"', "\\\""));
+            parts.push(start);
+        }
+    }
+    parts.sort();
+    parts.dedup();
+    if parts.is_empty() {
+        return Ok(());
+    }
+    drop_lines(&|line| parts.iter().any(|part| line.contains(part)))
+}
+
+/// Take lines out of every log. They are compared in lower case.
+fn drop_lines(goes: &dyn Fn(&str) -> bool) -> std::io::Result<()> {
     let mut folders = vec![at("logs"), at("history")];
     while let Some(folder) = folders.pop() {
         let Ok(entries) = std::fs::read_dir(&folder) else {
@@ -203,15 +239,14 @@ pub fn scrub_records(wording: &str) -> std::io::Result<()> {
             let Ok(text) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            if !text.to_lowercase().contains(&wording) {
-                continue;
-            }
             // Whole lines go, so that a JSON record is never left half cut.
             let kept: String = text
                 .split_inclusive('\n')
-                .filter(|line| !line.to_lowercase().contains(&wording))
+                .filter(|line| !goes(&line.to_lowercase()))
                 .collect();
-            std::fs::write(&path, kept)?;
+            if kept.len() < text.len() {
+                std::fs::write(&path, kept)?;
+            }
         }
     }
     Ok(())

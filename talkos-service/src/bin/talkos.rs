@@ -247,6 +247,12 @@ impl Screen {
             }
             println!("{}", reply.text);
         }
+        for (asked, answer) in reply.talk.iter().flatten() {
+            println!("You:  {asked}\nPaco: {answer}\n");
+        }
+        for chat in &reply.chats {
+            println!("  chat {:<5} {}  ({})", chat.id, chat.title, chat.when);
+        }
         if let Some(details) = &reply.details {
             for line in details.lines() {
                 println!("  {}", self.dim(line));
