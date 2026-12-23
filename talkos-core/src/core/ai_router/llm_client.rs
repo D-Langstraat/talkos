@@ -271,6 +271,9 @@ pub trait LlmClient: Send + Sync {
     /// Get ready for questions that begin like this one, without answering.
     fn prepare(&self, _request: LlmRequest) {}
 
+    /// Let go of what was asked before, wherever the model keeps it.
+    fn forget(&self) {}
+
     /// Like [`generate`](Self::generate), handing over the text piece by piece
     /// as it is written. The full text is still returned at the end. Backends
     /// that cannot stream deliver one piece.

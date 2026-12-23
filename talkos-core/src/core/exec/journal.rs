@@ -3,6 +3,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +49,8 @@ impl Record {
 #[derive(Debug, Clone)]
 pub struct Journal {
     path: PathBuf,
+    /// During a private chat, records are only here.
+    unwritten: Option<Arc<Mutex<Vec<Record>>>>,
 }
 
 impl Default for Journal {
@@ -58,11 +61,24 @@ impl Default for Journal {
 
 impl Journal {
     pub fn at(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            unwritten: None,
+        }
+    }
+
+    /// Keep new records in memory only, or stop that and forget them.
+    pub fn write_nothing(&mut self, private: bool) {
+        self.unwritten = private.then(Arc::default);
     }
 
     /// Best effort: a full disk must not stop the user's command.
     pub fn append(&self, record: &Record) {
+        if let Some(unwritten) = &self.unwritten {
+            let mut unwritten = unwritten.lock().unwrap_or_else(|e| e.into_inner());
+            unwritten.push(record.clone());
+            return;
+        }
         let Ok(line) = serde_json::to_string(record) else {
             return;
         };
@@ -91,7 +107,14 @@ impl Journal {
             .unwrap_or_default()
             .lines()
             .filter_map(|line| serde_json::from_str(line).ok())
+            .chain(self.only_in_memory())
             .collect()
+    }
+
+    fn only_in_memory(&self) -> Vec<Record> {
+        self.unwritten.as_ref().map_or_else(Vec::new, |records| {
+            records.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        })
     }
 
     pub fn last(&self) -> Option<Record> {

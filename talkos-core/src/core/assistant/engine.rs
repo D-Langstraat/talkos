@@ -40,6 +40,7 @@ use super::old_chats;
 use super::open_key;
 use super::pieces;
 use super::place;
+use super::private_chat::{self, Later};
 use super::recipes;
 use super::reply::{Choice, Progress, Reply};
 use super::said_at::Said;
@@ -186,6 +187,10 @@ pub(super) enum Pending {
     PaperIn(NewPaper, PathBuf),
     /// Something for later, with one thing left to ask.
     When(schedule::Draft),
+    /// Leave the private chat, and then do this.
+    LeavePrivate(String),
+    /// Write this down after all, from a private chat.
+    Write(super::private_chat::Later),
     /// May I look? And what was asked about it.
     Look(String),
     /// The weather, once there is a town for it.
@@ -220,6 +225,9 @@ pub struct Status {
     /// With the voice in the cloud.
     #[serde(default)]
     pub cloud_voice: bool,
+    /// This chat is never written down.
+    #[serde(default)]
+    pub private: bool,
     /// Which conversation this is. Another one means a clean start.
     #[serde(default)]
     pub conversation: Option<i64>,
@@ -253,6 +261,8 @@ pub struct Assistant {
     /// The words being answered are the first ones ever said here.
     first_words: bool,
     pub(super) conversation: Option<i64>,
+    /// The chat that is going on is a private one, and this was before it.
+    pub(super) private: Option<super::private_chat::Private>,
     canon: CanonResolver,
     characters: CharacterRegistry,
     pub(super) search: SemanticSearchService,
@@ -276,6 +286,7 @@ impl Assistant {
             ran: RefCell::default(),
             seen: VecDeque::new(),
             conversation,
+            private: None,
             settings,
             parts,
             turns: Vec::new(),
@@ -300,6 +311,12 @@ impl Assistant {
         self
     }
 
+    /// Write the log that the service writes.
+    #[cfg(feature = "testing")]
+    pub fn with_a_log(&mut self) {
+        self.parts.log = RuntimeLogCapture::new();
+    }
+
     /// Pretend to be on another kind of computer or account.
     #[cfg(feature = "testing")]
     pub fn set_situation(&mut self, situation: impl Fn() -> Situation + Send + 'static) {
@@ -308,9 +325,15 @@ impl Assistant {
 
     pub fn status(&self) -> Status {
         Status {
-            mode: self.brain.mode,
+            mode: match self.is_private() {
+                true => AiMode::Local,
+                false => self.brain.mode,
+            },
+            private: self.is_private(),
             speaks: self.settings.voice.speak,
-            cloud_voice: self.settings.voice.speak && self.settings.voice.cloud,
+            cloud_voice: self.settings.voice.speak
+                && self.settings.voice.cloud
+                && !self.is_private(),
             conversation: self.conversation,
             newest_at_bottom: self.settings.window.newest_at_bottom,
             counts_to_24: self.counts_to_24,
@@ -464,6 +487,7 @@ impl Assistant {
             "files",
         ];
         let means_more = understand(name).is_some()
+            || private_chat::understand(name).is_some()
             || everyday::understand(name).is_some()
             || other.contains(&name.to_lowercase().as_str())
             || apps::kind_of(name).is_some()
@@ -529,6 +553,7 @@ impl Assistant {
     pub fn handle(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
         let started = Instant::now();
         let text = text.trim();
+        let was_private = self.is_private();
         // A key in the chat stays out of the chat.
         if let Some(key) = keys::in_text(text) {
             return self.handle_secret(session, &key, progress);
@@ -536,11 +561,17 @@ impl Assistant {
         if text.is_empty() {
             return Reply::say(self.greeting());
         }
-        self.log(
-            "INFO",
-            &format!("input_received cmd=\"{}\"", text.replace('"', "'")),
-        );
+        // Not even that a private chat began.
+        if private_chat::understand(text) != Some(private_chat::Wish::Start) {
+            self.log(
+                "INFO",
+                &format!("input_received cmd=\"{}\"", text.replace('"', "'")),
+            );
+        }
         self.speaker.hush();
+        if let Some(private) = &mut self.private {
+            private.may_write &= session.pending.is_some();
+        }
         self.first_words = self.is_new_here();
         // What is only about the window or the list of chats isn't talk.
         let about_a_chat = matches!(session.pending, Some(Pending::DeleteChats(_)))
@@ -579,6 +610,9 @@ impl Assistant {
             self.last_answer = Some((reply.text.clone(), reply.details.clone()));
         }
         let level = if reply.ok { "INFO" } else { "WARN" };
+        if was_private {
+            return reply;
+        }
         self.log(
             level,
             &format!(
@@ -643,7 +677,12 @@ impl Assistant {
 
     /// What I know by heart comes first. When that finds nothing, it isn't
     /// the end: a model may understand what was meant, and can look further.
-    fn answer(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
+    pub(super) fn answer(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Reply {
         let answers_a_question = session.pending.is_some();
         let later = std::mem::take(&mut session.later);
         if !answers_a_question {
@@ -761,8 +800,13 @@ impl Assistant {
         } else {
             match confirmation(text) {
                 Some(Confirmation::No) => return Reply::say("Okay."),
-                Some(_) if session.choices.is_empty() => return Reply::say(voice::yes_to_what()),
-                _ => {}
+                // One button is an offer, and this takes it.
+                Some(_) if session.choices.len() == 1 => {
+                    let only = session.choices.remove(0);
+                    return self.answer(session, &only, progress);
+                }
+                Some(_) => return Reply::say(voice::yes_to_what()),
+                None => {}
             }
         }
         if is_a_hello(text) {
@@ -781,6 +825,22 @@ impl Assistant {
         }
         if let Some(browser) = names::private_window(text) {
             return self.open_private(&browser);
+        }
+        let bare = unwrapped(text).map(|(bare, _)| bare);
+        if let Some(wish) = private_chat::understand(bare.as_deref().unwrap_or(text)) {
+            return self.private_chat(wish);
+        }
+        if self.is_private() {
+            let text = bare.as_deref().unwrap_or(text);
+            if private_chat::ends_this(text) {
+                return self.end_private();
+            }
+            if private_chat::asks_if_kept(text) {
+                return self.private_chat(private_chat::Wish::IsIt);
+            }
+        }
+        if let Some(reply) = self.ask_to_leave_private(session, text) {
+            return reply;
         }
         if let Some(folder) = names::folder_named(text) {
             let same = (self.parts.apps)()
@@ -802,7 +862,14 @@ impl Assistant {
             }
         }
         if let Some(answer) = my_data::answer(text, &self.settings) {
-            return Reply::say(answer).for_anyone();
+            return Reply::say(match self.is_private() {
+                true => format!(
+                    "Nothing from this private chat is kept, and it doesn't leave this computer. \
+                     This is about everything else: {answer}"
+                ),
+                false => answer,
+            })
+            .for_anyone();
         }
         if let Some(wish) = look::understand(text) {
             return self.sight(session, wish, progress);
@@ -810,7 +877,6 @@ impl Assistant {
         if let Some(wish) = old_chats::understand(text) {
             return self.old_chats(session, wish, progress);
         }
-        let bare = unwrapped(text).map(|(bare, _)| bare);
         if let Some(wish) = chats::understand(bare.as_deref().unwrap_or(text)) {
             return self.chats(session, wish);
         }
@@ -1177,6 +1243,13 @@ impl Assistant {
             Pending::AnotherOne(lesson) => self.keep_lesson(lesson, true),
             Pending::Windows { ids, action } => self.finish_windows(&ids, action),
             Pending::Look(ask) => self.look_after_yes(session, &ask, progress),
+            Pending::LeavePrivate(then) => {
+                self.end_private();
+                // A yes to this is no part of the chat before it.
+                self.kept_request = false;
+                self.answer(session, &then, progress)
+            }
+            Pending::Write(later) => self.write_after_all(session, later),
             Pending::Job(job) => {
                 let from_now_on = job
                     .waiting()
@@ -2031,7 +2104,13 @@ impl Assistant {
 
     // -- setups ------------------------------------------------------------
 
-    fn setup(&mut self, session: &mut Session, name: &str, wish: Wish) -> Reply {
+    pub(super) fn setup(&mut self, session: &mut Session, name: &str, wish: Wish) -> Reply {
+        if matches!(wish, Wish::Is(_) | Wish::Add(_)) {
+            let ask = self.ask_to_write(session, || Later::Setup(name.into(), wish.clone()));
+            if let Some(ask) = ask {
+                return ask;
+            }
+        }
         let mut all = self.parts.setups.all();
         let known = all.contains_key(name);
         let mut missing = Vec::new();
@@ -2350,6 +2429,7 @@ impl Assistant {
             undo,
             own_code: false,
             undone: false,
+            unwritten: false,
         });
         match saved {
             Ok(()) => Reply::say(says).choice("Undo", "undo that"),
@@ -2536,9 +2616,13 @@ impl Assistant {
             return self.do_power(action);
         }
         session.pending = Some(Pending::Power(action));
+        let private = match self.is_private() {
+            true => " This private chat goes too.",
+            false => "",
+        };
         Reply::ask(
             format!(
-                "Want me to {}? Anything unsaved will be lost.",
+                "Want me to {}? Anything unsaved will be lost.{private}",
                 action.describe()
             ),
             "yes",
@@ -3597,7 +3681,14 @@ impl Assistant {
     }
 
     fn learn(&mut self, session: &mut Session, lesson: Lesson) -> Reply {
-        match lesson.care() {
+        let care = lesson.care();
+        if !matches!(care, Care::Never) {
+            let ask = self.ask_to_write(session, || Later::Learn(lesson.clone()));
+            if let Some(ask) = ask {
+                return ask;
+            }
+        }
+        match care {
             Care::Keep => {
                 if let Some((name, whose)) = self.learned.unclear(&lesson) {
                     session.pending = Some(Pending::AnotherOne(lesson));
@@ -3624,7 +3715,7 @@ impl Assistant {
         }
     }
 
-    fn keep_lesson(&mut self, lesson: Lesson, another: bool) -> Reply {
+    pub(super) fn keep_lesson(&mut self, lesson: Lesson, another: bool) -> Reply {
         let said = match &lesson {
             Lesson::CallMe(name) => format!("Nice to meet you, {name}."),
             Lesson::Brief(true) => "Short it is.".to_string(),
@@ -3676,6 +3767,7 @@ impl Assistant {
 
     /// Delete everything TalkOS keeps about the user, and start over in place.
     fn nuke(&mut self, session: &mut Session) -> Reply {
+        self.forget_private();
         self.parts.files = None;
         let parts = [Part::Chats, Part::Search, Part::Records, Part::Changes];
         let cleared = stores::clear(&parts);
@@ -4122,7 +4214,10 @@ impl Assistant {
             return Reply {
                 source: reply.source,
                 took_ms: reply.took_ms,
-                ..not_done(text)
+                ..match only_tells(text) {
+                    true => Reply::say("Good to know."),
+                    false => not_done(text),
+                }
             };
         }
         reply.text = left;
@@ -4146,6 +4241,11 @@ impl Assistant {
                  it:\n{facts}\n"
             ));
         }
+        if self.is_private() {
+            extra.push_str(
+                "This is a private chat: nothing in it is written down or remembered later.\n",
+            );
+        }
         extra.push_str(&abilities::for_prompt(text));
         if let Some(About::WithCanon(facts)) = &about {
             extra.push_str(&format!(
@@ -4161,7 +4261,7 @@ impl Assistant {
             .prompt_budget()
             .saturating_sub(tokens(&system) + tokens(&extra) + tokens(text));
         // Newest first, as far as they fit. Private turns stay home.
-        let keep_private = self.brain.mode == AiMode::Local;
+        let keep_private = self.brain.mode == AiMode::Local || self.is_private();
         let recalled = if keep_private && about.is_none() && asks_about_their_life(text) {
             self.recall_talk(text)
         } else {
@@ -4340,6 +4440,10 @@ impl Assistant {
     }
 
     pub(super) fn log(&self, level: &str, message: &str) {
+        // Even an error can repeat what was said.
+        if self.is_private() {
+            return;
+        }
         if let Some(log) = &self.parts.log {
             log.log_event(level, message);
         }
@@ -4862,6 +4966,17 @@ fn is_housekeeping(text: &str) -> bool {
         || copying::understand(text).is_some()
         || copying::newest_on_top(text).is_some()
         || matches!(understand(text), Some(Intent::NewChat))
+        || private_chat::understand(text).is_some_and(|wish| wish != private_chat::Wish::Explain)
+}
+
+/// "My cat eats at noon" asks for nothing, so there is nothing to get wrong.
+fn only_tells(text: &str) -> bool {
+    const ABOUT: [&str; 12] = [
+        "my", "our", "i", "i'm", "i've", "we", "we're", "he", "she", "they", "it", "it's",
+    ];
+    let low = text.trim().to_lowercase().replace('\u{2019}', "'");
+    let first = low.split_whitespace().next().unwrap_or_default();
+    ABOUT.contains(&first) && !low.ends_with('?') && !might_be_an_order(text)
 }
 
 /// "Add the bar", not "can you add a bar?"
@@ -5017,6 +5132,7 @@ pub(crate) fn is_built_in(text: &str) -> bool {
         || place::understand(text).is_some()
         || open_key::understand(text).is_some()
         || pieces::understand(text).is_some()
+        || private_chat::understand(text).is_some()
         || copying::understand(text).is_some()
         || copying::newest_on_top(text).is_some()
         || whereis::asked(text).is_some_and(|(_, certain)| certain)
@@ -5027,7 +5143,7 @@ pub(crate) fn is_built_in(text: &str) -> bool {
 
 /// What is asked for in "can I ask you to open Firefox", and whether it only
 /// asks if that is possible.
-fn unwrapped(text: &str) -> Option<(String, bool)> {
+pub(super) fn unwrapped(text: &str) -> Option<(String, bool)> {
     const ASKS_FOR_IT: &[&str] = &[
         "can i ask you to ",
         "could i ask you to ",

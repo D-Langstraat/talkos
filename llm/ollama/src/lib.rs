@@ -39,6 +39,8 @@ pub struct OllamaClient {
 struct Ready {
     last: Option<Instant>,
     beginnings: HashSet<String>,
+    /// The models that have been asked something.
+    used: HashSet<String>,
 }
 
 impl OllamaClient {
@@ -271,11 +273,30 @@ impl LlmClient for OllamaClient {
         }
     }
 
+    /// The server keeps the last conversation next to a loaded model, so the
+    /// next question is quicker. Only letting go of the model clears it.
+    fn forget(&self) {
+        let used = {
+            let mut ready = self.ready.lock().unwrap_or_else(|e| e.into_inner());
+            ready.beginnings.clear();
+            std::mem::take(&mut ready.used)
+        };
+        for model in used {
+            // It may be gone already, or the server is.
+            let _ = self.post("/api/generate", &json!({ "model": model, "keep_alive": 0 }));
+        }
+    }
+
     fn stream(
         &self,
         request: LlmRequest,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<LlmResponse, LlmError> {
+        self.ready
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .used
+            .insert(self.model_for(&request).to_string());
         let response = match self.written_out(&request)? {
             Some((beginning, body)) => {
                 self.read_ahead(&beginning, &body);

@@ -33,6 +33,7 @@ use talkos_core::core::keys::{self, Secret};
 use talkos_core::core::paths;
 use talkos_core::core::settings::AiMode;
 use talkos_service::client::{Client, Welcome};
+use talkos_service::off_disk::no_crash_report;
 use words::{words, Piece, Words};
 
 /// How big it is the first time. After that it is as big as it was left.
@@ -60,6 +61,8 @@ const INK: Color = Color::from_rgb8(0xec, 0xef, 0xf4);
 const FAINT: Color = Color::from_rgb8(0x93, 0x9d, 0xad);
 const ACCENT: Color = Color::from_rgb8(0x5e, 0xc8, 0xb4);
 const CLOUD: Color = Color::from_rgb8(0xf0, 0xb4, 0x5b);
+/// A chat that isn't written down.
+const PRIVATE: Color = Color::from_rgb8(0xc3, 0xa1, 0xf5);
 
 fn main() -> iced::Result {
     // A second press of the quick key closes the window that is open.
@@ -356,6 +359,7 @@ impl App {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Connected(Ok((client, welcome))) => {
+                no_crash_report(welcome.status.private);
                 self.client = Some(client);
                 self.greeting = welcome.greeting.clone();
                 self.suggestions = welcome.suggestions.clone();
@@ -445,6 +449,10 @@ impl App {
                         // Another conversation starts with an empty window.
                         if status.conversation != self.status.conversation {
                             self.past.clear();
+                        }
+                        if status.private != self.status.private {
+                            self.said.clear();
+                            no_crash_report(status.private);
                         }
                         self.status = status;
                         let mut reply = *reply;
@@ -862,9 +870,21 @@ impl App {
         } else {
             small("Paco is quiet", "talk to me")
         };
+        let sign: Element<'_, Message> = match self.status.private {
+            true => text("private").size(12).color(PRIVATE).into(),
+            false => space().into(),
+        };
+        let mark = if self.status.private { PRIVATE } else { ACCENT };
+        // A private chat says so for as long as it lasts.
+        let private = if self.status.private {
+            small("end private chat", "end the private chat")
+        } else {
+            small("private chat", "private chat")
+        };
         let strip = row![
             small("chats", "show my chats"),
             small("new chat", "new chat"),
+            private,
             small("window", "window options"),
             // The rest of the line is what to hold on to.
             mouse_area(container(space().width(Fill)).height(Fill).width(Fill))
@@ -872,12 +892,17 @@ impl App {
                 .interaction(mouse::Interaction::Grab),
             voice,
             text(mode).size(12).color(color),
+            sign,
         ]
         .height(26)
         .spacing(16)
         .align_y(iced::Center);
         let hidden = self.hidden();
-        let field = text_input(hidden.unwrap_or("Say what you want"), &self.input)
+        let usual = match self.status.private {
+            true => "Say what you want. Nothing is written down.",
+            false => "Say what you want",
+        };
+        let field = text_input(hidden.unwrap_or(usual), &self.input)
             .secure(self.is_secret(&self.input))
             .id(INPUT)
             .on_input(Message::Typed)
@@ -893,7 +918,7 @@ impl App {
                 value: INK,
                 selection: Color { a: 0.35, ..ACCENT },
             });
-        let top = row![text("›").size(26).color(ACCENT), field,]
+        let top = row![text("›").size(26).color(mark), field,]
             .spacing(12)
             .align_y(iced::Center);
 

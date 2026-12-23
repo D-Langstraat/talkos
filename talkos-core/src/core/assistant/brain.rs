@@ -82,6 +82,9 @@ pub struct Brain {
     pub cloud: Option<Arc<dyn CloudModel>>,
     pub gate: Gate,
     pub mode: AiMode,
+    /// This chat is private. The model here answers, and every question to
+    /// the cloud needs a yes of its own.
+    pub private: bool,
     share_personal: bool,
     context_tokens: u32,
     max_answer_tokens: u32,
@@ -97,6 +100,7 @@ impl Brain {
             cloud: None,
             gate,
             mode: settings.ai.mode,
+            private: false,
             share_personal: settings.cloud.share_personal_context,
             context_tokens: settings.local.context_tokens,
             max_answer_tokens: settings.ai.max_answer_tokens,
@@ -155,7 +159,12 @@ impl Brain {
         };
 
         let mut why_not_local = None;
-        if self.mode != AiMode::Cloud {
+        // In a private chat a yes was for the cloud, after this one couldn't.
+        let here_first = match self.private {
+            true => !agreed || self.cloud.is_none(),
+            false => self.mode != AiMode::Cloud,
+        };
+        if here_first {
             let here = LlmRequest {
                 model: Some(self.model_for(question.task).to_string()),
                 ..request.clone()
@@ -182,6 +191,11 @@ impl Brain {
                     .to_string()
             })));
         };
+        if self.private && !agreed {
+            let mut items = vec![Personal("what you said in this private chat".into())];
+            items.extend(question.personal.iter().cloned());
+            return Err(NoAnswer::NeedsConsent(items));
+        }
         let agreed = agreed || self.share_personal;
         match self
             .gate

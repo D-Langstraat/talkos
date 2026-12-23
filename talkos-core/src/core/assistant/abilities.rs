@@ -91,6 +91,7 @@ const ABILITIES: &[Ability] = &[
     can(CHATS, "show a whole chat", "show see chat chats conversation history earlier", "show our full chat"),
     can(CHATS, "list all chats", "list see all chat chats conversation conversations history", "show all chats"),
     can(CHATS, "start a new chat", "start new fresh chat conversation", "start a new chat"),
+    can(CHATS, "start a private chat that is never written down", "private incognito secret chat off record save saved", "private chat"),
     can(CHATS, "delete chats for good", "delete erase remove clear forget chat chats conversation history", "delete this chat"),
     can(CHATS, "copy an answer, a command or this whole chat", "copy clipboard paste answer command chat text", "copy that"),
     can(CHATS, "find what was said in earlier chats", "said talked remember told earlier chat chats last", "what did we say about the trip"),

@@ -8,6 +8,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -118,7 +119,12 @@ impl Names {
 #[derive(Clone)]
 pub struct Gate {
     ledger: PathBuf,
+    /// A private chat is going on. Shared with every copy of this gate.
+    no_words: Arc<AtomicBool>,
 }
+
+/// What the list of what went out says in place of the words.
+const NO_WORDS: &str = "(from a private chat, so the words aren't kept)";
 
 impl Default for Gate {
     fn default() -> Self {
@@ -128,7 +134,15 @@ impl Default for Gate {
 
 impl Gate {
     pub fn at(ledger: PathBuf) -> Self {
-        Self { ledger }
+        Self {
+            ledger,
+            no_words: Arc::default(),
+        }
+    }
+
+    /// From now on the list says that something went out, and not what.
+    pub fn write_no_words(&self, private: bool) {
+        self.no_words.store(private, Ordering::Relaxed);
     }
 
     /// Send a question out, if that is allowed.
@@ -209,7 +223,17 @@ impl Gate {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let line = serde_json::to_string(entry)?;
+        let line = if self.no_words.load(Ordering::Relaxed) {
+            serde_json::to_string(&Sent {
+                included: Vec::new(),
+                text: NO_WORDS.into(),
+                host: entry.host.clone(),
+                model: entry.model.clone(),
+                time_utc_ms: entry.time_utc_ms,
+            })?
+        } else {
+            serde_json::to_string(entry)?
+        };
         writeln!(options.open(&self.ledger)?, "{line}")
     }
 

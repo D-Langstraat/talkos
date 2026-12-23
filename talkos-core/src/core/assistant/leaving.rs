@@ -54,6 +54,10 @@ impl Assistant {
     /// Out of sight at once, and really gone a little later.
     pub(super) fn let_go(&mut self, id: i64) -> Reply {
         let open = self.conversation == Some(id);
+        // Behind a private chat, there is nothing left to go back to.
+        if let Some(before) = &mut self.private {
+            before.forget(&[id]);
+        }
         let mut leaving = all();
         leaving.push(Leaving {
             id,
@@ -79,7 +83,10 @@ impl Assistant {
         if let Err(e) = save(&leaving) {
             return Some(Reply::sorry(format!("I couldn't bring it back: {e}.")));
         }
-        if last.open && self.parts.memory.switch_to_conversation(last.id).is_ok() {
+        if last.open
+            && !self.is_private()
+            && self.parts.memory.switch_to_conversation(last.id).is_ok()
+        {
             self.conversation = Some(last.id);
             self.load_conversation();
             let mut reply = Reply::say("Here it is again.");

@@ -16,6 +16,7 @@ use talkos_core::core::desktop::apps;
 use talkos_core::core::exec::runner;
 use talkos_core::core::{paths, stores};
 
+use crate::off_disk::{who_is, OffDisk};
 use crate::protocol::{FromService, ToService};
 
 /// Quiet work starts after this long without a request.
@@ -30,6 +31,8 @@ const MAX_LINE: u64 = 256 * 1024;
 struct Shared {
     download: Arc<Download>,
     assistant: Mutex<Assistant>,
+    /// Holds the words of a private chat in memory.
+    off_disk: Mutex<OffDisk>,
     /// Not behind the assistant: typing goes on while it works.
     matcher: RwLock<Matcher>,
     /// Milliseconds from `started` to the last look around, plus one.
@@ -43,6 +46,11 @@ impl Shared {
     fn assistant(&self) -> MutexGuard<'_, Assistant> {
         // A panic in one request must not take the service down with it.
         self.assistant.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn keep_off_disk(&self, private: bool, who: Option<i32>) {
+        let mut off_disk = self.off_disk.lock().unwrap_or_else(|e| e.into_inner());
+        off_disk.set(private, who);
     }
 
     fn touch(&self) {
@@ -99,6 +107,7 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
     let shared = Arc::new(Shared {
         download: assistant.download(),
         assistant: Mutex::new(assistant),
+        off_disk: Mutex::default(),
         matcher: RwLock::default(),
         looked: AtomicU64::new(0),
         started: Instant::now(),
@@ -144,6 +153,7 @@ fn quiet_work(shared: &Shared) {
 }
 
 fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
+    let who = who_is(&stream);
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
     let mut session = Session::default();
@@ -166,6 +176,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 shared.look_around();
                 let mut assistant = shared.assistant();
                 assistant.look_at_the_clock();
+                shared.keep_off_disk(assistant.status().private, who);
                 send(&FromService::Hello {
                     greeting: assistant.greeting(),
                     suggestions: assistant.suggestions(),
@@ -206,6 +217,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                     _ => continue,
                 };
                 let status = assistant.status();
+                shared.keep_off_disk(status.private, who);
                 drop(assistant);
                 shared.touch();
                 send(&FromService::Status(status))?;

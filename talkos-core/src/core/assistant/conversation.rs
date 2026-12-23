@@ -167,7 +167,7 @@ impl Assistant {
         for id in ids
             .into_iter()
             .rev()
-            .filter(|id| Some(*id) != self.conversation)
+            .filter(|id| Some(*id) != self.conversation && !self.waits_behind_private(*id))
         {
             let Ok(messages) = self.parts.memory.load_conversation_messages(id) else {
                 continue;

@@ -838,6 +838,28 @@ impl OsCanon {
         );
 
         self.add_how(
+            "what is a private chat",
+            "A chat that is never written down: not in your chats, not in search, not in \
+             what I know about you, not in my logs. It is only in memory, and gone when \
+             you end it, log out or restart. \"Private chat\" starts one. Files and \
+             settings changed in it stay changed, and other programs keep records of \
+             their own, like a browser's history.",
+            "private incognito secret chat record off trace history unsaved",
+            &[
+                (
+                    "talkos-core/src/core/assistant/private_chat.rs",
+                    "fn go_private",
+                ),
+                (
+                    "talkos-core/src/core/exec/journal.rs",
+                    "pub fn write_nothing",
+                ),
+                ("talkos-core/src/core/undo.rs", "pub fn write_nothing"),
+                ("talkos-service/src/off_disk.rs", "memory.swap.max"),
+            ],
+        );
+
+        self.add_how(
             "where is my data stored",
             "All I keep is in one folder, ~/.local/share/talkos: {stores}. Settings are \
              in ~/.config/talkos/config.toml. \"What do you store\" shows the sizes.",

@@ -11,6 +11,7 @@ use chrono::{DateTime, Datelike, Days, Duration, Local, NaiveTime, TimeZone, Tim
 use serde::{Deserialize, Serialize};
 
 use super::engine::{Assistant, Pending, Session};
+use super::private_chat::Later;
 use super::reply::Reply;
 use crate::core::exec::plan::quote;
 use crate::core::paths;
@@ -581,6 +582,9 @@ impl Draft {
 
 impl Assistant {
     pub(super) fn schedule(&mut self, session: &mut Session, mut draft: Draft) -> Reply {
+        if let Some(ask) = self.ask_to_write(session, || Later::Plan(draft.clone())) {
+            return ask;
+        }
         // "do this at 8am" is about what was asked just before.
         let low = draft.request.to_lowercase();
         if [

@@ -2,6 +2,7 @@
 //! talk to it.
 
 pub mod client;
+pub mod off_disk;
 pub mod protocol;
 pub mod server;
 pub mod setup;

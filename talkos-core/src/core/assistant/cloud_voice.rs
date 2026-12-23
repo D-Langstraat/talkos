@@ -140,6 +140,10 @@ pub fn key_wish(text: &str) -> Option<KeyWish> {
 impl Assistant {
     /// The cloud voice, when it is on and there is a key.
     pub(super) fn cloud_voice(&self) -> Option<CloudVoice> {
+        // The words of a private chat stay on this computer.
+        if self.is_private() {
+            return None;
+        }
         let voice = &self.settings.voice;
         let key = voice.cloud.then(keys::cloud_key).flatten()?;
         Some(self.voice_with(key))

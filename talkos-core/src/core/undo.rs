@@ -10,6 +10,7 @@
 //! what was there before.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -71,12 +72,17 @@ pub struct Change {
     pub own_code: bool,
     #[serde(default)]
     pub undone: bool,
+    /// From a private chat, so it is never written to the file.
+    #[serde(skip)]
+    pub unwritten: bool,
 }
 
 /// What was changed so far, newest last.
 #[derive(Debug, Clone)]
 pub struct UndoLog {
     path: PathBuf,
+    /// During a private chat, changes are only here.
+    unwritten: Option<Arc<Mutex<Vec<Change>>>>,
 }
 
 /// Older changes than this many are let go.
@@ -84,17 +90,47 @@ const KEPT: usize = 200;
 
 impl UndoLog {
     pub fn at(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            unwritten: None,
+        }
+    }
+
+    /// Keep new changes in memory only, or stop that and forget them. Returns
+    /// whether that took away an undo.
+    pub fn write_nothing(&mut self, private: bool) -> bool {
+        let lost = self.only_in_memory().iter().any(|change| !change.undone);
+        self.unwritten = private.then(Arc::default);
+        lost
+    }
+
+    fn only_in_memory(&self) -> Vec<Change> {
+        self.unwritten.as_ref().map_or_else(Vec::new, |changes| {
+            changes.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        })
     }
 
     pub fn all(&self) -> Vec<Change> {
+        let mut all = self.written();
+        all.extend(self.only_in_memory());
+        all
+    }
+
+    fn written(&self) -> Vec<Change> {
         std::fs::read_to_string(&self.path)
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default()
     }
 
-    pub fn save(&self, mut all: Vec<Change>) -> Result<(), String> {
+    pub fn save(&self, all: Vec<Change>) -> Result<(), String> {
+        let (private, mut all): (Vec<_>, Vec<_>) = all.into_iter().partition(|c| c.unwritten);
+        if let Some(unwritten) = &self.unwritten {
+            *unwritten.lock().unwrap_or_else(|e| e.into_inner()) = private;
+            if all == self.written() {
+                return Ok(());
+            }
+        }
         let extra = all.len().saturating_sub(KEPT);
         all.drain(..extra);
         let text = serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?;
@@ -121,7 +157,8 @@ impl UndoLog {
         Ok(())
     }
 
-    pub fn add(&self, change: Change) -> Result<(), String> {
+    pub fn add(&self, mut change: Change) -> Result<(), String> {
+        change.unwritten = self.unwritten.is_some();
         let mut all = self.all();
         all.push(change);
         self.save(all)

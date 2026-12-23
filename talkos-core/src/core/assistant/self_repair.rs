@@ -417,6 +417,13 @@ impl Assistant {
         request: &str,
         progress: OnProgress,
     ) -> Reply {
+        if self.is_private() {
+            return Reply::sorry(
+                "I write down every change to my own code, so that isn't for a private chat. End \
+                 this one first.",
+            )
+            .choice("End it", "end the private chat");
+        }
         progress(Progress::Doing("Reading my own code".into()));
         if let Err(e) = self.workshop() {
             return Reply::sorry(format!("I can't work on myself here: {e}."));
@@ -524,6 +531,7 @@ impl Assistant {
                     undo: Vec::new(),
                     own_code: true,
                     undone: false,
+                    unwritten: false,
                 });
                 if let Err(e) = saved {
                     self.log("WARN", &format!("change not written down: {e}"));

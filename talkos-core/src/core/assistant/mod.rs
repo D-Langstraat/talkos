@@ -30,6 +30,7 @@ mod old_chats;
 mod open_key;
 mod pieces;
 mod place;
+mod private_chat;
 pub mod recipes;
 pub mod reply;
 pub mod said_at;

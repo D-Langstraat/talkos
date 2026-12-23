@@ -51,6 +51,7 @@ For a goal that takes several steps, `work.rs` lets the model propose one comman
 | The keys: Super and Super+Tab | `open_key.rs` and the desktop extension |
 | Several asks in one sentence | `asks.rs` |
 | Orders that weren't done, claims that aren't true | `claims.rs` |
+| Private chats, which are never written down | `private_chat.rs`, and `talkos-service/src/off_disk.rs` for swap and crash reports |
 | Copying answers and chats | `copying.rs`, selecting text in `talkos-overlay/src/words.rs` |
 | Deleting a chat with a few seconds to undo | `leaving.rs` |
 | What TalkOS keeps: how long, where, who sees it, each with its own answer | `my_data.rs` |

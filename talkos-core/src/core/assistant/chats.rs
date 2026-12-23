@@ -423,6 +423,9 @@ impl Assistant {
 
     /// All of the chat that is going on.
     pub(super) fn this_chat(&self) -> Vec<Said> {
+        if self.is_private() {
+            return self.so_far(usize::MAX);
+        }
         let mut messages = self
             .conversation
             .map(|id| self.messages(id))
@@ -435,6 +438,11 @@ impl Assistant {
 
     /// Everything that was said, in order.
     fn show_chat(&mut self, which: &Which) -> Reply {
+        if self.is_private() && *which == Which::This {
+            let mut reply = Reply::say("This is all of it.");
+            reply.talk = Some(self.this_chat());
+            return reply.choice("End it", "end the private chat");
+        }
         let found = match which {
             Which::About(_) | Which::Id(_) => match self.which_chats(which) {
                 Ok(found) if found.len() > 1 => return self.pick_one(found, "Which one?"),
@@ -596,7 +604,9 @@ impl Assistant {
         stores::scrub_said(&said).map_err(|e| e.to_string())?;
         self.parts.undo.forget_words(&said)?;
         self.brain.forget_answers();
-        if self.conversation.is_none_or(|id| doomed.ids.contains(&id)) {
+        if let Some(before) = &mut self.private {
+            before.forget(&doomed.ids);
+        } else if self.conversation.is_none_or(|id| doomed.ids.contains(&id)) {
             self.turns.clear();
             self.conversation = self
                 .parts

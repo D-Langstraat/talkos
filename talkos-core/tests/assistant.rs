@@ -594,7 +594,7 @@ fn the_cloud_gets_nothing_personal_without_a_yes() {
 
     // What was read from the diary is not dragged into the next question.
     s.say("tell me something nice");
-    assert!(!s.cloud.got.lock().unwrap()[2].contains("private"));
+    assert!(!s.cloud.got.lock().unwrap()[2].contains("very private line"));
 }
 
 #[test]
@@ -2281,4 +2281,197 @@ fn a_key_that_fails_says_why_and_isnt_kept() {
         std::env::remove_var("TALKOS_TEST_VOICE");
         drop(s);
     }
+}
+
+/// Files anywhere below here that hold these words, whatever the case.
+fn files_with(folder: &Path, words: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for path in std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+    {
+        if path.is_dir() {
+            found.extend(files_with(&path, words));
+        } else if String::from_utf8_lossy(&std::fs::read(&path).unwrap_or_default())
+            .to_lowercase()
+            .contains(words)
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// Everything that usually leaves a trace somewhere, with a word nobody else
+/// uses in all of it.
+const WITH_A_QUOKKA: &[&str] = &[
+    "tell me something about my quokka",
+    "my sister Quokka lives in Quokkaville",
+    "no",
+    "remember that the quokka eats at noon",
+    "no",
+    "remind me to feed the quokka tomorrow at 8am",
+    "no",
+    "for quokka i need firefox and spotify",
+    "no",
+    "search my chats for quokka",
+    "find quokka",
+    "run cat quokka.txt",
+    "what went wrong?",
+    "open quokka",
+    "what does quokka mean",
+    "change the quokka to blue",
+    "copy that",
+    "how do i quokka",
+];
+
+#[test]
+fn a_private_chat_leaves_no_trace() {
+    let mut s = setup(&["Sounds good."]);
+    s.assistant.with_a_log();
+    let all = s._dir.path().to_path_buf();
+    s.say("my dog is called Biscuit");
+    s.say("I had soup today");
+    let before = s.assistant.status().conversation;
+
+    let reply = s.say("private chat");
+    assert!(reply.text.contains("write nothing down"), "{}", reply.text);
+    let status = s.assistant.status();
+    assert!(status.private);
+    assert_eq!(status.conversation, None);
+    *s.model.answers.lock().unwrap() = vec!["The quokka is fine.".into(); 60];
+    // It starts empty, and still knows what it knew.
+    assert!(s
+        .assistant
+        .so_far(99)
+        .iter()
+        .all(|said| said.asked.is_empty()));
+    assert!(s.say("what is my dog called?").text.contains("Biscuit"));
+    for ask in WITH_A_QUOKKA {
+        s.say(ask);
+        while s.assistant.quiet_work() {}
+        assert_eq!(files_with(&all, "quokka"), Vec::<PathBuf>::new(), "{ask}");
+    }
+    // While it lasts it is a chat like any other.
+    assert!(s.assistant.so_far(99).len() > 10);
+    assert!(s
+        .say("show me this chat")
+        .talk
+        .is_some_and(|talk| talk.iter().any(|said| said.asked.contains("quokka"))));
+
+    for ask in ["do you save this chat?", "how long do you keep my chats?"] {
+        let reply = s.say(ask);
+        assert!(reply.text.contains("private"), "{ask}: {}", reply.text);
+    }
+    // It only goes with a yes when that isn't what was asked.
+    let reply = s.say("new chat");
+    assert!(reply.asks && reply.text.contains("gone"), "{}", reply.text);
+    s.say("no");
+    assert!(s.assistant.status().private);
+
+    let reply = s.say("end the private chat");
+    assert!(reply.text.contains("gone"), "{}", reply.text);
+    assert!(!s.assistant.status().private);
+    assert_eq!(s.assistant.status().conversation, before);
+    assert!(reply
+        .talk
+        .is_some_and(|talk| talk.iter().any(|said| said.asked.contains("soup"))));
+    assert!(!s
+        .say("what did i say about the quokka?")
+        .text
+        .contains("noon"));
+    let traces = files_with(&all, "quokka");
+    // That last question itself is in the usual chat again.
+    assert!(
+        traces.iter().all(|p| {
+            let name = p.to_string_lossy();
+            name.contains("memory.db") || name.contains("logs") || name.contains("semantic_index")
+        }),
+        "{traces:?}"
+    );
+}
+
+/// The same without a private chat, so the test above can be believed.
+#[test]
+fn the_usual_chat_is_written_down() {
+    let answers = vec!["The quokka is fine."; 60];
+    let mut s = setup(&answers);
+    s.assistant.with_a_log();
+    for ask in WITH_A_QUOKKA {
+        s.say(ask);
+    }
+    let traces = files_with(s._dir.path(), "quokka");
+    let written = |name: &str| traces.iter().any(|p| p.to_string_lossy().contains(name));
+    for place in ["memory.db", "runtime", "exec.jsonl"] {
+        assert!(written(place), "{place} isn't in {traces:?}");
+    }
+}
+
+#[test]
+fn a_private_chat_ends_when_talkos_stops() {
+    let mut s = setup(&["The quokka is fine."]);
+    s.say("private chat");
+    s.say("tell me something about my quokka");
+    s.restart();
+    assert!(!s.assistant.status().private);
+    assert_eq!(files_with(s._dir.path(), "quokka"), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_private_chat_writes_only_after_a_yes_and_forgets_its_undo() {
+    let mut s = setup(&[]);
+    s.say("private chat");
+    let reply = s.say("remember that my locker is number 12");
+    assert!(
+        reply.asks && reply.text.contains("private"),
+        "{}",
+        reply.text
+    );
+    s.say("yes");
+    s.say("remember that my bike is green");
+    s.say("no");
+    let reply = s.say("make a folder called Trips");
+    assert!(reply.ok, "{}", reply.text);
+    assert!(!s._dir.path().join("home/undo.json").exists());
+    let reply = s.say("undo that");
+    assert!(reply.ok, "{}", reply.text);
+    s.say("make a folder called Boats");
+    let reply = s.say("end it");
+    assert!(reply.text.contains("can't undo"), "{}", reply.text);
+    assert!(s.say("what is my locker number?").text.contains("12"));
+    assert!(!s.say("what color is my bike?").text.contains("green"));
+    assert!(s.say("undo that").text.contains("nothing"));
+}
+
+#[test]
+fn a_private_chat_asks_before_the_cloud_and_keeps_no_words_of_it() {
+    let mut s = setup(&["Here is a poem."]);
+    s.say("use the cloud");
+    let reply = s.say("private chat");
+    assert!(
+        reply.text.contains("before anything goes to the cloud"),
+        "{}",
+        reply.text
+    );
+    // The model here answers, although the cloud is on.
+    s.say("write a poem about a quokka");
+    assert!(s.cloud.got.lock().unwrap().is_empty());
+    // It has nothing more to say, so the cloud is the next best, with a yes.
+    let reply = s.say("write a story about a quokka");
+    assert!(
+        reply.asks && reply.text.contains("private chat"),
+        "{}",
+        reply.text
+    );
+    assert!(s.cloud.got.lock().unwrap().is_empty());
+    s.say("yes");
+    assert_eq!(s.cloud.got.lock().unwrap().len(), 1);
+    assert_eq!(files_with(s._dir.path(), "quokka"), Vec::<PathBuf>::new());
+    let traces = files_with(s._dir.path(), "from a private chat");
+    assert!(
+        traces.iter().any(|p| p.ends_with("logs/cloud.jsonl")),
+        "{traces:?}"
+    );
 }
