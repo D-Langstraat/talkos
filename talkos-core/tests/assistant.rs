@@ -12,6 +12,7 @@ use std::time::Duration;
 use talkos_core::core::ai_router::{LlmClient, LlmError, LlmRequest, LlmResponse};
 use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::gate::{CloudModel, Gate, Permit};
+use talkos_core::core::assistant::schedule::Schedules;
 use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::{Assistant, Parts, Reply, Session};
 use talkos_core::core::desktop::apps::App;
@@ -231,6 +232,7 @@ fn start(
         journal: Journal::default(),
         undo: UndoLog::at(home.join("undo.json")),
         setups: Setups::at(home.join("setups.json")),
+        schedules: Schedules::at(home.join("schedules.json")),
         gate: Gate::default(),
         files: FileIndex::open_default().ok(),
         embedder: None,
@@ -1141,4 +1143,56 @@ fn many_folders_from_one_sentence() {
     assert!(reply.text.starts_with("6 folders"), "{}", reply.text);
     let reply = s.say("1");
     assert!(reply.asks && reply.details.unwrap().contains("Letters"));
+}
+
+#[test]
+fn does_things_at_a_set_time() {
+    let mut s = setup(&[]);
+    s.say("my work apps are firefox");
+    // Work and every day: one short question.
+    let reply = s.say("open my work apps every day at 8 am");
+    assert!(
+        reply.asks && reply.text.contains("Monday to Friday"),
+        "{reply:?}"
+    );
+    let reply = s.say("1");
+    assert!(
+        reply.text.contains("Monday to Friday at 8:00 AM"),
+        "{}",
+        reply.text
+    );
+    assert!(s
+        .say("what's planned?")
+        .details
+        .unwrap()
+        .contains("work apps"));
+
+    // Eight days on, it has been time for that. Once, however late.
+    let before = s.pretended().len();
+    let soon = chrono::Local::now() + chrono::Duration::days(8);
+    assert_eq!(s.assistant.do_what_is_due(chrono::Local::now()), 0);
+    assert_eq!(s.assistant.do_what_is_due(soon), 1);
+    assert_eq!(s.assistant.do_what_is_due(soon), 0);
+    assert!(s.pretended()[before..]
+        .iter()
+        .any(|c| c.starts_with("notify-send")));
+
+    // Undo right after takes the plan away again.
+    s.say("remind me in 10 minutes to check the oven");
+    assert!(s.say("undo that").text.starts_with("Cancelled"));
+    s.say("cancel all my reminders");
+    assert!(s.say("what's planned").text.starts_with("Nothing"));
+
+    // Nobody can say yes at three in the morning.
+    let reply = s.say("delete my downloads at 3 am");
+    assert!(!reply.ok && reply.text.contains("your yes"), "{reply:?}");
+    let reply = s.say(&reply.choices[0].say.clone());
+    assert!(reply.text.contains("at 3:00 AM"), "{}", reply.text);
+    let reply = s.say("i want night light on every evening at 8");
+    assert!(
+        reply.text.contains("every day at 8:00 PM"),
+        "{}",
+        reply.text
+    );
+    assert_eq!(s.questions_to_the_model(), 0);
 }

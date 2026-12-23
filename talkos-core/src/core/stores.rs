@@ -68,6 +68,11 @@ pub const STORES: &[Store] = &[
         part: Part::Chats,
     },
     Store {
+        name: "schedules.json",
+        holds: "what to do at a set time, and your reminders",
+        part: Part::Chats,
+    },
+    Store {
         name: "undo.json",
         holds: "what I changed for you, and how to put it back",
         part: Part::Changes,

@@ -13,6 +13,7 @@ pub mod make;
 pub mod matches;
 pub mod recipes;
 pub mod reply;
+pub mod schedule;
 pub mod self_repair;
 pub mod setups;
 pub mod speech;

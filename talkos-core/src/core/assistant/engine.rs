@@ -23,6 +23,7 @@ use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::learned::{Care, KeptAs, Learned, Lesson};
 use super::make::{self, Making, NewPaper, Tree};
 use super::reply::{Progress, Reply};
+use super::schedule::{self, Schedules};
 use super::setups::{self, Item, Setups, Thing, Wish};
 use super::speech::{self, Speaker};
 use super::teach;
@@ -85,6 +86,8 @@ pub struct Parts {
     pub undo: UndoLog,
     /// What opens together.
     pub setups: Setups,
+    /// What happens at a set time.
+    pub schedules: Schedules,
     pub gate: Gate,
     pub files: Option<FileIndex>,
     pub embedder: Option<Arc<dyn Embedder>>,
@@ -102,6 +105,8 @@ pub struct Session {
     pub(super) pending: Option<Pending>,
     /// What picking a number means.
     choices: Vec<String>,
+    /// The plan made just now, for "undo that".
+    pub(super) just_planned: Option<u32>,
     /// What "explain 2" refers to.
     pub(super) results: Vec<Evidence>,
 }
@@ -139,6 +144,8 @@ pub(super) enum Pending {
     Name(NewPaper),
     /// A new document in a folder that would have to be made.
     PaperIn(NewPaper, PathBuf),
+    /// Something for later, with one thing left to ask.
+    When(schedule::Draft),
     /// Folders to make, once there is a place for them.
     Tree(Tree),
     /// Windows to close, or an app to stop by force.
@@ -338,6 +345,14 @@ impl Assistant {
                         return self.setup(session, &name, Wish::Is(setups::split_list(text)));
                     }
                 }
+                None if matches!(pending, Pending::When(_)) => {
+                    let said = pick(text, &session.choices).unwrap_or_else(|| text.to_string());
+                    if let Pending::When(draft) = pending {
+                        if let Some(reply) = self.answer_when(session, draft, &said) {
+                            return reply;
+                        }
+                    }
+                }
                 // The next thing said is the name, or the place.
                 None if matches!(pending, Pending::Name(_) | Pending::Tree(_))
                     && text.split_whitespace().count() <= 8 =>
@@ -369,11 +384,23 @@ impl Assistant {
                 return self.setup(session, &name, wish);
             }
         }
+        match schedule::about_plans(text) {
+            Some(schedule::Asks::Show) => return self.show_plans(),
+            Some(schedule::Asks::Cancel(which)) => return self.cancel_plans(&which),
+            None => {}
+        }
+        let planned = session.just_planned.take();
+        if let Some(draft) = schedule::understand(text) {
+            return self.schedule(session, draft);
+        }
         let this_year = chrono::Datelike::year(&chrono::Local::now());
         if let Some(wish) = make::understand(text, this_year) {
             return self.make(session, wish);
         }
         let intent = understand(text);
+        if let (Some(id), Some(Intent::PutBack(PutBack::Last))) = (planned, &intent) {
+            return self.cancel_plans(&schedule::Which::Number(id));
+        }
         // Something they told me beats a search: "where did I put the spare
         // key". Asking for the chats themselves is another matter.
         if !matches!(intent, Some(Intent::SearchChats(_))) {
@@ -599,7 +626,8 @@ impl Assistant {
                 let name = wanted.name.clone().unwrap_or_default();
                 self.put_paper(&wanted, &name, &folder)
             }
-            // A yes is no name and no place.
+            // A yes is no name, no place and no time.
+            Pending::When(draft) => self.schedule(session, draft),
             Pending::Name(wanted) => self.make_paper(session, wanted),
             Pending::Tree(tree) => self.make(session, Making::Tree(tree)),
             Pending::Setup(name) => {

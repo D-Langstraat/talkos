@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use talkos_core::core::assistant::gate::{CloudModel, Gate};
+use talkos_core::core::assistant::schedule::Schedules;
+
 use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::{Assistant, Parts};
 use talkos_core::core::capture::RuntimeLogCapture;
@@ -71,6 +73,7 @@ pub fn assistant() -> Result<Assistant, String> {
         journal: Journal::default(),
         undo: UndoLog::at(stores::at("undo.json")),
         setups: Setups::at(stores::at("setups.json")),
+        schedules: Schedules::at(stores::at("schedules.json")),
         gate: Gate::default(),
         files: FileIndex::open_default().ok(),
         embedder,

@@ -102,6 +102,11 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
     shared.look_around();
     let quiet = Arc::clone(&shared);
     std::thread::spawn(move || quiet_work(&quiet));
+    let clock = Arc::clone(&shared);
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(5));
+        clock.assistant().do_what_is_due_now();
+    });
     for stream in listener.incoming().flatten() {
         let shared = Arc::clone(&shared);
         std::thread::spawn(move || {

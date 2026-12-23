@@ -406,7 +406,9 @@ fn read_windows(text: &str) -> Vec<Window> {
         }
     }
     words
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter_map(|four| {
             Some(Window {
                 id: four[0].strip_prefix('#')?.parse().ok()?,
