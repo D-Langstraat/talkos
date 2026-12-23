@@ -264,6 +264,7 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
             out.sudo = true;
             out.unsure("it switches to another user");
         }
+        "command" if texts.iter().any(|t| matches!(*t, "-v" | "-V")) => {}
         "command" | "builtin" | "time" | "nice" | "ionice" | "stdbuf" | "setsid" | "nohup" => {
             if name == "nohup" || name == "setsid" {
                 out.add(Risk::Modify, "it keeps running in the background");
@@ -437,6 +438,77 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
         {
             out.add(Risk::Modify, "it changes the system clock")
         }
+        "hostnamectl" | "timedatectl" | "localectl" | "resolvectl"
+            if texts.iter().all(|t| {
+                t.starts_with('-')
+                    || matches!(*t, "status" | "show" | "statistics" | "query")
+                    || t.starts_with("list-")
+            }) => {}
+        "nmcli"
+            if !texts.iter().any(|t| {
+                matches!(
+                    *t,
+                    "up" | "down"
+                        | "add"
+                        | "modify"
+                        | "edit"
+                        | "delete"
+                        | "connect"
+                        | "disconnect"
+                        | "on"
+                        | "off"
+                        | "set"
+                        | "reapply"
+                        | "import"
+                        | "clone"
+                        | "load"
+                        | "reload"
+                        | "rescan"
+                        | "hotspot"
+                        | "hostname"
+                        | "agent"
+                )
+            }) => {}
+        "apt-mark" if texts.first().is_some_and(|t| t.starts_with("show")) => {}
+        "ufw" if texts.first() == Some(&"status") => {}
+        "gnome-extensions" | "ollama"
+            if matches!(texts.first(), Some(&("list" | "info" | "show" | "ps"))) => {}
+        "xdg-settings" if matches!(texts.first(), Some(&("get" | "check" | "--list"))) => {}
+        "xdg-mime" if texts.first() == Some(&"query") => {}
+        "update-alternatives"
+            if matches!(
+                texts.first(),
+                Some(&("--display" | "--list" | "--query" | "--get-selections"))
+            ) => {}
+        "xrandr" | "mount" | "swapon"
+            if texts
+                .iter()
+                .all(|t| matches!(*t, "--show" | "--query" | "-q" | "-l")) => {}
+        "sysctl"
+            if !texts.iter().any(|t| {
+                t.contains('=')
+                    || short_flag(t, 'w')
+                    || short_flag(t, 'p')
+                    || matches!(*t, "--write" | "--load" | "--system")
+            }) => {}
+        "dmesg"
+            if !texts.iter().any(|t| {
+                short_flag(t, 'c')
+                    || short_flag(t, 'C')
+                    || short_flag(t, 'D')
+                    || short_flag(t, 'E')
+                    || short_flag(t, 'n')
+                    || t.starts_with("--clear")
+                    || t.starts_with("--read-clear")
+                    || t.starts_with("--console")
+            }) => {}
+        "upower"
+            if texts.iter().all(|t| {
+                t.starts_with("-e")
+                    || t.starts_with("-d")
+                    || t.starts_with("-i")
+                    || t.starts_with('/')
+            }) => {}
         "hostname" if !texts.iter().all(|t| t.starts_with('-')) => {
             out.add(Risk::Modify, "it renames this computer")
         }
@@ -528,6 +600,7 @@ const READ_ONLY: &[&str] = &[
     "echo",
     "egrep",
     "expr",
+    "dpkg-query",
     "false",
     "fgrep",
     "file",
@@ -540,6 +613,16 @@ const READ_ONLY: &[&str] = &[
     "hostname",
     "id",
     "ip",
+    "findmnt",
+    "fc-list",
+    "getconf",
+    "last",
+    "lastlog",
+    "lsb_release",
+    "lshw",
+    "netstat",
+    "sensors",
+    "systemd-analyze",
     "join",
     "journalctl",
     "locale",

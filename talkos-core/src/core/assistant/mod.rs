@@ -15,6 +15,7 @@ mod icons;
 pub mod intent;
 pub mod learned;
 pub mod look;
+mod machine;
 pub mod make;
 pub mod matches;
 pub mod old_chats;

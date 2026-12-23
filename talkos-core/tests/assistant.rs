@@ -1724,14 +1724,14 @@ fn plain_words_for_the_home_folder() {
 #[test]
 fn questions_about_this_computer_are_looked_up() {
     let mut s = setup(&[
-        r#"{"about":"You installed it in 2024.","command":"","finished":true}"#,
+        r#"{"about":"It is in Downloads.","command":"","finished":true}"#,
         r#"{"about":"Looks.","command":"mkdir Documents/x","finished":false}"#,
         r#"{"about":"Looks.","command":"ls Documents","finished":false}"#,
-        r#"{"about":"On March 3.","command":"","finished":true}"#,
+        r#"{"about":"In Documents.","command":"","finished":true}"#,
     ]);
-    let reply = s.say("when did i install this os?");
+    let reply = s.say("what directory is my bike map in?");
     // Not without looking, and nothing changes for a question.
-    assert_eq!(reply.text, "On March 3.");
+    assert_eq!(reply.text, "In Documents.");
     assert!(s.pretended().iter().all(|c| !c.contains("mkdir")));
     assert!(reply.evidence.is_empty());
 }
