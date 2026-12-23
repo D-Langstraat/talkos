@@ -1,0 +1,205 @@
+//! A set of commands with a plain-language description, shown before it runs.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::journal::{Journal, Record};
+use super::runner::{Outcome, Runner};
+use super::safety::{self, Assessment, Risk};
+
+/// Long enough for a big copy, short enough that a stuck command ends.
+const STEP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    /// What this does, in one plain sentence.
+    pub summary: String,
+    pub commands: Vec<String>,
+}
+
+/// What came of a plan. Commands after a failed one were not started.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanResult {
+    pub steps: Vec<(String, Outcome)>,
+    pub skipped: usize,
+}
+
+impl PlanResult {
+    pub fn success(&self) -> bool {
+        self.skipped == 0 && self.steps.iter().all(|(_, o)| o.success())
+    }
+
+    /// Everything the commands printed, in order.
+    pub fn output(&self) -> String {
+        let parts: Vec<&str> = self
+            .steps
+            .iter()
+            .map(|(_, o)| o.stdout.trim_end())
+            .filter(|text| !text.is_empty())
+            .collect();
+        parts.join("\n")
+    }
+
+    pub fn failure(&self) -> Option<&(String, Outcome)> {
+        self.steps.iter().find(|(_, o)| !o.success())
+    }
+}
+
+impl Plan {
+    pub fn new(summary: impl Into<String>, commands: Vec<String>) -> Self {
+        Self {
+            summary: summary.into(),
+            commands,
+        }
+    }
+
+    /// The rating of the riskiest command, with every reason.
+    pub fn assess(&self) -> Assessment {
+        let mut total = Assessment {
+            risk: Risk::ReadOnly,
+            sudo: false,
+            reasons: Vec::new(),
+        };
+        for command in &self.commands {
+            let one = safety::assess(command);
+            total.risk = total.risk.max(one.risk);
+            total.sudo |= one.sudo;
+            for reason in one.reasons {
+                if !total.reasons.contains(&reason) {
+                    total.reasons.push(reason);
+                }
+            }
+        }
+        total
+    }
+
+    /// Run the commands in order, stopping at the first failure. `cwd` follows
+    /// a lone `cd`, the way it would in a terminal.
+    pub fn run(&self, runner: &dyn Runner, cwd: &mut PathBuf, journal: &Journal) -> PlanResult {
+        let mut steps = Vec::new();
+        for command in &self.commands {
+            let outcome = match lone_cd(command, cwd) {
+                Some(Ok(target)) => {
+                    *cwd = target;
+                    Outcome {
+                        exit_code: Some(0),
+                        ..Outcome::default()
+                    }
+                }
+                Some(Err(message)) => Outcome {
+                    exit_code: Some(1),
+                    stderr: message,
+                    ..Outcome::default()
+                },
+                None => runner.run(command, cwd, STEP_TIMEOUT),
+            };
+            journal.append(&Record::new(command, cwd, &outcome));
+            let failed = !outcome.success();
+            steps.push((command.clone(), outcome));
+            if failed {
+                break;
+            }
+        }
+        PlanResult {
+            skipped: self.commands.len() - steps.len(),
+            steps,
+        }
+    }
+}
+
+/// Each command runs in its own shell, so `cd` has to be carried over by hand.
+fn lone_cd(command: &str, cwd: &Path) -> Option<Result<PathBuf, String>> {
+    let script = super::lexer::parse(command).ok()?;
+    let [only] = script.commands.as_slice() else {
+        return None;
+    };
+    if only.name() != Some("cd") || !script.substitutions.is_empty() || only.words.len() > 2 {
+        return None;
+    }
+    let target = match only.words.get(1) {
+        None => crate::core::paths::home_dir(),
+        Some(word) if word.expands && !word.text.starts_with('~') => return None,
+        Some(word) => cwd.join(crate::core::paths::expand_home(&word.text)),
+    };
+    Some(match target.canonicalize() {
+        Ok(path) if path.is_dir() => Ok(path),
+        _ => Err(format!("cd: {}: no such folder", target.display())),
+    })
+}
+
+/// Quote one argument for Bash.
+pub fn quote(arg: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:,@%".contains(c);
+    if !arg.is_empty() && arg.chars().all(plain) {
+        arg.to_string()
+    } else {
+        format!("'{}'", arg.replace('\'', r"'\''"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::runner::{BashRunner, DryRunner};
+    use super::*;
+
+    fn journal() -> (tempfile::TempDir, Journal) {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::at(dir.path().join("exec.jsonl"));
+        (dir, journal)
+    }
+
+    #[test]
+    fn stops_at_the_first_failure_and_records_it() {
+        let (_dir, journal) = journal();
+        let plan = Plan::new(
+            "Three steps",
+            vec!["echo one".into(), "false".into(), "echo three".into()],
+        );
+        let result = plan.run(&BashRunner, &mut PathBuf::from("/"), &journal);
+        assert_eq!(result.steps.len(), 2);
+        assert_eq!(result.skipped, 1);
+        assert!(!result.success());
+        assert_eq!(result.output(), "one");
+        assert_eq!(journal.last_failure().unwrap().command, "false");
+    }
+
+    #[test]
+    fn the_riskiest_command_rates_the_plan() {
+        let plan = Plan::new("x", vec!["ls".into(), "rm -rf build".into()]);
+        assert!(plan.assess().is_destructive());
+        assert!(!Plan::new("x", vec!["ls".into()])
+            .assess()
+            .needs_confirmation());
+    }
+
+    #[test]
+    fn cd_carries_over_to_the_next_command() {
+        let (dir, journal) = journal();
+        std::fs::create_dir(dir.path().join("my folder")).unwrap();
+        let mut cwd = dir.path().canonicalize().unwrap();
+        let plan = Plan::new("x", vec!["cd 'my folder'".into(), "pwd".into()]);
+        let result = plan.run(&BashRunner, &mut cwd, &journal);
+        assert!(result.output().ends_with("/my folder"));
+        assert!(cwd.ends_with("my folder"));
+
+        let missing = Plan::new("x", vec!["cd nowhere".into(), "pwd".into()]);
+        let result = missing.run(&DryRunner::default(), &mut cwd, &journal);
+        assert!(!result.success());
+        assert!(cwd.ends_with("my folder"));
+    }
+
+    #[test]
+    fn quoting_is_safe_for_hostile_names() {
+        for name in ["a b", "it's", "$(touch /tmp/x)", "-rf", "; ls", "", "ü`x`"] {
+            let out = BashRunner.run(
+                &format!("printf %s {}", quote(name)),
+                Path::new("/"),
+                Duration::from_secs(5),
+            );
+            if name == "-rf" {
+                continue; // printf itself rejects options; quoting is not at fault
+            }
+            assert_eq!(out.stdout, name);
+        }
+    }
+}

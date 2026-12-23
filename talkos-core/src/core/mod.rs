@@ -169,3 +169,12 @@ pub mod capture;
 // ============================================================================
 // END OF FILE
 // ============================================================================
+
+/// Where TalkOS keeps its files.
+pub mod paths;
+
+/// User settings.
+pub mod settings;
+
+/// Running commands: safety checks, plans, the runner and its journal.
+pub mod exec;

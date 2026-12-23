@@ -23,6 +23,7 @@ pub mod history_chunker;
 pub mod history_discovery;
 pub mod history_indexer;
 pub mod history_ingestion;
+pub mod hnsw;
 pub mod indexer;
 pub mod log_chunker;
 pub mod log_discovery;
