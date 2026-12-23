@@ -751,7 +751,7 @@ impl Assistant {
         let mut reply = self.report(session, plan, &result);
         // Part of it may have happened. The way back skips what didn't.
         if let (Some(undo), false) = (&plan.undo, result.success()) {
-            let about = plan.summary.to_lowercase();
+            let about = mid_sentence(&plan.summary);
             self.remember_change("", about, Vec::new(), undo.commands.clone());
             reply
                 .text
@@ -765,7 +765,7 @@ impl Assistant {
         if result.success() {
             if let Some(undo) = &plan.undo {
                 let text = undo.done.clone();
-                let about = undo.done.trim_end_matches('.').to_lowercase();
+                let about = mid_sentence(undo.done.trim_end_matches('.'));
                 return self.remember_change(&text, about, Vec::new(), undo.commands.clone());
             }
             let changed = plan.assess().needs_confirmation();
@@ -3223,6 +3223,15 @@ fn answered(pending: Pending, said: &str) -> Making {
         }
         _ => unreachable!("only these two are asked this way"),
     }
+}
+
+/// "Moved a.txt" is "moved a.txt" after a colon. Names keep their capitals.
+fn mid_sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    letters
+        .next()
+        .map(|first| first.to_lowercase().chain(letters).collect())
+        .unwrap_or_default()
 }
 
 /// Just a hello, with nothing in it to answer.
