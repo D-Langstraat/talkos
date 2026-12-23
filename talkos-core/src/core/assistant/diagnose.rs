@@ -100,7 +100,17 @@ pub fn diagnose(
              administrator account on this computer has to do it, or give this one the right.",
         ));
     }
-    if has("a terminal is required to read the password") || has("no password was provided") {
+    if has("incorrect password attempt") || has("incorrect authentication attempt") {
+        return Some(Diagnosis::new(
+            "That password wasn't right, so nothing was done. It's the one you log in with.",
+        ));
+    }
+    if has("authentication required but not attempted") || has("no password was provided") {
+        return Some(Diagnosis::new(
+            "You closed the password window, so nothing was done.",
+        ));
+    }
+    if has("a terminal is required to") {
         return Some(Diagnosis::new(
             "It needs your password and had no way to ask for it. \
              Run it in a terminal, where you can type it.",

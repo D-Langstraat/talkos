@@ -54,6 +54,11 @@ pub fn carry_on() -> bool {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BashRunner;
 
+/// Every `sudo` in a command becomes `sudo -A`, unless it must not ask.
+const ASK_IN_A_WINDOW: &str = "() { case \"$1\" in \
+    -n | -A | --non-interactive | --askpass) command sudo \"$@\" ;; \
+    *) command sudo -A \"$@\" ;; esac; }";
+
 impl Runner for BashRunner {
     fn run(&self, command: &str, cwd: &Path, timeout: Duration) -> Outcome {
         let started = Instant::now();
@@ -64,6 +69,10 @@ impl Runner for BashRunner {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if std::env::var_os("SUDO_ASKPASS").is_some() {
+            // The sudo of Ubuntu 26.04 only asks in a window when told to.
+            bash.env("BASH_FUNC_sudo%%", ASK_IN_A_WINDOW);
+        }
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -211,6 +220,29 @@ mod tests {
 
     fn run(command: &str, timeout_ms: u64) -> Outcome {
         BashRunner.run(command, Path::new("/"), Duration::from_millis(timeout_ms))
+    }
+
+    #[test]
+    fn sudo_asks_in_a_window() {
+        // With a stand-in for sudo that says what it was given.
+        let dir = tempfile::tempdir().unwrap();
+        let sudo = dir.path().join("sudo");
+        std::fs::write(&sudo, "#!/bin/sh\necho got \"$@\"\n").unwrap();
+        let shell = |command: &str| {
+            let out = Command::new("bash")
+                .args(["-c", &format!("chmod +x sudo; PATH=.:$PATH; {command}")])
+                .current_dir(dir.path())
+                .env("BASH_FUNC_sudo%%", ASK_IN_A_WINDOW)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        assert_eq!(
+            shell("sudo apt-get install -y x"),
+            "got -A apt-get install -y x"
+        );
+        assert_eq!(shell("true && sudo -n true"), "got -n true");
+        assert_eq!(shell("bash -c 'sudo id' | cat"), "got -A id");
     }
 
     #[test]
