@@ -60,9 +60,8 @@ pub struct FileIndex {
 
 impl FileIndex {
     pub fn open_default() -> Result<Self, String> {
-        let dir = paths::data_dir();
-        paths::create_private_dir(&dir).map_err(|e| e.to_string())?;
-        Self::open(&dir.join("files.db"))
+        paths::create_private_dir(&paths::data_dir()).map_err(|e| e.to_string())?;
+        Self::open(&crate::core::stores::at("files.db"))
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {
@@ -71,6 +70,7 @@ impl FileIndex {
             .and_then(|()| {
                 db.execute_batch(
                     "PRAGMA journal_mode = WAL;
+                     PRAGMA secure_delete = ON;
                      CREATE TABLE IF NOT EXISTS files (
                          id INTEGER PRIMARY KEY,
                          path TEXT NOT NULL UNIQUE,

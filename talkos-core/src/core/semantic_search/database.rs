@@ -19,7 +19,6 @@ use std::path::PathBuf;
 use blake3;
 use rusqlite::{params, Connection, OptionalExtension, Result as SqlResult};
 
-use crate::core::paths::data_dir;
 use crate::interprocess_communication::messages::SearchSource;
 
 // ============================================================================
@@ -97,7 +96,7 @@ pub fn get_db_path() -> Result<PathBuf, DatabaseError> {
         return Ok(path);
     }
 
-    let index_dir = data_dir().join("semantic_index");
+    let index_dir = crate::core::stores::at("semantic_index");
 
     // Ensure directory exists
     if !index_dir.exists() {
@@ -123,6 +122,10 @@ pub fn open_database_at(db_path: &std::path::Path) -> Result<Connection, Databas
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to open database: {}", e)))?;
 
     // Enable foreign keys
+    // Deleted text is overwritten, not just marked as free.
+    conn.pragma_update(None, "secure_delete", true)
+        .map_err(|e| DatabaseError::SqlFailed(e.to_string()))?;
+
     conn.execute("PRAGMA foreign_keys = ON", [])
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to enable foreign keys: {}", e)))?;
 

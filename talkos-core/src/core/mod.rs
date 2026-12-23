@@ -175,6 +175,7 @@ pub mod paths;
 
 /// User settings.
 pub mod settings;
+pub mod stores;
 
 /// Running commands: safety checks, plans, the runner and its journal.
 pub mod exec;

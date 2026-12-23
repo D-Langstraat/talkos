@@ -114,17 +114,20 @@ fn talk(shared: &Shared, stream: UnixStream) -> std::io::Result<()> {
                 let assistant = shared.assistant();
                 send(&FromService::Hello {
                     greeting: assistant.greeting(),
-                    mode: assistant.mode(),
+                    suggestions: assistant.suggestions(),
+                    status: assistant.status(),
                 })?;
             }
             ToService::Say(text) => {
                 let mut gone = false;
-                let reply = shared
-                    .assistant()
-                    .handle(&mut session, &text, &mut |progress| {
-                        gone |= gone || send(&FromService::Progress(progress)).is_err();
-                    });
+                let mut assistant = shared.assistant();
+                let reply = assistant.handle(&mut session, &text, &mut |progress| {
+                    gone |= gone || send(&FromService::Progress(progress)).is_err();
+                });
+                let status = assistant.status();
+                drop(assistant);
                 shared.touch();
+                send(&FromService::Status(status))?;
                 send(&FromService::Reply(Box::new(reply)))?;
             }
         }

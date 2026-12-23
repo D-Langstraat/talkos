@@ -20,7 +20,7 @@ pub mod runtime_log;
 
 pub use runtime_log::RuntimeLogCapture;
 
-use crate::core::paths::data_dir;
+use crate::core::stores;
 use std::fs;
 use std::path::PathBuf;
 
@@ -34,11 +34,9 @@ use std::path::PathBuf;
 /// Returns error if directory creation fails, but callers should handle
 /// gracefully (best-effort rule).
 pub fn ensure_capture_dirs() -> Result<(), String> {
-    let root = data_dir();
-
-    let runtime_dir = root.join("logs").join("runtime");
-    let build_dir = root.join("logs").join("build");
-    let history_dir = root.join("history");
+    let runtime_dir = stores::at("logs").join("runtime");
+    let build_dir = stores::at("logs").join("build");
+    let history_dir = stores::at("history");
 
     fs::create_dir_all(&runtime_dir)
         .map_err(|e| format!("Failed to create runtime log dir: {}", e))?;
@@ -54,8 +52,7 @@ pub fn ensure_capture_dirs() -> Result<(), String> {
 ///
 /// Uses LOCAL time for filename timestamp (no timezone marker).
 pub fn create_session_log_path() -> PathBuf {
-    let root = data_dir();
-    let runtime_dir = root.join("logs").join("runtime");
+    let runtime_dir = stores::at("logs").join("runtime");
 
     // Get LOCAL time (not UTC)
     let now = chrono::Local::now();
@@ -70,8 +67,7 @@ pub fn create_session_log_path() -> PathBuf {
 ///
 /// Uses LOCAL time for filename timestamp (no timezone marker).
 pub fn create_build_log_path() -> PathBuf {
-    let root = data_dir();
-    let build_dir = root.join("logs").join("build");
+    let build_dir = stores::at("logs").join("build");
 
     // Get LOCAL time (not UTC)
     let now = chrono::Local::now();
@@ -84,6 +80,5 @@ pub fn create_build_log_path() -> PathBuf {
 
 /// Get history file path: `<data>/history/shell.jsonl`
 pub fn get_history_path() -> PathBuf {
-    let root = data_dir();
-    root.join("history").join("shell.jsonl")
+    stores::at("history").join("shell.jsonl")
 }

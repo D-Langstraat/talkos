@@ -119,7 +119,7 @@ pub struct Gate {
 
 impl Default for Gate {
     fn default() -> Self {
-        Self::at(paths::data_dir().join("logs").join("cloud.jsonl"))
+        Self::at(crate::core::stores::at("logs").join("cloud.jsonl"))
     }
 }
 

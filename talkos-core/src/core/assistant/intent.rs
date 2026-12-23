@@ -5,6 +5,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::learned::Lesson;
+use crate::core::desktop::preferences::{self, Ask, PutBack};
 use crate::core::desktop::{Level, PowerAction, SystemAction};
 use crate::core::files::find::Kind;
 use crate::core::settings::AiMode;
@@ -21,6 +22,12 @@ pub enum Intent {
     /// Look through past conversations.
     SearchChats(String),
     System(SystemAction),
+    /// A setting, changed by asking: "make the text bigger".
+    Change(Ask),
+    /// Settings back to how they were.
+    PutBack(PutBack),
+    /// "What settings did you change?"
+    WhatYouChanged,
     Power(PowerAction),
     /// Start TalkOS again, leaving the computer running.
     RestartTalkos,
@@ -51,6 +58,14 @@ pub enum Intent {
     /// Something about the user to keep in mind.
     Learn(Lesson),
     WhatYouKnow,
+    /// Every place something about the user is kept.
+    ShowStores,
+    /// Paco out loud, on or off.
+    Speak(bool),
+    /// The microphone, on or off.
+    Listen(bool),
+    /// Delete all of it.
+    Nuke,
     /// Forget what matches these words; empty means everything.
     Forget(String),
     SetMode(AiMode),
@@ -181,6 +196,11 @@ pub const MODEL_ACTIONS: &[ModelAction] = &[
         help: "target = on or off",
     },
     ModelAction {
+        name: "setting",
+        help: "change how the desktop looks or behaves; target = NAME = VALUE, where VALUE is on, off, \
+               bigger, smaller, normal, or a word or number that fits",
+    },
+    ModelAction {
         name: "screenshot",
         help: "take a picture of the screen",
     },
@@ -249,6 +269,7 @@ impl Intent {
             "bluetooth" => system(on.map(SystemAction::Bluetooth)),
             "dark_mode" => system(on.map(SystemAction::DarkMode)),
             "do_not_disturb" => system(on.map(SystemAction::DoNotDisturb)),
+            "setting" => preferences::from_model(target).map(Intent::Change),
             "screenshot" => system(Some(SystemAction::Screenshot)),
             "power" => match said.as_str() {
                 "shutdown" => Some(PowerAction::ShutDown),

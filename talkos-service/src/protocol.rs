@@ -3,8 +3,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use talkos_core::core::assistant::{Progress, Reply};
-use talkos_core::core::settings::AiMode;
+use talkos_core::core::assistant::{Progress, Reply, Status};
 
 /// From a terminal or the window to the service.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -22,7 +21,14 @@ pub enum ToService {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FromService {
-    Hello { greeting: String, mode: AiMode },
+    Hello {
+        greeting: String,
+        /// A few things worth saying now.
+        suggestions: Vec<String>,
+        status: Status,
+    },
     Progress(Progress),
+    /// How things are set now, sent just before each reply.
+    Status(Status),
     Reply(Box<Reply>),
 }

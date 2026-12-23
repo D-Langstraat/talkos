@@ -12,10 +12,11 @@ pub mod learned;
 pub mod recipes;
 pub mod reply;
 pub mod self_repair;
+pub mod speech;
 pub mod teach;
 pub mod understand;
 pub mod voice;
 mod work;
 
-pub use engine::{Assistant, Parts, Session};
+pub use engine::{Assistant, Parts, Session, Status};
 pub use reply::{Choice, Progress, Reply};

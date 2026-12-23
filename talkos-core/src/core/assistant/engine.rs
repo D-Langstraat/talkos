@@ -21,6 +21,7 @@ use super::gate::{Gate, Personal};
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::learned::{Care, KeptAs, Learned, Lesson};
 use super::reply::{Progress, Reply};
+use super::speech::{self, Speaker};
 use super::teach;
 use super::understand::understand;
 use super::voice;
@@ -30,6 +31,7 @@ use crate::core::canon::resolver::CanonResolver;
 use crate::core::capture::RuntimeLogCapture;
 use crate::core::characters::CharacterRegistry;
 use crate::core::desktop::apps::{self, App, Found};
+use crate::core::desktop::preferences::{self, Ask, Change, Changes, Hand, PutBack, To};
 use crate::core::desktop::{Desktop, Level, PowerAction, SystemAction};
 use crate::core::exec::journal::{Journal, Record};
 use crate::core::exec::plan::{quote, Plan, PlanResult};
@@ -44,7 +46,8 @@ use crate::core::paths;
 use crate::core::prompt_builder::PromptBuilder;
 use crate::core::semantic_search::meaning::Embedder;
 use crate::core::semantic_search::{chat_indexer, SemanticSearchService};
-use crate::core::settings::{AiMode, Settings};
+use crate::core::settings::{AiMode, Settings, VoiceSettings};
+use crate::core::stores::{self, Part};
 use crate::core::text::shorten;
 use crate::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
 
@@ -66,6 +69,8 @@ pub struct Parts {
     pub apps: Box<dyn Fn() -> Vec<App> + Send>,
     pub memory: MemoryCache,
     pub journal: Journal,
+    /// Settings changed for the user, and what they were.
+    pub changes: Changes,
     pub gate: Gate,
     pub files: Option<FileIndex>,
     pub embedder: Option<Arc<dyn Embedder>>,
@@ -107,7 +112,9 @@ pub(super) enum Pending {
     },
     SelfChange(super::self_repair::Proposal),
     UndoSelfChange,
+    PutBack,
     ForgetEverything,
+    Nuke,
     Learn(Lesson),
     /// Yes: in addition to what is known. No: in its place.
     AnotherOne(Lesson),
@@ -121,7 +128,16 @@ pub(super) struct Turn {
     pub private: bool,
 }
 
+/// How TalkOS is set right now, for whatever shows it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Status {
+    pub mode: AiMode,
+    /// Paco says his answers out loud.
+    pub speaks: bool,
+}
+
 pub struct Assistant {
+    speaker: Speaker,
     pub(super) parts: Parts,
     pub settings: Settings,
     pub(super) brain: Brain,
@@ -141,6 +157,7 @@ impl Assistant {
         let mut assistant = Self {
             brain,
             learned,
+            speaker: Speaker::default(),
             conversation,
             settings,
             parts,
@@ -170,8 +187,11 @@ impl Assistant {
         self.parts.situation = Box::new(situation);
     }
 
-    pub fn mode(&self) -> AiMode {
-        self.brain.mode
+    pub fn status(&self) -> Status {
+        Status {
+            mode: self.brain.mode,
+            speaks: self.settings.voice.speak,
+        }
     }
 
     /// A short hello. Picking up where things were left beats any other line,
@@ -196,6 +216,28 @@ impl Assistant {
             .unwrap_or_else(|| format!("{hey}What do you need?"))
     }
 
+    /// A few things worth saying now, for someone who doesn't know what to say.
+    pub fn suggestions(&self) -> Vec<String> {
+        let failed = self
+            .parts
+            .journal
+            .last()
+            .is_some_and(|record| record.failed());
+        let first = if failed {
+            "what went wrong?"
+        } else {
+            "what's taking up space?"
+        };
+        let third = if self.learned.is_empty() {
+            "what do you store?"
+        } else {
+            "what do you know about me?"
+        };
+        [first, "what can you do?", third]
+            .map(str::to_string)
+            .to_vec()
+    }
+
     /// The last command, if it failed in the last day and a while ago: right
     /// after a failure the user knows.
     fn unfinished_business(&self, now_ms: i64) -> Option<Record> {
@@ -218,6 +260,7 @@ impl Assistant {
             "INFO",
             &format!("input_received cmd=\"{}\"", text.replace('"', "'")),
         );
+        self.speaker.hush();
         self.remember("user", text, false);
 
         let mut reply = self.answer(session, text, progress);
@@ -226,6 +269,12 @@ impl Assistant {
         }
         session.choices = reply.choices.iter().map(|c| c.say.clone()).collect();
 
+        if self.settings.voice.speak {
+            let words = speech::out_loud(&reply);
+            if let Err(e) = self.speaker.say(&words, &self.settings.voice) {
+                self.log("WARN", &format!("could not speak: {e}"));
+            }
+        }
         let private = reply.details.is_some() || !reply.evidence.is_empty();
         self.remember("assistant", &reply.text, private);
         let level = if reply.ok { "INFO" } else { "WARN" };
@@ -256,11 +305,15 @@ impl Assistant {
             session.choices.clear();
             return self.answer(session, &picked, progress);
         }
-        // Something they told me beats a search: "where did I put the spare key".
-        if let Some(answer) = self.learned.recall(text) {
-            return Reply::say(answer);
+        let intent = understand(text);
+        // Something they told me beats a search: "where did I put the spare
+        // key". Asking for the chats themselves is another matter.
+        if !matches!(intent, Some(Intent::SearchChats(_))) {
+            if let Some(answer) = self.learned.recall(text) {
+                return Reply::say(answer);
+            }
         }
-        if let Some(intent) = understand(text) {
+        if let Some(intent) = intent {
             return self.act(session, intent, progress);
         }
         if let Some(lesson) = self.learned.notice(text) {
@@ -290,6 +343,9 @@ impl Assistant {
             Intent::SearchInFiles(topic) => self.search_in_files(session, &topic),
             Intent::SearchChats(topic) => self.search_chats(session, &topic),
             Intent::System(action) => self.switch(&action),
+            Intent::Change(ask) => self.change_setting(&ask),
+            Intent::PutBack(what) => self.put_back(session, &what),
+            Intent::WhatYouChanged => self.what_i_changed(),
             Intent::Power(action) => self.power(session, action),
             Intent::RestartTalkos => {
                 self.run_quietly(
@@ -316,9 +372,43 @@ impl Assistant {
             Intent::ImproveSelf(request) => self.improve_self(session, &request, progress),
             Intent::UndoSelfChange => self.undo_self_change(session),
             Intent::Learn(lesson) => self.learn(session, lesson),
+            Intent::ShowStores => {
+                let strays = stores::strays();
+                let mut lines = stores::list();
+                lines.extend(strays.iter().map(|s| format!("{s}: not mine")));
+                Reply::say(format!(
+                    "This is all I keep, in {}. It's yours.",
+                    paths::friendly(&paths::data_dir())
+                ))
+                .details(lines.join("\n"))
+                .choice("What you know about me", "what do you know about me")
+                .choice("Nuke it", "nuke everything")
+            }
+            Intent::Nuke => {
+                session.pending = Some(Pending::Nuke);
+                Reply {
+                    asks: true,
+                    ..Reply::say(
+                        "That deletes our chats, what I know about you, the logs, the search index \
+                         and my changes to myself. Your own files stay. It can't be undone, so type \
+                         confirm to go ahead.",
+                    )
+                }
+                .details(stores::list().join("\n"))
+                .choice("Cancel", "no")
+            }
             Intent::WhatYouKnow => self.what_you_know(),
             Intent::Forget(words) => self.forget(session, &words),
             Intent::SetMode(mode) => self.set_mode(mode),
+            Intent::Speak(on) => self.set_voice(
+                |v| v.speak = on,
+                if on {
+                    voice::speaking()
+                } else {
+                    voice::quiet()
+                },
+            ),
+            Intent::Listen(on) => self.set_voice(|v| v.listen = on, voice::microphone(on)),
             Intent::WhatWasSent => self.what_was_sent(),
             Intent::ReadFolder(folder) => self.read_folder(&folder, progress),
             Intent::ForgetFolder(folder) => self.forget_folder(&folder),
@@ -395,7 +485,16 @@ impl Assistant {
             }
             Pending::SelfChange(proposal) => self.apply_self_change(proposal, progress),
             Pending::UndoSelfChange => self.do_undo_self_change(progress),
+            Pending::PutBack => self.do_put_back(1, None),
             Pending::ForgetEverything => self.forget_matching(""),
+            Pending::Nuke if answer != Confirmation::Firm => {
+                session.pending = Some(Pending::Nuke);
+                Reply {
+                    asks: true,
+                    ..Reply::say("There's no way back from this one. Type confirm, or no.")
+                }
+            }
+            Pending::Nuke => self.nuke(session),
             Pending::Learn(lesson) => self.keep_lesson(lesson, false),
             Pending::AnotherOne(lesson) => self.keep_lesson(lesson, true),
             Pending::Job(job) => {
@@ -971,6 +1070,22 @@ impl Assistant {
     }
 
     fn switch(&mut self, action: &SystemAction) -> Reply {
+        if self.parts.desktop.has_preferences() {
+            let named = |setting: &str, on: bool| Ask {
+                setting: setting.to_string(),
+                to: if on { To::On } else { To::Off },
+            };
+            match action {
+                SystemAction::DarkMode(dark) => return self.dark(*dark),
+                SystemAction::NightLight(on) => {
+                    return self.change_setting(&named("night light", *on))
+                }
+                SystemAction::DoNotDisturb(on) => {
+                    return self.change_setting(&named("do not disturb", *on))
+                }
+                _ => {}
+            }
+        }
         let Some(command) = self.parts.desktop.system_command(action) else {
             return Reply::sorry(format!(
                 "I don't have a way to do that on {}.",
@@ -1003,6 +1118,178 @@ impl Assistant {
             _ => "That didn't work.",
         };
         Reply::sorry(missing).choice("What went wrong?", "what went wrong")
+    }
+
+    // -- settings ---------------------------------------------------------
+
+    fn hand(&self) -> Hand<'_> {
+        Hand {
+            runner: self.parts.runner.as_ref(),
+            home: &self.parts.home,
+        }
+    }
+
+    fn change_setting(&mut self, ask: &Ask) -> Reply {
+        if !self.parts.desktop.has_preferences() {
+            return Reply::sorry(format!(
+                "I don't know where {} keeps that setting yet.",
+                self.parts.desktop.name()
+            ));
+        }
+        let outcome = self.hand().change(ask);
+        self.changed(&ask.setting, outcome)
+    }
+
+    fn dark(&mut self, dark: bool) -> Reply {
+        let installed = (self.parts.apps)();
+        let outcome = self.hand().dark(dark, &installed);
+        self.changed(preferences::SHADE, outcome)
+    }
+
+    /// Write down what changed, so it can be put back, and say so.
+    fn changed(&mut self, about: &str, outcome: Result<preferences::Outcome, String>) -> Reply {
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(why) => return Reply::sorry(why),
+        };
+        for failure in &outcome.failed {
+            self.log("WARN", &format!("setting not changed: {failure}"));
+        }
+        if outcome.set.is_empty() {
+            return Reply::say(outcome.says);
+        }
+        let asked = self
+            .turns
+            .iter()
+            .rev()
+            .find(|turn| turn.role == "user")
+            .map(|turn| turn.text.clone())
+            .unwrap_or_default();
+        let saved = self.parts.changes.add(Change {
+            asked,
+            when: chrono::Local::now(),
+            about: about.to_string(),
+            set: outcome.set,
+            undone: false,
+        });
+        match saved {
+            Ok(()) => Reply::say(outcome.says).choice("Undo", "undo that"),
+            Err(e) => {
+                self.log("WARN", &format!("change not written down: {e}"));
+                Reply::say(format!(
+                    "{} I couldn't write down how it was before, so undo won't work for this one.",
+                    outcome.says
+                ))
+            }
+        }
+    }
+
+    fn put_back(&mut self, session: &mut Session, what: &PutBack) -> Reply {
+        let all = self.parts.changes.all();
+        let mut open = all.iter().filter(|change| !change.undone).rev();
+        match what {
+            PutBack::Everything => self.do_put_back(usize::MAX, None),
+            PutBack::About(name) => self.do_put_back(1, Some(name)),
+            PutBack::Last => {
+                let Some(last) = open.next() else {
+                    return Reply::say("There's no setting of yours for me to put back.");
+                };
+                // "Undo that" after something else would undo the wrong thing.
+                let since = self
+                    .parts
+                    .journal
+                    .last()
+                    .is_some_and(|record| record.time_utc_ms > last.when.timestamp_millis());
+                let old = chrono::Local::now() - last.when > chrono::Duration::minutes(30);
+                if since || old {
+                    let when = last.when.format("%A at %H:%M");
+                    let about = last.about.clone();
+                    session.pending = Some(Pending::PutBack);
+                    return Reply::ask(
+                        format!(
+                            "The last thing I can put back is the {about}, from {when}. Should I?"
+                        ),
+                        "yes",
+                    );
+                }
+                self.do_put_back(1, None)
+            }
+        }
+    }
+
+    fn do_put_back(&mut self, how_many: usize, about: Option<&str>) -> Reply {
+        let mut all = self.parts.changes.all();
+        let (mut done, mut left) = (Vec::new(), Vec::new());
+        for change in all
+            .iter_mut()
+            .rev()
+            .filter(|c| !c.undone && about.is_none_or(|about| c.about == about))
+            .take(how_many)
+        {
+            match self.hand().put_back(change) {
+                Ok(others) => {
+                    change.undone = true;
+                    if others.len() < change.set.len() {
+                        done.push(change.about.clone());
+                    }
+                    left.extend(others);
+                }
+                Err(why) => {
+                    return Reply::sorry(format!(
+                        "I couldn't put the {} back: {why}.",
+                        change.about
+                    ))
+                }
+            }
+        }
+        if done.is_empty() && left.is_empty() {
+            return Reply::say("There's nothing like that for me to put back.");
+        }
+        if let Err(e) = self.parts.changes.save(all) {
+            self.log("WARN", &format!("undo not written down: {e}"));
+        }
+        done.sort();
+        done.dedup();
+        let mut says = match done.len() {
+            0 => "I left it as it is.".to_string(),
+            1..=3 => format!("The {} is back how it was.", done.join(" and the ")),
+            n => format!("I put {n} settings back how they were."),
+        };
+        if !left.is_empty() {
+            left.sort();
+            left.dedup();
+            says += &format!(
+                " You've changed this since, so I didn't touch it: {}.",
+                left.join(", ")
+            );
+        }
+        Reply::say(says)
+    }
+
+    fn what_i_changed(&self) -> Reply {
+        let open: Vec<String> = self
+            .parts
+            .changes
+            .all()
+            .iter()
+            .rev()
+            .filter(|change| !change.undone)
+            .take(SHOWN_LINES)
+            .map(|c| {
+                format!(
+                    "{}  {}  (\"{}\")",
+                    c.when.format("%b %e %H:%M"),
+                    c.about,
+                    c.asked
+                )
+            })
+            .collect();
+        match open.len() {
+            0 => Reply::say("I haven't changed any settings that are still in place."),
+            1 => Reply::say("One setting."),
+            n => Reply::say(format!("{n} settings.")),
+        }
+        .details(open.join("\n"))
     }
 
     fn power(&mut self, session: &mut Session, action: PowerAction) -> Reply {
@@ -1704,9 +1991,19 @@ impl Assistant {
             .last()
             .map(|t| t.text.clone())
             .unwrap_or_default();
-        let hits: Vec<Evidence> = self
-            .search
-            .find(topic, &scope, &options, self.parts.embedder.as_deref())
+        let embedder = self.parts.embedder.as_deref();
+        let mut found = self.search.find(topic, &scope, &options, embedder);
+        // "My sister" also turns up where only her name was used.
+        for name in self.learned.also_known_as(topic) {
+            let more = self.search.find(&name, &scope, &options, embedder);
+            found.extend(
+                more.into_iter()
+                    .filter(|p| p.text.to_lowercase().contains(&name.to_lowercase())),
+            );
+        }
+        let mut seen = std::collections::HashSet::new();
+        found.retain(|p| seen.insert(p.text.clone()));
+        let hits: Vec<Evidence> = found
             .into_iter()
             .filter_map(|hit| {
                 let text: Vec<&str> = hit
@@ -1729,7 +2026,7 @@ impl Assistant {
                     .unwrap_or_else(|| "earlier".to_string());
                 (!text.is_empty()).then(|| Evidence::new(format!("our chat on {when}"), text))
             })
-            .take(4)
+            .take(5)
             .collect();
         if hits.is_empty() {
             return Reply::say(format!("I don't find anything about {topic} in our chats."));
@@ -1832,6 +2129,28 @@ impl Assistant {
         }
     }
 
+    /// Delete everything TalkOS keeps about the user, and start over in place.
+    fn nuke(&mut self, session: &mut Session) -> Reply {
+        self.parts.files = None;
+        let parts = [Part::Chats, Part::Search, Part::Records, Part::Changes];
+        let cleared = stores::clear(&parts);
+        match MemoryCache::new() {
+            Ok(memory) => self.parts.memory = memory,
+            Err(e) => return Reply::sorry(format!("I couldn't start over: {e}. Restart me.")),
+        }
+        self.parts.files = FileIndex::open_default().ok();
+        self.learned = Learned::load(&self.parts.memory);
+        self.conversation = self.parts.memory.get_or_create_active_conversation().ok();
+        self.turns.clear();
+        self.search = SemanticSearchService::new();
+        self.brain.forget_answers();
+        *session = Session::in_folder(session.cwd.take());
+        match cleared {
+            Ok(()) => Reply::say("Gone. All of it. Nice to meet you, I'm Paco."),
+            Err(e) => Reply::sorry(format!("Not all of it is gone. {e}")),
+        }
+    }
+
     /// Forgetting a fact means the chats that mention it lose it too, or
     /// search would bring it straight back.
     fn erase_from_chats(&mut self, lesson: &Lesson) {
@@ -1845,13 +2164,22 @@ impl Assistant {
                 .memory
                 .erase_text(wording)
                 .map_err(|e| e.to_string())
-                .and_then(|()| chat_indexer::erase_text(wording));
+                .and_then(|()| chat_indexer::erase_text(wording))
+                .and_then(|()| stores::scrub_records(wording).map_err(|e| e.to_string()));
             if let Err(e) = erased {
                 self.log("WARN", &format!("old chats not cleaned: {e}"));
             }
             let lower = wording.to_lowercase();
             self.turns
                 .retain(|t| !t.text.to_lowercase().contains(&lower));
+        }
+    }
+
+    fn set_voice(&mut self, change: impl Fn(&mut VoiceSettings), said: &str) -> Reply {
+        change(&mut self.settings.voice);
+        match self.settings.save() {
+            Ok(()) => Reply::say(said),
+            Err(e) => Reply::sorry(format!("{said} I couldn't save that for next time: {e}.")),
         }
     }
 
@@ -1922,7 +2250,7 @@ impl Assistant {
             if sent.len() == 1 { "" } else { "s" }
         ))
         .details(lines.join("\n"))
-        .evidence(vec![paths::friendly(&paths::data_dir().join("logs/cloud.jsonl"))])
+        .evidence(vec![paths::friendly(&stores::at("logs").join("cloud.jsonl"))])
     }
 
     // -- talking ----------------------------------------------------------
@@ -1961,7 +2289,15 @@ impl Assistant {
     fn ask_for_an_action(&mut self, text: &str) -> Option<Intent> {
         let actions: String = MODEL_ACTIONS
             .iter()
-            .map(|a| format!("- {}: {}\n", a.name, a.help))
+            .map(|a| match a.name {
+                "setting" => format!(
+                    "- {}: {}. NAME is one of: {}\n",
+                    a.name,
+                    a.help,
+                    preferences::names()
+                ),
+                _ => format!("- {}: {}\n", a.name, a.help),
+            })
             .collect();
         let names: Vec<&str> = MODEL_ACTIONS.iter().map(|a| a.name).collect();
         let question = Question {
@@ -2273,7 +2609,8 @@ fn help() -> Reply {
     Reply::say("Just say what you want. Here are some things that work without any setup.").details(
         "open firefox, or your downloads, or a file by name\n\
          find my resume, or photos from last week\n\
-         turn the volume down, dark mode, wifi off\n\
+         turn the volume down, make everything dark, wifi off\n\
+         make the text bigger, move the dock to the bottom, and then undo that\n\
          how much disk space is left\n\
          what went wrong? and then fix it\n\
          what did we say about the trip\n\

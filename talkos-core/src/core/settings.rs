@@ -55,6 +55,7 @@ pub struct Settings {
     pub local: LocalSettings,
     pub cloud: CloudSettings,
     pub files: FileSettings,
+    pub voice: VoiceSettings,
     pub desktop: DesktopSettings,
     pub self_repair: SelfSettings,
 }
@@ -158,6 +159,20 @@ pub struct FileSettings {
     /// looking inside files is something the user turns on, folder by folder.
     /// Finding files by name needs no index and always works.
     pub indexed_folders: Vec<String>,
+}
+
+/// Paco talking and TalkOS listening are two switches, both off at first.
+/// Nothing depends on either.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct VoiceSettings {
+    /// Say answers out loud as well.
+    pub speak: bool,
+    /// Whether the microphone may be used at all. Speaking to TalkOS is
+    /// experimental and only the shell can do it.
+    pub listen: bool,
+    /// A Piper voice file, for a better sound than Ubuntu's own.
+    pub piper_voice: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

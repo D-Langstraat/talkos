@@ -12,7 +12,7 @@
 //   - Repo-root-relative path resolution
 // ============================================================================
 
-use crate::core::paths::data_dir;
+use crate::core::stores;
 use std::path::PathBuf;
 
 /// Canonical repo-relative path to history file
@@ -22,7 +22,7 @@ const HISTORY_PATH_REL: &str = ".talkos/history/shell.jsonl";
 ///
 /// It lives with the rest of the user's data, wherever TalkOS was started.
 pub fn history_path_abs() -> PathBuf {
-    data_dir().join("history/shell.jsonl")
+    stores::at("history").join("shell.jsonl")
 }
 
 /// Returns the canonical repo-relative path to the history file.

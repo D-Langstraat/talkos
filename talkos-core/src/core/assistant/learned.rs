@@ -42,6 +42,9 @@ struct Kept {
     /// is a fair question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ended: Option<String>,
+    /// The conversation it was said in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat: Option<i64>,
     /// Mistakes it replaced, so that forgetting reaches them too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     before: Vec<Lesson>,
@@ -411,6 +414,7 @@ impl Learned {
             learned_ms: now.timestamp_millis(),
             fact: said.as_ref().map(|s| s.fact.clone()),
             ended: None,
+            chat: memory.get_or_create_active_conversation().ok(),
             before: Vec::new(),
         };
 
@@ -534,6 +538,31 @@ impl Learned {
             .into_iter()
             .flat_map(|k| std::iter::once(k.lesson).chain(k.before))
             .collect())
+    }
+
+    /// Forget what was learned in a conversation that is being deleted.
+    pub fn forget_chat(&mut self, chat: i64, memory: &MemoryCache) -> Result<(), String> {
+        self.kept.retain(|k| k.chat != Some(chat));
+        self.save(memory)
+    }
+
+    /// Other names for whoever a question mentions: "my sister" is also
+    /// "Ingrid". Following these connects chats that never use the same word.
+    pub fn also_known_as(&self, question: &str) -> Vec<String> {
+        let words = key_words(question);
+        let mut names = Vec::new();
+        for fact in self.kept.iter().filter_map(|k| k.fact.as_ref()) {
+            if fact.kind != "name" {
+                continue;
+            }
+            let (role, name) = (&fact.whose, &fact.value);
+            if words.contains(&name.to_lowercase()) {
+                names.push(role.clone());
+            } else if key_words(role).iter().all(|w| words.contains(w)) {
+                names.push(name.clone());
+            }
+        }
+        names
     }
 
     fn save(&self, memory: &MemoryCache) -> Result<(), String> {

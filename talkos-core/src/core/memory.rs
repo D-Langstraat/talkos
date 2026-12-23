@@ -282,6 +282,8 @@ impl MemoryCache {
             let conn = Connection::open(self.db_path.as_ref())?;
             // The service and the shell can be open at the same time.
             conn.busy_timeout(std::time::Duration::from_secs(5))?;
+            // Deleted text is overwritten, not just marked as free.
+            conn.pragma_update(None, "secure_delete", true)?;
             Ok(conn)
         };
         open().map_err(|e: rusqlite::Error| MemoryError::OpenDbFailed(e.to_string()))
@@ -1375,10 +1377,8 @@ impl MemoryCache {
 
 /// Resolve filesystem path for memory.db.
 fn resolve_db_path() -> Result<PathBuf, MemoryError> {
-    let talkos_dir = super::paths::data_dir();
-
-    ensure_dir_exists(&talkos_dir)?;
-    Ok(talkos_dir.join("memory.db"))
+    ensure_dir_exists(&super::paths::data_dir())?;
+    Ok(super::stores::at("memory.db"))
 }
 
 /// Ensure target directory exists, creating it if needed.

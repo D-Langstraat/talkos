@@ -12,7 +12,9 @@ use talkos_core::core::ai_router::{LlmChatMessage, LlmClient, LlmRequest};
 use talkos_core::core::assistant::learned::Learned;
 use talkos_core::core::inference_router::{InferenceRouter, RouteDecision};
 use talkos_core::core::memory::MemoryCache;
+use talkos_core::core::semantic_search::chat_indexer;
 use talkos_core::core::speech_pipeline::SpeechPipeline;
+use talkos_core::core::stores::{self, Part};
 use talkos_core::core::stt::{SpeechToTextBackend, WhisperSTTBackend};
 use talkos_core::core::tts::{OpenAiTtsBackend, PiperTtsBackend, TtsBackend, VoiceRouter};
 use talkos_core::core::voice_input::cpal_backend::CpalConfig;
@@ -2349,9 +2351,14 @@ fn main() {
             if cmd == "/nuke" {
                 println!();
                 println!("What would you like to delete?");
-                println!("  1. Conversations and settings (memory.db)");
-                println!("  2. Search index (semantic_search.sqlite)");
-                println!("  3. Full reset (both databases)");
+                println!("  1. Conversations, what Paco knows about you, settings and logs");
+                println!("  2. Search index");
+                println!("  3. Full reset (everything)");
+                println!();
+                println!("What there is now:");
+                for store in stores::list() {
+                    println!("  {store}");
+                }
                 println!();
                 print!("Enter your choice (1/2/3): ");
                 std::io::stdout().flush().unwrap();
@@ -2359,38 +2366,27 @@ fn main() {
                 let mut choice = String::new();
                 std::io::stdin().read_line(&mut choice).unwrap();
 
-                let delete_memory;
-                let delete_search;
-
-                match choice.trim() {
-                    "1" => {
-                        delete_memory = true;
-                        delete_search = false;
-                        println!();
-                        println!("WARNING: This will permanently delete all conversations, settings, and saved information.");
-                    }
-                    "2" => {
-                        delete_memory = false;
-                        delete_search = true;
-                        println!();
-                        println!("WARNING: This will permanently delete the search index.");
-                    }
-                    "3" => {
-                        delete_memory = true;
-                        delete_search = true;
-                        println!();
-                        println!("WARNING: This will permanently delete all TalkOS data.");
-                        println!(
-                            "    All conversations, settings, and the search index will be lost."
-                        );
-                    }
+                let (parts, warning) = match choice.trim() {
+                    "1" => (
+                        &[Part::Chats, Part::Records][..],
+                        "WARNING: This will permanently delete all conversations, what Paco knows about you, settings, history and logs.",
+                    ),
+                    "2" => (
+                        &[Part::Search][..],
+                        "WARNING: This will permanently delete the search index.",
+                    ),
+                    "3" => (
+                        &[Part::Chats, Part::Records, Part::Search, Part::Changes][..],
+                        "WARNING: This will permanently delete all TalkOS data.",
+                    ),
                     _ => {
                         println!("[ERROR] Invalid choice. Cancelled.");
                         println!();
                         continue;
                     }
-                }
-
+                };
+                println!();
+                println!("{warning}");
                 println!();
                 print!("Type 'yes' to confirm: ");
                 std::io::stdout().flush().unwrap();
@@ -2399,75 +2395,24 @@ fn main() {
                 std::io::stdin().read_line(&mut confirmation).unwrap();
 
                 if confirmation.trim().to_lowercase() == "yes" {
-                    let mut deleted_any = false;
-                    let mut needs_restart = false;
-
-                    if delete_memory {
-                        // Get the path to memory.db
-                        let memory_db_path = match dirs::data_dir() {
-                            Some(base_dir) => base_dir.join("talkos").join("memory.db"),
-                            None => {
-                                eprintln!("[ERROR] Could not determine data directory");
-                                continue;
-                            }
-                        };
-
-                        // Delete memory.db
-                        if memory_db_path.exists() {
-                            match std::fs::remove_file(&memory_db_path) {
-                                Ok(_) => {
-                                    println!(
-                                        "[INFO] Successfully deleted memory.db at {:?}",
-                                        memory_db_path
-                                    );
-                                    deleted_any = true;
-                                    needs_restart = true;
-                                }
-                                Err(e) => eprintln!("[ERROR] Failed to delete memory.db: {}", e),
-                            }
-                        } else {
-                            println!("[INFO] memory.db does not exist at {:?}", memory_db_path);
+                    // The search index holds copies of what was said.
+                    let cleared = stores::clear(parts).and_then(|()| {
+                        if parts.contains(&Part::Search) {
+                            return Ok(());
                         }
+                        chat_indexer::erase_all()
+                    });
+                    match cleared {
+                        Ok(()) => println!("[INFO] Deleted. Nothing of it is left."),
+                        Err(e) => eprintln!("[ERROR] {e}"),
                     }
-
-                    if delete_search {
-                        // Get the path to semantic_search.sqlite
-                        let search_db_path = talkos_core::core::paths::data_dir()
-                            .join("semantic_index")
-                            .join("semantic_search.sqlite");
-
-                        // Delete semantic_search.sqlite
-                        if search_db_path.exists() {
-                            match std::fs::remove_file(&search_db_path) {
-                                Ok(_) => {
-                                    println!("[INFO] Successfully deleted semantic_search.sqlite at {:?}", search_db_path);
-                                    deleted_any = true;
-                                }
-                                Err(e) => eprintln!(
-                                    "[ERROR] Failed to delete semantic_search.sqlite: {}",
-                                    e
-                                ),
-                            }
-                        } else {
-                            println!(
-                                "[INFO] semantic_search.sqlite does not exist at {:?}",
-                                search_db_path
-                            );
-                        }
+                    if parts.contains(&Part::Search) {
+                        println!("[INFO] Run '/index' to rebuild the code search index.");
                     }
-
-                    if deleted_any {
-                        println!();
-                        if needs_restart {
-                            println!("[INFO] Please restart TalkOS Shell to start fresh.");
-                        }
-                        if delete_search {
-                            println!("[INFO] Run '/index' to rebuild the code search index.");
-                        }
-                        println!();
-                        if needs_restart {
-                            std::process::exit(0);
-                        }
+                    println!();
+                    if parts.contains(&Part::Chats) {
+                        println!("[INFO] Please restart TalkOS Shell to start fresh.");
+                        std::process::exit(0);
                     }
                 } else {
                     println!("[INFO] Nuke cancelled.");
@@ -2485,6 +2430,13 @@ fn main() {
                 if let Ok(id) = parts[1].parse::<i64>() {
                     match memory.delete_conversation(id) {
                         Ok(_) => {
+                            // What was learned in it, and its copy for searching.
+                            if let Err(e) = Learned::load(&memory).forget_chat(id, &memory) {
+                                log_warn(&format!("Facts from it are still kept: {e}"));
+                            }
+                            if let Err(e) = chat_indexer::erase_chat(id) {
+                                log_warn(&format!("Still in the search index: {e}"));
+                            }
                             println!("[INFO] Deleted conversation #{}", id);
                             // If we deleted the current conversation, start a new one
                             if id == conversation_id_db {

@@ -14,7 +14,7 @@
 //   - UTF-8 validation (handled at ingestion level)
 // ============================================================================
 
-use crate::core::paths::data_dir;
+use crate::core::stores;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -56,13 +56,13 @@ pub fn discover_logs(config: &LogDiscoveryConfig) -> io::Result<Vec<DiscoveredLo
     let mut discovered = Vec::new();
 
     // Discover runtime logs (separate budget)
-    let runtime_root = data_dir().join("logs/runtime");
+    let runtime_root = stores::at("logs").join("runtime");
     if runtime_root.exists() {
         discovered.extend(discover_subtype(&runtime_root, "runtime", config)?);
     }
 
     // Discover build logs (separate budget)
-    let build_root = data_dir().join("logs/build");
+    let build_root = stores::at("logs").join("build");
     if build_root.exists() {
         discovered.extend(discover_subtype(&build_root, "build", config)?);
     }
@@ -79,7 +79,9 @@ fn discover_subtype(
     config: &LogDiscoveryConfig,
 ) -> io::Result<Vec<DiscoveredLog>> {
     let mut candidates = Vec::new();
-    let state_root = data_dir();
+    // Paths are shown relative to the folder that holds the logs.
+    let logs = stores::at("logs");
+    let state_root = logs.parent().unwrap_or(&logs).to_path_buf();
 
     // Shallow scan (one level, non-recursive)
     for entry in fs::read_dir(root)? {

@@ -7,6 +7,7 @@
 
 pub mod apps;
 pub mod gnome;
+pub mod preferences;
 
 use std::sync::Arc;
 
@@ -80,6 +81,11 @@ pub trait Desktop: Send + Sync {
 
     /// Open the system settings, at a page such as "wifi" when it has one.
     fn settings_command(&self, page: Option<&str>) -> Option<String>;
+
+    /// Whether [`preferences`] knows where this desktop keeps its settings.
+    fn has_preferences(&self) -> bool {
+        false
+    }
 
     /// Commands that make `key` run `command` from anywhere.
     fn hotkey_commands(&self, key: &str, command: &str) -> Vec<String>;

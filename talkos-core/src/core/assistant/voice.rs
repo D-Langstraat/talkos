@@ -67,6 +67,24 @@ pub fn fresh_start() -> &'static str {
     ])
 }
 
+/// Paco starts talking out loud.
+pub fn speaking() -> &'static str {
+    "Good. I'll say the short version and leave the rest on the screen."
+}
+
+/// Paco stops. Not one word more than needed.
+pub fn quiet() -> &'static str {
+    "Quiet."
+}
+
+pub fn microphone(on: bool) -> &'static str {
+    if on {
+        "The microphone is allowed now. Talking to me is still experimental and only works in the shell. Typing always works."
+    } else {
+        "The microphone is off. I don't open it until you say so."
+    }
+}
+
 /// The user asks what went wrong and nothing did.
 pub fn nothing_failed() -> &'static str {
     next(&[

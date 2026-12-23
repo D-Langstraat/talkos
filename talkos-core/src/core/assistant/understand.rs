@@ -16,6 +16,7 @@ use std::time::Duration;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What};
 use super::learned::Lesson;
 use super::recipes::recipe;
+use crate::core::desktop::preferences::{self, PutBack};
 use crate::core::desktop::{Level, PowerAction, SystemAction};
 use crate::core::files::find::Kind;
 use crate::core::settings::AiMode;
@@ -61,6 +62,7 @@ fn one(said: &Said) -> Option<Intent> {
         .or_else(|| chats(said))
         .or_else(|| power(said))
         .or_else(|| switches(said))
+        .or_else(|| preference(said))
         .or_else(|| facts(said))
         .or_else(|| calculate(said))
         .or_else(|| file_changes(said))
@@ -149,6 +151,78 @@ fn about_talkos(said: &Said) -> Option<Intent> {
         "reboot yourself",
     ]) {
         return Some(Intent::RestartTalkos);
+    }
+    if said.is_any(&[
+        "be quiet",
+        "quiet",
+        "silence",
+        "hush",
+        "shush",
+        "stop talking",
+        "shut up",
+        "stop speaking",
+        "don't talk",
+        "voice off",
+        "turn off your voice",
+        "turn your voice off",
+        "don't talk to me",
+        "turn off the voice",
+        "stop reading",
+        "stop reading out loud",
+    ]) {
+        return Some(Intent::Speak(false));
+    }
+    if said.is_any(&[
+        "talk to me",
+        "speak to me",
+        "speak",
+        "talk out loud",
+        "speak out loud",
+        "voice on",
+        "turn on your voice",
+        "turn your voice on",
+        "turn on the voice",
+        "read your answers out loud",
+        "say it out loud",
+        "read it to me",
+        "you can talk",
+        "you can talk again",
+    ]) {
+        return Some(Intent::Speak(true));
+    }
+    if said.has_any(&["mic", "microphone", "listening", "listen"]) {
+        let off = [
+            "stop listening",
+            "mic off",
+            "microphone off",
+            "turn off the mic",
+            "turn the mic off",
+            "turn off the microphone",
+            "turn the microphone off",
+            "don't listen",
+            "don't listen to me",
+            "turn off mic",
+            "mute the mic",
+            "mute the microphone",
+            "are you listening",
+            "is the mic on",
+        ];
+        if said.is_any(&off) {
+            return Some(Intent::Listen(false));
+        }
+        if said.is_any(&[
+            "start listening",
+            "listen to me",
+            "mic on",
+            "microphone on",
+            "turn on the mic",
+            "turn the mic on",
+            "turn on the microphone",
+            "turn the microphone on",
+            "turn on mic",
+        ]) {
+            return Some(Intent::Listen(true));
+        }
     }
     if said.has_any(&["cloud", "local", "locally", "offline"]) {
         let mode = if said.is_any(&[
@@ -370,7 +444,40 @@ fn learning(said: &Said) -> Option<Intent> {
         return Some(Intent::WhatYouKnow);
     }
     if said.is_any(&[
+        "what do you store",
+        "what do you store about me",
+        "what do you keep",
+        "what do you keep about me",
+        "what data do you have",
+        "what data do you have on me",
+        "show me my data",
+        "where is my data",
+        "where do you keep my data",
+        "where is my data stored",
+    ]) {
+        return Some(Intent::ShowStores);
+    }
+    if said.is_any(&[
+        "nuke",
+        "nuke it",
+        "nuke everything",
+        "nuke my data",
         "forget everything",
+        "forget everything we said",
+        "forget it all",
+        "erase everything you know",
+        "erase my data",
+        "delete my data",
+        "delete all my data",
+        "delete everything you know",
+        "delete everything you have on me",
+        "wipe my data",
+        "wipe your memory",
+        "erase your memory",
+    ]) {
+        return Some(Intent::Nuke);
+    }
+    if said.is_any(&[
         "forget everything about me",
         "forget all about me",
         "forget me",
@@ -655,6 +762,57 @@ fn power(said: &Said) -> Option<Intent> {
     Some(Intent::Power(action))
 }
 
+fn preference(said: &Said) -> Option<Intent> {
+    if said.is_any(&[
+        "undo",
+        "undo that",
+        "undo it",
+        "put it back",
+        "put that back",
+        "change it back",
+        "change that back",
+        "set it back",
+        "go back to how it was",
+        "put it back the way it was",
+        "put it back how it was",
+    ]) {
+        return Some(Intent::PutBack(PutBack::Last));
+    }
+    if said.is_any(&[
+        "undo all settings",
+        "undo all my settings",
+        "undo all the settings",
+        "undo all your changes",
+        "undo everything you changed",
+        "put everything back",
+        "put all my settings back",
+        "put all the settings back",
+        "put my settings back",
+    ]) {
+        return Some(Intent::PutBack(PutBack::Everything));
+    }
+    if said.is_any(&[
+        "what did you change",
+        "what have you changed",
+        "what settings did you change",
+        "what settings have you changed",
+        "which settings did you change",
+        "show me what you changed",
+        "show what you changed",
+    ]) {
+        return Some(Intent::WhatYouChanged);
+    }
+    if let Some(what) = said.after_any(&["undo the", "undo my", "undo"]) {
+        if let Some(name) = preferences::named(&what.low) {
+            return Some(Intent::PutBack(PutBack::About(name)));
+        }
+    }
+    if let Some(dark) = preferences::understand_dark(&said.low) {
+        return Some(Intent::System(SystemAction::DarkMode(dark)));
+    }
+    preferences::understand(&said.low).map(Intent::Change)
+}
+
 fn switches(said: &Said) -> Option<Intent> {
     if said.asks_for_an_explanation() {
         return None;
@@ -665,7 +823,7 @@ fn switches(said: &Said) -> Option<Intent> {
     if said.has("unmute") {
         return system(SystemAction::Mute(false));
     }
-    if said.has("mute") || said.is_any(&["be quiet", "silence", "quiet"]) {
+    if said.has("mute") {
         return system(SystemAction::Mute(true));
     }
     if said.has_any(&["louder"]) {
@@ -2286,6 +2444,12 @@ mod tests {
     fn modes_and_folders() {
         assert_eq!(u("use the cloud"), Some(Intent::SetMode(AiMode::Cloud)));
         assert_eq!(u("go local"), Some(Intent::SetMode(AiMode::Local)));
+        assert_eq!(u("be quiet"), Some(Intent::Speak(false)));
+        assert_eq!(u("talk to me"), Some(Intent::Speak(true)));
+        assert_eq!(
+            u("turn off the microphone please"),
+            Some(Intent::Listen(false))
+        );
         assert_eq!(
             u("what have you sent to the cloud"),
             Some(Intent::WhatWasSent)

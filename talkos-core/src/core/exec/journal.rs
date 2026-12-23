@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::runner::Outcome;
-use crate::core::paths;
+use crate::core::{paths, stores};
 
 /// How much of each output stream is worth keeping. Errors sit at the end.
 const TAIL_CHARS: usize = 2_000;
@@ -52,7 +52,7 @@ pub struct Journal {
 
 impl Default for Journal {
     fn default() -> Self {
-        Self::at(paths::data_dir().join("logs").join("exec.jsonl"))
+        Self::at(stores::at("logs").join("exec.jsonl"))
     }
 }
 

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::{Progress, Reply};
+use talkos_core::core::desktop::preferences::{Changes, Hand};
 use talkos_core::core::exec::journal::{Journal, Record};
 use talkos_core::core::exec::runner::{BashRunner, Outcome};
 use talkos_core::core::paths;
@@ -70,7 +71,7 @@ fn converse() -> Result<(), String> {
     println!("{}", screen.bold(&welcome.greeting));
     println!(
         "{}",
-        screen.dim(&format!("{} mode · say exit to leave", welcome.mode))
+        screen.dim(&format!("{} mode · say exit to leave", welcome.status.mode))
     );
     let input = std::io::stdin();
     loop {
@@ -155,7 +156,7 @@ impl Screen {
         let mut streamed = String::new();
         let mut doing = false;
         let live = self.color;
-        let reply = client
+        let (reply, _) = client
             .say(text, &mut |progress| {
                 if !live {
                     return;
@@ -315,13 +316,14 @@ fn check() -> Result<(), String> {
     Ok(())
 }
 
-/// Start over, for a demo or a new owner. Settings and models stay.
+/// Start over, for a demo or a new owner. Desktop settings go back to how they
+/// were; how TalkOS itself is set, and the models, stay.
 fn fresh(sure: bool) -> Result<(), String> {
-    let folder = paths::data_dir();
     if !sure {
         println!(
-            "This deletes TalkOS's chats, facts, logs and self-changes in {}.",
-            folder.display()
+            "This deletes everything TalkOS keeps about you in {}:\n  {}",
+            paths::data_dir().display(),
+            talkos_core::core::stores::list().join("\n  ")
         );
         print!("Type fresh to go on: ");
         let _ = std::io::stdout().flush();
@@ -339,33 +341,17 @@ fn fresh(sure: bool) -> Result<(), String> {
             .status();
     };
     service("stop");
-    // Only what TalkOS made. The saved desktop settings are still needed.
-    for name in [
-        "memory.db",
-        "memory.db-wal",
-        "memory.db-shm",
-        "files.db",
-        "files.db-wal",
-        "files.db-shm",
-        "semantic_index",
-        "logs",
-        "history",
-        "self",
-    ] {
-        let path = folder.join(name);
-        let removed = if path.is_dir() {
-            std::fs::remove_dir_all(&path)
-        } else {
-            std::fs::remove_file(&path)
-        };
-        if let Err(e) = removed.or_else(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => Ok(()),
-            _ => Err(e),
-        }) {
-            return Err(format!("I couldn't remove {}: {e}", path.display()));
-        }
+    let hand = Hand {
+        runner: &BashRunner,
+        home: &paths::home_dir(),
+    };
+    let changes = Changes::at(talkos_core::core::stores::at("settings-changed.json"));
+    if let Err(e) = hand.put_all_back(&changes) {
+        println!("I couldn't put every setting back: {e}");
     }
+    let cleared = talkos_core::core::stores::clear_all();
     service("start");
+    cleared?;
     println!("All clean.");
     Ok(())
 }

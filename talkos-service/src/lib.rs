@@ -12,6 +12,7 @@ use std::sync::Arc;
 use talkos_core::core::assistant::gate::{CloudModel, Gate};
 use talkos_core::core::assistant::{Assistant, Parts};
 use talkos_core::core::capture::RuntimeLogCapture;
+use talkos_core::core::desktop::preferences::Changes;
 use talkos_core::core::desktop::{self, apps};
 use talkos_core::core::exec::journal::Journal;
 use talkos_core::core::exec::preflight::ThisComputer;
@@ -22,6 +23,7 @@ use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::paths;
 use talkos_core::core::semantic_search::meaning::Embedder;
 use talkos_core::core::settings::{cloud_key, Settings};
+use talkos_core::core::stores;
 use talkos_llm_cloud::CloudClient;
 use talkos_llm_ollama::{OllamaClient, OllamaEmbedder};
 
@@ -33,7 +35,7 @@ pub fn source_code() -> Option<PathBuf> {
     let named = std::env::var_os("TALKOS_REPO_ROOT").map(PathBuf::from);
     [
         // The copy with its own changes, once there is one.
-        Some(paths::data_dir().join("self/source")),
+        Some(stores::at("self").join("source")),
         named,
         Some(PathBuf::from(INSTALLED_SOURCE)),
     ]
@@ -65,6 +67,7 @@ pub fn assistant() -> Result<Assistant, String> {
         apps: Box::new(apps::installed),
         memory: MemoryCache::new().map_err(|e| e.to_string())?,
         journal: Journal::default(),
+        changes: Changes::at(stores::at("settings-changed.json")),
         gate: Gate::default(),
         files: FileIndex::open_default().ok(),
         embedder,

@@ -10,7 +10,7 @@ fn main() {
         println!("talkosd {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    let changed = paths::data_dir().join("self/bin/talkosd");
+    let changed = talkos_core::core::stores::at("self").join("bin/talkosd");
     switch_to_changed_version(&changed);
 
     let started = talkos_service::assistant().and_then(|assistant| {

@@ -4,6 +4,7 @@
 //! real computer are recorded instead of run; a few harmless ones run for real
 //! so that errors and their explanations are genuine.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -14,6 +15,7 @@ use talkos_core::core::assistant::gate::{CloudModel, Gate, Permit};
 use talkos_core::core::assistant::{Assistant, Parts, Reply, Session};
 use talkos_core::core::desktop::apps::App;
 use talkos_core::core::desktop::gnome::Gnome;
+use talkos_core::core::desktop::preferences::Changes;
 use talkos_core::core::exec::journal::Journal;
 use talkos_core::core::exec::preflight::ThisComputer;
 use talkos_core::core::exec::runner::{BashRunner, Outcome, Runner};
@@ -27,6 +29,30 @@ use talkos_core::core::settings::Settings;
 struct CarefulRunner {
     home: PathBuf,
     pretended: Mutex<Vec<String>>,
+    /// The desktop's settings, as "schema key" and value.
+    settings: Mutex<HashMap<String, String>>,
+}
+
+impl CarefulRunner {
+    /// Behaves like the real gsettings for the settings a test has put in.
+    fn gsettings(&self, command: &str) -> Outcome {
+        let words: Vec<&str> = command.splitn(5, ' ').collect();
+        let name = format!("{} {}", words[2], words[3]);
+        let mut settings = self.settings.lock().unwrap();
+        let known = settings.contains_key(&name);
+        if words[1] == "set" && known {
+            let value = words[4]
+                .replace("'\\''", "\u{1}")
+                .replace('\'', "")
+                .replace('\u{1}', "'");
+            settings.insert(name.clone(), value);
+        }
+        Outcome {
+            exit_code: Some(i32::from(!known)),
+            stdout: settings.get(&name).cloned().unwrap_or_default(),
+            ..Outcome::default()
+        }
+    }
 }
 
 impl Runner for CarefulRunner {
@@ -39,6 +65,9 @@ impl Runner for CarefulRunner {
             return BashRunner.run(command, cwd, timeout);
         }
         self.pretended.lock().unwrap().push(command.to_string());
+        if first == "gsettings" {
+            return self.gsettings(command);
+        }
         Outcome {
             exit_code: Some(0),
             ..Outcome::default()
@@ -131,6 +160,7 @@ fn setup(answers: &[&str]) -> Setup {
     let runner = Arc::new(CarefulRunner {
         home: home.clone(),
         pretended: Mutex::default(),
+        settings: Mutex::default(),
     });
     let model = Arc::new(Model {
         answers: Mutex::new(answers.iter().map(|a| a.to_string()).collect()),
@@ -169,6 +199,8 @@ fn start(
     let installed = vec![
         app("firefox", "Firefox", "WebBrowser"),
         app("spotify", "Spotify", "Audio"),
+        app("code_code", "VS Code", "Development"),
+        app("org.gnome.Terminal", "Terminal", "TerminalEmulator"),
     ];
     std::fs::create_dir_all(home.join("../data")).unwrap();
     let parts = Parts {
@@ -178,6 +210,7 @@ fn start(
         apps: Box::new(move || installed.clone()),
         memory: MemoryCache::new().unwrap(),
         journal: Journal::default(),
+        changes: Changes::at(home.join("settings-changed.json")),
         gate: Gate::default(),
         files: FileIndex::open_default().ok(),
         embedder: None,
@@ -202,6 +235,16 @@ impl Setup {
 
     fn pretended(&self) -> Vec<String> {
         self.runner.pretended.lock().unwrap().clone()
+    }
+
+    /// Give the pretend desktop a setting.
+    fn setting(&self, name: &str, value: &str) {
+        let mut settings = self.runner.settings.lock().unwrap();
+        settings.insert(name.into(), value.into());
+    }
+
+    fn now(&self, name: &str) -> String {
+        self.runner.settings.lock().unwrap()[name].clone()
     }
 
     fn restart(&mut self) {
@@ -605,4 +648,158 @@ fn words_can_be_taught() {
     let mut s = setup(&[]);
     s.say("when i say tunes open spotify");
     assert_eq!(s.say("open tunes").text, "Opening Spotify.");
+}
+
+#[test]
+fn chats_that_belong_together_are_found_together() {
+    let mut s = setup(&["Sounds good.", "Nice."]);
+    s.say("my sister's name is Ingrid");
+    s.say("I think Ingrid would love the ceramics course in the old harbour");
+    s.say("new chat");
+    // The course was never mentioned next to the word "sister".
+    let reply = s.say("what did we say about my sister");
+    let shown = reply.details.unwrap_or_default();
+    assert!(shown.contains("ceramics"), "{shown}");
+}
+
+#[test]
+fn nuke_leaves_nothing_about_the_user_anywhere() {
+    let mut s = setup(&["Lovely name.", "Lovely name."]);
+    s.write("Documents/plan.txt", "stays");
+    s.say("my sister's name is Ingrid");
+    s.say("$ cat Documents/ingrid.txt");
+    s.say("do you think Ingrid is a pretty name");
+    s.assistant.quiet_work();
+    assert!(s
+        .say("what do you store?")
+        .details
+        .unwrap()
+        .contains("memory.db"));
+
+    let reply = s.say("nuke everything");
+    assert!(reply.asks && reply.text.contains("can't be undone"));
+    assert!(s.say("yes").asks, "a plain yes is not enough");
+    let reply = s.say("confirm");
+    assert!(reply.ok, "{reply:?}");
+
+    let mut left = Vec::new();
+    let mut folders = vec![s.home.join("../data")];
+    while let Some(folder) = folders.pop() {
+        for path in std::fs::read_dir(folder)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+        {
+            if path.is_dir() {
+                folders.push(path);
+            } else if String::from_utf8_lossy(&std::fs::read(&path).unwrap())
+                .to_lowercase()
+                .contains("ingrid")
+            {
+                left.push(path);
+            }
+        }
+    }
+    assert_eq!(left, Vec::<PathBuf>::new());
+    assert!(!s.say("what's my sister's name").text.contains("Ingrid"));
+    assert!(s.home.join("Documents/plan.txt").exists());
+}
+
+#[test]
+fn everything_goes_dark_and_comes_back() {
+    let mut s = setup(&[]);
+    const SCHEME: &str = "org.gnome.desktop.interface color-scheme";
+    const TERMINAL: &str = "org.gnome.Terminal.Legacy.Settings theme-variant";
+    s.setting(SCHEME, "'default'");
+    s.setting(TERMINAL, "'light'");
+    std::fs::create_dir_all(s.home.join(".config/Code/User")).unwrap();
+    let code = "{\n    // mine\n    \"editor.fontSize\": 14\n}\n";
+    s.write(".config/Code/User/settings.json", code);
+
+    let reply = s.say("i want the os and all apps to be dark mode");
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(s.now(SCHEME), "'prefer-dark'");
+    assert_eq!(s.now(TERMINAL), "'system'");
+    let file = || std::fs::read_to_string(s.home.join(".config/Code/User/settings.json")).unwrap();
+    assert!(file().contains("\"window.autoDetectColorScheme\": true"));
+    assert!(file().contains("// mine"));
+    assert!(reply.text.contains("VS Code"), "{}", reply.text);
+    assert!(
+        reply.text.contains("Firefox follows along"),
+        "{}",
+        reply.text
+    );
+    // The record is something a person can read.
+    let record = std::fs::read_to_string(s.home.join("settings-changed.json")).unwrap();
+    assert!(record.contains("i want the os and all apps to be dark mode"));
+    assert!(record.contains("\"before\": \"'default'\""), "{record}");
+
+    let reply = s.say("undo that");
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(s.now(SCHEME), "'default'");
+    assert_eq!(s.now(TERMINAL), "'light'");
+    let file = std::fs::read_to_string(s.home.join(".config/Code/User/settings.json")).unwrap();
+    assert_eq!(file, code);
+    assert_eq!(s.questions_to_the_model(), 0);
+    let reply = s.say("undo that");
+    assert!(reply.text.contains("no setting"), "{}", reply.text);
+}
+
+#[test]
+fn settings_change_step_by_step_and_all_go_back() {
+    let mut s = setup(&[]);
+    const TEXT: &str = "org.gnome.desktop.interface text-scaling-factor";
+    const CLOCK: &str = "org.gnome.desktop.interface clock-format";
+    s.setting(TEXT, "1.0");
+    s.setting(CLOCK, "'12h'");
+    assert_eq!(
+        s.say("make the text bigger").text,
+        "The text size is 125% now."
+    );
+    s.say("make the text bigger");
+    assert_eq!(s.now(TEXT), "1.5");
+    s.say("use a 24 hour clock");
+    assert_eq!(s.now(CLOCK), "'24h'");
+    assert_eq!(s.say("what did you change").text, "3 settings.");
+
+    // The user changed the clock by hand since: that is not ours to undo.
+    s.setting(CLOCK, "'12h'");
+    let reply = s.say("put all my settings back");
+    assert_eq!(s.now(TEXT), "1.0");
+    assert!(reply.text.contains("clock"), "{}", reply.text);
+
+    // A setting this computer doesn't have is an honest no.
+    let reply = s.say("move the dock to the left");
+    assert!(!reply.ok && reply.text.contains("dock"), "{}", reply.text);
+}
+
+#[test]
+fn undo_asks_first_when_something_else_came_between() {
+    let mut s = setup(&[]);
+    const TEXT: &str = "org.gnome.desktop.interface text-scaling-factor";
+    s.setting(TEXT, "1.0");
+    s.say("make the text bigger");
+    std::thread::sleep(Duration::from_millis(5));
+    s.say("$ ls Documents");
+    let reply = s.say("undo that");
+    assert!(reply.asks && reply.text.contains("text size"), "{reply:?}");
+    assert_eq!(s.now(TEXT), "1.25");
+    s.say("yes");
+    assert_eq!(s.now(TEXT), "1.0");
+}
+
+#[test]
+fn a_model_picks_a_setting_but_only_from_the_list() {
+    let mut s = setup(&[
+        r#"{"action": "setting", "target": "pointer size = bigger"}"#,
+        r#"{"action": "setting", "target": "org.gnome.evil = on"}"#,
+    ]);
+    const SIZE: &str = "org.gnome.desktop.interface cursor-size";
+    s.setting(SIZE, "24");
+    let reply = s.say("please make that tiny arrow thing easier for my eyes");
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(s.now(SIZE), "32");
+    let before = s.pretended().len();
+    s.say("please make the whole thing sparkle more");
+    assert_eq!(s.pretended().len(), before);
 }

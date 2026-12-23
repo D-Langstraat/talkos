@@ -95,13 +95,33 @@ pub fn index_chats(conn: &mut Connection, memory: &MemoryCache) -> Result<usize,
     Ok(written)
 }
 
+/// Drop every indexed copy of what was said, in chats, logs and history.
+pub fn erase_all() -> Result<(), String> {
+    erase("source IN ('chat', 'chat_summary', 'logs', 'history')", &[])
+}
+
+/// Drop the indexed copy of one conversation.
+pub fn erase_chat(id: i64) -> Result<(), String> {
+    erase(
+        "source IN ('chat', 'chat_summary') AND path = ?1",
+        &[&format!("chat/{id}")],
+    )
+}
+
+fn erase(which: &str, args: &[&dyn rusqlite::ToSql]) -> Result<(), String> {
+    let conn = database::open_database().map_err(|e| e.to_string())?;
+    conn.execute(&format!("DELETE FROM chunks WHERE {which}"), args)
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
 /// Drop every indexed passage that contains a wording. The rest of those
 /// conversations is indexed again the next time.
 pub fn erase_text(text: &str) -> Result<(), String> {
     let conn = database::open_database().map_err(|e| e.to_string())?;
     let erased = conn
         .execute(
-            "DELETE FROM chunks WHERE source IN ('chat', 'chat_summary')
+            "DELETE FROM chunks WHERE source IN ('chat', 'chat_summary', 'logs', 'history')
              AND instr(lower(text), lower(?1)) > 0",
             [text],
         )

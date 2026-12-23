@@ -373,7 +373,7 @@ impl Assistant {
             .as_deref()
             .ok_or("my source code isn't on this computer")?;
         Workshop::open(
-            paths::data_dir().join("self"),
+            crate::core::stores::at("self"),
             original,
             self.parts.runner.as_ref(),
             &self.settings.self_repair,

@@ -138,6 +138,10 @@ impl Desktop for Gnome {
         Some(detached(format!("gnome-control-center {page}").trim_end()))
     }
 
+    fn has_preferences(&self) -> bool {
+        true
+    }
+
     fn hotkey_commands(&self, key: &str, command: &str) -> Vec<String> {
         let ours = |name: &str, value: &str| {
             format!(
@@ -145,10 +149,24 @@ impl Desktop for Gnome {
                 quote(value)
             )
         };
+        // GNOME grabs a key the moment it is set, and gives up for good if
+        // something else has it. So the key is freed first and set last, from
+        // empty, which makes GNOME try even when it was set before.
         vec![
+            // GNOME uses Super+Space to switch keyboard layouts. Keep that
+            // action on its other keys and free the combination if it is ours.
+            format!(
+                "for name in switch-input-source switch-input-source-backward; do \
+                 keys=$(gsettings get org.gnome.desktop.wm.keybindings $name); \
+                 case \"$keys\" in *\"{key}\"*) \
+                 gsettings set org.gnome.desktop.wm.keybindings $name \
+                 \"$(printf %s \"$keys\" | sed \"s/'{key}', //; s/, '{key}'//; s/'{key}'//\")\" ;; \
+                 esac; done",
+                key = key.trim(),
+            ),
+            ours("binding", ""),
             ours("name", "TalkOS"),
             ours("command", command),
-            ours("binding", key),
             // Add our entry to the list without dropping the user's own.
             format!(
                 "list=$(gsettings get {MEDIA_KEYS} custom-keybindings); \
@@ -156,17 +174,7 @@ impl Desktop for Gnome {
                  '@as []'|'[]') gsettings set {MEDIA_KEYS} custom-keybindings \"['{SHORTCUT}']\" ;; \
                  *) gsettings set {MEDIA_KEYS} custom-keybindings \"${{list%]}}, '{SHORTCUT}']\" ;; esac"
             ),
-            // GNOME uses Super+Space to switch keyboard layouts. Keep that
-            // action on its other keys and free the combination if it is ours.
-            format!(
-                "for name in switch-input-source switch-input-source-backward; do \
-                 keys=$(gsettings get org.gnome.desktop.wm.keybindings $name); \
-                 case \"$keys\" in *{key}*) \
-                 gsettings set org.gnome.desktop.wm.keybindings $name \
-                 \"$(printf %s \"$keys\" | sed \"s/'{key}', //; s/, '{key}'//; s/'{key}'//\")\" ;; \
-                 esac; done",
-                key = key.trim(),
-            ),
+            ours("binding", key),
         ]
     }
 }
@@ -196,6 +204,23 @@ mod tests {
         for action in actions {
             let command = Gnome.system_command(&action).unwrap();
             assert!(lexer::parse(&command).is_ok(), "{command}");
+        }
+    }
+
+    /// Bash itself has the last word on whether a command is Bash.
+    #[test]
+    fn bash_accepts_the_commands_that_bind_the_key() {
+        let mut commands = Gnome.hotkey_commands("<Super>space", "talkos-overlay");
+        assert!(commands[0].contains("switch-input-source"));
+        assert!(commands.last().unwrap().ends_with("binding '<Super>space'"));
+        commands.extend(Gnome.remove_hotkey_commands());
+        for command in commands {
+            let check = std::process::Command::new("bash")
+                .args(["-n", "-c", &command])
+                .output()
+                .unwrap();
+            let error = String::from_utf8_lossy(&check.stderr);
+            assert!(check.status.success(), "{command}\n{error}");
         }
     }
 

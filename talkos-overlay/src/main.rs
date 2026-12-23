@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use iced::futures::channel::mpsc;
 use iced::keyboard::{self, key};
 use iced::widget::{
-    button, column, container, operation, row, scrollable, space, text, text_input,
+    button, column, container, operation, row, scrollable, space, text, text_input, Column,
 };
 use iced::{
     border, event, window, Background, Color, Element, Event, Fill, Font, Padding, Shadow, Size,
@@ -19,14 +19,15 @@ use iced::{
 };
 
 use talkos_core::core::assistant::brain::Source;
-use talkos_core::core::assistant::{Progress, Reply};
+use talkos_core::core::assistant::{Progress, Reply, Status};
 use talkos_core::core::paths;
 use talkos_core::core::settings::AiMode;
-use talkos_service::client::Client;
+use talkos_service::client::{Client, Welcome};
 
 const WIDTH: f32 = 720.0;
-const RESTING: f32 = 76.0;
-const OPEN: f32 = 460.0;
+/// The same from the start. A window that grows would end up off centre,
+/// because only the desktop may place windows on Wayland.
+const HEIGHT: f32 = 440.0;
 const INPUT: &str = "say";
 
 const PAPER: Color = Color::from_rgb8(0x16, 0x1a, 0x21);
@@ -52,7 +53,7 @@ fn main() -> iced::Result {
     .subscription(App::subscription)
     .theme(App::theme)
     .window(window::Settings {
-        size: Size::new(WIDTH, RESTING),
+        size: Size::new(WIDTH, HEIGHT),
         position: window::Position::Centered,
         resizable: false,
         decorations: false,
@@ -68,12 +69,12 @@ fn main() -> iced::Result {
 
 #[derive(Debug, Clone)]
 enum Message {
-    Connected(Result<(Shared, String, AiMode), String>),
+    Connected(Result<(Shared, Arc<Welcome>), String>),
     Typed(String),
     Send,
     Say(String),
     Progress(Progress),
-    Answered(Result<Box<Reply>, String>),
+    Answered(Result<(Box<Reply>, Status), String>),
     Key(keyboard::Key),
     Stray(String),
     Close,
@@ -93,7 +94,8 @@ impl std::fmt::Debug for Shared {
 struct App {
     client: Option<Shared>,
     greeting: String,
-    mode: AiMode,
+    suggestions: Vec<String>,
+    status: Status,
     input: String,
     /// What was asked, shown above the answer.
     asked: String,
@@ -102,7 +104,6 @@ struct App {
     doing: Option<String>,
     reply: Option<Reply>,
     busy: bool,
-    open: bool,
     said: Vec<String>,
     /// How far back the up arrow has gone.
     back: usize,
@@ -113,8 +114,7 @@ impl App {
         let connect = in_background(|send| {
             let client = Client::open(&paths::socket_path(), Some(paths::home_dir()));
             send(Message::Connected(client.map(|(client, welcome)| {
-                let client = Shared(Arc::new(Mutex::new(client)));
-                (client, welcome.greeting, welcome.mode)
+                (Shared(Arc::new(Mutex::new(client))), Arc::new(welcome))
             })));
         });
         let presses = presses.lock().ok().and_then(|mut p| p.take());
@@ -162,15 +162,16 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Connected(Ok((client, greeting, mode))) => {
+            Message::Connected(Ok((client, welcome))) => {
                 self.client = Some(client);
-                self.greeting = greeting;
-                self.mode = mode;
+                self.greeting = welcome.greeting.clone();
+                self.suggestions = welcome.suggestions.clone();
+                self.status = welcome.status;
                 Task::none()
             }
             Message::Connected(Err(e)) => {
                 self.reply = Some(Reply::sorry(format!("I can't start: {e}")));
-                self.expand()
+                Task::none()
             }
             Message::Typed(typed) => {
                 self.input = typed;
@@ -195,7 +196,10 @@ impl App {
                 self.busy = false;
                 self.doing = None;
                 let reply = match answer {
-                    Ok(reply) => *reply,
+                    Ok((reply, status)) => {
+                        self.status = status;
+                        *reply
+                    }
                     Err(e) => {
                         // The service may have restarted; the next press
                         // connects again.
@@ -240,11 +244,11 @@ impl App {
             let mut client = client.lock().unwrap_or_else(|e| e.into_inner());
             let answer = client
                 .say(&words, &mut |progress| send(Message::Progress(progress)))
-                .map(Box::new)
+                .map(|(reply, status)| (Box::new(reply), status))
                 .map_err(|e| format!("I lost the connection: {e}. Close me and try again."));
             send(Message::Answered(answer));
         });
-        Task::batch([self.expand(), ask])
+        ask
     }
 
     /// Bring back something said before, like a terminal does.
@@ -257,35 +261,34 @@ impl App {
         operation::move_cursor_to_end(INPUT)
     }
 
-    fn expand(&mut self) -> Task<Message> {
-        if self.open {
-            return Task::none();
-        }
-        self.open = true;
-        window::latest().and_then(|id| window::resize(id, Size::new(WIDTH, OPEN)))
-    }
-
     fn view(&self) -> Element<'_, Message> {
-        let (mode, color) = match self.mode {
+        let (mode, color) = match self.status.mode {
             AiMode::Local => ("local", ACCENT),
             AiMode::Cloud => ("cloud", CLOUD),
             AiMode::Auto => ("local first", CLOUD),
         };
-        let hint = if self.open {
-            "What next?"
+        // A press turns Paco's voice on or off, the same as saying so.
+        let (label, say) = if self.status.speaks {
+            ("voice on", "be quiet")
         } else {
-            &self.greeting
+            ("voice off", "talk to me")
         };
-        let field = text_input(hint, &self.input)
+        let voice = button(text(label).size(13))
+            .padding(0)
+            .on_press(Message::Say(say.to_string()))
+            .style(|_, status| button::Style {
+                background: None,
+                text_color: match status {
+                    button::Status::Hovered | button::Status::Pressed => INK,
+                    _ => FAINT,
+                },
+                ..button::Style::default()
+            });
+        let field = text_input("Say what you want", &self.input)
             .id(INPUT)
             .on_input(Message::Typed)
             .on_submit(Message::Send)
-            // A long hello has to fit on the one line there is.
-            .size(if self.input.is_empty() && hint.len() > 56 {
-                16
-            } else {
-                22
-            })
+            .size(22)
             .padding(Padding::from([10, 4]))
             .style(|_, _| text_input::Style {
                 background: Background::Color(PAPER),
@@ -299,15 +302,16 @@ impl App {
             text("›").size(26).color(ACCENT),
             field,
             text(mode).size(13).color(color),
+            voice,
         ]
         .spacing(12)
         .align_y(iced::Center);
 
-        let mut page = column![container(top).height(RESTING - 2.0).align_y(iced::Center)]
-            .padding(Padding::from([0, 20]));
-        if self.open {
-            page = page.push(self.answer());
-        }
+        let page = column![
+            container(top).height(76).align_y(iced::Center),
+            self.answer()
+        ]
+        .padding(Padding::from([0, 20]));
         container(page)
             .width(Fill)
             .height(Fill)
@@ -319,8 +323,28 @@ impl App {
             .into()
     }
 
+    /// Before anything is said: Paco, and a few things to say for whoever
+    /// doesn't know where to start.
+    fn hello<'a>(&'a self, mut body: Column<'a, Message>) -> Column<'a, Message> {
+        body = body
+            .push(text(&self.greeting).size(20))
+            .push(space().height(6));
+        for idea in &self.suggestions {
+            body = body.push(
+                button(text(idea).size(15))
+                    .padding(Padding::from([7, 14]))
+                    .on_press(Message::Say(idea.clone()))
+                    .style(|_, status| choice_style(false, status)),
+            );
+        }
+        body
+    }
+
     fn answer(&self) -> Element<'_, Message> {
         let mut body = column![].spacing(12).width(Fill);
+        if self.asked.is_empty() && self.reply.is_none() {
+            return self.hello(body).into();
+        }
         if !self.asked.is_empty() {
             body = body.push(text(&self.asked).size(14).color(FAINT));
         }

@@ -47,7 +47,7 @@ const EXTRAS: &[&str] = &["ubuntu-dock@ubuntu.com", "ding@rastersoft.com"];
 
 /// Settings to put back, so removing TalkOS leaves no trace.
 fn before_file() -> PathBuf {
-    paths::data_dir().join("desktop-before.json")
+    talkos_core::core::stores::at("desktop-before.json")
 }
 
 pub struct Setup<'a> {
@@ -280,7 +280,8 @@ mod tests {
     fn the_shell_hook_reports_failures_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("log");
-        let stand_in = dir.path().join("talkos");
+        let command = "talkos";
+        let stand_in = dir.path().join(command);
         std::fs::write(
             &stand_in,
             format!("#!/bin/sh\necho \"$2|$4\" >> {}\n", log.display()),

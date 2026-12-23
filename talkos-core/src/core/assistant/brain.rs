@@ -218,6 +218,11 @@ impl Brain {
         Ok(answer)
     }
 
+    /// Drop the answers kept for asking twice.
+    pub fn forget_answers(&mut self) {
+        self.remembered.clear();
+    }
+
     /// Ask the model on this computer and nobody else, whatever the mode.
     pub fn ask_here(&self, question: &Question) -> Option<String> {
         let request = LlmRequest {

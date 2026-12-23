@@ -5,8 +5,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use talkos_core::core::assistant::{Assistant, Progress, Reply, Session};
-use talkos_core::core::settings::AiMode;
+use talkos_core::core::assistant::{Assistant, Progress, Reply, Session, Status};
 
 use crate::protocol::{FromService, ToService};
 
@@ -20,9 +19,11 @@ pub enum Client {
     Own(Box<(Assistant, Session)>),
 }
 
+#[derive(Debug)]
 pub struct Welcome {
     pub greeting: String,
-    pub mode: AiMode,
+    pub suggestions: Vec<String>,
+    pub status: Status,
 }
 
 impl Client {
@@ -35,7 +36,18 @@ impl Client {
         };
         client.send(&ToService::Hello { cwd })?;
         match client.receive()? {
-            FromService::Hello { greeting, mode } => Ok((client, Welcome { greeting, mode })),
+            FromService::Hello {
+                greeting,
+                suggestions,
+                status,
+            } => Ok((
+                client,
+                Welcome {
+                    greeting,
+                    suggestions,
+                    status,
+                },
+            )),
             _ => Err(std::io::Error::other("the service gave an odd answer")),
         }
     }
@@ -57,7 +69,8 @@ impl Client {
         let assistant = crate::assistant()?;
         let welcome = Welcome {
             greeting: assistant.greeting(),
-            mode: assistant.mode(),
+            suggestions: assistant.suggestions(),
+            status: assistant.status(),
         };
         let session = Session::in_folder(cwd);
         Ok((Client::Own(Box::new((assistant, session))), welcome))
@@ -67,16 +80,19 @@ impl Client {
         &mut self,
         text: &str,
         on_progress: &mut dyn FnMut(Progress),
-    ) -> std::io::Result<Reply> {
+    ) -> std::io::Result<(Reply, Status)> {
         if let Client::Own(own) = self {
             let (assistant, session) = own.as_mut();
-            return Ok(assistant.handle(session, text, on_progress));
+            let reply = assistant.handle(session, text, on_progress);
+            return Ok((reply, assistant.status()));
         }
         self.send(&ToService::Say(text.to_string()))?;
+        let mut now = Status::default();
         loop {
             match self.receive()? {
                 FromService::Progress(progress) => on_progress(progress),
-                FromService::Reply(reply) => return Ok(*reply),
+                FromService::Status(status) => now = status,
+                FromService::Reply(reply) => return Ok((*reply, now)),
                 FromService::Hello { .. } => {}
             }
         }
