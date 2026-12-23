@@ -126,8 +126,7 @@ impl<'a> Workshop<'a> {
             return Ok(outcome.stdout);
         }
         let text = format!("{}\n{}", outcome.stdout, outcome.stderr);
-        let lines: Vec<&str> = text.trim().lines().collect();
-        Err(lines[lines.len().saturating_sub(40)..].join("\n"))
+        Err(what_failed(&text))
     }
 
     /// Make the edit in a fresh copy, then build and test it there.
@@ -235,6 +234,29 @@ impl<'a> Workshop<'a> {
         }
         Ok(())
     }
+}
+
+/// The errors in a long build or test run, or its end if none stand out.
+fn what_failed(text: &str) -> String {
+    let lines: Vec<&str> = text.trim().lines().collect();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut follow = 0;
+    for line in &lines {
+        if line.starts_with("error") || line.contains(" panicked at ") || line.ends_with("FAILED") {
+            follow = 7;
+        } else if line.trim().is_empty() && follow < 6 {
+            follow = 0;
+        }
+        if follow > 0 {
+            follow -= 1;
+            kept.push(line);
+        }
+    }
+    if kept.is_empty() {
+        return lines[lines.len().saturating_sub(40)..].join("\n");
+    }
+    kept.truncate(40);
+    kept.join("\n")
 }
 
 fn make(root: &Path, edit: &Edit) -> Result<(), String> {
@@ -573,6 +595,18 @@ mod tests {
         std::fs::write(root.join("src/greet.txt"), "Hello thre\n").unwrap();
         std::fs::write(root.join("src/core/exec/safety.rs"), "never\n").unwrap();
         dir
+    }
+
+    #[test]
+    fn a_failed_test_stands_out() {
+        let run = "test a ... ok\ntest b ... FAILED\n\nthread 'b' panicked at src/x.rs:3:5:\n\
+                   left: 1\nright: 2\n\nwarning: unused\n  --> Cargo.toml\n";
+        let said = what_failed(run);
+        assert!(
+            said.contains("right: 2") && !said.contains("unused"),
+            "{said}"
+        );
+        assert_eq!(what_failed("one\ntwo"), "one\ntwo");
     }
 
     fn settings() -> SelfSettings {

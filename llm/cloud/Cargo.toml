@@ -2,6 +2,7 @@
 name = "talkos-llm-cloud"
 version = "0.1.0"
 edition = "2021"
+rust-version.workspace = true
 description = "Cloud model client for TalkOS, for any service with an OpenAI-style chat endpoint"
 license = "Apache-2.0"
 publish = false

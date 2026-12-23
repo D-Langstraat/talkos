@@ -14,6 +14,7 @@ use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::gate::{CloudModel, Gate, Permit};
 use talkos_core::core::assistant::schedule::Schedules;
 use talkos_core::core::assistant::setups::Setups;
+use talkos_core::core::assistant::voice;
 use talkos_core::core::assistant::{Assistant, Parts, Reply, Session};
 use talkos_core::core::desktop::apps::App;
 use talkos_core::core::desktop::gnome::Gnome;
@@ -362,7 +363,8 @@ fn power_waits_for_a_clear_yes() {
     assert!(s.pretended().is_empty());
 
     s.say("restart the computer");
-    assert_eq!(s.say("nah").text, "Okay, I left it alone.");
+    // How he says it is up to Paco, and TalkOS may change its own words.
+    assert_eq!(s.say("nah").text, voice::left_alone());
     assert!(s.pretended().is_empty());
 
     s.say("restart the computer");

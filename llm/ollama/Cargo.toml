@@ -18,6 +18,7 @@
 name = "talkos-llm-ollama"
 version = "0.1.0"
 edition = "2021"
+rust-version.workspace = true
 description = "Ollama-based LLM client implementation for TalkOS"
 license = "MIT"
 authors = ["TalkOS Contributors"]
