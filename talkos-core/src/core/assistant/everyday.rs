@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
 
 use super::engine::{Assistant, OnProgress, Session, MANY_FILES};
-use super::reply::Reply;
+use super::reply::{Progress, Reply};
 use crate::core::desktop::apps::{self, Found};
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::files::find::{self, Kind, Query};
@@ -46,6 +46,9 @@ pub enum Everyday {
     ShowList(String),
     Tidy(String),
     Updates,
+    /// Where the network is slow: the signal, the router or what is behind it.
+    WhyIsItSlow,
+    MostMemory,
     AppsHere,
     IsInstalled(String),
     WebSearch {
@@ -302,6 +305,30 @@ pub fn understand(text: &str) -> Option<Everyday> {
     }
     if let Some(folder) = back_up(&words) {
         return Some(Everyday::BackUp(folder));
+    }
+    if slow_network_asked(&said) {
+        return Some(Everyday::WhyIsItSlow);
+    }
+    if [
+        "using the most memory",
+        "uses the most memory",
+        "using most of my memory",
+    ]
+    .iter()
+    .chain(&[
+        "using the most ram",
+        "uses the most ram",
+        "eating my memory",
+    ])
+    .chain(&[
+        "eating all my memory",
+        "using all my memory",
+        "using all my ram",
+    ])
+    .any(|end| said.ends_with(end))
+        && !said.starts_with("how")
+    {
+        return Some(Everyday::MostMemory);
     }
     if same(&[
         "what's my username",
@@ -656,6 +683,44 @@ fn new_ending(words: &[String]) -> Option<Everyday> {
         to: ending(to)?,
         folder: folder.map(|f| f.trim_end_matches(" folder").to_string()),
     })
+}
+
+fn slow_network_asked(said: &str) -> bool {
+    let net = ["wifi", "wi-fi", "internet", "network", "connection"]
+        .iter()
+        .any(|w| said.split(' ').any(|x| x == *w));
+    let slow = ["slow", "so slow", "laggy", "acting up", "bad"]
+        .iter()
+        .any(|end| said.ends_with(end));
+    let mine = [
+        "why is ",
+        "find out why ",
+        "figure out why ",
+        "check why ",
+        "my ",
+        "the ",
+        "is my ",
+    ]
+    .iter()
+    .any(|start| said.starts_with(start));
+    net && slow && mine
+}
+
+/// What ping says in the end: how much got lost, in percent, and how long it
+/// took on average, in milliseconds.
+fn ping_result(printed: &str) -> Option<(f64, f64)> {
+    let lost = printed
+        .split(", ")
+        .find_map(|part| part.trim().split_once("% packet loss"))?
+        .0
+        .parse()
+        .ok()?;
+    let average = printed
+        .lines()
+        .find_map(|line| line.split_once("min/avg/max"))
+        .and_then(|(_, rest)| rest.split_once(" = ")?.1.split('/').nth(1)?.parse().ok())
+        .unwrap_or(f64::INFINITY);
+    Some((lost, average))
 }
 
 /// "what did I do yesterday", "which files did I change last week"
@@ -1384,6 +1449,8 @@ impl Assistant {
                     name => Reply::say(format!("{what} {name}.")),
                 }
             }
+            Everyday::WhyIsItSlow => self.slow_network(progress),
+            Everyday::MostMemory => self.most_memory(),
             Everyday::AppsHere => self.apps_here(),
             Everyday::IsInstalled(name) => self.is_installed(&name),
             Everyday::WebSearch { words, google } => {
@@ -1541,6 +1608,98 @@ impl Assistant {
             set,
             Vec::new(),
         )
+    }
+
+    fn most_memory(&mut self) -> Reply {
+        let list = self.run_quietly("ps -eo comm:32,rss --no-headers");
+        // A browser is many programs with one name, so they are added up.
+        let mut sizes = std::collections::HashMap::<&str, u64>::new();
+        for line in list.stdout.lines() {
+            if let Some((name, size)) = line.trim().rsplit_once(char::is_whitespace) {
+                *sizes.entry(name.trim()).or_default() += size.parse::<u64>().unwrap_or(0) * 1024;
+            }
+        }
+        let mut sizes: Vec<(&str, u64)> = sizes.into_iter().collect();
+        sizes.sort_by_key(|(name, size)| (std::cmp::Reverse(*size), *name));
+        let Some((name, size)) = sizes.first() else {
+            return Reply::sorry("I couldn't see what's running.");
+        };
+        let lines: Vec<String> = sizes
+            .iter()
+            .take(8)
+            .map(|(name, size)| format!("{:>8}  {name}", find::human_size(*size)))
+            .collect();
+        Reply::say(format!("{name}, with about {}.", find::human_size(*size)))
+            .details(lines.join("\n"))
+    }
+
+    /// Follow the way out, one stretch at a time, and name the slow one.
+    fn slow_network(&mut self, progress: OnProgress) -> Reply {
+        let route = self.run_quietly("ip route show default");
+        let after_word = |word: &str| {
+            route
+                .stdout
+                .split_whitespace()
+                .skip_while(|w| *w != word)
+                .nth(1)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let (router, card) = (after_word("via"), after_word("dev"));
+        if card.is_empty() {
+            return Reply::say("It isn't slow, it's not connected.")
+                .choice("Wi-Fi settings", "open wifi settings");
+        }
+        progress(Progress::Doing("Timing the connection".into()));
+        let mut seen = Vec::new();
+        let signal = self
+            .run_quietly("nmcli -t -f IN-USE,SIGNAL device wifi list --rescan no 2>/dev/null")
+            .stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("*:")?.trim().parse::<u32>().ok());
+        if let Some(signal) = signal {
+            seen.push(format!("Wi-Fi signal: {signal}%"));
+        }
+        let mut time = |to: &str, name: &str| {
+            let out = self.run_quietly(&format!("ping -c 5 -i 0.2 -W 1 -q {}", quote(to)));
+            let found = ping_result(&out.stdout);
+            seen.push(match found {
+                Some((_, average)) if average.is_infinite() => format!("{name}: no answer"),
+                Some((lost, average)) => format!("{name}: {average:.0} ms, {lost:.0}% lost"),
+                None => format!("{name}: couldn't be timed"),
+            });
+            found
+        };
+        let near = (!router.is_empty())
+            .then(|| time(&router, "To the router"))
+            .flatten();
+        let far = time("1.1.1.1", "To the internet");
+        let slow = |found: Option<(f64, f64)>, limit: f64| {
+            found.is_some_and(|(lost, average)| {
+                average.is_finite() && (average > limit || lost >= 20.0)
+            })
+        };
+        let text = if signal.is_some_and(|s| s < 45) {
+            "The Wi-Fi signal is weak here. Closer to the router, or a cable, would fix most of it."
+                .to_string()
+        } else if slow(near, 40.0) {
+            "The slow part is between this computer and the router. Move closer, use a cable, or restart the router."
+                .to_string()
+        } else if slow(far, 150.0) {
+            "Your side is fine. The slow part is behind the router, so it's the provider or something busy on the line."
+                .to_string()
+        } else {
+            match far {
+                Some((_, average)) if average.is_finite() => format!(
+                    "The connection itself is quick right now: {average:.0} ms to the internet. If one site is slow, it's the site. If all are, something may be downloading."
+                ),
+                _ => "I couldn't time the way to the internet from here. Some networks don't answer that."
+                    .to_string(),
+            }
+        };
+        Reply::say(text)
+            .details(seen.join("\n"))
+            .choice("What's slowing the computer?", "why is my computer slow")
     }
 
     fn updates(&mut self) -> Reply {
@@ -2271,6 +2430,29 @@ mod tests {
             Some(Everyday::BackUp("documents".into()))
         );
         assert_eq!(understand("back up my documents to the usb stick"), None);
+    }
+
+    #[test]
+    fn reads_what_ping_says() {
+        let good =
+            "PING 1.1.1.1 (1.1.1.1) 56(84) bytes of data.\n\n--- 1.1.1.1 ping statistics ---\n\
+                    5 packets transmitted, 5 received, 0% packet loss, time 804ms\n\
+                    rtt min/avg/max/mdev = 9.1/12.5/20.0/1.2 ms\n";
+        assert_eq!(ping_result(good), Some((0.0, 12.5)));
+        let none = "--- 1.1.1.1 ping statistics ---\n\
+                    5 packets transmitted, 0 received, 100% packet loss, time 804ms\n";
+        assert_eq!(ping_result(none), Some((100.0, f64::INFINITY)));
+        assert_eq!(ping_result("ping: not found"), None);
+        for said in [
+            "why is my wifi so slow?",
+            "find out why my wifi is slow",
+            "the internet is slow",
+        ] {
+            assert_eq!(understand(said), Some(Everyday::WhyIsItSlow), "{said}");
+        }
+        for other in ["why is my computer slow", "is slow wifi bad", "slow down"] {
+            assert_eq!(understand(other), None, "{other}");
+        }
     }
 
     #[test]

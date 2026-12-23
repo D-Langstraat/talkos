@@ -692,7 +692,8 @@ fn a_job_that_goes_in_circles_is_stopped() {
     ]);
     let reply = s.say("get my drafts into some order");
     assert!(!reply.ok);
-    assert_eq!(s.questions_to_the_model(), 4);
+    // The route, three steps, and once what it made of what it saw.
+    assert_eq!(s.questions_to_the_model(), 5);
 }
 
 #[test]
@@ -1512,4 +1513,14 @@ fn the_first_time_paco_asks_for_a_name_and_only_then() {
     drop(s);
     let mut s = setup(&[]);
     assert!(!s.say("calculator").text.contains("Nice to meet you"));
+}
+
+#[test]
+fn a_job_that_only_looked_says_what_it_saw() {
+    let look = r#"{"about":"Looking.","command":"ls Documents","finished":false}"#;
+    let mut s = setup(&[look, look, look, "There is one file in it, a.txt."]);
+    s.write("Documents/a.txt", "x");
+    let reply = s.say("find out why my documents folder is so odd");
+    assert!(reply.ok && reply.text.contains("one file"), "{reply:?}");
+    assert!(s.last_question().contains("a.txt"));
 }
