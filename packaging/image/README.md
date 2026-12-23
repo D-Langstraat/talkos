@@ -17,4 +17,4 @@ What to know:
 - There is no model on it. TalkOS does without one for everything but open conversation and unusual errors.
 - There is no installer yet. To keep TalkOS on a computer, install Ubuntu and then the package.
 
-This is a first proof that the pieces fit: started in an emulator, not yet on a real computer.
+This is a first proof that the pieces fit: started in an emulator, not yet on a real computer. In a very slow emulator the sign-in screen can come up over the desktop, because GNOME takes longer to start than its sign-in service waits. Pick TalkOS there, or leave `splash` out of the start line.
