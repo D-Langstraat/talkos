@@ -28,11 +28,11 @@
 //     updates (partial inference results, progress, etc.).
 // -------------------------------------------------------------
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::core::fs::repo_root::repo_root;
 use crate::core::inference_router::InferenceRouter;
+use crate::core::semantic_search::service::IndexSummary;
 use crate::core::semantic_search::SemanticSearchService;
 use crate::interprocess_communication::codec;
 use crate::interprocess_communication::messages::{
@@ -500,46 +500,32 @@ impl IpcBus {
                 let start_time = std::time::Instant::now();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     match target.as_deref() {
-                        Some("logs") => {
-                            // Index logs only
-                            self.semantic_search.index_logs().map(|count| {
-                                crate::core::semantic_search::service::IndexSummary {
-                                    files_discovered: 0,
-                                    files_processed: 0,
-                                    files_skipped: 0,
-                                    files_skipped_unchanged: 0,
-                                    files_removed: 0,
-                                    chunks_generated: count,
-                                    chunks_upserted: count,
-                                    chunks_deleted_stale: 0,
-                                    vectors_upserted: count,
-                                    skip_reasons: HashMap::new(),
-                                }
-                            })
-                        }
-                        Some("history") => {
-                            // ST-0803: Index history only
-                            self.semantic_search.index_history().map(|count| {
-                                crate::core::semantic_search::service::IndexSummary {
-                                    files_discovered: 0,
-                                    files_processed: 0,
-                                    files_skipped: 0,
-                                    files_skipped_unchanged: 0,
-                                    files_removed: 0,
-                                    chunks_generated: count,
-                                    chunks_upserted: count,
-                                    chunks_deleted_stale: 0,
-                                    vectors_upserted: count,
-                                    skip_reasons: HashMap::new(),
-                                }
-                            })
-                        }
+                        Some("logs") => self
+                            .semantic_search
+                            .index_logs()
+                            .map(IndexSummary::of_chunks),
+                        Some("history") => self
+                            .semantic_search
+                            .index_history()
+                            .map(IndexSummary::of_chunks),
+                        Some("chat") | Some("chat_summary") => self
+                            .semantic_search
+                            .index_chats(&router.memory())
+                            .map(IndexSummary::of_chunks),
                         None => {
-                            // ST-0890.1: Untargeted /index — code/docs, then logs, then history
-                            let repo_root_path = repo_root();
-                            let summary = self.semantic_search.build_index(&repo_root_path)?;
-                            let _ = self.semantic_search.index_logs();
-                            let _ = self.semantic_search.index_history();
+                            // ST-0890.1: code and docs first, then what the user
+                            // produced. One of the latter failing must not hide
+                            // the rest, so it is logged and the others go on.
+                            let summary = self.semantic_search.build_index(&repo_root())?;
+                            for (name, result) in [
+                                ("logs", self.semantic_search.index_logs()),
+                                ("history", self.semantic_search.index_history()),
+                                ("chats", self.semantic_search.index_chats(&router.memory())),
+                            ] {
+                                if let Err(e) = result {
+                                    eprintln!("[WARN] could not index {name}: {e:?}");
+                                }
+                            }
                             Ok(summary)
                         }
                         Some(other) => Err(

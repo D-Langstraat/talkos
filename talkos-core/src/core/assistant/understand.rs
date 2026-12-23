@@ -1,0 +1,2042 @@
+//! Plain words in, a request out.
+//!
+//! This is the fast path: common requests are recognised in microseconds, with
+//! no model, no network and the same result every time. Anything it does not
+//! recognise is left to the language model, so the rules aim to be right, not
+//! complete. `None` is always a safe answer.
+//!
+//! Matching runs on a lower-case copy of the words while names are taken from
+//! what was typed. When nothing fits, a second pass repairs slips of the finger
+//! in the words this file knows ("shutdwon the computre") and tries again.
+
+use std::collections::HashSet;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use super::intent::{Fact, FileChange, FileRequest, Intent};
+use crate::core::desktop::{Level, PowerAction, SystemAction};
+use crate::core::files::find::Kind;
+use crate::core::settings::AiMode;
+use crate::core::text::is_typo_of;
+
+/// Recognise a request.
+pub fn understand(text: &str) -> Option<Intent> {
+    let text = text.trim();
+    // `$ ls` and `!ls` mean "exactly this command".
+    if let Some(command) = text.strip_prefix('$').or_else(|| text.strip_prefix('!')) {
+        let command = command.trim();
+        return (!command.is_empty()).then(|| Intent::Command(command.to_string()));
+    }
+    let said = Said::new(text);
+    if said.is_empty() {
+        return None;
+    }
+    if looks_like_a_command(text) {
+        return Some(Intent::Command(text.to_string()));
+    }
+    recognise(&said).or_else(|| said.repaired().and_then(|said| recognise(&said)))
+}
+
+fn recognise(said: &Said) -> Option<Intent> {
+    let said = said.without_politeness();
+    // "don't shut down" asks for nothing.
+    let forbids = said.starts_any(&["don't", "dont", "do not", "never", "stop asking"]);
+    if said.is_empty() || (forbids && !said.starts("do not disturb")) {
+        return None;
+    }
+    if let Some(all) = several(&said) {
+        return Some(all);
+    }
+    one(&said)
+}
+
+fn one(said: &Said) -> Option<Intent> {
+    about_talkos(said)
+        .or_else(|| failure(said))
+        .or_else(|| chats(said))
+        .or_else(|| power(said))
+        .or_else(|| switches(said))
+        .or_else(|| facts(said))
+        .or_else(|| calculate(said))
+        .or_else(|| file_changes(said))
+        .or_else(|| find_files(said))
+        .or_else(|| open(said))
+}
+
+/// "open firefox and turn the volume up": only when every part is a request
+/// by itself, so "pictures of cats and dogs" stays whole.
+fn several(said: &Said) -> Option<Intent> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < said.low.len() {
+        let joins = matches!(said.low[i].as_str(), "and" | "then" | "&");
+        if joins {
+            parts.push(said.slice(start, i));
+            while i < said.low.len() && matches!(said.low[i].as_str(), "and" | "then" | "&") {
+                i += 1;
+            }
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    parts.push(said.slice(start, said.low.len()));
+    if parts.len() < 2 {
+        return None;
+    }
+    let requests: Option<Vec<Intent>> = parts
+        .iter()
+        .map(|part| {
+            let part = part.without_politeness();
+            // Each part needs its own verb: "music and photos" has none.
+            let has_verb = part
+                .low
+                .first()
+                .is_some_and(|w| VERBS.contains(&w.as_str()));
+            if part.is_empty() || !has_verb {
+                None
+            } else {
+                one(&part)
+            }
+        })
+        .collect();
+    requests.map(Intent::Several)
+}
+
+const VERBS: &[&str] = &[
+    "open", "launch", "start", "run", "find", "show", "turn", "set", "mute", "unmute", "make",
+    "take", "lock", "restart", "reboot", "shut", "shutdown", "pause", "play", "resume", "skip",
+    "copy", "move", "delete", "remove", "trash", "create", "enable", "disable", "search", "put",
+    "switch", "go", "sleep", "lower", "raise", "increase", "decrease", "tell", "check", "list",
+];
+
+// ---------------------------------------------------------------------------
+// TalkOS itself
+// ---------------------------------------------------------------------------
+
+fn about_talkos(said: &Said) -> Option<Intent> {
+    if said.is_any(&[
+        "help",
+        "what can you do",
+        "what can i say",
+        "what can i ask",
+    ]) {
+        return Some(Intent::Help);
+    }
+    if said.is_any(&[
+        "new chat",
+        "new conversation",
+        "start a new chat",
+        "start over",
+        "start fresh",
+        "start a new conversation",
+        "forget this conversation",
+        "clear the chat",
+        "clear chat",
+    ]) {
+        return Some(Intent::NewChat);
+    }
+    if said.is_any(&[
+        "restart talkos",
+        "reboot talkos",
+        "restart yourself",
+        "reboot yourself",
+    ]) {
+        return Some(Intent::RestartTalkos);
+    }
+    if said.has_any(&["cloud", "local", "locally", "offline"]) {
+        let mode = if said.is_any(&[
+            "go local",
+            "stay local",
+            "local mode",
+            "local only",
+            "use local",
+            "use the local model",
+            "switch to local",
+            "keep it local",
+            "go offline",
+            "turn off the cloud",
+            "turn off cloud",
+            "turn the cloud off",
+            "stop using the cloud",
+            "local",
+            "use local ai",
+        ]) {
+            Some(AiMode::Local)
+        } else if said.is_any(&[
+            "go cloud",
+            "cloud mode",
+            "use the cloud",
+            "use cloud",
+            "use the cloud model",
+            "switch to cloud",
+            "switch to the cloud",
+            "turn on the cloud",
+            "turn on cloud",
+            "cloud",
+            "turn the cloud on",
+            "use cloud ai",
+        ]) {
+            Some(AiMode::Cloud)
+        } else if said.is_any(&[
+            "auto mode",
+            "use both",
+            "use local and cloud",
+            "local first",
+            "local then cloud",
+        ]) {
+            Some(AiMode::Auto)
+        } else {
+            None
+        };
+        if mode.is_some() {
+            return mode.map(Intent::SetMode);
+        }
+        if said.has_any(&["sent", "send"]) && said.starts_any(&["what", "show"]) {
+            return Some(Intent::WhatWasSent);
+        }
+    }
+    if said.is_any(&[
+        "what did you send",
+        "what have you sent",
+        "what left my computer",
+        "what left this computer",
+        "what has left my computer",
+        "what did you send out",
+    ]) {
+        return Some(Intent::WhatWasSent);
+    }
+    if said.is_any(&[
+        "undo your last change",
+        "undo your change",
+        "undo that change",
+        "undo the last change",
+        "undo the fix",
+        "put yourself back",
+        "undo your last fix",
+    ]) {
+        return Some(Intent::UndoSelfChange);
+    }
+    let own = said.has_any(&["yourself", "talkos"])
+        || said.has_phrase("your code")
+        || said.has_phrase("your own code")
+        || said.has_phrase("your logs")
+        || said.has_phrase("your own logs")
+        || said.has_phrase("your log");
+    if own {
+        let change = said.starts_any(&[
+            "fix",
+            "change",
+            "improve",
+            "update",
+            "repair",
+            "edit",
+            "patch",
+            "rewrite",
+            "make",
+            "add",
+            "teach",
+            "there's a bug",
+            "there is a bug",
+        ]);
+        let look = said.starts_any(&[
+            "check",
+            "look",
+            "search",
+            "read",
+            "show",
+            "what's in",
+            "what is in",
+            "how does",
+            "how do",
+            "where in",
+            "where is",
+            "find",
+            "why",
+            "explain",
+            "is there",
+            "are there",
+            "anything",
+            "any",
+        ]);
+        if change && !said.has_phrase("make yourself") {
+            return Some(Intent::ImproveSelf(said.text()));
+        }
+        if look {
+            return Some(Intent::InspectSelf(said.text()));
+        }
+    }
+    let folder_reading = said
+        .after_any(&[
+            "index",
+            "start reading",
+            "learn",
+            "you can read",
+            "you may read",
+            "you can look inside",
+            "you can look in",
+            "read through",
+        ])
+        .or_else(|| {
+            let all = said.after_any(&["read"])?;
+            all.has_any(&["folder", "directory"]).then_some(all)
+        });
+    if let Some(folder) = folder_reading.and_then(|f| f.folder_name()) {
+        return Some(Intent::ReadFolder(folder));
+    }
+    let stop_reading = said.after_any(&[
+        "stop reading",
+        "stop indexing",
+        "stop looking in",
+        "forget what's in",
+    ]);
+    if let Some(folder) = stop_reading.and_then(|f| f.folder_name()) {
+        return Some(Intent::ForgetFolder(folder));
+    }
+    None
+}
+
+fn failure(said: &Said) -> Option<Intent> {
+    let fix = [
+        "fix it",
+        "fix that",
+        "fix this",
+        "can you fix it",
+        "can you fix that",
+        "make it work",
+        "try to fix it",
+        "fix the error",
+        "fix the problem",
+        "how do i fix it",
+        "how do i fix that",
+        "how do i fix this",
+    ];
+    if said.is_any(&fix) {
+        return Some(Intent::FixFailure);
+    }
+    let why = [
+        "what went wrong",
+        "what happened",
+        "what just happened",
+        "why did that fail",
+        "why did it fail",
+        "why did this fail",
+        "why didn't that work",
+        "why didn't it work",
+        "why did that not work",
+        "what's wrong",
+        "what was the error",
+        "explain the error",
+        "explain that error",
+        "explain this error",
+        "what does that error mean",
+        "what does this error mean",
+        "why is it broken",
+        "what broke",
+        "that didn't work",
+        "it didn't work",
+        "it failed",
+        "that failed",
+    ];
+    let last = said.has_any(&["command", "commands"])
+        && said.has_any(&["fail", "failed", "error", "wrong", "broke", "break"])
+        && said.has_any(&["last", "my", "that", "the", "previous"]);
+    (said.is_any(&why) || last).then_some(Intent::ExplainFailure)
+}
+
+fn chats(said: &Said) -> Option<Intent> {
+    let topic = said.after_any(&[
+        "what did we say about",
+        "what did we decide about",
+        "what did we decide on",
+        "what did i say about",
+        "what did you say about",
+        "what did i tell you about",
+        "what did you tell me about",
+        "what have we said about",
+        "when did we talk about",
+        "when did we discuss",
+        "what did we talk about when",
+        "did we talk about",
+        "did we ever talk about",
+        "have we talked about",
+        "search my chats for",
+        "search our chats for",
+        "search chats for",
+        "search the chat for",
+        "search chat history for",
+        "search my conversations for",
+        "look through our chats for",
+        "find the chat about",
+        "find the chat where we talked about",
+        "find the conversation about",
+        "do you remember when we talked about",
+        "do you remember what i said about",
+        "do you remember what we said about",
+        "remember when we talked about",
+        "what do you remember about",
+        "what do you know about my",
+    ]);
+    if let Some(topic) = topic.filter(|t| !t.is_empty()) {
+        return Some(Intent::SearchChats(topic.text()));
+    }
+    said.is_any(&[
+        "what did we talk about",
+        "what were we talking about",
+        "what did we talk about yesterday",
+        "what did we talk about last time",
+        "what did we discuss yesterday",
+        "where did we leave off",
+        "what were we doing",
+    ])
+    .then(|| Intent::SearchChats(String::new()))
+}
+
+// ---------------------------------------------------------------------------
+// The computer
+// ---------------------------------------------------------------------------
+
+const COMPUTER: &[&str] = &[
+    "computer",
+    "pc",
+    "laptop",
+    "machine",
+    "system",
+    "everything",
+    "it",
+    "device",
+];
+
+fn power(said: &Said) -> Option<Intent> {
+    if said.asks_for_an_explanation() {
+        return None;
+    }
+    let rest = said.after_any(&["restart", "reboot", "restart into", "reboot into"]);
+    if let Some(rest) = rest {
+        if rest.has_any(&["bios", "uefi", "firmware"]) {
+            return Some(Intent::Power(PowerAction::RestartToFirmware));
+        }
+        if rest.only(COMPUTER) {
+            return Some(Intent::Power(PowerAction::Restart));
+        }
+        return None;
+    }
+    if said.has_any(&["bios", "uefi"]) && said.starts_any(&["go", "open", "enter", "boot", "take"])
+    {
+        return Some(Intent::Power(PowerAction::RestartToFirmware));
+    }
+    let rest = said.after_any(&[
+        "shut down",
+        "shutdown",
+        "power off",
+        "power down",
+        "turn off",
+        "shut off",
+        "switch off",
+    ]);
+    if let Some(rest) = rest {
+        let bare = rest.is_empty() && !said.starts_any(&["turn off", "switch off", "shut off"]);
+        if bare || (!rest.is_empty() && rest.only(COMPUTER)) {
+            return Some(Intent::Power(PowerAction::ShutDown));
+        }
+    }
+    if said.starts("turn")
+        && said.ends("off")
+        && said.low.len() > 2
+        && said.slice(1, said.low.len() - 1).only(COMPUTER)
+    {
+        return Some(Intent::Power(PowerAction::ShutDown));
+    }
+    if said
+        .after_any(&["shut"])
+        .is_some_and(|r| r.ends("down") && r.slice(0, r.low.len() - 1).only(COMPUTER))
+    {
+        return Some(Intent::Power(PowerAction::ShutDown));
+    }
+    let action = if said.is_any(&[
+        "sleep",
+        "go to sleep",
+        "suspend",
+        "put the computer to sleep",
+        "sleep the computer",
+        "put it to sleep",
+        "put my computer to sleep",
+        "sleep mode",
+    ]) {
+        PowerAction::Sleep
+    } else if said.is_any(&[
+        "lock",
+        "lock it",
+        "lock the screen",
+        "lock screen",
+        "lock my screen",
+        "lock the computer",
+        "lock my computer",
+        "lock up",
+    ]) {
+        PowerAction::Lock
+    } else if said.is_any(&["log out", "log me out", "logout", "sign out", "sign me out"]) {
+        PowerAction::LogOut
+    } else {
+        return None;
+    };
+    Some(Intent::Power(action))
+}
+
+fn switches(said: &Said) -> Option<Intent> {
+    if said.asks_for_an_explanation() {
+        return None;
+    }
+    let system = |action| Some(Intent::System(action));
+    let direction = said.direction();
+
+    if said.has("unmute") {
+        return system(SystemAction::Mute(false));
+    }
+    if said.has("mute") || said.is_any(&["be quiet", "silence", "quiet"]) {
+        return system(SystemAction::Mute(true));
+    }
+    if said.has_any(&["louder"]) {
+        return system(SystemAction::Volume(Level::Up));
+    }
+    if said.has("quieter") || said.is_any(&["too loud", "it's too loud", "that's too loud"]) {
+        return system(SystemAction::Volume(Level::Down));
+    }
+    let sound =
+        said.has("volume") || (said.has("sound") && !said.has_any(&["settings", "file", "files"]));
+    if sound {
+        match direction {
+            Some(level) => return system(SystemAction::Volume(level)),
+            None if said.has("off") => return system(SystemAction::Mute(true)),
+            None if said.has("on") => return system(SystemAction::Mute(false)),
+            None => {}
+        }
+    }
+    let screen = said.has_any(&["screen", "display", "monitor"]);
+    if said.has("brighter") || (screen && said.is_any(&["it's too dark", "the screen is too dark"]))
+    {
+        return system(SystemAction::Brightness(Level::Up));
+    }
+    if said.has("dimmer") || said.starts("dim") || said.is_any(&["the screen is too bright"]) {
+        return system(SystemAction::Brightness(
+            direction
+                .filter(|l| matches!(l, Level::Set(_)))
+                .unwrap_or(Level::Down),
+        ));
+    }
+    if said.has("brightness") {
+        if let Some(level) = direction {
+            return system(SystemAction::Brightness(level));
+        }
+    }
+
+    // On/off switches. Saying the name alone turns on a mode, but not a radio:
+    // "wifi" by itself is more likely to be a question or a settings page.
+    let on = said.on_or_off();
+    let names_mode = said.low.len() <= 4;
+    if said.has_phrase("dark mode") || said.has_phrase("dark theme") {
+        return on
+            .or(names_mode.then_some(true))
+            .and_then(|on| system(SystemAction::DarkMode(on)));
+    }
+    if said.has_phrase("light mode") || said.has_phrase("light theme") {
+        return on
+            .or(names_mode.then_some(true))
+            .and_then(|on| system(SystemAction::DarkMode(!on)));
+    }
+    if said.has_phrase("night light") || said.has_phrase("night mode") {
+        return on
+            .or(names_mode.then_some(true))
+            .and_then(|on| system(SystemAction::NightLight(on)));
+    }
+    if said.has_phrase("do not disturb") || said.is_any(&["leave me alone", "no notifications"]) {
+        return on
+            .or(names_mode.then_some(true))
+            .and_then(|on| system(SystemAction::DoNotDisturb(on)));
+    }
+    if said.has("notifications") && !said.has("settings") {
+        return on.and_then(|on| system(SystemAction::DoNotDisturb(!on)));
+    }
+    if let Some(on) = on {
+        if said.has_any(&["wifi", "wi-fi"])
+            || (said.has("internet") && said.starts_any(&["turn", "switch"]))
+        {
+            return system(SystemAction::Wifi(on));
+        }
+        if said.has("bluetooth") {
+            return system(SystemAction::Bluetooth(on));
+        }
+    }
+
+    if said.has_any(&["screenshot", "screenshots"])
+        && said.starts_any(&["take", "screenshot", "grab", "make", "capture"])
+        || said.is_any(&["capture the screen", "capture my screen"])
+    {
+        return system(SystemAction::Screenshot);
+    }
+    let music = said.has_any(&["music", "song", "track", "playback", "audio"]);
+    if said.is_any(&["pause", "play", "resume", "keep playing"])
+        || (music && said.starts_any(&["pause", "resume", "stop"]))
+        || said.is_any(&["play music", "play some music", "play the music"])
+    {
+        return system(SystemAction::PlayPause);
+    }
+    if said.is_any(&["next", "skip", "skip it"]) || (music && said.has_any(&["next", "skip"])) {
+        return system(SystemAction::NextTrack);
+    }
+    if music && said.has_any(&["previous", "last"]) && said.starts_any(&["previous", "play", "go"])
+    {
+        return system(SystemAction::PreviousTrack);
+    }
+    None
+}
+
+fn facts(said: &Said) -> Option<Intent> {
+    let fact = |fact| Some(Intent::Fact(fact));
+    if said.is_any(&[
+        "time",
+        "what time is it",
+        "what's the time",
+        "the time",
+        "what is the time",
+        "tell me the time",
+        "do you know what time it is",
+    ]) {
+        return fact(Fact::Time);
+    }
+    if said.is_any(&[
+        "date",
+        "what's the date",
+        "what is the date",
+        "what day is it",
+        "what's today's date",
+        "what is today's date",
+        "what day is today",
+        "what day is it today",
+        "today's date",
+        "what's the date today",
+    ]) {
+        return fact(Fact::Date);
+    }
+    let asks = said.starts_any(&[
+        "how", "what", "what's", "show", "check", "is", "am", "do", "tell", "why", "battery",
+        "disk", "memory", "ram",
+    ]);
+    if !asks {
+        return None;
+    }
+    if said.has("battery") && !said.has("settings") {
+        return fact(Fact::Battery);
+    }
+    let room = said.has_phrase("disk space")
+        || said.has_phrase("free space")
+        || said.has_phrase("storage")
+        || said.has_phrase("space left")
+        || said.has_phrase("space do i have")
+        || said.has_phrase("disk full")
+        || said.has_phrase("hard drive")
+        || said.has_phrase("space is left");
+    let using = said.has_phrase("taking up")
+        || said.has_phrase("using up")
+        || said.has_phrase("using all")
+        || said.has_phrase("disk usage")
+        || said.has_phrase("how big is")
+        || said.has_phrase("uses the most");
+    if (using && !said.has_any(&["memory", "ram", "cpu"]))
+        && (said.has_any(&["space", "room", "disk", "folder"]) || said.starts("how big is"))
+    {
+        let folder = said
+            .after_last_any(&["in", "of", "for"])
+            .or_else(|| said.after_any(&["how big is"]))
+            .and_then(|f| f.folder_name())
+            .unwrap_or_else(|| "home".to_string());
+        return fact(Fact::FolderSize(folder));
+    }
+    if room {
+        return fact(Fact::DiskSpace);
+    }
+    let slow = said.has_phrase("so slow")
+        || said.has_phrase("running slow")
+        || said.has("slowing")
+        || said.has_phrase("computer slow")
+        || said.has_phrase("fan so loud");
+    if slow
+        || (said.has_any(&["cpu", "memory", "ram", "processor"])
+            && said.has_any(&["using", "eating", "hogging", "taking"]))
+    {
+        return fact(Fact::Busy);
+    }
+    if said.has_any(&["memory", "ram"])
+        && said.has_any(&["much", "free", "left", "usage", "used", "have"])
+        && !said.has("you")
+    {
+        return fact(Fact::Memory);
+    }
+    if said.has_phrase("ip address")
+        || said.has_phrase("my ip")
+        || said.is_any(&[
+            "am i online",
+            "am i connected",
+            "is the internet working",
+            "do i have internet",
+            "what wifi am i on",
+            "what network am i on",
+            "is my wifi working",
+            "is the wifi working",
+        ])
+    {
+        return fact(Fact::Network);
+    }
+    if said.is_any(&[
+        "what computer is this",
+        "what system is this",
+        "what version is this",
+        "what os is this",
+        "system info",
+        "show system info",
+        "what hardware do i have",
+        "what cpu do i have",
+        "what processor do i have",
+        "tell me about this computer",
+        "what kernel am i running",
+        "what gpu do i have",
+        "what graphics card do i have",
+        "what are my specs",
+        "what's my computer",
+    ]) {
+        return fact(Fact::System);
+    }
+    None
+}
+
+fn calculate(said: &Said) -> Option<Intent> {
+    if let Some(rest) = said.after_any(&[
+        "weather in",
+        "what's the weather in",
+        "what is the weather in",
+        "what's the weather like in",
+        "how's the weather in",
+    ]) {
+        return Some(Intent::Weather(rest.text()));
+    }
+    if said.is_any(&[
+        "weather",
+        "what's the weather",
+        "what is the weather",
+        "how's the weather",
+        "what's the weather like",
+        "what's the weather like today",
+        "will it rain",
+        "is it going to rain",
+        "is it raining",
+        "do i need an umbrella",
+        "what's the weather today",
+        "how's the weather today",
+    ]) {
+        return Some(Intent::Weather(String::new()));
+    }
+    let rest = said
+        .after_any(&[
+            "what's",
+            "what is",
+            "calculate",
+            "how much is",
+            "compute",
+            "work out",
+        ])
+        .unwrap_or_else(|| said.clone());
+    arithmetic(&rest.low.join(" ")).map(Intent::Calculate)
+}
+
+/// Turn spoken arithmetic into an expression, or `None` if it is anything else.
+fn arithmetic(text: &str) -> Option<String> {
+    let mut text = format!(" {text} ");
+    for (words, sign) in [
+        ("% of", "*0.01*"),
+        (" percent of", "*0.01*"),
+        (" plus ", "+"),
+        (" minus ", "-"),
+        (" times ", "*"),
+        (" multiplied by ", "*"),
+        (" divided by ", "/"),
+        (" over ", "/"),
+        (" x ", "*"),
+        ("×", "*"),
+        ("÷", "/"),
+        (" squared", "^2"),
+        (" to the power of ", "^"),
+        (",", ""),
+    ] {
+        text = text.replace(words, sign);
+    }
+    let text = text.replace("square root of ", "sqrt ");
+    let text = match text.trim().strip_prefix("sqrt ") {
+        Some(n) => format!("sqrt({n})"),
+        None => text.trim().to_string(),
+    };
+    let inner = text.strip_prefix("sqrt").unwrap_or(&text);
+    let only_math = inner
+        .chars()
+        .all(|c| c.is_ascii_digit() || " .+-*/^()".contains(c));
+    let has_digits = inner.chars().any(|c| c.is_ascii_digit());
+    // A lone number is a pick from a list, and "2026-12-25" is a date.
+    let has_sign = text.starts_with("sqrt")
+        || inner
+            .trim_start_matches('-')
+            .contains(['+', '-', '*', '/', '^']);
+    let date =
+        inner.split('-').count() == 3 && inner.split('-').all(|p| p.len() == 2 || p.len() == 4);
+    (only_math && has_digits && has_sign && !date).then_some(text)
+}
+
+// ---------------------------------------------------------------------------
+// Files
+// ---------------------------------------------------------------------------
+
+fn file_changes(said: &Said) -> Option<Intent> {
+    let change = |change| Some(Intent::Files(change));
+    if let Some(rest) = said.after_any(&["copy", "back up", "backup"]) {
+        let (what, place) = rest.split_at_any(&["to", "into", "onto"])?;
+        let (place, except) =
+            match place.split_at_any(&["except", "excluding", "without", "but not", "skipping"]) {
+                Some((place, except)) => (place, Some(except.without_article().text())),
+                None => (place, None),
+            };
+        // "copy the project folder except target to the usb"
+        let (what, except) =
+            match what.split_at_any(&["except", "excluding", "without", "but not", "skipping"]) {
+                Some((what, early)) => (what, Some(early.without_article().text())),
+                None => (what, except),
+            };
+        return change(FileChange::Copy {
+            from: what.file_name()?,
+            to: place.file_name()?,
+            except,
+        });
+    }
+    if let Some(rest) = said.after_any(&["move", "rename"]) {
+        let (what, place) = rest.split_at_any(&["to", "into"])?;
+        return change(FileChange::Move {
+            from: what.file_name()?,
+            to: place.file_name()?,
+        });
+    }
+    if let Some(rest) = said.after_any(&["delete", "remove", "trash", "throw away", "get rid of"]) {
+        if rest.has_any(&[
+            "chat",
+            "chats",
+            "conversation",
+            "memory",
+            "line",
+            "word",
+            "app",
+            "program",
+            "package",
+        ]) {
+            return None;
+        }
+        let (what, folder) = match rest.split_at_last_any(&["in", "from", "inside"]) {
+            Some((what, folder)) => (what, folder.folder_name()),
+            None => (rest, None),
+        };
+        return change(FileChange::Trash {
+            what: what.file_name()?,
+            folder,
+        });
+    }
+    if let Some(rest) = said.after_any(&["create", "make", "new", "add"]) {
+        let rest = rest.without_article();
+        let name = rest.after_any(&[
+            "new folder called",
+            "new folder named",
+            "folder called",
+            "folder named",
+            "new folder",
+            "folder",
+            "directory called",
+            "directory",
+        ])?;
+        let (name, folder) = match name.split_at_last_any(&["in", "inside", "on"]) {
+            Some((name, folder)) => (name, folder.folder_name()),
+            None => (name, None),
+        };
+        return change(FileChange::MakeFolder {
+            name: name
+                .after_any(&["called", "named"])
+                .unwrap_or(name)
+                .file_name()?,
+            folder,
+        });
+    }
+    let listed = said.after_any(&[
+        "what's in",
+        "what is in",
+        "list",
+        "list the files in",
+        "show me what's in",
+        "what files are in",
+        "what do i have in",
+        "list files in",
+    ]);
+    if let Some(folder) =
+        listed.and_then(|f| f.after_any(&["the files in", "files in"]).or(Some(f)))
+    {
+        let known = folder.has_any(&["folder", "directory"]) || folder.names_a_place();
+        return known
+            .then(|| folder.folder_name())
+            .flatten()
+            .map(|f| Intent::Files(FileChange::List(f)));
+    }
+    None
+}
+
+fn find_files(said: &Said) -> Option<Intent> {
+    if let Some(rest) = said.after_any(&[
+        "what are my",
+        "show me my",
+        "show me the",
+        "show my",
+        "find the",
+        "find my",
+        "what's my",
+    ]) {
+        if rest.has_any(&["biggest", "largest"]) {
+            return Some(Intent::FindFiles(rest.file_request(true)));
+        }
+    }
+    if said.starts_any(&["biggest", "largest"]) && said.has_any(&["file", "files"]) {
+        return Some(Intent::FindFiles(said.file_request(true)));
+    }
+
+    let strong = said.after_any(&[
+        "find",
+        "locate",
+        "search for",
+        "look for",
+        "find me",
+        "search my files for",
+        "hunt down",
+        "where did i put",
+        "where did i save",
+        "i'm looking for",
+        "i can't find",
+        "i lost",
+    ]);
+    let weak = said.after_any(&[
+        "where is",
+        "where's",
+        "where are",
+        "show me",
+        "show",
+        "do i have",
+        "do i have any",
+        "get me",
+        "pull up",
+    ]);
+    let (rest, certain) = match (strong, weak) {
+        (Some(rest), _) => (rest, true),
+        (None, Some(rest)) => (rest, false),
+        _ => return None,
+    };
+    if rest.is_empty() || rest.has_phrase("out ") || rest.starts_any(&["out", "how"]) {
+        return None;
+    }
+    // What is written in a file, rather than its name.
+    let inside = [
+        "about",
+        "that mention",
+        "mentioning",
+        "containing",
+        "that contain",
+        "that say",
+        "that talk about",
+        "with the word",
+        "with the words",
+        "which mention",
+    ];
+    if let Some((what, topic)) = rest.split_at_any(&inside) {
+        if what.names_files() || what.has("notes") {
+            return Some(Intent::SearchInFiles(topic.without_article().text()));
+        }
+    }
+    let mine =
+        rest.starts_any(&["my", "that", "the"]) || rest.names_files() || rest.time_span().is_some();
+    // "where is Lisbon" and "find a good recipe" are not about files.
+    let general =
+        rest.starts_any(&["a", "an", "some", "me a", "me an", "me some"]) && !rest.names_files();
+    if general || (!certain && !(rest.names_files() || (rest.starts("my") && said.starts("where"))))
+    {
+        return None;
+    }
+    if !mine && rest.low.len() > 5 {
+        return None;
+    }
+    let request = rest.file_request(false);
+    let empty = request.words.is_empty() && request.kind.is_none() && request.within.is_none();
+    (!empty).then_some(Intent::FindFiles(request))
+}
+
+/// Things people want to do, and the kind of application that does it.
+const ACTIVITIES: &[(&str, &str)] = &[
+    ("browse the internet", "browser"),
+    ("browse the web", "browser"),
+    ("go online", "browser"),
+    ("surf the web", "browser"),
+    ("get on the internet", "browser"),
+    ("go on the internet", "browser"),
+    ("check my email", "email"),
+    ("check my mail", "email"),
+    ("write a document", "word"),
+    ("write a letter", "word"),
+    ("type a letter", "word"),
+    ("make a spreadsheet", "excel"),
+    ("make a presentation", "powerpoint"),
+    ("see my files", "files"),
+    ("look at my files", "files"),
+    ("see my calendar", "calendar"),
+    ("check my calendar", "calendar"),
+    ("install an app", "app store"),
+    ("install a program", "app store"),
+];
+
+fn open(said: &Said) -> Option<Intent> {
+    if let Some((_, app)) = ACTIVITIES.iter().find(|(words, _)| said.is_any(&[words])) {
+        return Some(Intent::Open(app.to_string()));
+    }
+    let rest = said.after_any(&[
+        "open",
+        "open up",
+        "launch",
+        "start",
+        "fire up",
+        "start up",
+        "bring up",
+        "pull up",
+        "go to",
+        "take me to",
+        "show me",
+        "run",
+        "switch to",
+        "i need",
+        "get me",
+    ])?;
+    let rest = rest.without_article();
+    // Verbs with other everyday meanings only count when what follows is
+    // plainly something to open.
+    let vague = said.starts_any(&[
+        "show me",
+        "i need",
+        "get me",
+        "start",
+        "run",
+        "go to",
+        "take me to",
+        "switch to",
+    ]);
+    let plain = rest.low.len() <= 3
+        && !rest.starts_any(&[
+            "a", "an", "to", "how", "what", "the way", "me", "help", "some",
+        ]);
+    if rest.is_empty() || rest.low.len() > 7 || (vague && !plain && !rest.names_a_place()) {
+        return None;
+    }
+    Some(Intent::Open(rest.text()))
+}
+
+// ---------------------------------------------------------------------------
+// Commands typed as commands
+// ---------------------------------------------------------------------------
+
+/// Programs whose names are not everyday verbs, so typing one means running it.
+const PROGRAMS: &[&str] = &[
+    "ls",
+    "cd",
+    "pwd",
+    "cat",
+    "grep",
+    "rg",
+    "ps",
+    "df",
+    "du",
+    "git",
+    "cargo",
+    "npm",
+    "pip",
+    "python",
+    "python3",
+    "node",
+    "docker",
+    "ssh",
+    "curl",
+    "wget",
+    "tar",
+    "chmod",
+    "chown",
+    "mkdir",
+    "rmdir",
+    "rm",
+    "cp",
+    "mv",
+    "ln",
+    "sudo",
+    "apt",
+    "snap",
+    "systemctl",
+    "journalctl",
+    "dmesg",
+    "ip",
+    "ping",
+    "uname",
+    "whoami",
+    "htop",
+    "sed",
+    "awk",
+    "gcc",
+    "rustc",
+    "nano",
+    "vim",
+    "echo",
+    "lsblk",
+    "lsusb",
+    "lspci",
+    "free",
+    "uptime",
+    "nmcli",
+    "dpkg",
+    "flatpak",
+    "ollama",
+    "talkos",
+];
+
+fn looks_like_a_command(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let Some(first) = words.next() else {
+        return false;
+    };
+    if first.starts_with("./") || (first.starts_with('/') && first[1..].contains('/')) {
+        return true;
+    }
+    let second = words.next();
+    let symbols = text.contains(" -")
+        || text.contains(" | ")
+        || text.contains(" && ")
+        || text.contains(" > ");
+    match first {
+        // Also a word people start sentences with.
+        "free" | "snap" | "node" | "echo" | "cat" | "talkos" | "python" | "ping" => {
+            symbols || (second.is_none() && first != "talkos" && first != "cat" && first != "snap")
+        }
+        "find" | "make" | "sort" | "head" | "tail" | "kill" | "test" | "time" => symbols,
+        _ => PROGRAMS.contains(&first),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Words
+// ---------------------------------------------------------------------------
+
+/// What was said, word by word: as typed, and in lower case for matching.
+#[derive(Debug, Clone, PartialEq)]
+struct Said {
+    raw: Vec<String>,
+    low: Vec<String>,
+}
+
+const PLACES: &[&str] = &[
+    "home",
+    "documents",
+    "downloads",
+    "desktop",
+    "pictures",
+    "photos",
+    "music",
+    "videos",
+    "movies",
+    "trash",
+    "public",
+    "templates",
+];
+
+impl Said {
+    fn new(text: &str) -> Self {
+        let mut said = Said {
+            raw: Vec::new(),
+            low: Vec::new(),
+        };
+        for word in text.replace(['’', '‘'], "'").split_whitespace() {
+            let word = word
+                .trim_start_matches(['"', '\'', '(', '“'])
+                .trim_end_matches(['"', '\'', ')', '”', '?', '!', ',', ';', ':']);
+            // A final full stop ends a sentence; one inside a name belongs.
+            let word = word
+                .strip_suffix('.')
+                .filter(|w| !w.is_empty())
+                .unwrap_or(word);
+            if !word.is_empty() {
+                said.raw.push(word.to_string());
+                said.low.push(word.to_lowercase());
+            }
+        }
+        said
+    }
+
+    fn is_empty(&self) -> bool {
+        self.low.is_empty()
+    }
+
+    fn text(&self) -> String {
+        self.raw.join(" ")
+    }
+
+    fn slice(&self, from: usize, to: usize) -> Said {
+        Said {
+            raw: self.raw[from..to].to_vec(),
+            low: self.low[from..to].to_vec(),
+        }
+    }
+
+    fn has(&self, word: &str) -> bool {
+        self.low.iter().any(|w| w == word)
+    }
+
+    fn has_any(&self, words: &[&str]) -> bool {
+        words.iter().any(|w| self.has(w))
+    }
+
+    fn position(&self, phrase: &str) -> Option<(usize, usize)> {
+        let words: Vec<&str> = phrase.split_whitespace().collect();
+        (0..=self.low.len().checked_sub(words.len())?)
+            .find(|&i| {
+                self.low[i..i + words.len()]
+                    .iter()
+                    .zip(&words)
+                    .all(|(a, b)| a == b)
+            })
+            .map(|i| (i, i + words.len()))
+    }
+
+    fn has_phrase(&self, phrase: &str) -> bool {
+        self.position(phrase).is_some()
+    }
+
+    fn starts(&self, phrase: &str) -> bool {
+        self.position(phrase).is_some_and(|(at, _)| at == 0)
+    }
+
+    fn starts_any(&self, phrases: &[&str]) -> bool {
+        phrases.iter().any(|p| self.starts(p))
+    }
+
+    fn ends(&self, word: &str) -> bool {
+        self.low.last().is_some_and(|w| w == word)
+    }
+
+    fn is_any(&self, phrases: &[&str]) -> bool {
+        let text = self.low.join(" ");
+        phrases.contains(&text.as_str())
+    }
+
+    /// The rest, after the longest of `phrases` that starts the sentence.
+    fn after_any(&self, phrases: &[&str]) -> Option<Said> {
+        phrases
+            .iter()
+            .filter_map(|p| self.position(p).filter(|(at, _)| *at == 0))
+            .map(|(_, end)| end)
+            .max()
+            .map(|end| self.slice(end, self.low.len()))
+    }
+
+    fn after_last_any(&self, words: &[&str]) -> Option<Said> {
+        self.split_at_last_any(words).map(|(_, after)| after)
+    }
+
+    /// Split around the first of `phrases`, needing something on both sides.
+    fn split_at_any(&self, phrases: &[&str]) -> Option<(Said, Said)> {
+        phrases
+            .iter()
+            .filter_map(|p| self.position(p))
+            .filter(|(from, to)| *from > 0 && *to < self.low.len())
+            .min()
+            .map(|(from, to)| (self.slice(0, from), self.slice(to, self.low.len())))
+    }
+
+    fn split_at_last_any(&self, words: &[&str]) -> Option<(Said, Said)> {
+        let at = self.low.iter().rposition(|w| words.contains(&w.as_str()))?;
+        (at > 0 && at + 1 < self.low.len())
+            .then(|| (self.slice(0, at), self.slice(at + 1, self.low.len())))
+    }
+
+    /// True when nothing is left besides `words` and small talk.
+    fn only(&self, words: &[&str]) -> bool {
+        const FILLER: &[&str] = &[
+            "the", "my", "this", "now", "right", "please", "down", "again", "whole",
+        ];
+        self.low
+            .iter()
+            .all(|w| words.contains(&w.as_str()) || FILLER.contains(&w.as_str()))
+    }
+
+    fn without_article(&self) -> Said {
+        match self.low.first().map(String::as_str) {
+            Some("the" | "my" | "a" | "an" | "that" | "this" | "our") => {
+                self.slice(1, self.low.len())
+            }
+            _ => self.clone(),
+        }
+    }
+
+    /// Drop greetings, "could you", "please" and the like from both ends.
+    fn without_politeness(&self) -> Said {
+        const BEFORE: &[&str] = &[
+            "hey",
+            "hi",
+            "ok",
+            "okay",
+            "yo",
+            "so",
+            "well",
+            "um",
+            "uh",
+            "alright",
+            "please",
+            "just",
+            "talkos",
+            "paco",
+            "computer",
+            "can you",
+            "could you",
+            "would you",
+            "will you",
+            "can u",
+            "can we",
+            "can i",
+            "could i",
+            "i want you to",
+            "i need you to",
+            "i want to",
+            "i would like to",
+            "i'd like to",
+            "i would like you to",
+            "i'd like you to",
+            "i wanna",
+            "i need to",
+            "let's",
+            "lets",
+            "go ahead and",
+            "help me",
+            "help me to",
+            "would you mind",
+            "now",
+            "then",
+            "quickly",
+            "actually",
+            "maybe",
+            "i want",
+            "i'd like",
+            "try to",
+        ];
+        const AFTER: &[&str] = &[
+            "please",
+            "thanks",
+            "thank you",
+            "for me",
+            "now",
+            "right now",
+            "real quick",
+            "ok",
+            "okay",
+            "paco",
+            "bro",
+            "man",
+            "dude",
+            "a bit",
+            "a little",
+            "a little bit",
+            "somewhere",
+            "on my computer",
+            "on this computer",
+            "thx",
+            "pls",
+            "lol",
+            "again",
+        ];
+        let mut said = self.clone();
+        loop {
+            let before = said.low.len();
+            if let Some(rest) = said.after_any(BEFORE).filter(|rest| !rest.is_empty()) {
+                // "computer" and "talkos" are names only when talking to them.
+                said = rest;
+            }
+            for ending in AFTER {
+                let n = ending.split_whitespace().count();
+                let len = said.low.len();
+                if len > n && said.low[len - n..].join(" ") == *ending {
+                    said = said.slice(0, len - n);
+                }
+            }
+            if said.low.len() == before {
+                return said;
+            }
+        }
+    }
+
+    /// "how do I shut down", "why did it restart": a question, not an order.
+    fn asks_for_an_explanation(&self) -> bool {
+        self.starts_any(&[
+            "how do",
+            "how can",
+            "how to",
+            "how does",
+            "how did",
+            "why",
+            "what does",
+            "what is",
+            "what's",
+            "what happens",
+            "explain",
+            "tell me about",
+            "should i",
+            "is it",
+            "when",
+            "did",
+            "does",
+            "if",
+            "who",
+            "is",
+            "was",
+        ])
+    }
+
+    fn on_or_off(&self) -> Option<bool> {
+        let off = self.has_any(&[
+            "off",
+            "disable",
+            "kill",
+            "stop",
+            "disconnect",
+            "deactivate",
+            "without",
+        ]);
+        let on = self.has_any(&[
+            "on", "enable", "activate", "use", "connect", "start", "back",
+        ]) || self.starts_any(&["switch to", "go to", "go"]);
+        match (on, off) {
+            (_, true) => Some(false),
+            (true, false) => Some(true),
+            _ => None,
+        }
+    }
+
+    fn direction(&self) -> Option<Level> {
+        let number = self
+            .low
+            .iter()
+            .find_map(|w| w.trim_end_matches('%').parse::<u32>().ok());
+        if let Some(number) = number.filter(|n| *n <= 100) {
+            return Some(Level::Set(number as u8));
+        }
+        if self.has_any(&["max", "maximum", "full"]) || self.has_phrase("all the way up") {
+            return Some(Level::Set(100));
+        }
+        if self.has("half") || self.has("halfway") {
+            return Some(Level::Set(50));
+        }
+        if self.has_any(&["min", "minimum", "lowest"]) || self.has_phrase("all the way down") {
+            return Some(Level::Set(0));
+        }
+        if self.has_any(&["up", "increase", "raise", "higher", "more"]) {
+            return Some(Level::Up);
+        }
+        if self.has_any(&["down", "decrease", "lower", "reduce", "less"]) {
+            return Some(Level::Down);
+        }
+        None
+    }
+
+    fn time_span(&self) -> Option<Duration> {
+        const DAY: u64 = 86_400;
+        let days = [
+            ("today", 1),
+            ("this morning", 1),
+            ("yesterday", 2),
+            ("this week", 7),
+            ("last week", 14),
+            ("this month", 31),
+            ("last month", 62),
+            ("this year", 366),
+            ("last year", 731),
+            ("recent", 14),
+            ("recently", 14),
+            ("latest", 14),
+            ("newest", 14),
+        ];
+        days.iter()
+            .find(|(words, _)| self.has_phrase(words))
+            .map(|(_, days)| Duration::from_secs(days * DAY))
+    }
+
+    fn kind(&self) -> Option<Kind> {
+        self.low.iter().find_map(|w| kind_of(w))
+    }
+
+    fn names_files(&self) -> bool {
+        self.kind().is_some()
+            || self.has_any(&["file", "files", "download", "downloads"])
+            || self.low.iter().any(|w| has_extension(w))
+    }
+
+    fn names_a_place(&self) -> bool {
+        self.has_any(PLACES)
+            || self
+                .low
+                .iter()
+                .any(|w| w.starts_with("~/") || w.starts_with('/'))
+    }
+
+    /// The folder someone means: "my documents folder" is "documents".
+    fn folder_name(&self) -> Option<String> {
+        let said = self.without_article();
+        let end = match said.low.last().map(String::as_str) {
+            Some("folder" | "directory" | "folders") if said.low.len() > 1 => said.low.len() - 1,
+            _ => said.low.len(),
+        };
+        let name = said.slice(0, end).text();
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// A file or folder someone means, keeping "all .log files" recognisable.
+    fn file_name(&self) -> Option<String> {
+        let said = self.without_article();
+        let end = match said.low.last().map(String::as_str) {
+            Some("folder" | "directory" | "file") if said.low.len() > 1 => said.low.len() - 1,
+            _ => said.low.len(),
+        };
+        let name = said.slice(0, end).text();
+        (!name.is_empty()).then_some(name)
+    }
+
+    fn file_request(&self, largest_first: bool) -> FileRequest {
+        const SKIP: &[&str] = &[
+            "the",
+            "my",
+            "a",
+            "an",
+            "any",
+            "all",
+            "some",
+            "that",
+            "this",
+            "those",
+            "these",
+            "of",
+            "from",
+            "in",
+            "on",
+            "i",
+            "me",
+            "file",
+            "files",
+            "called",
+            "named",
+            "with",
+            "for",
+            "made",
+            "took",
+            "saved",
+            "downloaded",
+            "edited",
+            "changed",
+            "opened",
+            "worked",
+            "created",
+            "was",
+            "is",
+            "are",
+            "it",
+            "biggest",
+            "largest",
+            "big",
+            "folder",
+            "directory",
+            "today",
+            "yesterday",
+            "week",
+            "month",
+            "year",
+            "morning",
+            "last",
+            "recent",
+            "recently",
+            "latest",
+            "newest",
+            "to",
+            "and",
+            "have",
+            "inside",
+            "about",
+            "computer",
+            "our",
+            "we",
+            "at",
+        ];
+        let (what, folder) = match self.split_at_last_any(&["in", "from", "inside"]) {
+            Some((what, place)) if place.names_a_place() || place.has("folder") => {
+                (what, place.folder_name())
+            }
+            _ => (self.clone(), None),
+        };
+        let kind = what.kind();
+        let words = what
+            .low
+            .iter()
+            .zip(&what.raw)
+            .filter(|(low, _)| {
+                !SKIP.contains(&low.as_str()) && (kind.is_none() || kind_of(low).is_none())
+            })
+            .map(|(_, raw)| raw.clone())
+            .collect();
+        let only_folders = kind.is_none() && self.has("folder") && folder.is_none();
+        FileRequest {
+            words,
+            kind: if only_folders {
+                Some(Kind::Folder)
+            } else {
+                kind
+            },
+            within: self.time_span(),
+            folder,
+            largest_first,
+        }
+    }
+
+    /// The same words with slips of the finger repaired, if there were any.
+    fn repaired(&self) -> Option<Said> {
+        let known = vocabulary();
+        let mut fixed = self.clone();
+        for word in &mut fixed.low {
+            let letters = word.chars().all(|c| c.is_alphabetic() || c == '\'');
+            if !letters || word.chars().count() < 3 || known.contains(word.as_str()) {
+                continue;
+            }
+            // Swapped neighbours are the commonest slip, even in short words.
+            let swapped = |a: &str, b: &str| {
+                a.len() == b.len() && crate::core::text::edit_distance(a, b) == 1 && {
+                    let (mut x, mut y): (Vec<char>, Vec<char>) =
+                        (a.chars().collect(), b.chars().collect());
+                    x.sort_unstable();
+                    y.sort_unstable();
+                    x == y
+                }
+            };
+            let mut close: Vec<&str> = known
+                .iter()
+                .copied()
+                .filter(|k| is_typo_of(word, k) || swapped(word, k))
+                .collect();
+            close.sort_unstable_by_key(|k| {
+                (
+                    !swapped(word, k),
+                    crate::core::text::edit_distance(word, k),
+                    *k,
+                )
+            });
+            if let Some(best) = close.first() {
+                *word = best.to_string();
+            }
+        }
+        (fixed != *self).then_some(fixed)
+    }
+}
+
+fn kind_of(word: &str) -> Option<Kind> {
+    Some(match word {
+        "picture" | "pictures" | "photo" | "photos" | "image" | "images" | "pics"
+        | "screenshots" | "screenshot" => Kind::Picture,
+        "video" | "videos" | "movie" | "movies" | "clips" => Kind::Video,
+        "song" | "songs" | "music" | "recording" | "recordings" | "mp3" | "mp3s" => Kind::Audio,
+        "document" | "documents" | "docs" | "doc" => Kind::Document,
+        "spreadsheet" | "spreadsheets" => Kind::Spreadsheet,
+        "presentation" | "presentations" | "slides" => Kind::Presentation,
+        "pdf" | "pdfs" => Kind::Pdf,
+        "zip" | "zips" | "archive" | "archives" => Kind::Archive,
+        "folders" => Kind::Folder,
+        _ => return None,
+    })
+}
+
+fn has_extension(word: &str) -> bool {
+    word.rsplit_once('.').is_some_and(|(stem, ext)| {
+        (stem.is_empty() || stem.chars().any(char::is_alphanumeric))
+            && (1..=5).contains(&ext.len())
+            && ext.chars().all(|c| c.is_ascii_alphanumeric())
+            && ext.chars().any(|c| c.is_ascii_alphabetic())
+    })
+}
+
+/// Words worth repairing towards. Ordinary words that sit one letter away from
+/// one of these are listed too, so they are recognised and left alone.
+fn vocabulary() -> &'static HashSet<&'static str> {
+    static WORDS: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    WORDS.get_or_init(|| {
+        "open launch start find show where what what's when search look file files folder document \
+         documents downloads desktop pictures photos picture photo music videos video volume louder \
+         quieter mute unmute brightness brighter dimmer screen wifi bluetooth dark light mode \
+         notifications disturb screenshot pause play resume next skip song previous restart reboot \
+         shutdown shut down turn power computer laptop machine sleep lock time date battery disk \
+         space storage memory using delete remove trash copy move rename create make folder called \
+         named went wrong failed fail error command last happened weather calculate help cloud local \
+         switch yesterday today week month biggest largest about with that this the and for you can \
+         could would please want need into from did does didn't work settings browser terminal \
+         calculator internet email calendar talk talked said decide decided remember chats fix \
+         your yourself code logs \
+         have has had how who why not now new old one two all any some them then than there their \
+         they like live love give gave life line list lost less left right might night sight fight \
+         mind mine kind king wind word words world more most must much many near fire file fine \
+         five four form farm firm hand hold home hope host house hours here hear heard head read \
+         red road ready real really mode mood moon move movie made male mail main man men might \
+         story store stare start state still stop talk tall tell told take taken taste test text \
+         thing things think thank thanks trip true try cope cop code cold could cool cook book \
+         look lock luck like lunch launch plate place plan play plane later water wait way ways \
+         week weak well wear went were west dish desk dark dare data date day days deep dear days \
+         feel fell full fall fill final power tower lower flower share shape shot shut shift short \
+         sort song sing long along among young learn clean clear class close closed cloud clod loud \
+         bright brought through though thought eight weight height write wrote great green \
+         friend friends family mother father brother sister summer winter spring money month mouth \
+         south north sound round ground found bound pound second reason season person people simple \
+         sample single angle apple table able label level never ever every even event seven eleven \
+         better letter matter later latter water butter number member remember december november \
+         space speak spend speed sleep sheep steep step stop shop ship skip slip sweet street \
+         space grace trace track truck trick black block blood blow slow snow show know knew known"
+            .split_whitespace()
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn u(text: &str) -> Option<Intent> {
+        understand(text)
+    }
+
+    fn opens(text: &str, target: &str) {
+        assert_eq!(u(text), Some(Intent::Open(target.into())), "{text}");
+    }
+
+    fn system(text: &str, action: SystemAction) {
+        assert_eq!(u(text), Some(Intent::System(action)), "{text}");
+    }
+
+    fn powers(text: &str, action: PowerAction) {
+        assert_eq!(u(text), Some(Intent::Power(action)), "{text}");
+    }
+
+    #[test]
+    fn opening_things() {
+        opens("open firefox", "firefox");
+        opens("Can you open up Firefox please?", "Firefox");
+        opens("hey talkos, launch the calculator", "calculator");
+        opens("i want to browse the internet", "browser");
+        opens("take me to my downloads", "downloads");
+        opens("open github.com", "github.com");
+        opens("pull up spotify", "spotify");
+        opens("I want to check my email", "email");
+        opens("run blender for me", "blender");
+        opens(
+            "open the Budget 2026 spreadsheet",
+            "Budget 2026 spreadsheet",
+        );
+    }
+
+    #[test]
+    fn volume_and_brightness() {
+        use SystemAction::*;
+        system("turn it up louder", Volume(Level::Up));
+        system("volume up", Volume(Level::Up));
+        system("turn the volume down a bit", Volume(Level::Down));
+        system("set the volume to 30%", Volume(Level::Set(30)));
+        system("volume 45", Volume(Level::Set(45)));
+        system("put the sound at half", Volume(Level::Set(50)));
+        system("mute", Mute(true));
+        system("unmute the sound", Mute(false));
+        system("make the screen brighter", Brightness(Level::Up));
+        system("dim the screen", Brightness(Level::Down));
+        system("brightness 70", Brightness(Level::Set(70)));
+    }
+
+    #[test]
+    fn switches_and_media() {
+        use SystemAction::*;
+        system("turn off the wifi", Wifi(false));
+        system("turn bluetooth on", Bluetooth(true));
+        system("dark mode", DarkMode(true));
+        system("switch to light mode", DarkMode(false));
+        system("turn off dark mode", DarkMode(false));
+        system("do not disturb", DoNotDisturb(true));
+        system("turn off notifications", DoNotDisturb(true));
+        system("take a screenshot", Screenshot);
+        system("pause the music", PlayPause);
+        system("skip this song", NextTrack);
+    }
+
+    #[test]
+    fn power_needs_a_clear_order() {
+        powers("shut down", PowerAction::ShutDown);
+        powers("shutdown the computer", PowerAction::ShutDown);
+        powers("turn off my laptop", PowerAction::ShutDown);
+        powers("turn the computer off", PowerAction::ShutDown);
+        powers("reboot", PowerAction::Restart);
+        powers("please restart my pc now", PowerAction::Restart);
+        powers("restart into the bios", PowerAction::RestartToFirmware);
+        powers("lock my screen", PowerAction::Lock);
+        powers("go to sleep", PowerAction::Sleep);
+        for not_an_order in [
+            "how do i shut down the computer",
+            "don't shut down",
+            "why did my computer restart yesterday",
+            "what happens if i restart",
+            "i can't sleep",
+            "turn off",
+            "turn off the lights",
+            "restart nginx",
+        ] {
+            assert!(
+                !matches!(u(not_an_order), Some(Intent::Power(_))),
+                "{not_an_order}"
+            );
+        }
+        assert_eq!(u("restart talkos"), Some(Intent::RestartTalkos));
+    }
+
+    #[test]
+    fn finding_files() {
+        let find = |text: &str| match u(text) {
+            Some(Intent::FindFiles(request)) => request,
+            other => panic!("{text}: {other:?}"),
+        };
+        assert_eq!(find("find my resume").words, ["resume"]);
+        assert_eq!(
+            find("where did I put the tax return pdf").words,
+            ["tax", "return"]
+        );
+        assert_eq!(
+            find("where did I put the tax return pdf").kind,
+            Some(Kind::Pdf)
+        );
+        assert_eq!(find("where is my budget").words, ["budget"]);
+        let photos = find("show me photos from last week");
+        assert_eq!(photos.kind, Some(Kind::Picture));
+        assert!(photos.words.is_empty() && photos.within.is_some());
+        let in_folder = find("find invoice files in my documents folder");
+        assert_eq!(in_folder.folder.as_deref(), Some("documents"));
+        assert_eq!(in_folder.words, ["invoice"]);
+        assert!(find("what are my biggest files").largest_first);
+        assert_eq!(find("find notes.txt").words, ["notes.txt"]);
+        assert_eq!(
+            u("find documents about the Lisbon trip"),
+            Some(Intent::SearchInFiles("Lisbon trip".into()))
+        );
+    }
+
+    #[test]
+    fn ordinary_talk_is_left_to_the_model() {
+        for text in [
+            "where is Lisbon",
+            "find a good recipe for bread",
+            "tell me a story about a fox",
+            "what is the capital of france",
+            "how are you doing today",
+            "i need to get better at rust",
+            "why is the sky blue",
+            "write a poem about winter",
+            "show me how to tie a tie",
+            "start with the basics of physics",
+            "who won the world cup in 1998",
+            "make me laugh",
+            "what do you think about open source",
+            "go to hell",
+            "i love music",
+            "what is love",
+            "remove the word very from this sentence",
+            "",
+        ] {
+            let got = u(text);
+            let harmless =
+                got.is_none() || matches!(got, Some(Intent::Open(_)) if text == "go to hell");
+            assert!(harmless, "{text}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn remembers_and_explains() {
+        assert_eq!(
+            u("what did we decide about the hotkey?"),
+            Some(Intent::SearchChats("the hotkey".into()))
+        );
+        assert_eq!(
+            u("what were we talking about"),
+            Some(Intent::SearchChats(String::new()))
+        );
+        for text in [
+            "what went wrong?",
+            "why did my last command fail",
+            "why didn't that work",
+        ] {
+            assert_eq!(u(text), Some(Intent::ExplainFailure), "{text}");
+        }
+        assert_eq!(u("fix it"), Some(Intent::FixFailure));
+        assert!(matches!(
+            u("check your logs for errors"),
+            Some(Intent::InspectSelf(_))
+        ));
+        assert!(matches!(
+            u("how does your code handle volume"),
+            Some(Intent::InspectSelf(_))
+        ));
+        assert!(matches!(
+            u("fix yourself, the greeting is wrong"),
+            Some(Intent::ImproveSelf(_))
+        ));
+        assert_eq!(u("undo your last change"), Some(Intent::UndoSelfChange));
+    }
+
+    #[test]
+    fn facts_from_the_system() {
+        for (text, fact) in [
+            ("what time is it?", Fact::Time),
+            ("what day is it", Fact::Date),
+            ("how much battery do i have", Fact::Battery),
+            ("how much disk space do i have left", Fact::DiskSpace),
+            ("why is my computer so slow", Fact::Busy),
+            ("what's using all my memory", Fact::Busy),
+            ("how much ram do i have", Fact::Memory),
+            ("what's my ip address", Fact::Network),
+            (
+                "what's taking up space in my downloads folder",
+                Fact::FolderSize("downloads".into()),
+            ),
+        ] {
+            assert_eq!(u(text), Some(Intent::Fact(fact)), "{text}");
+        }
+    }
+
+    #[test]
+    fn arithmetic_only_when_it_is() {
+        assert_eq!(
+            u("what's 15% of 80"),
+            Some(Intent::Calculate("15*0.01* 80".into()))
+        );
+        assert_eq!(u("12 times 7"), Some(Intent::Calculate("12*7".into())));
+        assert!(matches!(u("(2+3)*4"), Some(Intent::Calculate(_))));
+        assert!(matches!(
+            u("square root of 144"),
+            Some(Intent::Calculate(_))
+        ));
+        for text in ["2", "2026-12-25", "and/or", "well-known", "24/7 support"] {
+            assert!(!matches!(u(text), Some(Intent::Calculate(_))), "{text}");
+        }
+    }
+
+    #[test]
+    fn changing_files() {
+        assert_eq!(
+            u("copy my project folder to /media/backup except target"),
+            Some(Intent::Files(FileChange::Copy {
+                from: "project".into(),
+                to: "/media/backup".into(),
+                except: Some("target".into()),
+            }))
+        );
+        assert_eq!(
+            u("delete all .log files in downloads"),
+            Some(Intent::Files(FileChange::Trash {
+                what: "all .log files".into(),
+                folder: Some("downloads".into()),
+            }))
+        );
+        assert_eq!(
+            u("make a new folder called Taxes 2026 in documents"),
+            Some(Intent::Files(FileChange::MakeFolder {
+                name: "Taxes 2026".into(),
+                folder: Some("documents".into()),
+            }))
+        );
+        assert_eq!(
+            u("what's in my downloads folder?"),
+            Some(Intent::Files(FileChange::List("downloads".into())))
+        );
+    }
+
+    #[test]
+    fn commands_can_still_be_typed() {
+        for text in [
+            "ls -la",
+            "git status",
+            "./run.sh",
+            "sudo apt update",
+            "ps aux | grep fire",
+        ] {
+            assert_eq!(u(text), Some(Intent::Command(text.into())), "{text}");
+        }
+        assert_eq!(u("$ uptime"), Some(Intent::Command("uptime".into())));
+        assert_eq!(u("!make test"), Some(Intent::Command("make test".into())));
+    }
+
+    #[test]
+    fn several_requests_in_one_sentence() {
+        assert_eq!(
+            u("open firefox and turn the volume up"),
+            Some(Intent::Several(vec![
+                Intent::Open("firefox".into()),
+                Intent::System(SystemAction::Volume(Level::Up)),
+            ]))
+        );
+        assert!(matches!(
+            u("find pictures of cats and dogs"),
+            Some(Intent::FindFiles(_))
+        ));
+    }
+
+    #[test]
+    fn slips_of_the_finger_are_forgiven() {
+        powers("shutdwon the computre", PowerAction::ShutDown);
+        system("turn the voluem up", SystemAction::Volume(Level::Up));
+        assert_eq!(u("waht went worng"), Some(Intent::ExplainFailure));
+        assert!(matches!(u("fidn my resume"), Some(Intent::FindFiles(_))));
+        opens("oepn firefox", "firefox");
+        // Names keep the spelling that was typed.
+        opens("luanch Obsidain", "Obsidain");
+    }
+
+    #[test]
+    fn modes_and_folders() {
+        assert_eq!(u("use the cloud"), Some(Intent::SetMode(AiMode::Cloud)));
+        assert_eq!(u("go local"), Some(Intent::SetMode(AiMode::Local)));
+        assert_eq!(
+            u("what have you sent to the cloud"),
+            Some(Intent::WhatWasSent)
+        );
+        assert_eq!(
+            u("read my documents folder"),
+            Some(Intent::ReadFolder("documents".into()))
+        );
+        assert_eq!(
+            u("stop reading my documents"),
+            Some(Intent::ForgetFolder("documents".into()))
+        );
+    }
+
+    #[test]
+    fn a_model_can_only_pick_from_the_list() {
+        assert_eq!(
+            Intent::from_model("volume", "40%"),
+            Some(Intent::System(SystemAction::Volume(Level::Set(40))))
+        );
+        assert_eq!(Intent::from_model("power", "explode"), None);
+        assert_eq!(Intent::from_model("format_disk", "/dev/sda"), None);
+        assert_eq!(Intent::from_model("open", " "), None);
+        assert_eq!(Intent::from_model("chat", "hello"), None);
+    }
+}

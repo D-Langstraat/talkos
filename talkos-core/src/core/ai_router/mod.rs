@@ -211,6 +211,7 @@ impl LlmLocalRouter {
             stop_sequences: Vec::new(),
             messages: None,
             stream: false,
+            ..Default::default()
         }
     }
 
@@ -271,6 +272,7 @@ impl LlmCloudRouter {
             stop_sequences: Vec::new(),
             messages: None,
             stream: false,
+            ..Default::default()
         }
     }
 

@@ -15,12 +15,11 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Once;
 
 use blake3;
 use rusqlite::{params, Connection, OptionalExtension, Result as SqlResult};
 
-use crate::core::fs::repo_root::repo_root;
+use crate::core::paths::data_dir;
 use crate::interprocess_communication::messages::SearchSource;
 
 // ============================================================================
@@ -42,8 +41,6 @@ pub const CHUNKER_VERSION_AST: &str = "mvp_ast_v1";
 
 /// Database filename
 const DB_FILENAME: &str = "semantic_search.sqlite";
-
-static DB_PATH_LOG_ONCE: Once = Once::new();
 
 // ============================================================================
 // Error Types
@@ -82,7 +79,7 @@ impl std::error::Error for DatabaseError {}
 
 /// Get the path to the semantic search database file.
 ///
-/// Returns: `<repo_root>/.talkos/semantic_index/semantic_search.sqlite`
+/// Returns: `<data>/semantic_index/semantic_search.sqlite`
 ///
 /// For testing: If `TALKOS_TEST_DB_PATH` environment variable is set,
 /// use that path directly (useful for self-contained tests).
@@ -100,9 +97,7 @@ pub fn get_db_path() -> Result<PathBuf, DatabaseError> {
         return Ok(path);
     }
 
-    // ST-0595: Use centralized repo_root with caching and env override
-    let repo_root_path = repo_root();
-    let index_dir = repo_root_path.join(".talkos").join("semantic_index");
+    let index_dir = data_dir().join("semantic_index");
 
     // Ensure directory exists
     if !index_dir.exists() {
@@ -119,12 +114,12 @@ pub fn get_db_path() -> Result<PathBuf, DatabaseError> {
 
 /// Open database connection and ensure schema is up to date.
 pub fn open_database() -> Result<Connection, DatabaseError> {
-    let db_path = get_db_path()?;
-    DB_PATH_LOG_ONCE.call_once(|| {
-        eprintln!("Semantic DB path: {}", db_path.display());
-    });
+    open_database_at(&get_db_path()?)
+}
 
-    let conn = Connection::open(&db_path)
+/// Open or create an index at a given place.
+pub fn open_database_at(db_path: &std::path::Path) -> Result<Connection, DatabaseError> {
+    let conn = Connection::open(db_path)
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to open database: {}", e)))?;
 
     // Enable foreign keys
@@ -911,7 +906,7 @@ pub fn fetch_candidates(
     if scope.min_time_utc_ms.is_some() {
         // Filter Logs/History rows by event time (overlap semantics)
         // Leaves Code/Docs rows unaffected
-        sql.push_str(&format!(" AND (c.source NOT IN ('logs', 'history') OR (c.time_start_utc_ms IS NOT NULL AND c.time_end_utc_ms IS NOT NULL AND c.time_end_utc_ms >= ?{}))", param_idx));
+        sql.push_str(&format!(" AND (c.source NOT IN ('logs', 'history', 'chat', 'chat_summary') OR (c.time_start_utc_ms IS NOT NULL AND c.time_end_utc_ms IS NOT NULL AND c.time_end_utc_ms >= ?{}))", param_idx));
     }
 
     // Add deterministic ordering
@@ -1116,11 +1111,12 @@ pub fn cleanup_deleted_files(
         .map_err(|e| DatabaseError::SqlFailed(format!("Failed to insert temp file key: {}", e)))?;
     }
 
-    // Delete chunks for missing files (vectors cascade automatically)
+    // Delete chunks for missing files (vectors cascade automatically). Logs,
+    // history and chats are not in the file list and must survive this.
     tx.execute(
         r#"
         DELETE FROM chunks
-        WHERE NOT EXISTS (
+        WHERE source IN ('code', 'docs') AND NOT EXISTS (
             SELECT 1 FROM temp_current_files t
             WHERE t.source = chunks.source
             AND t.workspace = chunks.workspace
@@ -1138,7 +1134,7 @@ pub fn cleanup_deleted_files(
         .execute(
             r#"
         DELETE FROM files
-        WHERE NOT EXISTS (
+        WHERE source IN ('code', 'docs') AND NOT EXISTS (
             SELECT 1 FROM temp_current_files t
             WHERE t.source = files.source
             AND t.workspace = files.workspace
@@ -2115,10 +2111,10 @@ pub mod tests {
         let db_path = get_db_path().expect("get_db_path should succeed");
         let db_path_str = db_path.to_string_lossy().to_string();
 
-        // Assert returned path string contains .talkos/semantic_index/
+        // Assert returned path string contains talkos/semantic_index/
         assert!(
-            db_path_str.contains(".talkos/semantic_index"),
-            "Path should contain .talkos/semantic_index, got: {}",
+            db_path_str.contains("talkos/semantic_index"),
+            "Path should contain talkos/semantic_index, got: {}",
             db_path_str
         );
 

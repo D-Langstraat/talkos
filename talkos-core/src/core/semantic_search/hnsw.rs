@@ -650,7 +650,13 @@ mod tests {
         let mut rng = Lcg(6);
         let base = dense(&mut rng, 32);
         let mut data: Vec<_> = (0..300)
-            .map(|_| normalize(base.iter().map(|x| x + (rng.unit() - 0.5) * 0.002).collect()))
+            .map(|_| {
+                normalize(
+                    base.iter()
+                        .map(|x| x + (rng.unit() - 0.5) * 0.002)
+                        .collect(),
+                )
+            })
             .collect();
         data.extend((0..300).map(|_| dense(&mut rng, 32)));
         let mut index = Hnsw::new(32);

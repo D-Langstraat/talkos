@@ -210,6 +210,11 @@ pub fn resolve_repo_path(
         }
     }
 
+    // Logs and history belong to the user, not to the repository.
+    if let Some(rest) = rel_path.strip_prefix(".talkos/") {
+        return Ok(crate::core::paths::data_dir().join(rest));
+    }
+
     // 3. Validate workspace (if provided)
     if let Some(ws) = workspace {
         if ws.contains('/') || ws.contains('\\') || ws.contains("..") {

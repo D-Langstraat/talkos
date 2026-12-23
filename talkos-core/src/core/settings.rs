@@ -81,6 +81,9 @@ impl Default for AiSettings {
 pub struct LocalSettings {
     pub endpoint: String,
     pub model: String,
+    /// Small model that lets search go by meaning. Empty turns that off;
+    /// search by words always works.
+    pub embedding_model: String,
     /// Context window asked of the model. The conversation is trimmed to fit.
     pub context_tokens: u32,
     pub timeout_secs: u64,
@@ -92,6 +95,7 @@ impl LocalSettings {
         Self {
             endpoint: "http://127.0.0.1:11434".to_string(),
             model: "gemma3:4b".to_string(),
+            embedding_model: "nomic-embed-text".to_string(),
             context_tokens: 4096,
             timeout_secs: 180,
         }

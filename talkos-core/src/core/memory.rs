@@ -191,7 +191,11 @@ impl MemoryCache {
     ///   - Create memory.db if missing
     ///   - Initialize tables
     pub fn new() -> Result<Self, MemoryError> {
-        let db_path = resolve_db_path()?;
+        Self::at(resolve_db_path()?)
+    }
+
+    /// Open or create the database at a given place.
+    pub fn at(db_path: PathBuf) -> Result<Self, MemoryError> {
         let engine = MemoryCache {
             db_path: Arc::new(db_path),
         };
@@ -274,8 +278,13 @@ impl MemoryCache {
     // a single consistent error path. Keeps higher-level memory
     // functions simple and predictable.
     fn open_conn(&self) -> Result<Connection, MemoryError> {
-        Connection::open(self.db_path.as_ref())
-            .map_err(|e| MemoryError::OpenDbFailed(e.to_string()))
+        let open = || {
+            let conn = Connection::open(self.db_path.as_ref())?;
+            // The service and the shell can be open at the same time.
+            conn.busy_timeout(std::time::Duration::from_secs(5))?;
+            Ok(conn)
+        };
+        open().map_err(|e: rusqlite::Error| MemoryError::OpenDbFailed(e.to_string()))
     }
 
     // ---------------------------------------------------------
@@ -695,6 +704,28 @@ impl MemoryCache {
         Ok(messages)
     }
 
+    /// Conversations that gained a message after the one with this id.
+    pub fn conversations_with_messages_after(&self, id: i64) -> Result<Vec<i64>, MemoryError> {
+        self.ids(
+            "SELECT DISTINCT conversation_id FROM conversation_messages
+             WHERE id > ?1 ORDER BY conversation_id",
+            params![id],
+        )
+    }
+
+    /// Every conversation that still exists.
+    pub fn conversation_ids(&self) -> Result<Vec<i64>, MemoryError> {
+        self.ids("SELECT id FROM conversations ORDER BY id", params![])
+    }
+
+    fn ids(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<i64>, MemoryError> {
+        let conn = self.open_conn()?;
+        let read = || -> rusqlite::Result<Vec<i64>> {
+            conn.prepare(sql)?.query_map(args, |r| r.get(0))?.collect()
+        };
+        read().map_err(|e| MemoryError::SqlFailed(e.to_string()))
+    }
+
     /// Archive the current active conversation and start a new one
     pub fn archive_active_conversation(&self) -> Result<i64, MemoryError> {
         let conn = self.open_conn()?;
@@ -833,12 +864,7 @@ impl MemoryCache {
             .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         if let Some(msg) = first_message {
-            // Truncate to 60 chars for title
-            let title = if msg.len() > 60 {
-                format!("{}...", &msg[..60])
-            } else {
-                msg
-            };
+            let title = super::text::shorten(&msg, 60);
 
             conn.execute(
                 r#"UPDATE conversations SET title = ?1 WHERE id = ?2"#,
@@ -1326,8 +1352,7 @@ impl MemoryCache {
 
 /// Resolve filesystem path for memory.db.
 fn resolve_db_path() -> Result<PathBuf, MemoryError> {
-    let base_dir = dirs::data_dir().ok_or(MemoryError::DataDirUnavailable)?;
-    let talkos_dir = base_dir.join("talkos");
+    let talkos_dir = super::paths::data_dir();
 
     ensure_dir_exists(&talkos_dir)?;
     Ok(talkos_dir.join("memory.db"))

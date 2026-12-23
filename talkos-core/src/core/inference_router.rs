@@ -618,14 +618,14 @@ impl InferenceRouter {
         match baseline {
             RouteDecision::CanonResponse(_) => {
                 // Canon response - return immediately, never re-route
-                eprintln!("[CANON DEBUG] [STOP] Canon response bypassing AI routing");
+                log::debug!("[CANON DEBUG] [STOP] Canon response bypassing AI routing");
                 baseline
             }
             RouteDecision::InferenceCall(inf_call) if self.ai_config.enabled => {
                 // Preserve InferenceCalls with system notes (e.g., from action detection)
                 // These contain critical context that must not be discarded
                 if inf_call.prompt.starts_with("System note:") {
-                    eprintln!("[ROUTING DEBUG] Preserving InferenceCall with system note");
+                    log::debug!("[ROUTING DEBUG] Preserving InferenceCall with system note");
                     RouteDecision::InferenceCall(inf_call)
                 } else {
                     // Normal inference - can be enhanced by AI routing
@@ -723,7 +723,7 @@ impl InferenceRouter {
         // Per docs: "ACTION INTENT CHECK RUNS FIRST, BEFORE CANON"
         // ====================================================================
         if let Some(action_intent) = self.detect_action_intent(&raw_text) {
-            eprintln!(
+            log::debug!(
                 "[ACTION DEBUG] [ALERT] Action intent detected: {:?}",
                 action_intent
             );
@@ -782,7 +782,7 @@ impl InferenceRouter {
         //   3. None (continue to normal routing)
         // ====================================================================
 
-        eprintln!("[CANON DEBUG] Checking canon for: '{}'", raw_text);
+        log::debug!("[CANON DEBUG] Checking canon for: '{}'", raw_text);
 
         // Get active character ID from memory (default to "paco" if not set)
         let active_character_id = self
@@ -793,23 +793,24 @@ impl InferenceRouter {
             .map(|entry| entry.value)
             .unwrap_or_else(|| "paco".to_string());
 
-        eprintln!(
+        log::debug!(
             "[CANON DEBUG] Active character ID: '{}'",
             active_character_id
         );
 
         // Get the character from registry
         if let Some(character) = self.character_registry.get(&active_character_id) {
-            eprintln!("[CANON DEBUG] Character found: {}", character.name());
+            log::debug!("[CANON DEBUG] Character found: {}", character.name());
 
             // Resolve through canon hierarchy with source tracking
             if let Some((canon_answer, canon_source)) = self
                 .canon_resolver
                 .resolve_with_source(&raw_text, character.character_canon())
             {
-                eprintln!(
+                log::debug!(
                     "[CANON DEBUG] [OK] CANON MATCH! Source: {:?}, Answer: '{}'",
-                    canon_source, canon_answer
+                    canon_source,
+                    canon_answer
                 );
                 // Canon match! Return deterministic answer immediately.
                 // This bypasses all skill matching and LLM calls.
@@ -818,17 +819,17 @@ impl InferenceRouter {
                     source: canon_source,
                 });
             } else {
-                eprintln!("[CANON DEBUG] [FAIL] No canon match for this question");
+                log::debug!("[CANON DEBUG] [FAIL] No canon match for this question");
             }
         } else {
-            eprintln!(
+            log::debug!(
                 "[CANON DEBUG] [WARN] Character '{}' not found in registry!",
                 active_character_id
             );
         }
 
         // No canon match - proceed with normal routing logic
-        eprintln!("[CANON DEBUG] Proceeding to normal routing\n");
+        log::debug!("[CANON DEBUG] Proceeding to normal routing\n");
 
         // Episodic Memory
         let source = req

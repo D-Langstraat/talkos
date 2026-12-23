@@ -17,6 +17,7 @@
 // ============================================================================
 
 pub mod ast_chunker;
+pub mod chat_indexer;
 pub mod chunker;
 pub mod database;
 pub mod history_chunker;
@@ -29,15 +30,13 @@ pub mod log_chunker;
 pub mod log_discovery;
 pub mod log_indexer;
 pub mod log_ingestion;
+pub mod meaning;
 pub mod reindex;
 pub mod service;
 pub mod tokenizer;
 pub mod vectorizer;
 
-pub use indexer::{
-    get_index_dir, walk_index_roots, FileWalkResult, IndexConfig, SkipReason, SkipStats,
-    INDEX_DIR_NAME,
-};
+pub use indexer::{walk_index_roots, FileWalkResult, IndexConfig, SkipReason, SkipStats};
 
 pub use chunker::{chunk_file, verify_chunk_lines, Chunk};
 pub use history_indexer::index_history;

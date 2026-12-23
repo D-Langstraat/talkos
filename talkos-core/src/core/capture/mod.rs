@@ -5,7 +5,7 @@
 // PURPOSE (ST-0801.5)
 // --------
 // Provides infrastructure for capturing runtime logs, build logs, and shell
-// history to disk under `.talkos/` directories.
+// history to disk under `<data>/` directories.
 //
 // Features:
 //   - Runtime session log capture
@@ -18,25 +18,25 @@ pub mod build_log;
 pub mod history;
 pub mod runtime_log;
 
-use crate::core::fs::repo_root::repo_root;
+use crate::core::paths::data_dir;
 use std::fs;
 use std::path::PathBuf;
 
 /// Ensure all capture directories exist.
 ///
 /// Creates:
-/// - `.talkos/logs/runtime/`
-/// - `.talkos/logs/build/`
-/// - `.talkos/history/`
+/// - `<data>/logs/runtime/`
+/// - `<data>/logs/build/`
+/// - `<data>/history/`
 ///
 /// Returns error if directory creation fails, but callers should handle
 /// gracefully (best-effort rule).
 pub fn ensure_capture_dirs() -> Result<(), String> {
-    let root = repo_root();
+    let root = data_dir();
 
-    let runtime_dir = root.join(".talkos").join("logs").join("runtime");
-    let build_dir = root.join(".talkos").join("logs").join("build");
-    let history_dir = root.join(".talkos").join("history");
+    let runtime_dir = root.join("logs").join("runtime");
+    let build_dir = root.join("logs").join("build");
+    let history_dir = root.join("history");
 
     fs::create_dir_all(&runtime_dir)
         .map_err(|e| format!("Failed to create runtime log dir: {}", e))?;
@@ -52,8 +52,8 @@ pub fn ensure_capture_dirs() -> Result<(), String> {
 ///
 /// Uses LOCAL time for filename timestamp (no timezone marker).
 pub fn create_session_log_path() -> PathBuf {
-    let root = repo_root();
-    let runtime_dir = root.join(".talkos").join("logs").join("runtime");
+    let root = data_dir();
+    let runtime_dir = root.join("logs").join("runtime");
 
     // Get LOCAL time (not UTC)
     let now = chrono::Local::now();
@@ -68,8 +68,8 @@ pub fn create_session_log_path() -> PathBuf {
 ///
 /// Uses LOCAL time for filename timestamp (no timezone marker).
 pub fn create_build_log_path() -> PathBuf {
-    let root = repo_root();
-    let build_dir = root.join(".talkos").join("logs").join("build");
+    let root = data_dir();
+    let build_dir = root.join("logs").join("build");
 
     // Get LOCAL time (not UTC)
     let now = chrono::Local::now();
@@ -80,8 +80,8 @@ pub fn create_build_log_path() -> PathBuf {
     build_dir.join(filename)
 }
 
-/// Get history file path: `.talkos/history/shell.jsonl`
+/// Get history file path: `<data>/history/shell.jsonl`
 pub fn get_history_path() -> PathBuf {
-    let root = repo_root();
-    root.join(".talkos").join("history").join("shell.jsonl")
+    let root = data_dir();
+    root.join("history").join("shell.jsonl")
 }

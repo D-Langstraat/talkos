@@ -319,6 +319,7 @@ impl ConversationHistory {
             stop_sequences: Vec::new(),
             messages: None,
             stream: false,
+            ..Default::default()
         };
 
         log_info(&format!("Generating tier-{} summary...", tier));
@@ -1087,6 +1088,8 @@ fn parse_search_command(line: &str) -> Result<ParsedSearchQuery, String> {
                 "docs" => SearchSource::Docs,
                 "logs" => SearchSource::Logs,
                 "history" => SearchSource::History,
+                "chat" => SearchSource::Chat,
+                "chat_summary" => SearchSource::ChatSummary,
                 other => return Err(format!("invalid source \"{}\"", other)),
             };
 
@@ -1509,6 +1512,8 @@ fn render_search_results(results: &[SearchResult]) -> String {
             SearchSource::Docs => "[Docs]",
             SearchSource::Logs => "[Logs]",
             SearchSource::History => "[History]",
+            SearchSource::Chat => "[Chat]",
+            SearchSource::ChatSummary => "[Chat summary]",
         };
 
         // Include workspace prefix when present for clarity
@@ -1615,6 +1620,7 @@ fn explain_snippet(result: &SearchResult, llm_client: &dyn LlmClient) -> Result<
         stop_sequences: vec![],
         messages: None,
         stream: false,
+        ..Default::default()
     };
 
     // Call LLM
@@ -1843,6 +1849,7 @@ fn build_llm_chat_request(
         stop_sequences: vec![],
         messages: Some(messages),
         stream: false,
+        ..Default::default()
     }
 }
 
@@ -1931,6 +1938,7 @@ fn main() {
             stop_sequences: vec![],
             messages: Some(messages),
             stream: false,
+            ..Default::default()
         };
 
         match llm_client.generate(request) {
@@ -2000,7 +2008,7 @@ fn main() {
     let mut skills = SkillRegistry::new();
 
     skills.register("echo", Arc::new(EchoSkill));
-    skills.register("open_app", Arc::new(OpenAppSkill));
+    skills.register("open_app", Arc::new(OpenAppSkill::default()));
     skills.register("sys_info", Arc::new(SysInfoSkill));
 
     skills.register("system_time", Arc::new(SystemTimeSkill));
@@ -2423,8 +2431,7 @@ fn main() {
 
                     if delete_search {
                         // Get the path to semantic_search.sqlite
-                        let search_db_path = repo_root()
-                            .join(".talkos")
+                        let search_db_path = talkos_core::core::paths::data_dir()
                             .join("semantic_index")
                             .join("semantic_search.sqlite");
 
@@ -2894,6 +2901,8 @@ fn main() {
                         SearchSource::Docs => "Docs",
                         SearchSource::Logs => "Logs",
                         SearchSource::History => "History",
+                        SearchSource::Chat => "Chat",
+                        SearchSource::ChatSummary => "Chat summary",
                     })
                     .collect();
                 if defaulted_scope {
@@ -3003,7 +3012,9 @@ fn main() {
                     && (parts[1] == "build"
                         || parts[1] == "rebuild"
                         || parts[1] == "logs"
-                        || parts[1] == "history"))
+                        || parts[1] == "history"
+                        || parts[1] == "chat"
+                        || parts[1] == "chat_summary"))
             {
                 // ST-0403, ST-0802, ST-0803: Send semantic index request via IPC
                 request_counter += 1;
@@ -3014,6 +3025,7 @@ fn main() {
                     match parts[1] {
                         "logs" => Some("logs".to_string()),
                         "history" => Some("history".to_string()),
+                        "chat" | "chat_summary" => Some("chat".to_string()),
                         _ => None, // Index all (current behavior)
                     }
                 } else {
@@ -3023,6 +3035,7 @@ fn main() {
                 match target.as_deref() {
                     Some("logs") => println!("Indexing logs..."),
                     Some("history") => println!("Indexing history..."),
+                    Some("chat") => println!("Indexing chats..."),
                     _ => println!("Indexing..."),
                 }
 

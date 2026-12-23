@@ -26,10 +26,6 @@ use std::path::{Path, PathBuf};
 // Constants (MVP Defaults)
 // ============================================================================
 
-/// Directory name for semantic search index (relative to repository root)
-/// Example: /home/user/dev/talkos/.talkos/semantic_index/
-pub const INDEX_DIR_NAME: &str = ".talkos/semantic_index";
-
 /// Maximum file size to index (1 MB)
 const MAX_FILE_SIZE_BYTES: u64 = 1_000_000;
 
@@ -184,20 +180,6 @@ pub struct FileWalkResult {
 // ============================================================================
 // Index Directory Helpers
 // ============================================================================
-
-/// Get the semantic search index directory path for a repository
-///
-/// Returns: <repo_root>/.talkos/semantic_index/
-///
-/// Example:
-/// ```ignore
-/// let repo_root = PathBuf::from("/home/user/dev/talkos");
-/// let index_dir = get_index_dir(&repo_root);
-/// // index_dir = /home/user/dev/talkos/.talkos/semantic_index
-/// ```
-pub fn get_index_dir(repo_root: &Path) -> PathBuf {
-    repo_root.join(INDEX_DIR_NAME)
-}
 
 // ============================================================================
 // File Walker

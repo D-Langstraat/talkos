@@ -134,8 +134,14 @@ pub enum SearchSource {
     /// System logs and debug output
     Logs,
 
-    /// Conversation history and past interactions
+    /// Commands typed into the shell
     History,
+
+    /// Past conversations, a few messages at a time
+    Chat,
+
+    /// Summaries of past conversations
+    ChatSummary,
 }
 
 impl SearchSource {
@@ -146,6 +152,8 @@ impl SearchSource {
             SearchSource::Docs => "docs",
             SearchSource::Logs => "logs",
             SearchSource::History => "history",
+            SearchSource::Chat => "chat",
+            SearchSource::ChatSummary => "chat_summary",
         }
     }
 
@@ -156,6 +164,8 @@ impl SearchSource {
             "docs" => Ok(SearchSource::Docs),
             "logs" => Ok(SearchSource::Logs),
             "history" => Ok(SearchSource::History),
+            "chat" => Ok(SearchSource::Chat),
+            "chat_summary" => Ok(SearchSource::ChatSummary),
             _ => Err(format!("Unknown source: {}", s)),
         }
     }

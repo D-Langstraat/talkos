@@ -123,3 +123,7 @@ pub use core::fs::repo_root::{repo_root, resolve_repo_path, RepoPathError};
 //     use talkos_core::{resolve_repo_path, RepoPathError};
 //
 // ============================================================================
+
+/// Helpers for tests, here and in other crates.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;

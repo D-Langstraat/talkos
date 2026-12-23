@@ -35,6 +35,8 @@ categories = ["command-line-utilities", "os", "ai"]
 # ----------------------------------------------------------------------------
 [features]
 default = []
+# Helpers for the tests of other crates, such as a scripted HTTP server.
+testing = []
 # Microphone input and Whisper speech-to-text. Needs ALSA headers and a C++
 # compiler, so the service, the command line and the desktop build without it.
 voice = ["dep:cpal", "dep:whisper-rs", "dep:rubato"]

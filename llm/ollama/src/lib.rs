@@ -1,85 +1,60 @@
-// ============================================================================
-// File: talkos-llm-ollama/src/lib.rs
-// Module: Ollama-backed LLM Client for TalkOS
-// ----------------------------------------------------------------------------
-// PURPOSE
-// --------
-// This crate provides an implementation of the LlmClient trait defined in
-// talkos-core, using a local Ollama server as the backend.
-//
-// Responsibilities:
-//   - Translate LlmRequest into Ollama's /api/generate JSON payload.
-//   - Perform a blocking HTTP POST to http://localhost:11434.
-//   - Parse the JSON response into LlmResponse.
-//   - Map network and protocol failures into LlmError.
-//
-// talkos-core remains free of HTTP and vendor logic; only this crate knows
-// that Ollama is being used as the local LLM runtime.
-// ============================================================================
+//! Ollama backend: models that run on the user's own computer.
+//!
+//! Implements the `LlmClient` trait from `talkos-core` on Ollama's chat
+//! endpoint, and `Embedder` on its embedding endpoint. It only ever talks to
+//! the address it is given, which is this computer unless the user says
+//! otherwise.
 
+use std::io::{BufRead, BufReader};
 use std::time::Duration;
 
-use log::{debug, error};
-use reqwest::blocking::Client as HttpClient;
-use reqwest::StatusCode;
-use serde::{Deserialize, Serialize};
+use reqwest::blocking::{Client, Response};
+use serde::Deserialize;
+use serde_json::{json, Value};
 
 use talkos_core::core::ai_router::{
-    validate_chat_messages, LlmClient, LlmError, LlmRequest, LlmResponse,
+    validate_chat_messages, LlmChatMessage, LlmClient, LlmError, LlmRequest, LlmResponse,
 };
+use talkos_core::core::semantic_search::meaning::Embedder;
+use talkos_core::core::settings::LocalSettings;
 
-// ============================================================================
-// Ollama Client Type
-// ============================================================================
+/// Keep the model in memory between questions; loading it is the slow part.
+const KEEP_ALIVE: &str = "30m";
 
-/// Configuration and HTTP client for talking to a local Ollama instance.
-///
-/// By default, Ollama listens on http://localhost:11434, but a custom
-/// endpoint can be provided if needed (for example when running inside a
-/// container or behind a reverse proxy).
 pub struct OllamaClient {
-    /// Base URL for the Ollama server, for example:
-    ///   "http://localhost:11434"
     endpoint: String,
-
-    /// Default model name to use when LlmRequest::model is None.
-    /// For example: "mistral" for Mistral 7B Instruct.
     default_model: String,
-
-    /// Default maximum number of tokens to generate when LlmRequest::max_tokens
-    /// is None.
     default_max_tokens: u32,
-
-    /// Default temperature to apply when LlmRequest::temperature is None.
     default_temperature: f32,
-
-    /// Underlying HTTP client used for all requests to Ollama.
-    http_client: HttpClient,
+    default_context_tokens: Option<u32>,
+    http: Client,
 }
 
 impl OllamaClient {
-    /// Create a new OllamaClient using the standard local endpoint and
-    /// a default model name.
-    ///
-    /// Examples:
-    ///
-    ///   let client = OllamaClient::new("mistral");
-    ///
+    /// Ollama at its usual address.
     pub fn new(default_model: impl Into<String>) -> Self {
         Self::with_endpoint(
             "http://localhost:11434",
             default_model,
-            256,
+            512,
             0.0,
-            Some(Duration::from_secs(60)),
+            Some(Duration::from_secs(120)),
         )
     }
 
-    /// Create a new OllamaClient with a custom endpoint, default model,
-    /// default max_tokens, default temperature, and optional timeout.
-    ///
-    /// This keeps configuration flexible for different environments while
-    /// still providing a simple constructor above for common cases.
+    pub fn from_settings(settings: &LocalSettings) -> Self {
+        let mut client = Self::with_endpoint(
+            settings.endpoint.clone(),
+            settings.model.clone(),
+            512,
+            0.3,
+            Some(Duration::from_secs(settings.timeout_secs)),
+        );
+        client.default_context_tokens = Some(settings.context_tokens);
+        client
+    }
+
+    /// `timeout` limits the wait for each piece of the answer, not the whole.
     pub fn with_endpoint(
         endpoint: impl Into<String>,
         default_model: impl Into<String>,
@@ -87,482 +62,318 @@ impl OllamaClient {
         default_temperature: f32,
         timeout: Option<Duration>,
     ) -> Self {
-        let mut builder = HttpClient::builder();
-
-        if let Some(t) = timeout {
-            builder = builder.timeout(t);
-        }
-
-        let http_client = builder
+        let http = Client::builder()
+            .timeout(timeout)
+            .connect_timeout(Duration::from_secs(3))
+            // A local address must never be sent through a proxy.
+            .no_proxy()
             .build()
             .expect("failed to build HTTP client for OllamaClient");
-
-        OllamaClient {
-            endpoint: endpoint.into(),
+        Self {
+            endpoint: endpoint.into().trim_end_matches('/').to_string(),
             default_model: default_model.into(),
             default_max_tokens,
             default_temperature,
-            http_client,
+            default_context_tokens: None,
+            http,
         }
     }
 
-    /// Build the full URL to the /api/generate endpoint based on the
-    /// configured endpoint.
-    fn generate_url(&self) -> String {
-        let base = self.endpoint.trim_end_matches('/');
-        format!("{}/api/generate", base)
-    }
-
-    /// Build the full URL to the /api/chat endpoint
-    fn chat_url(&self) -> String {
-        let base = self.endpoint.trim_end_matches('/');
-        format!("{}/api/chat", base)
-    }
-
-    /// Helper to choose the effective model for a request.
-    fn pick_model(&self, request: &LlmRequest) -> String {
+    fn model_for<'a>(&'a self, request: &'a LlmRequest) -> &'a str {
         match &request.model {
-            Some(name) if !name.is_empty() => name.clone(),
-            _ => self.default_model.clone(),
+            Some(name) if !name.is_empty() => name,
+            _ => &self.default_model,
         }
     }
 
-    /// Helper to choose max_tokens for a request.
-    fn pick_max_tokens(&self, request: &LlmRequest) -> u32 {
-        request.max_tokens.unwrap_or(self.default_max_tokens)
-    }
-
-    /// Helper to choose temperature for a request.
-    fn pick_temperature(&self, request: &LlmRequest) -> f32 {
-        request.temperature.unwrap_or(self.default_temperature)
-    }
-
-    /// Convert a high-level LlmRequest into the JSON payload expected by
-    /// Ollama's /api/generate endpoint.
-    fn build_generate_body<'a>(&self, request: &'a LlmRequest) -> OllamaGenerateRequest<'a> {
-        let model = self.pick_model(request);
-        let max_tokens = self.pick_max_tokens(request);
-        let temperature = self.pick_temperature(request);
-
-        let options = OllamaOptions {
-            temperature,
-            num_predict: max_tokens,
-            top_p: request.top_p,
-            stop: if request.stop_sequences.is_empty() {
-                None
-            } else {
-                Some(request.stop_sequences.clone())
-            },
-        };
-
-        OllamaGenerateRequest {
-            model,
-            prompt: &request.prompt,
-            stream: false, // streaming is not yet handled by this client
-            options,
-        }
-    }
-
-    /// Convert an LlmRequest with messages into the JSON payload for Ollama /api/chat
-    fn build_chat_body(&self, request: &LlmRequest) -> Result<OllamaChatRequest, LlmError> {
-        let messages = request.messages.as_ref().ok_or_else(|| {
-            LlmError::Other("build_chat_body called without messages".to_string())
-        })?;
-
-        // Validate messages before sending (returns LlmError directly)
+    fn chat_body(&self, request: &LlmRequest) -> Result<Value, LlmError> {
+        let from_prompt = [LlmChatMessage::new("user", &request.prompt)];
+        let messages = request.messages.as_deref().unwrap_or(&from_prompt);
         validate_chat_messages(messages)?;
-
-        let model = self.pick_model(request);
-        let max_tokens = self.pick_max_tokens(request);
-        let temperature = self.pick_temperature(request);
-
-        // Chat mode does not support stop sequences
-        let options = OllamaOptions {
-            temperature,
-            num_predict: max_tokens,
-            top_p: request.top_p,
-            stop: None,
-        };
-
-        let ollama_messages: Vec<OllamaChatMessage> = messages
+        let messages: Vec<Value> = messages
             .iter()
-            .map(|m| OllamaChatMessage {
-                role: m.role.clone(),
-                content: m.content.clone(),
-            })
+            .map(|m| json!({ "role": m.role, "content": m.content }))
             .collect();
 
-        Ok(OllamaChatRequest {
-            model,
-            messages: ollama_messages,
-            stream: false,
-            options,
-        })
-    }
-
-    /// Perform the actual HTTP POST to Ollama and decode the response into
-    /// an LlmResponse.
-    fn send_generate(&self, request: LlmRequest) -> Result<LlmResponse, LlmError> {
-        if request.stream {
-            // Streaming is not implemented yet. This explicit check avoids
-            // surprising behavior if callers accidentally set stream = true.
-            return Err(LlmError::Other(
-                "streaming generation is not implemented in OllamaClient".to_string(),
-            ));
+        let mut options = json!({
+            "temperature": request.temperature.unwrap_or(self.default_temperature),
+            "num_predict": request.max_tokens.unwrap_or(self.default_max_tokens),
+        });
+        if let Some(top_p) = request.top_p {
+            options["top_p"] = json!(top_p);
+        }
+        if !request.stop_sequences.is_empty() {
+            options["stop"] = json!(request.stop_sequences);
+        }
+        // Without this Ollama picks a small window and silently drops the
+        // beginning of a longer conversation.
+        if let Some(tokens) = request.context_tokens.or(self.default_context_tokens) {
+            options["num_ctx"] = json!(tokens);
         }
 
-        let url = self.generate_url();
-        debug!("OllamaClient sending request to {}", url);
+        let mut body = json!({
+            "model": self.model_for(request),
+            "messages": messages,
+            "stream": true,
+            "keep_alive": KEEP_ALIVE,
+            "options": options,
+        });
+        if let Some(schema) = &request.response_schema {
+            body["format"] = schema.clone();
+        }
+        Ok(body)
+    }
 
-        let body = self.build_generate_body(&request);
-
+    fn post(&self, path: &str, body: &Value) -> Result<Response, LlmError> {
         let response = self
-            .http_client
-            .post(&url)
-            .json(&body)
+            .http
+            .post(format!("{}{path}", self.endpoint))
+            .json(body)
             .send()
-            .map_err(|err| {
-                if err.is_timeout() {
-                    error!("OllamaClient timeout: {}", err);
-                    LlmError::Timeout(format!("timeout talking to Ollama: {}", err))
-                } else {
-                    error!("OllamaClient transport error: {}", err);
-                    LlmError::Transport(format!("error talking to Ollama: {}", err))
-                }
-            })?;
-
-        let status = response.status();
-
-        if !status.is_success() {
-            let status_code = status.as_u16();
-            let text = response.text().unwrap_or_default();
-
-            error!(
-                "OllamaClient non-success status {} with body: {}",
-                status_code, text
-            );
-
-            // Rough categorization of common error classes.
-            return if status == StatusCode::NOT_FOUND || status == StatusCode::BAD_REQUEST {
-                Err(LlmError::Model(format!(
-                    "ollama reported a model or request error (status {}): {}",
-                    status_code, text
-                )))
-            } else {
-                Err(LlmError::Transport(format!(
-                    "ollama HTTP error (status {}): {}",
-                    status_code, text
-                )))
-            };
-        }
-
-        let parsed: OllamaGenerateResponse = response.json().map_err(|err| {
-            error!("OllamaClient failed to parse response JSON: {}", err);
-            LlmError::Protocol(format!("invalid JSON from Ollama: {}", err))
-        })?;
-
-        // Ollama durations are reported in nanoseconds. Convert to
-        // milliseconds for the LlmResponse.
-        let total_duration_ms = parsed.total_duration.map(|ns| ns / 1_000_000);
-        let load_duration_ms = parsed.load_duration.map(|ns| ns / 1_000_000);
-        let eval_duration_ms = parsed.eval_duration.map(|ns| ns / 1_000_000);
-
-        // Compute model_used before moving fields out of request so we do not
-        // borrow a partially moved value.
-        let model_used = parsed.model.unwrap_or_else(|| self.pick_model(&request));
-
-        let response = LlmResponse {
-            request_id: request.request_id,
-            conversation_id: request.conversation_id,
-            model_used,
-            text: parsed.response.unwrap_or_default(),
-            total_duration_ms,
-            load_duration_ms,
-            eval_duration_ms,
-            eval_count: parsed.eval_count,
-        };
-
-        Ok(response)
+            .map_err(connection_error)?;
+        check_status(response)
     }
 
-    /// Perform HTTP POST to Ollama /api/chat and decode the response
-    fn send_chat(&self, request: LlmRequest) -> Result<LlmResponse, LlmError> {
-        if request.stream {
-            return Err(LlmError::Other(
-                "streaming chat is not implemented in OllamaClient".to_string(),
-            ));
-        }
-
-        let url = self.chat_url();
-        debug!("OllamaClient sending chat request to {}", url);
-
-        let body = self.build_chat_body(&request)?;
-
-        let response = self
-            .http_client
-            .post(&url)
-            .json(&body)
-            .send()
-            .map_err(|err| {
-                if err.is_timeout() {
-                    error!("OllamaClient chat timeout: {}", err);
-                    LlmError::Timeout(format!("timeout talking to Ollama chat: {}", err))
-                } else {
-                    error!("OllamaClient chat transport error: {}", err);
-                    LlmError::Transport(format!("error talking to Ollama chat: {}", err))
-                }
-            })?;
-
-        let status = response.status();
-
-        if !status.is_success() {
-            let status_code = status.as_u16();
-            let text = response.text().unwrap_or_default();
-
-            error!(
-                "OllamaClient chat non-success status {} with body: {}",
-                status_code, text
-            );
-
-            return if status == StatusCode::NOT_FOUND || status == StatusCode::BAD_REQUEST {
-                Err(LlmError::Model(format!(
-                    "ollama chat reported a model or request error (status {}): {}",
-                    status_code, text
-                )))
-            } else {
-                Err(LlmError::Transport(format!(
-                    "ollama chat HTTP error (status {}): {}",
-                    status_code, text
-                )))
-            };
-        }
-
-        let parsed: OllamaChatResponse = response.json().map_err(|err| {
-            error!("OllamaClient failed to parse chat response JSON: {}", err);
-            LlmError::Protocol(format!("invalid JSON from Ollama chat: {}", err))
-        })?;
-
-        // Ollama durations are reported in nanoseconds
-        let total_duration_ms = parsed.total_duration.map(|ns| ns / 1_000_000);
-        let load_duration_ms = parsed.load_duration.map(|ns| ns / 1_000_000);
-        let eval_duration_ms = parsed.eval_duration.map(|ns| ns / 1_000_000);
-
-        let model_used = parsed.model.unwrap_or_else(|| self.pick_model(&request));
-
-        Ok(LlmResponse {
-            request_id: request.request_id,
-            conversation_id: request.conversation_id,
-            model_used,
-            text: parsed.message.content,
-            total_duration_ms,
-            load_duration_ms,
-            eval_duration_ms,
-            eval_count: parsed.eval_count,
-        })
-    }
-
-    /// List all models available in the local Ollama instance.
-    ///
-    /// Returns a sorted list of model names that can be used with the
-    /// OllamaClient.
+    /// The models installed on this computer, by name.
     pub fn list_models(&self) -> Result<Vec<String>, LlmError> {
-        let url = format!("{}/api/tags", self.endpoint.trim_end_matches('/'));
-        debug!("OllamaClient fetching model list from {}", url);
-
-        let response = self.http_client.get(&url).send().map_err(|err| {
-            error!("OllamaClient failed to fetch models: {}", err);
-            LlmError::Transport(format!("failed to fetch models from Ollama: {}", err))
-        })?;
-
-        let status = response.status();
-
-        if !status.is_success() {
-            let status_code = status.as_u16();
-            let text = response.text().unwrap_or_default();
-            error!(
-                "OllamaClient /api/tags returned status {} with body: {}",
-                status_code, text
-            );
-            return Err(LlmError::Transport(format!(
-                "Ollama returned status {}: {}",
-                status_code, text
-            )));
+        #[derive(Deserialize)]
+        struct Tags {
+            models: Vec<Model>,
         }
-
-        let parsed: OllamaTagsResponse = response.json().map_err(|err| {
-            error!("OllamaClient failed to parse /api/tags JSON: {}", err);
-            LlmError::Protocol(format!("invalid JSON from Ollama /api/tags: {}", err))
-        })?;
-
-        let mut models: Vec<String> = parsed.models.into_iter().map(|m| m.name).collect();
-        models.sort();
-
-        debug!("OllamaClient found {} models", models.len());
-        Ok(models)
+        #[derive(Deserialize)]
+        struct Model {
+            name: String,
+        }
+        let response = self
+            .http
+            .get(format!("{}/api/tags", self.endpoint))
+            .send()
+            .map_err(connection_error)?;
+        let tags: Tags = check_status(response)?
+            .json()
+            .map_err(|e| LlmError::Protocol(format!("unreadable model list: {e}")))?;
+        let mut names: Vec<String> = tags.models.into_iter().map(|m| m.name).collect();
+        names.sort();
+        Ok(names)
     }
 }
 
-// ============================================================================
-// LlmClient Trait Implementation
-// ============================================================================
+/// One line of a streamed answer. The last one carries the timings.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Piece {
+    model: Option<String>,
+    message: PieceMessage,
+    error: Option<String>,
+    done: bool,
+    total_duration: Option<u64>,
+    load_duration: Option<u64>,
+    eval_duration: Option<u64>,
+    eval_count: Option<u32>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct PieceMessage {
+    content: String,
+}
 
 impl LlmClient for OllamaClient {
     fn generate(&self, request: LlmRequest) -> Result<LlmResponse, LlmError> {
-        // Route to chat endpoint if messages are provided
-        if request.messages.is_some() {
-            self.send_chat(request)
+        self.stream(request, &mut |_| {})
+    }
+
+    fn stream(
+        &self,
+        request: LlmRequest,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<LlmResponse, LlmError> {
+        let response = self.post("/api/chat", &self.chat_body(&request)?)?;
+        let mut text = String::new();
+        for line in BufReader::new(response).lines() {
+            let line = line.map_err(|e| LlmError::Transport(format!("answer cut off: {e}")))?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let piece: Piece = serde_json::from_str(&line)
+                .map_err(|e| LlmError::Protocol(format!("unreadable answer from Ollama: {e}")))?;
+            if let Some(error) = piece.error {
+                return Err(LlmError::Model(error));
+            }
+            if !piece.message.content.is_empty() {
+                on_text(&piece.message.content);
+                text.push_str(&piece.message.content);
+            }
+            if piece.done {
+                let ms = |ns: Option<u64>| ns.map(|ns| ns / 1_000_000);
+                return Ok(LlmResponse {
+                    model_used: piece
+                        .model
+                        .unwrap_or_else(|| self.model_for(&request).to_string()),
+                    request_id: request.request_id,
+                    conversation_id: request.conversation_id,
+                    text,
+                    total_duration_ms: ms(piece.total_duration),
+                    load_duration_ms: ms(piece.load_duration),
+                    eval_duration_ms: ms(piece.eval_duration),
+                    eval_count: piece.eval_count,
+                });
+            }
+        }
+        Err(LlmError::Protocol("the answer ended early".to_string()))
+    }
+}
+
+/// Turns text into vectors with a small model such as `nomic-embed-text`.
+pub struct OllamaEmbedder {
+    client: OllamaClient,
+}
+
+impl OllamaEmbedder {
+    pub fn from_settings(settings: &LocalSettings) -> Option<Self> {
+        let model = settings.embedding_model.trim();
+        (!model.is_empty()).then(|| Self {
+            client: OllamaClient::with_endpoint(
+                settings.endpoint.clone(),
+                model,
+                0,
+                0.0,
+                Some(Duration::from_secs(settings.timeout_secs)),
+            ),
+        })
+    }
+}
+
+impl Embedder for OllamaEmbedder {
+    fn model(&self) -> &str {
+        &self.client.default_model
+    }
+
+    fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+        #[derive(Deserialize)]
+        struct Embeddings {
+            embeddings: Vec<Vec<f32>>,
+        }
+        let body = json!({
+            "model": self.client.default_model,
+            "input": texts,
+            "truncate": true,
+            "keep_alive": KEEP_ALIVE,
+        });
+        let answer: Embeddings = self
+            .client
+            .post("/api/embed", &body)
+            .map_err(|e| e.to_string())?
+            .json()
+            .map_err(|e| format!("unreadable embeddings: {e}"))?;
+        if answer.embeddings.len() == texts.len() {
+            Ok(answer.embeddings)
         } else {
-            self.send_generate(request)
+            Err("the model returned a different number of embeddings".to_string())
         }
     }
 }
 
-// ============================================================================
-// Ollama Wire Types
-// ============================================================================
-//
-// These structs define the JSON payloads exchanged with Ollama's
-// /api/generate endpoint. They are kept private to this crate so that the
-// rest of TalkOS does not depend on Ollama's exact schema.
-// ============================================================================
-
-#[derive(Debug, Serialize)]
-struct OllamaGenerateRequest<'a> {
-    /// Name of the model as Ollama knows it, for example "mistral".
-    model: String,
-
-    /// Prompt text to send to the model.
-    prompt: &'a str,
-
-    /// When false, Ollama returns a single JSON object; when true, it streams
-    /// multiple chunks. This client currently uses non-streaming mode only.
-    stream: bool,
-
-    /// Additional sampling options for the generation.
-    options: OllamaOptions,
+fn connection_error(error: reqwest::Error) -> LlmError {
+    if error.is_timeout() && !error.is_connect() {
+        LlmError::Timeout(error.to_string())
+    } else {
+        LlmError::Transport(format!("Ollama is not reachable: {error}"))
+    }
 }
 
-#[derive(Debug, Serialize)]
-struct OllamaOptions {
-    /// Sampling temperature.
-    temperature: f32,
-
-    /// Maximum number of tokens to predict.
-    #[serde(rename = "num_predict")]
-    num_predict: u32,
-
-    /// Optional top-p sampling threshold.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    top_p: Option<f32>,
-
-    /// Optional stop sequences where generation should halt.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    stop: Option<Vec<String>>,
+fn check_status(response: Response) -> Result<Response, LlmError> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let body = response.text().unwrap_or_default();
+    let detail = serde_json::from_str::<Value>(&body)
+        .ok()
+        .and_then(|v| v["error"].as_str().map(str::to_string))
+        .unwrap_or(body);
+    Err(if status.is_client_error() {
+        LlmError::Model(detail)
+    } else {
+        LlmError::Transport(format!("Ollama answered {status}: {detail}"))
+    })
 }
 
-/// Message format for Ollama /api/chat endpoint
-#[derive(Debug, Serialize)]
-struct OllamaChatMessage {
-    role: String,
-    content: String,
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use talkos_core::testing::FakeServer;
+
+    fn client(server: &FakeServer) -> OllamaClient {
+        OllamaClient::from_settings(&LocalSettings {
+            endpoint: server.url(),
+            model: "tiny".to_string(),
+            context_tokens: 2048,
+            ..LocalSettings::small()
+        })
+    }
+
+    #[test]
+    fn streams_the_answer_and_sends_the_context_size() {
+        let server = FakeServer::start(vec![(
+            200,
+            concat!(
+                "{\"message\":{\"content\":\"Hel\"},\"done\":false}\n",
+                "{\"message\":{\"content\":\"lo\"},\"done\":false}\n",
+                "{\"model\":\"tiny\",\"message\":{\"content\":\"\"},\"done\":true,\"eval_count\":2}\n",
+            ),
+        )]);
+        let mut pieces = Vec::new();
+        let answer = client(&server)
+            .stream(
+                LlmRequest {
+                    prompt: "hi".to_string(),
+                    response_schema: Some(json!({ "type": "object" })),
+                    ..LlmRequest::default()
+                },
+                &mut |t| pieces.push(t.to_string()),
+            )
+            .unwrap();
+        assert_eq!(answer.text, "Hello");
+        assert_eq!(pieces, ["Hel", "lo"]);
+        let sent: Value = serde_json::from_str(&server.requests()[0].body).unwrap();
+        assert_eq!(sent["options"]["num_ctx"], 2048);
+        assert_eq!(sent["messages"][0]["content"], "hi");
+        assert_eq!(sent["format"]["type"], "object");
+    }
+
+    #[test]
+    fn a_missing_model_is_told_apart_from_no_ollama() {
+        let server = FakeServer::start(vec![(404, "{\"error\":\"model 'tiny' not found\"}")]);
+        let error = client(&server).generate(LlmRequest {
+            prompt: "hi".into(),
+            ..LlmRequest::default()
+        });
+        assert!(matches!(error, Err(LlmError::Model(m)) if m == "model 'tiny' not found"));
+
+        let gone = OllamaClient::with_endpoint("http://127.0.0.1:9", "tiny", 1, 0.0, None);
+        assert!(matches!(gone.list_models(), Err(LlmError::Transport(_))));
+    }
+
+    #[test]
+    fn an_answer_that_stops_halfway_is_an_error() {
+        let server = FakeServer::start(vec![(200, "{\"message\":{\"content\":\"Hel\"}}\n")]);
+        let result = client(&server).generate(LlmRequest {
+            prompt: "hi".into(),
+            ..LlmRequest::default()
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn embeds_several_texts_at_once() {
+        let server = FakeServer::start(vec![(200, "{\"embeddings\":[[1,0],[0,1]]}")]);
+        let embedder = OllamaEmbedder::from_settings(&LocalSettings {
+            endpoint: server.url(),
+            ..LocalSettings::small()
+        })
+        .unwrap();
+        let vectors = embedder.embed(&["a".into(), "b".into()]).unwrap();
+        assert_eq!(vectors, [[1.0, 0.0], [0.0, 1.0]]);
+    }
 }
-
-/// Request body for Ollama /api/chat endpoint
-#[derive(Debug, Serialize)]
-struct OllamaChatRequest {
-    model: String,
-    messages: Vec<OllamaChatMessage>,
-    stream: bool,
-    options: OllamaOptions,
-}
-
-#[derive(Debug, Deserialize)]
-struct OllamaGenerateResponse {
-    /// Name of the model that produced this response.
-    #[serde(default)]
-    model: Option<String>,
-
-    /// The generated text.
-    #[serde(default)]
-    response: Option<String>,
-
-    /// Total time, in nanoseconds, spent processing the request.
-    #[serde(default)]
-    total_duration: Option<u64>,
-
-    /// Time spent loading the model, in nanoseconds.
-    #[serde(default)]
-    load_duration: Option<u64>,
-
-    /// Time spent evaluating tokens, in nanoseconds.
-    #[serde(default)]
-    eval_duration: Option<u64>,
-
-    /// Number of tokens evaluated during generation.
-    #[serde(default)]
-    eval_count: Option<u32>,
-}
-
-/// The message field in Ollama chat response
-#[derive(Debug, Deserialize)]
-struct OllamaChatResponseMessage {
-    #[allow(dead_code)]
-    role: String,
-    content: String,
-}
-
-/// Response from Ollama /api/chat endpoint
-#[derive(Debug, Deserialize)]
-struct OllamaChatResponse {
-    #[serde(default)]
-    model: Option<String>,
-
-    /// The assistant's response message
-    message: OllamaChatResponseMessage,
-
-    #[allow(dead_code)]
-    #[serde(default)]
-    done: bool,
-
-    #[allow(dead_code)]
-    #[serde(default)]
-    created_at: Option<String>,
-
-    #[allow(dead_code)]
-    #[serde(default)]
-    done_reason: Option<String>,
-
-    #[serde(default)]
-    total_duration: Option<u64>,
-
-    #[serde(default)]
-    load_duration: Option<u64>,
-
-    #[allow(dead_code)]
-    #[serde(default)]
-    prompt_eval_count: Option<u32>,
-
-    #[allow(dead_code)]
-    #[serde(default)]
-    prompt_eval_duration: Option<u64>,
-
-    #[serde(default)]
-    eval_duration: Option<u64>,
-
-    #[serde(default)]
-    eval_count: Option<u32>,
-}
-
-/// Response from Ollama's /api/tags endpoint listing available models.
-#[derive(Debug, Deserialize)]
-struct OllamaTagsResponse {
-    models: Vec<OllamaModelInfo>,
-}
-
-/// Information about a single model from /api/tags.
-#[derive(Debug, Deserialize)]
-struct OllamaModelInfo {
-    name: String,
-}
-
-// END OF FILE

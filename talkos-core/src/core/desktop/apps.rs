@@ -1,0 +1,359 @@
+//! Installed applications, and working out which one someone means.
+//!
+//! Only applications that are actually installed can be started. A name that
+//! matches nothing is reported back; it is never handed to a shell.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use super::detached;
+use crate::core::exec::plan::quote;
+use crate::core::paths;
+use crate::core::text::is_typo_of;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct App {
+    /// The desktop file's name without its extension.
+    pub id: String,
+    pub name: String,
+    pub generic_name: String,
+    pub keywords: Vec<String>,
+    pub categories: Vec<String>,
+    /// The program it runs, without its folder or arguments.
+    pub program: String,
+    pub file: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found {
+    One(App),
+    /// Equally good matches; the user has to say which.
+    Several(Vec<App>),
+    Nothing,
+}
+
+/// Everyday words for a kind of application, as (words, category).
+const KINDS: &[(&str, &str)] = &[
+    ("browser", "WebBrowser"),
+    ("web browser", "WebBrowser"),
+    ("internet", "WebBrowser"),
+    ("the internet", "WebBrowser"),
+    ("terminal", "TerminalEmulator"),
+    ("console", "TerminalEmulator"),
+    ("command line", "TerminalEmulator"),
+    ("editor", "TextEditor"),
+    ("text editor", "TextEditor"),
+    ("notepad", "TextEditor"),
+    ("files", "FileManager"),
+    ("file manager", "FileManager"),
+    ("explorer", "FileManager"),
+    ("file explorer", "FileManager"),
+    ("finder", "FileManager"),
+    ("calculator", "Calculator"),
+    ("calc", "Calculator"),
+    ("mail", "Email"),
+    ("email", "Email"),
+    ("calendar", "Calendar"),
+    ("app store", "PackageManager"),
+    ("store", "PackageManager"),
+    ("software", "PackageManager"),
+    ("word", "WordProcessor"),
+    ("word processor", "WordProcessor"),
+    ("excel", "Spreadsheet"),
+    ("spreadsheet", "Spreadsheet"),
+    ("powerpoint", "Presentation"),
+    ("music player", "Player"),
+    ("video player", "Player"),
+];
+
+/// Read every installed application.
+pub fn installed() -> Vec<App> {
+    let mut folders =
+        vec![dirs::data_dir().unwrap_or_else(|| paths::home_dir().join(".local/share"))];
+    let shared = std::env::var("XDG_DATA_DIRS").unwrap_or_default();
+    let shared = if shared.is_empty() {
+        "/usr/local/share:/usr/share".to_string()
+    } else {
+        shared
+    };
+    folders.extend(shared.split(':').map(PathBuf::from));
+    folders.push("/var/lib/snapd/desktop".into());
+    folders.push("/var/lib/flatpak/exports/share".into());
+    read_folders(folders.iter().map(|f| f.join("applications")))
+}
+
+/// Read desktop files. An earlier folder wins over a later one, which is how
+/// people override a system entry.
+pub fn read_folders(folders: impl Iterator<Item = PathBuf>) -> Vec<App> {
+    let mut apps: BTreeMap<String, Option<App>> = BTreeMap::new();
+    for folder in folders {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let file = entry.path();
+            if file.extension().is_none_or(|e| e != "desktop") {
+                continue;
+            }
+            let id = file
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            apps.entry(id.clone()).or_insert_with(|| {
+                let text = std::fs::read_to_string(&file).ok()?;
+                parse(&id, &file, &text)
+            });
+        }
+    }
+    apps.into_values().flatten().collect()
+}
+
+fn parse(id: &str, file: &Path, text: &str) -> Option<App> {
+    let mut fields: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut in_entry = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+        } else if let Some((key, value)) = line.split_once('=').filter(|_| in_entry) {
+            fields.entry(key.trim()).or_insert(value.trim());
+        }
+    }
+    let get = |key: &str| fields.get(key).copied().unwrap_or_default();
+    let list = |key: &str| -> Vec<String> {
+        get(key)
+            .split(';')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let hidden = get("NoDisplay") == "true" || get("Hidden") == "true";
+    if hidden || get("Type") != "Application" || get("Name").is_empty() {
+        return None;
+    }
+    let program = get("Exec")
+        .split_whitespace()
+        .find(|w| !w.contains('=') && *w != "env")
+        .unwrap_or_default()
+        .trim_matches('"');
+    Some(App {
+        id: id.to_string(),
+        name: get("Name").to_string(),
+        generic_name: get("GenericName").to_string(),
+        keywords: list("Keywords"),
+        categories: list("Categories"),
+        program: program.rsplit('/').next().unwrap_or(program).to_string(),
+        file: file.to_path_buf(),
+    })
+}
+
+/// Work out which application `said` means.
+pub fn find(apps: &[App], said: &str) -> Found {
+    let said = clean(said);
+    if said.is_empty() {
+        return Found::Nothing;
+    }
+    let mut best = 0;
+    let mut hits: Vec<App> = Vec::new();
+    for app in apps {
+        let score = score(app, &said);
+        if score == 0 || score < best {
+            continue;
+        }
+        if score > best {
+            best = score;
+            hits.clear();
+        }
+        hits.push(app.clone());
+    }
+    hits.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    // The same application can be installed twice, as a package and a snap.
+    hits.dedup_by(|a, b| a.name == b.name);
+    match hits.len() {
+        0 => Found::Nothing,
+        1 => Found::One(hits.remove(0)),
+        _ => Found::Several(hits),
+    }
+}
+
+fn clean(said: &str) -> String {
+    let said = said.trim().to_lowercase();
+    let mut said = said.as_str();
+    for start in ["the ", "my ", "a ", "an "] {
+        said = said.strip_prefix(start).unwrap_or(said);
+    }
+    for end in [" app", " application", " program"] {
+        said = said.strip_suffix(end).unwrap_or(said);
+    }
+    said.trim().to_string()
+}
+
+fn score(app: &App, said: &str) -> u8 {
+    let name = app.name.to_lowercase();
+    let generic = app.generic_name.to_lowercase();
+    let short_id = app.id.rsplit('.').next().unwrap_or_default().to_lowercase();
+    if name == said || short_id == said || app.program.to_lowercase() == said {
+        return 100;
+    }
+    if generic == said {
+        return 90;
+    }
+    let kind = KINDS.iter().find(|(words, _)| *words == said);
+    if kind.is_some_and(|(_, category)| app.categories.iter().any(|c| c == category)) {
+        return 80;
+    }
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let name_words = words(&name);
+    let said_words = words(said);
+    if said_words.iter().all(|w| name_words.contains(w)) {
+        return 70;
+    }
+    if said.chars().count() >= 3 && name.starts_with(said) {
+        return 60;
+    }
+    if app.keywords.iter().any(|k| k.to_lowercase() == said) {
+        return 40;
+    }
+    if is_typo_of(said, &name) || is_typo_of(said, &app.program.to_lowercase()) {
+        return 30;
+    }
+    0
+}
+
+/// The command that starts an application on its own.
+pub fn launch_command(app: &App) -> String {
+    detached(&format!(
+        "gio launch {}",
+        quote(&app.file.to_string_lossy())
+    ))
+}
+
+/// The command that opens a file, folder or web address in its usual program.
+pub fn open_command(target: &str) -> String {
+    detached(&format!("gio open {}", quote(target)))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A desktop with the applications the tests talk about.
+    pub(crate) fn sample() -> Vec<App> {
+        let app = |id: &str, name: &str, generic: &str, category: &str, program: &str| App {
+            id: id.into(),
+            name: name.into(),
+            generic_name: generic.into(),
+            keywords: vec![],
+            categories: vec![category.into()],
+            program: program.into(),
+            file: format!("/usr/share/applications/{id}.desktop").into(),
+        };
+        vec![
+            app("firefox", "Firefox", "Web Browser", "WebBrowser", "firefox"),
+            app(
+                "org.gnome.Calculator",
+                "Calculator",
+                "",
+                "Calculator",
+                "gnome-calculator",
+            ),
+            app("org.gnome.Nautilus", "Files", "", "FileManager", "nautilus"),
+            app(
+                "org.gnome.TextEditor",
+                "Text Editor",
+                "",
+                "TextEditor",
+                "gnome-text-editor",
+            ),
+            app(
+                "org.gnome.Settings",
+                "Settings",
+                "",
+                "Settings",
+                "gnome-control-center",
+            ),
+            app(
+                "libreoffice-calc",
+                "LibreOffice Calc",
+                "Spreadsheet",
+                "Spreadsheet",
+                "libreoffice",
+            ),
+            app(
+                "libreoffice-writer",
+                "LibreOffice Writer",
+                "Word Processor",
+                "WordProcessor",
+                "libreoffice",
+            ),
+            app(
+                "org.gnome.Terminal",
+                "Terminal",
+                "",
+                "TerminalEmulator",
+                "gnome-terminal",
+            ),
+        ]
+    }
+
+    fn one(said: &str) -> String {
+        match find(&sample(), said) {
+            Found::One(app) => app.name,
+            other => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn understands_everyday_names() {
+        assert_eq!(one("firefox"), "Firefox");
+        assert_eq!(one("my browser"), "Firefox");
+        assert_eq!(one("the internet"), "Firefox");
+        assert_eq!(one("the calculator app"), "Calculator");
+        assert_eq!(one("excel"), "LibreOffice Calc");
+        assert_eq!(one("word"), "LibreOffice Writer");
+        assert_eq!(one("notepad"), "Text Editor");
+        assert_eq!(one("file explorer"), "Files");
+        assert_eq!(one("writer"), "LibreOffice Writer");
+        assert_eq!(one("gnome-terminal"), "Terminal");
+    }
+
+    #[test]
+    fn forgives_typos_in_longer_names() {
+        assert_eq!(one("firefxo"), "Firefox");
+        assert_eq!(one("calculater"), "Calculator");
+    }
+
+    #[test]
+    fn asks_when_two_fit_and_admits_when_none_does() {
+        assert!(matches!(find(&sample(), "libreoffice"), Found::Several(apps) if apps.len() == 2));
+        assert_eq!(find(&sample(), "photoshop"), Found::Nothing);
+        assert_eq!(find(&sample(), "firefox; rm -rf ~"), Found::Nothing);
+        assert_eq!(find(&sample(), ""), Found::Nothing);
+    }
+
+    #[test]
+    fn reads_desktop_files_and_respects_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let (user, system) = (dir.path().join("user"), dir.path().join("system"));
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(&system).unwrap();
+        let entry = |name: &str, extra: &str| {
+            format!(
+                "[Desktop Entry]\nType=Application\nName={name}\nExec=env A=1 /usr/bin/thing %U\n{extra}\n\
+                 [Desktop Action new]\nName=New Window\n"
+            )
+        };
+        std::fs::write(system.join("a.desktop"), entry("System A", "")).unwrap();
+        std::fs::write(user.join("a.desktop"), entry("My A", "")).unwrap();
+        std::fs::write(system.join("b.desktop"), entry("B", "NoDisplay=true")).unwrap();
+        std::fs::write(system.join("notes.txt"), "x").unwrap();
+        let apps = read_folders([user, system].into_iter());
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].name, "My A");
+        assert_eq!(apps[0].program, "thing");
+    }
+}

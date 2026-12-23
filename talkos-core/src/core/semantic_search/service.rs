@@ -255,9 +255,12 @@ impl SemanticSearchService {
         let count = self.query_count.fetch_add(1, Ordering::Relaxed) + 1;
 
         // Debug: log the query (can be removed or gated behind debug flag later)
-        eprintln!(
+        log::debug!(
             "[SemanticSearchService] Query #{}: \"{}\", scope: {:?}, options: {:?}",
-            count, query, scope, options
+            count,
+            query,
+            scope,
+            options
         );
 
         // Step 2: Vectorize query text
@@ -266,7 +269,7 @@ impl SemanticSearchService {
         // Check if query vector is zero (empty query or all stopwords)
         let query_norm_sq: f32 = query_vector.iter().map(|x| x * x).sum();
         if query_norm_sq == 0.0 {
-            eprintln!("[SemanticSearchService] Query vector is zero (empty or all stopwords)");
+            log::debug!("[SemanticSearchService] Query vector is zero (empty or all stopwords)");
             return (vec![], 0);
         }
 
@@ -274,7 +277,7 @@ impl SemanticSearchService {
         let conn = match database::open_database() {
             Ok(conn) => conn,
             Err(e) => {
-                eprintln!("[SemanticSearchService] Failed to open database: {}", e);
+                log::debug!("[SemanticSearchService] Failed to open database: {}", e);
                 return (vec![], 0);
             }
         };
@@ -283,12 +286,12 @@ impl SemanticSearchService {
             match database::fetch_candidates(&conn, scope, VECTOR_VERSION) {
                 Ok((candidates, skipped)) => (candidates, skipped),
                 Err(e) => {
-                    eprintln!("[SemanticSearchService] Failed to fetch candidates: {}", e);
+                    log::debug!("[SemanticSearchService] Failed to fetch candidates: {}", e);
                     return (vec![], 0);
                 }
             };
 
-        eprintln!(
+        log::debug!(
             "[SemanticSearchService] Found {} candidates after scope filtering",
             candidates.len()
         );
@@ -398,7 +401,7 @@ impl SemanticSearchService {
             })
             .collect();
 
-        eprintln!(
+        log::debug!(
             "[SemanticSearchService] Returning {} results (top_k={}, min_score={})",
             results.len(),
             top_k,
@@ -483,9 +486,10 @@ impl SemanticSearchService {
                         file.size_bytes,
                     ) {
                         // Log but don't fail the whole build
-                        eprintln!(
+                        log::debug!(
                             "Warning: Failed to upsert file metadata for {}: {}",
-                            file.path_rel, e
+                            file.path_rel,
+                            e
                         );
                     }
                 }
@@ -509,7 +513,7 @@ impl SemanticSearchService {
                 summary.files_removed = removed;
             }
             Err(e) => {
-                eprintln!("Warning: Failed to cleanup deleted files: {}", e);
+                log::debug!("Warning: Failed to cleanup deleted files: {}", e);
             }
         }
 
@@ -553,7 +557,7 @@ impl SemanticSearchService {
                     // Valid UTF-8 - proceed with chunking
                 }
                 Err(_) => {
-                    eprintln!("[DEBUG] Skipping non-UTF-8 log file: {:?}", abs_path);
+                    log::debug!("[DEBUG] Skipping non-UTF-8 log file: {:?}", abs_path);
                     continue; // Skip this file
                 }
             }
@@ -644,6 +648,17 @@ impl SemanticSearchService {
         }
 
         Ok(indexed_count)
+    }
+
+    /// Index past conversations and their summaries. Only messages added since
+    /// the last run are read. Returns the number of chunks written.
+    pub fn index_chats(
+        &self,
+        memory: &crate::core::memory::MemoryCache,
+    ) -> Result<usize, IndexError> {
+        let mut conn =
+            database::open_database().map_err(|e| IndexError::Database(e.to_string()))?;
+        super::chat_indexer::index_chats(&mut conn, memory).map_err(IndexError::Database)
     }
 
     /// Index history into the semantic search store (ST-0803).
@@ -788,7 +803,10 @@ pub fn format_snippet(text: &str, max_length: usize) -> String {
     }
 
     // Try to truncate at a word boundary
-    let truncate_at = max_length - 3; // Reserve space for ellipsis
+    let mut truncate_at = max_length - 3; // Reserve space for ellipsis
+    while !text.is_char_boundary(truncate_at) {
+        truncate_at -= 1;
+    }
     let truncated = &text[..truncate_at.min(text.len())];
 
     // Find the last space before truncation point
@@ -832,6 +850,24 @@ pub struct IndexSummary {
     pub vectors_upserted: usize,
     /// Skip reasons and their counts
     pub skip_reasons: HashMap<String, usize>,
+}
+
+impl IndexSummary {
+    /// The summary of a source that only counts chunks.
+    pub fn of_chunks(count: usize) -> Self {
+        Self {
+            files_discovered: 0,
+            files_processed: 0,
+            files_skipped: 0,
+            files_skipped_unchanged: 0,
+            files_removed: 0,
+            chunks_generated: count,
+            chunks_upserted: count,
+            chunks_deleted_stale: 0,
+            vectors_upserted: count,
+            skip_reasons: HashMap::new(),
+        }
+    }
 }
 
 /// Per-file processing summary

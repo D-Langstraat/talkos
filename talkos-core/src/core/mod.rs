@@ -178,3 +178,15 @@ pub mod settings;
 
 /// Running commands: safety checks, plans, the runner and its journal.
 pub mod exec;
+
+/// The desktop: applications, switches and power.
+pub mod desktop;
+
+/// Text helpers.
+pub mod text;
+
+/// Finding files by name and by what is in them.
+pub mod files;
+
+/// The assistant itself.
+pub mod assistant;

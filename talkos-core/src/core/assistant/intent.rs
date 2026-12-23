@@ -1,0 +1,239 @@
+//! What a person can ask TalkOS to do.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::core::desktop::{Level, PowerAction, SystemAction};
+use crate::core::files::find::Kind;
+use crate::core::settings::AiMode;
+
+/// A request in a form the assistant can act on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Intent {
+    /// Open an application, folder, file or web address by name.
+    Open(String),
+    /// Find files by name, kind, age or size.
+    FindFiles(FileRequest),
+    /// Find files by what is written in them.
+    SearchInFiles(String),
+    /// Look through past conversations.
+    SearchChats(String),
+    System(SystemAction),
+    Power(PowerAction),
+    /// Start TalkOS again, leaving the computer running.
+    RestartTalkos,
+    Fact(Fact),
+    Files(FileChange),
+    /// A command line, typed as one.
+    Command(String),
+    /// "What went wrong?"
+    ExplainFailure,
+    /// "Fix it."
+    FixFailure,
+    /// A question about TalkOS itself, answered from its logs and code.
+    InspectSelf(String),
+    /// Something TalkOS should change about itself.
+    ImproveSelf(String),
+    UndoSelfChange,
+    SetMode(AiMode),
+    WhatWasSent,
+    ReadFolder(String),
+    ForgetFolder(String),
+    Calculate(String),
+    Weather(String),
+    NewChat,
+    Help,
+    /// Several requests in one sentence, in order.
+    Several(Vec<Intent>),
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct FileRequest {
+    pub words: Vec<String>,
+    pub kind: Option<Kind>,
+    /// Only what changed this recently.
+    pub within: Option<Duration>,
+    /// A folder to look in, as the user said it.
+    pub folder: Option<String>,
+    pub largest_first: bool,
+}
+
+/// Facts read from the running system.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Fact {
+    Time,
+    Date,
+    Battery,
+    DiskSpace,
+    /// What takes up room in a folder.
+    FolderSize(String),
+    Memory,
+    Busy,
+    Network,
+    System,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum FileChange {
+    Copy {
+        from: String,
+        to: String,
+        except: Option<String>,
+    },
+    Move {
+        from: String,
+        to: String,
+    },
+    /// Move to the trash.
+    Trash {
+        what: String,
+        folder: Option<String>,
+    },
+    MakeFolder {
+        name: String,
+        folder: Option<String>,
+    },
+    List(String),
+}
+
+/// One action a language model may choose, with how to describe it to the
+/// model. The model fills in at most a target; it never writes an [`Intent`].
+pub struct ModelAction {
+    pub name: &'static str,
+    pub help: &'static str,
+}
+
+/// Everything a model may pick from. "chat" means "just answer".
+pub const MODEL_ACTIONS: &[ModelAction] = &[
+    ModelAction {
+        name: "chat",
+        help: "answer or talk; use this unless the user wants something done on the computer",
+    },
+    ModelAction {
+        name: "open",
+        help: "open an app, folder, file or website; target = its name",
+    },
+    ModelAction {
+        name: "find_files",
+        help: "find files by name; target = words in the name",
+    },
+    ModelAction {
+        name: "search_in_files",
+        help: "find files by their contents; target = the topic",
+    },
+    ModelAction {
+        name: "search_chats",
+        help: "recall earlier conversations; target = the topic",
+    },
+    ModelAction {
+        name: "volume",
+        help: "target = up, down, mute, unmute or a number 0-100",
+    },
+    ModelAction {
+        name: "brightness",
+        help: "target = up, down or a number 0-100",
+    },
+    ModelAction {
+        name: "wifi",
+        help: "target = on or off",
+    },
+    ModelAction {
+        name: "bluetooth",
+        help: "target = on or off",
+    },
+    ModelAction {
+        name: "dark_mode",
+        help: "target = on or off",
+    },
+    ModelAction {
+        name: "do_not_disturb",
+        help: "target = on or off",
+    },
+    ModelAction {
+        name: "screenshot",
+        help: "take a picture of the screen",
+    },
+    ModelAction {
+        name: "power",
+        help: "target = shutdown, restart, sleep, lock or logout",
+    },
+    ModelAction {
+        name: "disk_space",
+        help: "how full the disk is",
+    },
+    ModelAction {
+        name: "memory_use",
+        help: "how much memory is in use",
+    },
+    ModelAction {
+        name: "busy",
+        help: "what is slowing the computer down",
+    },
+    ModelAction {
+        name: "command",
+        help: "anything else on the computer; target = one Bash command that does it",
+    },
+];
+
+impl Intent {
+    /// Read a model's choice. `None` means it chose to talk, or chose
+    /// something that makes no sense.
+    pub fn from_model(action: &str, target: &str) -> Option<Intent> {
+        let target = target.trim();
+        let said = target.to_lowercase();
+        let named = || (!target.is_empty()).then(|| target.to_string());
+        let on = match said.as_str() {
+            "on" | "true" | "enable" => Some(true),
+            "off" | "false" | "disable" => Some(false),
+            _ => None,
+        };
+        let level = match said.as_str() {
+            "up" => Some(Level::Up),
+            "down" => Some(Level::Down),
+            number => number
+                .trim_end_matches('%')
+                .parse()
+                .ok()
+                .filter(|n| *n <= 100)
+                .map(Level::Set),
+        };
+        let system = |action: Option<SystemAction>| action.map(Intent::System);
+        match action.trim() {
+            "open" => named().map(Intent::Open),
+            "find_files" => named().map(|words| {
+                Intent::FindFiles(FileRequest {
+                    words: words.split_whitespace().map(str::to_string).collect(),
+                    ..FileRequest::default()
+                })
+            }),
+            "search_in_files" => named().map(Intent::SearchInFiles),
+            "search_chats" => named().map(Intent::SearchChats),
+            "volume" => match said.as_str() {
+                "mute" => system(Some(SystemAction::Mute(true))),
+                "unmute" => system(Some(SystemAction::Mute(false))),
+                _ => system(level.map(SystemAction::Volume)),
+            },
+            "brightness" => system(level.map(SystemAction::Brightness)),
+            "wifi" => system(on.map(SystemAction::Wifi)),
+            "bluetooth" => system(on.map(SystemAction::Bluetooth)),
+            "dark_mode" => system(on.map(SystemAction::DarkMode)),
+            "do_not_disturb" => system(on.map(SystemAction::DoNotDisturb)),
+            "screenshot" => system(Some(SystemAction::Screenshot)),
+            "power" => match said.as_str() {
+                "shutdown" => Some(PowerAction::ShutDown),
+                "restart" => Some(PowerAction::Restart),
+                "sleep" => Some(PowerAction::Sleep),
+                "lock" => Some(PowerAction::Lock),
+                "logout" => Some(PowerAction::LogOut),
+                _ => None,
+            }
+            .map(Intent::Power),
+            "disk_space" => Some(Intent::Fact(Fact::DiskSpace)),
+            "memory_use" => Some(Intent::Fact(Fact::Memory)),
+            "busy" => Some(Intent::Fact(Fact::Busy)),
+            "command" => named().map(Intent::Command),
+            _ => None,
+        }
+    }
+}

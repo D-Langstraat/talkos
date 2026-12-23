@@ -14,7 +14,7 @@
 //   - UTF-8 validation (handled at ingestion level)
 // ============================================================================
 
-use crate::core::fs::repo_root::repo_root;
+use crate::core::paths::data_dir;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -56,13 +56,13 @@ pub fn discover_logs(config: &LogDiscoveryConfig) -> io::Result<Vec<DiscoveredLo
     let mut discovered = Vec::new();
 
     // Discover runtime logs (separate budget)
-    let runtime_root = repo_root().join(".talkos/logs/runtime");
+    let runtime_root = data_dir().join("logs/runtime");
     if runtime_root.exists() {
         discovered.extend(discover_subtype(&runtime_root, "runtime", config)?);
     }
 
     // Discover build logs (separate budget)
-    let build_root = repo_root().join(".talkos/logs/build");
+    let build_root = data_dir().join("logs/build");
     if build_root.exists() {
         discovered.extend(discover_subtype(&build_root, "build", config)?);
     }
@@ -79,7 +79,7 @@ fn discover_subtype(
     config: &LogDiscoveryConfig,
 ) -> io::Result<Vec<DiscoveredLog>> {
     let mut candidates = Vec::new();
-    let repo_root_path = repo_root();
+    let state_root = data_dir();
 
     // Shallow scan (one level, non-recursive)
     for entry in fs::read_dir(root)? {
@@ -159,8 +159,8 @@ fn discover_subtype(
         }
 
         // Compute repo-relative path (LOCKED: skip deterministically if outside repo)
-        let rel_path: String = match path.strip_prefix(&repo_root_path) {
-            Ok(rel) => rel.to_string_lossy().replace('\\', "/"), // normalize to forward slashes
+        let rel_path: String = match path.strip_prefix(&state_root) {
+            Ok(rel) => format!(".talkos/{}", rel.to_string_lossy().replace('\\', "/")),
             Err(_) => {
                 // Skip files outside repo root (increment counter deterministically)
                 continue;

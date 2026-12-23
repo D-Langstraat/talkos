@@ -1,0 +1,270 @@
+//! Makes past conversations searchable.
+//!
+//! A single message is often too short to find ("yes, the second one"), so
+//! each chunk holds a few consecutive messages, and neighbouring chunks share
+//! one message so an exchange is never split without context. Summaries are
+//! chunks of their own.
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use super::database;
+use super::vectorizer::{vectorize_text, VECTOR_DIMS, VECTOR_VERSION};
+use crate::core::memory::{ConversationMessage, MemoryCache};
+use crate::interprocess_communication::messages::SearchSource;
+
+/// Messages in one chunk.
+const WINDOW: usize = 4;
+/// Messages between the starts of two chunks.
+const STEP: usize = 3;
+/// One pasted wall of text must not drown the rest of its chunk.
+const MESSAGE_CHARS: usize = 1_500;
+const LAST_ID_KEY: &str = "chat.last_indexed_message_id";
+
+/// Chats have no project: they belong to the user.
+const WORKSPACE: &str = "global";
+
+struct Chunk {
+    id: String,
+    source: SearchSource,
+    first: usize,
+    last: usize,
+    text: String,
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
+}
+
+pub fn index_chats(conn: &mut Connection, memory: &MemoryCache) -> Result<usize, String> {
+    let text = |e: rusqlite::Error| e.to_string();
+    let last_id: i64 = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [LAST_ID_KEY],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(text)?
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+
+    let changed = memory
+        .conversations_with_messages_after(last_id)
+        .map_err(|e| e.to_string())?;
+    let tx = conn.transaction().map_err(text)?;
+    forget_deleted(&tx, memory)?;
+    let mut written = 0;
+    let mut newest = last_id;
+    for conversation_id in changed {
+        let messages = memory
+            .load_conversation_messages(conversation_id)
+            .map_err(|e| e.to_string())?;
+        for chunk in chunks(conversation_id, &messages, last_id) {
+            database::insert_chunk(
+                &tx,
+                &chunk.id,
+                &chunk.source,
+                WORKSPACE,
+                &format!("chat/{conversation_id}"),
+                chunk.first as u32,
+                chunk.last as u32,
+                &chunk.text,
+                None,
+                None,
+                None,
+                chunk.start_ms,
+                chunk.end_ms,
+                None,
+                None,
+                None,
+            )
+            .and_then(|id| {
+                let vector = vectorize_text(&chunk.text);
+                database::insert_vector(&tx, &id, VECTOR_DIMS, &vector, VECTOR_VERSION)
+            })
+            .map_err(|e| e.to_string())?;
+            written += 1;
+        }
+        newest = newest.max(messages.last().map_or(0, |m| m.id));
+    }
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![LAST_ID_KEY, newest.to_string()],
+    )
+    .map_err(text)?;
+    tx.commit().map_err(text)?;
+    Ok(written)
+}
+
+/// A conversation the user deleted must not live on in search results.
+fn forget_deleted(conn: &Connection, memory: &MemoryCache) -> Result<(), String> {
+    let kept: Vec<String> = memory
+        .conversation_ids()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|id| format!("chat/{id}"))
+        .collect();
+    let remove = || -> rusqlite::Result<()> {
+        let indexed: Vec<String> = conn
+            .prepare("SELECT DISTINCT path FROM chunks WHERE source IN ('chat', 'chat_summary')")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for path in indexed.iter().filter(|p| !kept.contains(p)) {
+            conn.execute(
+                "DELETE FROM chunks WHERE source IN ('chat', 'chat_summary') AND path = ?1",
+                [path],
+            )?;
+        }
+        Ok(())
+    };
+    remove().map_err(|e| e.to_string())
+}
+
+/// The chunks of one conversation that contain anything newer than `after`.
+/// A chunk's id depends only on where it starts, so a window that was cut
+/// short last time is replaced once it fills up.
+fn chunks(conversation_id: i64, messages: &[ConversationMessage], after: i64) -> Vec<Chunk> {
+    let mut out = Vec::new();
+    // Positions count from 1, like lines.
+    let numbered: Vec<(usize, &ConversationMessage)> = messages
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (i + 1, m))
+        .collect();
+    let make = |source: SearchSource, part: &[(usize, &ConversationMessage)]| {
+        let lines: Vec<String> = part
+            .iter()
+            .map(|(_, m)| {
+                let body = crate::core::text::shorten(m.message.trim(), MESSAGE_CHARS);
+                format!("{}: {}", m.role, body)
+            })
+            .collect();
+        Chunk {
+            id: database::generate_chunk_id(
+                &source,
+                WORKSPACE,
+                &format!("chat/{conversation_id}"),
+                part[0].0 as u32,
+                0,
+            ),
+            source,
+            first: part[0].0,
+            last: part[part.len() - 1].0,
+            text: lines.join("\n"),
+            start_ms: time_ms(part[0].1),
+            end_ms: time_ms(part[part.len() - 1].1),
+        }
+    };
+
+    let (summaries, talk): (Vec<_>, Vec<_>) =
+        numbered.into_iter().partition(|(_, m)| m.role == "summary");
+    for summary in summaries.iter().filter(|(_, m)| m.id > after) {
+        out.push(make(
+            SearchSource::ChatSummary,
+            std::slice::from_ref(summary),
+        ));
+    }
+    let mut start = 0;
+    while start < talk.len() {
+        let end = (start + WINDOW).min(talk.len());
+        if talk[end - 1].1.id > after {
+            out.push(make(SearchSource::Chat, &talk[start..end]));
+        }
+        if end == talk.len() {
+            break;
+        }
+        start += STEP;
+    }
+    out
+}
+
+fn time_ms(message: &ConversationMessage) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(&message.timestamp)
+        .ok()
+        .map(|t| t.timestamp_millis())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup() -> (tempfile::TempDir, Connection, MemoryCache) {
+        let dir = tempfile::tempdir().unwrap();
+        let memory = MemoryCache::at(dir.path().join("memory.db")).unwrap();
+        let conn = database::open_database_at(&dir.path().join("index.sqlite")).unwrap();
+        (dir, conn, memory)
+    }
+
+    fn texts(conn: &Connection, source: &str) -> Vec<String> {
+        let mut statement = conn
+            .prepare("SELECT text FROM chunks WHERE source = ?1 ORDER BY start_line")
+            .unwrap();
+        let rows = statement.query_map([source], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    fn say(memory: &MemoryCache, conversation: i64, role: &str, text: &str) {
+        memory
+            .add_conversation_message(conversation, role, text, 1)
+            .unwrap();
+    }
+
+    #[test]
+    fn windows_overlap_and_fill_up_without_duplicates() {
+        let (_dir, mut conn, memory) = setup();
+        let chat = memory.create_conversation().unwrap();
+        for i in 1..=5 {
+            say(
+                &memory,
+                chat,
+                if i % 2 == 1 { "user" } else { "assistant" },
+                &format!("m{i}"),
+            );
+        }
+        index_chats(&mut conn, &memory).unwrap();
+        let first = texts(&conn, "chat");
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0], "user: m1\nassistant: m2\nuser: m3\nassistant: m4");
+        assert_eq!(first[1], "assistant: m4\nuser: m5");
+
+        assert_eq!(index_chats(&mut conn, &memory).unwrap(), 0);
+
+        say(&memory, chat, "assistant", "m6");
+        assert_eq!(index_chats(&mut conn, &memory).unwrap(), 1);
+        let second = texts(&conn, "chat");
+        assert_eq!(second.len(), 2);
+        assert!(second[1].ends_with("assistant: m6"));
+    }
+
+    #[test]
+    fn summaries_are_kept_apart_from_talk() {
+        let (_dir, mut conn, memory) = setup();
+        let chat = memory.create_conversation().unwrap();
+        say(&memory, chat, "user", "hello");
+        say(&memory, chat, "summary", "They said hello.");
+        say(&memory, chat, "assistant", "hi");
+        index_chats(&mut conn, &memory).unwrap();
+        assert_eq!(texts(&conn, "chat_summary"), ["summary: They said hello."]);
+        assert_eq!(texts(&conn, "chat"), ["user: hello\nassistant: hi"]);
+    }
+
+    #[test]
+    fn a_deleted_conversation_leaves_the_index() {
+        let (_dir, mut conn, memory) = setup();
+        let chat = memory.create_conversation().unwrap();
+        say(&memory, chat, "user", "a private thing");
+        index_chats(&mut conn, &memory).unwrap();
+        memory.delete_conversation(chat).unwrap();
+        index_chats(&mut conn, &memory).unwrap();
+        assert!(texts(&conn, "chat").is_empty());
+    }
+
+    #[test]
+    fn rebuilding_the_code_index_keeps_chats() {
+        let (_dir, mut conn, memory) = setup();
+        let chat = memory.create_conversation().unwrap();
+        say(&memory, chat, "user", "remember the lisbon trip");
+        index_chats(&mut conn, &memory).unwrap();
+        database::cleanup_deleted_files(&mut conn, &[]).unwrap();
+        assert_eq!(texts(&conn, "chat").len(), 1);
+    }
+}
