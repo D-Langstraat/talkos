@@ -19,6 +19,9 @@ pub(super) struct Wish {
     pub shortcut: bool,
 }
 
+/// The part of Ubuntu's desktop that draws icons.
+const SHOWS_ICONS: &str = "ding@rastersoft.com";
+
 const ICON: &[&str] = &["icon", "icons", "shortcut", "shortcuts", "link", "launcher"];
 
 pub(super) fn understand(text: &str) -> Option<Wish> {
@@ -39,7 +42,9 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     {
         start -= 1;
     }
-    if start == at {
+    // "A desktop shortcut for the calculator."
+    let kind = rest.get(at + 1).is_some_and(|w| ICON.contains(w)) && rest.len() > at + 2;
+    if start == at && !kind {
         return None;
     }
     let mut left: Vec<&str> = rest[..start].to_vec();
@@ -84,10 +89,7 @@ impl Assistant {
     /// desktop" moves the file.
     pub(super) fn icon(&mut self, wish: &Wish) -> Option<Reply> {
         if let Some(setting) = setting_for(&wish.what) {
-            return Some(self.change_setting(&Ask {
-                setting: setting.into(),
-                to: if wish.on { To::On } else { To::Off },
-            }));
+            return Some(self.own_icon(setting, wish));
         }
         let desktop = self.known_folder("desktop")?;
         if !wish.on {
@@ -105,16 +107,76 @@ impl Assistant {
         if place.symlink_metadata().is_ok() {
             return Some(Reply::say(format!("{name} is on the desktop already.")));
         }
+        let shown = match self.show_icons() {
+            Ok(shown) => shown,
+            Err(reply) => return Some(*reply),
+        };
         let made = self.run_quietly(&format!(
             "ln -s -- {} {}",
             quote(&target.to_string_lossy()),
             quote(&place.to_string_lossy())
         ));
         Some(if made.success() {
-            self.icon_made(&name, &place)
+            self.icon_made(&name, &place, shown)
         } else {
             Reply::sorry(format!("I couldn't put {name} there.")).details(made.stderr)
         })
+    }
+
+    /// The home folder, the trash and drives.
+    fn own_icon(&mut self, setting: &str, wish: &Wish) -> Reply {
+        let ask = Ask {
+            setting: setting.into(),
+            to: if wish.on { To::On } else { To::Off },
+        };
+        if !wish.on {
+            return self.change_setting(&ask);
+        }
+        let shown = match self.show_icons() {
+            Ok(shown) => shown,
+            Err(reply) => return *reply,
+        };
+        if shown.is_empty() {
+            return self.change_setting(&ask);
+        }
+        let outcome = match self.hand().change(&ask) {
+            Ok(outcome) => outcome,
+            Err(problem) => return Reply::sorry(problem),
+        };
+        self.remember_change(
+            &format!("The {setting} is on the desktop."),
+            setting.to_string(),
+            outcome.set,
+            shown,
+        )
+    }
+
+    /// Ubuntu's desktop icons can be off, as they are on the bare screen, and
+    /// then a new one wouldn't show. Gives what puts that back.
+    fn show_icons(&mut self) -> Result<Vec<String>, Box<Reply>> {
+        let state = self.look_up(&format!("LC_ALL=C gnome-extensions info {SHOWS_ICONS}"));
+        let missing = "doesn't exist";
+        if state.stderr.contains(missing) || state.stdout.contains(missing) {
+            return Err(Box::new(Reply::sorry(
+                "This desktop can't show icons yet. Ubuntu's own add-on for that isn't installed.",
+            )
+            .choice(
+                "Install it",
+                "sudo apt install gnome-shell-ubuntu-extensions",
+            )));
+        }
+        if !state.stdout.contains("Enabled: No") {
+            return Ok(Vec::new());
+        }
+        let on = self.run_quietly(&format!("gnome-extensions enable {SHOWS_ICONS}"));
+        if on.success() {
+            Ok(vec![format!("gnome-extensions disable {SHOWS_ICONS}")])
+        } else {
+            Err(Box::new(
+                Reply::sorry("Icons on the desktop are off, and I couldn't turn them on.")
+                    .details(on.stderr),
+            ))
+        }
     }
 
     fn app_icon(&mut self, app: &App, desktop: &Path) -> Reply {
@@ -125,6 +187,10 @@ impl Assistant {
         if place.exists() {
             return Reply::say(format!("{} is on the desktop already.", app.name));
         }
+        let shown = match self.show_icons() {
+            Ok(shown) => shown,
+            Err(reply) => return *reply,
+        };
         let to = quote(&place.to_string_lossy());
         // Ubuntu starts one from the desktop only when it is marked as
         // trusted, and it is: this is the file that the menu uses.
@@ -133,18 +199,20 @@ impl Assistant {
             quote(&app.file.to_string_lossy())
         ));
         if made.success() {
-            self.icon_made(&app.name, &place)
+            self.icon_made(&app.name, &place, shown)
         } else {
             Reply::sorry(format!("I couldn't put {} there.", app.name)).details(made.stderr)
         }
     }
 
-    fn icon_made(&mut self, name: &str, place: &Path) -> Reply {
+    fn icon_made(&mut self, name: &str, place: &Path, shown: Vec<String>) -> Reply {
+        let mut undo = vec![format!("gio trash -- {}", quote(&place.to_string_lossy()))];
+        undo.extend(shown);
         self.remember_change(
             &format!("{name} is on the desktop."),
             format!("{name} on the desktop"),
             Vec::new(),
-            vec![format!("gio trash -- {}", quote(&place.to_string_lossy()))],
+            undo,
         )
     }
 
@@ -210,7 +278,11 @@ mod tests {
                 "add a shortcut to Firefox on my desktop",
                 Some(("Firefox", true, true)),
             ),
-            ("make a desktop shortcut for the calculator", None),
+            (
+                "make a desktop shortcut for the calculator",
+                Some(("calculator", true, true)),
+            ),
+            ("hide the desktop icons", None),
             (
                 "add an icon for my downloads folder to the desktop",
                 Some(("downloads folder", true, true)),

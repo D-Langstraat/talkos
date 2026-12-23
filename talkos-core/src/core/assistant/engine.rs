@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::json;
 
+use super::abilities;
 use super::about::{self, About};
 use super::brain::{Brain, NoAnswer, Question, Task};
 use super::chats;
@@ -1925,7 +1926,7 @@ impl Assistant {
 
     // -- settings ---------------------------------------------------------
 
-    fn hand(&self) -> Hand<'_> {
+    pub(super) fn hand(&self) -> Hand<'_> {
         Hand {
             runner: self.parts.runner.as_ref(),
             home: &self.parts.home,
@@ -3659,8 +3660,9 @@ impl Assistant {
                     .map_or("the user".to_string(), |n| format!("the user, {n}"));
                 format!(
                     "{}You are {name}. The person writing to you is {user}, not {name}; never \
-                     call them {name}. You live in this computer and can open apps, find and read \
-                     files, change settings and run commands on it when asked to. You can't do \
+                     call them {name}. You are part of this computer's own system, TalkOS, and not \
+                     a chatbot on a website: there is no browser, tab or account to look in. You \
+                     act on this computer when asked to. You can't do \
                      that from inside this answer, so never say it is done, and never say that \
                      you have no access. You can't send mail or messages, buy things or look \
                      anything up on the internet yet; say so when they ask. If they want something done, tell them the short \
@@ -3719,6 +3721,7 @@ impl Assistant {
     fn chat(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
         progress(Progress::Doing("Thinking".into()));
         let mut system = self.persona_for(text);
+        system.push_str(&abilities::for_prompt(text));
         system.push_str(&format!(
             "It is {}.\n",
             chrono::Local::now().format("%A, %B %-d, %Y, %-I:%M %p")
@@ -3819,6 +3822,23 @@ impl Assistant {
                     .filter(|e| comes_from(&reply.text, &e.text, text))
                     .map(|e| e.origin.clone()),
             );
+        }
+        if reply.ok {
+            if let Some(ability) = abilities::denied(text, &reply.text) {
+                self.log(
+                    "WARN",
+                    &format!("denied, though it can: {}", shorten(&reply.text, 200)),
+                );
+                return Reply {
+                    source: reply.source,
+                    took_ms: reply.took_ms,
+                    ..Reply::say(format!(
+                        "Yes, I can {}.",
+                        ability.what.replace("your", "my")
+                    ))
+                }
+                .choice(ability.say, ability.say);
+            }
         }
         // Talk doesn't look either, so a count or a find in it is made up. Then
         // it is time to really look.
@@ -4559,6 +4579,7 @@ pub(crate) fn is_built_in(text: &str) -> bool {
         || chats::understand(text).is_some()
         || place::understand(text).is_some()
         || icons::understand(text).is_some()
+        || setups::understand(text).is_some()
 }
 
 /// What is asked for in "can I ask you to open Firefox", and whether it only
@@ -4858,6 +4879,8 @@ fn help() -> Reply {
          what went wrong? and then fix it\n\
          what did we say about the trip\n\
          read my documents folder, then find notes about anything\n\
+         show all our chats, start a new chat, or delete this chat\n\
+         snap to the right, or stay on top\n\
          call me Sam, or remember that the printer is upstairs\n\
          check your logs, or how does your code handle volume\n\
          restart, shut down, lock",
