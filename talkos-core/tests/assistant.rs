@@ -312,6 +312,10 @@ fn opens_things_by_everyday_names() {
     let reply = s.say("open photoshop");
     assert!(!reply.ok);
     assert_eq!(s.pretended().len(), 4);
+    // What Ubuntu has one of can be had right away.
+    let reply = s.say("open powerpoint");
+    assert_eq!(reply.text, "There's no powerpoint here yet.");
+    assert_eq!(reply.choices[0].say, "install libreoffice-impress");
 }
 
 #[test]

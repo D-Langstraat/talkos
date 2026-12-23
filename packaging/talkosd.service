@@ -5,6 +5,8 @@ PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
+# The login screen is an account of its own, with nobody there to help yet.
+ExecCondition=/bin/sh -c 'case "$HOME" in /run/*|/var/*) exit 1 ;; esac'
 ExecStart=/usr/bin/talkosd
 Restart=on-failure
 RestartSec=2

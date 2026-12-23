@@ -1482,9 +1482,13 @@ impl Assistant {
         match hits.as_slice() {
             // "run python3 report.py"
             [] if self.is_a_command(said) => self.propose_command(session, said, progress),
-            [] => Reply::sorry(format!(
-                "I can't find an app or file called {said}. What would you call it?"
-            )),
+            [] => match apps::package_for(&lower) {
+                Some(package) => Reply::sorry(format!("There's no {said} here yet."))
+                    .choice("Install one", format!("install {package}")),
+                None => Reply::sorry(format!(
+                    "I can't find an app or file called {said}. What would you call it?"
+                )),
+            },
             [only] => self.open_hit(only),
             several => {
                 let mut reply = Reply::say("I found a few. Which one?");

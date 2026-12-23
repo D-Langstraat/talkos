@@ -79,6 +79,26 @@ pub fn only_a_name(text: &str, installed: &[App]) -> Option<String> {
     known.then(|| name.to_string())
 }
 
+/// What Ubuntu itself would install for a kind of program.
+pub fn package_for(name: &str) -> Option<&'static str> {
+    let name = name.strip_prefix("the ").unwrap_or(name);
+    let (_, kind) = KINDS.iter().find(|(words, _)| *words == name)?;
+    Some(match *kind {
+        "WebBrowser" => "firefox",
+        "TerminalEmulator" => "gnome-terminal",
+        "TextEditor" => "gnome-text-editor",
+        "FileManager" => "nautilus",
+        "Calculator" => "gnome-calculator",
+        "Email" => "thunderbird",
+        "Calendar" => "gnome-calendar",
+        "WordProcessor" => "libreoffice-writer",
+        "Spreadsheet" => "libreoffice-calc",
+        "Presentation" => "libreoffice-impress",
+        "Player" => "vlc",
+        _ => return None,
+    })
+}
+
 /// Read every installed application.
 pub fn installed() -> Vec<App> {
     let mut folders =
