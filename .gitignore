@@ -168,3 +168,6 @@ tools/
 
 # Packaging for Ubuntu
 !packaging/**
+
+# What people really said, for the tests
+!talkos-core/tests/*.tsv

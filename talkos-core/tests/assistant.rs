@@ -2491,3 +2491,156 @@ fn paco_does_not_talk_to_himself() {
     assert_eq!(s.say("tell me when it is best").text, "Got it. At noon.");
     assert_eq!(s.say("say who leads").text, "I'm your guide, Paco.");
 }
+
+#[test]
+fn other_words_for_the_same_need_no_model() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("Finance/taxes")).unwrap();
+    for (ask, opened) in [
+        ("bring up my downloads", "/Downloads"),
+        ("get me to my documents", "/Documents"),
+        ("i wanna see my pictures", "/Pictures"),
+        ("take me home", "home"),
+        ("fire up the browser", "firefox"),
+        ("pull up finance", "/Finance"),
+    ] {
+        let reply = s.say(ask);
+        assert!(reply.ok, "{ask}: {}", reply.text);
+        let last = s.pretended().last().cloned().unwrap_or_default();
+        assert!(last.contains(opened), "{ask}: {last}");
+    }
+    let reply = s.say("build me a folder called Trips");
+    assert!(s.home.join("Trips").is_dir(), "{}", reply.text);
+    let reply = s.say("get rid of the folder Trips");
+    assert!(reply.ok, "{}", reply.text);
+    assert!(s.say("whats in finance").text.contains("1 thing"));
+    let place = s.say("where'd my taxes go").text;
+    assert!(place.contains("inside Finance"), "{place}");
+    assert_eq!(s.questions_to_the_model(), 0);
+}
+
+#[test]
+fn i_meant_puts_it_right_and_is_remembered() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("Finance/taxes")).unwrap();
+    s.write("Documents/taxes.txt", "x");
+    s.say("open taxes");
+    let reply = s.say("no, I meant the folder");
+    assert!(reply.text.contains("From now on"), "{}", reply.text);
+    assert!(s.pretended().last().unwrap().contains("Finance/taxes"));
+
+    // Also after a restart, and in the list of what is known.
+    s.restart();
+    let before = s.pretended().len();
+    s.say("open taxes");
+    assert_eq!(s.pretended().len(), before + 1);
+    assert!(s.pretended().last().unwrap().contains("Finance/taxes"));
+    let known = s.say("what do you know about me?");
+    assert!(known.details.unwrap().contains("\"open taxes\""));
+
+    let reply = s.say("forget that meaning");
+    assert!(reply.ok, "{}", reply.text);
+    assert!(s.say("open taxes").asks || s.pretended().len() == before + 1);
+}
+
+#[test]
+fn what_was_wrong_is_taken_back_first() {
+    let mut s = setup(&[]);
+    s.say("make a folder called Trps");
+    let reply = s.say("i meant Trips");
+    assert!(
+        reply.text.contains("took the first one back"),
+        "{}",
+        reply.text
+    );
+    assert!(s.home.join("Trips").is_dir() && !s.home.join("Trps").exists());
+    // A name is only right once, so there is nothing to learn from it.
+    assert!(!reply.text.contains("From now on"));
+}
+
+#[test]
+fn not_that_asks_which_and_learns_from_the_answer() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("Finance/taxes")).unwrap();
+    s.say("open the music thing");
+    let reply = s.say("not that");
+    assert!(reply.asks, "{}", reply.text);
+    let reply = s.say("open spotify");
+    assert!(reply.text.contains("Opening Spotify"), "{}", reply.text);
+    assert_eq!(s.say("Open the music thing!").text, "Opening Spotify.");
+}
+
+#[test]
+fn what_was_learned_never_skips_a_question() {
+    let mut s = setup(&[]);
+    s.say("open the quits");
+    s.say("i meant shut down the computer");
+    s.say("no");
+    // It asked, so nothing was learned from it; and learned or not, it asks.
+    s.say("remember that my car is red");
+    let reply = s.say("open the quits");
+    assert!(!s
+        .pretended()
+        .iter()
+        .any(|c| c.contains("poweroff") || c.contains("PowerOff")));
+    assert!(reply.asks || reply.missed || !reply.ok, "{}", reply.text);
+}
+
+/// Each of these was typed by someone who hadn't read a manual.
+#[test]
+fn everyday_asks_come_out_right() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("Finance/taxes")).unwrap();
+    s.write("Documents/lease.txt", "x");
+    for (name, value) in [
+        ("org.gnome.desktop.session idle-delay", "uint32 300"),
+        ("org.gnome.desktop.screensaver lock-enabled", "true"),
+        ("org.gnome.desktop.background picture-options", "'zoom'"),
+        (
+            "org.gnome.desktop.background picture-uri",
+            "'file:///usr/share/one.jpg'",
+        ),
+        ("org.gnome.desktop.background primary-color", "'#023c88'"),
+        ("org.gnome.desktop.background color-shading-type", "'solid'"),
+        ("org.gnome.desktop.interface color-scheme", "'default'"),
+    ] {
+        s.setting(name, value);
+    }
+    let mut wrong = Vec::new();
+    let mut count = 0;
+    for line in include_str!("everyday_asks.tsv").lines() {
+        if line.starts_with('#') || line.ends_with("\tmodel") {
+            continue;
+        }
+        let (ask, wanted) = line.split_once('\t').unwrap();
+        let ran = s.pretended().len();
+        let asked = s.questions_to_the_model();
+        let reply = s.say(ask);
+        count += 1;
+        let after = s.pretended()[ran..].join("\n").to_lowercase();
+        let right = match wanted.strip_prefix("runs: ") {
+            Some(program) => after.contains(&program.to_lowercase()),
+            None => {
+                let shown = format!(
+                    "{} {}",
+                    reply.text,
+                    reply.details.as_deref().unwrap_or_default()
+                );
+                let shown = shown.to_lowercase();
+                wanted.split('|').any(|w| shown.contains(&w.to_lowercase()))
+            }
+        };
+        if !right || s.questions_to_the_model() > asked {
+            wrong.push(format!("{ask}\n    {}\n    ran: {after}", reply.text));
+        }
+        if reply.asks {
+            s.say("no");
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {count} are right. These aren't:\n{}",
+        count - wrong.len(),
+        wrong.join("\n")
+    );
+}

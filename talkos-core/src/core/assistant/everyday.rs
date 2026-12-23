@@ -140,6 +140,49 @@ pub fn reword(text: &str) -> Option<String> {
     ]) {
         return plain("always show the commands");
     }
+    if same(&[
+        "take me home",
+        "go home",
+        "bring me home",
+        "home sweet home",
+    ]) {
+        return plain("open home");
+    }
+    if let Some(place) = after(
+        &words,
+        &[
+            "take me back to",
+            "take me to",
+            "get me to",
+            "bring me to",
+            "bring me back to",
+        ],
+    ) {
+        return (!place.is_empty()).then(|| format!("open {place}"));
+    }
+    if let Some(name) = after(&words, &["where'd", "where has", "where have", "where did"])
+        .and_then(|rest| {
+            let gone = [" gone to", " gone", " go to", " go", " went"];
+            gone.iter()
+                .find_map(|end| rest.strip_suffix(end).map(str::to_string))
+        })
+    {
+        return Some(format!("where did {name} go"));
+    }
+    if same(&[
+        "how full is my disk",
+        "how full is the disk",
+        "how full is my drive",
+        "how full is my computer",
+        "how much room do i have left",
+        "how much room is left",
+        "how much room do i have",
+        "how much space do i have left",
+        "am i running out of space",
+        "am i out of space",
+    ]) {
+        return plain("how much disk space is left");
+    }
     if same(&["empty the trash", "empty my trash", "empty the bin"]) {
         return plain("$ gio trash --empty");
     }
@@ -219,6 +262,22 @@ pub fn understand(text: &str) -> Option<Everyday> {
                 ("Bigger everything", "make the screen bigger"),
                 ("Dimmer screen", "dim the screen"),
                 ("Warmer colors", "turn on night light"),
+            ],
+        ));
+    }
+    if same(&[
+        "make the screen dark",
+        "make my screen dark",
+        "kill the lights",
+        "lights out",
+        "turn off the lights",
+    ]) {
+        return Some(Everyday::Offer(
+            "Dark in which way?",
+            &[
+                ("Dark colors", "make everything dark"),
+                ("Dimmer screen", "dim the screen"),
+                ("Screen off and locked", "lock the screen"),
             ],
         ));
     }
@@ -666,9 +725,9 @@ fn words(text: &str) -> Vec<String> {
         .map(|w| {
             w.trim_matches(|c: char| ",.!?\"".contains(c) && c != '.')
                 .trim_end_matches('.')
-                .to_string()
         })
         .filter(|w| !w.is_empty())
+        .map(|w| with_its_apostrophe(w).to_string())
         .collect();
     for polite in [
         &["can", "you"][..],
@@ -685,6 +744,27 @@ fn words(text: &str) -> Vec<String> {
         words.pop();
     }
     words
+}
+
+/// People leave it out when they type fast.
+fn with_its_apostrophe(word: &str) -> &str {
+    match word {
+        "cant" => "can't",
+        "dont" => "don't",
+        "doesnt" => "doesn't",
+        "didnt" => "didn't",
+        "isnt" => "isn't",
+        "wont" => "won't",
+        "im" => "i'm",
+        "ive" => "i've",
+        "its" => "it's",
+        "whats" => "what's",
+        "wheres" => "where's",
+        "whered" => "where'd",
+        "hows" => "how's",
+        "thats" => "that's",
+        word => word,
+    }
 }
 
 fn after(words: &[String], starts: &[&str]) -> Option<String> {
@@ -749,6 +829,14 @@ fn wallpaper(text: &str, said: &str) -> Option<String> {
         .rposition(|w| ["to", "use", "make", "put", "set"].contains(&w.to_lowercase().as_str()))
         .map_or(end, |at| at + 1);
     Some(typed[start..=end].join(" "))
+}
+
+/// The name of a color that TalkOS set, from what the system calls it.
+pub(super) fn name_of_color(code: &str) -> Option<&'static str> {
+    COLORS
+        .iter()
+        .find(|(_, known)| known.eq_ignore_ascii_case(code))
+        .map(|(name, _)| *name)
 }
 
 const COLORS: &[(&str, &str)] = &[

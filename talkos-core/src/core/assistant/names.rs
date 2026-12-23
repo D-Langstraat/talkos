@@ -189,7 +189,9 @@ impl Assistant {
                 format!("I can't find {browser} here, so I opened nothing.")
             });
         };
-        let command = private_option(&app).zip(apps::program_of(&app.file));
+        let program = apps::program_of(&app.file)
+            .or_else(|| (!app.program.is_empty()).then(|| app.program.clone()));
+        let command = private_option(&app).zip(program);
         let Some((option, program)) = command else {
             return Reply::sorry(format!(
                 "I don't know how to get a private window in {}, so I opened nothing.",

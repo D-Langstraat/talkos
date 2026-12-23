@@ -34,6 +34,7 @@ use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::learned::{Care, KeptAs, Learned, Lesson};
 use super::look;
 use super::make::{self, Making, NewPaper, Tree};
+use super::meant::{self, Before};
 use super::my_data;
 use super::names;
 use super::old_chats;
@@ -45,6 +46,7 @@ use super::recipes;
 use super::reply::{Choice, Progress, Reply};
 use super::said_at::Said;
 use super::schedule::{self, Schedules};
+use super::set_now;
 use super::setups::{self, Item, Setups, Thing, Wish};
 use super::speech::{self, Speaker};
 use super::teach;
@@ -189,6 +191,8 @@ pub(super) enum Pending {
     When(schedule::Draft),
     /// Leave the private chat, and then do this.
     LeavePrivate(String),
+    /// What did you mean by this?
+    Meant(String),
     /// Write this down after all, from a private chat.
     Write(super::private_chat::Later),
     /// May I look? And what was asked about it.
@@ -261,6 +265,10 @@ pub struct Assistant {
     /// The words being answered are the first ones ever said here.
     first_words: bool,
     pub(super) conversation: Option<i64>,
+    /// What was asked last, for "I meant the folder".
+    pub(super) before: Option<Before>,
+    /// Someone's own words for a request are being followed.
+    following: bool,
     /// The chat that is going on is a private one, and this was before it.
     pub(super) private: Option<super::private_chat::Private>,
     canon: CanonResolver,
@@ -286,6 +294,8 @@ impl Assistant {
             ran: RefCell::default(),
             seen: VecDeque::new(),
             conversation,
+            before: None,
+            following: false,
             private: None,
             settings,
             parts,
@@ -585,7 +595,21 @@ impl Assistant {
         if !matches!(understand(text), Some(Intent::WhatYouRan)) {
             self.ran.borrow_mut().clear();
         }
+        // A yes, a number or a correction is about what was asked before it.
+        let of_its_own = self.kept_request
+            && confirmation(text).is_none()
+            && pick(text, &session.choices).is_none()
+            && meant::correction(text).is_none()
+            && !matches!(session.pending, Some(Pending::Meant(_)));
+        let changes = self.open_changes();
         let mut reply = self.answer(session, text, progress);
+        if of_its_own {
+            self.before = Some(Before {
+                text: text.to_string(),
+                missed: reply.missed,
+                changed: self.open_changes() > changes,
+            });
+        }
         if !matches!(understand(text), Some(Intent::WhatYouRan)) {
             reply = self.show_or_hide_commands(session, reply);
         }
@@ -624,6 +648,11 @@ impl Assistant {
             ),
         );
         reply
+    }
+
+    fn open_changes(&self) -> usize {
+        let all = self.parts.undo.all();
+        all.iter().filter(|change| !change.undone).count()
     }
 
     /// The answer to what was typed into a hidden box. What that was goes
@@ -697,6 +726,9 @@ impl Assistant {
             return self.the_rest(session, later, text, reply, progress);
         }
         if !reply.missed || answers_a_question || runner::stopping() {
+            return reply;
+        }
+        if let Some(reply) = self.as_other_words(session, text, progress) {
             return reply;
         }
         progress(Progress::Doing("Looking further".into()));
@@ -777,6 +809,21 @@ impl Assistant {
                         return self.town(session, text, ask);
                     }
                 }
+                None if matches!(pending, Pending::Meant(_)) && !is_a_way_out(text) => {
+                    let picked = pick(text, &session.choices);
+                    let whole = match meant::correction(text) {
+                        Some(meant::Correction::Meant(whole)) => whole,
+                        _ => picked.clone().unwrap_or_else(|| text.to_string()),
+                    };
+                    if let Pending::Meant(before) = pending {
+                        let before = self.before.take().unwrap_or(Before {
+                            text: before,
+                            ..Before::default()
+                        });
+                        let surely = picked.is_some();
+                        return self.do_what_was_meant(session, &before, &whole, surely, progress);
+                    }
+                }
                 // The next thing said is the name, or the place.
                 None if matches!(pending, Pending::Name(_) | Pending::Tree(_))
                     && !is_a_way_out(text)
@@ -814,6 +861,20 @@ impl Assistant {
         }
         if is_a_hello(text) {
             return Reply::say(self.greeting());
+        }
+        if let Some(what) = meant::correction(text) {
+            if let Some(reply) = self.put_it_right(session, what, progress) {
+                return reply;
+            }
+        }
+        // Words that were explained once, unless they lead to each other.
+        if !self.following {
+            if let Some(whole) = self.learned.wants(text).map(str::to_string) {
+                self.following = true;
+                let reply = self.answer(session, &whole, progress);
+                self.following = false;
+                return reply;
+            }
         }
         if let Some(name) = self.first_name(text).filter(|_| self.first_words) {
             let reply = self.learn(session, Lesson::CallMe(name));
@@ -903,6 +964,9 @@ impl Assistant {
                 return reply;
             }
         }
+        if let Some(thing) = set_now::understand(bare.as_deref().unwrap_or(text)) {
+            return self.how_it_is(&thing);
+        }
         // Another way to say something I know, or a small thing of its own.
         let reworded = everyday::reword(text);
         let text = reworded.as_deref().unwrap_or(text);
@@ -982,6 +1046,9 @@ impl Assistant {
         }
         if about::asks_which_version(text) {
             return Reply::say(which_version()).for_anyone();
+        }
+        if let Some(reply) = self.as_other_words(session, text, progress) {
+            return reply;
         }
         if let Some(answer) = self.canon_answer(text) {
             return Reply::say(answer).for_anyone();
@@ -1253,6 +1320,10 @@ impl Assistant {
                 self.answer(session, &then, progress)
             }
             Pending::Write(later) => self.write_after_all(session, later),
+            Pending::Meant(before) => {
+                session.pending = Some(Pending::Meant(before));
+                Reply::ask_back("Which one? Say it in other words.")
+            }
             Pending::Job(job) => {
                 let from_now_on = job
                     .waiting()
@@ -2533,7 +2604,7 @@ impl Assistant {
         self.do_put_back(1, Some(about))
     }
 
-    fn do_put_back(&mut self, how_many: usize, about: Option<&str>) -> Reply {
+    pub(super) fn do_put_back(&mut self, how_many: usize, about: Option<&str>) -> Reply {
         let mut all = self.parts.undo.all();
         let (mut done, mut left) = (Vec::new(), Vec::new());
         let mut any_step = false;
@@ -3421,11 +3492,21 @@ impl Assistant {
         if direct.exists() {
             return Ok(direct);
         }
+        // "The folder Cars" is called Cars.
+        let (name, kind) = meant::without_kind(said);
+        if name != said {
+            let direct = cwd.join(paths::expand_home(name));
+            if direct.is_dir() || kind.is_none() && direct.exists() {
+                return Ok(direct);
+            }
+        }
+        let said = name;
         if let Some(folder) = self.known_folder(&said.to_lowercase()) {
             return Ok(folder);
         }
         let query = Query {
             words: said.split_whitespace().map(str::to_string).collect(),
+            kind,
             ..Query::default()
         };
         let mut hits = find::search(root.unwrap_or(&self.parts.home), &query, 4);
@@ -3724,6 +3805,7 @@ impl Assistant {
             Lesson::Brief(true) => "Short it is.".to_string(),
             Lesson::Brief(false) => "Okay, I'll say more.".to_string(),
             Lesson::Means { word, app } => format!("Got it: {word} means {app}."),
+            Lesson::Wants { said, .. } => format!("Got it: I know what \"{said}\" means."),
             Lesson::Note(_) => format!("{} {}", lesson.describe(), voice::will_remember()),
         };
         match self.learned.add(lesson, another, &self.parts.memory) {
@@ -4055,6 +4137,7 @@ impl Assistant {
         let asked = text.to_lowercase();
         let text = match asked.trim_end_matches(['?', '!', '.', ' ']) {
             "who are you" => "tell me who you are",
+            _ if about::asks_who_made_it(text) => "who invented talkos",
             _ => text,
         };
         let canon = character.character_canon();
@@ -4336,6 +4419,16 @@ impl Assistant {
                 }
                 other => progress(other),
             });
+        // Without a model, what I know by heart is still worth saying.
+        if !reply.ok {
+            let best = match &about {
+                Some(About::WithCanon(facts)) => facts.lines().next(),
+                _ => None,
+            };
+            if let Some((_, answer)) = best.and_then(|fact| fact.split_once("? ")) {
+                return Reply::say(answer).for_anyone();
+            }
+        }
         if reply.ok && about.is_none() && wants_to_look(&reply.text) {
             return self.work_on(session, Job::question(text), progress);
         }
@@ -5163,6 +5256,7 @@ pub(crate) fn is_built_in(text: &str) -> bool {
         || place::understand(text).is_some()
         || open_key::understand(text).is_some()
         || pieces::understand(text).is_some()
+        || set_now::understand(text).is_some()
         || private_chat::understand(text).is_some()
         || copying::understand(text).is_some()
         || copying::newest_on_top(text).is_some()
@@ -5276,7 +5370,7 @@ fn asks_how(text: &str) -> bool {
 }
 
 /// Whether to spend a model call on finding an action, rather than an answer.
-fn might_be_an_order(text: &str) -> bool {
+pub(super) fn might_be_an_order(text: &str) -> bool {
     const STARTS: &[&str] = &[
         "can you",
         "could you",

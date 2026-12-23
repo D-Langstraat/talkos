@@ -1447,7 +1447,12 @@ fn facts(said: &Said) -> Option<Intent> {
     {
         return fact(Fact::Memory);
     }
-    if said.has_phrase("ip address")
+    let is_it_up = said.low.first().is_some_and(|w| w == "is" || w == "are")
+        && said.low.len() <= 7
+        && said.has_any(&["internet", "wifi", "wi-fi", "network", "connection"])
+        && said.has_any(&["working", "up", "down", "connected", "ok", "okay", "online"]);
+    if is_it_up
+        || said.has_phrase("ip address")
         || said.has_phrase("my ip")
         || said.is_any(&[
             "am i online",
@@ -1663,9 +1668,19 @@ fn file_changes(said: &Said) -> Option<Intent> {
             "directory called",
             "directory",
         ])?;
-        let (name, folder) = match name.split_at_last_any(&["in", "inside", "on"]) {
-            Some((name, folder)) => (name, folder.folder_name()),
-            None => (name, None),
+        let (name, folder) = match name.split_at_any(&["called", "named"]) {
+            // "A folder for me at home called Money": the place comes first.
+            Some((place, name)) => {
+                let place = place.after_any(&["for me"]).unwrap_or(place);
+                let place = place
+                    .after_any(&["in", "inside", "on", "at"])
+                    .unwrap_or(place);
+                (name, place.folder_name().filter(|p| p != "for me"))
+            }
+            None => match name.split_at_last_any(&["in", "inside", "on"]) {
+                Some((name, folder)) => (name, folder.folder_name()),
+                None => (name, None),
+            },
         };
         return change(FileChange::MakeFolder {
             name: name
@@ -2999,6 +3014,28 @@ mod tests {
         );
         assert_eq!(all_of_a_kind("holiday videos"), None);
         assert_eq!(all_of_a_kind("my video"), None);
+        assert_eq!(u("build me a folder"), None);
+        for said in [
+            "make a folder for me at home called Money",
+            "make a folder in my home folder called Money",
+            "make a new folder at home named Money",
+        ] {
+            assert_eq!(
+                u(said),
+                Some(Intent::Files(FileChange::MakeFolder {
+                    name: "Money".into(),
+                    folder: Some("home".into()),
+                })),
+                "{said}"
+            );
+        }
+        assert_eq!(
+            u("make a folder for me called Money"),
+            Some(Intent::Files(FileChange::MakeFolder {
+                name: "Money".into(),
+                folder: None,
+            }))
+        );
         assert_eq!(
             u("make a new folder called Taxes 2026 in documents"),
             Some(Intent::Files(FileChange::MakeFolder {

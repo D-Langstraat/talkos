@@ -193,6 +193,45 @@ pub fn asks_which_version(text: &str) -> bool {
     )
 }
 
+/// "Who is the inventor of talk os?" in whatever words.
+pub fn asks_who_made_it(text: &str) -> bool {
+    let low = text.to_lowercase().replace("talk os", "talkos");
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |all: &[&str]| words.iter().any(|w| all.contains(w));
+    words.len() <= 9
+        && has(&["who", "whos", "whose"])
+        && has(&["talkos", "you", "paco"])
+        && has(&[
+            "inventor",
+            "invented",
+            "creator",
+            "created",
+            "maker",
+            "made",
+            "makes",
+            "built",
+            "builds",
+            "builder",
+            "developer",
+            "developed",
+            "develops",
+            "designed",
+            "designer",
+            "founder",
+            "founded",
+            "author",
+            "wrote",
+            "programmed",
+            "coded",
+            "behind",
+            "idea",
+        ])
+        && !has(&["for", "me", "my", "with", "file", "folder"])
+}
+
 /// What a question about TalkOS gets.
 #[derive(Debug, Clone, PartialEq)]
 pub enum About {
@@ -259,6 +298,22 @@ pub fn read(
     ]
     .iter()
     .any(|part| low.contains(part));
+    // "How are chats stored?" can only be about the ones here.
+    let ours = ours
+        || has(&["chats", "conversations"])
+            && has(&[
+                "stored",
+                "saved",
+                "kept",
+                "remembered",
+                "searched",
+                "deleted",
+                "private",
+                "encrypted",
+            ])
+            && !has(&[
+                "whatsapp", "discord", "slack", "signal", "telegram", "chatgpt", "claude",
+            ]);
     let to_paco = has(&["you", "your", "yourself", "u"]);
     if !named && !ours && !to_paco {
         return None;

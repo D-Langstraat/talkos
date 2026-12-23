@@ -269,6 +269,7 @@ impl Assistant {
         self.parts.undo.write_nothing(true);
         self.parts.gate.write_no_words(true);
         self.brain.private = true;
+        self.before = None;
         self.brain.forget_answers();
         let mut said = "This chat is private. I write nothing down, and it's gone when you end \
                         it, log out or restart. Putting the window away keeps it."
@@ -327,6 +328,7 @@ impl Assistant {
         let changes = self.parts.undo.write_nothing(false);
         self.parts.gate.write_no_words(false);
         self.brain.private = false;
+        self.before = None;
         self.brain.forget_answers();
         // The model still has the last conversation in mind.
         let (local, embedder) = (self.brain.local.clone(), self.parts.embedder.clone());

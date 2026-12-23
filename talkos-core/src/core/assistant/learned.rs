@@ -24,6 +24,11 @@ pub enum Lesson {
         word: String,
         app: String,
     },
+    /// "I meant the folder": from now on, these words are that request.
+    Wants {
+        said: String,
+        meant: String,
+    },
     /// Anything else, in the user's words: "my sister's name is Ana".
     Note(String),
 }
@@ -83,6 +88,9 @@ impl Lesson {
             Lesson::Brief(true) => "You like short answers.".to_string(),
             Lesson::Brief(false) => "You like fuller answers.".to_string(),
             Lesson::Means { word, app } => format!("When you say {word}, you mean {app}."),
+            Lesson::Wants { said, meant } => {
+                format!("When you say \"{said}\", you want \"{meant}\".")
+            }
             Lesson::Note(text) => match self.statement() {
                 Some(s) if s.fact.kind.is_empty() => sentence(&to_second_person(text)),
                 Some(s) => s.fact.in_words(s.tense).map_or_else(
@@ -121,6 +129,7 @@ impl Lesson {
         match (self, new) {
             (Lesson::CallMe(_), Lesson::CallMe(_)) | (Lesson::Brief(_), Lesson::Brief(_)) => true,
             (Lesson::Means { word: a, .. }, Lesson::Means { word: b, .. }) => a == b,
+            (Lesson::Wants { said: a, .. }, Lesson::Wants { said: b, .. }) => key(a) == key(b),
             (Lesson::Note(a), Lesson::Note(b)) => {
                 let subjects = (Self::subject(a), Self::subject(b));
                 a.eq_ignore_ascii_case(b) || matches!(subjects, (Some(a), Some(b)) if a == b)
@@ -329,6 +338,16 @@ pub fn notice(text: &str) -> Option<Lesson> {
         "i have three ",
     ];
     starts.iter().any(|s| lower.starts_with(s)).then(note)?
+}
+
+/// A request without what makes no difference to it.
+fn key(text: &str) -> String {
+    text.to_lowercase()
+        .replace(['\u{2019}', '\''], "")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !["please", "the", "my", "paco"].contains(w))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[derive(Debug, Clone, Default)]
@@ -629,6 +648,32 @@ impl Learned {
     pub fn app_for(&self, said: &str) -> Option<&str> {
         self.lessons().find_map(|l| match l {
             Lesson::Means { word, app } if word.eq_ignore_ascii_case(said) => Some(app.as_str()),
+            _ => None,
+        })
+    }
+
+    /// The request that these words stand for, if the user has said.
+    pub fn wants(&self, text: &str) -> Option<&str> {
+        let wanted = key(text);
+        self.lessons().find_map(|l| match l {
+            Lesson::Wants { said, meant } if key(said) == wanted => Some(meant.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Forget the newest of those, and say which it was.
+    pub fn forget_meaning(&mut self, memory: &MemoryCache) -> Result<Option<String>, String> {
+        let Some(at) = self
+            .kept
+            .iter()
+            .rposition(|k| matches!(k.lesson, Lesson::Wants { .. }))
+        else {
+            return Ok(None);
+        };
+        let gone = self.kept.remove(at);
+        self.save(memory)?;
+        Ok(match gone.lesson {
+            Lesson::Wants { said, .. } => Some(said),
             _ => None,
         })
     }

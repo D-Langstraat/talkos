@@ -1,0 +1,605 @@
+//! Working out what someone meant, and learning it.
+//!
+//! People shouldn't have to find the words TalkOS knows. So words it doesn't
+//! know are tried in other ways first, and when it still gets it wrong, "I
+//! meant the folder" puts it right and is remembered. What was learned only
+//! ever stands for another request, which goes the same way as if it had been
+//! typed: whatever needs a yes still asks for it.
+
+use super::engine::{is_built_in, might_be_an_order, Assistant, OnProgress, Pending, Session};
+use super::intent::{FileChange, Intent};
+use super::learned::Lesson;
+use super::names;
+use super::reply::Reply;
+use super::understand::understand as built_in;
+use super::whereis;
+use crate::core::desktop::apps::{self, Found};
+use crate::core::files::find::{self, Query};
+use crate::core::paths;
+
+/// What was asked last, for "I meant the other one".
+#[derive(Debug, Clone, Default)]
+pub(super) struct Before {
+    pub text: String,
+    pub missed: bool,
+    /// It changed something that can be put back.
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Correction {
+    /// "I meant the folder."
+    Meant(String),
+    /// "Not that." What then, isn't said.
+    NotThat,
+    /// Don't keep what was just learned.
+    DontKeep,
+}
+
+pub(super) fn correction(text: &str) -> Option<Correction> {
+    let low = text.trim().to_lowercase().replace('\u{2019}', "'");
+    let low = low.trim_end_matches(['.', '!', '?', ' ']);
+    if ["don't remember that meaning", "forget that meaning"].contains(&low) {
+        return Some(Correction::DontKeep);
+    }
+    let plain: String = low.replace([',', '\''], "");
+    let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    let bare = ["no ", "nope ", "sorry ", "actually ", "oops ", "paco "]
+        .iter()
+        .fold(plain.as_str(), |t, start| {
+            t.strip_prefix(start).unwrap_or(t)
+        });
+    if [
+        "not that",
+        "not that one",
+        "not this one",
+        "not it",
+        "wrong one",
+        "the wrong one",
+        "thats the wrong one",
+        "that was the wrong one",
+        "thats not it",
+        "thats not what i meant",
+        "that isnt what i meant",
+        "that is not what i meant",
+        "not what i meant",
+        "thats not what i wanted",
+        "not what i wanted",
+        "thats not what i asked",
+        "thats not what i asked for",
+        "the other one",
+        "i meant the other one",
+        "i wanted the other one",
+        "you got that wrong",
+    ]
+    .contains(&bare)
+    {
+        return Some(Correction::NotThat);
+    }
+    for start in ["i meant ", "i mean ", "i was talking about ", "i wanted "] {
+        let Some(at) = low.find(start) else {
+            continue;
+        };
+        // "Do you know what I meant?" is another question.
+        let before = low[..at].trim_matches([',', ' ']);
+        if !["", "no", "nope", "sorry", "actually", "oops", "no sorry"].contains(&before) {
+            return None;
+        }
+        let meant = text.trim()[at + start.len()..]
+            .trim_end_matches(['.', '!', '?', ' '])
+            .trim();
+        let meant = match meant.to_lowercase().starts_with("to ") {
+            true => &meant[3..],
+            false => meant,
+        };
+        let vague = ["it", "that", "this", "what i said", "well"];
+        return (!meant.is_empty() && !vague.contains(&meant.to_lowercase().as_str()))
+            .then(|| Correction::Meant(meant.to_string()));
+    }
+    // "No, the folder." Alone it would be a request of its own.
+    let rest = low
+        .strip_prefix("no, the ")
+        .or_else(|| low.strip_prefix("no the "))?;
+    (rest.split(' ').count() <= 4).then(|| Correction::Meant(format!("the {rest}")))
+}
+
+/// Verbs that people use for the same thing. The first is what I know.
+const SAME: &[(&str, &[&str])] = &[
+    (
+        "open",
+        &[
+            "bring up",
+            "pull up",
+            "start up",
+            "open up",
+            "fire up",
+            "boot up",
+            "bring me to",
+            "take me back to",
+            "take me to",
+            "get me to",
+            "get me into",
+            "jump to",
+            "head to",
+            "let me see",
+            "let me look at",
+            "let me into",
+            "i wanna see",
+            "i want to see",
+            "i wanna look at",
+            "i want to look at",
+            "look at",
+            "view",
+            "display",
+            "see",
+            "access",
+            "go into",
+            "get into",
+            "go to",
+            "show me",
+            "show",
+        ],
+    ),
+    (
+        "make",
+        &[
+            "build me",
+            "build",
+            "create me",
+            "create",
+            "set up",
+            "generate",
+            "add",
+            "start",
+            "give me",
+            "i need",
+            "i want",
+            "i wanna have",
+        ],
+    ),
+    (
+        "delete",
+        &[
+            "get rid of",
+            "throw away",
+            "throw out",
+            "trash",
+            "toss",
+            "bin",
+            "chuck",
+            "erase",
+            "remove",
+            "wipe",
+        ],
+    ),
+];
+
+/// The same request in other words, the likeliest first.
+pub(super) fn other_ways(text: &str) -> Vec<String> {
+    let text = text.trim().trim_end_matches(['.', '!', '?', ' ']);
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    let mut ways = Vec::new();
+    for (known, others) in SAME {
+        let Some(rest) = others.iter().find_map(|other| {
+            low.strip_prefix(other)
+                .filter(|rest| rest.starts_with(' '))
+                .map(|rest| &text[text.len() - rest.len()..])
+        }) else {
+            continue;
+        };
+        let rest = rest.trim();
+        let first = rest.split(' ').next().unwrap_or_default().to_lowercase();
+        let new = ["a", "an", "another", "new", "some", "one"].contains(&first.as_str());
+        // What gets made is new, and what is there already isn't.
+        if (*known == "make") == new {
+            ways.push(format!("{known} {rest}"));
+        }
+    }
+    for (start, end) in [
+        ("what's in ", ""),
+        ("whats in ", ""),
+        ("what is in ", ""),
+        ("what's inside ", ""),
+        ("whats inside ", ""),
+        ("what do i have in ", ""),
+        ("what have i got in ", ""),
+        ("list ", ""),
+    ] {
+        if let Some(name) = low.strip_prefix(start).and_then(|r| r.strip_suffix(end)) {
+            let name = without_kind(name).0;
+            ways.push(format!("show me what's in my {name} folder"));
+        }
+    }
+    ways
+}
+
+/// "The folder Trips" is Trips, and has to be a folder.
+pub(super) fn without_kind(said: &str) -> (&str, Option<find::Kind>) {
+    let mut said = said.trim();
+    for start in ["the ", "my ", "that ", "our "] {
+        said = strip(said, start);
+    }
+    for (word, kind) in [
+        ("folder ", Some(find::Kind::Folder)),
+        ("directory ", Some(find::Kind::Folder)),
+        ("file ", None),
+        ("document ", None),
+    ] {
+        let rest = strip(said, word);
+        if rest.len() < said.len() {
+            let rest = strip(strip(rest, "called "), "named ");
+            return (rest, kind);
+        }
+    }
+    let low = said.to_lowercase();
+    for end in [" folder", " directory"] {
+        if low.ends_with(end) {
+            return (&said[..said.len() - end.len()], Some(find::Kind::Folder));
+        }
+    }
+    (said, None)
+}
+
+fn strip<'a>(text: &'a str, start: &str) -> &'a str {
+    match text.get(..start.len()) {
+        Some(head) if head.eq_ignore_ascii_case(start) && text.len() > start.len() => {
+            text[start.len()..].trim_start()
+        }
+        _ => text,
+    }
+}
+
+/// What a request was about: "open taxes" was about taxes.
+fn target(text: &str) -> Option<String> {
+    let name = match built_in(text) {
+        Some(Intent::Open(target) | Intent::ToWindow(target) | Intent::ReadFolder(target)) => {
+            target
+        }
+        Some(Intent::Files(FileChange::List(target))) => target,
+        Some(Intent::Files(FileChange::Trash { what, .. })) => what,
+        Some(Intent::Files(FileChange::MakeFolder { name, .. })) => name,
+        Some(Intent::FindFiles(request)) => request.words.join(" "),
+        Some(_) => return None,
+        None => match whereis::asked(text) {
+            Some((name, _)) => name,
+            None => {
+                let ways = other_ways(text);
+                return ways
+                    .iter()
+                    .find(|way| built_in(way).is_some())
+                    .and_then(|way| target(way));
+            }
+        },
+    };
+    let name = without_kind(&name).0.to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+/// The last request with the correction in it, as one whole request.
+fn put_right(last: &str, meant: &str) -> Option<String> {
+    let (bare, _) = without_kind(meant);
+    let words = meant.split_whitespace().count();
+    if might_be_an_order(meant) || (words > 2 && is_built_in(meant)) {
+        return Some(meant.to_string());
+    }
+    let old = target(last)?;
+    let kind = bare.trim().to_lowercase();
+    match kind.as_str() {
+        "folder" | "directory" => return Some(format!("open the {old} folder")),
+        "app" | "program" | "application" => return Some(format!("open the {old} app")),
+        "file" | "document" => return Some(format!("open the {old} file")),
+        "website" | "site" | "page" => return Some(format!("open {old}.com")),
+        "setting" | "settings" => return Some(format!("open {old} settings")),
+        _ => {}
+    }
+    // The same request about something else.
+    let at = last.to_lowercase().rfind(&old.to_lowercase())?;
+    let (head, tail) = (last.get(..at)?, last.get(at + old.len()..)?);
+    let head = match meant.to_lowercase().starts_with("the ") || meant.starts_with("my ") {
+        true => {
+            let head = head.trim_end();
+            head.strip_suffix(" the")
+                .or_else(|| head.strip_suffix(" my"))
+                .unwrap_or(head)
+                .to_string()
+                + " "
+        }
+        false => head.to_string(),
+    };
+    Some(format!("{head}{meant}{tail}"))
+}
+
+/// Something that is worth learning a word for. Making and deleting happen
+/// once, with a name that was only right that time.
+fn worth_keeping(last: &str) -> bool {
+    last.split_whitespace().count() <= 12
+        && !matches!(
+            built_in(last),
+            Some(
+                Intent::Files(
+                    FileChange::Trash { .. }
+                        | FileChange::Move { .. }
+                        | FileChange::Copy { .. }
+                        | FileChange::MakeFolder { .. }
+                ) | Intent::Command(_)
+                    | Intent::Several(_)
+            )
+        )
+}
+
+impl Assistant {
+    /// Nothing I know fits these words, so try what people say for the same.
+    pub(super) fn as_other_words(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        let way = other_ways(text)
+            .into_iter()
+            .find(|way| self.would_find(way))?;
+        let reply = self.first_answer(session, &way, progress);
+        (!reply.missed).then_some(reply)
+    }
+
+    /// A request that I know, about something that is there. Without that, a
+    /// guess would open something nobody asked for.
+    fn would_find(&self, way: &str) -> bool {
+        let Some(intent) = built_in(way) else {
+            return is_built_in(way);
+        };
+        let there = |name: &str| {
+            let (name, kind) = without_kind(name);
+            let called = |hit: &find::Hit| {
+                let path = &hit.path;
+                [path.file_name(), path.file_stem()]
+                    .into_iter()
+                    .flatten()
+                    .any(|own| own.to_string_lossy().eq_ignore_ascii_case(name))
+            };
+            names::folder_named(name).is_some()
+                || self.hits_for(name).iter().any(called)
+                || kind.is_none() && matches!(self.app_called(name), Found::One(_))
+        };
+        match intent {
+            Intent::Open(target) => there(&target),
+            Intent::Files(FileChange::List(folder)) => self.folder(&folder).is_some(),
+            Intent::Files(FileChange::Trash { what, .. }) => there(&what),
+            _ => true,
+        }
+    }
+
+    fn app_called(&self, name: &str) -> Found {
+        apps::find(&(self.parts.apps)(), name)
+    }
+
+    fn hits_for(&self, name: &str) -> Vec<find::Hit> {
+        let query = Query {
+            words: name.split_whitespace().map(str::to_string).collect(),
+            ..Query::default()
+        };
+        find::search(&self.parts.home, &query, 5)
+    }
+
+    pub(super) fn put_it_right(
+        &mut self,
+        session: &mut Session,
+        what: Correction,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        let before = match what {
+            Correction::DontKeep => {
+                return Some(match self.learned.forget_meaning(&self.parts.memory) {
+                    Ok(Some(said)) => {
+                        Reply::say(format!("Okay. \"{said}\" means what it says again."))
+                    }
+                    Ok(None) => Reply::say("There's nothing like that to forget."),
+                    Err(e) => Reply::sorry(format!("I couldn't forget that: {e}.")),
+                })
+            }
+            _ => self.before.clone()?,
+        };
+        let Correction::Meant(meant) = what else {
+            return Some(self.which_then(session, &before));
+        };
+        let whole = put_right(&before.text, &meant)
+            .or_else(|| self.put_right_by_model(&before.text, &meant));
+        let Some(whole) = whole else {
+            session.pending = Some(Pending::Meant(before.text));
+            return Some(Reply::ask_back(
+                "I'm not following yet. Can you say the whole thing in other words?",
+            ));
+        };
+        Some(self.do_what_was_meant(session, &before, &whole, true, progress))
+    }
+
+    /// Take back what was wrong, do what was meant, and learn it.
+    pub(super) fn do_what_was_meant(
+        &mut self,
+        session: &mut Session,
+        before: &Before,
+        whole: &str,
+        surely: bool,
+        progress: OnProgress,
+    ) -> Reply {
+        let undone = before.changed && self.do_put_back(1, None).ok;
+        let mut reply = self.answer(session, whole, progress);
+        if undone {
+            reply.text = format!("I took the first one back. {}", reply.text);
+        }
+        // Asked "what did you mean?", people also move on to something else.
+        let about_it = surely
+            || before.missed
+            || target(&before.text)
+                .is_some_and(|name| whole.to_lowercase().contains(&name.to_lowercase()));
+        let learns = about_it
+            && reply.ok
+            && !reply.missed
+            && !reply.asks
+            && !self.is_private()
+            && worth_keeping(&before.text)
+            && worth_keeping(whole);
+        if learns {
+            let lesson = Lesson::Wants {
+                said: before.text.clone(),
+                meant: whole.to_string(),
+            };
+            match self.learned.add(lesson, false, &self.parts.memory) {
+                Ok(_) => {
+                    reply.text.push_str(&format!(
+                        " From now on, \"{}\" means that.",
+                        before.text.trim_end_matches(['.', '!', '?'])
+                    ));
+                    reply = reply.choice("Don't remember that", "forget that meaning");
+                }
+                Err(e) => self.log("WARN", &format!("a meaning wasn't kept: {e}")),
+            }
+        }
+        reply
+    }
+
+    /// "Not that." Offer what else has that name.
+    fn which_then(&mut self, session: &mut Session, before: &Before) -> Reply {
+        let mut reply = Reply::ask_back("Which one, then? Or say it in other words.");
+        if let Some(name) = target(&before.text) {
+            if let Found::Several(all) = self.app_called(&name) {
+                for app in all.into_iter().take(3) {
+                    let say = format!("open {}", app.name);
+                    reply = reply.choice(app.name, say);
+                }
+            }
+            for hit in self.hits_for(&name).into_iter().take(4) {
+                let path = paths::friendly(&hit.path);
+                reply = reply.choice(path.clone(), format!("open {path}"));
+            }
+        }
+        if reply.choices.is_empty() {
+            reply.text =
+                "What did you mean, then? Say it in other words, and I'll remember it.".into();
+        }
+        session.pending = Some(Pending::Meant(before.text.clone()));
+        reply
+    }
+
+    /// For corrections that need an understanding of the language.
+    fn put_right_by_model(&mut self, last: &str, meant: &str) -> Option<String> {
+        use super::brain::{json_in, Question, Task};
+        use crate::core::ai_router::LlmChatMessage;
+        let question = Question {
+            task: Task::Understand,
+            messages: vec![
+                LlmChatMessage::new(
+                    "system",
+                    "Someone asked their computer for something, and it got it wrong. They say \
+                     what they meant. Write the request again as one short sentence that says \
+                     what they want, in their words. Add nothing they didn't say. Answer with \
+                     JSON only.",
+                ),
+                LlmChatMessage::new(
+                    "user",
+                    format!("They said: {last}\nThen they said: I meant {meant}"),
+                ),
+            ],
+            schema: Some(serde_json::json!({
+                "type": "object",
+                "properties": { "request": { "type": "string" } },
+                "required": ["request"]
+            })),
+            max_tokens: Some(80),
+            ..Question::default()
+        };
+        let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
+        let whole = json_in(&answer.text)["request"]
+            .as_str()?
+            .trim()
+            .to_string();
+        let sensible = !whole.is_empty()
+            && whole.split_whitespace().count() <= 25
+            && !whole.eq_ignore_ascii_case(last);
+        sensible.then_some(whole)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corrections_are_understood() {
+        let meant = |text: &str| Some(Correction::Meant(text.into()));
+        for (said, understood) in [
+            ("I meant the folder", meant("the folder")),
+            ("no, I meant Trips", meant("Trips")),
+            (
+                "no i meant to open the terminal",
+                meant("open the terminal"),
+            ),
+            ("No, the folder.", meant("the folder")),
+            ("Not that", Some(Correction::NotThat)),
+            ("no, the other one", Some(Correction::NotThat)),
+            ("that's not what I meant", Some(Correction::NotThat)),
+            ("do you know what i meant", None),
+            ("no", None),
+            ("no, the meeting is at five and I have to leave", None),
+            ("I mean it", None),
+            ("i meant well", None),
+        ] {
+            assert_eq!(correction(said), understood, "{said}");
+        }
+    }
+
+    #[test]
+    fn the_last_request_is_put_right() {
+        for (last, meant, whole) in [
+            ("open taxes", "the folder", "open the taxes folder"),
+            ("open taxs", "taxes", "open taxes"),
+            ("where is the lease", "taxes", "where is the taxes"),
+            ("bring up photos", "the app", "open the photos app"),
+            (
+                "make a folder called Trps",
+                "Trips",
+                "make a folder called Trips",
+            ),
+            ("open the mail", "open thunderbird", "open thunderbird"),
+        ] {
+            assert_eq!(
+                put_right(last, meant).as_deref(),
+                Some(whole),
+                "{last}, {meant}"
+            );
+        }
+        assert_eq!(put_right("tell me a joke", "a longer one"), None);
+    }
+
+    #[test]
+    fn other_words_for_the_same_are_tried() {
+        for (said, way) in [
+            ("bring up my downloads", "open my downloads"),
+            (
+                "build me a folder called Trips",
+                "make a folder called Trips",
+            ),
+            ("get rid of the folder Cars", "delete the folder Cars"),
+            ("what's in finance", "show me what's in my finance folder"),
+        ] {
+            assert!(
+                other_ways(said).contains(&way.to_string()),
+                "{said}: {:?}",
+                other_ways(said)
+            );
+        }
+        // Something that is there isn't made, and a new thing isn't opened.
+        assert!(other_ways("i want a poem")
+            .iter()
+            .all(|w| w.starts_with("make")));
+        assert!(other_ways("i need Firefox").is_empty());
+    }
+
+    #[test]
+    fn the_kind_is_taken_off_a_name() {
+        assert_eq!(without_kind("the folder Cars").0, "Cars");
+        assert_eq!(without_kind("folder called Old Cars").0, "Old Cars");
+        assert_eq!(without_kind("my finance folder").0, "finance");
+        assert_eq!(without_kind("cars").0, "cars");
+    }
+}

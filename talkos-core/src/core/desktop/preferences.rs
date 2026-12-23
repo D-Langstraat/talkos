@@ -574,6 +574,48 @@ pub fn named(words: &[String]) -> Option<String> {
         .map(|s| s.name.to_string())
 }
 
+/// Whether the setting that these words name is only on or off.
+pub fn is_a_switch(words: &[String]) -> Option<bool> {
+    let name = named(words)?;
+    let setting = SETTINGS.iter().find(|s| s.name == name)?;
+    Some(matches!(setting.kind, Kind::Switch(..)))
+}
+
+/// How a setting is now, in words, and the change people want most, as a
+/// label and what to say for it.
+pub fn now(
+    name: &str,
+    read: impl Fn(&Place) -> Option<String>,
+) -> Option<(String, Option<(String, String)>)> {
+    let setting = SETTINGS.iter().find(|s| s.name == name)?;
+    let value = setting.places.iter().find_map(|(schema, key)| {
+        read(&Place::Setting {
+            schema: schema.to_string(),
+            key: key.to_string(),
+        })
+    })?;
+    let words = setting.kind.in_words(&value);
+    let called = setting.said[0];
+    let change = match &setting.kind {
+        Kind::Switch(..) if words == "on" => {
+            Some(("Turn it off".to_string(), format!("turn {called} off")))
+        }
+        Kind::Switch(..) => Some(("Turn it on".to_string(), format!("turn {called} on"))),
+        Kind::Percent(..) | Kind::Sizes(_) => {
+            Some(("Bigger".to_string(), format!("make the {called} bigger")))
+        }
+        Kind::Speed => Some(("Faster".to_string(), format!("make the {called} faster"))),
+        Kind::Choice(_) | Kind::Minutes => None,
+    };
+    let mut says = match &setting.kind {
+        Kind::Switch(..) => format!("{name} is {words}."),
+        _ => format!("the {name} is {words}."),
+    };
+    let first = says.remove(0).to_uppercase().to_string();
+    says.insert_str(0, &first);
+    Some((says, change))
+}
+
 /// What a change between dark and light is called.
 pub const SHADE: &str = "dark or light style";
 
@@ -673,7 +715,7 @@ fn screen_off_after(words: &[String]) -> Option<u32> {
 }
 
 /// Minutes the way people say them: "2 hours", "an hour and a half".
-fn how_long(minutes: u32) -> String {
+pub fn how_long(minutes: u32) -> String {
     match (minutes / 60, minutes % 60) {
         (0, 1) => "1 minute".into(),
         (0, minutes) => format!("{minutes} minutes"),
