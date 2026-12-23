@@ -27,6 +27,7 @@ use super::speech::{self, Speaker};
 use super::teach;
 use super::understand::{all_of_a_kind, understand};
 use super::voice;
+use super::windows::Move;
 use super::work::Job;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::canon::resolver::CanonResolver;
@@ -132,6 +133,11 @@ pub(super) enum Pending {
     /// Yes: in addition to what is known. No: in its place.
     AnotherOne(Lesson),
     Job(Box<Job>),
+    /// Windows to close, or an app to stop by force.
+    Windows {
+        ids: Vec<u64>,
+        action: Move,
+    },
 }
 
 pub(super) struct Turn {
@@ -414,6 +420,7 @@ impl Assistant {
                 // Not open yet, so opening it is what was meant.
                 None => self.open(session, &said, progress),
             },
+            Intent::Windows(order) => self.order_windows(session, order),
             Intent::BareDesktop(on) => self.bare_desktop(on),
             Intent::PutBack(what) => self.put_back(session, &what),
             Intent::WhatYouChanged => self.what_i_changed(),
@@ -571,6 +578,7 @@ impl Assistant {
             Pending::Nuke => self.nuke(session),
             Pending::Learn(lesson) => self.keep_lesson(lesson, false),
             Pending::AnotherOne(lesson) => self.keep_lesson(lesson, true),
+            Pending::Windows { ids, action } => self.finish_windows(&ids, action),
             Pending::Job(job) => {
                 if job.is_destructive() && answer != Confirmation::Firm {
                     session.pending = Some(Pending::Job(job));
@@ -1130,7 +1138,7 @@ impl Assistant {
             .unwrap_or_else(|| self.parts.home.clone())
     }
 
-    fn run_quietly(&self, command: &str) -> crate::core::exec::runner::Outcome {
+    pub(super) fn run_quietly(&self, command: &str) -> crate::core::exec::runner::Outcome {
         self.parts
             .runner
             .run(command, &self.parts.home, PROBE_TIMEOUT)
@@ -1414,7 +1422,7 @@ impl Assistant {
                 &item.thing,
                 open.iter().find(|window| window.app == item.name),
             ) {
-                self.run_quietly(&show_window(window.id));
+                self.act_on(window.id, "show");
                 continue;
             }
             let command = match &item.thing {
@@ -1482,49 +1490,6 @@ impl Assistant {
     }
 
     // -- windows ------------------------------------------------------------
-
-    /// Open windows, the last used first. Empty when the desktop won't say.
-    fn windows(&self) -> Vec<Window> {
-        if !self.parts.desktop.has_preferences() {
-            return Vec::new();
-        }
-        let outcome = self.run_quietly(&format!("{DESKTOP_CALL}.Windows"));
-        if !outcome.success() {
-            return Vec::new();
-        }
-        read_windows(&outcome.stdout)
-    }
-
-    fn show_windows(&mut self) -> Reply {
-        let open = self.windows();
-        if open.is_empty() {
-            return Reply::say("I see no open windows.");
-        }
-        let mut reply = Reply::say("Which one?");
-        for window in open.iter().take(9) {
-            let label = match window.title.contains(&window.app) {
-                true => shorten(&window.title, 60),
-                false => shorten(&format!("{}: {}", window.app, window.title), 60),
-            };
-            reply = reply.choice(label, format!("show window {}", window.id));
-        }
-        reply
-    }
-
-    fn switch_window(&mut self, said: &str) -> Option<Reply> {
-        let open = self.windows();
-        let lower = said.to_lowercase();
-        let window = open
-            .iter()
-            .find(|w| lower == format!("window {}", w.id))
-            .or_else(|| open.iter().find(|w| w.app.to_lowercase().contains(&lower)))
-            .or_else(|| {
-                open.iter()
-                    .find(|w| w.title.to_lowercase().contains(&lower))
-            })?;
-        let shown = self.run_quietly(&show_window(window.id)).success();
-        shown.then(|| Reply::say(format!("Here's {}.", window.app)).stepping_aside())
-    }
 
     // -- settings ---------------------------------------------------------
 
@@ -3417,58 +3382,6 @@ fn back_again(from: &Path, to: &Path) -> String {
     )
 }
 
-const DESKTOP_CALL: &str = "gdbus call --session --timeout 2 --dest org.talkos.Desktop \
-                            --object-path /org/talkos/Desktop --method org.talkos.Desktop";
-
-#[derive(Debug, Clone, PartialEq)]
-struct Window {
-    id: u64,
-    app: String,
-    title: String,
-}
-
-fn show_window(id: u64) -> String {
-    format!("{DESKTOP_CALL}.Activate {id}")
-}
-
-/// Read `([(uint64 7, 'Files', 'Home'), (9, "it's", 'x')],)`.
-fn read_windows(text: &str) -> Vec<Window> {
-    let mut words: Vec<String> = Vec::new();
-    // The type stands in front of the first number, as in "uint64 7".
-    let text = text.replace("uint64 ", "");
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\'' | '"' => {
-                let mut word = String::from("=");
-                while let Some(next) = chars.next() {
-                    match next {
-                        '\\' => word.extend(chars.next()),
-                        end if end == c => break,
-                        other => word.push(other),
-                    }
-                }
-                words.push(word);
-            }
-            c if c.is_ascii_digit() => match words.last_mut() {
-                Some(number) if number.starts_with('#') => number.push(c),
-                _ => words.push(format!("#{c}")),
-            },
-            _ => {}
-        }
-    }
-    words
-        .chunks_exact(3)
-        .filter_map(|three| {
-            Some(Window {
-                id: three[0].strip_prefix('#')?.parse().ok()?,
-                app: three[1].strip_prefix('=')?.to_string(),
-                title: three[2].strip_prefix('=')?.to_string(),
-            })
-        })
-        .collect()
-}
-
 /// "Firefox, Files and Terminal"
 fn names(items: &[Item]) -> String {
     let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
@@ -3598,19 +3511,4 @@ fn indent(text: &str) -> String {
         .collect::<String>()
         .trim_end()
         .to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_the_windows_the_desktop_lists() {
-        let text = r#"([(uint64 64, 'Files', 'Home'), (9, 'Text Editor', "it's \"x\" (1).txt"), (12, '', '')],)"#;
-        let windows = read_windows(text);
-        assert_eq!(windows.len(), 3);
-        assert_eq!((windows[0].id, windows[0].app.as_str()), (64, "Files"));
-        assert_eq!(windows[1].title, r#"it's "x" (1).txt"#);
-        assert!(read_windows("(@a(tss) [],)").is_empty());
-    }
 }

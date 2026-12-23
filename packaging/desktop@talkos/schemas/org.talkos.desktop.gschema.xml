@@ -7,6 +7,10 @@
     <value nick="bottom-right" value="3"/>
   </enum>
   <schema id="org.talkos.desktop" path="/org/talkos/desktop/">
+    <key name="bare" type="b">
+      <default>false</default>
+      <summary>A bare desktop. The keys below count only then</summary>
+    </key>
     <key name="super-key" type="b">
       <default>true</default>
       <summary>A tap of the Super key opens TalkOS</summary>

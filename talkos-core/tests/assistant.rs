@@ -69,7 +69,7 @@ impl Runner for CarefulRunner {
             return BashRunner.run(command, cwd, timeout);
         }
         self.pretended.lock().unwrap().push(command.to_string());
-        if command.ends_with("org.talkos.Desktop.Windows") {
+        if command.contains("org.talkos.Desktop.Windows") {
             return Outcome {
                 exit_code: Some(0),
                 stdout: self.windows.lock().unwrap().clone(),
@@ -949,13 +949,13 @@ fn time_for_work_opens_everything_at_once() {
 
     s.restart();
     // Firefox is open already, so it only comes forward.
-    *s.runner.windows.lock().unwrap() = "([(uint64 7, 'Firefox', 'News')],)".into();
+    *s.runner.windows.lock().unwrap() = "([(uint64 7, 'Firefox', 'News', '')],)".into();
     let before = s.pretended().len();
     let reply = s.say("time for work");
     assert!(reply.ok && reply.step_aside, "{reply:?}");
     let ran = s.pretended()[before..].join("\n");
     assert!(
-        ran.contains("Activate 7") && !ran.contains("firefox.desktop"),
+        ran.contains(" 7 show") && !ran.contains("firefox.desktop"),
         "{ran}"
     );
     assert!(ran.contains("code_code.desktop") && ran.contains("Documents/budget"));
@@ -983,16 +983,56 @@ fn time_for_work_opens_everything_at_once() {
 fn finds_and_switches_to_open_windows() {
     let mut s = setup(&[]);
     *s.runner.windows.lock().unwrap() =
-        "([(uint64 7, 'Firefox', 'News'), (9, 'Files', 'Downloads')],)".into();
+        "([(uint64 7, 'Firefox', 'News', ''), (9, 'Files', 'Downloads', '')],)".into();
     let reply = s.say("show my open windows");
     assert_eq!(reply.choices.len(), 2);
     let reply = s.say("2");
     assert_eq!(reply.text, "Here's Files.");
-    assert!(s.pretended().last().unwrap().ends_with("Activate 9"));
+    assert!(s.pretended().last().unwrap().ends_with(" 9 show"));
     s.say("switch to firefox");
-    assert!(s.pretended().last().unwrap().ends_with("Activate 7"));
+    assert!(s.pretended().last().unwrap().ends_with(" 7 show"));
     // Not open: opening it is what was meant.
     assert_eq!(s.say("switch to spotify").text, "Opening Spotify.");
+}
+
+#[test]
+fn moves_and_closes_windows_and_says_what_came_of_it() {
+    let mut s = setup(&[]);
+    *s.runner.windows.lock().unwrap() = "([(uint64 7, 'Firefox', 'News', ''), (9, 'Files', \
+                                         'Downloads', ''), (11, 'Files', 'Music', 'hidden')],)"
+        .into();
+    let asked = |s: &Setup, from: usize| -> Vec<String> {
+        s.pretended()[from..]
+            .iter()
+            .filter_map(|c| c.split("\"$key\" ").nth(1).map(str::to_string))
+            .collect()
+    };
+    let from = s.pretended().len();
+    let reply = s.say("minimize everything");
+    assert_eq!(asked(&s, from), ["7 minimize", "9 minimize"]);
+    assert_eq!(reply.choices[0].say, "undo that");
+    let from = s.pretended().len();
+    s.say("undo that");
+    assert_eq!(asked(&s, from), ["9 show", "7 show"]);
+
+    // Everyday names work, and an app that stays open is worth a word.
+    let from = s.pretended().len();
+    let reply = s.say("close the browser");
+    assert_eq!(asked(&s, from)[0], "7 close");
+    assert!(reply.text.contains("unsaved work"), "{}", reply.text);
+
+    // More than one: ask which, or show them all first.
+    let from = s.pretended().len();
+    let reply = s.say("close files");
+    assert_eq!(reply.choices.len(), 3);
+    let reply = s.say("close everything but firefox");
+    assert!(reply.asks && reply.details.unwrap().contains("Music"));
+    let reply = s.say("force quit firefox");
+    assert!(reply.asks && reply.text.contains("is lost"));
+    s.say("no");
+    assert!(asked(&s, from).is_empty());
+
+    assert!(s.say("close spotify").text.contains("no open window"));
 }
 
 #[test]

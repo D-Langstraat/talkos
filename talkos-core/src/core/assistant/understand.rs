@@ -16,6 +16,7 @@ use std::time::Duration;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What};
 use super::learned::Lesson;
 use super::recipes::recipe;
+use super::windows::{Move, Order, Which};
 use crate::core::desktop::preferences;
 use crate::core::desktop::{Level, PowerAction, SystemAction};
 use crate::core::exec::consent::Asking;
@@ -62,6 +63,7 @@ fn one(said: &Said) -> Option<Intent> {
         .or_else(|| explain(said))
         .or_else(|| failure(said))
         .or_else(|| chats(said))
+        .or_else(|| windows(said))
         .or_else(|| power(said))
         .or_else(|| switches(said))
         .or_else(|| preference(said))
@@ -702,6 +704,79 @@ fn failure(said: &Said) -> Option<Intent> {
         && said.has_any(&["fail", "failed", "error", "wrong", "broke", "break"])
         && said.has_any(&["last", "my", "that", "the", "previous"]);
     (said.is_any(&why) || last).then_some(Intent::ExplainFailure)
+}
+
+/// Windows that are open: minimize, maximize, close, side by side.
+fn windows(said: &Said) -> Option<Intent> {
+    let order = |action, which| Some(Intent::Windows(Order::Do(action, which)));
+    if said.is_any(&[
+        "show the desktop",
+        "show my desktop",
+        "show desktop",
+        "clear the screen of windows",
+        "hide all windows",
+        "hide everything",
+    ]) {
+        return order(Move::Minimize, Which::All);
+    }
+    if said.ends("side") && said.has_phrase("side by side") {
+        let both = said.after_any(&["put", "show", "open", "place", "tile"])?;
+        let (left, right) = both.split_at_any(&["and", "next to", "with"])?;
+        let right = match right.position("side by side") {
+            Some((at, _)) => right.slice(0, at),
+            None => right,
+        };
+        return Some(Intent::Windows(Order::SideBySide(
+            left.window_name(),
+            right.window_name(),
+        )));
+    }
+    for (side, action) in [("left", Move::Left), ("right", Move::Right)] {
+        let ending = [
+            format!("to the {side}"),
+            format!("on the {side}"),
+            format!("on the {side} side"),
+            format!("to the {side} side"),
+        ];
+        let what = said.after_any(&["put", "move", "tile", "snap", "place"]);
+        let split = what.and_then(|w| {
+            ending
+                .iter()
+                .find_map(|e| w.position(e).filter(|(_, to)| *to == w.low.len()))
+                .map(|(at, _)| w.slice(0, at))
+        });
+        if let Some(what) = split.filter(|w| {
+            // Parts of the desktop are settings, not windows.
+            let part = [
+                "dock", "taskbar", "clock", "panel", "bar", "buttons", "icons",
+            ];
+            !w.is_empty() && !w.names_files() && !w.has_any(&part)
+        }) {
+            return order(action, what.which_window());
+        }
+    }
+    let force = ["force quit", "force close", "force stop", "kill the app"];
+    if let Some(what) = said.after_any(&force).filter(|w| !w.is_empty()) {
+        return order(Move::Force, what.which_window());
+    }
+    let verbs: &[(&[&str], Move)] = &[
+        (&["minimize", "minimise", "tuck away"], Move::Minimize),
+        (
+            &["maximize", "maximise", "full screen", "fullscreen"],
+            Move::Maximize,
+        ),
+        (&["close", "quit", "exit"], Move::Close),
+    ];
+    let (what, action) = verbs
+        .iter()
+        .find_map(|(words, action)| Some((said.after_any(words)?, *action)))?;
+    // "close the ticket about payments" is about something else.
+    let long = what.low.len() > 6 && !what.has_any(&["except", "but"]);
+    let files = what.names_files() && !what.is_any(&["files", "the files app", "files window"]);
+    if long || files || what.has_any(&["chat", "conversation", "port", "account"]) {
+        return None;
+    }
+    order(action, what.which_window())
 }
 
 fn chats(said: &Said) -> Option<Intent> {
@@ -1989,6 +2064,58 @@ impl Said {
         None
     }
 
+    /// "the Firefox window" is "Firefox".
+    fn window_name(&self) -> String {
+        let name = self.without_article();
+        let small = ["window", "windows", "app", "program"];
+        let end = name.low.len();
+        let keep = match name.low.last() {
+            Some(last) if end > 1 && small.contains(&last.as_str()) => end - 1,
+            _ => end,
+        };
+        name.slice(0, keep).text()
+    }
+
+    fn which_window(&self) -> Which {
+        const ALL: &[&str] = &[
+            "everything",
+            "all",
+            "all windows",
+            "all the windows",
+            "all my windows",
+            "all apps",
+            "all my apps",
+            "all of them",
+            "every window",
+        ];
+        if let Some((all, but)) = self.split_at_any(&["except for", "except", "but"]) {
+            if all.is_any(ALL) {
+                return Which::AllBut(but.window_name());
+            }
+        }
+        if self.is_any(ALL) {
+            return Which::All;
+        }
+        let this = [
+            "",
+            "it",
+            "this",
+            "that",
+            "window",
+            "the window",
+            "this window",
+            "that window",
+        ];
+        if self.is_empty() || self.is_any(&this) {
+            return Which::This;
+        }
+        // "window 12" is how a list of windows is answered.
+        if self.low.len() == 2 && self.low[0] == "window" {
+            return Which::Named(self.low.join(" "));
+        }
+        Which::Named(self.window_name())
+    }
+
     /// "a month", "2 weeks", "90 days"
     fn days(&self) -> Option<u64> {
         let [count, unit, ..] = self.low.as_slice() else {
@@ -2528,6 +2655,48 @@ mod tests {
         );
         assert_eq!(u("explain gravity"), None);
         assert_eq!(u("tell me about rust"), None);
+    }
+
+    #[test]
+    fn windows_by_name() {
+        let order = |action, which| Some(Intent::Windows(Order::Do(action, which)));
+        let named = |name: &str| Which::Named(name.to_string());
+        for (text, wanted) in [
+            ("minimize firefox", order(Move::Minimize, named("firefox"))),
+            ("minimize everything", order(Move::Minimize, Which::All)),
+            (
+                "close the calculator",
+                order(Move::Close, named("calculator")),
+            ),
+            ("please close this window", order(Move::Close, Which::This)),
+            ("close window 12", order(Move::Close, named("window 12"))),
+            (
+                "close everything but Firefox",
+                order(Move::Close, Which::AllBut("Firefox".into())),
+            ),
+            ("maximize it", order(Move::Maximize, Which::This)),
+            (
+                "put the browser on the left",
+                order(Move::Left, named("browser")),
+            ),
+            (
+                "force quit the text editor",
+                order(Move::Force, named("text editor")),
+            ),
+            (
+                "put files and firefox side by side",
+                Some(Intent::Windows(Order::SideBySide(
+                    "files".into(),
+                    "firefox".into(),
+                ))),
+            ),
+        ] {
+            assert_eq!(understand(text), wanted, "{text}");
+        }
+        assert!(!matches!(
+            understand("move notes.txt to documents"),
+            Some(Intent::Windows(_))
+        ));
     }
 
     #[test]

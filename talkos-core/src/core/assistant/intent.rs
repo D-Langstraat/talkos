@@ -5,6 +5,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::learned::Lesson;
+use super::windows::Order;
 use crate::core::desktop::preferences::{self, Ask};
 use crate::core::desktop::{Level, PowerAction, SystemAction};
 use crate::core::exec::consent::Asking;
@@ -29,6 +30,8 @@ pub enum Intent {
     ShowWindows,
     /// Bring an open window to the front.
     ToWindow(String),
+    /// "Minimize everything", "close Firefox", "put Files and Notes side by side"
+    Windows(Order),
     /// Nothing on the screen but a clock, or the usual desktop.
     BareDesktop(bool),
     /// Settings back to how they were.

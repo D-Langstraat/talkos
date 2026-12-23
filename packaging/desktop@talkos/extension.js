@@ -1,14 +1,16 @@
-// The TalkOS desktop: a bare screen, a small clock, and the Super key.
+// The TalkOS desktop: window control by asking and, when wanted, a bare
+// screen with a small clock where the Super key opens TalkOS.
 //
-// GNOME gives a tap of Super to its own overview, and no setting can hand it
-// to a program, so this small extension does. Everything it changes is put back
-// in disable(). If TalkOS doesn't open, the usual overview does, so Super
-// never does nothing.
+// GNOME lets no program move another's windows, and gives a tap of Super to
+// its own overview, so this small extension does both. Everything it changes
+// is put back in disable(). If TalkOS doesn't open, the usual overview does,
+// so Super never does nothing.
 
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GnomeDesktop from 'gi://GnomeDesktop';
 import GObject from 'gi://GObject';
+import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
@@ -17,16 +19,27 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const PROGRAM = '/usr/bin/talkos-overlay';
 
-// Open windows, for "switch to the browser". Titles go no further than the
-// TalkOS service on this computer.
+// Open windows, for "switch to the browser" and "close the calculator". There
+// is a fixed list of things to do with one, and no way to run anything else.
+// Every call needs the key from a file that only this user can read, which
+// keeps apps in a sandbox out.
 const INTERFACE = `
 <node>
   <interface name="org.talkos.Desktop">
-    <method name="Windows"><arg type="a(tss)" direction="out"/></method>
-    <method name="Activate"><arg type="t" direction="in"/><arg type="b" direction="out"/></method>
-    <method name="Close"><arg type="t" direction="in"/><arg type="b" direction="out"/></method>
+    <method name="Windows">
+      <arg type="s" name="key" direction="in"/>
+      <arg type="a(tsss)" name="windows" direction="out"/>
+    </method>
+    <method name="Act">
+      <arg type="s" name="key" direction="in"/>
+      <arg type="t" name="window" direction="in"/>
+      <arg type="s" name="action" direction="in"/>
+      <arg type="b" name="done" direction="out"/>
+    </method>
   </interface>
 </node>`;
+
+const KEY_FILE = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'talkos-desktop-key']);
 
 export default class TalkosDesktop extends Extension {
     enable() {
@@ -52,7 +65,15 @@ export default class TalkosDesktop extends Extension {
         if (this._name)
             Gio.bus_unown_name(this._name);
         this._name = 0;
+        GLib.unlink(KEY_FILE);
+        this._key = null;
+        this._places = null;
         this._settings = null;
+    }
+
+    // The screen and the Super key are left alone unless it is a bare desktop.
+    _wants(key) {
+        return this._settings.get_boolean('bare') && this._settings.get_boolean(key);
     }
 
     // -- the Super key ----------------------------------------------------
@@ -62,8 +83,10 @@ export default class TalkosDesktop extends Extension {
             if (this._superIsOurs)
                 this._openTalkos();
         }, this);
-        const apply = () => this._super(this._settings.get_boolean('super-key'));
-        this._settings.connectObject('changed::super-key', apply, this);
+        const apply = () => this._super(this._wants('super-key'));
+        this._settings.connectObject(
+            'changed::super-key', apply,
+            'changed::bare', apply, this);
         apply();
     }
 
@@ -111,7 +134,7 @@ export default class TalkosDesktop extends Extension {
     // -- the screen -------------------------------------------------------
 
     _startWithoutOverview() {
-        if (!Main.layoutManager._startingUp)
+        if (!Main.layoutManager._startingUp || !this._settings.get_boolean('bare'))
             return;
         const had = Main.sessionMode.hasOverview;
         Main.sessionMode.hasOverview = false;
@@ -123,14 +146,15 @@ export default class TalkosDesktop extends Extension {
 
     _bareScreen() {
         const apply = () => {
-            const hidden = this._settings.get_boolean('hide-top-bar');
+            const hidden = this._wants('hide-top-bar');
             // The overview is the way back to the usual desktop, so it has
             // the bar with everything on it.
             this._topBar(!hidden || Main.overview.visible);
-            this._cornerClock(this._settings.get_boolean('show-clock') && hidden &&
+            this._cornerClock(this._wants('show-clock') && hidden &&
                 !Main.overview.visible);
         };
         this._settings.connectObject(
+            'changed::bare', apply,
             'changed::hide-top-bar', apply,
             'changed::show-clock', apply,
             'changed::clock-corner', () => this._placeClock(), this);
@@ -184,6 +208,11 @@ export default class TalkosDesktop extends Extension {
     // -- open windows -----------------------------------------------------
 
     _offerWindows() {
+        this._key = GLib.uuid_string_random();
+        // Made with the right permissions from the start.
+        GLib.file_set_contents_full(KEY_FILE, this._key,
+            GLib.FileSetContentsFlags.CONSISTENT, 0o600);
+        this._places = new Map();
         this._bus = Gio.DBusExportedObject.wrapJSObject(INTERFACE, this);
         this._bus.export(Gio.DBus.session, '/org/talkos/Desktop');
         this._name = Gio.bus_own_name(Gio.BusType.SESSION, 'org.talkos.Desktop',
@@ -192,29 +221,111 @@ export default class TalkosDesktop extends Extension {
 
     _windows() {
         return global.display.list_all_windows()
-            .filter(window => !window.is_skip_taskbar())
+            .filter(window => !window.is_skip_taskbar() &&
+                window.get_wm_class() !== 'talkos-overlay')
             .sort((a, b) => b.get_user_time() - a.get_user_time());
     }
 
-    Windows() {
+    _check(key) {
+        if (key !== this._key)
+            throw new Error('This is for TalkOS only.');
+    }
+
+    // Number, app, title, and "hidden" or "".
+    Windows(key) {
+        this._check(key);
         const tracker = Shell.WindowTracker.get_default();
         return this._windows().map(window => [
             window.get_id(),
             tracker.get_window_app(window)?.get_name() ?? '',
             window.get_title() ?? '',
+            window.minimized ? 'hidden' : '',
         ]);
     }
 
-    Activate(id) {
+    Act(key, id, action) {
+        this._check(key);
         const window = this._windows().find(w => w.get_id() === id);
-        if (window)
+        if (!window)
+            return false;
+        switch (action) {
+        case 'show':
             Main.activateWindow(window);
-        return !!window;
+            return true;
+        case 'minimize':
+            window.minimize();
+            return true;
+        case 'maximize':
+            this._rememberPlace(window);
+            maximize(window);
+            Main.activateWindow(window);
+            return true;
+        case 'left':
+        case 'right':
+            this._rememberPlace(window);
+            halfOf(window, action);
+            return true;
+        case 'back':
+            return this._backInPlace(window);
+        case 'close':
+            // Asks the app, which may ask about unsaved work first.
+            window.delete(global.get_current_time());
+            return true;
+        case 'force':
+            window.kill();
+            return true;
+        default:
+            return false;
+        }
     }
 
-    Close(id) {
-        const window = this._windows().find(w => w.get_id() === id);
-        window?.delete(global.get_current_time());
-        return !!window;
+    _rememberPlace(window) {
+        const {x, y, width, height} = window.get_frame_rect();
+        this._places.set(window.get_id(), {x, y, width, height, full: isMaximized(window)});
     }
+
+    _backInPlace(window) {
+        const was = this._places.get(window.get_id());
+        if (!was)
+            return false;
+        this._places.delete(window.get_id());
+        if (was.full) {
+            maximize(window);
+        } else {
+            unmaximize(window);
+            window.move_resize_frame(true, was.x, was.y, was.width, was.height);
+        }
+        return true;
+    }
+}
+
+// GNOME 49 changed how these are called.
+
+function isMaximized(window) {
+    return window.is_maximized?.() ?? window.get_maximized() === Meta.MaximizeFlags.BOTH;
+}
+
+function maximize(window) {
+    if (window.set_maximize_flags)
+        window.maximize();
+    else
+        window.maximize(Meta.MaximizeFlags.BOTH);
+}
+
+function unmaximize(window) {
+    if (window.set_unmaximize_flags)
+        window.unmaximize();
+    else
+        window.unmaximize(Meta.MaximizeFlags.BOTH);
+}
+
+function halfOf(window, side) {
+    const area = window.get_work_area_current_monitor();
+    const width = Math.floor(area.width / 2);
+    unmaximize(window);
+    if (window.minimized)
+        window.unminimize();
+    Main.activateWindow(window);
+    window.move_resize_frame(true, side === 'left' ? area.x : area.x + area.width - width,
+        area.y, width, area.height);
 }

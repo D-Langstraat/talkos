@@ -5,6 +5,8 @@ use std::collections::btree_map::{BTreeMap, Entry};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use talkos_core::core::assistant::windows;
+
 use talkos_core::core::desktop::gnome::Gnome;
 use talkos_core::core::desktop::Desktop;
 use talkos_core::core::exec::plan::quote;
@@ -108,6 +110,10 @@ impl Setup<'_> {
             ),
             Err(e) => failed.push(format!("~/.bashrc: {e}")),
         }
+        // GNOME finds it at the next login. Not everyone runs GNOME.
+        if self.extension(BARE, true).is_ok() {
+            done.push("from your next login, windows do what you say".to_string());
+        }
         if minimal {
             match self.minimal_look() {
                 Ok(true) => done.push("a bare screen, and the Super key opens TalkOS".to_string()),
@@ -163,13 +169,14 @@ impl Setup<'_> {
         for extra in EXTRAS {
             self.extension(extra, false)?;
         }
+        self.run("gsettings set org.talkos.desktop bare true")?;
         self.extension(BARE, true)?;
         // It answers on the session bus as soon as it runs.
-        let runs = "for i in 1 2 3 4 5 6; do gdbus call --session --timeout 1 \
-                    --dest org.talkos.Desktop --object-path /org/talkos/Desktop \
-                    --method org.talkos.Desktop.Windows >/dev/null 2>&1 && exit 0; \
-                    sleep 0.3; done; exit 1";
-        Ok(self.run(runs).is_ok())
+        let runs = format!(
+            "for i in 1 2 3 4 5 6; do {} >/dev/null 2>&1 && exit 0; sleep 0.3; done; exit 1",
+            windows::list_command()
+        );
+        Ok(self.run(&runs).is_ok())
     }
 
     /// Switch on again what the bare screen switched off, but only what was on.
@@ -209,7 +216,8 @@ impl Setup<'_> {
 
     /// The desktop as it was before the bare screen. The quick key stays.
     pub fn usual_look(&self) -> Result<(), String> {
-        self.extension(BARE, false)?;
+        // It stays on for windows: "close the calculator".
+        let _ = self.run("gsettings reset org.talkos.desktop bare");
         let before: BTreeMap<String, String> = std::fs::read_to_string(before_file())
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
@@ -226,6 +234,7 @@ impl Setup<'_> {
     /// Put the desktop back the way it was.
     pub fn remove(&self) -> Result<(), String> {
         let _ = self.run("systemctl --user disable --now talkosd");
+        let _ = self.run("gsettings reset org.talkos.desktop bare");
         self.extension(BARE, false)?;
         remove_shell_hook(&paths::home_dir().join(".bashrc")).map_err(|e| e.to_string())?;
         for command in Gnome.remove_hotkey_commands() {
@@ -374,7 +383,7 @@ mod tests {
         );
         let setup = Setup { runner: &runner };
         let (done, failed) = setup.install(&Settings::default(), true);
-        assert_eq!(done.len(), 4);
+        assert_eq!(done.len(), 5);
         assert!(failed.is_empty());
         setup.install(&Settings::default(), true);
         setup.remove().unwrap();

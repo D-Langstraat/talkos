@@ -79,6 +79,7 @@ pub fn installed() -> Vec<App> {
     folders.extend(shared.split(':').map(PathBuf::from));
     folders.push("/var/lib/snapd/desktop".into());
     folders.push("/var/lib/flatpak/exports/share".into());
+    folders.push(paths::home_dir().join(".local/share/flatpak/exports/share"));
     read_folders(folders.iter().map(|f| f.join("applications")))
 }
 

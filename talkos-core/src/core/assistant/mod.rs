@@ -18,6 +18,7 @@ pub mod speech;
 pub mod teach;
 pub mod understand;
 pub mod voice;
+pub mod windows;
 mod work;
 
 pub use engine::{Assistant, Parts, Session, Status};
