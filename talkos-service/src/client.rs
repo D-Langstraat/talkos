@@ -17,6 +17,8 @@ pub enum Client {
     Service {
         reader: BufReader<UnixStream>,
         writer: UnixStream,
+        socket: PathBuf,
+        cwd: Option<PathBuf>,
     },
     Own(Box<(Assistant, Session)>),
 }
@@ -35,6 +37,8 @@ impl Client {
         let mut client = Client::Service {
             reader: BufReader::new(stream.try_clone()?),
             writer: stream,
+            socket: socket.to_path_buf(),
+            cwd: cwd.clone(),
         };
         client.send(&ToService::Hello { cwd })?;
         match client.receive()? {
@@ -85,6 +89,8 @@ impl Client {
         Ok(Client::Service {
             reader: BufReader::new(stream.try_clone()?),
             writer: stream,
+            socket: socket.to_path_buf(),
+            cwd: None,
         })
     }
 
@@ -118,7 +124,13 @@ impl Client {
             let reply = assistant.handle(session, text, on_progress);
             return Ok((reply, assistant.status()));
         }
-        self.send(&ToService::Say(text.to_string()))?;
+        let message = ToService::Say(text.to_string());
+        // The service may have been restarted since. What couldn't be sent was
+        // never heard, so saying it again is safe.
+        if self.send(&message).is_err() {
+            self.reconnect()?;
+            self.send(&message)?;
+        }
         let mut now = Status::default();
         loop {
             match self.receive()? {
@@ -128,6 +140,26 @@ impl Client {
                 FromService::Hello { .. } | FromService::Matches(_) => {}
             }
         }
+    }
+
+    /// Wait a few seconds for a service that is on its way back.
+    fn reconnect(&mut self) -> std::io::Result<()> {
+        let Client::Service { socket, cwd, .. } = self else {
+            return Ok(());
+        };
+        let (socket, cwd) = (socket.clone(), cwd.clone());
+        let mut last = std::io::Error::other("not connected");
+        for _ in 0..50 {
+            match Self::connect(&socket, cwd.clone()) {
+                Ok((client, _)) => {
+                    *self = client;
+                    return Ok(());
+                }
+                Err(e) => last = e,
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Err(last)
     }
 
     fn send(&mut self, message: &ToService) -> std::io::Result<()> {

@@ -298,3 +298,15 @@ fn matches_come_while_the_assistant_is_busy() {
     let _ = busy.kill();
     let _ = busy.wait();
 }
+
+#[test]
+fn an_open_window_survives_a_restart_of_the_service() {
+    use talkos_service::client::Client;
+    let mut service = Service::start("http://127.0.0.1:9");
+    let (mut client, _) = Client::connect(&service.socket(), None).unwrap();
+    let mut say = |text: &str| client.say(text, &mut |_| {}).unwrap().0.text;
+    assert_eq!(say("2 + 2"), "4");
+    service.stop();
+    service.run();
+    assert_eq!(say("2 + 3"), "5");
+}
