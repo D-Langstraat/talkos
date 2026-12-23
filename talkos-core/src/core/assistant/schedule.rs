@@ -842,13 +842,21 @@ impl Assistant {
              --object-path /org/freedesktop/Notifications \
              --method org.freedesktop.Notifications.Notify -- TalkOS 0 utilities-terminal Paco {} '[]' \
              \"{{'urgency': <byte {}>}}\" -1",
-            quote(&serde_json::Value::from(text).to_string()),
+            quote(&serde_json::Value::from(with_capital(text)).to_string()),
             if stays { 2 } else { 1 }
         ));
         if !shown.success() {
             self.log("WARN", &format!("no notification: {}", shown.stderr.trim()));
         }
     }
+}
+
+fn with_capital(text: &str) -> String {
+    let mut letters = text.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

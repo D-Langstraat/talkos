@@ -427,6 +427,11 @@ impl Assistant {
         if let (Some(id), Some(Intent::PutBack(PutBack::Last))) = (planned, &intent) {
             return self.cancel_plans(&schedule::Which::Number(id));
         }
+        if intent.is_none() {
+            if let Some(reply) = self.undo_by_name(text) {
+                return reply;
+            }
+        }
         // Something they told me beats a search: "where did I put the spare
         // key". Asking for the chats themselves is another matter.
         if !matches!(intent, Some(Intent::SearchChats(_))) {
@@ -1772,7 +1777,7 @@ impl Assistant {
         self.remember_change(&says, about, Vec::new(), vec![command(!on)])
     }
 
-    fn put_back(&mut self, session: &mut Session, what: &PutBack) -> Reply {
+    pub(super) fn put_back(&mut self, session: &mut Session, what: &PutBack) -> Reply {
         let all = self.parts.undo.all();
         let mut open = all.iter().filter(|change| !change.undone).rev();
         match what {
@@ -1816,6 +1821,33 @@ impl Assistant {
                 self.do_put_back(1, None)
             }
         }
+    }
+
+    /// "Undo the folders": the newest change those words are about.
+    fn undo_by_name(&mut self, text: &str) -> Option<Reply> {
+        let low = text.to_lowercase();
+        let words: Vec<&str> = low
+            .strip_prefix("undo ")?
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() > 2)
+            .filter(|w| {
+                ![
+                    "the", "that", "those", "these", "all", "making", "made", "you", "just", "new",
+                ]
+                .contains(w)
+            })
+            .map(|w| w.trim_end_matches('s'))
+            .collect();
+        if words.is_empty() || words.len() > 6 {
+            return None;
+        }
+        let all = self.parts.undo.all();
+        let meant = all.iter().rev().find(|change| {
+            let about = format!("{} {}", change.about, change.asked).to_lowercase();
+            !change.undone && !change.own_code && words.iter().all(|w| about.contains(w))
+        })?;
+        let about = meant.about.clone();
+        Some(self.do_put_back(1, Some(&about)))
     }
 
     fn do_put_back(&mut self, how_many: usize, about: Option<&str>) -> Reply {
@@ -3298,7 +3330,24 @@ impl Assistant {
             messages,
             ..Question::default()
         };
-        self.finish_answer(session, question, false, false, progress)
+        let reply = self.finish_answer(session, question, false, false, progress);
+        // Talk changes nothing. A model that says it did is wrong every time.
+        if reply.ok && might_be_an_order(text) && says_it_acted(&reply.text) {
+            self.log(
+                "WARN",
+                &format!("not true, not said: {}", shorten(&reply.text, 200)),
+            );
+            return Reply {
+                source: reply.source,
+                took_ms: reply.took_ms,
+                ..Reply::sorry("I can't do that one by myself yet, so nothing has changed.")
+            }
+            .choice(
+                "Show me how",
+                format!("how do I {}", mid_sentence(text.trim())),
+            );
+        }
+        reply
     }
 
     fn finish_answer(
@@ -3469,6 +3518,86 @@ fn is_a_way_out(text: &str) -> bool {
     .contains(&low.as_str())
 }
 
+/// "I've deleted the folder", "Undoing 425 folders."
+fn says_it_acted(answer: &str) -> bool {
+    const ACTS: &[&str] = &[
+        "add",
+        "chang",
+        "clean",
+        "clear",
+        "clos",
+        "copi",
+        "copy",
+        "creat",
+        "delet",
+        "disabl",
+        "download",
+        "empt",
+        "enabl",
+        "install",
+        "launch",
+        "minimiz",
+        "mov",
+        "mut",
+        "open",
+        "put",
+        "remov",
+        "renam",
+        "restart",
+        "restor",
+        "revert",
+        "sav",
+        "schedul",
+        "sent",
+        "send",
+        "set",
+        "shut",
+        "start",
+        "stopp",
+        "switch",
+        "turn",
+        "undo",
+        "undid",
+        "undone",
+        "uninstall",
+        "updat",
+        "wip",
+    ];
+    let low = answer.trim().to_lowercase().replace('\u{2019}', "'");
+    let mut rest = low.as_str();
+    for start in [
+        "done. ", "done, ", "okay, ", "ok, ", "sure, ", "got it. ", "got it, ",
+    ] {
+        rest = rest.strip_prefix(start).unwrap_or(rest);
+    }
+    let first = |text: &str| text.split_whitespace().next().unwrap_or("").to_string();
+    for start in ["i've ", "i have ", "i just ", "i'm ", "i am ", "i "] {
+        if let Some(said) = rest.strip_prefix(start) {
+            let said = ["already ", "just ", "now "]
+                .iter()
+                .fold(said, |said, small| said.strip_prefix(small).unwrap_or(said));
+            let word = first(said);
+            let past = word.ends_with("ed")
+                || ["put", "set", "sent", "undid", "shut"].contains(&word.as_str());
+            let now = word.ends_with("ing") && ["i'm ", "i am "].contains(&start);
+            return (past || now) && ACTS.iter().any(|act| word.starts_with(act));
+        }
+    }
+    // "Undoing the folders", but not "Deleting a branch keeps its commits".
+    let word = first(rest);
+    let sentence = rest.split(['.', '!']).next().unwrap_or(rest);
+    let about_this = sentence.split_whitespace().skip(1).any(|w| {
+        ["the", "your", "it", "them", "that", "all"].contains(&w)
+            || w.starts_with(|c: char| c.is_ascii_digit())
+    });
+    word.ends_with("ing")
+        && ACTS.iter().any(|act| word.starts_with(act))
+        && about_this
+        && sentence.split_whitespace().count() <= 9
+        && !sentence.contains(" is ")
+        && !sentence.contains(" can ")
+}
+
 /// "vlc" from "sudo apt-get install -y vlc".
 fn one_word_after<'c>(command: &'c str, start: &str) -> Option<&'c str> {
     let name = command.strip_prefix(start)?;
@@ -3608,6 +3737,11 @@ fn might_be_an_order(text: &str) -> bool {
         "remove",
         "install",
         "uninstall",
+        "undo",
+        "restore",
+        "empty",
+        "clean",
+        "clear",
         "download",
         "update",
         "connect",

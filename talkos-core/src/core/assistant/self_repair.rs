@@ -21,7 +21,7 @@ use crate::core::paths;
 use crate::core::semantic_search::log_discovery::{discover_logs, LogDiscoveryConfig};
 use crate::core::settings::SelfSettings;
 use crate::core::text::shorten;
-use crate::core::undo::Change;
+use crate::core::undo::{Change, PutBack};
 use crate::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -546,7 +546,8 @@ impl Assistant {
                 session.pending = Some(Pending::UndoSelfChange);
                 Reply::ask(format!("Undo this one? {what}"), "yes")
             }
-            Ok(None) => Reply::say("I haven't changed anything about myself."),
+            // They mean something else I changed.
+            Ok(None) => self.put_back(session, &PutBack::Last),
             Err(e) => Reply::sorry(format!("I can't tell: {e}.")),
         }
     }

@@ -151,11 +151,12 @@ impl Brain {
             };
             match self.ask_local(here, on_text) {
                 Ok((text, model)) => {
+                    let as_is = question.schema.is_some();
                     return Ok(Answer {
-                        text,
+                        text: if as_is { text } else { without_marks(&text) },
                         source: Source::Local(model),
                         took_ms: started.elapsed().as_millis() as u64,
-                    })
+                    });
                 }
                 Err(reason) if self.mode == AiMode::Local => {
                     return Err(NoAnswer::Unavailable(reason))
@@ -176,7 +177,7 @@ impl Brain {
             .send(&cloud, request, &question.personal, agreed, on_text)
         {
             Ok(answer) => Ok(Answer {
-                text: answer.text.trim().to_string(),
+                text: without_marks(answer.text.trim()),
                 source: Source::Cloud(cloud.model().to_string()),
                 took_ms: started.elapsed().as_millis() as u64,
             }),
@@ -269,6 +270,15 @@ impl Brain {
 
 /// The JSON object in an answer. Small models like to wrap it in a code block
 /// or a sentence, whatever they were told.
+/// Small models mark words with ` and ** although nothing here shows those as
+/// anything else. A block of code keeps its marks.
+fn without_marks(text: &str) -> String {
+    if text.contains("```") {
+        return text.to_string();
+    }
+    text.replace("**", "").replace('`', "")
+}
+
 pub fn json_in(text: &str) -> serde_json::Value {
     let object = text
         .find('{')

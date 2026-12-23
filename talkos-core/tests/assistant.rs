@@ -1304,7 +1304,8 @@ fn the_demo_script_works() {
         "{reply:?}"
     );
     assert!(s.say("yes").ok);
-    assert!(s.say("undo").ok);
+    let reply = s.say("undo the folders");
+    assert!(reply.text.contains("425 folders"), "{reply:?}");
 
     s.say("for work i need firefox and calculator");
     assert!(s.say("open my work apps every day at 8").asks);
@@ -1320,4 +1321,26 @@ fn the_demo_script_works() {
     assert!(s.say("nuke everything").asks);
     assert!(s.say("confirm").text.contains("Gone"));
     assert_eq!(s.questions_to_the_model(), 0);
+}
+
+#[test]
+fn a_model_cannot_claim_to_have_done_something() {
+    let chat = r#"{"action":"chat","target":""}"#;
+    for claim in [
+        "Undoing 425 folders in ~/Documents.",
+        "I've deleted the old folder for you.",
+        "Done. I just moved your files.",
+    ] {
+        let mut s = setup(&[chat, claim]);
+        let reply = s.say("clean up the mess from yesterday");
+        assert!(reply.text.contains("nothing has changed"), "{reply:?}");
+    }
+    for fine in [
+        "Moving files is easy once you know mv.",
+        "I can delete it if you tell me which one.",
+        "Deleting a branch keeps its commits for a while.",
+    ] {
+        let mut s = setup(&[chat, fine]);
+        assert_eq!(s.say("clean up the mess from yesterday").text, fine);
+    }
 }

@@ -114,7 +114,11 @@ impl Setup<'_> {
         }
         // GNOME finds it at the next login. Not everyone runs GNOME.
         if self.extension(BARE, true).is_ok() {
-            done.push("from your next login, windows do what you say".to_string());
+            done.push(if self.extension_runs() {
+                "windows do what you say".to_string()
+            } else {
+                "from your next login, windows do what you say".to_string()
+            });
         }
         if minimal {
             match self.minimal_look() {
@@ -173,12 +177,16 @@ impl Setup<'_> {
         }
         self.run("gsettings set org.talkos.desktop bare true")?;
         self.extension(BARE, true)?;
-        // It answers on the session bus as soon as it runs.
-        let runs = format!(
+        Ok(self.extension_runs())
+    }
+
+    /// It answers on the session bus as soon as it runs.
+    fn extension_runs(&self) -> bool {
+        self.run(&format!(
             "for i in 1 2 3 4 5 6; do {} >/dev/null 2>&1 && exit 0; sleep 0.3; done; exit 1",
             windows::list_command()
-        );
-        Ok(self.run(&runs).is_ok())
+        ))
+        .is_ok()
     }
 
     /// Switch on again what the bare screen switched off, but only what was on.
