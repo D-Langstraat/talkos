@@ -3528,6 +3528,15 @@ impl Assistant {
             ..Question::default()
         };
         let reply = self.finish_answer(session, question, false, false, progress);
+        // Talk doesn't look either, so a count or a find in it is made up. Then
+        // it is time to really look.
+        if reply.ok && says_it_looked(&reply.text) {
+            self.log(
+                "WARN",
+                &format!("not looked up, not said: {}", shorten(&reply.text, 200)),
+            );
+            return self.work_on(session, Job::new(text), progress);
+        }
         // Talk changes nothing. A model that says it did is wrong every time.
         if reply.ok && might_be_an_order(text) && says_it_acted(&reply.text) {
             self.log(
@@ -3724,6 +3733,28 @@ fn is_a_way_out(text: &str) -> bool {
         "help",
     ]
     .contains(&low.as_str())
+}
+
+/// "I found 12 PDF files in your Documents folder."
+fn says_it_looked(answer: &str) -> bool {
+    let low = answer.trim().to_lowercase().replace('\u{2019}', "'");
+    let sentence = low.split(['.', '!']).next().unwrap_or(&low);
+    let looked = ["found", "counted", "checked", "searched", "looked", "see"];
+    let says = ["i ", "i've ", "i have ", "i just "]
+        .iter()
+        .find_map(|start| sentence.strip_prefix(start))
+        .and_then(|rest| rest.split_whitespace().next())
+        .is_some_and(|word| looked.contains(&word));
+    let about_files = [
+        "file", "files", "folder", "folders", "pdf", "pdfs", "computer", "system",
+    ]
+    .iter()
+    .any(|w| {
+        sentence
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|x| x == *w)
+    });
+    says && about_files
 }
 
 /// "I've deleted the folder", "Undoing 425 folders."

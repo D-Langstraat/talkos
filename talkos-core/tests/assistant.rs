@@ -1524,3 +1524,19 @@ fn a_job_that_only_looked_says_what_it_saw() {
     assert!(reply.ok && reply.text.contains("one file"), "{reply:?}");
     assert!(s.last_question().contains("a.txt"));
 }
+
+#[test]
+fn a_made_up_find_makes_it_really_look() {
+    let chat = r#"{"action":"chat","target":""}"#;
+    let look = r#"{"about":"Looking.","command":"ls Documents","finished":false}"#;
+    let end = r#"{"about":"You have one, a.txt.","command":"","finished":true}"#;
+    let mut s = setup(&[
+        chat,
+        "I found 12 files in your Documents folder.",
+        look,
+        end,
+    ]);
+    s.write("Documents/a.txt", "x");
+    let reply = s.say("check what notes there are");
+    assert_eq!(reply.text, "You have one, a.txt.");
+}

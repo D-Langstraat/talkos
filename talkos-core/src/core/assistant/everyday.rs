@@ -49,6 +49,7 @@ pub enum Everyday {
     /// Where the network is slow: the signal, the router or what is behind it.
     WhyIsItSlow,
     MostMemory,
+    HowMany(Kind, Option<String>),
     AppsHere,
     IsInstalled(String),
     WebSearch {
@@ -305,6 +306,9 @@ pub fn understand(text: &str) -> Option<Everyday> {
     }
     if let Some(folder) = back_up(&words) {
         return Some(Everyday::BackUp(folder));
+    }
+    if let Some(ask) = how_many(&words) {
+        return Some(ask);
     }
     if slow_network_asked(&said) {
         return Some(Everyday::WhyIsItSlow);
@@ -683,6 +687,43 @@ fn new_ending(words: &[String]) -> Option<Everyday> {
         to: ending(to)?,
         folder: folder.map(|f| f.trim_end_matches(" folder").to_string()),
     })
+}
+
+/// "how many PDFs do I have", "count the photos in downloads"
+fn how_many(words: &[String]) -> Option<Everyday> {
+    let rest = after(words, &["how many", "count how many", "count all", "count"])?;
+    let rest = rest
+        .trim_start_matches("my ")
+        .trim_start_matches("the ")
+        .replace(" do i have", "")
+        .replace(" are there", "")
+        .replace(" i have", "")
+        .replace(" are", "");
+    let (what, folder) = match rest.split_once(" in ") {
+        Some((what, folder)) => (
+            what,
+            Some(
+                folder
+                    .trim_start_matches("my ")
+                    .trim_start_matches("the ")
+                    .trim_end_matches(" folder")
+                    .to_string(),
+            ),
+        ),
+        None => (rest.as_str(), None),
+    };
+    let what = what.trim_end_matches(" files").trim();
+    let kind = match what {
+        "pdf" | "pdfs" => Kind::Pdf,
+        "photos" | "pictures" | "images" => Kind::Picture,
+        "videos" | "movies" => Kind::Video,
+        "songs" | "music" => Kind::Audio,
+        "spreadsheets" => Kind::Spreadsheet,
+        "presentations" => Kind::Presentation,
+        "folders" => Kind::Folder,
+        _ => return None,
+    };
+    (words.first()? != "count" || words.len() > 1).then_some(Everyday::HowMany(kind, folder))
 }
 
 fn slow_network_asked(said: &str) -> bool {
@@ -1450,6 +1491,7 @@ impl Assistant {
                 }
             }
             Everyday::WhyIsItSlow => self.slow_network(progress),
+            Everyday::HowMany(kind, folder) => self.how_many(kind, folder.as_deref()),
             Everyday::MostMemory => self.most_memory(),
             Everyday::AppsHere => self.apps_here(),
             Everyday::IsInstalled(name) => self.is_installed(&name),
@@ -1608,6 +1650,31 @@ impl Assistant {
             set,
             Vec::new(),
         )
+    }
+
+    fn how_many(&mut self, kind: Kind, said: Option<&str>) -> Reply {
+        let folder = match said {
+            Some(said) => match self.folder(said) {
+                Some(folder) => folder,
+                None => return Reply::sorry(format!("I can't find a folder called {said}.")),
+            },
+            None => self.parts.home.clone(),
+        };
+        let query = Query {
+            kind: Some(kind),
+            ..Query::default()
+        };
+        let mut found = find::search(&folder, &query, usize::MAX);
+        let shown = paths::friendly(&folder);
+        if found.is_empty() {
+            return Reply::say(format!("None in {shown}, not counting hidden folders."));
+        }
+        found.sort_by_key(|hit| std::cmp::Reverse(hit.changed));
+        let newest = found.iter().take(5).map(|hit| paths::friendly(&hit.path));
+        let reply = Reply::say(format!("{} in {shown}. The newest ones:", found.len()));
+        newest.fold(reply, |reply, path| {
+            reply.choice(path.clone(), format!("open {path}"))
+        })
     }
 
     fn most_memory(&mut self) -> Reply {
@@ -2451,6 +2518,35 @@ mod tests {
             assert_eq!(understand(said), Some(Everyday::WhyIsItSlow), "{said}");
         }
         for other in ["why is my computer slow", "is slow wifi bad", "slow down"] {
+            assert_eq!(understand(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn counting() {
+        for (said, kind, folder) in [
+            ("count how many pdfs i have", Kind::Pdf, None),
+            (
+                "how many photos are in my downloads?",
+                Kind::Picture,
+                Some("downloads"),
+            ),
+            (
+                "how many folders are there in documents",
+                Kind::Folder,
+                Some("documents"),
+            ),
+        ] {
+            assert_eq!(
+                understand(said),
+                Some(Everyday::HowMany(kind, folder.map(str::to_string))),
+                "{said}"
+            );
+        }
+        for other in [
+            "how many people live in france",
+            "count the words in notes.txt",
+        ] {
             assert_eq!(understand(other), None, "{other}");
         }
     }

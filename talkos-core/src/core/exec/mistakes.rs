@@ -33,6 +33,13 @@ pub fn known_mistake(command: &str) -> Option<String> {
 pub fn known_mistake_unattended(command: &str) -> Option<String> {
     known_mistake(command).or_else(|| {
         let script = lexer::parse(command).ok()?;
+        if let Some(mistake) = script
+            .commands
+            .iter()
+            .find_map(|one| opens_to_everyone(one).or_else(|| needs_no_sudo(one)))
+        {
+            return Some(mistake);
+        }
         script.commands.iter().find_map(|one| {
             let name = plain(one).first().copied()?;
             let (_, instead) = NEEDS_KEYS.iter().find(|(known, _)| *known == name)?;
@@ -41,6 +48,57 @@ pub fn known_mistake_unattended(command: &str) -> Option<String> {
             ))
         })
     })
+}
+
+/// `chmod o+w`: a model mixes up plus and minus, and then anyone may write.
+fn opens_to_everyone(one: &Command) -> Option<String> {
+    let words = plain(one);
+    let at = words.iter().position(|w| *w == "chmod")?;
+    let mode = words[at + 1..].iter().find(|w| {
+        !w.starts_with("--")
+            && w.trim_start_matches('-')
+                .contains(|c: char| !"RcfvHLP".contains(c))
+    })?;
+    let digits = !mode.is_empty() && mode.chars().all(|c| ('0'..='7').contains(&c));
+    let open = if digits {
+        mode.chars()
+            .last()
+            .and_then(|c| c.to_digit(8))
+            .is_some_and(|others| others & 2 != 0)
+    } else {
+        mode.split(',').any(|part| {
+            part.split_once(['+', '=']).is_some_and(|(who, what)| {
+                !who.contains('-') && (who.contains('o') || who.contains('a')) && what.contains('w')
+            })
+        })
+    };
+    open.then(|| {
+        format!(
+            "chmod {mode} lets everyone on this computer change it. Read only is chmod a-w, \
+             and a program you may start is chmod u+x."
+        )
+    })
+}
+
+/// Everything in the home folder belongs to the user already, and with sudo
+/// it would end up belonging to root.
+fn needs_no_sudo(one: &Command) -> Option<String> {
+    if one.words.first()?.text != "sudo" {
+        return None;
+    }
+    let words = plain(one);
+    let name = *words.first()?;
+    let on_files = [
+        "find", "chmod", "mv", "cp", "mkdir", "touch", "ls", "cat", "rmdir", "ln", "tee", "zip",
+        "tar",
+    ];
+    let mut places = words[1..]
+        .iter()
+        .filter(|w| w.starts_with(['/', '~']))
+        .peekable();
+    places.peek()?;
+    (on_files.contains(&name) && places.all(|w| w.starts_with("~/")))
+        .then(|| "Files in the home folder need no sudo. Leave it out.".to_string())
 }
 
 /// `mv *.txt *.md`: Bash fills in the stars first, so mv sees a list of files
@@ -169,6 +227,29 @@ mod tests {
         ] {
             let said = known_mistake(command).expect(command);
             assert!(said.contains("for f in"), "{said}");
+        }
+    }
+
+    #[test]
+    fn nobody_opens_files_to_everyone_by_mistake() {
+        for command in [
+            "chmod o+w ~/notes.txt",
+            "chmod -R 777 ~/Documents",
+            "find ~/Documents -type f -exec chmod a+rw {} +",
+        ] {
+            let said = known_mistake_unattended(command).expect(command);
+            assert!(said.contains("a-w"), "{said}");
+        }
+        assert!(known_mistake_unattended("sudo chmod a-w ~/notes.txt").is_some());
+        for command in [
+            "chmod a-w ~/notes.txt",
+            "find ~/Documents -type f -exec chmod a-w {} +",
+            "chmod 644 a.txt",
+            "chmod u+x run.sh",
+            "chmod +x run.sh",
+            "sudo cp ~/hosts /etc/hosts",
+        ] {
+            assert_eq!(known_mistake_unattended(command), None, "{command}");
         }
     }
 

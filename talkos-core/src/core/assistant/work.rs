@@ -148,7 +148,8 @@ impl Assistant {
                 .trim()
                 .to_string();
             if command.is_empty() || step["finished"].as_bool() == Some(true) {
-                let mut reply = self.wrap_up(&job, &say, true);
+                let found = say.is_empty().then(|| self.what_it_saw(&job)).flatten();
+                let mut reply = self.wrap_up(&job, found.as_deref().unwrap_or(&say), true);
                 reply.source = answer.source;
                 return reply;
             }
