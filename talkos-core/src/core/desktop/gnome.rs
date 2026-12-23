@@ -10,7 +10,7 @@ const SHORTCUT: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-key
 const MEDIA_KEYS: &str = "org.gnome.settings-daemon.plugins.media-keys";
 
 /// Settings pages, as (what people say, GNOME's name).
-const PAGES: &[(&str, &str)] = &[
+pub const PAGES: &[(&str, &str)] = &[
     ("wifi", "wifi"),
     ("wi-fi", "wifi"),
     ("internet", "wifi"),

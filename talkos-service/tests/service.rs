@@ -269,3 +269,32 @@ fn an_ordinary_terminal_needs_no_copying() {
     let (_, reply) = service.talkos(&["what did that print"]);
     assert!(reply.contains("not looking at your terminals"), "{reply}");
 }
+
+#[test]
+fn matches_come_while_the_assistant_is_busy() {
+    use talkos_service::client::Client;
+    let mut service = Service::start("http://127.0.0.1:9");
+    std::fs::write(service.home().join("Documents/garden plan.txt"), "x").unwrap();
+    // Names are read at the start, and again now and then.
+    service.stop();
+    service.run();
+    let mut busy = service
+        .command(env!("CARGO_BIN_EXE_talkos"))
+        .args(["$ sleep 4"])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let socket = service.socket();
+    let started = Instant::now();
+    let matches = std::thread::spawn(move || {
+        // `connect` says hello, which waits for the assistant; typing doesn't.
+        let mut client = Client::for_typing(&socket).unwrap();
+        client.typing("garden").unwrap()
+    })
+    .join()
+    .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(matches.found[0].label, "~/Documents/garden plan.txt");
+    let _ = busy.kill();
+    let _ = busy.wait();
+}

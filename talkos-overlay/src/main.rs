@@ -19,6 +19,7 @@ use iced::{
 };
 
 use talkos_core::core::assistant::brain::Source;
+use talkos_core::core::assistant::matches::{Match, Matches};
 use talkos_core::core::assistant::{Progress, Reply, Status};
 use talkos_core::core::paths;
 use talkos_core::core::settings::AiMode;
@@ -71,6 +72,7 @@ fn main() -> iced::Result {
 enum Message {
     Connected(Result<(Shared, Arc<Welcome>), String>),
     Typed(String),
+    Matched(Matches),
     Send,
     Say(String),
     Progress(Progress),
@@ -97,6 +99,11 @@ struct App {
     suggestions: Vec<String>,
     status: Status,
     input: String,
+    /// Where the text goes while it is typed, to be matched.
+    typing: Option<std::sync::mpsc::Sender<String>>,
+    matches: Matches,
+    /// The match that Enter takes. None means the text itself.
+    picked: Option<usize>,
     /// What was asked, shown above the answer.
     asked: String,
     /// The answer as it arrives.
@@ -117,17 +124,36 @@ impl App {
                 (Shared(Arc::new(Mutex::new(client))), Arc::new(welcome))
             })));
         });
+        // Typing has a line of its own to the service, and only the newest text
+        // is worth an answer.
+        let (typing, typed) = std::sync::mpsc::channel::<String>();
+        let matching = in_background(move |send| {
+            let mut client = None;
+            while let Ok(mut text) = typed.recv() {
+                while let Ok(newer) = typed.try_recv() {
+                    text = newer;
+                }
+                if client.is_none() {
+                    client = Client::for_typing(&paths::socket_path()).ok();
+                }
+                match client.as_mut().map(|client| client.typing(&text)) {
+                    Some(Ok(matches)) => send(Message::Matched(matches)),
+                    _ => client = None,
+                }
+            }
+        });
         let presses = presses.lock().ok().and_then(|mut p| p.take());
         let toggles = presses.map_or_else(Task::none, |presses| {
             Task::stream(presses).map(|()| Message::Close)
         });
         let app = Self {
             greeting: "One moment…".to_string(),
+            typing: Some(typing),
             ..Self::default()
         };
         (
             app,
-            Task::batch([connect, toggles, operation::focus(INPUT)]),
+            Task::batch([connect, toggles, matching, operation::focus(INPUT)]),
         )
     }
 
@@ -176,10 +202,23 @@ impl App {
             Message::Typed(typed) => {
                 self.input = typed;
                 self.back = 0;
+                self.match_input();
+                Task::none()
+            }
+            Message::Matched(matches) => {
+                // An answer to what has been typed over since is no use.
+                if matches.typed == self.input {
+                    self.picked = matches.sure.then_some(0);
+                    self.matches = matches;
+                }
                 Task::none()
             }
             Message::Send => {
-                let words = self.input.trim().to_string();
+                let picked = self.picked.and_then(|i| self.shown_matches().get(i));
+                let words = match picked {
+                    Some(found) => found.say.clone(),
+                    None => self.input.trim().to_string(),
+                };
                 self.say(words)
             }
             Message::Say(words) => self.say(words),
@@ -219,16 +258,48 @@ impl App {
                 in_background(|_| Client::stop(&paths::socket_path()))
             }
             Message::Key(keyboard::Key::Named(key::Named::Escape)) | Message::Close => iced::exit(),
+            Message::Key(keyboard::Key::Named(
+                named @ (key::Named::ArrowUp | key::Named::ArrowDown),
+            )) if !self.shown_matches().is_empty() => {
+                let count = self.shown_matches().len();
+                self.picked = match (named, self.picked) {
+                    (key::Named::ArrowDown, None) => Some(0),
+                    (key::Named::ArrowDown, Some(i)) => Some((i + 1).min(count - 1)),
+                    (_, Some(i)) => i.checked_sub(1),
+                    (_, None) => None,
+                };
+                Task::none()
+            }
             Message::Key(keyboard::Key::Named(key::Named::ArrowUp)) => self.recall(1),
             Message::Key(keyboard::Key::Named(key::Named::ArrowDown)) => self.recall(-1),
             Message::Key(_) => Task::none(),
             Message::Stray(text) => {
                 if text.chars().all(|c| !c.is_control()) {
                     self.input.push_str(&text);
+                    self.match_input();
                 }
                 operation::focus(INPUT).chain(operation::move_cursor_to_end(INPUT))
             }
         }
+    }
+
+    fn match_input(&mut self) {
+        self.picked = None;
+        if self.input.trim().is_empty() {
+            self.matches = Matches::default();
+        } else if let Some(typing) = &self.typing {
+            let _ = typing.send(self.input.clone());
+        }
+    }
+
+    /// Matches are for something new. While a question waits, the text is the
+    /// answer to it.
+    fn shown_matches(&self) -> &[Match] {
+        let asked = self.reply.as_ref().is_some_and(|reply| reply.asks);
+        if self.input.trim().is_empty() || self.busy || asked {
+            return &[];
+        }
+        &self.matches.found
     }
 
     fn say(&mut self, words: String) -> Task<Message> {
@@ -242,6 +313,8 @@ impl App {
         self.said.push(words.clone());
         self.back = 0;
         self.input.clear();
+        self.matches = Matches::default();
+        self.picked = None;
         self.streaming.clear();
         self.reply = None;
         self.busy = true;
@@ -328,6 +401,44 @@ impl App {
             .into()
     }
 
+    /// Apps, files and more that fit what is being typed.
+    fn offers(&self) -> Element<'_, Message> {
+        let rows = self.shown_matches().iter().enumerate().map(|(i, found)| {
+            let picked = self.picked == Some(i);
+            button(
+                row![
+                    text(&found.label).size(16).width(Fill),
+                    text(&found.kind).size(12).color(FAINT),
+                ]
+                .align_y(iced::Center),
+            )
+            .width(Fill)
+            .padding(Padding::from([9, 12]))
+            .on_press(Message::Say(found.say.clone()))
+            .style(move |_, status| {
+                let lit = picked || matches!(status, button::Status::Hovered);
+                button::Style {
+                    background: lit.then_some(Background::Color(LINE)),
+                    text_color: INK,
+                    border: border::rounded(8),
+                    ..button::Style::default()
+                }
+            })
+            .into()
+        });
+        let hint = match self.picked {
+            Some(_) => "Enter opens it. Down and up choose.",
+            None => "Enter says it as it is. Down chooses one of these.",
+        };
+        column![
+            column(rows).spacing(2).height(Fill),
+            text(hint).size(12).color(FAINT),
+            space().height(12),
+        ]
+        .spacing(8)
+        .into()
+    }
+
     /// Before anything is said: Paco, and a few things to say for whoever
     /// doesn't know where to start.
     fn hello<'a>(&'a self, mut body: Column<'a, Message>) -> Column<'a, Message> {
@@ -346,6 +457,9 @@ impl App {
     }
 
     fn answer(&self) -> Element<'_, Message> {
+        if !self.shown_matches().is_empty() {
+            return self.offers();
+        }
         let mut body = column![].spacing(12).width(Fill);
         if self.asked.is_empty() && self.reply.is_none() {
             return self.hello(body).into();

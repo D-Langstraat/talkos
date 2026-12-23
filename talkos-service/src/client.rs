@@ -5,6 +5,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use talkos_core::core::assistant::matches::Matches;
 use talkos_core::core::assistant::{Assistant, Progress, Reply, Session, Status};
 use talkos_core::core::exec::runner;
 
@@ -77,6 +78,26 @@ impl Client {
         Ok((Client::Own(Box::new((assistant, session))), welcome))
     }
 
+    /// A line only for [`Client::typing`]. It says no hello, which would wait
+    /// for the assistant.
+    pub fn for_typing(socket: &Path) -> std::io::Result<Self> {
+        let stream = UnixStream::connect(socket)?;
+        Ok(Client::Service {
+            reader: BufReader::new(stream.try_clone()?),
+            writer: stream,
+        })
+    }
+
+    /// What the text so far may become. Use a client of its own for this, so
+    /// that it never waits for an answer.
+    pub fn typing(&mut self, text: &str) -> std::io::Result<Matches> {
+        self.send(&ToService::Typing(text.to_string()))?;
+        match self.receive()? {
+            FromService::Matches(matches) => Ok(matches),
+            _ => Err(std::io::Error::other("the service gave an odd answer")),
+        }
+    }
+
     /// Stop what is running. Goes over a line of its own, because the usual
     /// one is waiting for the answer.
     pub fn stop(socket: &Path) {
@@ -104,7 +125,7 @@ impl Client {
                 FromService::Progress(progress) => on_progress(progress),
                 FromService::Status(status) => now = status,
                 FromService::Reply(reply) => return Ok((*reply, now)),
-                FromService::Hello { .. } => {}
+                FromService::Hello { .. } | FromService::Matches(_) => {}
             }
         }
     }

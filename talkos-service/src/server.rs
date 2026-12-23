@@ -5,21 +5,31 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
+use talkos_core::core::assistant::matches::Matcher;
+use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::{Assistant, Session};
+use talkos_core::core::desktop::apps;
 use talkos_core::core::exec::runner;
+use talkos_core::core::{paths, stores};
 
 use crate::protocol::{FromService, ToService};
 
 /// Quiet work starts after this long without a request.
 const QUIET_AFTER: Duration = Duration::from_secs(60);
+/// How long the names of apps and files count as fresh.
+const FRESH: Duration = Duration::from_secs(20);
 /// A line longer than this is not a person talking.
 const MAX_LINE: u64 = 256 * 1024;
 
 struct Shared {
     assistant: Mutex<Assistant>,
+    /// Not behind the assistant: typing goes on while it works.
+    matcher: RwLock<Matcher>,
+    /// Milliseconds from `started` to the last look around, plus one.
+    looked: AtomicU64,
     started: Instant,
     /// Milliseconds from `started` to the last request.
     last_request: AtomicU64,
@@ -34,6 +44,27 @@ impl Shared {
     fn touch(&self) {
         let now = self.started.elapsed().as_millis() as u64;
         self.last_request.store(now, Ordering::Relaxed);
+    }
+
+    /// Read the names of apps and files again, unless that was just done.
+    fn look_around(self: &Arc<Self>) {
+        let now = self.started.elapsed().as_millis() as u64 + 1;
+        let before = self.looked.load(Ordering::Relaxed);
+        let fresh = before != 0 && now - before < FRESH.as_millis() as u64;
+        let ours = !fresh
+            && self
+                .looked
+                .compare_exchange(before, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok();
+        if !ours {
+            return;
+        }
+        let shared = Arc::clone(self);
+        std::thread::spawn(move || {
+            let setups = Setups::at(stores::at("setups.json"));
+            let matcher = Matcher::look_around(apps::installed(), &paths::home_dir(), &setups);
+            *shared.matcher.write().unwrap_or_else(|e| e.into_inner()) = matcher;
+        });
     }
 
     fn quiet_for(&self) -> Duration {
@@ -63,9 +94,12 @@ pub fn listen(path: &Path) -> std::io::Result<UnixListener> {
 pub fn serve(listener: UnixListener, assistant: Assistant) {
     let shared = Arc::new(Shared {
         assistant: Mutex::new(assistant),
+        matcher: RwLock::default(),
+        looked: AtomicU64::new(0),
         started: Instant::now(),
         last_request: AtomicU64::new(0),
     });
+    shared.look_around();
     let quiet = Arc::clone(&shared);
     std::thread::spawn(move || quiet_work(&quiet));
     for stream in listener.incoming().flatten() {
@@ -92,7 +126,7 @@ fn quiet_work(shared: &Shared) {
     }
 }
 
-fn talk(shared: &Shared, stream: UnixStream) -> std::io::Result<()> {
+fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
     let mut session = Session::default();
@@ -112,6 +146,7 @@ fn talk(shared: &Shared, stream: UnixStream) -> std::io::Result<()> {
         match request {
             ToService::Hello { cwd } => {
                 session.cwd = cwd.filter(|folder| folder.is_dir());
+                shared.look_around();
                 let assistant = shared.assistant();
                 send(&FromService::Hello {
                     greeting: assistant.greeting(),
@@ -121,6 +156,12 @@ fn talk(shared: &Shared, stream: UnixStream) -> std::io::Result<()> {
             }
             // Without waiting for the assistant: it is busy, that is the point.
             ToService::Stop => runner::stop(),
+            ToService::Typing(text) => {
+                let matcher = shared.matcher.read().unwrap_or_else(|e| e.into_inner());
+                let matches = matcher.matches(&text);
+                drop(matcher);
+                send(&FromService::Matches(matches))?;
+            }
             ToService::Saw(record) => shared.assistant().saw(record),
             ToService::Say(text) => {
                 let mut gone = false;

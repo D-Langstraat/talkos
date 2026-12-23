@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use talkos_core::core::assistant::matches::Matches;
 use talkos_core::core::assistant::{Progress, Reply, Status};
 use talkos_core::core::exec::journal::Record;
 
@@ -16,6 +17,9 @@ pub enum ToService {
         cwd: Option<PathBuf>,
     },
     Say(String),
+    /// What the user has typed so far. Answered with
+    /// [`FromService::Matches`], whatever else is going on.
+    Typing(String),
     /// A command ended in one of the user's terminals. Not answered.
     Saw(Record),
     /// Stop what is running, for whoever started it. Not answered.
@@ -33,6 +37,7 @@ pub enum FromService {
         status: Status,
     },
     Progress(Progress),
+    Matches(Matches),
     /// How things are set now, sent just before each reply.
     Status(Status),
     Reply(Box<Reply>),

@@ -12,7 +12,7 @@ use crate::core::text::is_typo_of;
 const TIME_LIMIT: Duration = Duration::from_secs(3);
 
 /// Folders full of machine-made files, never what someone is looking for.
-pub(super) const NOISE: &[&str] = &[
+pub(crate) const NOISE: &[&str] = &[
     "node_modules",
     "target",
     "__pycache__",
