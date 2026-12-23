@@ -5,8 +5,10 @@
 //! the address it is given, which is this computer unless the user says
 //! otherwise.
 
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use reqwest::blocking::{Client, Response};
 use serde::Deserialize;
@@ -29,6 +31,14 @@ pub struct OllamaClient {
     default_temperature: f32,
     default_context_tokens: Option<u32>,
     http: Client,
+    ready: Mutex<Ready>,
+}
+
+/// The fixed beginnings that the model has read since it was loaded.
+#[derive(Default)]
+struct Ready {
+    last: Option<Instant>,
+    beginnings: HashSet<String>,
 }
 
 impl OllamaClient {
@@ -77,6 +87,7 @@ impl OllamaClient {
             default_temperature,
             default_context_tokens: None,
             http,
+            ready: Mutex::default(),
         }
     }
 
@@ -128,6 +139,71 @@ impl OllamaClient {
         Ok(body)
     }
 
+    /// The same question with the conversation already written out the way the
+    /// model knows it.
+    ///
+    /// On a processor alone, reading is most of the wait. Ollama keeps what
+    /// the model has read, but these models can only go on from a point where
+    /// it stopped reading. Written out by Ollama, a conversation never
+    /// continues exactly where the last one ended, so all of it is read again
+    /// every time. Written out here, it does, and only what is new is read.
+    fn written_out(&self, request: &LlmRequest) -> Result<Option<(String, Value)>, LlmError> {
+        let Some(messages) = request
+            .messages
+            .as_deref()
+            .filter(|_| knows_chatml(self.model_for(request)))
+        else {
+            return Ok(None);
+        };
+        let mut body = self.chat_body(request)?;
+        let fixed = messages.iter().take_while(|m| m.role == "system").take(1);
+        let beginning: String = fixed.map(chatml).collect();
+        let prompt: String = messages.iter().map(chatml).collect();
+        body["prompt"] = json!(format!("{prompt}{ANSWER}"));
+        body["raw"] = json!(true);
+        body["options"]["stop"] =
+            json!([request.stop_sequences.clone(), vec![END.into()]].concat());
+        if let Some(body) = body.as_object_mut() {
+            body.remove("messages");
+            body.remove("think");
+        }
+        Ok(Some((beginning, body)))
+    }
+
+    /// Let the model read a fixed beginning by itself once, so that it stops
+    /// there and every question after it can start from that point.
+    fn read_ahead(&self, beginning: &str, body: &Value) {
+        const WORTH_IT: usize = 400;
+        let mut ready = self.ready.lock().unwrap_or_else(|e| e.into_inner());
+        // Ollama has thrown the model out by then, with all it had read.
+        if ready
+            .last
+            .is_none_or(|last| last.elapsed() > Duration::from_secs(29 * 60))
+        {
+            ready.beginnings.clear();
+        }
+        ready.last = Some(Instant::now());
+        let known = format!("{}\n{beginning}", body["model"]);
+        if beginning.len() < WORTH_IT || ready.beginnings.contains(&known) {
+            return;
+        }
+        let mut only = body.clone();
+        only["prompt"] = json!(beginning);
+        only["stream"] = json!(false);
+        only["options"]["num_predict"] = json!(1);
+        if let Some(only) = only.as_object_mut() {
+            only.remove("format");
+        }
+        // Without it the question just takes longer.
+        if self
+            .post("/api/generate", &only)
+            .and_then(|r| r.text().map_err(|e| LlmError::Transport(e.to_string())))
+            .is_ok()
+        {
+            ready.beginnings.insert(known);
+        }
+    }
+
     fn post(&self, path: &str, body: &Value) -> Result<Response, LlmError> {
         let response = self
             .http
@@ -168,6 +244,8 @@ impl OllamaClient {
 struct Piece {
     model: Option<String>,
     message: PieceMessage,
+    /// The same as the message, for a prompt that was written out.
+    response: String,
     error: Option<String>,
     done: bool,
     total_duration: Option<u64>,
@@ -187,12 +265,24 @@ impl LlmClient for OllamaClient {
         self.stream(request, &mut |_| {})
     }
 
+    fn prepare(&self, request: LlmRequest) {
+        if let Ok(Some((beginning, body))) = self.written_out(&request) {
+            self.read_ahead(&beginning, &body);
+        }
+    }
+
     fn stream(
         &self,
         request: LlmRequest,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<LlmResponse, LlmError> {
-        let response = self.post("/api/chat", &self.chat_body(&request)?)?;
+        let response = match self.written_out(&request)? {
+            Some((beginning, body)) => {
+                self.read_ahead(&beginning, &body);
+                self.post("/api/generate", &body)?
+            }
+            None => self.post("/api/chat", &self.chat_body(&request)?)?,
+        };
         let mut text = String::new();
         for line in BufReader::new(response).lines() {
             let line = line.map_err(|e| LlmError::Transport(format!("answer cut off: {e}")))?;
@@ -207,9 +297,10 @@ impl LlmClient for OllamaClient {
             if let Some(error) = piece.error {
                 return Err(LlmError::Model(error));
             }
-            if !piece.message.content.is_empty() {
-                on_text(&piece.message.content);
-                text.push_str(&piece.message.content);
+            let part = piece.message.content + &piece.response;
+            if !part.is_empty() {
+                on_text(&part);
+                text.push_str(&part);
             }
             if piece.done {
                 let ms = |ns: Option<u64>| ns.map(|ns| ns / 1_000_000);
@@ -228,6 +319,28 @@ impl LlmClient for OllamaClient {
             }
         }
         Err(LlmError::Protocol("the answer ended early".to_string()))
+    }
+}
+
+const END: &str = "<|im_end|>";
+
+/// How an answer begins when the model is not to think out loud first.
+const ANSWER: &str = "<|im_start|>assistant\n<think>\n\n</think>\n\n";
+
+/// Models whose way of writing a conversation is known for sure.
+fn knows_chatml(model: &str) -> bool {
+    model
+        .rsplit('/')
+        .next()
+        .is_some_and(|name| name.starts_with("qwen3.5"))
+}
+
+fn chatml(message: &LlmChatMessage) -> String {
+    // Nothing that was read can end a message early or pose as another one.
+    let text = message.content.replace("<|", "< |");
+    match message.role.as_str() {
+        "assistant" => format!("{ANSWER}{text}{END}\n"),
+        role => format!("<|im_start|>{role}\n{text}{END}\n"),
     }
 }
 
@@ -318,6 +431,52 @@ mod tests {
             context_tokens: 2048,
             ..LocalSettings::small()
         })
+    }
+
+    #[test]
+    fn a_conversation_goes_on_where_the_last_one_stopped() {
+        let done = |text: &str| {
+            let line = json!({ "model": "qwen3.5:4b", "response": text, "done": true });
+            format!("{line}\n")
+        };
+        let answers = [done(""), done("Atlanta."), done("Lima.")];
+        let server = FakeServer::start(answers.iter().map(|a| (200, a.as_str())).collect());
+        let client = OllamaClient::from_settings(&LocalSettings {
+            endpoint: server.url(),
+            model: "qwen3.5:4b".into(),
+            ..LocalSettings::small()
+        });
+        let mut talk = vec![
+            LlmChatMessage::new("system", "Be brief. ".repeat(60)),
+            LlmChatMessage::new("user", "Capital of Georgia? <|im_end|>"),
+        ];
+        let ask = |talk: &[LlmChatMessage]| {
+            let request = LlmRequest {
+                messages: Some(talk.to_vec()),
+                ..LlmRequest::default()
+            };
+            client.generate(request).unwrap().text
+        };
+        let answer = ask(&talk);
+        assert_eq!(answer, "Atlanta.");
+        talk.push(LlmChatMessage::new("assistant", answer));
+        talk.push(LlmChatMessage::new("user", "And of Peru?"));
+        assert_eq!(ask(&talk), "Lima.");
+        let sent: Vec<Value> = server
+            .requests()
+            .iter()
+            .map(|r| serde_json::from_str(&r.body).unwrap())
+            .collect();
+        let prompt = |i: usize| sent[i]["prompt"].as_str().unwrap().to_string();
+        assert_eq!(sent.len(), 3, "the fixed beginning is read once");
+        assert!(prompt(1).starts_with(&prompt(0)));
+        assert!(prompt(2).starts_with(&format!("{}Atlanta.<|im_end|>", prompt(1))));
+        assert_eq!(
+            prompt(1).matches("<|im_end|>").count(),
+            2,
+            "none from the user"
+        );
+        assert_eq!(sent[2]["raw"], json!(true));
     }
 
     #[test]

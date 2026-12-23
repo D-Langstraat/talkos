@@ -120,6 +120,17 @@ impl Brain {
         }
     }
 
+    /// What a question of this kind starts with, for the model here to read
+    /// ahead of time.
+    pub fn opening(&self, task: Task, system: String) -> LlmRequest {
+        LlmRequest {
+            model: Some(self.model_for(task).to_string()),
+            messages: Some(vec![LlmChatMessage::new("system", system)]),
+            context_tokens: Some(self.context_tokens),
+            ..LlmRequest::default()
+        }
+    }
+
     /// Room for the conversation, leaving space for the answer.
     pub fn prompt_budget(&self) -> usize {
         (self.context_tokens.saturating_sub(self.max_answer_tokens)) as usize

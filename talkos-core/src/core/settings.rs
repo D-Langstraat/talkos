@@ -61,6 +61,7 @@ pub struct Settings {
     pub commands: CommandSettings,
     pub terminal: TerminalSettings,
     pub screen: ScreenSettings,
+    pub weather: WeatherSettings,
     pub self_repair: SelfSettings,
 }
 
@@ -177,6 +178,13 @@ pub struct VoiceSettings {
     pub listen: bool,
     /// A Piper voice file, for a better sound than Ubuntu's own.
     pub piper_voice: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WeatherSettings {
+    /// Where "what's the weather" is about. Asked for once.
+    pub town: String,
 }
 
 /// Running commands for the user.

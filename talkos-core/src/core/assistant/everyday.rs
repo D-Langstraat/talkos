@@ -49,6 +49,7 @@ pub enum Everyday {
     /// Where the network is slow: the signal, the router or what is behind it.
     WhyIsItSlow,
     MostMemory,
+    Uuid,
     MyName,
     /// Everything it takes to have a model on this computer.
     GetModel,
@@ -427,6 +428,16 @@ pub fn understand(text: &str) -> Option<Everyday> {
         && !said.starts_with("how")
     {
         return Some(Everyday::MostMemory);
+    }
+    if same(&[
+        "uuid",
+        "make a uuid",
+        "generate a uuid",
+        "new uuid",
+        "make a unique id",
+        "generate a unique id",
+    ]) {
+        return Some(Everyday::Uuid);
     }
     if same(&[
         "what's my username",
@@ -1687,6 +1698,7 @@ impl Assistant {
                 None => Reply::say("You haven't told me yet. Say \"call me\" and your name."),
             },
             Everyday::MostMemory => self.most_memory(),
+            Everyday::Uuid => Reply::say(uuid::Uuid::new_v4().to_string()),
             Everyday::AppsHere => self.apps_here(),
             Everyday::IsInstalled(name) => self.is_installed(&name),
             Everyday::WebSearch { words, google } => {

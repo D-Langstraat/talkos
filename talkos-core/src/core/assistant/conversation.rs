@@ -13,7 +13,7 @@ const KEEP_AFTER_SUMMARY: usize = 4;
 /// A conversation shorter than this needs no summary.
 const WORTH_SUMMING_UP: usize = 6;
 /// Texts embedded per quiet moment, so a new question never waits long.
-const EMBED_AT_A_TIME: usize = 32;
+const EMBED_AT_A_TIME: usize = 4;
 
 const SUMMARY_REQUEST: &str = "\
 Write a summary of this conversation for your own memory, so you can pick it up \
@@ -43,6 +43,7 @@ impl Assistant {
             role,
             text: text.to_string(),
             private,
+            sent: None,
         });
     }
 
@@ -69,6 +70,7 @@ impl Assistant {
                 // Which of these held private material isn't stored, so all of
                 // them stay on this computer.
                 private: true,
+                sent: None,
             })
             .collect();
     }
@@ -121,8 +123,12 @@ impl Assistant {
 
     /// Sum up the current conversation before it outgrows the model.
     fn sum_up_long_chat(&mut self) -> bool {
-        let size: usize = self.turns.iter().map(|t| tokens(&t.text)).sum();
-        let full = size * 4 > self.brain.prompt_budget() * 3;
+        let size: usize = self
+            .turns
+            .iter()
+            .map(|t| tokens(t.sent.as_ref().unwrap_or(&t.text)))
+            .sum();
+        let full = size * 2 > self.brain.prompt_budget();
         if !full || self.turns.len() <= KEEP_AFTER_SUMMARY {
             return false;
         }
@@ -143,6 +149,7 @@ impl Assistant {
             role: "summary",
             text: summary,
             private: true,
+            sent: None,
         }];
         self.turns.append(&mut kept);
         false

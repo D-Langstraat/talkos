@@ -1359,9 +1359,27 @@ fn a_model_cannot_claim_to_have_done_something() {
         "I've deleted the old folder for you.",
         "Done. I just moved your files.",
     ] {
-        let mut s = setup(&[chat, claim]);
+        // An order that was only talked about is taken up for real, and there
+        // too a claim with nothing behind it goes no further.
+        let done = r#"{"command":"","about":"I've deleted it.","finished":true}"#;
+        let mut s = setup(&[chat, claim, done]);
         let reply = s.say("clean up the mess from yesterday");
+        assert!(reply.text.contains("othing has changed"), "{reply:?}");
+        drop(s);
+        // What is no order is only answered with what is left of it.
+        let mut s = setup(&["Opening Downloads folder.", chat]);
+        let reply = s.say("the thing with the stuff");
         assert!(reply.text.contains("nothing has changed"), "{reply:?}");
+        drop(s);
+        let mut s = setup(&[
+            "Opening Downloads folder.",
+            r#"{"action":"open","target":"documents"}"#,
+        ]);
+        let reply = s.say("the thing with the papers");
+        assert!(
+            reply.step_aside && reply.text.contains("documents"),
+            "{reply:?}"
+        );
     }
     for fine in [
         "Moving files is easy once you know mv.",

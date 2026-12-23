@@ -164,6 +164,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                     so_far: assistant.so_far(SHOWN_BEFORE),
                     status: assistant.status(),
                 })?;
+                assistant.get_ready();
             }
             // Without waiting for the assistant: it is busy, that is the point.
             ToService::Stop => runner::stop(),

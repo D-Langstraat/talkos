@@ -98,6 +98,8 @@ pub enum Intent {
     Weather(String),
     NewChat,
     Help,
+    /// Every skill, with what to say for it.
+    AllSkills,
     /// Several requests in one sentence, in order.
     Several(Vec<Intent>),
 }

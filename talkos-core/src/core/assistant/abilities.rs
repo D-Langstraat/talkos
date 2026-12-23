@@ -5,7 +5,10 @@
 //! example in it is tried by a test, so an ability that is taken out of the
 //! code has to leave here too.
 
+use super::reply::Reply;
+
 pub(super) struct Ability {
+    group: &'static str,
     /// Follows "You can".
     pub what: &'static str,
     /// Words of a question it may be about.
@@ -14,43 +17,119 @@ pub(super) struct Ability {
     pub say: &'static str,
 }
 
-const fn can(what: &'static str, words: &'static str, say: &'static str) -> Ability {
-    Ability { what, words, say }
+const fn can(
+    group: &'static str,
+    what: &'static str,
+    words: &'static str,
+    say: &'static str,
+) -> Ability {
+    Ability {
+        group,
+        what,
+        words,
+        say,
+    }
 }
 
-const ABILITIES: &[Ability] = &[
-    can("open apps", "open start launch app apps program programs", "open firefox"),
-    can("close and switch between windows", "close quit minimize switch window windows app", "close the calculator"),
-    can("open files, folders and web pages", "open file files folder folders website page site web directory", "open my downloads"),
-    can("find files by name or by what is in them", "find search file files document documents photo photos lost where", "find my resume"),
-    can("make folders and files", "make create new folder folders file document", "make a folder called trips"),
-    can("tidy up the Downloads folder", "tidy clean organize sort downloads", "tidy up my downloads"),
-    can("get deleted files back", "deleted restore back recover trash", "what is in the trash"),
-    can("undo what you changed", "undo revert back mistake", "undo that"),
-    can("change the settings of Ubuntu", "setting settings dark light volume brightness wifi bluetooth text size dock wallpaper mouse", "make everything dark"),
-    can("put icons on the desktop", "icon icons shortcut desktop home trash", "put a home icon on the desktop"),
-    can("install programs", "install program app package software download", "install gimp"),
-    can("run commands and explain them", "command commands bash terminal run script sudo", "what does ls -la do"),
-    can("explain errors and logs", "error errors wrong failed broken explain log logs crash", "what went wrong?"),
-    can("say what fills the disk", "disk space full storage big", "what's taking up space?"),
-    can("show a whole chat", "show see chat chats conversation history earlier", "show our full chat"),
-    can("list all chats", "list see all chat chats conversation conversations history", "show all chats"),
-    can("start a new chat", "start new fresh chat conversation", "start a new chat"),
-    can("delete chats for good", "delete erase remove clear forget chat chats conversation history", "delete this chat"),
-    can("find what was said in earlier chats", "said talked remember told earlier chat chats last", "what did we say about the trip"),
-    can("remember facts about the user", "remember know fact facts about me", "remember that the printer is upstairs"),
-    can("forget what you know about them", "forget facts know about me delete memory", "forget everything about me"),
-    can("show what you store and where", "store stored data privacy keep kept", "what do you store?"),
-    can("set timers and reminders", "timer alarm remind reminder minutes wake", "set a timer for 5 minutes"),
-    can("do something at a set time, every day too", "schedule every day daily time automatic automatically", "every day at 8 open firefox"),
-    can("keep lists", "list lists shopping todo task tasks", "add bread to my shopping list"),
-    can("open everything for work at once", "work apps setup morning start", "for work I need firefox and the calculator"),
-    can("move, snap and resize your own window, and keep it on top", "move snap window top bottom left right side bigger smaller resize drag", "snap to the right"),
-    can("speak answers out loud, or be quiet", "speak voice talk loud read quiet mute silent hear", "speak out loud"),
-    can("get a language model", "model download ollama smarter", "get a model"),
-    can("read your own code and logs, and change your code after a yes", "code source yourself own logs change improve fix", "how does your code handle volume"),
-    can("restart, shut down and lock the computer", "restart reboot shutdown shut down off lock sleep", "lock the screen"),
+const EVERYDAY: &str = "Everyday";
+const FILES: &str = "Files and folders";
+const APPS: &str = "Apps and windows";
+const LOOKS: &str = "Settings";
+const MACHINE: &str = "This computer";
+const TROUBLE: &str = "When something goes wrong";
+const CHATS: &str = "Chats and memory";
+const MYSELF: &str = "Myself";
+
+/// What each group shows first, and the button for it.
+const FIRST: &[(&str, &str, &str)] = &[
+    (EVERYDAY, "Weather", "what's the weather"),
+    (FILES, "Open a folder", "open my downloads"),
+    (APPS, "Open an app", "open the calculator"),
+    (LOOKS, "Go dark", "make everything dark"),
+    (MACHINE, "Check this computer", "how is my computer doing"),
+    (TROUBLE, "Explain an error", "what went wrong?"),
+    (CHATS, "See our chats", "show all chats"),
+    (MYSELF, "All my skills", "show me all your skills"),
 ];
+
+const ABILITIES: &[Ability] = &[
+    can(EVERYDAY, "tell the weather", "weather rain temperature forecast umbrella outside cold warm", "what's the weather in denver"),
+    can(EVERYDAY, "do sums and convert units", "calculate sum math plus percent convert miles kilometers calculator", "what is 18% of 240"),
+    can(EVERYDAY, "tell the time and date, also in other cities", "time date day clock today", "what time is it in tokyo"),
+    can(EVERYDAY, "count the days until something", "days until long christmas", "how many days until christmas"),
+    can(EVERYDAY, "set timers and reminders", "timer alarm remind reminder minutes wake", "set a timer for 5 minutes"),
+    can(EVERYDAY, "do something at a set time, every day too", "schedule every day daily time automatic automatically", "every day at 8 open firefox"),
+    can(EVERYDAY, "keep lists", "list lists shopping todo task tasks", "add bread to my shopping list"),
+    can(EVERYDAY, "start a web search", "search web google internet look up online", "search the web for pancake recipes"),
+    can(FILES, "open files, folders and web pages", "open file files folder folders website page site web directory", "open my downloads"),
+    can(FILES, "find files by name or by what is in them", "find search file files document documents photo photos lost where", "find my resume"),
+    can(FILES, "show what is in a folder", "what in folder list files show", "what's in my documents folder"),
+    can(FILES, "read the folders you allow, so I can find things in your files", "read folder index inside files notes", "read my documents folder"),
+    can(FILES, "make folders and documents", "make create new folder folders file document", "make a folder called trips"),
+    can(FILES, "move, copy, rename and delete files", "move copy rename delete file files folder", "rename notes.txt to ideas.txt"),
+    can(FILES, "tidy up the Downloads folder", "tidy clean organize sort downloads", "tidy up my downloads"),
+    can(FILES, "get deleted files back", "deleted restore back recover trash", "what is in the trash"),
+    can(FILES, "back up a folder", "backup back up copy safe", "back up my documents"),
+    can(APPS, "open apps", "open start launch app apps program programs", "open firefox"),
+    can(APPS, "close, switch and arrange windows", "close quit minimize switch window windows app arrange side", "close the calculator"),
+    can(APPS, "open everything for work at once", "work apps setup morning start", "for work I need firefox and the calculator"),
+    can(APPS, "put icons on the desktop", "icon icons shortcut desktop home trash", "put a home icon on the desktop"),
+    can(LOOKS, "change the settings of Ubuntu", "setting settings dark light volume brightness wifi bluetooth text size dock wallpaper mouse lock screen", "make everything dark"),
+    can(LOOKS, "make everything on the screen bigger or smaller", "screen bigger smaller scale zoom text size", "I want the screen bigger"),
+    can(LOOKS, "undo what I changed", "undo revert back mistake", "undo that"),
+    can(LOOKS, "show a bare desktop or the usual one", "desktop bare empty usual dock", "bare desktop"),
+    can(MACHINE, "say how this computer is doing", "computer doing health wrong slow memory battery busy", "how is my computer doing"),
+    can(MACHINE, "say what fills the disk", "disk space full storage big", "what's taking up space?"),
+    can(MACHINE, "install and update programs", "install program app package software download update updates", "install gimp"),
+    can(MACHINE, "run commands and explain them", "command commands bash terminal run script sudo", "what does ls -la do"),
+    can(MACHINE, "show the commands that I ran, and ask more or less often", "command commands ran ask confirm show", "show me what you ran"),
+    can(MACHINE, "restart, shut down and lock the computer", "restart reboot shutdown shut down off lock sleep", "lock the screen"),
+    can(TROUBLE, "explain errors, logs and files", "error errors wrong failed broken explain log logs crash", "what went wrong?"),
+    can(TROUBLE, "fix what went wrong", "fix repair error broken failed", "fix it"),
+    can(TROUBLE, "find out why the internet is slow", "internet slow wifi network connection", "why is my internet slow"),
+    can(TROUBLE, "read the window you are in, once you allow it", "look screen see window reading", "look at my screen"),
+    can(CHATS, "show a whole chat", "show see chat chats conversation history earlier", "show our full chat"),
+    can(CHATS, "list all chats", "list see all chat chats conversation conversations history", "show all chats"),
+    can(CHATS, "start a new chat", "start new fresh chat conversation", "start a new chat"),
+    can(CHATS, "delete chats for good", "delete erase remove clear forget chat chats conversation history", "delete this chat"),
+    can(CHATS, "find what was said in earlier chats", "said talked remember told earlier chat chats last", "what did we say about the trip"),
+    can(CHATS, "bring in chats from other assistants", "import bring chats chatgpt claude old", "import my old chats"),
+    can(CHATS, "remember facts about you", "remember know fact facts about me", "remember that the printer is upstairs"),
+    can(CHATS, "forget what I know about you", "forget facts know about me delete memory", "forget everything about me"),
+    can(CHATS, "show what I store and where, and delete all of it", "store stored data privacy keep kept nuke", "what do you store?"),
+    can(MYSELF, "move, snap and resize my own window, and keep it on top", "move snap window top bottom left right side bigger smaller resize drag", "snap to the right"),
+    can(MYSELF, "speak answers out loud, or be quiet", "speak voice talk loud read quiet mute silent hear", "speak out loud"),
+    can(MYSELF, "get a language model", "model download ollama smarter", "get a model"),
+    can(MYSELF, "answer with a model on this computer or in the cloud", "cloud local model online offline sent", "use the local model"),
+    can(MYSELF, "read my own code and logs, and change my code after a yes", "code source yourself own logs change improve fix", "how does your code handle volume"),
+    can(MYSELF, "make a unique ID", "uuid unique id identifier", "make a uuid"),
+];
+
+/// "What skills do you have?" The short version, with one to try from each
+/// group, or all of them.
+pub(super) fn skills(all: bool) -> Reply {
+    let mut lines = Vec::new();
+    for (group, _, _) in FIRST {
+        let these = ABILITIES.iter().filter(|a| a.group == *group);
+        if all {
+            lines.push(group.to_string());
+            lines.extend(these.map(|a| format!("  {}: \"{}\"", a.what, a.say)));
+            lines.push(String::new());
+        } else {
+            let some: Vec<&str> = these.map(|a| a.what).take(4).collect();
+            lines.push(format!("{group}: {}", some.join("; ")));
+        }
+    }
+    if all {
+        return Reply::say("All my skills, each with what to say.")
+            .details(lines.join("\n").trim_end().to_string());
+    }
+    FIRST.iter().fold(
+        Reply::say("These are my skills. Press one to try it, or say it your own way.")
+            .details(lines.join("\n")),
+        |reply, (_, label, say)| reply.choice(*label, *say),
+    )
+}
 
 /// The few that a question may be about, best first.
 pub(super) fn about(question: &str) -> Vec<&'static Ability> {
@@ -75,20 +154,41 @@ pub(super) fn about(question: &str) -> Vec<&'static Ability> {
     found.into_iter().take(3).map(|(_, a)| a).collect()
 }
 
-/// For the model: all of it in short, and how to ask for what fits.
-pub(super) fn for_prompt(question: &str) -> String {
-    let all: Vec<&str> = ABILITIES.iter().map(|a| a.what).collect();
-    let mut told = format!(
+/// For the model: all of it in short.
+pub(super) fn all_for_prompt() -> String {
+    let all: Vec<String> = ABILITIES.iter().map(|a| to_the_model(a.what)).collect();
+    format!(
         "What you can do on this computer: {}. Never deny one of these, and claim nothing else.\n",
         all.join("; ")
-    );
-    for ability in about(question) {
-        told.push_str(&format!(
-            "To have you {}, they say: {}\n",
-            ability.what, ability.say
-        ));
-    }
-    told
+    )
+}
+
+/// How to ask for what a question may be about.
+pub(super) fn for_prompt(question: &str) -> String {
+    about(question)
+        .iter()
+        .map(|ability| {
+            format!(
+                "To have you {}, they say: {}\n",
+                to_the_model(ability.what),
+                ability.say
+            )
+        })
+        .collect()
+}
+
+/// The list is in Paco's own words, and a model is spoken to.
+fn to_the_model(what: &str) -> String {
+    what.split(' ')
+        .map(|word| match word {
+            "my" => "your",
+            "I" => "you",
+            "you" => "they",
+            "your" => "their",
+            word => word,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// An answer that says no to something that is on the list.
@@ -130,6 +230,114 @@ mod tests {
                 ability.what
             );
         }
+    }
+
+    /// Fails to compile when a new kind of request has no line here, and
+    /// fails when what the line names is missing from the list.
+    #[test]
+    fn nothing_it_can_do_is_left_out() {
+        use crate::core::assistant::everyday::Everyday as E;
+        use crate::core::assistant::intent::Intent as I;
+        fn of_intent(intent: &I) -> &'static str {
+            match intent {
+                I::Open(_) => "open apps",
+                I::FindFiles(_) | I::SearchInFiles(_) => "find files by name",
+                I::SearchChats(_) => "find what was said",
+                I::System(_) | I::Change(_) | I::WhichSettings => "change the settings",
+                I::ShowWindows | I::ToWindow(_) | I::Windows(_) => "close, switch",
+                I::Scale(_) => "make everything on the screen",
+                I::BareDesktop(_) => "show a bare desktop",
+                I::PutBack(_) | I::WhatYouChanged => "undo what I changed",
+                I::Power(_) => "restart, shut down",
+                I::Fact(_) => "say how this computer",
+                I::Files(_) => "move, copy, rename",
+                I::Command(_) | I::DescribeCommand(_) => "run commands",
+                I::WorkOn(_) | I::Recipe { .. } => "install and update",
+                I::ExplainFailure | I::Explain(_) => "explain errors",
+                I::FixFailure => "fix what went wrong",
+                I::InspectSelf(_) | I::ImproveSelf(_) | I::UndoSelfChange => "read my own code",
+                I::Learn(_) | I::WhatYouKnow => "remember facts",
+                I::ShowStores | I::Nuke => "show what I store",
+                I::Speak(_) => "speak answers",
+                I::Ask(_) | I::ShowCommands(_) | I::WhatYouRan => "show the commands",
+                I::Forget(_) => "forget what I know",
+                I::SetMode(_) | I::WhatWasSent => "answer with a model",
+                I::ReadFolder(_) | I::ForgetFolder(_) => "read the folders",
+                I::Calculate(_) => "do sums",
+                I::Weather(_) => "tell the weather",
+                I::NewChat => "start a new chat",
+                I::WatchTerminal(_) => "explain errors",
+                // About the talking itself, or made of the others.
+                I::Listen(_) | I::Help | I::AllSkills | I::RestartTalkos | I::Several(_) => "",
+            }
+        }
+        fn of_everyday(ask: &E) -> &'static str {
+            match ask {
+                E::TimeIn(_) => "tell the time",
+                E::DaysUntil(_) => "count the days",
+                E::WhatIsInTheTrash | E::FromTheTrash(_) => "get deleted files",
+                E::LastFile | E::WhatIDid(..) | E::HowMany(..) | E::FilesWith { .. } => {
+                    "find files by name"
+                }
+                E::BackUp(_) => "back up",
+                E::AddToList { .. } | E::OffTheList { .. } | E::ShowList(_) => "keep lists",
+                E::Tidy(_) => "tidy up",
+                E::Updates | E::AppsHere | E::IsInstalled(_) => "install and update",
+                E::WhyIsItSlow => "find out why",
+                E::MostMemory | E::Name(..) => "say how this computer",
+                E::GetModel | E::RemoveModel | E::HowIsTheDownload | E::StopTheDownload => {
+                    "get a language model"
+                }
+                E::WhatNeedsNoQuestion | E::AskAgain => "show the commands",
+                E::WebSearch { .. } => "start a web search",
+                E::Wallpaper(_) => "change the settings",
+                E::NewEnding { .. } => "move, copy, rename",
+                E::Uuid => "make a unique ID",
+                E::Say(_) | E::Offer(..) | E::IsTheMicOn | E::WhereDoesMyDataGo | E::MyName => "",
+            }
+        }
+        let listed = |start: &str| {
+            assert!(
+                ABILITIES.iter().any(|a| a.what.starts_with(start)),
+                "\"{start}\" is missing from the skills"
+            );
+        };
+        for ability in ABILITIES {
+            if let Some(intent) = crate::core::assistant::understand::understand(ability.say) {
+                listed(of_intent(&intent));
+            }
+            if let Some(ask) = crate::core::assistant::everyday::understand(ability.say) {
+                listed(of_everyday(&ask));
+            }
+        }
+        // Every skill has a file of its own.
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/src/core/skills/builtin");
+        for file in std::fs::read_dir(folder).unwrap() {
+            let name = file.unwrap().file_name().into_string().unwrap();
+            listed(match name.trim_end_matches(".rs") {
+                "system_weather" => "tell the weather",
+                "system_calc" => "do sums",
+                "system_time" => "tell the time",
+                "sys_info" => "say how this computer",
+                "open_app" => "open apps",
+                "system_list_dir" => "show what is in a folder",
+                "uuid" => "make a unique ID",
+                "system_memory_dump" => "show what I store",
+                // It repeats what it hears, for testing.
+                "echo" | "help" | "mod" => "",
+                other => panic!("the skill {other} is missing here"),
+            });
+        }
+    }
+
+    #[test]
+    fn the_first_ones_work() {
+        for (group, _, say) in FIRST {
+            assert!(is_built_in(say), "{group}: \"{say}\" means nothing");
+        }
+        let short = skills(false);
+        assert_eq!(short.choices.len(), FIRST.len());
+        assert!(skills(true).details.unwrap().contains("weather"));
     }
 
     #[test]

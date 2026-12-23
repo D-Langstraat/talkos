@@ -268,6 +268,9 @@ pub trait LlmClient: Send + Sync {
     /// a task executor.
     fn generate(&self, request: LlmRequest) -> Result<LlmResponse, LlmError>;
 
+    /// Get ready for questions that begin like this one, without answering.
+    fn prepare(&self, _request: LlmRequest) {}
+
     /// Like [`generate`](Self::generate), handing over the text piece by piece
     /// as it is written. The full text is still returned at the end. Backends
     /// that cannot stream deliver one piece.

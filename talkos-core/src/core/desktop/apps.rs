@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::detached;
+use super::handed_over;
 use crate::core::exec::plan::quote;
 use crate::core::paths;
 use crate::core::text::{edit_distance, is_typo_of};
@@ -388,7 +388,7 @@ fn score(app: &App, said: &str) -> u8 {
 
 /// The command that starts an application on its own.
 pub fn launch_command(app: &App) -> String {
-    detached(&format!(
+    handed_over(&format!(
         "gio launch {}",
         quote(&app.file.to_string_lossy())
     ))
@@ -396,7 +396,19 @@ pub fn launch_command(app: &App) -> String {
 
 /// The command that opens a file, folder or web address in its usual program.
 pub fn open_command(target: &str) -> String {
-    detached(&format!("gio open {}", quote(target)))
+    handed_over(&format!("gio open {}", quote(target)))
+}
+
+/// The program behind an application, with its folder when that is given.
+pub fn program_of(file: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let exec = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Exec="))?;
+    let program = exec
+        .split_whitespace()
+        .find(|w| !w.contains('=') && *w != "env")?;
+    Some(program.trim_matches('"').to_string())
 }
 
 #[cfg(test)]

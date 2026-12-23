@@ -20,6 +20,7 @@ use super::abilities;
 use super::about::{self, About};
 use super::brain::{Brain, NoAnswer, Question, Task};
 use super::chats;
+use super::claims;
 use super::diagnose::{self, Diagnosis};
 use super::everyday;
 use super::explain::{self, Evidence};
@@ -30,6 +31,7 @@ use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::learned::{Care, KeptAs, Learned, Lesson};
 use super::look;
 use super::make::{self, Making, NewPaper, Tree};
+use super::names;
 use super::old_chats;
 use super::place;
 use super::recipes;
@@ -166,6 +168,8 @@ pub(super) enum Pending {
     When(schedule::Draft),
     /// May I look? And what was asked about it.
     Look(String),
+    /// The weather, once there is a town for it.
+    Town(String),
     /// Folders to make, once there is a place for them.
     Tree(Tree),
     /// Windows to close, or an app to stop by force.
@@ -180,6 +184,9 @@ pub(super) struct Turn {
     pub text: String,
     /// Holds something read from the user's files, logs or chats.
     pub private: bool,
+    /// How it was put to the model, when that was more than the text. The next
+    /// question has to begin the same way, or the model reads it all again.
+    pub sent: Option<String>,
 }
 
 /// How TalkOS is set right now, for whatever shows it.
@@ -570,6 +577,18 @@ impl Assistant {
                         return self.delete_chats(&doomed, true);
                     }
                 }
+                None if matches!(pending, Pending::Town(_))
+                    && !is_a_way_out(text)
+                    && !is_another_request(text)
+                    && understand(text).is_none()
+                    && text.split_whitespace().count() <= 5 =>
+                {
+                    let when = match pending {
+                        Pending::Town(when) => when,
+                        _ => String::new(),
+                    };
+                    return self.town(session, text, &when);
+                }
                 // The next thing said is the name, or the place.
                 None if matches!(pending, Pending::Name(_) | Pending::Tree(_))
                     && !is_a_way_out(text)
@@ -603,6 +622,22 @@ impl Assistant {
         if let Some(picked) = pick(text, &session.choices) {
             session.choices.clear();
             return self.answer(session, &picked, progress);
+        }
+        if let Some(browser) = names::private_window(text) {
+            return self.open_private(&browser);
+        }
+        if let Some(folder) = names::folder_named(text) {
+            let same = (self.parts.apps)()
+                .into_iter()
+                .find(|app| app.name.to_lowercase() == text.trim().to_lowercase());
+            if let Some(app) = same {
+                return Reply::ask_back(format!("The {folder} folder, or the app {}?", app.name))
+                    .choice("The folder", format!("open my {folder} folder"))
+                    .choice("The app", format!("open {}", app.name));
+            }
+            if let Some(reply) = self.open_named_folder(folder) {
+                return reply;
+            }
         }
         if let Some((name, wish)) = setups::understand(text) {
             let known = self.parts.setups.all().contains_key(&name);
@@ -827,9 +862,10 @@ impl Assistant {
             Intent::ReadFolder(folder) => self.read_folder(&folder, progress),
             Intent::ForgetFolder(folder) => self.forget_folder(&folder),
             Intent::Calculate(expression) => calculate(&expression),
-            Intent::Weather(place) => weather(&place),
+            Intent::Weather(place) => self.weather(session, &place),
             Intent::NewChat => self.new_chat(),
-            Intent::Help => help(),
+            Intent::Help => abilities::skills(false),
+            Intent::AllSkills => abilities::skills(true),
             Intent::Several(intents) => self.several(session, intents, progress),
         }
     }
@@ -897,6 +933,10 @@ impl Assistant {
             Pending::PaperIn(wanted, folder) => {
                 let name = wanted.name.clone().unwrap_or_default();
                 self.put_paper(&wanted, &name, &folder)
+            }
+            Pending::Town(when) => {
+                session.pending = Some(Pending::Town(when));
+                Reply::ask_back("Which town?")
             }
             // A yes is no name, no place and no time.
             Pending::When(draft) => self.schedule(session, draft),
@@ -1525,6 +1565,21 @@ impl Assistant {
     }
 
     /// Starts with a program that is installed, and says what to do with it.
+    /// "Firefox in the dark" is Firefox, and something else.
+    fn app_in(&self, said: &str, installed: &[apps::App]) -> Option<(String, String)> {
+        let words: Vec<&str> = said.split_whitespace().collect();
+        (1..words.len()).rev().find_map(|n| {
+            let name = words[..n].join(" ");
+            apps::only_a_name(&name, installed).map(|_| {
+                let extra = words[n..].join(" ");
+                match apps::find(installed, &name) {
+                    Found::One(app) => (app.name, extra),
+                    _ => (name, extra),
+                }
+            })
+        })
+    }
+
     fn is_a_command(&self, said: &str) -> bool {
         let mut words = said.split_whitespace();
         let program = words.next().unwrap_or_default();
@@ -1615,7 +1670,18 @@ impl Assistant {
         };
         match hits.as_slice() {
             // "run python3 report.py"
-            [] if self.is_a_command(said) => self.propose_command(session, said, progress),
+            [] if self.is_a_command(said) && looks_typed(said) => {
+                self.propose_command(session, said, progress)
+            }
+            // "firefox in the dark": the words that are left over would go to
+            // it as addresses.
+            [] if self.app_in(said, &installed).is_some() => {
+                let (app, extra) = self.app_in(said, &installed).unwrap_or_default();
+                Reply::ask_back(format!(
+                    "I can open {app}, but I don't know what to do with \"{extra}\"."
+                ))
+                .choice(format!("Just open {app}"), format!("open {app}"))
+            }
             [] => match apps::package_for(&lower) {
                 Some(package) => Reply::sorry(format!("There's no {said} here yet."))
                     .choice("Install one", format!("install {package}")),
@@ -2430,7 +2496,14 @@ impl Assistant {
                      lscpu | sed -n 's/^Model name: *//p'; \
                      lspci 2>/dev/null | sed -n 's/.*VGA[^:]*: //p'",
                 );
-                Reply::say("This is TalkOS, based on Ubuntu.").details(out.stdout)
+                let mut lines = out.stdout.lines();
+                let text = match (lines.next(), lines.next()) {
+                    (Some(system), Some(kernel)) if !system.is_empty() => {
+                        format!("This is TalkOS, on {system}. The kernel is {kernel}.")
+                    }
+                    _ => "This is TalkOS, based on Ubuntu.".to_string(),
+                };
+                Reply::say(text).details(out.stdout)
             }
         }
     }
@@ -3631,16 +3704,46 @@ impl Assistant {
         })
     }
 
-    /// How to speak, and what is worth knowing for this question.
-    pub(super) fn persona_for(&self, question: &str) -> String {
-        let facts = self.learned.for_prompt(question);
-        if facts.is_empty() {
-            return self.persona();
+    /// The part of the talk with the model that stays the same.
+    fn how_to_talk(&self) -> String {
+        let mut system = self.persona();
+        system.push_str(&abilities::all_for_prompt());
+        system.push_str(match self.learned.brief() {
+            Some(true) => "Answer in one or two sentences.\n",
+            Some(false) => "Answer in full, with the detail that helps.\n",
+            None => "",
+        });
+        system.push_str(&format!(
+            "When a question has two or three likely meanings, answer each in a few words: \
+             \"Mercury? The planet is ..., the metal is ...\".\n\
+             If the answer depends on this very computer, such as its date of installation, \
+             what is on it, how it is set up, how it is doing or what happened on it, then \
+             don't answer: write only the word {LOOK}, and it will be looked up.\n"
+        ));
+        system
+    }
+
+    /// Let the model read what every question starts with, so the first one
+    /// doesn't have to wait for that.
+    pub fn get_ready(&self) {
+        let Some(local) = self.brain.local.clone() else {
+            return;
+        };
+        if self.brain.mode == AiMode::Cloud {
+            return;
         }
-        format!(
-            "{}What you know about the user. Use it when it helps, without reciting it:\n{facts}\n\n",
-            self.persona()
-        )
+        let requests: Vec<_> = [
+            (Task::Understand, how_to_understand()),
+            (Task::Chat, self.how_to_talk()),
+        ]
+        .into_iter()
+        .map(|(task, system)| self.brain.opening(task, system))
+        .collect();
+        std::thread::spawn(move || {
+            for request in requests {
+                local.prepare(request);
+            }
+        });
     }
 
     pub(super) fn persona(&self) -> String {
@@ -3664,7 +3767,8 @@ impl Assistant {
                      a chatbot on a website: there is no browser, tab or account to look in. You \
                      act on this computer when asked to. You can't do \
                      that from inside this answer, so never say it is done, and never say that \
-                     you have no access. You can't send mail or messages, buy things or look \
+                     you have no access. There is no support, account or website to send anyone \
+                     to: what you can't do, you say you can't. You can't send mail or messages, buy things or look \
                      anything up on the internet yet; say so when they ask. If they want something done, tell them the short \
                      sentence to say to you. When they are sad or something went wrong for \
                      them, be kind first.\n\n",
@@ -3677,29 +3781,11 @@ impl Assistant {
 
     /// Let a model name one of the known actions. It never acts by itself.
     fn ask_for_an_action(&mut self, text: &str) -> Option<Intent> {
-        let actions: String = MODEL_ACTIONS
-            .iter()
-            .map(|a| match a.name {
-                "setting" => format!(
-                    "- {}: {}. NAME is one of: {}\n",
-                    a.name,
-                    a.help,
-                    preferences::names()
-                ),
-                _ => format!("- {}: {}\n", a.name, a.help),
-            })
-            .collect();
         let names: Vec<&str> = MODEL_ACTIONS.iter().map(|a| a.name).collect();
         let question = Question {
             task: Task::Understand,
             messages: vec![
-                LlmChatMessage::new(
-                    "system",
-                    format!(
-                        "You turn what a person says to their Ubuntu computer into one action.\n{actions}\
-                         Answer with JSON only. Use chat when unsure."
-                    ),
-                ),
+                LlmChatMessage::new("system", how_to_understand()),
                 LlmChatMessage::new("user", text),
             ],
             schema: Some(json!({
@@ -3718,38 +3804,83 @@ impl Assistant {
         Intent::from_model(choice["action"].as_str()?, choice["target"].as_str()?)
     }
 
+    /// Talk changes nothing. When it says that something was done, or is
+    /// about to be, the real thing is done instead, if there is one.
+    fn only_what_is_so(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        mut reply: Reply,
+        progress: OnProgress,
+    ) -> Reply {
+        if is_writing(text) {
+            return reply;
+        }
+        let all = claims::sentences(&reply.text);
+        let acted = all.iter().any(|s| claims::reports_an_act(s));
+        if !acted && !all.iter().any(|s| claims::sends_away(s, text)) {
+            return reply;
+        }
+        self.log(
+            "WARN",
+            &format!("not true, not said: {}", shorten(&reply.text, 200)),
+        );
+        if acted {
+            progress(Progress::Doing("Working out what you mean".into()));
+            // Asked before for what looks like an order.
+            let order = might_be_an_order(text);
+            let action = (!order).then(|| self.ask_for_an_action(text)).flatten();
+            match action {
+                Some(Intent::WorkOn(_)) => return self.work_on(session, Job::new(text), progress),
+                Some(intent) => return self.act(session, intent, progress),
+                None if order => return self.work_on(session, Job::new(text), progress),
+                None => {}
+            }
+        }
+        let left = claims::without(&reply.text, |s| unfounded(s, text));
+        if left.is_empty() {
+            reply.ok = false;
+            reply.text = "I can't do that one by myself yet, so nothing has changed.".into();
+            return reply.choice(
+                "Show me how",
+                format!("how do I {}", mid_sentence(text.trim())),
+            );
+        }
+        reply.text = left;
+        reply
+    }
+
     fn chat(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
         progress(Progress::Doing("Thinking".into()));
-        let mut system = self.persona_for(text);
-        system.push_str(&abilities::for_prompt(text));
-        system.push_str(&format!(
+        // What never changes comes first, because the model reads that once.
+        // What is only for this question goes in front of the question.
+        let system = self.how_to_talk();
+        let about = self.about(text);
+        let mut extra = format!(
             "It is {}.\n",
             chrono::Local::now().format("%A, %B %-d, %Y, %-I:%M %p")
-        ));
-        match self.learned.brief() {
-            Some(true) => system.push_str("Answer in one or two sentences.\n"),
-            Some(false) => system.push_str("Answer in full, with the detail that helps.\n"),
-            None => {}
+        );
+        let facts = self.learned.for_prompt(text);
+        if !facts.is_empty() {
+            extra.push_str(&format!(
+                "What you know about the user. Use it when it helps, without reciting \
+                 it:\n{facts}\n"
+            ));
         }
-        let about = self.about(text);
+        extra.push_str(&abilities::for_prompt(text));
         if let Some(About::WithCanon(facts)) = &about {
-            system.push_str(&format!(
+            extra.push_str(&format!(
                 "This may be about TalkOS, the system you are part of, or about you. These facts \
                  are your canon: they are true, and those marked [system] win. Answer from them \
                  in your own voice, in a sentence or two. What they don't say about TalkOS or \
-                 you, you don't know: say so instead of guessing. Give no command.\n{facts}\n"
+                 you, you don't know: say so instead of guessing. Give no command, and don't \
+                 write {LOOK}.\n{facts}\n"
             ));
-        } else {
-            system.push_str(
-                "If the answer depends on this very computer, such as its date of installation, \
-                 what is on it, how it is set up, how it is doing or what happened on it, then \
-                 don't answer: write only the word LOOK, and it will be looked up.\n",
-            );
         }
         let mut budget = self
             .brain
             .prompt_budget()
-            .saturating_sub(tokens(&system) + tokens(text));
+            .saturating_sub(tokens(&system) + tokens(&extra) + tokens(text));
         // Newest first, as far as they fit. Private turns stay home.
         let keep_private = self.brain.mode == AiMode::Local;
         let recalled = if keep_private && about.is_none() && asks_about_their_life(text) {
@@ -3769,14 +3900,18 @@ impl Assistant {
                 lines.join("\n")
             );
             budget = budget.saturating_sub(tokens(&part));
-            system.push_str(&part);
+            extra.push_str(&part);
         }
         let mut history = Vec::new();
         for turn in self.turns.iter().rev().skip(1) {
             if turn.private && !keep_private {
                 continue;
             }
-            let cost = tokens(&turn.text) + 4;
+            let said = match &turn.sent {
+                Some(sent) if keep_private => sent,
+                _ => &turn.text,
+            };
+            let cost = tokens(said) + 4;
             if cost > budget {
                 break;
             }
@@ -3786,31 +3921,38 @@ impl Assistant {
                     "system",
                     format!("Earlier in this conversation:\n{}", turn.text),
                 ),
-                role => LlmChatMessage::new(role, turn.text.clone()),
+                role => LlmChatMessage::new(role, said.clone()),
             });
         }
         history.reverse();
         let mut messages = vec![LlmChatMessage::new("system", system)];
         messages.append(&mut history);
-        messages.push(LlmChatMessage::new("user", text));
+        let put = format!("[Only for you, they didn't write this]\n{extra}[They write]\n{text}");
+        messages.push(LlmChatMessage::new("user", &put));
+        if let Some(turn) = self.turns.last_mut().filter(|t| t.role == "user") {
+            turn.sent = Some(put);
+        }
         let question = Question {
             messages,
             ..Question::default()
         };
+        // Nobody should see the word that only says to go and look, and no
+        // report of something that didn't happen, not even for a second.
         let mut held = String::new();
-        let mut reply = self.finish_answer(session, question, false, false, &mut |step| {
-            // Nobody should see the word that only says to go and look.
-            match step {
-                Progress::Text(piece) if held.len() < LOOK.len() => {
+        let mut shown = false;
+        let mut reply =
+            self.finish_answer(session, question, false, false, &mut |step| match step {
+                Progress::Text(piece) if !shown => {
                     held.push_str(&piece);
-                    if !LOOK.starts_with(held.trim()) {
-                        progress(Progress::Text(held.clone()));
-                        held.push_str(LOOK);
+                    let begun = claims::sentences(&held);
+                    let whole = begun.len() > 1 || held.len() > 200;
+                    if whole && !LOOK.starts_with(begun[0].trim()) && !unfounded(begun[0], text) {
+                        shown = true;
+                        progress(Progress::Text(std::mem::take(&mut held)));
                     }
                 }
                 other => progress(other),
-            }
-        });
+            });
         if reply.ok && about.is_none() && wants_to_look(&reply.text) {
             return self.work_on(session, Job::question(text), progress);
         }
@@ -3858,22 +4000,8 @@ impl Assistant {
             };
             return self.work_on(session, job, progress);
         }
-        // Talk changes nothing. A model that says it did is wrong every time.
-        let short = text.split_whitespace().count() < 4;
-        if reply.ok && (short || might_be_an_order(text)) && says_it_acted(&reply.text) {
-            self.log(
-                "WARN",
-                &format!("not true, not said: {}", shorten(&reply.text, 200)),
-            );
-            return Reply {
-                source: reply.source,
-                took_ms: reply.took_ms,
-                ..Reply::sorry("I can't do that one by myself yet, so nothing has changed.")
-            }
-            .choice(
-                "Show me how",
-                format!("how do I {}", mid_sentence(text.trim())),
-            );
+        if reply.ok && about.is_none() {
+            return self.only_what_is_so(session, text, reply, progress);
         }
         reply
     }
@@ -4376,84 +4504,50 @@ fn says_it_looked(answer: &str) -> bool {
     says && about_files
 }
 
-/// "I've deleted the folder", "Undoing 425 folders."
-pub(super) fn says_it_acted(answer: &str) -> bool {
-    const ACTS: &[&str] = &[
-        "add",
-        "chang",
-        "clean",
-        "clear",
-        "clos",
-        "copi",
-        "copy",
-        "creat",
-        "delet",
-        "disabl",
-        "download",
-        "empt",
-        "enabl",
-        "install",
-        "launch",
-        "minimiz",
-        "mov",
-        "mut",
-        "open",
-        "put",
-        "remov",
-        "renam",
-        "restart",
-        "restor",
-        "revert",
-        "sav",
-        "schedul",
-        "sent",
-        "send",
-        "set",
-        "shut",
-        "start",
-        "stopp",
-        "switch",
-        "turn",
-        "undo",
-        "undid",
-        "undone",
-        "uninstall",
-        "updat",
-        "wip",
+/// What the model needs to know to name an action.
+fn how_to_understand() -> String {
+    let actions: String = MODEL_ACTIONS
+        .iter()
+        .map(|a| match a.name {
+            "setting" => format!(
+                "- {}: {}. NAME is one of: {}\n",
+                a.name,
+                a.help,
+                preferences::names()
+            ),
+            _ => format!("- {}: {}\n", a.name, a.help),
+        })
+        .collect();
+    format!(
+        "You turn what a person says to their Ubuntu computer into one action.\n{actions}\
+         Answer with JSON only. Use chat when unsure."
+    )
+}
+
+/// A sentence that isn't so: an act that nobody carried out, or a place to go
+/// that doesn't exist.
+fn unfounded(sentence: &str, question: &str) -> bool {
+    !is_writing(question)
+        && (claims::reports_an_act(sentence) || claims::sends_away(sentence, question))
+}
+
+/// Writing and ideas are the model's own work, not the computer's.
+fn is_writing(text: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "poem",
+        "story",
+        "joke",
+        "essay",
+        "write",
+        "idea",
+        "ideas",
+        "advice",
+        "explain",
+        "translate",
     ];
-    let low = answer.trim().to_lowercase().replace('\u{2019}', "'");
-    let mut rest = low.as_str();
-    for start in [
-        "done. ", "done, ", "okay, ", "ok, ", "sure, ", "got it. ", "got it, ",
-    ] {
-        rest = rest.strip_prefix(start).unwrap_or(rest);
-    }
-    let first = |text: &str| text.split_whitespace().next().unwrap_or("").to_string();
-    for start in ["i've ", "i have ", "i just ", "i'm ", "i am ", "i "] {
-        if let Some(said) = rest.strip_prefix(start) {
-            let said = ["already ", "just ", "now "]
-                .iter()
-                .fold(said, |said, small| said.strip_prefix(small).unwrap_or(said));
-            let word = first(said);
-            let past = word.ends_with("ed")
-                || ["put", "set", "sent", "undid", "shut"].contains(&word.as_str());
-            let now = word.ends_with("ing") && ["i'm ", "i am "].contains(&start);
-            return (past || now) && ACTS.iter().any(|act| word.starts_with(act));
-        }
-    }
-    // "Undoing the folders", but not "Deleting a branch keeps its commits".
-    let word = first(rest);
-    let sentence = rest.split(['.', '!']).next().unwrap_or(rest);
-    let about_this = sentence.split_whitespace().skip(1).any(|w| {
-        ["the", "your", "it", "them", "that", "all"].contains(&w)
-            || w.starts_with(|c: char| c.is_ascii_digit())
-    });
-    word.ends_with("ing")
-        && ACTS.iter().any(|act| word.starts_with(act))
-        && about_this
-        && sentence.split_whitespace().count() <= 9
-        && !sentence.contains(" is ")
-        && !sentence.contains(" can ")
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| WORDS.contains(&w))
 }
 
 /// "vlc" from "sudo apt-get install -y vlc".
@@ -4752,26 +4846,13 @@ fn might_be_an_order(text: &str) -> bool {
         "enable",
         "disable",
     ];
-    // Writing and ideas are the model's own work, not the computer's.
-    const WORDS: &[&str] = &[
-        "poem",
-        "story",
-        "joke",
-        "essay",
-        "write",
-        "idea",
-        "ideas",
-        "advice",
-        "explain",
-        "translate",
-    ];
     let lower = text.trim().to_lowercase();
     let starts = STARTS.iter().any(|s| {
         lower
             .strip_prefix(s)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
     });
-    starts && !lower.split_whitespace().any(|w| WORDS.contains(&w))
+    starts && !is_writing(&lower)
 }
 
 fn done(action: &SystemAction) -> String {
@@ -4852,39 +4933,11 @@ fn calculate(expression: &str) -> Reply {
     }
 }
 
-fn weather(place: &str) -> Reply {
-    use crate::core::skills::builtin::system_weather::WeatherSkill;
-    use crate::core::skills::skill::SkillBackend;
-    if place.is_empty() {
-        return Reply::say("For which town? I don't track where you are.");
-    }
-    let result = WeatherSkill.execute(json!({ "location": place }));
-    let text = result.speech_text.unwrap_or(result.message);
-    if result.success {
-        Reply::say(text)
-    } else {
-        Reply::sorry(text)
-    }
-}
-
-fn help() -> Reply {
-    Reply::say("Just say what you want. Here are some things that work without any setup.").details(
-        "open firefox, or your downloads, or a file by name\n\
-         find my resume, or photos from last week\n\
-         turn the volume down, make everything dark, wifi off\n\
-         make the text bigger, move the dock to the bottom, and then undo that\n\
-         tidy up my downloads, or make 5 folders for the last 5 years\n\
-         add bread to my shopping list, or set a timer for 5 minutes\n\
-         how much disk space is left\n\
-         what went wrong? and then fix it\n\
-         what did we say about the trip\n\
-         read my documents folder, then find notes about anything\n\
-         show all our chats, start a new chat, or delete this chat\n\
-         snap to the right, or stay on top\n\
-         call me Sam, or remember that the printer is upstairs\n\
-         check your logs, or how does your code handle volume\n\
-         restart, shut down, lock",
-    )
+/// A command has an option, a path or a file in it. A sentence hasn't.
+fn looks_typed(said: &str) -> bool {
+    said.split_whitespace()
+        .skip(1)
+        .any(|w| w.starts_with('-') || w.contains(['/', '.', '=', '$', '~']))
 }
 
 /// Places on the web that people ask for by name.

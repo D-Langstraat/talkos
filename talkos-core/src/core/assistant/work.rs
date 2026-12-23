@@ -11,10 +11,9 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::brain::{NoAnswer, Question, Task};
+use super::claims;
 use super::diagnose;
-use super::engine::{
-    ask_permission, last_lines, says_it_acted, Assistant, OnProgress, Pending, Session,
-};
+use super::engine::{ask_permission, last_lines, Assistant, OnProgress, Pending, Session};
 use super::explain::Evidence;
 use super::gate::Personal;
 use super::reply::{Progress, Reply};
@@ -275,7 +274,9 @@ impl Assistant {
                         .flatten();
                     self.wrap_up(&job, found.as_deref().unwrap_or(&say), true)
                 } else if !job.changed
-                    && (!job.tried.is_empty() || only_promises(&say) || says_it_acted(&say))
+                    && (!job.tried.is_empty()
+                        || only_promises(&say)
+                        || claims::reports_a_change(&say))
                 {
                     self.log("WARN", &format!("nothing changed, not said: {say}"));
                     self.wrap_up(&job, "I didn't get that done. Nothing has changed.", false)
@@ -689,7 +690,12 @@ impl Assistant {
             shown.push(last_lines(last, 14));
         }
         if job.done.is_empty() {
-            shown.extend(job.known.iter().map(|known| last_lines(known, LINES_KNOWN)));
+            shown.extend(
+                job.known
+                    .iter()
+                    .take(1)
+                    .map(|known| last_lines(known, LINES_KNOWN)),
+            );
         }
         if job.ran.len() > 1 {
             shown.push(format!("All I ran:\n{}", job.ran.join("\n")));

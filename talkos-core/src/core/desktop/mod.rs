@@ -159,6 +159,12 @@ fn on_off(on: bool) -> &'static str {
     }
 }
 
+/// Hand something to the desktop to open, and fail when that fails. Programs
+/// that take long to show themselves are given the benefit of the doubt.
+pub fn handed_over(command: &str) -> String {
+    format!("timeout 8 setsid -w {command} >/dev/null 2>&1; s=$?; [ $s = 124 ] || (exit $s)")
+}
+
 /// Start a program without waiting for it or tying its life to TalkOS.
 pub fn detached(command: &str) -> String {
     format!("setsid -f {command} >/dev/null 2>&1")
