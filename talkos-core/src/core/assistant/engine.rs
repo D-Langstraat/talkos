@@ -21,6 +21,7 @@ use super::explain::{self, Evidence};
 use super::gate::{Gate, Personal};
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::learned::{Care, KeptAs, Learned, Lesson};
+use super::make::{self, Making, NewPaper, Tree};
 use super::reply::{Progress, Reply};
 use super::setups::{self, Item, Setups, Thing, Wish};
 use super::speech::{self, Speaker};
@@ -133,6 +134,12 @@ pub(super) enum Pending {
     /// Yes: in addition to what is known. No: in its place.
     AnotherOne(Lesson),
     Job(Box<Job>),
+    /// A new document that has no name yet.
+    Name(NewPaper),
+    /// A new document in a folder that would have to be made.
+    PaperIn(NewPaper, PathBuf),
+    /// Folders to make, once there is a place for them.
+    Tree(Tree),
     /// Windows to close, or an app to stop by force.
     Windows {
         ids: Vec<u64>,
@@ -330,6 +337,13 @@ impl Assistant {
                         return self.setup(session, &name, Wish::Is(setups::split_list(text)));
                     }
                 }
+                // The next thing said is the name, or the place.
+                None if matches!(pending, Pending::Name(_) | Pending::Tree(_))
+                    && text.split_whitespace().count() <= 8 =>
+                {
+                    let said = pick(text, &session.choices).unwrap_or_else(|| text.to_string());
+                    return self.make(session, answered(pending, &said));
+                }
                 Some(answer) => return self.settle(session, pending, answer, progress),
                 // Anything else is a new request, and the old one is dropped.
                 None => self.log("INFO", "pending request dropped"),
@@ -354,12 +368,25 @@ impl Assistant {
                 return self.setup(session, &name, wish);
             }
         }
+        let this_year = chrono::Datelike::year(&chrono::Local::now());
+        if let Some(wish) = make::understand(text, this_year) {
+            return self.make(session, wish);
+        }
         let intent = understand(text);
         // Something they told me beats a search: "where did I put the spare
         // key". Asking for the chats themselves is another matter.
         if !matches!(intent, Some(Intent::SearchChats(_))) {
             if let Some(answer) = self.learned.recall(text) {
                 return Reply::say(answer);
+            }
+        }
+        let folders = matches!(
+            intent,
+            None | Some(Intent::Files(FileChange::MakeFolder { .. }))
+        );
+        if folders && make::describes_folders(text) {
+            if let Some(tree) = self.read_tree(text, progress) {
+                return self.make(session, Making::Tree(tree));
             }
         }
         if let Some(intent) = intent {
@@ -563,6 +590,13 @@ impl Assistant {
             Pending::SelfChange(proposal) => self.apply_self_change(proposal, progress),
             Pending::UndoSelfChange => self.do_undo_self_change(progress),
             Pending::PutBack => self.do_put_back(1, None),
+            Pending::PaperIn(wanted, folder) => {
+                let name = wanted.name.clone().unwrap_or_default();
+                self.put_paper(&wanted, &name, &folder)
+            }
+            // A yes is no name and no place.
+            Pending::Name(wanted) => self.make_paper(session, wanted),
+            Pending::Tree(tree) => self.make(session, Making::Tree(tree)),
             Pending::Setup(name) => {
                 session.pending = Some(Pending::Setup(name));
                 Reply::ask_back("Which ones? Name them with commas in between.")
@@ -2009,7 +2043,7 @@ impl Assistant {
     // -- files ------------------------------------------------------------
 
     /// A standard folder by its everyday name.
-    fn known_folder(&self, said: &str) -> Option<PathBuf> {
+    pub(super) fn known_folder(&self, said: &str) -> Option<PathBuf> {
         let standard = |found: Option<PathBuf>, name: &str| {
             // Folder names are translated on some systems, so ask first.
             found
@@ -3158,6 +3192,37 @@ fn pick(text: &str, choices: &[String]) -> Option<String> {
         number => number.parse::<usize>().ok()?.checked_sub(1)?,
     };
     choices.get(index).cloned()
+}
+
+/// A request with the missing part filled in: what a file is called, or where
+/// folders go.
+fn answered(pending: Pending, said: &str) -> Making {
+    let mut words: Vec<&str> = said.split_whitespace().collect();
+    match pending {
+        Pending::Name(paper) => {
+            let lower = said.to_lowercase();
+            for start in ["call it ", "name it "] {
+                if lower.starts_with(start) {
+                    words.drain(..2);
+                }
+            }
+            Making::Paper(NewPaper {
+                name: Some(words.join(" ")),
+                ..paper
+            })
+        }
+        Pending::Tree(tree) => {
+            let small = [
+                "in", "on", "to", "my", "the", "put", "them", "folder", "please",
+            ];
+            words.retain(|w| !small.contains(&w.to_lowercase().as_str()));
+            Making::Tree(Tree {
+                place: Some(words.join(" ")),
+                ..tree
+            })
+        }
+        _ => unreachable!("only these two are asked this way"),
+    }
 }
 
 /// Just a hello, with nothing in it to answer.

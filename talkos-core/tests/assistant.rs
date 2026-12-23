@@ -1070,3 +1070,58 @@ fn small_words_need_no_model() {
     assert!(s.say("who are you?").text.contains("Paco"));
     assert_eq!(s.questions_to_the_model(), 0);
 }
+
+#[test]
+fn a_blank_document_with_a_name_in_a_folder() {
+    let mut s = setup(&[]);
+    let ask = "open word save a blank doc called rock and roll and save it in my personal folder";
+    // The folder isn't there, and a new one is worth a question.
+    let reply = s.say(ask);
+    assert!(reply.asks && reply.text.contains("personal"), "{reply:?}");
+    let reply = s.say("yes");
+    let made = s.home.join("Documents/personal/rock and roll.docx");
+    assert!(made.is_file(), "{reply:?}");
+    assert!(s.pretended().last().unwrap().contains("rock and roll.docx"));
+    // Never on top of the first one.
+    let reply = s.say(ask);
+    assert!(reply.text.contains("already"), "{}", reply.text);
+    assert!(s
+        .home
+        .join("Documents/personal/rock and roll (2).docx")
+        .is_file());
+
+    s.say("make a new text file");
+    s.say("call it shopping");
+    assert!(s.home.join("Documents/shopping.txt").is_file());
+    assert_eq!(s.questions_to_the_model(), 0);
+}
+
+#[test]
+fn many_folders_from_one_sentence() {
+    let mut s = setup(&[r#"{"layers":[["Ann","Bob"],["Letters","Photos"]],"place":""}"#]);
+    let ask = "i need 3 folders for the last 3 years and each one should have a q1-q4 subfolder \
+               and each one of those should have the months in them";
+    let reply = s.say(ask);
+    assert!(reply.text.starts_with("51 folders"), "{}", reply.text);
+    let reply = s.say("in my documents");
+    assert!(
+        reply.asks && reply.text.contains("51 folders in"),
+        "{}",
+        reply.text
+    );
+    assert!(reply.details.as_ref().unwrap().contains("01 January"));
+    // The other way to count the last three years is one press away.
+    let other = reply.choices.last().unwrap().say.clone();
+    let reply = s.say(&other);
+    assert!(reply.asks && reply.text.contains("51 folders"), "{reply:?}");
+    let reply = s.say("yes");
+    assert!(reply.ok, "{reply:?}");
+    assert!(s.pretended().iter().any(|c| c.starts_with("mkdir -- ")));
+    assert_eq!(s.questions_to_the_model(), 0);
+
+    // Names nobody could know by heart are read out by the model.
+    let reply = s.say("make folders for ann and bob with letters and photos in each");
+    assert!(reply.text.starts_with("6 folders"), "{}", reply.text);
+    let reply = s.say("1");
+    assert!(reply.asks && reply.details.unwrap().contains("Letters"));
+}
