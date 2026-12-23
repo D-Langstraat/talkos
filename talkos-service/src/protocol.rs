@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::Matches;
 use talkos_core::core::assistant::{Progress, Reply, Status};
 use talkos_core::core::exec::journal::Record;
@@ -22,6 +23,9 @@ pub enum ToService {
     Typing(String),
     /// A command ended in one of the user's terminals. Not answered.
     Saw(Record),
+    /// How far is what is going on? Answered with [`FromService::Going`],
+    /// whatever else is going on.
+    Going,
     /// Stop what is running, for whoever started it. Not answered.
     Stop,
 }
@@ -34,10 +38,19 @@ pub enum FromService {
         greeting: String,
         /// A few things worth saying now.
         suggestions: Vec<String>,
+        /// The conversation so far: what was said, and the answer.
+        #[serde(default)]
+        so_far: Vec<(String, String)>,
         status: Status,
     },
     Progress(Progress),
     Matches(Matches),
+    Going {
+        /// The command that someone waits for.
+        job: Option<Going>,
+        /// The model that is on its way here.
+        download: Option<Going>,
+    },
     /// How things are set now, sent just before each reply.
     Status(Status),
     Reply(Box<Reply>),

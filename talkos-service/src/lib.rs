@@ -11,12 +11,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use talkos_core::core::assistant::gate::{CloudModel, Gate};
+use talkos_core::core::assistant::get_model::Places;
 use talkos_core::core::assistant::schedule::Schedules;
 
 use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::{Assistant, Parts};
 use talkos_core::core::capture::RuntimeLogCapture;
 use talkos_core::core::desktop::{self, apps};
+use talkos_core::core::exec::always::Always;
 use talkos_core::core::exec::journal::Journal;
 use talkos_core::core::exec::preflight::ThisComputer;
 use talkos_core::core::exec::runner::BashRunner;
@@ -74,6 +76,8 @@ pub fn assistant() -> Result<Assistant, String> {
         undo: UndoLog::at(stores::at("undo.json")),
         setups: Setups::at(stores::at("setups.json")),
         schedules: Schedules::at(stores::at("schedules.json")),
+        always: Always::at(stores::at("always.json")),
+        models_from: Places::usual(&paths::home_dir(), &settings.local),
         gate: Gate::default(),
         files: FileIndex::open_default().ok(),
         embedder,

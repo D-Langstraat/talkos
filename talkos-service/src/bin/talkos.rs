@@ -252,12 +252,8 @@ impl Screen {
                 println!("  {}", self.dim(line));
             }
         }
-        // Yes and no need no list; anything else can be picked by number.
-        let yes_no = reply.asks && reply.choices.iter().any(|c| c.say == "yes");
-        if !yes_no {
-            for (i, choice) in reply.choices.iter().enumerate() {
-                println!("  {} {}", self.accent(&format!("{}.", i + 1)), choice.label);
-            }
+        for (i, choice) in reply.choices.iter().enumerate() {
+            println!("  {} {}", self.accent(&format!("{}.", i + 1)), choice.label);
         }
         let mut footer = Vec::new();
         if !reply.evidence.is_empty() {

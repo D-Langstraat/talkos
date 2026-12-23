@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
+use talkos_core::core::assistant::get_model::{Download, Going};
 use talkos_core::core::assistant::matches::Matcher;
 use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::{Assistant, Session};
@@ -21,10 +22,13 @@ use crate::protocol::{FromService, ToService};
 const QUIET_AFTER: Duration = Duration::from_secs(60);
 /// How long the names of apps and files count as fresh.
 const FRESH: Duration = Duration::from_secs(20);
+/// How much of the conversation someone sees who comes back to it.
+pub const SHOWN_BEFORE: usize = 30;
 /// A line longer than this is not a person talking.
 const MAX_LINE: u64 = 256 * 1024;
 
 struct Shared {
+    download: Arc<Download>,
     assistant: Mutex<Assistant>,
     /// Not behind the assistant: typing goes on while it works.
     matcher: RwLock<Matcher>,
@@ -93,6 +97,7 @@ pub fn listen(path: &Path) -> std::io::Result<UnixListener> {
 /// Serve until the process ends.
 pub fn serve(listener: UnixListener, assistant: Assistant) {
     let shared = Arc::new(Shared {
+        download: assistant.download(),
         assistant: Mutex::new(assistant),
         matcher: RwLock::default(),
         looked: AtomicU64::new(0),
@@ -156,11 +161,21 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 send(&FromService::Hello {
                     greeting: assistant.greeting(),
                     suggestions: assistant.suggestions(),
+                    so_far: assistant.so_far(SHOWN_BEFORE),
                     status: assistant.status(),
                 })?;
             }
             // Without waiting for the assistant: it is busy, that is the point.
             ToService::Stop => runner::stop(),
+            ToService::Going => {
+                let job = runner::live().map(|live| Going {
+                    text: live.line,
+                    share: live.share,
+                    over: false,
+                });
+                let download = shared.download.going();
+                send(&FromService::Going { job, download })?;
+            }
             ToService::Typing(text) => {
                 let matcher = shared.matcher.read().unwrap_or_else(|e| e.into_inner());
                 let matches = matcher.matches(&text);

@@ -5,6 +5,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::Matches;
 use talkos_core::core::assistant::{Assistant, Progress, Reply, Session, Status};
 use talkos_core::core::exec::runner;
@@ -27,6 +28,7 @@ pub enum Client {
 pub struct Welcome {
     pub greeting: String,
     pub suggestions: Vec<String>,
+    pub so_far: Vec<(String, String)>,
     pub status: Status,
 }
 
@@ -45,12 +47,14 @@ impl Client {
             FromService::Hello {
                 greeting,
                 suggestions,
+                so_far,
                 status,
             } => Ok((
                 client,
                 Welcome {
                     greeting,
                     suggestions,
+                    so_far,
                     status,
                 },
             )),
@@ -76,6 +80,7 @@ impl Client {
         let welcome = Welcome {
             greeting: assistant.greeting(),
             suggestions: assistant.suggestions(),
+            so_far: assistant.so_far(crate::server::SHOWN_BEFORE),
             status: assistant.status(),
         };
         let session = Session::in_folder(cwd);
@@ -100,6 +105,16 @@ impl Client {
         self.send(&ToService::Typing(text.to_string()))?;
         match self.receive()? {
             FromService::Matches(matches) => Ok(matches),
+            _ => Err(std::io::Error::other("the service gave an odd answer")),
+        }
+    }
+
+    /// How far the running command is, and the download. Needs a client of its
+    /// own, like typing.
+    pub fn going(&mut self) -> std::io::Result<(Option<Going>, Option<Going>)> {
+        self.send(&ToService::Going)?;
+        match self.receive()? {
+            FromService::Going { job, download } => Ok((job, download)),
             _ => Err(std::io::Error::other("the service gave an odd answer")),
         }
     }
@@ -137,7 +152,8 @@ impl Client {
                 FromService::Progress(progress) => on_progress(progress),
                 FromService::Status(status) => now = status,
                 FromService::Reply(reply) => return Ok((*reply, now)),
-                FromService::Hello { .. } | FromService::Matches(_) => {}
+                FromService::Hello { .. } | FromService::Matches(_) | FromService::Going { .. } => {
+                }
             }
         }
     }

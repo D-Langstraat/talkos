@@ -6,7 +6,9 @@
 
 mod toggle;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use iced::futures::channel::mpsc;
 use iced::keyboard::{self, key};
@@ -14,11 +16,12 @@ use iced::widget::{
     button, column, container, operation, row, scrollable, space, text, text_input, Column,
 };
 use iced::{
-    border, event, window, Background, Color, Element, Event, Fill, Font, Padding, Shadow, Size,
-    Subscription, Task, Theme,
+    border, event, window, Background, Color, Element, Event, Fill, Font, Length, Padding, Shadow,
+    Size, Subscription, Task, Theme,
 };
 
 use talkos_core::core::assistant::brain::Source;
+use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::{Match, Matches};
 use talkos_core::core::assistant::{Progress, Reply, Status};
 use talkos_core::core::paths;
@@ -28,8 +31,11 @@ use talkos_service::client::{Client, Welcome};
 const WIDTH: f32 = 720.0;
 /// The same from the start. A window that grows would end up off centre,
 /// because only the desktop may place windows on Wayland.
-const HEIGHT: f32 = 440.0;
+const HEIGHT: f32 = 560.0;
 const INPUT: &str = "say";
+const TALK: &str = "talk";
+/// Older exchanges than this many stay in the chat, not in the window.
+const SHOWN: usize = 60;
 
 const PAPER: Color = Color::from_rgb8(0x16, 0x1a, 0x21);
 const INSET: Color = Color::from_rgb8(0x0e, 0x11, 0x16);
@@ -78,6 +84,8 @@ enum Message {
     Progress(Progress),
     Answered(Result<(Box<Reply>, Status), String>),
     Key(keyboard::Key),
+    /// Time has passed, and this is how far things are.
+    Tick(Option<Going>, Option<Going>),
     Stray(String),
     Close,
 }
@@ -104,6 +112,8 @@ struct App {
     matches: Matches,
     /// The match that Enter takes. None means the text itself.
     picked: Option<usize>,
+    /// The conversation above the newest answer.
+    past: Vec<Exchange>,
     /// What was asked, shown above the answer.
     asked: String,
     /// The answer as it arrives.
@@ -111,9 +121,22 @@ struct App {
     doing: Option<String>,
     reply: Option<Reply>,
     busy: bool,
+    /// The same, for the thread that asks how far things are.
+    waiting: Arc<AtomicBool>,
+    job: Option<Going>,
+    download: Option<Going>,
+    ticks: usize,
     said: Vec<String>,
     /// How far back the up arrow has gone.
     back: usize,
+}
+
+/// Something said, and what came back.
+#[derive(Debug, Clone, Default)]
+struct Exchange {
+    asked: String,
+    answer: String,
+    details: Option<String>,
 }
 
 impl App {
@@ -142,6 +165,11 @@ impl App {
                 }
             }
         });
+        let waiting = Arc::new(AtomicBool::new(false));
+        let watching = in_background({
+            let waiting = Arc::clone(&waiting);
+            move |send| watch(&waiting, send)
+        });
         let presses = presses.lock().ok().and_then(|mut p| p.take());
         let toggles = presses.map_or_else(Task::none, |presses| {
             Task::stream(presses).map(|()| Message::Close)
@@ -149,11 +177,18 @@ impl App {
         let app = Self {
             greeting: "One moment…".to_string(),
             typing: Some(typing),
+            waiting,
             ..Self::default()
         };
         (
             app,
-            Task::batch([connect, toggles, matching, operation::focus(INPUT)]),
+            Task::batch([
+                connect,
+                toggles,
+                matching,
+                watching,
+                operation::focus(INPUT),
+            ]),
         )
     }
 
@@ -193,13 +228,31 @@ impl App {
                 self.greeting = welcome.greeting.clone();
                 self.suggestions = welcome.suggestions.clone();
                 self.status = welcome.status;
-                Task::none()
+                self.past = welcome
+                    .so_far
+                    .iter()
+                    .map(|(asked, answer)| Exchange {
+                        asked: asked.clone(),
+                        answer: answer.clone(),
+                        details: None,
+                    })
+                    .collect();
+                operation::snap_to_end(TALK)
             }
             Message::Connected(Err(e)) => {
                 self.reply = Some(Reply::sorry(format!("I can't start: {e}")));
                 Task::none()
             }
+            Message::Tick(job, download) => {
+                self.ticks += 1;
+                self.job = job;
+                self.download = download;
+                Task::none()
+            }
             Message::Typed(typed) => {
+                if let Some(answer) = self.button_of(&typed) {
+                    return self.say(answer);
+                }
                 self.input = typed;
                 self.back = 0;
                 self.match_input();
@@ -233,9 +286,15 @@ impl App {
             }
             Message::Answered(answer) => {
                 self.busy = false;
+                self.job = None;
+                self.waiting.store(false, Ordering::Relaxed);
                 self.doing = None;
                 let reply = match answer {
                     Ok((reply, status)) => {
+                        // Another conversation starts with an empty window.
+                        if status.conversation != self.status.conversation {
+                            self.past.clear();
+                        }
                         self.status = status;
                         *reply
                     }
@@ -250,7 +309,7 @@ impl App {
                     return iced::exit();
                 }
                 self.reply = Some(reply);
-                operation::focus(INPUT)
+                Task::batch([operation::focus(INPUT), operation::snap_to_end(TALK)])
             }
             // One key to stop: first what is running, then the window.
             Message::Key(keyboard::Key::Named(key::Named::Escape)) if self.busy => {
@@ -272,8 +331,21 @@ impl App {
             }
             Message::Key(keyboard::Key::Named(key::Named::ArrowUp)) => self.recall(1),
             Message::Key(keyboard::Key::Named(key::Named::ArrowDown)) => self.recall(-1),
+            Message::Key(keyboard::Key::Named(
+                named @ (key::Named::PageUp | key::Named::PageDown),
+            )) => {
+                let step = if named == key::Named::PageUp {
+                    -320.0
+                } else {
+                    320.0
+                };
+                operation::scroll_by(TALK, scrollable::AbsoluteOffset { x: 0.0, y: step })
+            }
             Message::Key(_) => Task::none(),
             Message::Stray(text) => {
+                if let Some(answer) = self.button_of(&text) {
+                    return self.say(answer);
+                }
                 if text.chars().all(|c| !c.is_control()) {
                     self.input.push_str(&text);
                     self.match_input();
@@ -281,6 +353,18 @@ impl App {
                 operation::focus(INPUT).chain(operation::move_cursor_to_end(INPUT))
             }
         }
+    }
+
+    /// While Paco waits for a yes or a no, the number of a button is enough.
+    /// For any other question a number may be the answer itself.
+    fn button_of(&self, typed: &str) -> Option<String> {
+        let reply = self.reply.as_ref()?;
+        let permission = reply.asks && reply.choices.first().is_some_and(|c| c.say == "yes");
+        if !permission || !self.input.is_empty() || self.busy || typed.len() != 1 {
+            return None;
+        }
+        let number = typed.parse::<usize>().ok()?.checked_sub(1)?;
+        reply.choices.get(number).map(|choice| choice.say.clone())
     }
 
     fn match_input(&mut self) {
@@ -309,6 +393,15 @@ impl App {
         let Some(Shared(client)) = self.client.clone() else {
             return Task::none();
         };
+        if let Some(reply) = self.reply.take() {
+            self.past.push(Exchange {
+                asked: std::mem::take(&mut self.asked),
+                answer: reply.text,
+                details: reply.details,
+            });
+            let extra = self.past.len().saturating_sub(SHOWN);
+            self.past.drain(..extra);
+        }
         self.asked = words.clone();
         self.said.push(words.clone());
         self.back = 0;
@@ -316,8 +409,8 @@ impl App {
         self.matches = Matches::default();
         self.picked = None;
         self.streaming.clear();
-        self.reply = None;
         self.busy = true;
+        self.waiting.store(true, Ordering::Relaxed);
         let ask = in_background(move |send| {
             let mut client = client.lock().unwrap_or_else(|e| e.into_inner());
             let answer = client
@@ -326,7 +419,7 @@ impl App {
                 .map_err(|e| format!("I lost the connection: {e}. Close me and try again."));
             send(Message::Answered(answer));
         });
-        ask
+        Task::batch([ask, operation::snap_to_end(TALK)])
     }
 
     /// Bring back something said before, like a terminal does.
@@ -456,13 +549,35 @@ impl App {
         body
     }
 
+    /// A model that is coming in, whatever else is on the screen.
+    fn on_its_way(&self) -> Element<'_, Message> {
+        let Some(going) = &self.download else {
+            return space().into();
+        };
+        let line = text(&going.text).size(13).color(INK);
+        if going.over {
+            return line.into();
+        }
+        column![line, bar(going.share, self.ticks)]
+            .spacing(6)
+            .into()
+    }
+
     fn answer(&self) -> Element<'_, Message> {
         if !self.shown_matches().is_empty() {
             return self.offers();
         }
         let mut body = column![].spacing(12).width(Fill);
+        for exchange in &self.past {
+            body = body.push(earlier(exchange));
+        }
         if self.asked.is_empty() && self.reply.is_none() {
-            return self.hello(body).into();
+            return column![
+                talk(self.hello(body)),
+                self.on_its_way(),
+                space().height(12),
+            ]
+            .into();
         }
         if !self.asked.is_empty() {
             body = body.push(text(&self.asked).size(14).color(FAINT));
@@ -475,33 +590,24 @@ impl App {
                 None if self.streaming.is_empty() => text("…").size(17).color(FAINT),
                 None => text(&self.streaming).size(17),
             };
-            return scrollable(body.push(line))
-                .height(Fill)
-                .anchor_bottom()
-                .into();
+            body = body.push(line);
+            if self.streaming.is_empty() {
+                let share = self.job.as_ref().and_then(|job| job.share);
+                body = body.push(bar(share, self.ticks));
+                if let Some(job) = self.job.as_ref().filter(|job| !job.text.is_empty()) {
+                    body = body.push(text(&job.text).size(12).font(Font::MONOSPACE).color(FAINT));
+                }
+            }
+            return talk(body);
         };
 
         body = body.push(text(&reply.text).size(17));
         if let Some(details) = &reply.details {
-            body = body.push(
-                container(text(details).size(13).font(Font::MONOSPACE))
-                    .padding(12)
-                    .width(Fill)
-                    .style(|_| container::Style {
-                        background: Some(Background::Color(INSET)),
-                        border: border::rounded(8),
-                        ..container::Style::default()
-                    }),
-            );
+            body = body.push(as_it_is(details));
         }
-        let yes_no = reply.asks;
         let choices = reply.choices.iter().enumerate().map(|(i, choice)| {
-            let label = if yes_no {
-                choice.label.clone()
-            } else {
-                format!("{}  {}", i + 1, choice.label)
-            };
-            let main = yes_no && choice.say == "yes";
+            let label = format!("{}  {}", i + 1, choice.label);
+            let main = reply.asks && choice.say == "yes";
             button(text(label).size(14))
                 .padding(Padding::from([7, 14]))
                 .on_press(Message::Say(choice.say.clone()))
@@ -509,12 +615,7 @@ impl App {
                 .into()
         });
         if !reply.choices.is_empty() {
-            let choices: Element<'_, Message> = if yes_no {
-                row(choices).spacing(8).into()
-            } else {
-                column(choices).spacing(6).into()
-            };
-            body = body.push(choices);
+            body = body.push(column(choices).spacing(6));
         }
 
         // Who answered, how fast, and from what.
@@ -531,12 +632,123 @@ impl App {
             footer = format!("from {} · {footer}", reply.evidence.join(", "));
         }
         column![
-            scrollable(body).height(Fill),
+            talk(body),
+            self.on_its_way(),
             text(footer).size(12).color(color),
             space().height(12),
         ]
         .spacing(8)
         .into()
+    }
+}
+
+/// The conversation, with the newest part in view and a bar to look back.
+fn talk(body: Column<'_, Message>) -> Element<'_, Message> {
+    let bar = scrollable::Scrollbar::new()
+        .width(6)
+        .scroller_width(6)
+        .spacing(10);
+    scrollable(body)
+        .id(TALK)
+        .height(Fill)
+        .direction(scrollable::Direction::Vertical(bar))
+        .into()
+}
+
+/// An exchange from before: readable, without its buttons.
+fn earlier(exchange: &Exchange) -> Element<'_, Message> {
+    let mut body = column![].spacing(6).width(Fill);
+    if !exchange.asked.is_empty() {
+        body = body.push(text(&exchange.asked).size(14).color(FAINT));
+    }
+    body = body.push(text(&exchange.answer).size(16));
+    if let Some(details) = &exchange.details {
+        body = body.push(as_it_is(details));
+    }
+    body.push(space().height(8)).into()
+}
+
+/// Commands and their output.
+fn as_it_is(details: &str) -> Element<'_, Message> {
+    container(text(details).size(13).font(Font::MONOSPACE))
+        .padding(12)
+        .width(Fill)
+        .style(|_| container::Style {
+            background: Some(Background::Color(INSET)),
+            border: border::rounded(8),
+            ..container::Style::default()
+        })
+        .into()
+}
+
+/// How far something is, or that it goes on when nobody knows how far.
+fn bar(share: Option<f32>, ticks: usize) -> Element<'static, Message> {
+    const PARTS: u16 = 1000;
+    let part = |portion: u16, color: Color| {
+        container(space().height(6))
+            .width(Length::FillPortion(portion.max(1)))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(color)),
+                border: border::rounded(3),
+                ..container::Style::default()
+            })
+    };
+    let bar = match share {
+        Some(share) => {
+            let done = (share.clamp(0.0, 1.0) * f32::from(PARTS)) as u16;
+            row![part(done, ACCENT), part(PARTS - done, LINE)]
+        }
+        None => {
+            // A short piece that goes back and forth.
+            const PIECE: u16 = 220;
+            let way = usize::from(PARTS - PIECE);
+            let at = ticks * 45 % (2 * way);
+            let at = at.min(2 * way - at) as u16;
+            row![
+                part(at, LINE),
+                part(PIECE, ACCENT),
+                part(PARTS - PIECE - at, LINE)
+            ]
+        }
+    };
+    bar.width(Fill).into()
+}
+
+/// Ask how far things are while someone waits or a model is on its way. Does
+/// nothing the rest of the time.
+fn watch(waiting: &AtomicBool, send: &dyn Fn(Message)) {
+    let mut client = None;
+    let (mut job, mut download) = (None, None);
+    let mut round = 0usize;
+    loop {
+        std::thread::sleep(Duration::from_millis(120));
+        round = round.wrapping_add(1);
+        let someone_waits = waiting.load(Ordering::Relaxed);
+        let coming = download.as_ref().is_some_and(|d: &Going| !d.over);
+        // Every half second, or every two when nothing is known to go on.
+        let every = if someone_waits || coming { 4 } else { 16 };
+        if round.is_multiple_of(every) {
+            if client.is_none() {
+                client = Client::for_typing(&paths::socket_path()).ok();
+            }
+            match client.as_mut().map(Client::going) {
+                Some(Ok(now)) => {
+                    // How the last download ended is only news once.
+                    let news = coming || now.1.as_ref().is_some_and(|d| !d.over);
+                    let changed = now.1 != download;
+                    job = now.0;
+                    download = now.1;
+                    if news && changed && !someone_waits {
+                        send(Message::Tick(None, download.clone()));
+                    }
+                }
+                _ => client = None,
+            }
+        }
+        if someone_waits || download.as_ref().is_some_and(|d| !d.over) {
+            let shown = download.clone().filter(|d| !d.over);
+            send(Message::Tick(job.clone(), shown));
+        }
     }
 }
 
