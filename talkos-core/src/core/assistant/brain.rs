@@ -85,7 +85,7 @@ pub struct Brain {
     share_personal: bool,
     context_tokens: u32,
     max_answer_tokens: u32,
-    models: LocalSettings,
+    pub models: LocalSettings,
     /// Answers to questions about unchanged evidence, so asking twice is free.
     remembered: HashMap<[u8; 32], Answer>,
 }
@@ -268,8 +268,6 @@ impl Brain {
     }
 }
 
-/// The JSON object in an answer. Small models like to wrap it in a code block
-/// or a sentence, whatever they were told.
 /// Small models mark words with ` and ** although nothing here shows those as
 /// anything else. A block of code keeps its marks.
 fn without_marks(text: &str) -> String {
@@ -279,6 +277,8 @@ fn without_marks(text: &str) -> String {
     text.replace("**", "").replace('`', "")
 }
 
+/// The JSON object in an answer. Small models like to wrap it in a code block
+/// or a sentence, whatever they were told.
 pub fn json_in(text: &str) -> serde_json::Value {
     let object = text
         .find('{')

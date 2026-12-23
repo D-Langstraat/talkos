@@ -1540,3 +1540,12 @@ fn a_made_up_find_makes_it_really_look() {
     let reply = s.say("check what notes there are");
     assert_eq!(reply.text, "You have one, a.txt.");
 }
+
+#[test]
+fn helps_to_get_a_model() {
+    let mut s = setup(&[]);
+    let reply = s.say("get a model");
+    // In this test every program is there and nothing is installed in it.
+    assert!(reply.asks && reply.text.contains("qwen3.5:4b"), "{reply:?}");
+    assert!(reply.details.unwrap().contains("ollama pull qwen3.5:4b"));
+}

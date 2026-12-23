@@ -49,6 +49,8 @@ pub enum Everyday {
     /// Where the network is slow: the signal, the router or what is behind it.
     WhyIsItSlow,
     MostMemory,
+    /// The next step towards a model on this computer.
+    GetModel,
     HowMany(Kind, Option<String>),
     AppsHere,
     IsInstalled(String),
@@ -306,6 +308,24 @@ pub fn understand(text: &str) -> Option<Everyday> {
     }
     if let Some(folder) = back_up(&words) {
         return Some(Everyday::BackUp(folder));
+    }
+    if same(&[
+        "get a model",
+        "get your model",
+        "get the model",
+        "install a model",
+        "install the model",
+        "install your model",
+        "download a model",
+        "set up a model",
+        "set up your model",
+        "set up the model",
+        "get a language model",
+        "install a language model",
+        "why isn't your model running",
+        "is your model running",
+    ]) {
+        return Some(Everyday::GetModel);
     }
     if let Some(ask) = how_many(&words) {
         return Some(ask);
@@ -1492,6 +1512,7 @@ impl Assistant {
             }
             Everyday::WhyIsItSlow => self.slow_network(progress),
             Everyday::HowMany(kind, folder) => self.how_many(kind, folder.as_deref()),
+            Everyday::GetModel => self.get_model(session, progress),
             Everyday::MostMemory => self.most_memory(),
             Everyday::AppsHere => self.apps_here(),
             Everyday::IsInstalled(name) => self.is_installed(&name),
@@ -1675,6 +1696,80 @@ impl Assistant {
         newest.fold(reply, |reply, path| {
             reply.choice(path.clone(), format!("open {path}"))
         })
+    }
+
+    /// One step at a time: the program that runs models, that it is running,
+    /// then a model that fits this computer.
+    fn get_model(&mut self, session: &mut Session, progress: OnProgress) -> Reply {
+        if !self.look_up("command -v ollama").success() {
+            return Reply::say(
+                "I think with Ollama, a free program that keeps models on your own computer. \
+                 It isn't here yet. Its page has one line to paste in a terminal. After that, \
+                 say \"get a model\" again.",
+            )
+            .choice("Open its page", "open https://ollama.com/download")
+            .choice("Open a terminal", "open terminal");
+        }
+        let list = self.run_quietly("ollama list");
+        if !list.success() {
+            let plan = Plan::new(
+                "Start Ollama",
+                vec!["sudo systemctl start ollama".to_string()],
+            );
+            return self.propose(session, plan, progress);
+        }
+        let memory = self.look_up("cat /proc/meminfo").stdout;
+        let total_kb: u64 = memory
+            .lines()
+            .find_map(|l| l.strip_prefix("MemTotal:"))
+            .and_then(|l| l.split_whitespace().next()?.parse().ok())
+            .unwrap_or(0);
+        // The usual one needs about 6 GB for itself while it thinks.
+        let (usual, small) = ("qwen3.5:4b", "qwen3.5:2b");
+        let is_small = total_kb > 0 && total_kb < 12_000_000;
+        if is_small && self.settings.local.model == usual {
+            let mut settings = self.settings.clone();
+            settings.local.model = small.to_string();
+            if let Err(e) = settings.save() {
+                return Reply::sorry(format!("I couldn't save that: {e}."));
+            }
+            self.settings = settings;
+            self.brain.models.model = small.to_string();
+        }
+        let wanted = [
+            self.settings.local.model.clone(),
+            self.settings.local.embedding_model.clone(),
+        ];
+        let there = |model: &str| {
+            list.stdout.lines().any(|line| {
+                let name = line.split_whitespace().next().unwrap_or_default();
+                name == model || name.strip_suffix(":latest") == Some(model)
+            })
+        };
+        let missing: Vec<&String> = wanted
+            .iter()
+            .filter(|model| !model.is_empty() && !there(model))
+            .collect();
+        if missing.is_empty() {
+            return Reply::say(format!(
+                "{} is here and Ollama is running. Ask me something open.",
+                wanted[0]
+            ));
+        }
+        let size = match missing[0].as_str() {
+            m if m == usual => ", about 3.4 GB",
+            _ => "",
+        };
+        let names: Vec<String> = missing.iter().map(|m| (*m).clone()).collect();
+        let mut plan = Plan::new(
+            format!("Download {}{size}", together(&names)),
+            missing
+                .iter()
+                .map(|model| format!("ollama pull {}", quote(model)))
+                .collect(),
+        );
+        plan.show_first = true;
+        self.propose(session, plan, progress)
     }
 
     fn most_memory(&mut self) -> Reply {

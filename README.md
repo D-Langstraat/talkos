@@ -59,6 +59,8 @@ ollama pull nomic-embed-text  # search by meaning, about 0.3 GB
 talkos --check
 ```
 
+Once Ollama is there, saying `get a model` does the rest and picks the one that fits.
+
 On a computer with 8 GB of memory, pull `qwen3.5:2b` instead and put its name in `~/.config/talkos/config.toml`:
 
 ```toml

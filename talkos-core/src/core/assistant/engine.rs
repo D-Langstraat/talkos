@@ -3585,7 +3585,8 @@ impl Assistant {
             Err(NoAnswer::Unavailable(why)) => Reply::sorry(format!(
                 "{why} I can still open things, find files, change settings, run commands and explain errors."
             ))
-            .choice("What can you do?", "help"),
+            .choice("What can you do?", "help")
+            .choice("Get a model", "get a model"),
         }
     }
 
@@ -3736,8 +3737,32 @@ fn is_a_way_out(text: &str) -> bool {
 }
 
 /// "I found 12 PDF files in your Documents folder."
+///
+/// Or the other way around: "I don't have access to your files", which it has,
+/// one step further.
 fn says_it_looked(answer: &str) -> bool {
     let low = answer.trim().to_lowercase().replace('\u{2019}', "'");
+    let blind = [
+        "don't have access to your",
+        "do not have access to your",
+        "can't access your",
+        "cannot access your",
+        "can't see your",
+        "cannot see your",
+        "can't see or",
+        "unable to access your",
+    ];
+    // Not a bank account or a calendar: those it really can't see.
+    let here = [
+        "file", "folder", "document", "download", "system", "computer", "memory", "disk", "process",
+    ];
+    let first = low.split(". ").next().unwrap_or(&low);
+    if low.starts_with("i ")
+        && blind.iter().any(|said| first.contains(said))
+        && here.iter().any(|thing| first.contains(thing))
+    {
+        return true;
+    }
     let sentence = low.split(['.', '!']).next().unwrap_or(&low);
     let looked = ["found", "counted", "checked", "searched", "looked", "see"];
     let says = ["i ", "i've ", "i have ", "i just "]

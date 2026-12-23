@@ -248,7 +248,12 @@ impl Assistant {
         if job.ran.is_empty() || !job.touched.is_empty() || runner::stopping() {
             return None;
         }
-        let seen: Vec<String> = job.done.iter().map(|step| last_lines(step, 12)).collect();
+        let seen: Vec<String> = job
+            .done
+            .iter()
+            .filter(|step| !step.contains("\nnot run: "))
+            .map(|step| last_lines(step, 12))
+            .collect();
         let question = Question {
             task: Task::Code,
             messages: vec![
