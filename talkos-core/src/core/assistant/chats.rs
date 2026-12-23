@@ -506,6 +506,7 @@ impl Assistant {
         }
         let facts = self.learned.from_chats(&ids);
         let what = match found {
+            [_] if all => "Delete the only chat there is".to_string(),
             _ if all => format!("Delete all {} chats", found.len()),
             [one] if Some(one.id) == self.conversation => "Delete this chat".to_string(),
             [one] => {

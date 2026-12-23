@@ -94,6 +94,25 @@ pub fn is_a_key(text: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// What can be said about a key in the hidden box without showing any of it.
+/// A long key that was copied from another computer is easily cut off.
+pub fn how_it_looks(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    let long = typed.chars().count();
+    if long == 0 {
+        return None;
+    }
+    // The keys that OpenAI makes today have about 160 characters.
+    let short = typed.starts_with("sk-proj-") && long < 120;
+    Some(match (is_a_key(typed), short) {
+        (true, false) => format!("{long} characters. Enter hands it over."),
+        (true, true) => {
+            format!("{long} characters. That's short for a key, so a piece may be missing.")
+        }
+        _ => format!("{long} characters. A key from OpenAI starts with sk-."),
+    })
+}
+
 /// A key somewhere in what was said, like "my key is sk-...".
 pub fn in_text(text: &str) -> Option<Secret> {
     text.split_whitespace()
@@ -105,6 +124,18 @@ pub fn in_text(text: &str) -> Option<Secret> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_off_key_is_noticed_and_none_is_shown() {
+        let whole = format!("sk-proj-{}", "aB3_".repeat(39));
+        let says = how_it_looks(&format!(" {whole}\n")).unwrap();
+        assert!(says.starts_with("164 characters. Enter"), "{says}");
+        let cut = how_it_looks(&whole[..60]).unwrap();
+        assert!(cut.contains("missing"), "{cut}");
+        assert!(how_it_looks("hello").unwrap().contains("sk-"));
+        assert_eq!(how_it_looks("  "), None);
+        assert!(!says.contains("aB3") && !cut.contains("aB3"));
+    }
 
     #[test]
     fn a_secret_doesnt_show_in_a_log() {

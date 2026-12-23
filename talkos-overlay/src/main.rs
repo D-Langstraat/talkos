@@ -188,6 +188,8 @@ struct App {
     download: Option<Going>,
     ticks: usize,
     said: Vec<String>,
+    /// Said while the window was still opening. It goes first.
+    early: Option<String>,
     /// How far back the up arrow has gone.
     back: usize,
     /// How big the window is now, once it is known.
@@ -359,7 +361,10 @@ impl App {
                 self.suggestions = welcome.suggestions.clone();
                 self.status = welcome.status;
                 self.show_talk(&welcome.so_far);
-                self.show_newest()
+                match self.early.take() {
+                    Some(words) => self.say(words),
+                    None => self.show_newest(),
+                }
             }
             Message::Connected(Err(e)) => {
                 self.reply = Some(Reply::sorry(format!("I can't start: {e}")));
@@ -533,7 +538,11 @@ impl App {
                         let plain: String = clip.chars().filter(|c| !c.is_control()).collect();
                         format!("{}{plain}", self.input)
                     });
-                    self.input = line;
+                    // A key has no spaces, whatever came along with it.
+                    self.input = match self.hidden().is_some() || keys::is_a_key(&line) {
+                        true => line.split_whitespace().collect(),
+                        false => line,
+                    };
                     self.back = 0;
                     if keys::is_a_key(&self.input) {
                         self.matches = Matches::default();
@@ -754,6 +763,11 @@ impl App {
         if words.is_empty() || self.busy {
             return Task::none();
         }
+        if self.client.is_none() {
+            self.input.clear();
+            self.early = Some(words);
+            return Task::none();
+        }
         self.said.push(words.clone());
         self.send(words.clone(), move |client, progress| {
             client.say(&words, progress)
@@ -930,6 +944,14 @@ impl App {
 
     /// Several lines that were pasted, to look over first.
     fn pasted(&self) -> Element<'_, Message> {
+        if self.hidden().is_some() || keys::is_a_key(&self.input) {
+            let Some(looks) = keys::how_it_looks(&self.input) else {
+                return space().into();
+            };
+            return container(text(looks).size(12).color(FAINT))
+                .padding(Padding::ZERO.bottom(12))
+                .into();
+        }
         let Some(block) = &self.block else {
             return space().into();
         };
