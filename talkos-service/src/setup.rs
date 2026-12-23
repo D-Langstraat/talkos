@@ -201,6 +201,7 @@ impl Setup<'_> {
         self.run(&format!(
             "set_list() {{ \
                  list=$(gsettings get org.gnome.shell \"$1\") || return 0; \
+                 case \"$2$list\" in in*\"'{name}'\"*) return 0 ;; esac; \
                  rest=$(printf %s \"$list\" | sed \"s/@as //; s/'{name}'//; s/, *,/,/; s/\\[ *, */[/; s/, *\\]/]/\"); \
                  if [ \"$2\" = in ]; then \
                      case \"$rest\" in '[]') rest=\"['{name}']\" ;; *) rest=\"${{rest%]}}, '{name}']\" ;; esac; \
