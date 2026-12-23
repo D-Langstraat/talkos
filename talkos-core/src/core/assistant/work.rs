@@ -276,10 +276,16 @@ impl Assistant {
                 } else if !job.changed
                     && (!job.tried.is_empty()
                         || only_promises(&say)
+                        || claims::sentences(&say)
+                            .iter()
+                            .any(|s| claims::only_offers(s))
                         || claims::reports_a_change(&say))
                 {
                     self.log("WARN", &format!("nothing changed, not said: {say}"));
-                    self.wrap_up(&job, "I didn't get that done. Nothing has changed.", false)
+                    let not_done = super::engine::not_done(&job.goal);
+                    let mut reply = self.wrap_up(&job, &not_done.text, false);
+                    reply.choices.extend(not_done.choices);
+                    reply
                 } else if only_promises(&say) && !job.touched.is_empty() {
                     let say = format!("I think that's it: {}. Have a look.", job.touched);
                     self.wrap_up(&job, &say, true)

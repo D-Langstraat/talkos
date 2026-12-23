@@ -2,6 +2,7 @@
 
 mod abilities;
 mod about;
+mod asks;
 pub mod brain;
 pub mod chats;
 mod claims;
@@ -18,13 +19,13 @@ mod icons;
 pub mod intent;
 pub mod learned;
 pub mod look;
-mod looks;
 mod machine;
 pub mod make;
 pub mod matches;
 pub mod names;
 mod old_chats;
 mod open_key;
+mod pieces;
 mod place;
 pub mod recipes;
 pub mod reply;

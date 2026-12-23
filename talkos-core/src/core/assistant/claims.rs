@@ -244,6 +244,45 @@ pub(super) fn reports_an_act(sentence: &str) -> bool {
     }
 }
 
+/// "I can move it for you.", "Would you like me to?" To someone who asked a
+/// question that is an answer. To an order it is none.
+pub(super) fn only_offers(sentence: &str) -> bool {
+    let mut low = plain(sentence);
+    // That asks for what is missing.
+    if [" if you ", " once you ", " when you ", " which "]
+        .iter()
+        .any(|w| low.contains(w))
+    {
+        return false;
+    }
+    while let Some(rest) = OPENERS.iter().find_map(|o| {
+        low.strip_prefix(o)
+            .filter(|rest| rest.starts_with([' ', ',', '!', '.', ':']))
+    }) {
+        low = rest
+            .trim_start_matches([' ', ',', '!', '.', ':'])
+            .to_string();
+    }
+    let words: Vec<&str> = low.split_whitespace().collect();
+    match words.as_slice() {
+        ["i", "can" | "could", "definitely" | "certainly" | "easily" | "also", verb, ..]
+        | ["i", "can" | "could", verb, ..] => {
+            *verb == "do" || (!no_act(verb) && *verb != "not" && *verb != "only")
+        }
+        ["i'm" | "i'd", "be", "happy" | "glad", ..]
+        | ["i'm" | "i'd", "happy" | "glad" | "ready" | "able", "to", ..]
+        | ["i'd", "be", "happy" | "glad", ..]
+        | ["i", "am", "able", "to", ..]
+        | ["shall" | "should", "i", ..]
+        | ["want" | "need", "me", "to", ..] => true,
+        ["i'll", verb, ..] | ["i", "will", verb, ..] => !["not", "need", "never"].contains(verb),
+        ["would", "you", "like", ..] | ["do", "you", "want", ..] => {
+            low.contains(" me to ") || low.contains(" me to")
+        }
+        _ => false,
+    }
+}
+
 /// The same for a whole answer after a look around, where "I found three" is
 /// what was asked for.
 pub(super) fn reports_a_change(answer: &str) -> bool {
@@ -382,6 +421,30 @@ mod tests {
             "Walking is good for you.",
         ] {
             assert!(!sentences(said).iter().any(|s| reports_an_act(s)), "{said}");
+        }
+    }
+
+    #[test]
+    fn an_offer_is_not_a_deed() {
+        for said in [
+            "I can move the Ubuntu taskbar to the bottom for you.",
+            "Yes, I can change the settings of Ubuntu.",
+            "Sure! I can definitely do that for you.",
+            "I'd be happy to hide it.",
+            "Would you like me to add it?",
+            "Shall I move it?",
+            "I'm able to change that.",
+        ] {
+            assert!(sentences(said).iter().any(|s| only_offers(s)), "{said}");
+        }
+        for said in [
+            "I can't do that yet.",
+            "You can say \"hide the dock\".",
+            "Would you like tea?",
+            "I can delete it if you tell me which one.",
+            "The dock is at the bottom.",
+        ] {
+            assert!(!sentences(said).iter().any(|s| only_offers(s)), "{said}");
         }
     }
 

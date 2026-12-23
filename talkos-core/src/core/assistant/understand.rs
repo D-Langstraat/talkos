@@ -17,6 +17,7 @@ use super::cloud_voice::{key_wish, voice_wish};
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, Zoom};
 use super::learned::Lesson;
 use super::recipes::recipe;
+use super::weather;
 use super::windows::{Move, Order, Which};
 use crate::core::desktop::preferences;
 use crate::core::desktop::{Level, PowerAction, SystemAction};
@@ -1128,38 +1129,6 @@ fn preference(said: &Said) -> Option<Intent> {
             return Some(Intent::ToWindow(what.text()));
         }
     }
-    if said.is_any(&[
-        "bare desktop",
-        "bare screen",
-        "clear the screen",
-        "clear my screen",
-        "clean desktop",
-        "minimal desktop",
-        "go minimal",
-        "hide everything",
-        "give me a bare desktop",
-        "give me a bare screen",
-        "make the desktop bare",
-        "turn on the bare desktop",
-    ]) {
-        return Some(Intent::BareDesktop(true));
-    }
-    if said.is_any(&[
-        "normal desktop",
-        "usual desktop",
-        "ubuntu desktop",
-        "give me the normal desktop",
-        "give me the normal desktop back",
-        "give me the usual desktop",
-        "give me my desktop back",
-        "bring back the desktop",
-        "bring back the normal desktop",
-        "bring my desktop back",
-        "go back to the normal desktop",
-        "turn off the bare desktop",
-    ]) {
-        return Some(Intent::BareDesktop(false));
-    }
     if let Some(what) = said.after_any(&["undo the", "undo my", "undo"]) {
         if let Some(name) = preferences::named(&what.low) {
             return Some(Intent::PutBack(PutBack::About(name)));
@@ -1479,50 +1448,8 @@ fn facts(said: &Said) -> Option<Intent> {
 }
 
 fn calculate(said: &Said) -> Option<Intent> {
-    if let Some(rest) = said.after_any(&[
-        "weather in",
-        "weather for",
-        "weather",
-        "the weather in",
-        "what's the weather for",
-        "what's the weather",
-        "what is the weather",
-        "what will the weather be",
-        "what's the forecast for",
-        "forecast for",
-        "how cold is it in",
-        "how warm is it in",
-        "how hot is it in",
-        "is it raining in",
-        "will it rain",
-        "what's the weather in",
-        "what is the weather in",
-        "what's the weather like in",
-        "how's the weather in",
-    ]) {
-        return Some(Intent::Weather(rest.text()));
-    }
-    if said.is_any(&[
-        "weather",
-        "what's the weather",
-        "what is the weather",
-        "how's the weather",
-        "what's the weather like",
-        "what's the weather like today",
-        "the weather",
-        "what's the forecast",
-        "how cold is it",
-        "how warm is it",
-        "how cold is it outside",
-        "how warm is it outside",
-        "will it rain",
-        "is it going to rain",
-        "is it raining",
-        "do i need an umbrella",
-        "what's the weather today",
-        "how's the weather today",
-    ]) {
-        return Some(Intent::Weather(String::new()));
+    if let Some(ask) = weather::understand(&said.text()) {
+        return Some(Intent::Weather(ask));
     }
     let rest = said
         .after_any(&[

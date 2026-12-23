@@ -1,4 +1,4 @@
-# The bare screen from the first login, for every account.
+# Nothing around the windows from the first login, for every account.
 [org.gnome.shell]
 enabled-extensions=['ubuntu-dock@ubuntu.com', 'desktop@talkos']
 disabled-extensions=['ding@rastersoft.com']
@@ -13,4 +13,7 @@ start-in-overview=false
 manualhide=true
 
 [org.talkos.desktop]
-bare=true
+hide-top-bar=true
+show-clock=true
+skip-overview=true
+icons-hidden=true

@@ -47,8 +47,10 @@ const SAYINGS: &[&str] = &[
     "undo that",
     "be quiet",
     "talk to me",
-    "normal desktop",
-    "bare desktop",
+    "show the dock",
+    "hide the dock",
+    "hide everything",
+    "what can I change on the desktop?",
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

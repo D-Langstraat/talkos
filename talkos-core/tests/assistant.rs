@@ -731,8 +731,141 @@ fn says_what_a_command_does() {
 fn several_requests_at_once() {
     let mut s = setup(&[]);
     let reply = s.say("open firefox and turn the volume down");
-    assert_eq!(reply.text, "Opening Firefox. Quieter.");
+    assert_eq!(reply.text, "Opening Firefox.\nQuieter.");
     assert_eq!(s.pretended().len(), 2);
+}
+
+#[test]
+fn several_requests_go_in_order_and_wait_for_a_yes() {
+    let mut s = setup(&[]);
+    s.setting("org.gnome.desktop.session idle-delay", "uint32 300");
+    let reply = s.say("update screen lock to 2 hours, then undo that");
+    assert!(reply.ok, "{reply:?}");
+    let lines: Vec<&str> = reply.text.lines().collect();
+    assert_eq!(lines.len(), 2, "{reply:?}");
+    assert!(lines[0].contains("2 hours"), "{reply:?}");
+    assert_eq!(s.now("org.gnome.desktop.session idle-delay"), "uint32 300");
+
+    // One that needs a yes stops there, and the rest follows the answer.
+    let restarts = |s: &Setup| s.pretended().iter().any(|c| c.contains("reboot"));
+    let opened = |s: &Setup| s.pretended().iter().any(|c| c.contains("firefox"));
+    let reply = s.say("restart the computer and then open firefox");
+    assert!(reply.asks && !restarts(&s) && !opened(&s), "{reply:?}");
+    let reply = s.say("yes");
+    assert!(restarts(&s) && opened(&s), "{reply:?}");
+    drop(s);
+
+    let mut s = setup(&[]);
+    s.say("restart the computer and then open firefox");
+    let reply = s.say("no");
+    assert!(!restarts(&s) && !opened(&s));
+    assert!(reply.text.contains("open firefox"), "{reply:?}");
+    // Something else instead of an answer drops the rest for good.
+    s.say("restart the computer and then open firefox");
+    s.say("what time is it");
+    s.say("yes");
+    assert!(!restarts(&s) && !opened(&s));
+}
+
+/// Whatever the model says, an order is done or it is said that it wasn't.
+#[test]
+fn an_order_is_never_answered_with_a_promise() {
+    let chat = r#"{"action":"chat","target":""}"#;
+    for order in [
+        "add the weather thing to the corner",
+        "make the windows wobble",
+        "move the button bar over there",
+        "please turn the frames green",
+        "change the login picture to a cat",
+        "increase the shadows",
+        "can you add a second screen saver",
+        "i want the menu to be round",
+        "pin the notes to the wall",
+        "set the mood lighting",
+        "bring the panels closer",
+        "keep the lid thing off",
+    ] {
+        for promise in [
+            "I can move that to the bottom for you.",
+            "Yes, I can change the settings of Ubuntu.",
+            "Sure, I'll do that right away!",
+            "I'd be happy to help you change that.",
+            "I'm able to do that. Would you like me to do it?",
+        ] {
+            let done = r#"{"command":"","about":"I can do that for you.","finished":true}"#;
+            let mut s = setup(&[chat, promise, done, done]);
+            let reply = s.say(order);
+            assert!(!reply.ok, "{order}: {reply:?}");
+            assert!(
+                reply.text.contains("othing has changed") || reply.text.contains("I can't"),
+                "{order}: {reply:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_desktop_is_put_together_piece_by_piece() {
+    const DOCK: &str = "org.gnome.shell.extensions.dash-to-dock";
+    let mut s = setup(&[]);
+    for (name, value) in [
+        ("dash-to-dock manualhide", "false"),
+        ("dash-to-dock dock-fixed", "true"),
+        ("dash-to-dock dock-position", "'LEFT'"),
+    ] {
+        s.setting(&format!("org.gnome.shell.extensions.{name}"), value);
+    }
+    for (name, value) in [
+        ("hide-top-bar", "false"),
+        ("show-clock", "false"),
+        ("skip-overview", "false"),
+        ("clock-corner", "'top-right'"),
+    ] {
+        s.setting(&format!("org.talkos.desktop {name}"), value);
+    }
+    s.setting("org.gnome.desktop.interface color-scheme", "'default'");
+    let bar = "org.talkos.desktop hide-top-bar";
+    let hidden = format!("{DOCK} manualhide");
+    let side = format!("{DOCK} dock-position");
+
+    let reply = s.say("hide everything");
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!((s.now(bar), s.now(&hidden)), ("true".into(), "true".into()));
+    // Asked for on a clean screen, the dock comes into sight and nothing else.
+    let reply = s.say("add the ubuntu task bar to the bottom");
+    assert_eq!(reply.text, "The dock is at the bottom now.");
+    assert_eq!(
+        (s.now(&hidden), s.now(&side)),
+        ("false".into(), "'BOTTOM'".into())
+    );
+    assert_eq!(s.now(bar), "true");
+    // Undo takes back exactly that.
+    s.say("undo that");
+    assert_eq!(
+        (s.now(&hidden), s.now(&side)),
+        ("true".into(), "'LEFT'".into())
+    );
+    s.say("undo that");
+    assert_eq!(
+        (s.now(bar), s.now(&hidden)),
+        ("false".into(), "false".into())
+    );
+
+    let reply = s.say("what can I change on the desktop?");
+    let labels: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();
+    assert!(
+        labels
+            .iter()
+            .any(|l| l.contains("dock is in sight, at the left")),
+        "{labels:?}"
+    );
+    for choice in reply.choices {
+        let reply = s.say(&choice.say);
+        assert!(
+            reply.ok || choice.say.contains("background"),
+            "{choice:?}: {reply:?}"
+        );
+    }
 }
 
 #[test]

@@ -104,6 +104,7 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
         started: Instant::now(),
         last_request: AtomicU64::new(0),
     });
+    shared.assistant().carry_over_desktop();
     shared.look_around();
     let quiet = Arc::clone(&shared);
     std::thread::spawn(move || quiet_work(&quiet));

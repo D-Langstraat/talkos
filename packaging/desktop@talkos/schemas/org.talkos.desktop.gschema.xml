@@ -14,20 +14,16 @@
     <value nick="right" value="4"/>
   </enum>
   <schema id="org.talkos.desktop" path="/org/talkos/desktop/">
-    <key name="bare" type="b">
-      <default>false</default>
-      <summary>A bare desktop: no bar, and a small clock</summary>
-    </key>
     <key name="super-key" type="b">
       <default>true</default>
       <summary>A tap of the Super key opens TalkOS, on any desktop. Two quick taps open the overview</summary>
     </key>
     <key name="hide-top-bar" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Hide the top bar</summary>
     </key>
     <key name="show-clock" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Show a small clock in a corner</summary>
     </key>
     <key name="clock-corner" enum="org.talkos.desktop.Corner">
@@ -45,6 +41,22 @@
     <key name="window-above" type="b">
       <default>true</default>
       <summary>The TalkOS window stays on top of others</summary>
+    </key>
+    <key name="skip-overview" type="b">
+      <default>false</default>
+      <summary>Start without the overview, on a GNOME that has no such setting of its own</summary>
+    </key>
+    <key name="icons-hidden" type="b">
+      <default>false</default>
+      <summary>TalkOS switched Ubuntu's desktop icons off, on request</summary>
+    </key>
+    <key name="bare" type="b">
+      <default>false</default>
+      <summary>Up to 0.2, one switch for several pieces. Only read once, to carry it over</summary>
+    </key>
+    <key name="carried-over" type="b">
+      <default>false</default>
+      <summary>What the old switch stood for is in the keys above</summary>
     </key>
   </schema>
 </schemalist>

@@ -8,42 +8,15 @@ use std::time::Duration;
 use talkos_core::core::assistant::windows;
 
 use talkos_core::core::desktop::gnome::Gnome;
+use talkos_core::core::desktop::pieces::{self, Wish};
 use talkos_core::core::desktop::{spoken_key, Desktop};
 use talkos_core::core::exec::plan::quote;
-use talkos_core::core::exec::runner::Runner;
+use talkos_core::core::exec::runner::{Outcome, Runner};
 use talkos_core::core::paths;
 use talkos_core::core::settings::Settings;
 
 /// What the quick key runs.
 const HOTKEY_COMMAND: &str = "talkos-overlay";
-
-/// The bare screen, as (schema, key, value). Only what Ubuntu puts around the
-/// windows: dark or light, the wallpaper and the rest stay the user's.
-const LOOK: &[(&str, &str, &str)] = &[
-    ("org.gnome.desktop.interface", "enable-hot-corners", "false"),
-    // Since GNOME 50. Before that, the extension sees to it.
-    ("org.gnome.shell", "start-in-overview", "false"),
-    // Ubuntu's dock, out of sight. Switching the dock itself off and on again
-    // can hang GNOME, so it stays loaded and only keeps out of the way.
-    (
-        "org.gnome.shell.extensions.dash-to-dock",
-        "manualhide",
-        "true",
-    ),
-];
-
-/// What the bare screen also changed up to version 0.2. It goes back where it
-/// is still as that left it.
-const EARLIER: &[(&str, &str, &str)] = &[
-    ("org.gnome.desktop.background", "picture-options", "'none'"),
-    ("org.gnome.desktop.background", "primary-color", "'#0e1116'"),
-    ("org.gnome.desktop.screensaver", "picture-options", "'none'"),
-    (
-        "org.gnome.desktop.screensaver",
-        "primary-color",
-        "'#0e1116'",
-    ),
-];
 
 /// Shortcuts the quick key may have to be freed from.
 const KEYS: &[(&str, &str)] = &[
@@ -54,44 +27,18 @@ const KEYS: &[(&str, &str)] = &[
     ),
 ];
 
-/// GNOME's lists of extensions that are on, and that are off all the same.
-const LISTS: &[(&str, &str)] = &[
-    ("org.gnome.shell", "enabled-extensions"),
-    ("org.gnome.shell", "disabled-extensions"),
-];
-
-/// Ubuntu's desktop icons. Not everyone has them.
-const EXTRAS: [&str; 1] = ["ding@rastersoft.com"];
-
-/// Our own GNOME extension: a bare screen, a corner clock and the Super key.
-const BARE: &str = "desktop@talkos";
+/// Our own GNOME extension: windows, the Super key and the pieces of the screen.
+const OURS: &str = "desktop@talkos";
 
 /// Settings to put back, so removing TalkOS leaves no trace.
 fn before_file() -> PathBuf {
     talkos_core::core::stores::at("desktop-before.json")
 }
 
-fn read_before() -> BTreeMap<String, String> {
-    std::fs::read_to_string(before_file())
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
-}
-
 fn write_before(before: &BTreeMap<String, String>) -> Result<(), String> {
     paths::create_private_dir(&paths::data_dir()).map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(before).map_err(|e| e.to_string())?;
     std::fs::write(before_file(), text).map_err(|e| e.to_string())
-}
-
-/// Noted for the bare screen, and not for the key.
-fn is_of_the_look(name: &str) -> bool {
-    LOOK.iter()
-        .chain(EARLIER)
-        .map(|(schema, key, _)| (*schema, *key))
-        .chain(LISTS.iter().copied())
-        .any(|(schema, key)| name == format!("{schema} {key}"))
-        || name == "org.gnome.desktop.interface color-scheme"
 }
 
 pub struct Setup<'a> {
@@ -143,7 +90,7 @@ impl Setup<'_> {
             Err(e) => failed.push(format!("~/.bashrc: {e}")),
         }
         // GNOME finds it at the next login. Not everyone runs GNOME.
-        if self.extension(BARE, true).is_ok() {
+        if self.extension(OURS, true).is_ok() {
             done.push(if self.extension_runs() {
                 "windows do what you say".to_string()
             } else {
@@ -152,15 +99,12 @@ impl Setup<'_> {
         }
         if minimal {
             match self.minimal_look() {
-                Ok(true) => done.push(
-                    "a bare screen. \"Usual desktop\" or talkos --bare off brings Ubuntu's back"
-                        .to_string(),
-                ),
-                Ok(false) => done.push(
-                    "a bare screen from your next login. \"Usual desktop\" or talkos --bare off \
-                     brings Ubuntu's back"
-                        .to_string(),
-                ),
+                Ok(now) => done.push(format!(
+                    "the top bar, the dock and the icons are out of sight{}. \"Show everything\" \
+                     or talkos --bare off brings them back, and each one comes back alone too: \
+                     \"show the dock\"",
+                    if now { "" } else { " from your next login" }
+                )),
                 Err(e) => failed.push(e),
             }
         }
@@ -173,7 +117,7 @@ impl Setup<'_> {
         &self,
         keys: impl Iterator<Item = (&'k str, &'k str)>,
     ) -> Result<(), String> {
-        let mut before = read_before();
+        let mut before = pieces::before();
         for (schema, key) in keys {
             let name = format!("{schema} {key}");
             if let Entry::Vacant(empty) = before.entry(name) {
@@ -184,28 +128,31 @@ impl Setup<'_> {
         write_before(&before)
     }
 
-    /// Clear the screen. Returns whether all of it works right away: GNOME
-    /// finds a newly installed extension at the next login.
+    fn quietly(&self, command: &str) -> Outcome {
+        self.runner
+            .run(command, &paths::home_dir(), Duration::from_secs(20))
+    }
+
+    /// Hide everything around the windows. Returns whether all of it works
+    /// right away: GNOME finds a newly installed extension at the next login.
     pub fn minimal_look(&self) -> Result<bool, String> {
-        // Not every desktop has every setting.
-        let look: Vec<_> = LOOK
-            .iter()
-            .filter(|(schema, key, _)| self.run(&format!("gsettings range {schema} {key}")).is_ok())
-            .collect();
-        self.save_before(
-            look.iter()
-                .map(|(schema, key, _)| (*schema, *key))
-                .chain(LISTS.iter().copied()),
-        )?;
-        for (schema, key, value) in &look {
-            self.run(&format!("gsettings set {schema} {key} {}", quote(value)))?;
-        }
-        for extra in EXTRAS {
-            self.extension(extra, false)?;
-        }
-        self.run("gsettings set org.talkos.desktop bare true")?;
-        self.extension(BARE, true)?;
+        self.look(&Wish::HideAll)?;
+        self.extension(OURS, true)?;
         Ok(self.extension_runs())
+    }
+
+    /// The top bar, the dock and the icons in sight. Whatever else the user
+    /// chose stays, and so does the key that opens TalkOS.
+    pub fn usual_look(&self) -> Result<(), String> {
+        self.look(&Wish::ShowAll)
+    }
+
+    fn look(&self, wish: &Wish) -> Result<(), String> {
+        let done = pieces::change(wish, &|command| self.quietly(command));
+        match done.failed.first() {
+            Some(why) => Err(why.clone()),
+            None => Ok(()),
+        }
     }
 
     /// It answers on the session bus as soon as it runs.
@@ -217,89 +164,26 @@ impl Setup<'_> {
         .is_ok()
     }
 
-    /// Switch on again what the bare screen switched off, but only what was on.
-    fn extras_back(&self, before: &BTreeMap<String, String>) -> Result<(), String> {
-        let listed = |list: usize, extra: &str| {
-            let (schema, key) = LISTS[list];
-            before
-                .get(&format!("{schema} {key}"))
-                .is_some_and(|value| value.contains(extra))
-        };
-        for extra in EXTRAS {
-            if listed(0, extra) && !listed(1, extra) {
-                self.extension(extra, true)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Switch a GNOME extension on or off. GNOME goes by two lists, and an
-    /// extension on the second stays off whatever the first says.
     fn extension(&self, name: &str, on: bool) -> Result<(), String> {
-        self.run(&format!(
-            "set_list() {{ \
-                 list=$(gsettings get org.gnome.shell \"$1\") || return 0; \
-                 case \"$2$list\" in in*\"'{name}'\"*) return 0 ;; esac; \
-                 rest=$(printf %s \"$list\" | sed \"s/@as //; s/'{name}'//; s/, *,/,/; s/\\[ *, */[/; s/, *\\]/]/\"); \
-                 if [ \"$2\" = in ]; then \
-                     case \"$rest\" in '[]') rest=\"['{name}']\" ;; *) rest=\"${{rest%]}}, '{name}']\" ;; esac; \
-                 fi; \
-                 gsettings set org.gnome.shell \"$1\" \"$rest\"; \
-             }}; \
-             set_list disabled-extensions {}; set_list enabled-extensions {}",
-            if on { "out" } else { "in" },
-            if on { "in" } else { "out" },
-        ))
-        .map(drop)
-    }
-
-    /// Ubuntu's bar, dock and icons again. Whatever the user set since stays,
-    /// and so does the key that opens TalkOS.
-    pub fn usual_look(&self) -> Result<(), String> {
-        // It stays on for windows: "close the calculator".
-        let _ = self.run("gsettings reset org.talkos.desktop bare");
-        let mut before = read_before();
-        self.look_back(&before)?;
-        self.extras_back(&before)?;
-        // The next bare screen notes how things are then.
-        before.retain(|name, _| !is_of_the_look(name));
-        write_before(&before)
-    }
-
-    /// Put back what is still as we set it.
-    fn look_back(&self, before: &BTreeMap<String, String>) -> Result<(), String> {
-        for (schema, key, ours) in LOOK.iter().chain(EARLIER) {
-            let Some(value) = before.get(&format!("{schema} {key}")) else {
-                continue;
-            };
-            let now = self.run(&format!("gsettings get {schema} {key}"))?;
-            if now == *ours {
-                self.run(&format!("gsettings set {schema} {key} {}", quote(value)))?;
-            }
-        }
-        Ok(())
+        self.run(&pieces::extension_command(name, on)).map(drop)
     }
 
     /// Put the desktop back the way it was.
     pub fn remove(&self) -> Result<(), String> {
         let _ = self.run("systemctl --user disable --now talkosd");
-        let _ = self.run("gsettings reset org.talkos.desktop bare");
-        let _ = self.run("gsettings reset org.talkos.desktop super-key");
-        self.extension(BARE, false)?;
+        pieces::put_all_back(&|command| self.quietly(command));
+        self.extension(OURS, false)?;
         remove_shell_hook(&paths::home_dir().join(".bashrc")).map_err(|e| e.to_string())?;
         for command in Gnome.remove_hotkey_commands() {
             self.run(&command)?;
         }
-        if let Ok(text) = std::fs::read_to_string(before_file()) {
-            let before: BTreeMap<String, String> =
-                serde_json::from_str(&text).map_err(|e| e.to_string())?;
-            self.look_back(&before)?;
-            for (name, value) in &before {
-                if KEYS.iter().any(|(s, k)| *name == format!("{s} {k}")) {
-                    self.run(&format!("gsettings set {name} {}", quote(value)))?;
-                }
+        let before = pieces::before();
+        for (name, value) in &before {
+            if KEYS.iter().any(|(s, k)| *name == format!("{s} {k}")) {
+                self.run(&format!("gsettings set {name} {}", quote(value)))?;
             }
-            self.extras_back(&before)?;
+        }
+        if before_file().exists() {
             std::fs::remove_file(before_file()).map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -387,7 +271,7 @@ esac
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
-    use talkos_core::core::exec::runner::{DryRunner, Outcome};
+    use talkos_core::core::exec::runner::DryRunner;
 
     #[test]
     fn the_shell_hook_goes_in_once_and_comes_out_clean() {
@@ -403,37 +287,46 @@ mod tests {
     }
 
     #[test]
-    fn the_look_is_saved_once_and_put_back() {
+    fn setting_up_touches_only_what_was_asked_for() {
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("TALKOS_DATA_DIR", dir.path());
         std::env::set_var("HOME", dir.path());
-        let runner = DryRunner::default().reply(
-            "gsettings get org.gnome.desktop.interface enable-hot-corners",
-            Outcome {
-                exit_code: Some(0),
-                stdout: "false\n".into(),
-                ..Outcome::default()
-            },
+        let says = |text: &str| Outcome {
+            exit_code: Some(0),
+            stdout: format!("{text}\n"),
+            ..Outcome::default()
+        };
+        let dock = "gsettings get org.gnome.shell.extensions.dash-to-dock manualhide";
+        let runner = DryRunner::default().reply(dock, says("false")).reply(
+            "gsettings get org.talkos.desktop hide-top-bar",
+            says("false"),
         );
         let setup = Setup { runner: &runner };
-        let (done, failed) = setup.install(&Settings::default(), true);
-        assert_eq!(done.len(), 5);
+        // As it is, Ubuntu keeps its looks.
+        let (done, failed) = setup.install(&Settings::default(), false);
+        assert_eq!(done.len(), 4);
         assert!(failed.is_empty());
-        setup.install(&Settings::default(), true);
-        setup.remove().unwrap();
         let ran = runner.commands();
-        let reads = ran
-            .iter()
-            .filter(|c| c.ends_with("get org.gnome.desktop.interface enable-hot-corners"));
-        // Once to note it, and once to see that it is still ours.
-        assert_eq!(reads.count(), 2);
-        assert!(ran.contains(
-            &"gsettings set org.gnome.desktop.interface enable-hot-corners false".to_string()
-        ));
+        assert!(!ran.iter().any(|c| c.contains("dash-to-dock")));
+        assert!(!ran.iter().any(|c| c.contains("hide-top-bar")));
+
+        let (done, _) = setup.install(&Settings::default(), true);
+        assert_eq!(done.len(), 5);
+        let ran = runner.commands();
+        for set in [
+            "gsettings set org.gnome.shell.extensions.dash-to-dock manualhide true",
+            "gsettings set org.talkos.desktop hide-top-bar true",
+        ] {
+            assert!(ran.contains(&set.to_string()), "{set}");
+        }
         // Dark or light and the wallpaper are the user's.
         assert!(!ran.iter().any(|c| c.contains("color-scheme")));
         assert!(!ran.iter().any(|c| c.contains("background")));
+        setup.remove().unwrap();
         assert!(!before_file().exists());
+        assert!(runner
+            .commands()
+            .contains(&"gsettings reset-recursively org.talkos.desktop".to_string()));
     }
 
     /// The hook runs in a real interactive Bash with a stand-in for `talkos`.

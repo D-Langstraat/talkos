@@ -35,8 +35,6 @@ pub enum Intent {
     Windows(Order),
     /// "I want the screen bigger"
     Scale(Zoom),
-    /// Nothing on the screen but a clock, or the usual desktop.
-    BareDesktop(bool),
     /// Settings back to how they were.
     PutBack(PutBack),
     /// "What settings did you change?"
@@ -100,7 +98,7 @@ pub enum Intent {
     ReadFolder(String),
     ForgetFolder(String),
     Calculate(String),
-    Weather(String),
+    Weather(super::weather::Ask),
     NewChat,
     Help,
     /// Every skill, with what to say for it.

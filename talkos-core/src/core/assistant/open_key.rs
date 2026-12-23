@@ -1,8 +1,8 @@
 //! The key that opens TalkOS.
 //!
 //! Super+Space always does. A tap of Super alone does too for whoever wants
-//! it, on the bare screen and on Ubuntu's usual desktop alike: how the screen
-//! looks and which key opens this window are two different choices.
+//! it, whatever the desktop looks like: that and the key that opens this window
+//! are two different choices.
 
 use super::engine::Assistant;
 use super::reply::Reply;

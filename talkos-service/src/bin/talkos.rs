@@ -22,7 +22,7 @@ const USAGE: &str = "\
 talkos                  talk to your computer
 talkos <what you want>  say one thing, like: talkos open my downloads
 talkos --setup          bind the quick key (add --minimal for the clean screen)
-talkos --bare on|off    a bare screen with a clock, or your usual desktop
+talkos --bare on|off    hide or show the top bar, the dock and the icons at once
 talkos --remove         put the desktop back the way it was
 talkos --check          see what is working
 talkos --fresh          forget this computer's chats, facts and logs
@@ -48,9 +48,9 @@ fn main() {
         ["--setup", rest @ ..] => setup(rest.contains(&"--minimal")),
         ["--bare", "on"] => desktop().minimal_look().map(|now| {
             if now {
-                println!("Bare screen: Ubuntu's bar, dock and icons are out of the way.");
+                println!("The top bar, the dock and the icons are out of sight.");
             } else {
-                println!("Bare screen, and the bar goes away when you log in next.");
+                println!("The dock and the icons are out of sight, and the bar goes when you log in next.");
             }
         }),
         ["--bare", "off"] => desktop().usual_look(),

@@ -268,6 +268,7 @@ pub fn out_loud(reply: &Reply) -> String {
         }
         said.push_str(sentence);
     }
+    let said = said.replace("°F", " degrees").replace("°C", " degrees");
     let said: String = said.chars().filter(|c| !"*_`#".contains(*c)).collect();
     crate::core::text::shorten(said.trim(), LONGEST * 2)
 }

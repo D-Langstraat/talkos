@@ -67,8 +67,8 @@ const TOUCHPAD: &str = "org.gnome.desktop.peripherals.touchpad";
 const DOCK: &str = "org.gnome.shell.extensions.dash-to-dock";
 /// What is on Ubuntu's desktop.
 const ICONS: &str = "org.gnome.shell.extensions.ding";
-/// The bare desktop's own settings, from the extension in packaging/.
-const BARE: &str = "org.talkos.desktop";
+/// Settings of our own, from the extension in packaging/.
+const OURS: &str = "org.talkos.desktop";
 const HELPERS: &str = "org.gnome.desktop.a11y.applications";
 
 const SETTINGS: &[Setting] = &[
@@ -217,8 +217,19 @@ const SETTINGS: &[Setting] = &[
         ]),
     },
     Setting {
+        name: "dock in sight",
+        said: &["dock in sight"],
+        places: &[(DOCK, "manualhide")],
+        kind: Kind::Switch("false", "true"),
+    },
+    Setting {
         name: "dock hiding",
-        said: &["dock hiding"],
+        said: &[
+            "dock hiding",
+            "auto-hide the dock",
+            "autohide the dock",
+            "auto hide the dock",
+        ],
         places: &[(DOCK, "dock-fixed")],
         kind: Kind::Switch("false", "true"),
     },
@@ -243,19 +254,19 @@ const SETTINGS: &[Setting] = &[
     Setting {
         name: "top bar",
         said: &["top bar", "top panel", "menu bar"],
-        places: &[(BARE, "hide-top-bar")],
+        places: &[(OURS, "hide-top-bar")],
         kind: Kind::Switch("false", "true"),
     },
     Setting {
         name: "corner clock",
         said: &["corner clock", "clock in the corner"],
-        places: &[(BARE, "show-clock")],
+        places: &[(OURS, "show-clock")],
         kind: Kind::Switch("true", "false"),
     },
     Setting {
         name: "place of the clock",
         said: &["clock corner", "place of the clock"],
-        places: &[(BARE, "clock-corner")],
+        places: &[(OURS, "clock-corner")],
         kind: Kind::Choice(&[
             ("top-left", "'top-left'"),
             ("top-right", "'top-right'"),
@@ -266,7 +277,7 @@ const SETTINGS: &[Setting] = &[
     Setting {
         name: "super key",
         said: &["super key", "windows key", "win key"],
-        places: &[(BARE, "super-key")],
+        places: &[(OURS, "super-key")],
         kind: Kind::Switch("true", "false"),
     },
     Setting {
@@ -339,12 +350,7 @@ const SAYINGS: &[(&str, &str, To)] = &[
     ("the mouse is too slow", "pointer speed", To::More),
     ("i'm left-handed", "left-handed mouse", To::On),
     ("i'm left handed", "left-handed mouse", To::On),
-    ("hide the dock", "dock hiding", To::On),
-    ("show the dock", "dock hiding", To::Off),
     ("always show the dock", "dock hiding", To::Off),
-    ("show the clock", "corner clock", To::On),
-    ("hide the clock", "corner clock", To::Off),
-    ("i want a clock", "corner clock", To::On),
 ];
 
 /// Ways to say that the screen should stay on.
@@ -1142,13 +1148,12 @@ mod tests {
                 exactly("green"),
             ),
             ("move the dock to the bottom", "dock", exactly("bottom")),
-            ("hide the dock", "dock hiding", To::On),
+            ("auto-hide the dock", "dock hiding", To::On),
             (
                 "put the clock in the bottom left corner",
                 "place of the clock",
                 exactly("bottom-left"),
             ),
-            ("hide the clock", "corner clock", To::Off),
             ("show the top bar", "top bar", To::On),
             ("keep the screen on", "screen timeout", exactly("0")),
             (

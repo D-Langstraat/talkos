@@ -1,5 +1,5 @@
-// The TalkOS desktop: window control by asking and, when wanted, a Super key
-// that opens TalkOS and a bare screen with a small clock.
+// The TalkOS desktop: window control by asking, a Super key that opens TalkOS
+// and, when wanted, no top bar and a small clock in a corner.
 //
 // GNOME lets no program move another's windows, and gives a tap of Super to
 // its own overview, so this small extension does both. Everything it changes
@@ -43,6 +43,7 @@ const INTERFACE = `
       <arg type="s" name="how" direction="in"/>
       <arg type="b" name="done" direction="out"/>
     </method>
+    <property name="Pieces" type="b" access="read"/>
     <method name="Scale">
       <arg type="s" name="key" direction="in"/>
       <arg type="s" name="wish" direction="in"/>
@@ -59,7 +60,7 @@ export default class TalkosDesktop extends Extension {
         this._settings = this.getSettings();
         this._startWithoutOverview();
         this._takeSuper();
-        this._bareScreen();
+        this._screen();
         this._offerWindows();
         this._placeOurs();
     }
@@ -84,11 +85,6 @@ export default class TalkosDesktop extends Extension {
         this._places = null;
         this._opening = null;
         this._settings = null;
-    }
-
-    // The screen is left alone unless it is a bare desktop.
-    _wants(key) {
-        return this._settings.get_boolean('bare') && this._settings.get_boolean(key);
     }
 
     // -- the Super key ----------------------------------------------------
@@ -161,7 +157,7 @@ export default class TalkosDesktop extends Extension {
     // -- the screen -------------------------------------------------------
 
     _startWithoutOverview() {
-        if (!Main.layoutManager._startingUp || !this._settings.get_boolean('bare'))
+        if (!Main.layoutManager._startingUp || !this._settings.get_boolean('skip-overview'))
             return;
         const had = Main.sessionMode.hasOverview;
         Main.sessionMode.hasOverview = false;
@@ -171,17 +167,17 @@ export default class TalkosDesktop extends Extension {
         }, this);
     }
 
-    _bareScreen() {
+    // Each piece goes by its own setting, whatever the others are.
+    _screen() {
         const apply = () => {
-            const hidden = this._wants('hide-top-bar');
-            // The overview is the way back to the usual desktop, so it has
-            // the bar with everything on it.
+            const hidden = this._settings.get_boolean('hide-top-bar');
+            // The overview keeps the bar, so nobody is ever without a way to
+            // the network, the sound and the power button.
             this._topBar(!hidden || Main.overview.visible);
-            this._cornerClock(this._wants('show-clock') && hidden &&
+            this._cornerClock(this._settings.get_boolean('show-clock') &&
                 !Main.overview.visible);
         };
         this._settings.connectObject(
-            'changed::bare', apply,
             'changed::hide-top-bar', apply,
             'changed::show-clock', apply,
             'changed::clock-corner', () => this._placeClock(), this);
@@ -199,6 +195,7 @@ export default class TalkosDesktop extends Extension {
         Main.layoutManager.addChrome(box, {affectsStruts: shown, trackFullscreen: shown});
         box.visible = shown;
         this._barHidden = !shown;
+        this._placeClock();
     }
 
     _cornerClock(shown) {
@@ -225,11 +222,13 @@ export default class TalkosDesktop extends Extension {
         if (!this._clock || !monitor)
             return;
         const corner = this._settings.get_string('clock-corner');
+        // Below the top bar, when there is one.
+        const bar = this._barHidden ? 0 : Main.layoutManager.panelBox.height;
         const [, width] = this._clock.get_preferred_width(-1);
         const [, height] = this._clock.get_preferred_height(-1);
         this._clock.set_position(
             monitor.x + (corner.endsWith('left') ? 0 : monitor.width - width),
-            monitor.y + (corner.startsWith('top') ? 0 : monitor.height - height));
+            monitor.y + (corner.startsWith('top') ? bar : monitor.height - height));
     }
 
     // -- open windows -----------------------------------------------------
@@ -256,6 +255,11 @@ export default class TalkosDesktop extends Extension {
     _check(key) {
         if (key !== this._key)
             throw new Error('This is for TalkOS only.');
+    }
+
+    // Tells this version from the one that had a single switch for all.
+    get Pieces() {
+        return true;
     }
 
     // Number, app, title, and "hidden" or "".

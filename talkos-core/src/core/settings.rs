@@ -197,6 +197,8 @@ pub struct VoiceSettings {
 pub struct WeatherSettings {
     /// Where "what's the weather" is about. Asked for once.
     pub town: String,
+    /// "c" or "f", once it was said. Until then what is usual here.
+    pub unit: String,
 }
 
 /// Running commands for the user.

@@ -13,6 +13,7 @@ Made from the code by a test. TalkOS changes these by itself, and "undo" puts th
 | do not disturb | turn do not disturb on |
 | dock | set dock to left |
 | dock hiding | turn dock hiding on |
+| dock in sight | turn dock in sight on |
 | drive icons | turn drive icons on |
 | event sounds | turn event sounds on |
 | high contrast | turn high contrast mode on |

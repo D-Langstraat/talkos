@@ -18,6 +18,7 @@ use serde_json::json;
 
 use super::abilities;
 use super::about::{self, About};
+use super::asks;
 use super::brain::{Brain, NoAnswer, Question, Task};
 use super::chats;
 use super::claims;
@@ -31,11 +32,11 @@ use super::icons;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::learned::{Care, KeptAs, Learned, Lesson};
 use super::look;
-use super::looks;
 use super::make::{self, Making, NewPaper, Tree};
 use super::names;
 use super::old_chats;
 use super::open_key;
+use super::pieces;
 use super::place;
 use super::recipes;
 use super::reply::{Choice, Progress, Reply};
@@ -134,7 +135,9 @@ pub struct Session {
     pub cwd: Option<PathBuf>,
     pub(super) pending: Option<Pending>,
     /// What picking a number means.
-    choices: Vec<String>,
+    pub(super) choices: Vec<String>,
+    /// The rest of several asks, which waits for a question to be answered.
+    pub(super) later: Vec<String>,
     /// The plan made just now, for "undo that".
     pub(super) just_planned: Option<u32>,
     /// What "explain 2" refers to.
@@ -183,7 +186,7 @@ pub(super) enum Pending {
     /// May I look? And what was asked about it.
     Look(String),
     /// The weather, once there is a town for it.
-    Town(String),
+    Town(super::weather::Ask),
     /// Folders to make, once there is a place for them.
     Tree(Tree),
     /// Windows to close, or an app to stop by force.
@@ -600,7 +603,18 @@ impl Assistant {
     /// the end: a model may understand what was meant, and can look further.
     fn answer(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
         let answers_a_question = session.pending.is_some();
+        let later = std::mem::take(&mut session.later);
+        if !answers_a_question {
+            if let Some(asks) = asks::split(text) {
+                return self.one_by_one(session, asks, progress);
+            }
+        }
+        // Something else said instead of an answer drops the rest.
+        let go_on = answers_a_question && !later.is_empty() && !is_built_in(text);
         let reply = self.first_answer(session, text, progress);
+        if go_on {
+            return self.the_rest(session, later, text, reply, progress);
+        }
         if !reply.missed || answers_a_question || runner::stopping() {
             return reply;
         }
@@ -614,7 +628,12 @@ impl Assistant {
         }
     }
 
-    fn first_answer(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
+    pub(super) fn first_answer(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Reply {
         if let Some(pending) = session.pending.take() {
             // The number of a button is that button.
             let picked = (session.choices.first().map(String::as_str) == Some("yes"))
@@ -654,11 +673,9 @@ impl Assistant {
                     && understand(text).is_none()
                     && text.split_whitespace().count() <= 5 =>
                 {
-                    let when = match pending {
-                        Pending::Town(when) => when,
-                        _ => String::new(),
-                    };
-                    return self.town(session, text, &when);
+                    if let Pending::Town(ask) = pending {
+                        return self.town(session, text, ask);
+                    }
                 }
                 // The next thing said is the name, or the place.
                 None if matches!(pending, Pending::Name(_) | Pending::Tree(_))
@@ -736,8 +753,8 @@ impl Assistant {
         if let Some(wish) = chats::understand(bare.as_deref().unwrap_or(text)) {
             return self.chats(session, wish);
         }
-        if let Some(wish) = looks::understand(bare.as_deref().unwrap_or(text)) {
-            return self.looks(wish);
+        if let Some(wish) = pieces::understand(bare.as_deref().unwrap_or(text)) {
+            return self.pieces(wish);
         }
         if let Some(wish) = open_key::understand(bare.as_deref().unwrap_or(text)) {
             return self.open_key(wish);
@@ -882,7 +899,6 @@ impl Assistant {
             Intent::System(_)
                 | Intent::Change(_)
                 | Intent::Scale(_)
-                | Intent::BareDesktop(_)
                 | Intent::Power(_)
                 | Intent::RestartTalkos
                 | Intent::Fact(_)
@@ -919,7 +935,6 @@ impl Assistant {
             },
             Intent::Windows(order) => self.order_windows(session, order),
             Intent::Scale(zoom) => self.scale(zoom),
-            Intent::BareDesktop(on) => self.bare_desktop(on),
             Intent::PutBack(what) => self.put_back(session, &what),
             Intent::WhatYouChanged => self.what_i_changed(),
             Intent::Power(action) => self.power(session, action),
@@ -992,7 +1007,7 @@ impl Assistant {
             Intent::ReadFolder(folder) => self.read_folder(&folder, progress),
             Intent::ForgetFolder(folder) => self.forget_folder(&folder),
             Intent::Calculate(expression) => calculate(&expression),
-            Intent::Weather(place) => self.weather(session, &place),
+            Intent::Weather(place) => self.weather(session, place),
             Intent::NewChat => self.new_chat(),
             Intent::Help => abilities::skills(false),
             Intent::AllSkills => abilities::skills(true),
@@ -1068,8 +1083,8 @@ impl Assistant {
                 let name = wanted.name.clone().unwrap_or_default();
                 self.put_paper(&wanted, &name, &folder)
             }
-            Pending::Town(when) => {
-                session.pending = Some(Pending::Town(when));
+            Pending::Town(ask) => {
+                session.pending = Some(Pending::Town(ask));
                 Reply::ask_back("Which town?")
             }
             // A yes is no name, no place and no time.
@@ -2143,6 +2158,11 @@ impl Assistant {
                 self.parts.desktop.name()
             ));
         }
+        // The pieces of the desktop have their own way, which also brings a
+        // hidden one into sight.
+        if let Some(wish) = pieces::of_setting(ask) {
+            return self.pieces(pieces::Wish::Change(wish));
+        }
         let outcome = self.hand().change(ask);
         self.changed(&ask.setting, outcome)
     }
@@ -2267,41 +2287,12 @@ impl Assistant {
         }
     }
 
-    pub(super) fn bare_desktop(&mut self, on: bool) -> Reply {
-        let command = |on: bool| format!("talkos --bare {}", if on { "on" } else { "off" });
-        let outcome = self.run_quietly(&command(on));
-        if !outcome.success() {
-            return Reply::sorry("The desktop didn't change.").details(outcome.stderr);
-        }
-        let keys = self.keys_in_words();
-        let (says, about) = match on {
-            true => (
-                format!(
-                    "{} {keys} \"Usual desktop\" brings the rest back.",
-                    outcome.stdout.trim()
-                ),
-                "the bare desktop".to_string(),
-            ),
-            false => (
-                format!(
-                    "Ubuntu's bar, dock and icons are back. {keys} \"Bare desktop\" hides them again."
-                ),
-                "the usual desktop".to_string(),
-            ),
-        };
-        let mut reply = self.remember_change(&says, about, Vec::new(), vec![command(!on)]);
-        for choice in &mut reply.choices {
-            choice.label = "Switch back".to_string();
-        }
-        reply
-    }
-
     pub(super) fn put_back(&mut self, session: &mut Session, what: &PutBack) -> Reply {
         let all = self.parts.undo.all();
         let mut open = all.iter().filter(|change| !change.undone).rev();
         match what {
             PutBack::Everything => self.do_put_back(usize::MAX, None),
-            PutBack::About(name) => self.do_put_back(1, Some(name)),
+            PutBack::About(name) => self.put_back_about(name),
             PutBack::Last => {
                 let Some(last) = open.next() else {
                     return Reply::say("There's nothing for me to undo.");
@@ -2367,6 +2358,17 @@ impl Assistant {
         })?;
         let about = meant.about.clone();
         Some(self.do_put_back(1, Some(&about)))
+    }
+
+    /// The newest change to something, by its name: "dock" is "the dock".
+    pub(super) fn put_back_about(&mut self, name: &str) -> Reply {
+        let the = format!("the {name}");
+        let has = |about: &str| {
+            let all = self.parts.undo.all();
+            all.iter().any(|c| !c.undone && c.about == about)
+        };
+        let about = if !has(name) && has(&the) { &the } else { name };
+        self.do_put_back(1, Some(about))
     }
 
     fn do_put_back(&mut self, how_many: usize, about: Option<&str>) -> Reply {
@@ -4000,7 +4002,10 @@ impl Assistant {
             return reply;
         }
         let all = claims::sentences(&reply.text);
-        let acted = all.iter().any(|s| claims::reports_an_act(s));
+        // An order that is answered with "I can do that" wasn't done.
+        let acted = all.iter().any(|s| {
+            claims::reports_an_act(s) || (might_be_an_order(text) && claims::only_offers(s))
+        });
         if !acted && !all.iter().any(|s| claims::sends_away(s, text)) {
             return reply;
         }
@@ -4022,12 +4027,11 @@ impl Assistant {
         }
         let left = claims::without(&reply.text, |s| unfounded(s, text));
         if left.is_empty() {
-            reply.ok = false;
-            reply.text = "I can't do that one by myself yet, so nothing has changed.".into();
-            return reply.choice(
-                "Show me how",
-                format!("how do I {}", mid_sentence(text.trim())),
-            );
+            return Reply {
+                source: reply.source,
+                took_ms: reply.took_ms,
+                ..not_done(text)
+            };
         }
         reply.text = left;
         reply
@@ -4162,6 +4166,10 @@ impl Assistant {
         }
         if reply.ok {
             if let Some(ability) = abilities::denied(text, &reply.text) {
+                // Told to do it, so saying that I can is no answer.
+                if is_told_to(text) {
+                    return self.work_on(session, Job::new(text), progress);
+                }
                 self.log(
                     "WARN",
                     &format!("denied, though it can: {}", shorten(&reply.text, 200)),
@@ -4358,7 +4366,7 @@ pub(super) fn confirmation(text: &str) -> Option<Confirmation> {
 }
 
 /// "2" or "the second one", when there is a list to pick from.
-fn pick(text: &str, choices: &[String]) -> Option<String> {
+pub(super) fn pick(text: &str, choices: &[String]) -> Option<String> {
     let lower = text.trim().trim_end_matches('.').to_lowercase();
     let word = lower
         .trim_start_matches("the ")
@@ -4726,6 +4734,43 @@ fn unfounded(sentence: &str, question: &str) -> bool {
         && (claims::reports_an_act(sentence) || claims::sends_away(sentence, question))
 }
 
+/// An order that nothing came of: said as it is, with what comes closest.
+pub(super) fn not_done(order: &str) -> Reply {
+    let close = abilities::about(order);
+    if !is_told_to(order) {
+        let reply = Reply::sorry("I'm not sure what you meant, so nothing has changed.");
+        return close.into_iter().fold(reply, |reply, ability| {
+            reply.choice(ability.say, ability.say)
+        });
+    }
+    let reply = Reply::sorry(match close.is_empty() {
+        true => "I didn't do that: I don't know how yet. Nothing has changed.",
+        false => {
+            "I didn't do that: I'm not sure what you meant. Nothing has changed. This is the \
+             closest I know."
+        }
+    });
+    close
+        .into_iter()
+        .fold(reply, |reply, ability| {
+            reply.choice(ability.say, ability.say)
+        })
+        .choice(
+            "Show me how",
+            format!("how do I {}", mid_sentence(order.trim())),
+        )
+}
+
+/// "Add the bar", not "can you add a bar?"
+fn is_told_to(text: &str) -> bool {
+    let low = text.trim().to_lowercase();
+    let asks = [
+        "can ", "could ", "do ", "does ", "is ", "are ", "will ", "would ", "what", "how", "why",
+        "when", "who", "which", "where",
+    ];
+    might_be_an_order(text) && !asks.iter().any(|a| low.starts_with(a))
+}
+
 /// Writing and ideas are the model's own work, not the computer's.
 fn is_writing(text: &str) -> bool {
     const WORDS: &[&str] = &[
@@ -4868,7 +4913,7 @@ pub(crate) fn is_built_in(text: &str) -> bool {
         || chats::understand(text).is_some()
         || place::understand(text).is_some()
         || open_key::understand(text).is_some()
-        || looks::understand(text).is_some()
+        || pieces::understand(text).is_some()
         || whereis::asked(text).is_some_and(|(_, certain)| certain)
         || about::asks_which_version(text)
         || icons::understand(text).is_some()
@@ -4991,6 +5036,27 @@ fn might_be_an_order(text: &str) -> bool {
         "make",
         "turn",
         "set",
+        "add",
+        "adjust",
+        "increase",
+        "decrease",
+        "lower",
+        "raise",
+        "reset",
+        "go to",
+        "launch",
+        "shut",
+        "lock",
+        "pin",
+        "unpin",
+        "sort",
+        "print",
+        "save",
+        "swap",
+        "use",
+        "stay",
+        "keep",
+        "don't",
         "put",
         "get",
         "give",
