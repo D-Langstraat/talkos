@@ -487,7 +487,7 @@ impl Assistant {
             return reply;
         }
         // These can only mean work on files, so there is nothing to ask first.
-        if is_file_work(text) {
+        if is_file_work(text) || is_an_investigation(text) {
             return self.work_on(session, Job::new(text), progress);
         }
         if might_be_an_order(text) {
@@ -3745,6 +3745,20 @@ fn is_a_hello(text: &str) -> bool {
     .contains(&said.as_str())
 }
 
+fn is_an_investigation(text: &str) -> bool {
+    let lower = text.trim().to_lowercase();
+    [
+        "find out why ",
+        "figure out why ",
+        "see why ",
+        "check why ",
+        "find out what's ",
+        "look into why ",
+    ]
+    .iter()
+    .any(|start| lower.starts_with(start))
+}
+
 fn is_file_work(text: &str) -> bool {
     let lower = text.trim().to_lowercase();
     let lower = ["please ", "can you ", "could you "]
@@ -3768,12 +3782,20 @@ fn is_file_work(text: &str) -> bool {
             .split(|c: char| !c.is_alphanumeric())
             .any(|word| word == *w)
     });
-    names_files
-        && [
-            "rename", "convert", "resize", "compress", "zip", "extract", "unzip", "merge", "split",
-            "sort", "organize", "organise", "combine",
-        ]
-        .contains(&verb)
+    // "make every file in Documents read only"
+    let many = [" every ", " each ", " all "]
+        .iter()
+        .any(|w| lower.contains(w));
+    let changes = [
+        "make", "change", "set", "add", "give", "mark", "number", "copy", "move",
+    ];
+    names_files && many && changes.contains(&verb)
+        || names_files
+            && [
+                "rename", "convert", "resize", "compress", "zip", "extract", "unzip", "merge",
+                "split", "sort", "organize", "organise", "combine",
+            ]
+            .contains(&verb)
 }
 
 /// "How do I …?": a command to learn from, not only to run.
@@ -3986,6 +4008,8 @@ fn help() -> Reply {
          find my resume, or photos from last week\n\
          turn the volume down, make everything dark, wifi off\n\
          make the text bigger, move the dock to the bottom, and then undo that\n\
+         tidy up my downloads, or make 5 folders for the last 5 years\n\
+         add bread to my shopping list, or set a timer for 5 minutes\n\
          how much disk space is left\n\
          what went wrong? and then fix it\n\
          what did we say about the trip\n\

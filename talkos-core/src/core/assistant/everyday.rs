@@ -30,8 +30,10 @@ pub enum Everyday {
     WhatIsInTheTrash,
     FromTheTrash(String),
     LastFile,
-    /// Files changed on a day, counted back from today.
-    WhatIDid(i64),
+    /// Files changed from one day to another, both counted back from today,
+    /// and what those days are called.
+    WhatIDid(i64, i64, &'static str),
+    BackUp(String),
     AddToList {
         list: String,
         items: Vec<String>,
@@ -295,15 +297,11 @@ pub fn understand(text: &str) -> Option<Everyday> {
     if let Some(answer) = small_talk(&said) {
         return Some(Everyday::Say(answer.to_string()));
     }
-    if same(&["what did i do yesterday", "what did i work on yesterday"]) {
-        return Some(Everyday::WhatIDid(1));
+    if let Some(days) = what_i_did(&said, today) {
+        return Some(days);
     }
-    if same(&[
-        "what did i do today",
-        "what have i done today",
-        "what did i work on today",
-    ]) {
-        return Some(Everyday::WhatIDid(0));
+    if let Some(folder) = back_up(&words) {
+        return Some(Everyday::BackUp(folder));
     }
     if same(&[
         "what's my username",
@@ -658,6 +656,62 @@ fn new_ending(words: &[String]) -> Option<Everyday> {
         to: ending(to)?,
         folder: folder.map(|f| f.trim_end_matches(" folder").to_string()),
     })
+}
+
+/// "what did I do yesterday", "which files did I change last week"
+fn what_i_did(said: &str, today: NaiveDate) -> Option<Everyday> {
+    let into_the_week = i64::from(today.weekday().num_days_from_monday());
+    let (rest, from, to, name) = [
+        (" today", 0, 0, "today"),
+        (" yesterday", 1, 1, "yesterday"),
+        (" this week", into_the_week, 0, "this week"),
+        (
+            " last week",
+            into_the_week + 7,
+            into_the_week + 1,
+            "last week",
+        ),
+    ]
+    .into_iter()
+    .find_map(|(end, from, to, name)| Some((said.strip_suffix(end)?, from, to, name)))?;
+    let asks = [
+        "what did i do",
+        "what have i done",
+        "what did i work on",
+        "what did i change",
+        "which files did i change",
+        "what files did i change",
+        "which of my files did i change",
+        "which files did i work on",
+        "what files did i work on",
+        "what was i working on",
+        "show me what i did",
+        "show me what i worked on",
+    ];
+    asks.contains(&rest)
+        .then_some(Everyday::WhatIDid(from, to, name))
+}
+
+fn back_up(words: &[String]) -> Option<String> {
+    let rest = after(
+        words,
+        &[
+            "back up",
+            "backup",
+            "make a backup of",
+            "make a back up of",
+            "create a backup of",
+        ],
+    )?;
+    let what = rest
+        .split(" with ")
+        .next()?
+        .trim_start_matches("my ")
+        .trim_start_matches("the ")
+        .trim_end_matches(" folder");
+    // "back up my documents to the usb stick" is more than this.
+    (!what.is_empty() && what.split(' ').count() <= 3 && !what.contains(" to "))
+        .then(|| what.to_string())
 }
 
 fn tidy(words: &[String]) -> Option<String> {
@@ -1348,7 +1402,8 @@ impl Assistant {
             Everyday::Wallpaper(name) => self.wallpaper(&name),
             Everyday::Updates => self.updates(),
             Everyday::LastFile => self.last_file(),
-            Everyday::WhatIDid(days) => self.what_you_did(days),
+            Everyday::WhatIDid(from, to, name) => self.what_you_did(from, to, name),
+            Everyday::BackUp(folder) => self.back_up(session, &folder, progress),
             Everyday::AddToList { list, items, new } => self.add_to_list(&list, items, new),
             Everyday::OffTheList { list, item } => self.off_the_list(&list, &item),
             Everyday::ShowList(list) => self.show_list(&list),
@@ -1620,10 +1675,51 @@ impl Assistant {
         }
     }
 
-    fn what_you_did(&mut self, days: i64) -> Reply {
-        let day = Local::now().date_naive() - chrono::Duration::days(days);
+    /// A dated zip of a folder, next to it.
+    fn back_up(&mut self, session: &mut Session, said: &str, progress: OnProgress) -> Reply {
+        let Some(folder) = self.folder(said) else {
+            return Reply::sorry(format!("I can't find a folder called {said}."));
+        };
+        let name = folder
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if folder == self.parts.home || name.is_empty() {
+            return Reply::sorry(
+                "That's everything you have, and it belongs on another drive. For that, open Backups in Settings, or name one folder.",
+            );
+        }
+        let day = Local::now().format("%Y-%m-%d");
+        let target = folder.with_file_name(format!("{name} {day}.zip"));
+        let (from, to) = (paths::friendly(&folder), paths::friendly(&target));
+        if target.exists() {
+            return Reply::say(format!("There's one from today already: {to}."));
+        }
+        let packed = quote(&target.to_string_lossy());
+        let plan = Plan::new(
+            format!("Pack {from} into {to}"),
+            vec![format!(
+                "python3 -m zipfile -c {packed} {}",
+                quote(&folder.to_string_lossy())
+            )],
+        )
+        .with_undo(
+            format!("{from} is packed into {to}. For real safety, copy that to another drive."),
+            vec![format!("gio trash -- {packed}")],
+        );
+        self.propose(session, plan, progress)
+    }
+
+    fn what_you_did(&mut self, from: i64, to: i64, name: &str) -> Reply {
+        let today = Local::now().date_naive();
+        let (first, last) = (
+            today - chrono::Duration::days(from),
+            today - chrono::Duration::days(to),
+        );
+        let then = |day: NaiveDate| first <= day && day <= last;
+        let day = first;
         let on_that_day =
-            |time: SystemTime| chrono::DateTime::<Local>::from(time).date_naive() == day;
+            |time: SystemTime| then(chrono::DateTime::<Local>::from(time).date_naive());
         let start = Local
             .from_local_datetime(&day.and_time(NaiveTime::MIN))
             .earliest()
@@ -1642,10 +1738,9 @@ impl Assistant {
             .undo
             .all()
             .into_iter()
-            .filter(|c| c.when.date_naive() == day && !c.undone && !c.about.is_empty())
+            .filter(|c| then(c.when.date_naive()) && !c.undone && !c.about.is_empty())
             .map(|c| format!("I {}.", c.about))
             .collect();
-        let name = if days == 0 { "today" } else { "yesterday" };
         if files.is_empty() && changes.is_empty() {
             return Reply::say(format!(
                 "I don't see any files from {name}, and you didn't have me change anything."
@@ -2152,6 +2247,20 @@ mod tests {
         ] {
             assert_eq!(understand(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn days_and_backups() {
+        let wednesday = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+        assert_eq!(
+            what_i_did("which of my files did i change last week", wednesday),
+            Some(Everyday::WhatIDid(9, 3, "last week"))
+        );
+        assert_eq!(
+            understand("make a backup of my Documents folder with the date in its name"),
+            Some(Everyday::BackUp("documents".into()))
+        );
+        assert_eq!(understand("back up my documents to the usb stick"), None);
     }
 
     #[test]

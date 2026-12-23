@@ -79,6 +79,9 @@ Press **Super+Space**, or type `talkos` in any terminal:
 | `save a blank doc called ideas in Documents` | Made, opened, and `undo` takes it back. |
 | `make 5 folders for the last 5 years, each with q1 to q4` | One yes for all of them. |
 | `make everything dark` | The system and the apps. [All settings](docs/SETTINGS.md). |
+| `add bread to my shopping list` | A plain text file in Documents. Timers, time in other cities and units work too. |
+| `tidy up my downloads` | Sorted into folders by kind, and `undo` puts it all back. |
+| `i deleted a file by accident` | What's in the trash, newest first. Pick one and it's back. |
 | `find the budget from last week` | Files, by name and date. |
 | `what's taking up space` | The biggest folders. |
 | `what's using port 8080` | It looks and tells you. |
