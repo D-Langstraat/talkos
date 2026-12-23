@@ -266,6 +266,16 @@ fn about_talkos(said: &Said) -> Option<Intent> {
     ]) {
         return Some(Intent::WhatYouRan);
     }
+    if said.is_any(&[
+        "what settings can you change",
+        "which settings can you change",
+        "what settings are there",
+        "show me the settings you can change",
+        "list the settings",
+        "list settings",
+    ]) {
+        return Some(Intent::WhichSettings);
+    }
     if said.has_any(&["command", "commands", "bash"]) {
         let rule = |how| Some(Intent::ShowCommands(how));
         if said.starts_any(&["always show", "show me every", "show every", "show me all"]) {

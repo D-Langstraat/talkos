@@ -25,15 +25,35 @@ A command becomes a `Plan` and passes three checks before it runs:
 
 - `exec/safety.rs` parses it the way Bash would and rates it: looks, builds, changes, destroys, or never. What it can't read counts as a change. A model's opinion about safety is not asked for.
 - `exec/preflight.rs` compares it with this computer: the account's rights, the services there are, disk space, network, package locks.
-- The user, for anything that does more than look.
+- `exec/consent.rs` decides whether to ask. What only looks, and what can be undone, runs at once. Losing data, sending something out and what can't be judged always ask, whatever the settings say.
+
+`exec/mistakes.rs` catches known slips in a model's commands (`mv *.txt *.md`, `pip install` into the system) and sends them back with the reason. `exec/witness.rs` looks at the files before and after a command, so `undo.rs` can put back what was really changed.
 
 `exec/journal.rs` writes down what ran and what it printed, with secrets removed. "What went wrong?" reads from there.
 
 For a goal that takes several steps, `work.rs` lets the model propose one command at a time and see the real result, up to a fixed number of steps.
 
+## Things done without a model
+
+| What | Where |
+| --- | --- |
+| Settings, found by everyday names, with what they were before | `desktop/preferences.rs`, listed in [SETTINGS.md](SETTINGS.md) |
+| The right page of Ubuntu's Settings for everything else | `desktop/panels.rs` |
+| Windows: list, close, minimize, side by side | `windows.rs` and the desktop extension |
+| Apps, files and sites that open together | `setups.rs` |
+| Things at a set time. The words are kept, and go through the same rules when the time comes. What would need a yes is turned down when it is planned | `schedule.rs` |
+| Documents and folder trees. A model may name the folders, but never the paths | `make.rs` |
+| Matches while someone types | `matches.rs` |
+
+When a request can mean two things, TalkOS asks one short question. When one reading is the sensible one, it takes that and says so.
+
 ## Explaining
 
 Anything can be evidence: a failed command, a log, a file, a chat, a piece of code. `explain.rs` turns evidence into one grounded question: explain only from this, and say so if something is missing. `diagnose.rs` comes first and explains common errors without a model.
+
+What runs in the user's own terminal reaches TalkOS through a line in `~/.bashrc`. It stays in memory, and only failures are written down.
+
+`look.rs` reads the window in front, after the user has allowed it, and only for a question about it. The order is always the same: what the system knows, then the window's text through the accessibility interface. There is no screenshot yet.
 
 ## Memory
 
@@ -70,7 +90,10 @@ People control their own data. `stores.rs` lists every place something is kept, 
 
 `desktop/mod.rs` is a trait with everything TalkOS asks of a desktop. `gnome.rs` is the only implementation so far.
 
+GNOME lets no app control another's windows or take the Super key. `packaging/desktop@talkos` is a small extension that does both. It has a fixed list of actions, can run nothing else, and every call needs a key from a file that only the user can read. If TalkOS doesn't open, the usual overview does. The dock is hidden and never switched off, because GNOME can freeze when an extension is unloaded while windows move.
+
 ## Next
 
 - Describe the assistant's abilities in the same registry as the skills in `talkos-core/src/core/skills`, each with its risk, so the model chooses from one list.
-- A bootable image made from the same package.
+- An installer for the bootable image. `packaging/image` already makes one that runs from a stick.
+- Asking a model that can see, when a window has no text to read.

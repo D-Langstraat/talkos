@@ -82,6 +82,8 @@ pub enum Intent {
     Ask(Asking),
     /// When to show the commands that ran.
     ShowCommands(Showing),
+    /// "What settings can you change?"
+    WhichSettings,
     /// "Show me what you ran."
     WhatYouRan,
     /// Delete all of it.

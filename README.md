@@ -45,7 +45,9 @@ sudo apt install -y ./target/talkos_*.deb
 talkos --setup
 ```
 
-`--setup` binds Super+Space, starts the background service, and adds one line to `~/.bashrc` so TalkOS notices when a command fails in a terminal. Add `--minimal` to clear the desktop down to a dark, empty screen. `talkos --remove` undoes all of it.
+`--setup` binds Super+Space, starts the background service, and adds one line to `~/.bashrc` so TalkOS notices when a command fails in a terminal. Log out and in once, so the desktop picks TalkOS up.
+
+Add `--minimal` for a bare screen: a small clock in the corner, and the Super (Windows) key opens TalkOS. Later, `talkos --bare on` and `talkos --bare off` switch it, and so does saying `normal desktop`. Ctrl+Alt+T still opens a terminal. `talkos --remove` undoes everything.
 
 **2. Add a local model (optional)**
 
@@ -71,12 +73,20 @@ Press **Super+Space**, or type `talkos` in any terminal:
 | Say | What happens |
 | --- | --- |
 | `open firefox` | It opens. |
+| `close everything but firefox` | Windows close, minimize, or go side by side. |
+| `for work I need mail, files and calculator` → `it's time for work` | All of it opens. |
+| `open my work apps every day at 8` | It asks whether you mean weekends too. |
+| `save a blank doc called ideas in Documents` | Made, opened, and `undo` takes it back. |
+| `make 5 folders for the last 5 years, each with q1 to q4` | One yes for all of them. |
+| `make everything dark` | The system and the apps. [All settings](docs/SETTINGS.md). |
 | `find the budget from last week` | Files, by name and date. |
 | `what's taking up space` | The biggest folders. |
 | `what's using port 8080` | It looks and tells you. |
 | `install vlc` | Shows the exact command, then asks. |
 | *a command fails* → `what went wrong?` | The real error in plain words, and a fix to approve. |
 | `what does tar -xzf a.tgz do?` | Each part explained, and whether it is safe. |
+| `show me what you ran` | The commands. Or `always show commands`, or `never`. |
+| `what does this window say?` | Asks if it may look, then reads the text in front of you. |
 | `my sister's birthday is May 4` | Paco remembers, and says so. |
 | `what do you store?` | Every place, with sizes. |
 | `nuke everything` | All of it gone. |
@@ -88,7 +98,8 @@ Press **Super+Space**, or type `talkos` in any terminal:
 - **You control your data.** Everything TalkOS keeps is listed when you ask, stays on your computer, and can be deleted for good, one fact at a time or all at once.
 - **Local by default.** Nothing goes to the cloud unless you turn it on. Then TalkOS asks before anything from your files, logs or chats is included, takes out secrets and names, and records every word it sent.
 - **No tracking.** There is no telemetry of any kind.
-- **You approve what changes things.** Looking runs at once. Changing asks first and shows the exact command. Losing data needs the word `confirm`. Commands that could wreck the system are refused.
+- **You stay in charge without clicking yes all day.** What can be undone just happens, and `undo` takes it back. A bigger job takes one yes. Losing data needs the word `confirm`, every time. Commands that could wreck the system are refused.
+- **It looks only when asked.** Seeing your screen is off until you allow it. It reads text, takes no pictures and keeps nothing.
 - **Honest answers.** Every reply says what answered it (built in, local model or cloud), how long it took and which evidence it used.
 - **Quiet by default.** Paco speaks out loud only after `talk to me`, and `be quiet` stops him mid-sentence. The microphone stays off and nothing needs it.
 
@@ -113,7 +124,7 @@ The cheapest step that can answer does. Most requests never reach a model, which
 | `talkos-shell` | The original shell, with voice and slash commands |
 | `llm/ollama`, `llm/cloud` | The clients for local and cloud models |
 | `talkos-skills-runtime` | The Python skills runtime |
-| `packaging` | The Ubuntu package |
+| `packaging` | The Ubuntu package, the desktop extension, and a script for a bootable stick |
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) has the longer version, and [docs/ADDING-A-SKILL.md](docs/ADDING-A-SKILL.md) shows how to teach TalkOS something new.
 
@@ -123,11 +134,13 @@ The cheapest step that can answer does. Most requests never reach a model, which
 
 [docs/DEMO.md](docs/DEMO.md) is a five-minute script that works offline. `talkos --fresh` resets between runs.
 
+`packaging/image/build-image.sh` makes a USB stick image that starts straight into TalkOS and forgets everything at a restart.
+
 ---
 
 # Status
 
-Early and experimental. It is tested on Ubuntu 24.04 and 26.04 with GNOME. Speaking to TalkOS (the microphone) is the weakest part and lives only in the original shell. Other desktops can be added behind one trait.
+Early and experimental. It is tested on Ubuntu 24.04 and 26.04 with GNOME. It needs Rust 1.88 or newer to build. Speaking to TalkOS (the microphone) is the weakest part and lives only in the original shell. Other desktops can be added behind one trait.
 
 # Contributing
 

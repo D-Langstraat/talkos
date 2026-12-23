@@ -570,6 +570,7 @@ impl Assistant {
             Intent::Ask(how) => self.set_asking(how),
             Intent::ShowCommands(how) => self.set_showing(how),
             Intent::WhatYouRan => self.what_i_ran(),
+            Intent::WhichSettings => which_settings(),
             Intent::WatchTerminal(on) => self.watch_terminal(on),
             Intent::Listen(on) => self.set_voice(|v| v.listen = on, voice::microphone(on)),
             Intent::WhatWasSent => self.what_was_sent(),
@@ -3415,6 +3416,24 @@ fn mid_sentence(text: &str) -> String {
         .next()
         .map(|first| first.to_lowercase().chain(letters).collect())
         .unwrap_or_default()
+}
+
+/// What can be changed by asking, and which pages there are for the rest.
+fn which_settings() -> Reply {
+    let mine: Vec<String> = preferences::all()
+        .iter()
+        .map(|(name, example)| format!("{name}: \"{example}\""))
+        .collect();
+    let pages: Vec<String> = panels::installed().into_iter().map(|p| p.name).collect();
+    let mut details = mine.join("\n");
+    if !pages.is_empty() {
+        details += &format!("\n\nPages I can open for the rest:\n{}", pages.join(", "));
+    }
+    Reply::say(format!(
+        "{} of them, just by asking. For anything else I open the right page.",
+        mine.len()
+    ))
+    .details(details)
 }
 
 /// What a command printed, without the command.

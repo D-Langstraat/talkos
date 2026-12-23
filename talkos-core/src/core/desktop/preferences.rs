@@ -576,6 +576,28 @@ pub fn names() -> String {
     names.join(", ")
 }
 
+/// What can be changed by asking: a name, and how to say it.
+pub fn all() -> Vec<(&'static str, String)> {
+    let mut all: Vec<(&'static str, String)> = SETTINGS
+        .iter()
+        .map(|setting| {
+            let said = setting.said[0];
+            let example = match &setting.kind {
+                Kind::Switch(..) => format!("turn {said} on"),
+                Kind::Choice(choices) => format!("set {said} to {}", choices[0].0),
+                Kind::Percent(..) | Kind::Sizes(_) => format!("make the {said} bigger"),
+                Kind::Speed => format!("make the {said} faster"),
+                Kind::Minutes => format!("set {said} to 10 minutes"),
+            };
+            (setting.name, example)
+        })
+        .collect();
+    all.push((SHADE, "make everything dark".into()));
+    all.push(("screen size", "i want the screen bigger".into()));
+    all.sort();
+    all
+}
+
 /// "put the clock in the bottom left corner"
 fn clock_corner(words: &[String]) -> Option<String> {
     let has = |word: &str| words.iter().any(|w| w == word);
@@ -1180,5 +1202,37 @@ mod tests {
                 .unwrap(),
             "uint32 600"
         );
+    }
+
+    /// The page in docs is made from the list above, so it can't be wrong.
+    /// After a change: TALKOS_WRITE_DOCS=1 cargo test -p talkos-core settings_page
+    #[test]
+    fn the_settings_page_in_docs_is_up_to_date() {
+        let mut page = String::from(
+            "# Settings you can change by asking\n\nMade from the code by a test. TalkOS changes \
+             these by itself, and \"undo\" puts them back. For everything else it opens the right \
+             page of Ubuntu's own Settings: \"change my time zone\", \"add a printer\".\n\n\
+             | Setting | For example |\n| --- | --- |\n",
+        );
+        for (name, example) in all() {
+            page.push_str(&format!("| {name} | {example} |\n"));
+        }
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/SETTINGS.md");
+        if std::env::var_os("TALKOS_WRITE_DOCS").is_some() {
+            std::fs::write(&file, &page).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(file).unwrap(), page);
+    }
+
+    #[test]
+    fn every_example_is_understood() {
+        for (name, example) in all() {
+            if name == SHADE || name == "screen size" {
+                continue;
+            }
+            let words: Vec<String> = example.split_whitespace().map(String::from).collect();
+            let ask = understand(&words).unwrap_or_else(|| panic!("{example}"));
+            assert_eq!(ask.setting, name, "{example}");
+        }
     }
 }
