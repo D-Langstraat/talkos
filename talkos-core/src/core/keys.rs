@@ -94,12 +94,17 @@ pub fn is_a_key(text: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Words, typed where a key was asked for. Someone moved on to something else.
+pub fn is_talk(typed: &str) -> bool {
+    typed.trim().contains(' ') && !typed.contains("sk-") && !typed.contains("sk_")
+}
+
 /// What can be said about a key in the hidden box without showing any of it.
 /// A long key that was copied from another computer is easily cut off.
 pub fn how_it_looks(typed: &str) -> Option<String> {
     let typed = typed.trim();
     let long = typed.chars().count();
-    if long == 0 {
+    if long < 4 {
         return None;
     }
     // The keys that OpenAI makes today have about 160 characters.
@@ -134,6 +139,7 @@ mod tests {
         assert!(cut.contains("missing"), "{cut}");
         assert!(how_it_looks("hello").unwrap().contains("sk-"));
         assert_eq!(how_it_looks("  "), None);
+        assert!(is_talk("delete this chat") && !is_talk("hello") && !is_talk("sk-a b"));
         assert!(!says.contains("aB3") && !cut.contains("aB3"));
     }
 

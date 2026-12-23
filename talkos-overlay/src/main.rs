@@ -385,7 +385,10 @@ impl App {
                 Task::none()
             }
             // What goes into the hidden box is matched with nothing.
-            Message::Typed(typed) if self.hidden().is_some() || keys::is_a_key(&typed) => {
+            Message::Typed(typed) if self.is_secret(&typed) => {
+                if let Some(answer) = self.button_of(&typed) {
+                    return self.say(answer);
+                }
                 self.input = typed;
                 self.matches = Matches::default();
                 Task::none()
@@ -408,9 +411,7 @@ impl App {
                 }
                 Task::none()
             }
-            Message::Send if self.hidden().is_some() || keys::is_a_key(&self.input) => {
-                self.say_hidden()
-            }
+            Message::Send if self.is_secret(&self.input) => self.say_hidden(),
             Message::Send => {
                 let picked = self.picked.and_then(|i| self.shown_matches().get(i));
                 let words = match picked {
@@ -621,7 +622,9 @@ impl App {
     /// For any other question a number may be the answer itself.
     fn button_of(&self, typed: &str) -> Option<String> {
         let reply = self.reply.as_ref()?;
-        let permission = reply.asks && reply.choices.first().is_some_and(|c| c.say == "yes");
+        // No key starts with a number, so a number there is a button as well.
+        let permission = reply.secret.is_some()
+            || reply.asks && reply.choices.first().is_some_and(|c| c.say == "yes");
         if !permission || !self.input.is_empty() || self.busy || typed.len() != 1 {
             return None;
         }
@@ -737,9 +740,14 @@ impl App {
             .and_then(|reply| reply.secret.as_deref())
     }
 
+    /// Whether this is a key, or on its way to be one.
+    fn is_secret(&self, typed: &str) -> bool {
+        self.hidden().is_some() && !keys::is_talk(typed) || keys::is_a_key(typed)
+    }
+
     fn match_input(&mut self) {
         self.picked = None;
-        if self.hidden().is_some() {
+        if self.is_secret(&self.input) {
             return;
         }
         if self.input.trim().is_empty() {
@@ -870,7 +878,7 @@ impl App {
         .align_y(iced::Center);
         let hidden = self.hidden();
         let field = text_input(hidden.unwrap_or("Say what you want"), &self.input)
-            .secure(hidden.is_some() || keys::is_a_key(&self.input))
+            .secure(self.is_secret(&self.input))
             .id(INPUT)
             .on_input(Message::Typed)
             .on_paste(Message::PastedInto)
@@ -944,7 +952,7 @@ impl App {
 
     /// Several lines that were pasted, to look over first.
     fn pasted(&self) -> Element<'_, Message> {
-        if self.hidden().is_some() || keys::is_a_key(&self.input) {
+        if self.is_secret(&self.input) {
             let Some(looks) = keys::how_it_looks(&self.input) else {
                 return space().into();
             };
