@@ -1,0 +1,248 @@
+//! The one door out of this computer.
+//!
+//! A cloud model can only be reached with a [`Permit`], and only this file can
+//! make one. Each request is checked, stripped of secrets and written to a
+//! local ledger before it leaves, so "what did you send?" always has a complete
+//! answer. A request that cannot be recorded is not sent.
+
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::core::ai_router::{LlmError, LlmRequest, LlmResponse};
+use crate::core::exec::journal::redact;
+use crate::core::paths;
+
+/// When the ledger passes this, the older half is dropped.
+const MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Proof that a request went through the gate.
+pub struct Permit(());
+
+/// A model on someone else's computer.
+pub trait CloudModel: Send + Sync {
+    fn model(&self) -> &str;
+    /// The computer that receives the text, such as `api.example.com`.
+    fn host(&self) -> &str;
+    fn ask(
+        &self,
+        permit: &Permit,
+        request: LlmRequest,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<LlmResponse, LlmError>;
+}
+
+/// Something of the user's that would go along with a question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Personal(pub String);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sent {
+    pub time_utc_ms: i64,
+    pub host: String,
+    pub model: String,
+    /// Labels of the user's own material that was included.
+    pub included: Vec<String>,
+    /// Exactly what was sent, after secrets were removed.
+    pub text: String,
+}
+
+#[derive(Debug)]
+pub enum Refused {
+    /// The user has to agree to these going out.
+    NeedsConsent(Vec<Personal>),
+    Failed(LlmError),
+}
+
+#[derive(Clone)]
+pub struct Gate {
+    ledger: PathBuf,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self::at(paths::data_dir().join("logs").join("cloud.jsonl"))
+    }
+}
+
+impl Gate {
+    pub fn at(ledger: PathBuf) -> Self {
+        Self { ledger }
+    }
+
+    /// Send a question out, if that is allowed.
+    ///
+    /// `agreed` means the user said yes to these items for this question, or
+    /// turned on sharing in the settings.
+    pub fn send(
+        &self,
+        cloud: &Arc<dyn CloudModel>,
+        mut request: LlmRequest,
+        personal: &[Personal],
+        agreed: bool,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<LlmResponse, Refused> {
+        if !personal.is_empty() && !agreed {
+            return Err(Refused::NeedsConsent(personal.to_vec()));
+        }
+        request.prompt = redact(&request.prompt);
+        for message in request.messages.iter_mut().flatten() {
+            message.content = redact(&message.content);
+        }
+        let text = match &request.messages {
+            Some(messages) => messages
+                .iter()
+                .map(|m| format!("[{}]\n{}", m.role, m.content))
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            None => request.prompt.clone(),
+        };
+        let entry = Sent {
+            time_utc_ms: chrono::Utc::now().timestamp_millis(),
+            host: cloud.host().to_string(),
+            model: cloud.model().to_string(),
+            included: personal.iter().map(|p| p.0.clone()).collect(),
+            text,
+        };
+        self.record(&entry).map_err(|e| {
+            Refused::Failed(LlmError::Other(format!(
+                "not sent, because it could not be recorded: {e}"
+            )))
+        })?;
+        cloud
+            .ask(&Permit(()), request, on_text)
+            .map_err(Refused::Failed)
+    }
+
+    fn record(&self, entry: &Sent) -> std::io::Result<()> {
+        if let Some(folder) = self.ledger.parent() {
+            paths::create_private_dir(folder)?;
+        }
+        if std::fs::metadata(&self.ledger).is_ok_and(|m| m.len() > MAX_BYTES) {
+            let text = std::fs::read_to_string(&self.ledger)?;
+            let lines: Vec<&str> = text.lines().collect();
+            std::fs::write(&self.ledger, lines[lines.len() / 2..].join("\n") + "\n")?;
+        }
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let line = serde_json::to_string(entry)?;
+        writeln!(options.open(&self.ledger)?, "{line}")
+    }
+
+    /// Everything that has gone out, oldest first.
+    pub fn history(&self) -> Vec<Sent> {
+        std::fs::read_to_string(&self.ledger)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::core::ai_router::LlmChatMessage;
+    use std::sync::Mutex;
+
+    /// Keeps what it was sent and answers with a fixed line.
+    #[derive(Default)]
+    pub(crate) struct FakeCloud {
+        pub(crate) got: Mutex<Vec<LlmRequest>>,
+    }
+
+    impl CloudModel for FakeCloud {
+        fn model(&self) -> &str {
+            "big-model"
+        }
+        fn host(&self) -> &str {
+            "api.example.com"
+        }
+        fn ask(
+            &self,
+            _permit: &Permit,
+            request: LlmRequest,
+            on_text: &mut dyn FnMut(&str),
+        ) -> Result<LlmResponse, LlmError> {
+            self.got.lock().unwrap().push(request.clone());
+            on_text("from the cloud");
+            Ok(LlmResponse {
+                request_id: request.request_id,
+                conversation_id: request.conversation_id,
+                model_used: "big-model".into(),
+                text: "from the cloud".into(),
+                total_duration_ms: None,
+                load_duration_ms: None,
+                eval_duration_ms: None,
+                eval_count: None,
+            })
+        }
+    }
+
+    fn question(text: &str) -> LlmRequest {
+        LlmRequest {
+            messages: Some(vec![LlmChatMessage::new("user", text)]),
+            ..LlmRequest::default()
+        }
+    }
+
+    #[test]
+    fn personal_material_waits_for_a_yes() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = Gate::at(dir.path().join("cloud.jsonl"));
+        let fake = Arc::new(FakeCloud::default());
+        let cloud: Arc<dyn CloudModel> = fake.clone();
+        let items = [Personal("your last command and its error".into())];
+
+        let refused = gate.send(&cloud, question("why"), &items, false, &mut |_| {});
+        assert!(matches!(refused, Err(Refused::NeedsConsent(list)) if list == items));
+        assert!(fake.got.lock().unwrap().is_empty());
+        assert!(gate.history().is_empty());
+
+        gate.send(&cloud, question("why"), &items, true, &mut |_| {})
+            .unwrap();
+        assert_eq!(gate.history()[0].included, [items[0].0.clone()]);
+    }
+
+    #[test]
+    fn secrets_are_removed_and_the_ledger_shows_what_went_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = Gate::at(dir.path().join("cloud.jsonl"));
+        let fake = Arc::new(FakeCloud::default());
+        let cloud: Arc<dyn CloudModel> = fake.clone();
+        gate.send(
+            &cloud,
+            question("why does --password hunter2 fail"),
+            &[],
+            false,
+            &mut |_| {},
+        )
+        .unwrap();
+        let sent = fake.got.lock().unwrap()[0].messages.clone().unwrap();
+        assert!(!sent[0].content.contains("hunter2"));
+        let entry = &gate.history()[0];
+        assert_eq!(entry.host, "api.example.com");
+        assert!(entry.text.contains(&sent[0].content));
+    }
+
+    #[test]
+    fn nothing_is_sent_when_it_cannot_be_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder where the ledger should be.
+        let gate = Gate::at(dir.path().to_path_buf());
+        let fake = Arc::new(FakeCloud::default());
+        let cloud: Arc<dyn CloudModel> = fake.clone();
+        assert!(gate
+            .send(&cloud, question("hi"), &[], false, &mut |_| {})
+            .is_err());
+        assert!(fake.got.lock().unwrap().is_empty());
+    }
+}

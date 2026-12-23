@@ -56,6 +56,7 @@ pub struct Settings {
     pub cloud: CloudSettings,
     pub files: FileSettings,
     pub desktop: DesktopSettings,
+    pub self_repair: SelfSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81,6 +82,11 @@ impl Default for AiSettings {
 pub struct LocalSettings {
     pub endpoint: String,
     pub model: String,
+    /// A different model for one kind of work, where one is better at it.
+    /// Empty means the model above, so a small computer needs only one.
+    pub understand_model: String,
+    pub explain_model: String,
+    pub code_model: String,
     /// Small model that lets search go by meaning. Empty turns that off;
     /// search by words always works.
     pub embedding_model: String,
@@ -95,6 +101,9 @@ impl LocalSettings {
         Self {
             endpoint: "http://127.0.0.1:11434".to_string(),
             model: "gemma3:4b".to_string(),
+            understand_model: String::new(),
+            explain_model: String::new(),
+            code_model: String::new(),
             embedding_model: "nomic-embed-text".to_string(),
             context_tokens: 4096,
             timeout_secs: 180,
@@ -162,6 +171,23 @@ impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
             hotkey: "<Super>space".to_string(),
+        }
+    }
+}
+
+/// How a change to TalkOS itself is tested and built, run from its source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SelfSettings {
+    pub check: String,
+    pub build: String,
+}
+
+impl Default for SelfSettings {
+    fn default() -> Self {
+        Self {
+            check: "cargo test --quiet -p talkos-core -p talkos-service".to_string(),
+            build: "cargo build --quiet --release -p talkos-service".to_string(),
         }
     }
 }

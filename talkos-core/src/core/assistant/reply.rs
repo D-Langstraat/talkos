@@ -1,0 +1,103 @@
+//! What the assistant says back.
+
+use serde::{Deserialize, Serialize};
+
+use super::brain::Source;
+
+/// Something the user can pick instead of typing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub label: String,
+    /// What picking it means, as if the user had typed it.
+    pub say: String,
+}
+
+impl Choice {
+    pub fn new(label: impl Into<String>, say: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            say: say.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Reply {
+    pub text: String,
+    /// Exact text to show as it is: command output, a preview, a change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
+    /// Where the answer comes from, such as a file and lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<Choice>,
+    pub source: Source,
+    pub took_ms: u64,
+    /// The request was carried out or answered.
+    pub ok: bool,
+    /// The assistant waits for a yes or no.
+    #[serde(default)]
+    pub asks: bool,
+    /// Something opened, so a window over it can get out of the way.
+    #[serde(default)]
+    pub step_aside: bool,
+}
+
+impl Reply {
+    pub fn say(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ok: true,
+            ..Self::default()
+        }
+    }
+
+    /// It didn't work, and this says why.
+    pub fn sorry(text: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            ..Self::say(text)
+        }
+    }
+
+    /// A question that a yes or a no settles.
+    pub fn ask(text: impl Into<String>, yes: &str) -> Self {
+        Self {
+            asks: true,
+            choices: vec![Choice::new("Yes", yes), Choice::new("No", "no")],
+            ..Self::say(text)
+        }
+    }
+
+    pub fn details(mut self, details: impl Into<String>) -> Self {
+        let details = details.into();
+        self.details = (!details.trim().is_empty()).then_some(details);
+        self
+    }
+
+    pub fn evidence(mut self, evidence: Vec<String>) -> Self {
+        self.evidence = evidence;
+        self
+    }
+
+    pub fn choice(mut self, label: impl Into<String>, say: impl Into<String>) -> Self {
+        self.choices.push(Choice::new(label, say));
+        self
+    }
+
+    pub fn stepping_aside(mut self) -> Self {
+        self.step_aside = true;
+        self
+    }
+}
+
+/// What happens while an answer is on its way.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Progress {
+    /// What the assistant is doing right now.
+    Doing(String),
+    /// The next piece of an answer.
+    Text(String),
+}

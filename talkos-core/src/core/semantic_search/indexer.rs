@@ -30,7 +30,13 @@ use std::path::{Path, PathBuf};
 const MAX_FILE_SIZE_BYTES: u64 = 1_000_000;
 
 /// Roots to index (relative to repository root)
-const DEFAULT_ROOTS: &[&str] = &["talkos-core", "talkos-shell"];
+const DEFAULT_ROOTS: &[&str] = &[
+    "talkos-core",
+    "talkos-shell",
+    "talkos-service",
+    "talkos-overlay",
+    "llm",
+];
 
 /// File extensions to include
 const INCLUDE_EXTENSIONS: &[&str] = &["rs", "md"];
@@ -202,7 +208,7 @@ pub fn walk_index_roots(config: &IndexConfig) -> Result<FileWalkResult, String> 
         let root_path = repo_root_path.join(root);
 
         if !root_path.exists() {
-            eprintln!("[WARN] Root does not exist: {}", root_path.display());
+            log::debug!("no {} here", root_path.display());
             continue;
         }
 

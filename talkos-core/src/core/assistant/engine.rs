@@ -1,0 +1,2138 @@
+//! The assistant: takes what someone said and answers it.
+//!
+//! Work goes to the cheapest step that can do it: the plain-language rules,
+//! then the built-in answers, then what search finds, then the model on this
+//! computer, and the cloud last and only when it is switched on. Each reply
+//! says which step it came from and how long it took.
+//!
+//! Nothing that changes the computer happens on a model's word. Commands are
+//! rated by their text, and whatever could lose work waits for a clear yes.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use serde_json::json;
+
+use super::brain::{Brain, NoAnswer, Question, Task};
+use super::diagnose::{self, Diagnosis};
+use super::explain::{self, Evidence};
+use super::gate::{Gate, Personal};
+use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
+use super::learned::{Learned, Lesson};
+use super::reply::{Progress, Reply};
+use super::understand::understand;
+use crate::core::ai_router::LlmChatMessage;
+use crate::core::canon::resolver::CanonResolver;
+use crate::core::capture::RuntimeLogCapture;
+use crate::core::characters::CharacterRegistry;
+use crate::core::desktop::apps::{self, App, Found};
+use crate::core::desktop::{Desktop, Level, PowerAction, SystemAction};
+use crate::core::exec::journal::{Journal, Record};
+use crate::core::exec::plan::{quote, Plan, PlanResult};
+use crate::core::exec::runner::Runner;
+use crate::core::exec::safety::{self, Risk};
+use crate::core::files::find::{self, Hit, Kind, Query};
+use crate::core::files::index::FileIndex;
+use crate::core::memory::MemoryCache;
+use crate::core::paths;
+use crate::core::prompt_builder::PromptBuilder;
+use crate::core::semantic_search::meaning::Embedder;
+use crate::core::semantic_search::SemanticSearchService;
+use crate::core::settings::{AiMode, Settings};
+use crate::core::text::shorten;
+use crate::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
+
+/// A fact should be quick to read; a stuck probe must not hold up the answer.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Longest output shown in a reply.
+const SHOWN_LINES: usize = 40;
+
+pub(super) type OnProgress<'a> = &'a mut dyn FnMut(Progress);
+
+/// What the assistant works with. Tests swap in parts that only pretend.
+pub struct Parts {
+    pub home: PathBuf,
+    pub runner: Arc<dyn Runner>,
+    pub desktop: Arc<dyn Desktop>,
+    pub apps: Box<dyn Fn() -> Vec<App> + Send>,
+    pub memory: MemoryCache,
+    pub journal: Journal,
+    pub gate: Gate,
+    pub files: Option<FileIndex>,
+    pub embedder: Option<Arc<dyn Embedder>>,
+    /// Where TalkOS's own source code is, if it is on this computer.
+    pub source_code: Option<PathBuf>,
+    pub log: Option<RuntimeLogCapture>,
+}
+
+/// One place someone is talking from: a terminal or the pop-up window. The
+/// conversation is shared between them; a question waiting for a yes is not.
+#[derive(Default)]
+pub struct Session {
+    /// Where commands run.
+    pub cwd: Option<PathBuf>,
+    pub(super) pending: Option<Pending>,
+    /// What picking a number means.
+    choices: Vec<String>,
+    /// What "explain 2" refers to.
+    pub(super) results: Vec<Evidence>,
+}
+
+/// Something that waits for a yes.
+pub(super) enum Pending {
+    Plan(Plan),
+    Power(PowerAction),
+    /// A question that would take the user's own material to the cloud.
+    Send {
+        question: Question,
+        private: bool,
+    },
+    SelfChange(super::self_repair::Proposal),
+    UndoSelfChange,
+    ForgetEverything,
+}
+
+pub(super) struct Turn {
+    pub role: &'static str,
+    pub text: String,
+    /// Holds something read from the user's files, logs or chats.
+    pub private: bool,
+}
+
+pub struct Assistant {
+    pub(super) parts: Parts,
+    pub settings: Settings,
+    pub(super) brain: Brain,
+    pub(super) learned: Learned,
+    pub(super) turns: Vec<Turn>,
+    pub(super) conversation: Option<i64>,
+    canon: CanonResolver,
+    characters: CharacterRegistry,
+    pub(super) search: SemanticSearchService,
+}
+
+impl Assistant {
+    pub fn new(settings: Settings, parts: Parts) -> Self {
+        let brain = Brain::new(&settings, parts.gate.clone());
+        let learned = Learned::load(&parts.memory);
+        let conversation = parts.memory.get_or_create_active_conversation().ok();
+        let mut assistant = Self {
+            brain,
+            learned,
+            conversation,
+            settings,
+            parts,
+            turns: Vec::new(),
+            canon: CanonResolver::new(),
+            characters: CharacterRegistry::new(),
+            search: SemanticSearchService::new(),
+        };
+        assistant.load_conversation();
+        assistant
+    }
+
+    /// Give the assistant its models.
+    pub fn with_models(
+        mut self,
+        local: Option<Arc<dyn crate::core::ai_router::LlmClient>>,
+        cloud: Option<Arc<dyn super::gate::CloudModel>>,
+    ) -> Self {
+        self.brain.local = local;
+        self.brain.cloud = cloud;
+        self
+    }
+
+    pub fn mode(&self) -> AiMode {
+        self.brain.mode
+    }
+
+    /// A short hello, by name when there is one.
+    pub fn greeting(&self) -> String {
+        match self.learned.name() {
+            Some(name) => format!("Hey {name}. What do you need?"),
+            None => "Hey. What do you need?".to_string(),
+        }
+    }
+
+    /// Answer what someone said.
+    pub fn handle(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
+        let started = Instant::now();
+        let text = text.trim();
+        if text.is_empty() {
+            return Reply::say(self.greeting());
+        }
+        self.log(
+            "INFO",
+            &format!("input_received cmd=\"{}\"", text.replace('"', "'")),
+        );
+        self.remember("user", text, false);
+
+        let mut reply = self.answer(session, text, progress);
+        if reply.took_ms == 0 {
+            reply.took_ms = started.elapsed().as_millis() as u64;
+        }
+        session.choices = reply.choices.iter().map(|c| c.say.clone()).collect();
+
+        let private = reply.details.is_some() || !reply.evidence.is_empty();
+        self.remember("assistant", &reply.text, private);
+        let level = if reply.ok { "INFO" } else { "WARN" };
+        self.log(
+            level,
+            &format!(
+                "reply source=\"{}\" ok={} took_ms={} text=\"{}\"",
+                reply.source.label(),
+                reply.ok,
+                reply.took_ms,
+                shorten(&reply.text.replace(['"', '\n'], " "), 160)
+            ),
+        );
+        reply
+    }
+
+    fn answer(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
+        if let Some(pending) = session.pending.take() {
+            match confirmation(text) {
+                Some(answer) => return self.settle(session, pending, answer, progress),
+                // Anything else is a new request, and the old one is dropped.
+                None => self.log("INFO", "pending request dropped"),
+            }
+        } else if matches!(confirmation(text), Some(Confirmation::No)) {
+            return Reply::say("Okay.");
+        }
+        if let Some(picked) = pick(text, &session.choices) {
+            session.choices.clear();
+            return self.answer(session, &picked, progress);
+        }
+        if let Some(intent) = understand(text) {
+            return self.act(session, intent, progress);
+        }
+        if let Some(answer) = self.canon_answer(text) {
+            return Reply::say(answer);
+        }
+        if might_be_an_order(text) {
+            progress(Progress::Doing("Working out what you mean".into()));
+            if let Some(intent) = self.ask_for_an_action(text) {
+                return self.act(session, intent, progress);
+            }
+        }
+        self.chat(session, text, progress)
+    }
+
+    // -- acting -----------------------------------------------------------
+
+    fn act(&mut self, session: &mut Session, intent: Intent, progress: OnProgress) -> Reply {
+        match intent {
+            Intent::Open(target) => self.open(&target),
+            Intent::FindFiles(request) => self.find_files(session, &request),
+            Intent::SearchInFiles(topic) => self.search_in_files(session, &topic),
+            Intent::SearchChats(topic) => self.search_chats(session, &topic),
+            Intent::System(action) => self.switch(&action),
+            Intent::Power(action) => self.power(session, action),
+            Intent::RestartTalkos => {
+                self.run_quietly(
+                    "setsid -f sh -c 'sleep 1; systemctl --user restart talkosd.service' \
+                     >/dev/null 2>&1",
+                );
+                Reply::say("Back in a second.")
+            }
+            Intent::Fact(fact) => self.fact(&fact),
+            Intent::Files(change) => self.change_files(session, change),
+            Intent::Command(command) => {
+                let summary = "Run this command".to_string();
+                self.propose(session, Plan::new(summary, vec![command]), progress)
+            }
+            Intent::ExplainFailure => self.explain_failure(session, false, progress),
+            Intent::FixFailure => self.fix_failure(session, progress),
+            Intent::Explain(what) => self.explain(session, what, progress),
+            Intent::InspectSelf(question) => self.inspect_self(session, &question, progress),
+            Intent::ImproveSelf(request) => self.improve_self(session, &request, progress),
+            Intent::UndoSelfChange => self.undo_self_change(session),
+            Intent::Learn(lesson) => self.learn(lesson),
+            Intent::WhatYouKnow => self.what_you_know(),
+            Intent::Forget(words) => self.forget(session, &words),
+            Intent::SetMode(mode) => self.set_mode(mode),
+            Intent::WhatWasSent => self.what_was_sent(),
+            Intent::ReadFolder(folder) => self.read_folder(&folder, progress),
+            Intent::ForgetFolder(folder) => self.forget_folder(&folder),
+            Intent::Calculate(expression) => calculate(&expression),
+            Intent::Weather(place) => weather(&place),
+            Intent::NewChat => self.new_chat(),
+            Intent::Help => help(),
+            Intent::Several(intents) => self.several(session, intents, progress),
+        }
+    }
+
+    fn several(
+        &mut self,
+        session: &mut Session,
+        intents: Vec<Intent>,
+        progress: OnProgress,
+    ) -> Reply {
+        let mut all = Reply::say("");
+        let mut said = Vec::new();
+        for intent in intents {
+            let reply = self.act(session, intent, progress);
+            said.push(reply.text);
+            all.ok &= reply.ok;
+            all.step_aside |= reply.step_aside;
+            all.choices = reply.choices;
+            all.asks = reply.asks;
+            if let Some(details) = reply.details {
+                let so_far = all.details.take().map(|d| d + "\n").unwrap_or_default();
+                all.details = Some(so_far + &details);
+            }
+            // The rest would run before the user has answered.
+            if all.asks || !all.ok {
+                break;
+            }
+        }
+        all.text = said.join(" ");
+        all
+    }
+
+    fn settle(
+        &mut self,
+        session: &mut Session,
+        pending: Pending,
+        answer: Confirmation,
+        progress: OnProgress,
+    ) -> Reply {
+        if answer == Confirmation::No {
+            if let Pending::SelfChange(proposal) = &pending {
+                proposal.discard();
+            }
+            return Reply::say("Okay, I left it alone.");
+        }
+        match pending {
+            Pending::Plan(plan) => {
+                // Losing data takes a word nobody types by reflex.
+                if plan.assess().is_destructive() && answer != Confirmation::Firm {
+                    session.pending = Some(Pending::Plan(plan));
+                    return Reply {
+                        asks: true,
+                        ..Reply::say(
+                            "This one can't be undone, so please type confirm to go ahead, or no.",
+                        )
+                    };
+                }
+                self.run_plan(session, &plan, progress)
+            }
+            Pending::Power(action) => self.do_power(action),
+            Pending::Send { question, private } => {
+                progress(Progress::Doing("Asking the cloud".into()));
+                self.finish_answer(session, question, true, private, progress)
+            }
+            Pending::SelfChange(proposal) => self.apply_self_change(proposal, progress),
+            Pending::UndoSelfChange => self.do_undo_self_change(progress),
+            Pending::ForgetEverything => match self.learned.forget("", &self.parts.memory) {
+                Ok(_) => Reply::say("Done. I've forgotten what you told me about yourself."),
+                Err(e) => Reply::sorry(format!("I couldn't do that: {e}.")),
+            },
+        }
+    }
+
+    /// Run a plan now if it only looks, or show it and ask.
+    pub(super) fn propose(
+        &mut self,
+        session: &mut Session,
+        plan: Plan,
+        progress: OnProgress,
+    ) -> Reply {
+        let rating = plan.assess();
+        if rating.is_forbidden() {
+            return Reply::sorry(format!(
+                "I won't run that one: {}.",
+                rating
+                    .reasons
+                    .first()
+                    .map_or("it could wreck the system", |r| r)
+            ))
+            .details(plan.commands.join("\n"));
+        }
+        if !rating.needs_confirmation() {
+            return self.run_plan(session, &plan, progress);
+        }
+        let mut text = format!("{}?", plan.summary.trim_end_matches('.'));
+        if rating.sudo {
+            text.push_str(" It needs your password.");
+        }
+        let reply = if rating.is_destructive() {
+            let why = rating.reasons.first().map_or("it deletes things", |r| r);
+            text.push_str(&format!(" Careful: {why}. Type confirm to go ahead."));
+            Reply {
+                asks: true,
+                ..Reply::say(text)
+            }
+            .choice("Cancel", "no")
+        } else {
+            Reply::ask(text, "yes")
+        };
+        let preview = plan.commands.join("\n");
+        session.pending = Some(Pending::Plan(plan));
+        reply.details(preview)
+    }
+
+    fn run_plan(&mut self, session: &mut Session, plan: &Plan, progress: OnProgress) -> Reply {
+        progress(Progress::Doing(plan.summary.clone()));
+        let mut cwd = self.cwd(session);
+        let result = plan.run(self.parts.runner.as_ref(), &mut cwd, &self.parts.journal);
+        session.cwd = Some(cwd);
+        self.report(session, plan, &result)
+    }
+
+    fn report(&mut self, session: &mut Session, plan: &Plan, result: &PlanResult) -> Reply {
+        let output = last_lines(&result.output(), SHOWN_LINES);
+        if result.success() {
+            let changed = plan.assess().needs_confirmation();
+            let text = match (changed, output.is_empty()) {
+                (true, _) => "Done.",
+                (false, true) => "It ran fine and had nothing to say.",
+                (false, false) => "Here you go.",
+            };
+            return Reply::say(text).details(output);
+        }
+        let Some((command, outcome)) = result.failure() else {
+            return Reply::sorry("It didn't finish.");
+        };
+        let record = Record::new(command, &self.cwd(session), outcome);
+        let mut reply = match self.diagnose(&record) {
+            Some(found) => self.offer_fix(session, found),
+            None => {
+                Reply::sorry(diagnose::plain_facts(&record)).choice("Explain it", "what went wrong")
+            }
+        };
+        if result.skipped > 0 {
+            reply
+                .text
+                .push_str(" I stopped there and didn't run the rest.");
+        }
+        let errors = last_lines(outcome.stderr.trim(), SHOWN_LINES);
+        reply.details(if errors.is_empty() { output } else { errors })
+    }
+
+    // -- explaining -------------------------------------------------------
+
+    fn diagnose(&self, record: &Record) -> Option<Diagnosis> {
+        diagnose::diagnose(record, &diagnose::programs(), self.parts.runner.as_ref())
+    }
+
+    /// Say what a failure means and, when there is a remedy, ask to run it.
+    fn offer_fix(&mut self, session: &mut Session, found: Diagnosis) -> Reply {
+        match found.fix {
+            Some(plan) if !plan.assess().is_forbidden() => {
+                let shown = plan.commands.join(" && ");
+                let text = format!("{} Want me to run {shown}?", found.meaning);
+                session.pending = Some(Pending::Plan(plan));
+                Reply {
+                    ok: false,
+                    ..Reply::ask(text, "yes")
+                }
+                .choice("Explain more", "explain that")
+            }
+            _ => Reply::sorry(found.meaning).choice("Explain more", "explain that"),
+        }
+    }
+
+    /// The failure someone means by "that": the last command if it failed,
+    /// otherwise the last one that did.
+    fn last_failure(&mut self) -> Option<Record> {
+        let record = self.parts.journal.last_failure()?;
+        // A command from a plain terminal comes with its exit code but not its
+        // output. Looking again is safe when the command only looks or builds.
+        let silent = record.stdout_tail.is_empty() && record.stderr_tail.is_empty();
+        if silent && record.exit_code != Some(127) {
+            let rating = safety::assess(&record.command);
+            if rating.risk <= Risk::Build && !rating.sudo {
+                let cwd = PathBuf::from(&record.cwd);
+                let again = self
+                    .parts
+                    .runner
+                    .run(&record.command, &cwd, Duration::from_secs(120));
+                if !again.success() {
+                    return Some(Record::new(&record.command, &cwd, &again));
+                }
+            }
+        }
+        Some(record)
+    }
+
+    fn explain_failure(
+        &mut self,
+        session: &mut Session,
+        in_depth: bool,
+        progress: OnProgress,
+    ) -> Reply {
+        progress(Progress::Doing("Looking at what happened".into()));
+        let Some(record) = self.last_failure() else {
+            return Reply::say("Nothing has failed that I know of. What did you see?");
+        };
+        let evidence = self.failure_evidence(&record);
+        let origins: Vec<String> = evidence.iter().map(|e| e.origin.clone()).collect();
+        session.results = evidence.clone();
+        if !in_depth {
+            if let Some(found) = self.diagnose(&record) {
+                return self
+                    .offer_fix(session, found)
+                    .details(last_lines(record.stderr_tail.trim(), 12))
+                    .evidence(origins);
+            }
+        }
+        let ask = "This command failed. Say what went wrong and what to do about it.";
+        let question = explain::question(ask, &evidence, &self.persona());
+        match self.brain.ask_once(&question, false, &mut |t| {
+            progress(Progress::Text(t.to_string()))
+        }) {
+            Ok(answer) => Reply {
+                source: answer.source,
+                took_ms: answer.took_ms,
+                ..Reply::say(answer.text)
+            }
+            .evidence(origins)
+            .choice("Fix it", "fix it"),
+            Err(NoAnswer::NeedsConsent(items)) => self.ask_to_send(session, question, items),
+            // The evidence itself, plainly labelled as nobody's opinion.
+            Err(NoAnswer::Unavailable(why)) => {
+                Reply::sorry(format!("{} {why}", diagnose::plain_facts(&record)))
+                    .details(last_lines(record.stderr_tail.trim(), 12))
+                    .evidence(origins)
+            }
+        }
+    }
+
+    /// The command itself, and the code its error points at.
+    fn failure_evidence(&self, record: &Record) -> Vec<Evidence> {
+        let mut evidence = vec![Evidence::command(record)];
+        for (file, line) in diagnose::code_places(record).into_iter().take(2) {
+            if let Some(text) = readable(&file) {
+                evidence.push(Evidence::new(
+                    format!("{} line {line}", paths::friendly(&file)),
+                    explain::lines_around(&text, line, 6),
+                ));
+            }
+        }
+        evidence
+    }
+
+    fn fix_failure(&mut self, session: &mut Session, progress: OnProgress) -> Reply {
+        progress(Progress::Doing("Working out a fix".into()));
+        let Some(record) = self.last_failure() else {
+            return Reply::say("Nothing has failed that I know of. What should I fix?");
+        };
+        if let Some(found) = self.diagnose(&record) {
+            if found.fix.is_some() {
+                return self.offer_fix(session, found);
+            }
+        }
+        let evidence = self.failure_evidence(&record);
+        let mut question = explain::question(
+            "This command failed. Give one corrected Bash command that does what the user \
+             wanted, or an empty command if a command can't fix it. Say why in one sentence.",
+            &evidence,
+            &self.persona(),
+        );
+        question.schema = Some(json!({
+            "type": "object",
+            "properties": {
+                "why": { "type": "string" },
+                "command": { "type": "string" }
+            },
+            "required": ["why", "command"]
+        }));
+        match self.brain.ask(&question, false, &mut |_| {}) {
+            Ok(answer) => {
+                let parsed: serde_json::Value =
+                    serde_json::from_str(&answer.text).unwrap_or_default();
+                let why = parsed["why"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let command = parsed["command"].as_str().unwrap_or_default().trim();
+                let mut reply = if command.is_empty() {
+                    Reply::sorry(if why.is_empty() {
+                        "I couldn't work out a fix for that one.".to_string()
+                    } else {
+                        why
+                    })
+                } else {
+                    // A model wrote it, so it is shown first even if harmless.
+                    let plan = Plan::new(why.clone(), vec![command.to_string()]);
+                    if plan.assess().is_forbidden() {
+                        return Reply::sorry("The fix the model came up with isn't safe to run.")
+                            .details(command);
+                    }
+                    let reply =
+                        Reply::ask(format!("{why} Want me to try this?"), "yes").details(command);
+                    session.pending = Some(Pending::Plan(plan));
+                    reply
+                };
+                reply.source = answer.source;
+                reply.took_ms = answer.took_ms;
+                reply
+            }
+            Err(NoAnswer::NeedsConsent(items)) => self.ask_to_send(session, question, items),
+            Err(NoAnswer::Unavailable(why)) => {
+                Reply::sorry(format!("I don't know a fix for this one by heart. {why}"))
+            }
+        }
+    }
+
+    fn explain(&mut self, session: &mut Session, what: What, progress: OnProgress) -> Reply {
+        let evidence = match what {
+            What::Result(n) => match n.checked_sub(1).and_then(|i| session.results.get(i)) {
+                Some(item) => vec![item.clone()],
+                None if session.results.is_empty() => {
+                    return Reply::sorry(
+                        "There's no list to pick from. Search for something first.",
+                    )
+                }
+                None => {
+                    return Reply::sorry(format!(
+                        "The list goes from 1 to {}.",
+                        session.results.len()
+                    ))
+                }
+            },
+            What::Last if session.results.is_empty() => {
+                return self.explain_failure(session, true, progress)
+            }
+            What::Last => session.results.iter().take(3).cloned().collect(),
+            What::File(name) => match self.file_as_evidence(session, &name) {
+                Ok(item) => vec![item],
+                Err(reply) => return *reply,
+            },
+        };
+        session.results = evidence.clone();
+        self.explain_evidence(session, "Explain this.", evidence, progress)
+    }
+
+    /// Ask a model about evidence, or show the evidence when there is none.
+    pub(super) fn explain_evidence(
+        &mut self,
+        session: &mut Session,
+        ask: &str,
+        evidence: Vec<Evidence>,
+        progress: OnProgress,
+    ) -> Reply {
+        progress(Progress::Doing("Reading".into()));
+        let origins: Vec<String> = evidence.iter().map(|e| e.origin.clone()).collect();
+        let question = explain::question(ask, &evidence, &self.persona());
+        match self.brain.ask_once(&question, false, &mut |t| {
+            progress(Progress::Text(t.to_string()))
+        }) {
+            Ok(answer) => Reply {
+                source: answer.source,
+                took_ms: answer.took_ms,
+                ..Reply::say(answer.text)
+            }
+            .evidence(origins),
+            Err(NoAnswer::NeedsConsent(items)) => self.ask_to_send(session, question, items),
+            Err(NoAnswer::Unavailable(why)) => {
+                let shown: Vec<String> = evidence
+                    .iter()
+                    .map(|e| format!("{}\n{}", e.origin, last_or_first(&e.text, 14)))
+                    .collect();
+                Reply::sorry(format!("Here's what I found, as it is. {why}"))
+                    .details(shown.join("\n\n"))
+                    .evidence(origins)
+            }
+        }
+    }
+
+    fn file_as_evidence(&self, session: &Session, name: &str) -> Result<Evidence, Box<Reply>> {
+        let direct = self.cwd(session).join(paths::expand_home(name));
+        let path = if direct.is_file() {
+            direct
+        } else {
+            let query = Query {
+                words: name.split_whitespace().map(str::to_string).collect(),
+                ..Query::default()
+            };
+            match find::search(&self.parts.home, &query, 5)
+                .into_iter()
+                .find(|hit| !hit.is_folder)
+            {
+                Some(hit) => hit.path,
+                None => return Err(Box::new(Reply::sorry(format!("I can't find {name}.")))),
+            }
+        };
+        let shown = paths::friendly(&path);
+        match readable(&path) {
+            Some(text) => Ok(Evidence::new(shown, text)),
+            None => Err(Box::new(Reply::sorry(format!(
+                "{shown} isn't something I can read: it's either not text or looks like it holds a secret."
+            )))),
+        }
+    }
+
+    fn ask_to_send(
+        &mut self,
+        session: &mut Session,
+        question: Question,
+        items: Vec<Personal>,
+    ) -> Reply {
+        let list: Vec<String> = items.into_iter().map(|p| p.0).collect();
+        let host = self
+            .brain
+            .cloud
+            .as_ref()
+            .map_or_else(String::new, |c| c.host().to_string());
+        let preview: Vec<String> = question
+            .messages
+            .iter()
+            .skip(1)
+            .map(|m| m.content.clone())
+            .collect();
+        session.pending = Some(Pending::Send {
+            question,
+            private: true,
+        });
+        Reply::ask(
+            format!(
+                "To answer that I'd send {} to {host}. Okay?",
+                list.join(" and ")
+            ),
+            "yes",
+        )
+        .details(crate::core::exec::journal::redact(&preview.join("\n\n")))
+    }
+
+    // -- the computer -----------------------------------------------------
+
+    pub(super) fn cwd(&self, session: &Session) -> PathBuf {
+        session
+            .cwd
+            .clone()
+            .unwrap_or_else(|| self.parts.home.clone())
+    }
+
+    fn run_quietly(&self, command: &str) -> crate::core::exec::runner::Outcome {
+        self.parts
+            .runner
+            .run(command, &self.parts.home, PROBE_TIMEOUT)
+    }
+
+    fn open(&mut self, target: &str) -> Reply {
+        let said = target.trim();
+        let lower = said.to_lowercase();
+        let place = lower
+            .trim_start_matches("my ")
+            .trim_start_matches("the ")
+            .trim_end_matches(" folder")
+            .to_string();
+
+        if let Some(url) = web_address(said) {
+            return self.launch(&url, &apps::open_command(&url));
+        }
+        let lesson = self.learned.app_for(&place).map(str::to_string);
+        if let Some(folder) = self.known_folder(&place).filter(|_| lesson.is_none()) {
+            return self.launch(
+                &format!("your {place} folder"),
+                &apps::open_command(&folder.to_string_lossy()),
+            );
+        }
+        let direct = self.parts.home.join(paths::expand_home(said));
+        if (said.contains('/') || said.contains('.')) && direct.exists() {
+            return self.launch(said, &apps::open_command(&direct.to_string_lossy()));
+        }
+
+        let wanted = lesson.as_deref().unwrap_or(said);
+        match apps::find(&(self.parts.apps)(), wanted) {
+            Found::One(app) => return self.launch(&app.name, &apps::launch_command(&app)),
+            Found::Several(options) => {
+                let mut reply = Reply::say("Which one?");
+                for app in options.into_iter().take(6) {
+                    let say = format!("open {}", app.name);
+                    reply = reply.choice(app.name, say);
+                }
+                return reply;
+            }
+            Found::Nothing => {}
+        }
+
+        let page = place
+            .trim_end_matches(" settings")
+            .trim_end_matches(" preferences");
+        if page != place || crate::core::desktop::gnome::settings_page(page).is_some() {
+            if let Some(command) = self.parts.desktop.settings_command(Some(page)) {
+                return self.launch(&format!("{page} settings"), &command);
+            }
+        }
+
+        // Not an application: maybe a file or folder with that name.
+        let skip = ["file", "folder", "document", "the", "my"];
+        let query = Query {
+            words: said
+                .split_whitespace()
+                .filter(|w| !skip.contains(&w.to_lowercase().as_str()))
+                .map(str::to_string)
+                .collect(),
+            kind: lower.ends_with(" folder").then_some(Kind::Folder),
+            ..Query::default()
+        };
+        let hits = if query.words.is_empty() {
+            Vec::new()
+        } else {
+            find::search(&self.parts.home, &query, 5)
+        };
+        match hits.as_slice() {
+            [] => Reply::sorry(format!(
+                "I can't find an app or file called {said}. What would you call it?"
+            )),
+            [only] => self.open_hit(only),
+            several => {
+                let mut reply = Reply::say("I found a few. Which one?");
+                for hit in several {
+                    let path = paths::friendly(&hit.path);
+                    reply = reply.choice(path.clone(), format!("open {path}"));
+                }
+                reply
+            }
+        }
+    }
+
+    fn open_hit(&mut self, hit: &Hit) -> Reply {
+        let name = hit
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.launch(&name, &apps::open_command(&hit.path.to_string_lossy()))
+    }
+
+    fn launch(&mut self, name: &str, command: &str) -> Reply {
+        let outcome = self.run_quietly(command);
+        if outcome.success() {
+            Reply::say(format!("Opening {name}.")).stepping_aside()
+        } else {
+            self.log("WARN", &format!("launch failed: {}", outcome.stderr.trim()));
+            Reply::sorry(format!("{name} didn't open.")).details(outcome.stderr)
+        }
+    }
+
+    fn switch(&mut self, action: &SystemAction) -> Reply {
+        let Some(command) = self.parts.desktop.system_command(action) else {
+            return Reply::sorry(format!(
+                "I don't have a way to do that on {}.",
+                self.parts.desktop.name()
+            ));
+        };
+        let outcome = self.run_quietly(&command);
+        let record = Record::new(&command, &self.parts.home, &outcome);
+        self.parts.journal.append(&record);
+        if outcome.success() {
+            let reply = Reply::say(done(action));
+            return if *action == SystemAction::Screenshot {
+                reply.stepping_aside()
+            } else {
+                reply
+            };
+        }
+        let missing = match action {
+            SystemAction::Volume(_) | SystemAction::Mute(_) => {
+                "I can't find any speakers on this computer."
+            }
+            SystemAction::Brightness(_) => "This screen doesn't let me change its brightness.",
+            SystemAction::Wifi(_) => "I couldn't switch the Wi-Fi. This computer may not have any.",
+            SystemAction::Bluetooth(_) => {
+                "I couldn't switch Bluetooth. This computer may not have it."
+            }
+            SystemAction::PlayPause | SystemAction::NextTrack | SystemAction::PreviousTrack => {
+                "Nothing is playing that I can control."
+            }
+            _ => "That didn't work.",
+        };
+        Reply::sorry(missing).choice("What went wrong?", "what went wrong")
+    }
+
+    fn power(&mut self, session: &mut Session, action: PowerAction) -> Reply {
+        if !action.needs_confirmation() {
+            return self.do_power(action);
+        }
+        session.pending = Some(Pending::Power(action));
+        Reply::ask(
+            format!(
+                "Want me to {}? Anything unsaved will be lost.",
+                action.describe()
+            ),
+            "yes",
+        )
+    }
+
+    fn do_power(&mut self, action: PowerAction) -> Reply {
+        let Some(command) = self.parts.desktop.power_command(action) else {
+            return Reply::sorry(format!(
+                "I don't have a way to {} from here.",
+                action.describe()
+            ));
+        };
+        // What matters is on disk before the machine goes away.
+        self.log("INFO", &format!("power action: {command}"));
+        let outcome = self.run_quietly(&command);
+        if outcome.success() {
+            Reply::say(match action {
+                PowerAction::ShutDown => "Shutting down. See you.",
+                PowerAction::Restart => "Restarting. Back in a minute.",
+                PowerAction::RestartToFirmware => "Restarting into the setup screen.",
+                PowerAction::Sleep => "Good night.",
+                PowerAction::Lock => "Locked.",
+                PowerAction::LogOut => "Logging you out. See you.",
+            })
+            .stepping_aside()
+        } else {
+            self.parts
+                .journal
+                .append(&Record::new(&command, &self.parts.home, &outcome));
+            Reply::sorry(format!("I couldn't {}.", action.describe())).details(outcome.stderr)
+        }
+    }
+
+    fn fact(&mut self, fact: &Fact) -> Reply {
+        let now = chrono::Local::now();
+        match fact {
+            Fact::Time => Reply::say(now.format("It's %-I:%M %p.").to_string()),
+            Fact::Date => Reply::say(now.format("It's %A, %B %-d, %Y.").to_string()),
+            Fact::Battery => {
+                let out = self.run_quietly(
+                    "cat /sys/class/power_supply/BAT*/capacity /sys/class/power_supply/BAT*/status",
+                );
+                let mut lines = out.stdout.lines();
+                match lines.next().and_then(|l| l.trim().parse::<u8>().ok()) {
+                    Some(level) => {
+                        let state = match lines.last().map(str::trim) {
+                            Some("Charging") => " and charging",
+                            Some("Full") => " and full",
+                            _ => "",
+                        };
+                        Reply::say(format!("The battery is at {level}%{state}."))
+                    }
+                    None => Reply::say("This computer doesn't have a battery that I can see."),
+                }
+            }
+            Fact::DiskSpace => {
+                let out = self.run_quietly("df -B1 --output=size,avail ~ | tail -1");
+                let numbers: Vec<u64> = out
+                    .stdout
+                    .split_whitespace()
+                    .filter_map(|n| n.parse().ok())
+                    .collect();
+                match numbers.as_slice() {
+                    [size, free] if *size > 0 => {
+                        let reply = Reply::say(format!(
+                            "{} free out of {}.",
+                            find::human_size(*free),
+                            find::human_size(*size)
+                        ));
+                        if free * 10 < *size {
+                            reply.choice("What's taking up space?", "what's taking up space")
+                        } else {
+                            reply
+                        }
+                    }
+                    _ => Reply::sorry("I couldn't read the disk.").details(out.stderr),
+                }
+            }
+            Fact::FolderSize(folder) => {
+                let Some(path) = self.folder(folder) else {
+                    return Reply::sorry(format!("I can't find a folder called {folder}."));
+                };
+                let command = format!(
+                    "du -xb --max-depth=1 {} 2>/dev/null | sort -rn | head -9",
+                    quote(&path.to_string_lossy())
+                );
+                let out = self
+                    .parts
+                    .runner
+                    .run(&command, &path, Duration::from_secs(60));
+                let sizes: Vec<(u64, &str)> = out
+                    .stdout
+                    .lines()
+                    .filter_map(|l| l.split_once('\t'))
+                    .filter_map(|(size, name)| Some((size.parse().ok()?, name)))
+                    .collect();
+                let Some((total, _)) = sizes.first() else {
+                    return Reply::sorry("I couldn't measure that folder.");
+                };
+                let rest: Vec<String> = sizes
+                    .iter()
+                    .skip(1)
+                    .map(|(size, name)| {
+                        format!(
+                            "{:>8}  {}",
+                            find::human_size(*size),
+                            paths::friendly(Path::new(name))
+                        )
+                    })
+                    .collect();
+                Reply::say(format!(
+                    "{} holds {}.",
+                    paths::friendly(&path),
+                    find::human_size(*total)
+                ))
+                .details(rest.join("\n"))
+            }
+            Fact::Memory => {
+                let out = self.run_quietly("cat /proc/meminfo");
+                let kb = |name: &str| {
+                    out.stdout
+                        .lines()
+                        .find_map(|l| l.strip_prefix(name))
+                        .and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok())
+                };
+                match (kb("MemTotal:"), kb("MemAvailable:")) {
+                    (Some(total), Some(free)) => Reply::say(format!(
+                        "{} of memory is in use, out of {}.",
+                        find::human_size((total - free) * 1024),
+                        find::human_size(total * 1024)
+                    )),
+                    _ => Reply::sorry("I couldn't read the memory use."),
+                }
+            }
+            Fact::Busy => {
+                let out = self.run_quietly("ps -eo comm:24,%cpu,%mem --sort=-%cpu | head -7");
+                let top = out
+                    .stdout
+                    .lines()
+                    .nth(1)
+                    .and_then(|l| l.split_whitespace().next())
+                    .unwrap_or_default()
+                    .to_string();
+                if top.is_empty() {
+                    Reply::sorry("I couldn't see what's running.")
+                } else {
+                    Reply::say(format!("{top} is working the hardest right now."))
+                        .details(out.stdout)
+                }
+            }
+            Fact::Network => {
+                let out = self.run_quietly(
+                    "nmcli -t -f NAME,TYPE connection show --active 2>/dev/null | grep -v loopback | head -3; \
+                     echo; hostname -I",
+                );
+                let (names, address) = out.stdout.split_once("\n\n").unwrap_or(("", &out.stdout));
+                let address = address.split_whitespace().next().unwrap_or_default();
+                let name = names.lines().next().and_then(|l| l.split(':').next());
+                match (name, address) {
+                    (_, "") => Reply::sorry("This computer isn't connected to a network."),
+                    (Some(name), address) if !name.is_empty() => Reply::say(format!(
+                        "You're connected through {name}. The address is {address}."
+                    )),
+                    (_, address) => {
+                        Reply::say(format!("You're connected. The address is {address}."))
+                    }
+                }
+            }
+            Fact::System => {
+                let out = self.run_quietly(
+                    ". /etc/os-release; echo \"$PRETTY_NAME\"; echo \"Linux $(uname -r)\"; \
+                     lscpu | sed -n 's/^Model name: *//p'; \
+                     lspci 2>/dev/null | sed -n 's/.*VGA[^:]*: //p'",
+                );
+                Reply::say("This is TalkOS, based on Ubuntu.").details(out.stdout)
+            }
+        }
+    }
+
+    // -- files ------------------------------------------------------------
+
+    /// A standard folder by its everyday name.
+    fn known_folder(&self, said: &str) -> Option<PathBuf> {
+        let standard = |found: Option<PathBuf>, name: &str| {
+            // Folder names are translated on some systems, so ask first.
+            found
+                .filter(|path| path.starts_with(&self.parts.home))
+                .unwrap_or_else(|| self.parts.home.join(name))
+        };
+        let path = match said {
+            "home" | "home directory" => self.parts.home.clone(),
+            "documents" => standard(dirs::document_dir(), "Documents"),
+            "downloads" | "download" => standard(dirs::download_dir(), "Downloads"),
+            "desktop" => standard(dirs::desktop_dir(), "Desktop"),
+            "pictures" | "photos" | "images" => standard(dirs::picture_dir(), "Pictures"),
+            "music" | "songs" => standard(dirs::audio_dir(), "Music"),
+            "videos" | "movies" => standard(dirs::video_dir(), "Videos"),
+            _ => return None,
+        };
+        path.is_dir().then_some(path)
+    }
+
+    /// A folder by everyday name, path, or a name somewhere under home.
+    fn folder(&self, said: &str) -> Option<PathBuf> {
+        let lower = said.trim().to_lowercase();
+        if let Some(path) = self.known_folder(&lower) {
+            return Some(path);
+        }
+        let direct = self.parts.home.join(paths::expand_home(said));
+        if direct.is_dir() {
+            return Some(direct);
+        }
+        let query = Query {
+            words: said.split_whitespace().map(str::to_string).collect(),
+            kind: Some(Kind::Folder),
+            ..Query::default()
+        };
+        find::search(&self.parts.home, &query, 1)
+            .pop()
+            .map(|hit| hit.path)
+    }
+
+    fn find_files(&mut self, session: &mut Session, request: &FileRequest) -> Reply {
+        let root = match &request.folder {
+            Some(said) => match self.folder(said) {
+                Some(path) => path,
+                None => return Reply::sorry(format!("I can't find a folder called {said}.")),
+            },
+            None => self.parts.home.clone(),
+        };
+        let query = Query {
+            words: request.words.clone(),
+            kind: request.kind,
+            changed_since: request.within.map(|within| SystemTime::now() - within),
+            larger_than: None,
+            largest_first: request.largest_first,
+        };
+        let hits = find::search(&root, &query, 9);
+        if hits.is_empty() {
+            let what = match (request.words.join(" "), request.kind) {
+                (words, _) if !words.is_empty() => format!("anything called {words}"),
+                (_, Some(kind)) => format!("any {} like that", kind.plural()),
+                _ => "anything like that".to_string(),
+            };
+            let reply = Reply::sorry(format!("I didn't find {what}."));
+            return if request.words.is_empty() {
+                reply
+            } else {
+                let words = request.words.join(" ");
+                reply.choice("Look inside files", format!("find files about {words}"))
+            };
+        }
+        session.results = hits
+            .iter()
+            .filter_map(|hit| {
+                Some(Evidence::new(
+                    paths::friendly(&hit.path),
+                    readable(&hit.path)?,
+                ))
+            })
+            .collect();
+        let mut reply = Reply::say(match hits.len() {
+            1 => "Found it.".to_string(),
+            9 => "Here are the closest ones.".to_string(),
+            n => format!("I found {n}."),
+        });
+        for hit in &hits {
+            let path = paths::friendly(&hit.path);
+            let label = if request.largest_first {
+                format!("{path}  ({})", find::human_size(hit.size))
+            } else {
+                path.clone()
+            };
+            reply = reply.choice(label, format!("open {path}"));
+        }
+        reply
+    }
+
+    fn search_in_files(&mut self, session: &mut Session, topic: &str) -> Reply {
+        let folders = self.settings.files.indexed_folders.clone();
+        let Some(index) = self.parts.files.as_mut().filter(|_| !folders.is_empty()) else {
+            return Reply::sorry(
+                "I only read inside folders you've told me I can. Which one should I read?",
+            )
+            .choice("My documents", "read my documents folder");
+        };
+        let roots: Vec<PathBuf> = folders.iter().map(|f| paths::expand_home(f)).collect();
+        if let Err(e) = index.update(&roots) {
+            self.log("WARN", &format!("file index update failed: {e}"));
+        }
+        let hits = match self.parts.files.as_ref().map(|i| i.search(topic, 6)) {
+            Some(Ok(hits)) => hits,
+            Some(Err(e)) => return Reply::sorry(format!("I couldn't search your files: {e}.")),
+            None => Vec::new(),
+        };
+        if hits.is_empty() {
+            return Reply::sorry(format!(
+                "Nothing in {} mentions {topic}.",
+                folders.join(" or ")
+            ));
+        }
+        session.results = hits
+            .iter()
+            .map(|hit| {
+                let text = readable(&hit.path).unwrap_or_else(|| hit.excerpt.clone());
+                Evidence::new(paths::friendly(&hit.path), text)
+            })
+            .collect();
+        let excerpts: Vec<String> = hits
+            .iter()
+            .enumerate()
+            .map(|(i, hit)| {
+                format!(
+                    "{}. {}\n   {}",
+                    i + 1,
+                    paths::friendly(&hit.path),
+                    hit.excerpt
+                )
+            })
+            .collect();
+        let mut reply = Reply::say(format!(
+            "{} of your files mention{} that. Say explain and a number to go into one.",
+            hits.len(),
+            if hits.len() == 1 { "s" } else { "" }
+        ))
+        .details(excerpts.join("\n"));
+        for hit in &hits {
+            let path = paths::friendly(&hit.path);
+            reply = reply.choice(path.clone(), format!("open {path}"));
+        }
+        reply
+    }
+
+    fn change_files(&mut self, session: &mut Session, change: FileChange) -> Reply {
+        match change {
+            FileChange::List(said) => {
+                let Some(folder) = self.folder(&said) else {
+                    return Reply::sorry(format!("I can't find a folder called {said}."));
+                };
+                let mut names: Vec<String> = std::fs::read_dir(&folder)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|entry| {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+                        if is_dir {
+                            name + "/"
+                        } else {
+                            name
+                        }
+                    })
+                    .filter(|name| !name.starts_with('.'))
+                    .collect();
+                names.sort_by_key(|n| n.to_lowercase());
+                let shown = paths::friendly(&folder);
+                if names.is_empty() {
+                    return Reply::say(format!("{shown} is empty."));
+                }
+                let more = names.len().saturating_sub(SHOWN_LINES);
+                let count = names.len();
+                names.truncate(SHOWN_LINES);
+                if more > 0 {
+                    names.push(format!("and {more} more"));
+                }
+                let things = if count == 1 { "thing" } else { "things" };
+                Reply::say(format!("{shown} has {count} {things} in it."))
+                    .details(names.join("\n"))
+                    .choice("Open it", format!("open {shown}"))
+            }
+            FileChange::MakeFolder { name, folder } => {
+                let parent = match folder {
+                    Some(said) => match self.folder(&said) {
+                        Some(path) => path,
+                        None => {
+                            return Reply::sorry(format!("I can't find a folder called {said}."))
+                        }
+                    },
+                    None => self.cwd(session),
+                };
+                if name.contains('/') || name == ".." {
+                    return Reply::sorry(
+                        "A folder name can't have a slash in it. What should I call it?",
+                    );
+                }
+                let path = parent.join(&name);
+                // Creating an empty folder loses nothing, so no question.
+                match std::fs::create_dir(&path) {
+                    Ok(()) => {
+                        let shown = paths::friendly(&path);
+                        Reply::say(format!("Made {shown}."))
+                            .choice("Open it", format!("open {shown}"))
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Reply::sorry(
+                        format!("There's already a {name} in {}.", paths::friendly(&parent)),
+                    ),
+                    Err(e) => Reply::sorry(format!("I couldn't make it: {e}.")),
+                }
+            }
+            FileChange::Trash { what, folder } => self.trash(session, &what, folder.as_deref()),
+            FileChange::Copy { from, to, except } => {
+                let source = match self.one_file(session, &from) {
+                    Ok(path) => path,
+                    Err(reply) => return *reply,
+                };
+                let target = self.destination(session, &to);
+                let shown = (paths::friendly(&source), paths::friendly(&target));
+                let clash = target.is_dir()
+                    && source
+                        .file_name()
+                        .is_some_and(|name| target.join(name).exists());
+                let mut summary = format!("Copy {} to {}", shown.0, shown.1);
+                let command = match &except {
+                    Some(name) => {
+                        summary.push_str(&format!(", leaving out {name}"));
+                        format!(
+                            "rsync -a --exclude {} {} {}/",
+                            quote(name),
+                            quote(&source.to_string_lossy()),
+                            quote(&target.to_string_lossy())
+                        )
+                    }
+                    None => format!(
+                        "cp -a -- {} {}",
+                        quote(&source.to_string_lossy()),
+                        quote(&target.to_string_lossy())
+                    ),
+                };
+                if clash {
+                    summary.push_str(". There's already one there, and files with the same name will be replaced. Go on");
+                }
+                self.propose(session, Plan::new(summary, vec![command]), &mut |_| {})
+            }
+            FileChange::Move { from, to } => {
+                let source = match self.one_file(session, &from) {
+                    Ok(path) => path,
+                    Err(reply) => return *reply,
+                };
+                // "rename a to b" stays in the same folder.
+                let target = match self.folder(&to).filter(|_| !to.contains('.')) {
+                    Some(folder) => folder,
+                    None if to.contains('/') => self.cwd(session).join(paths::expand_home(&to)),
+                    None => source.with_file_name(&to),
+                };
+                if target.is_file() {
+                    return Reply::sorry(format!(
+                        "There's already a {}.",
+                        paths::friendly(&target)
+                    ));
+                }
+                let plan = Plan::new(
+                    format!(
+                        "Move {} to {}",
+                        paths::friendly(&source),
+                        paths::friendly(&target)
+                    ),
+                    vec![format!(
+                        "mv -n -- {} {}",
+                        quote(&source.to_string_lossy()),
+                        quote(&target.to_string_lossy())
+                    )],
+                );
+                self.propose(session, plan, &mut |_| {})
+            }
+        }
+    }
+
+    /// Deleting means the trash, where things can be taken back out.
+    fn trash(&mut self, session: &mut Session, what: &str, folder: Option<&str>) -> Reply {
+        let lower = what.to_lowercase();
+        let vague = [
+            "everything",
+            "all",
+            "all files",
+            "all my files",
+            "it",
+            "them",
+            "that",
+            "this",
+        ];
+        if vague.contains(&lower.as_str()) {
+            return Reply::sorry(
+                "I need you to name what to delete, so nothing goes by accident. What is it?",
+            );
+        }
+        let root = match folder {
+            Some(said) => match self.folder(said) {
+                Some(path) => path,
+                None => return Reply::sorry(format!("I can't find a folder called {said}.")),
+            },
+            None => self.cwd(session),
+        };
+        // "all .log files", "*.tmp"
+        let extension = lower
+            .split_whitespace()
+            .find_map(|w| w.trim_start_matches('*').strip_prefix('.'))
+            .filter(|ext| !ext.is_empty() && ext.chars().all(char::is_alphanumeric))
+            .filter(|_| lower.contains('*') || lower.split_whitespace().count() > 1);
+        let files: Vec<PathBuf> = match extension {
+            Some(ext) => {
+                let everything = find::search(&root, &Query::default(), usize::MAX);
+                let ending = format!(".{ext}");
+                everything
+                    .into_iter()
+                    .filter(|h| !h.is_folder)
+                    .map(|h| h.path)
+                    .filter(|p| p.to_string_lossy().to_lowercase().ends_with(&ending))
+                    .collect()
+            }
+            None => match self.one_file_in(session, what, folder.map(|_| root.as_path())) {
+                Ok(path) => vec![path],
+                Err(reply) => return *reply,
+            },
+        };
+        if files.is_empty() {
+            return Reply::say(format!(
+                "There's nothing like that in {}.",
+                paths::friendly(&root)
+            ));
+        }
+        if files.iter().any(|p| self.parts.home.starts_with(p)) {
+            return Reply::sorry("That's your whole home folder. I won't do that.");
+        }
+        let summary = match files.as_slice() {
+            [only] => format!("Move {} to the trash", paths::friendly(only)),
+            many => format!(
+                "Move {} files from {} to the trash",
+                many.len(),
+                paths::friendly(&root)
+            ),
+        };
+        let commands = files
+            .chunks(200)
+            .map(|part| {
+                let names: Vec<String> = part.iter().map(|p| quote(&p.to_string_lossy())).collect();
+                format!("gio trash -- {}", names.join(" "))
+            })
+            .collect();
+        let mut reply = self.propose(session, Plan::new(summary, commands), &mut |_| {});
+        if reply.asks {
+            // Names are clearer than one endless command line.
+            let mut list: Vec<String> = files.iter().take(12).map(|p| paths::friendly(p)).collect();
+            if files.len() > 12 {
+                list.push(format!("and {} more", files.len() - 12));
+            }
+            reply.details = Some(list.join("\n"));
+        }
+        reply
+    }
+
+    fn one_file(&self, session: &Session, said: &str) -> Result<PathBuf, Box<Reply>> {
+        self.one_file_in(session, said, None)
+    }
+
+    /// The single file or folder someone means, or a question about which.
+    fn one_file_in(
+        &self,
+        session: &Session,
+        said: &str,
+        root: Option<&Path>,
+    ) -> Result<PathBuf, Box<Reply>> {
+        let cwd = root.map_or_else(|| self.cwd(session), Path::to_path_buf);
+        let direct = cwd.join(paths::expand_home(said));
+        if direct.exists() {
+            return Ok(direct);
+        }
+        if let Some(folder) = self.known_folder(&said.to_lowercase()) {
+            return Ok(folder);
+        }
+        let query = Query {
+            words: said.split_whitespace().map(str::to_string).collect(),
+            ..Query::default()
+        };
+        let mut hits = find::search(root.unwrap_or(&self.parts.home), &query, 4);
+        match hits.len() {
+            0 => Err(Box::new(Reply::sorry(format!("I can't find {said}.")))),
+            1 => Ok(hits.remove(0).path),
+            _ => {
+                let list: Vec<String> = hits.iter().map(|h| paths::friendly(&h.path)).collect();
+                Err(Box::new(
+                    Reply::sorry(format!(
+                        "More than one thing is called {said}. Say it again with the full name."
+                    ))
+                    .details(list.join("\n")),
+                ))
+            }
+        }
+    }
+
+    fn destination(&self, session: &Session, said: &str) -> PathBuf {
+        self.known_folder(&said.to_lowercase())
+            .unwrap_or_else(|| self.cwd(session).join(paths::expand_home(said)))
+    }
+
+    fn read_folder(&mut self, said: &str, progress: OnProgress) -> Reply {
+        let Some(path) = self.folder(said) else {
+            return Reply::sorry(format!("I can't find a folder called {said}."));
+        };
+        let shown = paths::friendly(&path);
+        if path == self.parts.home {
+            return Reply::sorry(
+                "That's your whole home folder. Pick one inside it, like Documents.",
+            );
+        }
+        if !self.settings.files.indexed_folders.contains(&shown) {
+            self.settings.files.indexed_folders.push(shown.clone());
+            if let Err(e) = self.settings.save() {
+                return Reply::sorry(format!("I couldn't save that: {e}."));
+            }
+        }
+        progress(Progress::Doing(format!("Reading {shown}")));
+        match self.update_files() {
+            Ok(count) => Reply::say(format!(
+                "I can look inside {shown} now. That's {count} files, and they stay on this computer."
+            )),
+            Err(e) => Reply::sorry(format!("I couldn't read it: {e}.")),
+        }
+    }
+
+    fn forget_folder(&mut self, said: &str) -> Reply {
+        let shown = self.folder(said).map(|p| paths::friendly(&p));
+        let folders = &mut self.settings.files.indexed_folders;
+        let before = folders.len();
+        folders.retain(|f| Some(f) != shown.as_ref() && !f.eq_ignore_ascii_case(said));
+        if folders.len() == before {
+            return Reply::say("I wasn't reading that folder.");
+        }
+        if let Err(e) = self.settings.save() {
+            return Reply::sorry(format!("I couldn't save that: {e}."));
+        }
+        match self.update_files() {
+            Ok(_) => Reply::say("Done. I've stopped reading it and dropped what I had from it."),
+            Err(e) => Reply::sorry(format!("I couldn't drop what I had from it: {e}.")),
+        }
+    }
+
+    pub(super) fn update_files(&mut self) -> Result<usize, String> {
+        let roots: Vec<PathBuf> = self
+            .settings
+            .files
+            .indexed_folders
+            .iter()
+            .map(|f| paths::expand_home(f))
+            .collect();
+        match self.parts.files.as_mut() {
+            Some(index) => {
+                index.update(&roots)?;
+                Ok(index.len())
+            }
+            None => Err("the file index isn't available".to_string()),
+        }
+    }
+
+    // -- memory -----------------------------------------------------------
+
+    fn search_chats(&mut self, session: &mut Session, topic: &str) -> Reply {
+        if topic.is_empty() {
+            let last: Vec<String> = self
+                .turns
+                .iter()
+                .rev()
+                .skip(1)
+                .filter(|t| t.role == "user")
+                .take(5)
+                .map(|t| format!("You: {}", shorten(&t.text, 100)))
+                .collect();
+            return if last.is_empty() {
+                Reply::say("We haven't talked about anything yet.")
+            } else {
+                Reply::say("The last things you asked, newest first.").details(last.join("\n"))
+            };
+        }
+        // Without the last message, which is this very question.
+        if let Err(e) = self.search.index_chats(&self.parts.memory) {
+            self.log("WARN", &format!("chat index update failed: {e:?}"));
+        }
+        let scope = SearchScope {
+            sources: Some(vec![SearchSource::Chat, SearchSource::ChatSummary]),
+            ..SearchScope::default()
+        };
+        let options = SearchOptions {
+            top_k: 8,
+            min_score: Some(0.12),
+        };
+        let asked = self
+            .turns
+            .last()
+            .map(|t| t.text.clone())
+            .unwrap_or_default();
+        let hits: Vec<Evidence> = self
+            .search
+            .find(topic, &scope, &options, self.parts.embedder.as_deref())
+            .into_iter()
+            .filter_map(|hit| {
+                let text: Vec<&str> = hit
+                    .text
+                    .lines()
+                    .filter(|line| !asked.is_empty() && !line.ends_with(&asked))
+                    .collect();
+                let when = hit
+                    .time_ms
+                    .and_then(chrono::DateTime::from_timestamp_millis)
+                    .map(|t| {
+                        t.with_timezone(&chrono::Local)
+                            .format("%B %-d, %-I:%M %p")
+                            .to_string()
+                    })
+                    .unwrap_or_else(|| "earlier".to_string());
+                (!text.is_empty())
+                    .then(|| Evidence::new(format!("our chat on {when}"), text.join("\n")))
+            })
+            .take(4)
+            .collect();
+        if hits.is_empty() {
+            return Reply::say(format!("I don't find anything about {topic} in our chats."));
+        }
+        session.results = hits.clone();
+        let shown: Vec<String> = hits
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                format!(
+                    "{}. {}\n{}",
+                    i + 1,
+                    e.origin,
+                    indent(&last_or_first(&e.text, 6))
+                )
+            })
+            .collect();
+        let origins = hits.iter().map(|e| e.origin.clone()).collect();
+        Reply::say(format!("This is what I have about {topic}."))
+            .details(shown.join("\n\n"))
+            .evidence(origins)
+            .choice("Sum it up", "explain that")
+    }
+
+    fn learn(&mut self, lesson: Lesson) -> Reply {
+        let said = match &lesson {
+            Lesson::CallMe(name) => format!("Nice to meet you, {name}."),
+            Lesson::Brief(true) => "Short it is.".to_string(),
+            Lesson::Brief(false) => "Okay, I'll say more.".to_string(),
+            Lesson::Means { word, app } => format!("Got it: {word} means {app}."),
+            Lesson::Note(text) => format!("Got it: {text}."),
+        };
+        match self.learned.add(lesson, &self.parts.memory) {
+            Ok(()) => Reply::say(said),
+            Err(e) => Reply::sorry(format!("I couldn't keep that: {e}.")),
+        }
+    }
+
+    fn what_you_know(&self) -> Reply {
+        let lessons: Vec<String> = self.learned.all().iter().map(Lesson::describe).collect();
+        if lessons.is_empty() {
+            return Reply::say(
+                "Only what we've said in our chats. Tell me to remember something and I will.",
+            );
+        }
+        Reply::say("This is all you've told me. It stays on this computer. Say forget and a word to drop one.")
+            .details(lessons.join("\n"))
+            .choice("Forget everything", "forget everything about me")
+    }
+
+    fn forget(&mut self, session: &mut Session, words: &str) -> Reply {
+        if words.is_empty() {
+            session.pending = Some(Pending::ForgetEverything);
+            return Reply::ask("Forget everything you've told me about yourself?", "yes");
+        }
+        match self.learned.forget(words, &self.parts.memory) {
+            Ok(gone) if gone.is_empty() => {
+                Reply::say(format!("You haven't told me anything about {words}."))
+            }
+            Ok(gone) => {
+                let list: Vec<String> = gone.iter().map(Lesson::describe).collect();
+                Reply::say("Forgotten.").details(list.join("\n"))
+            }
+            Err(e) => Reply::sorry(format!("I couldn't do that: {e}.")),
+        }
+    }
+
+    fn set_mode(&mut self, mode: AiMode) -> Reply {
+        let mut settings = self.settings.clone();
+        settings.ai.mode = mode;
+        if mode != AiMode::Local && self.brain.cloud.is_none() {
+            return Reply::sorry(
+                "The cloud isn't set up yet. Put a model name under [cloud] in the settings file and your key in cloud.key next to it.",
+            )
+            .details(paths::friendly(&Settings::path()));
+        }
+        if let Err(e) = settings.save() {
+            return Reply::sorry(format!("I couldn't save that: {e}."));
+        }
+        self.settings = settings;
+        self.brain.mode = mode;
+        let host = self
+            .brain
+            .cloud
+            .as_ref()
+            .map(|c| c.host().to_string())
+            .unwrap_or_default();
+        Reply::say(match mode {
+            AiMode::Local => "Local only. Nothing you say leaves this computer.".to_string(),
+            AiMode::Cloud => format!(
+                "Using the cloud. Your questions go to {host}, and I'll ask before sending anything from your files, logs or chats."
+            ),
+            AiMode::Auto => format!(
+                "I'll answer on this computer when I can, and ask {host} when I can't."
+            ),
+        })
+    }
+
+    fn what_was_sent(&self) -> Reply {
+        let sent = self.brain.gate.history();
+        if sent.is_empty() {
+            return Reply::say("Nothing. No question of yours has left this computer.");
+        }
+        let lines: Vec<String> = sent
+            .iter()
+            .rev()
+            .take(8)
+            .map(|entry| {
+                let when = chrono::DateTime::from_timestamp_millis(entry.time_utc_ms)
+                    .map(|t| {
+                        t.with_timezone(&chrono::Local)
+                            .format("%b %-d %H:%M")
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                let question = entry.text.rsplit("[user]\n").next().unwrap_or(&entry.text);
+                let with = if entry.included.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n   with {}", entry.included.join(", "))
+                };
+                format!(
+                    "{when}  {}  {}{with}",
+                    entry.host,
+                    shorten(&question.replace('\n', " "), 90)
+                )
+            })
+            .collect();
+        Reply::say(format!(
+            "{} question{} went to the cloud. The newest are below, and the full text is in the file.",
+            sent.len(),
+            if sent.len() == 1 { "" } else { "s" }
+        ))
+        .details(lines.join("\n"))
+        .evidence(vec![paths::friendly(&paths::data_dir().join("logs/cloud.jsonl"))])
+    }
+
+    // -- talking ----------------------------------------------------------
+
+    fn canon_answer(&self, text: &str) -> Option<String> {
+        let settings = self.parts.memory.load_character_settings().ok()?;
+        let character = self.characters.get(&settings.active_character)?;
+        self.canon.resolve(text, character.character_canon())
+    }
+
+    pub(super) fn persona(&self) -> String {
+        let settings = self
+            .parts
+            .memory
+            .load_character_settings()
+            .unwrap_or_default();
+        let mut prompt = match self.characters.get(&settings.active_character) {
+            Some(character) => PromptBuilder::new(character.as_ref(), &settings).build(),
+            None => String::new(),
+        };
+        let lessons = self.learned.for_prompt();
+        if !lessons.is_empty() {
+            prompt.push_str(&format!("What the user has told you:\n{lessons}\n"));
+        }
+        prompt
+    }
+
+    /// Let a model name one of the known actions. It never acts by itself.
+    fn ask_for_an_action(&mut self, text: &str) -> Option<Intent> {
+        let actions: String = MODEL_ACTIONS
+            .iter()
+            .map(|a| format!("- {}: {}\n", a.name, a.help))
+            .collect();
+        let names: Vec<&str> = MODEL_ACTIONS.iter().map(|a| a.name).collect();
+        let question = Question {
+            task: Task::Understand,
+            messages: vec![
+                LlmChatMessage::new(
+                    "system",
+                    format!(
+                        "You turn what a person says to their Ubuntu computer into one action.\n{actions}\
+                         Answer with JSON only. Use chat when unsure."
+                    ),
+                ),
+                LlmChatMessage::new("user", text),
+            ],
+            schema: Some(json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": names },
+                    "target": { "type": "string" }
+                },
+                "required": ["action", "target"]
+            })),
+            max_tokens: Some(120),
+            ..Question::default()
+        };
+        let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
+        let choice: serde_json::Value = serde_json::from_str(&answer.text).ok()?;
+        Intent::from_model(choice["action"].as_str()?, choice["target"].as_str()?)
+    }
+
+    fn chat(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
+        progress(Progress::Doing("Thinking".into()));
+        let mut system = self.persona();
+        system.push_str(&format!(
+            "It is {}.\n",
+            chrono::Local::now().format("%A, %B %-d, %Y, %-I:%M %p")
+        ));
+        match self.learned.brief() {
+            Some(true) => system.push_str("Answer in one or two sentences.\n"),
+            Some(false) => system.push_str("Answer in full, with the detail that helps.\n"),
+            None => {}
+        }
+        let mut budget = self
+            .brain
+            .prompt_budget()
+            .saturating_sub(tokens(&system) + tokens(text));
+        // Newest first, as far as they fit. Private turns stay home.
+        let keep_private = self.brain.mode == AiMode::Local;
+        let mut history = Vec::new();
+        for turn in self.turns.iter().rev().skip(1) {
+            if turn.private && !keep_private {
+                continue;
+            }
+            let cost = tokens(&turn.text) + 4;
+            if cost > budget {
+                break;
+            }
+            budget -= cost;
+            history.push(match turn.role {
+                "summary" => LlmChatMessage::new(
+                    "system",
+                    format!("Earlier in this conversation:\n{}", turn.text),
+                ),
+                role => LlmChatMessage::new(role, turn.text.clone()),
+            });
+        }
+        history.reverse();
+        let mut messages = vec![LlmChatMessage::new("system", system)];
+        messages.append(&mut history);
+        messages.push(LlmChatMessage::new("user", text));
+        let question = Question {
+            messages,
+            ..Question::default()
+        };
+        self.finish_answer(session, question, false, false, progress)
+    }
+
+    fn finish_answer(
+        &mut self,
+        session: &mut Session,
+        question: Question,
+        agreed: bool,
+        private: bool,
+        progress: OnProgress,
+    ) -> Reply {
+        let result = self.brain.ask(&question, agreed, &mut |piece| {
+            progress(Progress::Text(piece.to_string()))
+        });
+        match result {
+            Ok(answer) => {
+                let evidence = if private {
+                    question.personal.iter().map(|p| p.0.clone()).collect()
+                } else {
+                    Vec::new()
+                };
+                Reply {
+                    source: answer.source,
+                    took_ms: answer.took_ms,
+                    ..Reply::say(answer.text)
+                }
+                .evidence(evidence)
+            }
+            Err(NoAnswer::NeedsConsent(items)) => self.ask_to_send(session, question, items),
+            Err(NoAnswer::Unavailable(why)) => Reply::sorry(format!(
+                "{why} I can still open things, find files, change settings, run commands and explain errors."
+            ))
+            .choice("What can you do?", "help"),
+        }
+    }
+
+    pub(super) fn log(&self, level: &str, message: &str) {
+        if let Some(log) = &self.parts.log {
+            log.log_event(level, message);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Small things
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Confirmation {
+    Yes,
+    /// The word asked for when something can't be undone.
+    Firm,
+    No,
+}
+
+/// Read a yes or no. Only a whole answer counts: "yesterday" is not a yes.
+pub(super) fn confirmation(text: &str) -> Option<Confirmation> {
+    let words: Vec<String> = text
+        .to_lowercase()
+        .replace('\'', "")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && *w != "please" && *w != "thanks")
+        .map(str::to_string)
+        .collect();
+    Some(match words.join(" ").as_str() {
+        "confirm" | "yes confirm" | "i confirm" => Confirmation::Firm,
+        "yes" | "y" | "yeah" | "yep" | "yup" | "ya" | "sure" | "ok" | "okay" | "do it"
+        | "go ahead" | "go for it" | "yes do it" | "yes go ahead" | "sounds good" | "si"
+        | "yes yes" | "ok do it" | "sure do it" | "run it" | "yes run it" | "try it" => {
+            Confirmation::Yes
+        }
+        "no" | "n" | "nope" | "nah" | "cancel" | "stop" | "never mind" | "nevermind" | "dont"
+        | "abort" | "no dont" | "forget it" | "leave it" | "not now" | "no stop" => {
+            Confirmation::No
+        }
+        _ => return None,
+    })
+}
+
+/// "2" or "the second one", when there is a list to pick from.
+fn pick(text: &str, choices: &[String]) -> Option<String> {
+    let lower = text.trim().trim_end_matches('.').to_lowercase();
+    let word = lower
+        .trim_start_matches("the ")
+        .trim_start_matches("number ")
+        .trim_end_matches(" one");
+    let index = match word {
+        "first" => 0,
+        "second" => 1,
+        "third" => 2,
+        "fourth" => 3,
+        "fifth" => 4,
+        "last" => choices.len().checked_sub(1)?,
+        number => number.parse::<usize>().ok()?.checked_sub(1)?,
+    };
+    choices.get(index).cloned()
+}
+
+/// Whether to spend a model call on finding an action, rather than an answer.
+fn might_be_an_order(text: &str) -> bool {
+    const STARTS: &[&str] = &[
+        "can you",
+        "could you",
+        "please",
+        "i want",
+        "i need",
+        "i'd like",
+        "id like",
+        "make",
+        "turn",
+        "set",
+        "put",
+        "get",
+        "give",
+        "open",
+        "close",
+        "start",
+        "stop",
+        "run",
+        "find",
+        "look",
+        "check",
+        "show",
+        "change",
+        "move",
+        "copy",
+        "delete",
+        "remove",
+        "install",
+        "uninstall",
+        "download",
+        "update",
+        "connect",
+        "disconnect",
+        "switch",
+        "take",
+        "let's",
+        "lets",
+        "bring",
+        "hide",
+        "play",
+        "kill",
+        "quit",
+        "rename",
+        "compress",
+        "extract",
+        "unzip",
+        "zip",
+        "create",
+        "convert",
+        "resize",
+        "help me",
+        "my computer",
+        "my screen",
+        "the screen",
+        "it's too",
+        "its too",
+        "enable",
+        "disable",
+    ];
+    // Writing and ideas are the model's own work, not the computer's.
+    const WORDS: &[&str] = &[
+        "poem",
+        "story",
+        "joke",
+        "essay",
+        "write",
+        "idea",
+        "ideas",
+        "advice",
+        "explain",
+        "translate",
+    ];
+    let lower = text.trim().to_lowercase();
+    let starts = STARTS.iter().any(|s| {
+        lower
+            .strip_prefix(s)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    });
+    starts && !lower.split_whitespace().any(|w| WORDS.contains(&w))
+}
+
+fn done(action: &SystemAction) -> String {
+    let on_off = |name: &str, on: bool| format!("{name} is {}.", if on { "on" } else { "off" });
+    match action {
+        SystemAction::Volume(Level::Up) => "Louder.".into(),
+        SystemAction::Volume(Level::Down) => "Quieter.".into(),
+        SystemAction::Volume(Level::Set(n)) => format!("Volume is at {n}%."),
+        SystemAction::Mute(true) => "Muted.".into(),
+        SystemAction::Mute(false) => "Sound is back on.".into(),
+        SystemAction::Brightness(Level::Up) => "Brighter.".into(),
+        SystemAction::Brightness(Level::Down) => "Dimmer.".into(),
+        SystemAction::Brightness(Level::Set(n)) => format!("Brightness is at {n}%."),
+        SystemAction::Wifi(on) => on_off("Wi-Fi", *on),
+        SystemAction::Bluetooth(on) => on_off("Bluetooth", *on),
+        SystemAction::DarkMode(true) => "Dark mode it is.".into(),
+        SystemAction::DarkMode(false) => "Light mode it is.".into(),
+        SystemAction::NightLight(on) => on_off("Night light", *on),
+        SystemAction::DoNotDisturb(true) => "I'll keep notifications quiet.".into(),
+        SystemAction::DoNotDisturb(false) => "Notifications are back.".into(),
+        SystemAction::Screenshot => "Pick what to capture.".into(),
+        SystemAction::PlayPause => "Okay.".into(),
+        SystemAction::NextTrack => "Next one.".into(),
+        SystemAction::PreviousTrack => "Going back one.".into(),
+    }
+}
+
+fn calculate(expression: &str) -> Reply {
+    match meval::eval_str(expression) {
+        Ok(value) if value.is_finite() => {
+            let rounded = (value * 1e6).round() / 1e6;
+            Reply::say(format!("{rounded}"))
+        }
+        Ok(_) => Reply::sorry("That has no answer; something is divided by zero."),
+        Err(_) => Reply::sorry("I couldn't make sense of that sum."),
+    }
+}
+
+fn weather(place: &str) -> Reply {
+    use crate::core::skills::builtin::system_weather::WeatherSkill;
+    use crate::core::skills::skill::SkillBackend;
+    if place.is_empty() {
+        return Reply::say("For which town? I don't track where you are.");
+    }
+    let result = WeatherSkill.execute(json!({ "location": place }));
+    let text = result.speech_text.unwrap_or(result.message);
+    if result.success {
+        Reply::say(text)
+    } else {
+        Reply::sorry(text)
+    }
+}
+
+fn help() -> Reply {
+    Reply::say("Just say what you want. Here are some things that work without any setup.").details(
+        "open firefox, or your downloads, or a file by name\n\
+         find my resume, or photos from last week\n\
+         turn the volume down, dark mode, wifi off\n\
+         how much disk space is left\n\
+         what went wrong? and then fix it\n\
+         what did we say about the trip\n\
+         read my documents folder, then find notes about anything\n\
+         call me Sam, or remember that the printer is upstairs\n\
+         check your logs, or how does your code handle volume\n\
+         restart, shut down, lock",
+    )
+}
+
+fn web_address(said: &str) -> Option<String> {
+    if said.starts_with("http://") || said.starts_with("https://") {
+        return Some(said.to_string());
+    }
+    const ENDINGS: &[&str] = &[
+        "com", "org", "net", "io", "dev", "gov", "edu", "app", "ai", "co", "uk", "de", "tv", "me",
+        "us", "ca",
+    ];
+    let host = said.split('/').next()?;
+    let (name, ending) = host.rsplit_once('.')?;
+    let fits = !name.is_empty()
+        && !said.contains(char::is_whitespace)
+        && ENDINGS.contains(&ending.to_lowercase().as_str())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-.".contains(c));
+    fits.then(|| format!("https://{said}"))
+}
+
+/// A file's text, unless it is too big, not text, or looks like a secret.
+pub(super) fn readable(path: &Path) -> Option<String> {
+    const SECRET: &[&str] = &[
+        "password",
+        "secret",
+        "credential",
+        "id_rsa",
+        "id_ed25519",
+        ".key",
+        ".pem",
+        ".env",
+        "token",
+        ".gnupg",
+        ".ssh",
+        "wallet",
+    ];
+    let lower = path.to_string_lossy().to_lowercase();
+    let meta = std::fs::metadata(path).ok()?;
+    if SECRET.iter().any(|s| lower.contains(s)) || !meta.is_file() || meta.len() > 1_000_000 {
+        return None;
+    }
+    String::from_utf8(std::fs::read(path).ok()?)
+        .ok()
+        .filter(|text| !text.contains('\0'))
+}
+
+/// About four letters to a token, which is close enough to plan with.
+pub(super) fn tokens(text: &str) -> usize {
+    text.len().div_ceil(4)
+}
+
+fn last_lines(text: &str, count: usize) -> String {
+    let lines: Vec<&str> = text.trim_end().lines().collect();
+    match lines.len().checked_sub(count) {
+        Some(skipped) if skipped > 0 => {
+            format!("[{skipped} lines above]\n{}", lines[skipped..].join("\n"))
+        }
+        _ => lines.join("\n"),
+    }
+}
+
+fn last_or_first(text: &str, count: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= count {
+        return lines.join("\n");
+    }
+    format!(
+        "{}\n[{} more lines]",
+        lines[..count].join("\n"),
+        lines.len() - count
+    )
+}
+
+fn indent(text: &str) -> String {
+    text.lines()
+        .map(|l| format!("   {l}\n"))
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}

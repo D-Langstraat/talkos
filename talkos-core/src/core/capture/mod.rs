@@ -18,6 +18,8 @@ pub mod build_log;
 pub mod history;
 pub mod runtime_log;
 
+pub use runtime_log::RuntimeLogCapture;
+
 use crate::core::paths::data_dir;
 use std::fs;
 use std::path::PathBuf;

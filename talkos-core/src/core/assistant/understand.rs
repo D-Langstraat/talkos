@@ -13,7 +13,8 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use super::intent::{Fact, FileChange, FileRequest, Intent};
+use super::intent::{Fact, FileChange, FileRequest, Intent, What};
+use super::learned::Lesson;
 use crate::core::desktop::{Level, PowerAction, SystemAction};
 use crate::core::files::find::Kind;
 use crate::core::settings::AiMode;
@@ -51,7 +52,9 @@ fn recognise(said: &Said) -> Option<Intent> {
 }
 
 fn one(said: &Said) -> Option<Intent> {
-    about_talkos(said)
+    learning(said)
+        .or_else(|| about_talkos(said))
+        .or_else(|| explain(said))
         .or_else(|| failure(said))
         .or_else(|| chats(said))
         .or_else(|| power(said))
@@ -295,6 +298,138 @@ fn about_talkos(said: &Said) -> Option<Intent> {
         return Some(Intent::ForgetFolder(folder));
     }
     None
+}
+
+/// Things the user wants kept in mind, said in their own words.
+fn learning(said: &Said) -> Option<Intent> {
+    let learn = |lesson| Some(Intent::Learn(lesson));
+    if let Some(name) = said.after_any(&["call me", "my name is", "my name's", "i go by"]) {
+        let sensible = (1..=3).contains(&name.low.len())
+            && !name.has_any(&[
+                "when", "if", "later", "back", "tomorrow", "a", "an", "crazy",
+            ]);
+        return sensible.then(|| Intent::Learn(Lesson::CallMe(name.text())));
+    }
+    let answers = said.has_any(&["answers", "answer", "replies", "responses"]);
+    if (answers && said.has_any(&["short", "shorter", "brief", "briefer", "concise"]))
+        || said.is_any(&[
+            "be brief",
+            "be concise",
+            "keep it short",
+            "you talk too much",
+        ])
+    {
+        return learn(Lesson::Brief(true));
+    }
+    if answers && said.has_any(&["longer", "long", "detailed", "fuller", "more"]) {
+        return learn(Lesson::Brief(false));
+    }
+    if let Some(rest) = said.after_any(&["when i say"]) {
+        let (word, app) = rest.split_at_any(&["open", "i mean", "launch", "start", "use"])?;
+        return learn(Lesson::Means {
+            word: word.text().to_lowercase(),
+            app: app.text(),
+        });
+    }
+    if let Some(rest) = said.after_any(&["use", "always use", "i use", "i always use"]) {
+        let (app, word) = rest.split_at_any(&["as my", "for my", "as the", "for", "as"])?;
+        let word = word.without_article();
+        let known = word.has_any(&[
+            "browser", "email", "mail", "music", "editor", "terminal", "calendar", "notes", "chat",
+            "writing", "photos", "video", "videos",
+        ]);
+        return (known && word.low.len() <= 3 && app.low.len() <= 3).then(|| {
+            Intent::Learn(Lesson::Means {
+                word: word.text().to_lowercase(),
+                app: app.text(),
+            })
+        });
+    }
+    if let Some(note) = said.after_any(&[
+        "remember that",
+        "remember",
+        "keep in mind that",
+        "keep in mind",
+        "don't forget that",
+    ]) {
+        let question = note.starts_any(&["when", "what", "how", "me", "that time", "to"]);
+        return (!question && note.low.len() >= 2)
+            .then(|| Intent::Learn(Lesson::Note(note.text())));
+    }
+    if said.is_any(&[
+        "what do you know about me",
+        "what have you learned about me",
+        "what have you learned",
+        "what do you remember about me",
+        "what do you remember",
+        "show me what you know about me",
+        "what did you learn about me",
+    ]) {
+        return Some(Intent::WhatYouKnow);
+    }
+    if said.is_any(&[
+        "forget everything",
+        "forget everything about me",
+        "forget all about me",
+        "forget me",
+        "forget what you know about me",
+        "forget everything you know about me",
+    ]) {
+        return Some(Intent::Forget(String::new()));
+    }
+    let gone = said.after_any(&["forget that", "forget about", "forget"])?;
+    if gone.is_empty() || gone.has_any(&["it", "conversation", "chat"]) || gone.starts("what's in")
+    {
+        return None;
+    }
+    Some(Intent::Forget(gone.without_article().text()))
+}
+
+/// "explain 2", "explain that", "explain notes.txt", "what does run.sh do".
+/// "explain gravity" is a question for the model.
+fn explain(said: &Said) -> Option<Intent> {
+    if said.starts("what does") && said.ends("do") && said.low.len() == 4 {
+        let name = said.slice(2, 3);
+        return name
+            .names_files()
+            .then(|| Intent::Explain(What::File(name.text())));
+    }
+    let rest = said.after_any(&[
+        "explain",
+        "explain to me",
+        "walk me through",
+        "summarize",
+        "tell me about",
+    ])?;
+    if let [word] = rest.low.as_slice() {
+        if let Ok(number) = word.trim_start_matches('#').parse() {
+            return Some(Intent::Explain(What::Result(number)));
+        }
+    }
+    if said.starts("explain")
+        && rest.is_any(&[
+            "that",
+            "this",
+            "it",
+            "what just happened",
+            "more",
+            "that more",
+        ])
+    {
+        return Some(Intent::Explain(What::Last));
+    }
+    let names_one = rest
+        .low
+        .iter()
+        .any(|w| has_extension(w) || w.starts_with("~/") || w.starts_with('/'));
+    let file = rest.after_any(&["this file", "the file", "my file", "file"]);
+    match file {
+        Some(file) if !file.is_empty() => Some(Intent::Explain(What::File(file.text()))),
+        _ if names_one && rest.low.len() <= 4 => {
+            Some(Intent::Explain(What::File(rest.without_article().text())))
+        }
+        _ => None,
+    }
 }
 
 fn failure(said: &Said) -> Option<Intent> {
@@ -1900,6 +2035,57 @@ mod tests {
             Some(Intent::ImproveSelf(_))
         ));
         assert_eq!(u("undo your last change"), Some(Intent::UndoSelfChange));
+    }
+
+    #[test]
+    fn learns_what_it_is_told() {
+        let learns = |text: &str, lesson: Lesson| {
+            assert_eq!(u(text), Some(Intent::Learn(lesson)), "{text}");
+        };
+        learns("call me Sam", Lesson::CallMe("Sam".into()));
+        learns("keep your answers short please", Lesson::Brief(true));
+        let means = |word: &str, app: &str| Lesson::Means {
+            word: word.into(),
+            app: app.into(),
+        };
+        learns("use Firefox as my browser", means("browser", "Firefox"));
+        learns("when I say tunes open Spotify", means("tunes", "Spotify"));
+        learns(
+            "remember that my desk is number 12",
+            Lesson::Note("my desk is number 12".into()),
+        );
+        assert_eq!(u("what do you know about me?"), Some(Intent::WhatYouKnow));
+        assert_eq!(u("forget my name"), Some(Intent::Forget("name".into())));
+        assert_eq!(
+            u("forget everything you know about me"),
+            Some(Intent::Forget(String::new()))
+        );
+        for text in [
+            "call me when it's done",
+            "remember when we went to Rome",
+            "forget it",
+        ] {
+            assert!(
+                !matches!(u(text), Some(Intent::Learn(_) | Intent::Forget(_))),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn explaining_is_about_something_at_hand() {
+        assert_eq!(u("explain 2"), Some(Intent::Explain(What::Result(2))));
+        assert_eq!(u("explain that"), Some(Intent::Explain(What::Last)));
+        assert_eq!(
+            u("explain the file run.sh"),
+            Some(Intent::Explain(What::File("run.sh".into())))
+        );
+        assert_eq!(
+            u("what does backup.py do?"),
+            Some(Intent::Explain(What::File("backup.py".into())))
+        );
+        assert_eq!(u("explain gravity"), None);
+        assert_eq!(u("tell me about rust"), None);
     }
 
     #[test]

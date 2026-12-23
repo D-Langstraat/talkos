@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::learned::Lesson;
 use crate::core::desktop::{Level, PowerAction, SystemAction};
 use crate::core::files::find::Kind;
 use crate::core::settings::AiMode;
@@ -31,11 +32,18 @@ pub enum Intent {
     ExplainFailure,
     /// "Fix it."
     FixFailure,
+    /// Explain a numbered result, a file, or whatever was last shown.
+    Explain(What),
     /// A question about TalkOS itself, answered from its logs and code.
     InspectSelf(String),
     /// Something TalkOS should change about itself.
     ImproveSelf(String),
     UndoSelfChange,
+    /// Something about the user to keep in mind.
+    Learn(Lesson),
+    WhatYouKnow,
+    /// Forget what matches these words; empty means everything.
+    Forget(String),
     SetMode(AiMode),
     WhatWasSent,
     ReadFolder(String),
@@ -46,6 +54,17 @@ pub enum Intent {
     Help,
     /// Several requests in one sentence, in order.
     Several(Vec<Intent>),
+}
+
+/// What to explain.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum What {
+    /// "explain 2"
+    Result(usize),
+    /// "explain that"
+    Last,
+    /// "explain notes.txt"
+    File(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

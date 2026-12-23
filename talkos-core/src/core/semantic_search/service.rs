@@ -42,6 +42,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Handles semantic search queries over the codebase. This service is
 /// designed to be shared across threads via Arc.
 pub struct SemanticSearchService {
+    /// Vectors by meaning, kept in memory between questions.
+    meaning: std::sync::Mutex<super::meaning::MeaningIndex>,
     // Future: database handles, vector backend, config, etc.
     // For ST-0103, we keep it minimal as a stub.
     /// Query counter to verify service instance is shared (ST-0103 test)
@@ -52,6 +54,7 @@ impl SemanticSearchService {
     /// Create a new SemanticSearchService instance.
     pub fn new() -> Self {
         SemanticSearchService {
+            meaning: Default::default(),
             query_count: AtomicU64::new(0),
         }
     }
@@ -230,6 +233,67 @@ impl SemanticSearchService {
         self.query_with_stats(query, scope, options).0
     }
 
+    /// Search by words and, when a model is given, by meaning too, returning
+    /// whole passages. A passage found both ways ranks above either alone.
+    ///
+    /// Scores from the two are not comparable, so they are joined by rank.
+    pub fn find(
+        &self,
+        query: &str,
+        scope: &SearchScope,
+        options: &SearchOptions,
+        model: Option<&dyn super::meaning::Embedder>,
+    ) -> Vec<Passage> {
+        let Ok(conn) = database::open_database() else {
+            return Vec::new();
+        };
+        let mut ranks: HashMap<String, f32> = HashMap::new();
+        let join = |rank: usize| 1.0 / (20.0 + rank as f32);
+
+        let wide = SearchOptions {
+            top_k: (options.top_k * 3).max(20),
+            ..options.clone()
+        };
+        for (rank, id) in self.ranked_ids(query, scope, &wide).into_iter().enumerate() {
+            *ranks.entry(id).or_default() += join(rank);
+        }
+        if let Some(model) = model {
+            let nearest = self
+                .meaning
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .nearest(&conn, model, query, wide.top_k);
+            match nearest {
+                Ok(hits) => {
+                    // Below this, "nearest" only means "least unrelated".
+                    let close = hits.into_iter().filter(|(_, s)| *s > 0.45);
+                    for (rank, (id, _)) in close.enumerate() {
+                        *ranks.entry(id).or_default() += join(rank);
+                    }
+                }
+                Err(e) => log::debug!("search by meaning skipped: {e}"),
+            }
+        }
+
+        let mut ranked: Vec<(String, f32)> = ranks.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        ranked
+            .iter()
+            .filter_map(|(id, _)| Passage::load(&conn, id))
+            // Hits by meaning come from the whole index, so check the source.
+            .filter(|p| match &scope.sources {
+                Some(sources) if !sources.is_empty() => sources.contains(&p.source),
+                _ => true,
+            })
+            .take(options.top_k)
+            .collect()
+    }
+
+    fn ranked_ids(&self, query: &str, scope: &SearchScope, options: &SearchOptions) -> Vec<String> {
+        let (results, _) = self.ranked(query, scope, options);
+        results.into_iter().map(|(_, c)| c.chunk_id).collect()
+    }
+
     /// Execute a semantic search query and return results with statistics.
     ///
     /// This is an internal method that returns both results and the count of
@@ -248,6 +312,30 @@ impl SemanticSearchService {
         scope: &SearchScope,
         options: &SearchOptions,
     ) -> (Vec<SearchResult>, u32) {
+        let (ranked, skipped_invalid_vectors) = self.ranked(query, scope, options);
+        let results = ranked
+            .into_iter()
+            .map(|(score, candidate)| SearchResult {
+                source: SearchSource::from_db_str(candidate.source.as_str())
+                    .unwrap_or(SearchSource::Code),
+                snippet: format_snippet(&candidate.text, 240),
+                path: candidate.path,
+                workspace: Some(candidate.workspace),
+                start_line: candidate.start_line as u32,
+                end_line: candidate.end_line as u32,
+                score,
+            })
+            .collect();
+        (results, skipped_invalid_vectors)
+    }
+
+    /// The best chunks for a query by shared words, best first.
+    fn ranked(
+        &self,
+        query: &str,
+        scope: &SearchScope,
+        options: &SearchOptions,
+    ) -> (Vec<(f32, database::CandidateRow)>, u32) {
         use crate::core::semantic_search::database;
         use crate::core::semantic_search::vectorizer::{cosine, vectorize_text, VECTOR_VERSION};
 
@@ -312,9 +400,9 @@ impl SemanticSearchService {
             options.top_k.min(50) // Cap at 50
         };
 
-        let mut scored_candidates: Vec<(f32, &database::CandidateRow)> = Vec::new();
+        let mut scored_candidates: Vec<(f32, database::CandidateRow)> = Vec::new();
 
-        for candidate in &candidates {
+        for candidate in candidates {
             // Compute cosine similarity (dot product since both are normalized)
             let mut cosine_score = cosine(&query_vector, &candidate.vector);
 
@@ -375,40 +463,41 @@ impl SemanticSearchService {
                 .then_with(|| a.1.chunk_id.cmp(&b.1.chunk_id))
         });
 
-        // Take top_k
-        let top_candidates: Vec<_> = scored_candidates.into_iter().take(top_k).collect();
+        scored_candidates.truncate(top_k);
+        (scored_candidates, skipped_invalid_vectors)
+    }
+}
 
-        // Step 6: Convert to SearchResult
-        let results: Vec<SearchResult> = top_candidates
-            .into_iter()
-            .map(|(score, candidate)| {
-                // Convert DB source string to SearchSource enum
-                let source = SearchSource::from_db_str(candidate.source.as_str())
-                    .unwrap_or(SearchSource::Code); // Default fallback
+/// A piece of indexed text, whole, with where and when it is from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Passage {
+    pub source: SearchSource,
+    pub path: String,
+    pub start_line: u32,
+    pub end_line: u32,
+    pub text: String,
+    pub time_ms: Option<i64>,
+}
 
-                // Generate formatted snippet (ST-0303)
-                let snippet = format_snippet(&candidate.text, 240);
-
-                SearchResult {
-                    source,
-                    path: candidate.path.clone(),
-                    workspace: Some(candidate.workspace.clone()),
-                    start_line: candidate.start_line as u32,
-                    end_line: candidate.end_line as u32,
-                    score,
-                    snippet,
-                }
-            })
-            .collect();
-
-        log::debug!(
-            "[SemanticSearchService] Returning {} results (top_k={}, min_score={})",
-            results.len(),
-            top_k,
-            min_score
-        );
-
-        (results, skipped_invalid_vectors)
+impl Passage {
+    fn load(conn: &rusqlite::Connection, id: &str) -> Option<Self> {
+        conn.query_row(
+            "SELECT source, path, start_line, end_line, text, time_start_utc_ms
+             FROM chunks WHERE id = ?1",
+            [id],
+            |r| {
+                Ok(Self {
+                    source: SearchSource::from_db_str(&r.get::<_, String>(0)?)
+                        .unwrap_or(SearchSource::Code),
+                    path: r.get(1)?,
+                    start_line: r.get(2)?,
+                    end_line: r.get(3)?,
+                    text: r.get(4)?,
+                    time_ms: r.get(5)?,
+                })
+            },
+        )
+        .ok()
     }
 }
 

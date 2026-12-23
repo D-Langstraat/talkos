@@ -1,4 +1,16 @@
 //! The assistant: one brain behind every way of talking to TalkOS.
 
+pub mod brain;
+mod conversation;
+pub mod diagnose;
+pub mod engine;
+pub mod explain;
+pub mod gate;
 pub mod intent;
+pub mod learned;
+pub mod reply;
+pub mod self_repair;
 pub mod understand;
+
+pub use engine::{Assistant, Parts, Session};
+pub use reply::{Choice, Progress, Reply};
