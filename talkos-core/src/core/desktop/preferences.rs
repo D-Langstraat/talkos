@@ -1039,6 +1039,30 @@ pub fn from_model(target: &str) -> Option<Ask> {
     Some(Ask { setting: name, to })
 }
 
+/// How to ask for this change, when that would be understood.
+pub fn in_words(ask: &Ask) -> Option<String> {
+    let setting = SETTINGS.iter().find(|s| s.name == ask.setting)?;
+    let way = |said: &&str| {
+        Some(match (&ask.to, &setting.kind) {
+            (To::On, _) => format!("turn {said} on"),
+            (To::Off, _) => format!("turn {said} off"),
+            (To::More, Kind::Speed) => format!("make the {said} faster"),
+            (To::Less, Kind::Speed) => format!("make the {said} slower"),
+            (To::More, _) => format!("make the {said} bigger"),
+            (To::Less, _) => format!("make the {said} smaller"),
+            (To::Exactly(to), Kind::Minutes) => format!("set {said} to {to} minutes"),
+            (To::Exactly(to), Kind::Percent(..)) => format!("set {said} to {to}%"),
+            (To::Exactly(to), _) => format!("set {said} to {to}"),
+            (To::Flip | To::Usual, _) => return None,
+        })
+    };
+    let understood = |way: &String| {
+        let words: Vec<String> = way.split(' ').map(str::to_string).collect();
+        understand(&words).as_ref() == Some(ask)
+    };
+    setting.said.iter().filter_map(way).find(understood)
+}
+
 /// The names a model may use.
 pub fn names() -> String {
     let names: Vec<&str> = SETTINGS.iter().map(|s| s.name).collect();
@@ -1752,6 +1776,25 @@ mod tests {
             std::fs::write(&file, &page).unwrap();
         }
         assert_eq!(std::fs::read_to_string(file).unwrap(), page);
+    }
+
+    #[test]
+    fn a_change_can_be_put_in_words() {
+        let words = |setting: &str, to: To| {
+            in_words(&Ask {
+                setting: setting.into(),
+                to,
+            })
+        };
+        let said = words("text size", To::Less).unwrap();
+        assert_eq!(said, "make the text size smaller");
+        assert!(words("night light", To::Off).is_some());
+        let without: Vec<&str> = SETTINGS
+            .iter()
+            .filter(|s| matches!(s.kind, Kind::Switch(..)) && words(s.name, To::On).is_none())
+            .map(|s| s.name)
+            .collect();
+        assert!(without.is_empty(), "{without:?}");
     }
 
     #[test]

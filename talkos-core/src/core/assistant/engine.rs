@@ -4752,6 +4752,23 @@ impl Assistant {
         progress(Progress::Doing("Working out what you mean".into()));
         let (intent, clean) = self.ask_for_an_action(text)?;
         let clean = clean.filter(|clean| !clean.eq_ignore_ascii_case(text) && self.knows(clean));
+        let changes = |request: &str| {
+            matches!(
+                exactly(request),
+                Some(Intent::System(_) | Intent::Change(_) | Intent::Power(_))
+            )
+        };
+        let request = clean
+            .clone()
+            .or_else(|| intent.as_ref().and_then(Intent::in_words))
+            .filter(|request| changes(request));
+        if let Some(request) = request.filter(|r| !self.lies_near(text, r)) {
+            self.offered = Some((text.to_string(), request.clone()));
+            return Some(
+                Reply::ask_back(format!("Did you mean \"{request}\"?"))
+                    .choice("Yes, do that", request),
+            );
+        }
         if let Some(clean) = clean {
             let reply = self.as_mended(session, &clean, progress);
             self.note_what_it_meant(text, &clean, &reply);

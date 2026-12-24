@@ -310,6 +310,7 @@ impl Intent {
                 _ => return None,
             },
             Intent::Power(PowerAction::Lock) => "lock the screen".into(),
+            Intent::Change(ask) => preferences::in_words(ask)?,
             _ => return None,
         })
     }

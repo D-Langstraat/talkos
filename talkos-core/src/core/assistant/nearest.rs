@@ -140,6 +140,8 @@ const REQUESTS: &[&str] = &[
 const CLOSE: f32 = 0.54;
 /// From here on, a question is about something this computer can look up.
 const ABOUT_HERE: f32 = 0.65;
+/// Below this, a model that wants to change something asks first.
+const NEAR_ENOUGH: f32 = 0.6;
 const SHOWN: usize = 12;
 const LONGEST: usize = 45;
 
@@ -404,6 +406,23 @@ impl Assistant {
             request.replace_range(at, &word);
         }
         Some((request, guessed))
+    }
+
+    /// Whether what a model made of it still lies near what was said. Without
+    /// a way to tell, the model is believed.
+    pub(super) fn lies_near(&mut self, text: &str, request: &str) -> bool {
+        let both = [text.to_string(), request.to_string()];
+        if self.read_meanings(&both).is_none() {
+            return true;
+        }
+        let known = |text: &String| self.meanings.0.get(text);
+        let near = match (known(&both[0]), known(&both[1])) {
+            (Some(a), Some(b)) => likeness(a, b) >= NEAR_ENOUGH,
+            _ => true,
+        };
+        // What they said isn't kept.
+        self.meanings.0.remove(text);
+        near
     }
 
     fn read_meanings(&mut self, texts: &[String]) -> Option<()> {
