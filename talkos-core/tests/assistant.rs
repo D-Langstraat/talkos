@@ -428,6 +428,7 @@ fn start(
         },
         schedules: Schedules::at(home.join("schedules.json")),
         always: Always::at(home.join("always.json")),
+        episodes_from: "http://127.0.0.1:9".into(),
         // Nothing listens there, as without a network.
         models_from: Places {
             site: "http://127.0.0.1:9".into(),

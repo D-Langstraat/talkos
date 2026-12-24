@@ -27,6 +27,7 @@ use super::claims;
 use super::cloud_voice::{self, KeyFor};
 use super::copying;
 use super::diagnose::{self, Diagnosis};
+use super::episodes;
 use super::everyday;
 use super::explain::{self, Evidence};
 use super::gate::{CloudModel, Gate, Personal, ALOUD};
@@ -137,6 +138,8 @@ pub struct Parts {
     pub always: Always,
     /// Where models come from.
     pub models_from: Places,
+    /// Where lists of episodes come from.
+    pub episodes_from: String,
     pub gate: Gate,
     /// Makes the way to the cloud model from the settings and the key.
     pub cloud_from: Box<CloudFrom>,
@@ -164,6 +167,8 @@ pub struct Session {
     pub(super) just_planned: Option<u32>,
     /// What "explain 2" refers to.
     pub(super) results: Vec<Evidence>,
+    /// Lists of episodes from a private chat, which are never written down.
+    pub(super) episodes: std::collections::BTreeMap<String, episodes::ShowList>,
 }
 
 impl Session {
@@ -211,6 +216,10 @@ pub(super) enum Pending {
     PaperIn(NewPaper, PathBuf),
     /// Look for music and films on this drive as well, and then play.
     LookThere(Vec<PathBuf>, Box<playing::Play>),
+    /// Get the episodes of these shows from the internet, and then play.
+    GetEpisodes(Vec<String>, Box<playing::Play>),
+    /// Which number has this title, in the show with this name?
+    WhichNumber(String, Box<playing::Play>),
     /// Do this first, and then play.
     PlayAfter(Plan, Box<playing::Play>),
     /// Something for later, with one thing left to ask.
@@ -977,6 +986,14 @@ impl Assistant {
                         return self.town(session, text, ask);
                     }
                 }
+                None if matches!(pending, Pending::WhichNumber(..))
+                    && episodes::number_in(text).is_some() =>
+                {
+                    let number = episodes::number_in(text);
+                    if let (Pending::WhichNumber(group, play), Some(number)) = (pending, number) {
+                        return self.it_is_number(session, &group, *play, number, progress);
+                    }
+                }
                 None if matches!(pending, Pending::Meant(_)) && !is_a_way_out(text) => {
                     let picked = pick(text, &session.choices);
                     let whole = match meant::correction(text) {
@@ -1522,6 +1539,10 @@ impl Assistant {
             if let Pending::SelfChange(proposal) = &pending {
                 proposal.discard();
             }
+            // Without the list, the number will do.
+            if let Pending::GetEpisodes(groups, play) = pending {
+                return self.which_number(session, &groups, *play, "Okay, nothing was sent.");
+            }
             return Reply::say(voice::left_alone());
         }
         match pending {
@@ -1538,6 +1559,13 @@ impl Assistant {
             }
             Pending::LookThere(places, play) => {
                 self.look_there_and_play(session, &places, *play, progress)
+            }
+            Pending::GetEpisodes(groups, play) => {
+                self.get_episodes(session, &groups, *play, progress)
+            }
+            Pending::WhichNumber(group, play) => {
+                session.pending = Some(Pending::WhichNumber(group, play));
+                Reply::ask_back("Which number is it?")
             }
             Pending::PlayAfter(plan, play) => {
                 let reply = self.run_plan(session, &plan, progress);
@@ -4221,7 +4249,7 @@ impl Assistant {
         if self.learned.is_empty() {
             return Reply::say("Only what we've said in our chats. Tell me something about you and I'll remember it.");
         }
-        let ways = self.learned.ways().len();
+        let ways = self.learned.ways().len() + self.titles_they_gave().len();
         let mut lines = self.learned.list();
         if ways > 0 {
             lines.push(match ways {

@@ -71,7 +71,8 @@ pub const STORES: &[Store] = &[
     },
     Store {
         name: "media.json",
-        holds: "where your music and films are, and which episode you saw last",
+        holds: "where your music and films are, which episode you saw last, and which title has \
+                which number",
         part: Part::Chats,
     },
     Store {

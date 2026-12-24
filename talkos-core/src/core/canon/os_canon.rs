@@ -872,9 +872,11 @@ impl OsCanon {
             "how do you find my music and films",
             "I read what the files and folders in your home folder are called, and \
              the title inside a song or film when its name has none. A stick, a \
-             drive or a shared folder is only looked at after your yes. Which \
-             episode you saw last stays on this computer, a private chat keeps not \
-             even that, and nothing about it is sent anywhere.",
+             drive or a shared folder is only looked at after your yes. When the \
+             files of a show only have numbers, I can get its titles from TVmaze, \
+             also only after a yes, and the name of the show is all that is sent. \
+             The list and which episode you saw last stay on this computer, and a \
+             private chat keeps not even that.",
             "music film films movie movies show shows episode song songs play watch \
              find look media videos album private",
             &[
@@ -938,7 +940,7 @@ impl OsCanon {
             "what leaves this computer",
             "{leaves} There is no account, no tracking and no telemetry. I go online by \
              myself only for what you ask: the weather, which sends the name of the \
-             place, and getting a model. A web search opens in your own browser.",
+             place, the titles of a show, which sends its name, and getting a model. A web search opens in your own browser.",
             "send sends sent leave leaves internet online upload share private privacy \
              spy spying track tracking telemetry company companies sell server servers \
              secure secret offline anthropic google microsoft openai advertising ads \

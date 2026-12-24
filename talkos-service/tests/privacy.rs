@@ -20,6 +20,10 @@ const MAY_CONNECT: &[(&str, &str)] = &[
         "the model and the program that runs it, after a yes",
     ),
     (
+        "talkos-core/src/core/assistant/episodes.rs",
+        "the episodes of a show, after a yes",
+    ),
+    (
         "talkos-core/src/core/skills/builtin/system_weather.rs",
         "the weather, when asked for it",
     ),

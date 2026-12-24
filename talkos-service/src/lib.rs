@@ -86,6 +86,7 @@ pub fn assistant() -> Result<Assistant, String> {
         drives: Box::new(playing::connected_places),
         schedules: Schedules::at(stores::at("schedules.json")),
         always: Always::at(stores::at("always.json")),
+        episodes_from: talkos_core::core::assistant::episodes::SITE.to_string(),
         models_from: Places::usual(&paths::home_dir(), &settings.local),
         gate: Gate::default(),
         cloud_from: Box::new(cloud_from),

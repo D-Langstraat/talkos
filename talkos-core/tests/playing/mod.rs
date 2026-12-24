@@ -262,3 +262,147 @@ fn a_game_is_opened_and_talk_stays_talk() {
     }
     assert_eq!(setup.say("what can you play?").text, "There are 2 songs.");
 }
+
+/// Files that only have numbers, as many do.
+const NUMBERED: &[&str] = &[
+    "Videos/Harbor Lights/Season 2/Harbor.Lights.S02E01.720p.mkv",
+    "Videos/Harbor Lights/Season 2/Harbor.Lights.S02E02.720p.mkv",
+    "Videos/Harbor Lights/Season 2/Harbor.Lights.S02E03.720p.mkv",
+];
+
+/// A pretend TVmaze that knows two shows of that name.
+fn the_list(answers: bool) -> talkos_core::testing::FakeServer {
+    talkos_core::testing::FakeServer::with(move |_, asked| {
+        if !answers {
+            return (503, String::new());
+        }
+        let body = if asked.line.contains("/search/shows") {
+            r#"[{"score":1.2,"show":{"id":8,"name":"Harbor Lights"}},
+                {"score":1.1,"show":{"id":9,"name":"Harbor Lights"}},
+                {"score":0.4,"show":{"id":10,"name":"Harbor Nights"}}]"#
+        } else if asked.line.contains("/shows/8/") {
+            r#"[{"season":1,"number":1,"name":"Another Harbor"}]"#
+        } else {
+            r#"[{"season":1,"number":1,"name":"Low Water"},
+                {"season":2,"number":1,"name":"The Lost Kite"},
+                {"season":2,"number":2,"name":"Who's Got the Oars?"},
+                {"season":2,"number":null,"name":"Behind the Scenes"},
+                {"season":2,"number":3,"name":"Fog"},
+                {"season":3,"number":1,"name":"Anchors Away"}]"#
+        };
+        (200, body.to_string())
+    })
+}
+
+#[test]
+fn titles_come_from_a_list_after_one_yes() {
+    let server = the_list(true);
+    let mut setup = with_media(NUMBERED);
+    setup.assistant.episodes_come_from(&server.url());
+    let reply = setup.say("play whos got the oars");
+    assert!(
+        reply.asks
+            && reply.text.contains("3 episodes of Harbor Lights are here")
+            && reply.text.contains("TVmaze")
+            && reply.text.contains("name of the show"),
+        "{}",
+        reply.text
+    );
+    assert!(server.requests().is_empty());
+    let reply = setup.say("yes");
+    assert!(
+        reply.text.contains("episode 2: Who's Got the Oars"),
+        "{}",
+        reply.text
+    );
+    assert!(started(&setup).last().unwrap().contains("S02E02"));
+    // Nothing but the name went out, and what was asked for didn't.
+    let sent = server.requests();
+    assert_eq!(sent.len(), 3);
+    assert!(sent.iter().all(|r| !r.line.to_lowercase().contains("oars")));
+    assert!(sent[0].line.contains("q=Harbor+Lights") || sent[0].line.contains("q=Harbor%20Lights"));
+    // From now on without the internet, also after a restart.
+    setup.restart();
+    setup.assistant.patience = Duration::from_millis(50);
+    let reply = setup.say("play the lost kite");
+    assert!(reply.ok && !reply.asks, "{}", reply.text);
+    assert!(started(&setup).last().unwrap().contains("S02E01"));
+    assert_eq!(server.requests().len(), 3);
+    // In the list, and not among the files.
+    let reply = setup.say("play anchors away");
+    assert_eq!(
+        reply.text,
+        "That's season 3 episode 1 of Harbor Lights, and I don't see that one here."
+    );
+}
+
+#[test]
+fn without_the_list_a_number_is_learned() {
+    let mut setup = with_media(NUMBERED);
+    assert!(setup.say("play whos got the oars").asks);
+    let reply = setup.say("no");
+    assert!(
+        reply.asks && reply.text.contains("Which number is it?"),
+        "{}",
+        reply.text
+    );
+    let reply = setup.say("episode 9");
+    assert!(reply.text.contains("no number 9"), "{}", reply.text);
+    let reply = setup.say("2");
+    assert!(
+        reply.text.contains("season 2, episode 2") && reply.text.contains("I know"),
+        "{}",
+        reply.text
+    );
+    setup.say("play whos got the oars");
+    assert_eq!(
+        started(&setup)
+            .iter()
+            .filter(|c| c.contains("S02E02"))
+            .count(),
+        2
+    );
+    let ways = setup.say("show me how I say things");
+    assert!(
+        ways.details.unwrap_or_default().contains("the oars"),
+        "{}",
+        ways.text
+    );
+    // It was the wrong one after all.
+    let reply = setup.say("that's not whos got the oars");
+    assert!(reply.asks, "{}", reply.text);
+    setup.say("3");
+    setup.say("play whos got the oars");
+    assert!(started(&setup).last().unwrap().contains("S02E03"));
+    setup.say("forget how I say things");
+    assert!(setup.say("play whos got the oars").asks);
+}
+
+#[test]
+fn no_internet_still_plays_by_number() {
+    let mut setup = with_media(NUMBERED);
+    setup.say("play whos got the oars");
+    let reply = setup.say("yes");
+    assert!(
+        reply.text.contains("can't reach TVmaze") && reply.text.contains("Which number is it?"),
+        "{}",
+        reply.text
+    );
+    assert!(setup.say("the 2nd").text.contains("episode 2"));
+    // An answer that is another request is one.
+    setup.say("play fog on the water");
+    setup.say("no");
+    assert!(setup.say("what's 2 + 2").text.contains('4'));
+}
+
+#[test]
+fn a_private_chat_keeps_no_list() {
+    let server = the_list(true);
+    let mut setup = with_media(NUMBERED);
+    setup.assistant.episodes_come_from(&server.url());
+    setup.say("private chat");
+    setup.say("play whos got the oars");
+    let reply = setup.say("yes");
+    assert!(reply.text.contains("Who's Got the Oars"), "{}", reply.text);
+    assert!(!setup.home.join("../data/media.json").exists());
+}

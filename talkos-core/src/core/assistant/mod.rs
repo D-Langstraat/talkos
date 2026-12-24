@@ -18,6 +18,7 @@ mod diagnose;
 mod dock;
 mod elsewhere;
 pub mod engine;
+pub mod episodes;
 pub mod everyday;
 pub mod explain;
 pub mod facts;

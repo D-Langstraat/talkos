@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::engine::{ask_permission, Assistant, OnProgress, Pending, Session};
+use super::episodes::{self, Paired, ShowList, SOURCE};
 use super::everyday;
 use super::reply::Reply;
 use super::Progress;
@@ -53,6 +54,8 @@ pub enum Wish {
     NotIn(String),
     /// "What can you play?"
     WhatIsThere,
+    /// "That's not the one with the kite."
+    NotThat(String),
 }
 
 /// Where to look besides the home folder, and how far someone got.
@@ -65,6 +68,12 @@ struct Kept {
     seen: BTreeMap<String, PathBuf>,
     #[serde(default)]
     last_show: String,
+    /// The episodes of shows whose files only have numbers.
+    #[serde(default)]
+    lists: BTreeMap<String, ShowList>,
+    /// Titles that someone gave a number for.
+    #[serde(default)]
+    paired: Vec<Paired>,
 }
 
 #[derive(Debug, Clone)]
@@ -108,6 +117,8 @@ const SURE: &[&str] = &[
     "start playing ",
     "put on some ",
 ];
+/// So many shows are asked about at once, and not more.
+const MOST_SHOWS: usize = 3;
 const UNSURE: &[&str] = &[
     "watch ",
     "i want to see the ",
@@ -189,6 +200,12 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     }
     if let Some(wish) = about_places(text, &low) {
         return Some(wish);
+    }
+    let not = ["that's not ", "thats not ", "that isn't ", "this isn't "]
+        .iter()
+        .find(|start| low.starts_with(**start));
+    if let Some(start) = not {
+        return Some(Wish::NotThat(text[start.len()..].trim().to_string()));
     }
     let (sure, start) = (SURE.iter().map(|s| (true, s)))
         .chain(UNSURE.iter().map(|s| (false, s)))
@@ -479,6 +496,7 @@ impl Assistant {
         match wish {
             Wish::Play(play) => self.play(session, play, progress),
             Wish::WhatIsThere => self.what_is_there(progress),
+            Wish::NotThat(said) => self.not_that_one(session, &said),
             Wish::TheyAreIn(place) => match self.media_place(&place) {
                 Some(folder) => self.look_there_too(&folder, progress),
                 None => Reply::sorry(format!(
@@ -642,7 +660,22 @@ impl Assistant {
             }
             play.name = kept.last_show.clone();
         }
-        let (items, away) = self.media();
+        let (mut items, away) = self.media();
+        for (group, list) in kept.lists.iter().chain(&session.episodes) {
+            for item in items.iter_mut().filter(|i| i.group == *group) {
+                let title = item.number.and_then(|n| list.title_of(item.season, n));
+                if let Some(title) = title.filter(|_| item.title.is_empty()) {
+                    item.title = title.to_string();
+                }
+            }
+        }
+        // Someone said before which one this is.
+        let name = media::plain(&play.name);
+        if let Some(pair) = kept.paired.iter().find(|p| media::plain(&p.said) == name) {
+            if let Some(item) = items.iter().find(|i| pair.is(i)) {
+                return self.start_playing(session, vec![item.clone()], &play);
+            }
+        }
         let mut wanted = Wanted::read(&play.name);
         (wanted.kind, wanted.whole) = (play.kind, play.whole);
         // "Episode 7" of what was on before.
@@ -727,9 +760,9 @@ impl Assistant {
         if let Some(reply) = self.a_share_to_connect(session, &play) {
             return reply;
         }
-        let mut reply = Reply::sorry(format!("I don't see \"{name}\" in your music and films."));
+        let mut lead = format!("I don't see \"{name}\" in your music and films.");
         if !away.is_empty() {
-            reply.text.push_str(&format!(
+            lead.push_str(&format!(
                 " I can't reach {} right now.",
                 everyday::together(away)
             ));
@@ -739,29 +772,280 @@ impl Assistant {
         for item in items.iter().filter(|i| i.number.is_some()) {
             shows.entry(&item.group).or_default().push(item);
         }
-        let numbered: Vec<&Vec<&Item>> = shows
-            .values()
-            .filter(|all| all.iter().all(|i| i.title.is_empty()))
-            .collect();
-        if let Some(all) = numbered.first() {
-            let what = if all[0].kind == Kind::Video {
-                "episodes"
-            } else {
-                "songs"
-            };
-            reply.text.push_str(&format!(
-                " {} of {} are here, but their files only have numbers. Which number is it?",
-                match all.len() {
-                    1 => "One".to_string(),
-                    n => format!("{n} {what}"),
-                },
-                all[0].of
+        let kept = self.parts.shelf.read();
+        let known = |group: &str| kept.lists.get(group).or(session.episodes.get(group));
+        // The list has it, and the files don't.
+        let elsewhere = shows.keys().find_map(|group| {
+            let list = known(group)?;
+            Some((list.show.clone(), list.named(name)?.clone()))
+        });
+        if let Some((show, listed)) = elsewhere {
+            return Reply::sorry(format!(
+                "That's season {} episode {} of {show}, and I don't see that one here.",
+                listed.season, listed.number
             ));
-            for item in all.iter().take(4) {
-                reply = reply.choice(capital(&item.in_words()), say_for(item));
+        }
+        let numbered: Vec<String> = shows
+            .iter()
+            .filter(|(_, all)| all.iter().all(|i| i.title.is_empty()))
+            .map(|(group, _)| group.to_string())
+            .collect();
+        let video = |group: &&String| shows[group.as_str()][0].kind == Kind::Video;
+        let to_get: Vec<String> = numbered
+            .iter()
+            .filter(video)
+            .filter(|group| !group.is_empty() && known(group).is_none())
+            .take(MOST_SHOWS)
+            .cloned()
+            .collect();
+        if !to_get.is_empty() {
+            let names: Vec<String> = to_get
+                .iter()
+                .map(|group| shows[group.as_str()][0].of.clone())
+                .collect();
+            let here = match to_get.as_slice() {
+                [one] => format!(
+                    "{} of {} {} here",
+                    capital(&count(shows[one.as_str()].len(), "episode")),
+                    names[0],
+                    if shows[one.as_str()].len() == 1 {
+                        "is"
+                    } else {
+                        "are"
+                    }
+                ),
+                _ => format!("Episodes of {} are here", everyday::together(&names)),
+            };
+            let text = format!(
+                "{lead} {here}, but their files only have numbers. Should I get the titles from \
+                 {SOURCE}? It only gets to see the name of the show. The list stays on this \
+                 computer, and next time I know."
+            );
+            session.pending = Some(Pending::GetEpisodes(to_get, Box::new(play)));
+            return Reply::ask(text, "yes");
+        }
+        if !numbered.is_empty() {
+            return self.which_number(session, &numbered, play, &lead);
+        }
+        Reply::sorry(lead)
+    }
+
+    /// Nobody here knows the titles, so the person has to.
+    pub(super) fn which_number(
+        &mut self,
+        session: &mut Session,
+        groups: &[String],
+        play: Play,
+        lead: &str,
+    ) -> Reply {
+        let (items, _) = self.media();
+        let mut all: Vec<&Item> = items.iter().filter(|i| groups.contains(&i.group)).collect();
+        // The one that was on last is the likeliest.
+        let last = self.parts.shelf.read().last_show;
+        let show = all
+            .iter()
+            .find(|i| i.of == last)
+            .or(all.first())
+            .map(|i| i.group.clone());
+        all.retain(|i| Some(&i.group) == show.as_ref());
+        let Some(first) = all.first() else {
+            return Reply::sorry(lead.to_string());
+        };
+        let what = if first.kind == Kind::Video {
+            "episode"
+        } else {
+            "song"
+        };
+        let text = format!(
+            "{lead} {} of {} {} here, by number. Which number is it? Say it once, and I know \"{}\" \
+             from then on.",
+            capital(&count(all.len(), what)),
+            first.of,
+            if all.len() == 1 { "is" } else { "are" },
+            play.name
+        );
+        session.pending = Some(Pending::WhichNumber(first.group.clone(), Box::new(play)));
+        Reply::ask_back(text)
+    }
+
+    /// The number that someone gave for a title.
+    pub(super) fn it_is_number(
+        &mut self,
+        session: &mut Session,
+        group: &str,
+        play: Play,
+        (season, number): (Option<u32>, u32),
+        progress: OnProgress,
+    ) -> Reply {
+        progress(Progress::Doing("Looking for it".into()));
+        let (items, _) = self.media();
+        let fitting: Vec<&Item> = items
+            .iter()
+            .filter(|i| i.group == group && i.number == Some(number))
+            .filter(|i| season.is_none() || i.season == season)
+            .collect();
+        let item = match fitting.as_slice() {
+            [] => {
+                session.pending = Some(Pending::WhichNumber(group.to_string(), Box::new(play)));
+                return Reply::ask_back(format!(
+                    "There's no number {number} here. Which one is it?"
+                ));
+            }
+            [one] => (*one).clone(),
+            several => {
+                let seasons: Vec<String> = several
+                    .iter()
+                    .filter_map(|i| i.season)
+                    .map(|s| s.to_string())
+                    .collect();
+                session.pending = Some(Pending::WhichNumber(group.to_string(), Box::new(play)));
+                return Reply::ask_back(format!(
+                    "Of which season, {}? Say it like \"season {} episode {number}\".",
+                    everyday::together(&seasons),
+                    seasons.first().map_or("1", String::as_str)
+                ));
+            }
+        };
+        let mut reply = self.start_playing(session, vec![item.clone()], &play);
+        if reply.ok && !reply.asks && !self.is_private() {
+            let mut kept = self.parts.shelf.read();
+            kept.paired
+                .retain(|p| media::plain(&p.said) != media::plain(&play.name));
+            kept.paired.push(Paired {
+                said: play.name.clone(),
+                group: item.group.clone(),
+                show: item.of.clone(),
+                season: item.season,
+                number,
+            });
+            if self.parts.shelf.save(&kept).is_ok() {
+                reply.text.push_str(&format!(
+                    " I know \"{}\" now. If this isn't it, say \"that's not {}\".",
+                    play.name, play.name
+                ));
             }
         }
         reply
+    }
+
+    pub(super) fn get_episodes(
+        &mut self,
+        session: &mut Session,
+        groups: &[String],
+        play: Play,
+        progress: OnProgress,
+    ) -> Reply {
+        progress(Progress::Doing("Getting the titles".into()));
+        let (items, _) = self.media();
+        let mut got = BTreeMap::new();
+        let mut otherwise = false;
+        let mut trouble = None;
+        let mut unknown = Vec::new();
+        for group in groups {
+            let here: Vec<&Item> = items.iter().filter(|i| i.group == *group).collect();
+            let Some(first) = here.first() else { continue };
+            match episodes::fetch(&self.parts.episodes_from, &first.of, &here) {
+                Ok(Some(list)) => {
+                    otherwise |= list.counts_otherwise(&here);
+                    got.insert(group.clone(), list);
+                }
+                Ok(None) => unknown.push(first.of.clone()),
+                Err(e) => trouble = Some(e),
+            }
+        }
+        if let Some(e) = &trouble {
+            self.log("WARN", &format!("no list of episodes: {e}"));
+        }
+        if got.is_empty() {
+            let lead = match trouble {
+                Some(_) => format!("I can't reach {SOURCE} right now."),
+                None => format!("{SOURCE} doesn't know {}.", everyday::together(&unknown)),
+            };
+            return self.which_number(session, groups, play, &lead);
+        }
+        if self.is_private() {
+            session.episodes.extend(got.clone());
+        } else {
+            let mut kept = self.parts.shelf.read();
+            // The list knows better than a number that was only guessed.
+            kept.paired.retain(|pair| {
+                let listed = got.get(&pair.group).and_then(|list| list.named(&pair.said));
+                listed.is_none()
+            });
+            kept.lists.extend(got.clone());
+            if let Err(e) = self.parts.shelf.save(&kept) {
+                self.log("WARN", &format!("episodes not kept: {e}"));
+                session.episodes.extend(got.clone());
+            }
+        }
+        let named = got.values().any(|list| list.named(&play.name).is_some());
+        if !named {
+            let shows: Vec<String> = got.values().map(|list| list.show.clone()).collect();
+            let lead = format!(
+                "I have the titles from {SOURCE} now, and no episode of {} is called \"{}\".",
+                everyday::together(&shows),
+                play.name
+            );
+            return self.which_number(session, groups, play, &lead);
+        }
+        let mut reply = self.play(session, play, progress);
+        if reply.ok && !reply.asks {
+            reply
+                .text
+                .push_str(&format!(" The titles are from {SOURCE}."));
+            if otherwise {
+                reply.text.push_str(
+                    " Your files may be counted another way. If this is the wrong one, tell me the \
+                     right number.",
+                );
+            }
+        }
+        reply
+    }
+
+    /// Another place for lists of episodes, for tests.
+    pub fn episodes_come_from(&mut self, site: &str) {
+        self.parts.episodes_from = site.to_string();
+    }
+
+    pub(super) fn titles_they_gave(&self) -> Vec<String> {
+        let kept = self.parts.shelf.read();
+        kept.paired.iter().map(Paired::describe).collect()
+    }
+
+    pub(super) fn forget_titles_they_gave(&self) {
+        let mut kept = self.parts.shelf.read();
+        if kept.paired.is_empty() {
+            return;
+        }
+        kept.paired.clear();
+        if let Err(e) = self.parts.shelf.save(&kept) {
+            self.log("WARN", &format!("titles not forgotten: {e}"));
+        }
+    }
+
+    /// "That's not the one with the kite."
+    pub(super) fn not_that_one(&mut self, session: &mut Session, said: &str) -> Reply {
+        let mut kept = self.parts.shelf.read();
+        let name = media::plain(said);
+        let Some(at) = kept
+            .paired
+            .iter()
+            .position(|p| media::plain(&p.said) == name)
+        else {
+            return Reply::missed(format!("I have no number for \"{said}\"."));
+        };
+        let pair = kept.paired.remove(at);
+        if let Err(e) = self.parts.shelf.save(&kept) {
+            return Reply::sorry(format!("I couldn't save that: {e}."));
+        }
+        let play = Play {
+            name: pair.said.clone(),
+            sure: true,
+            ..Play::default()
+        };
+        session.pending = Some(Pending::WhichNumber(pair.group, Box::new(play)));
+        Reply::ask_back("Okay, forgotten. Which number is it?")
     }
 
     /// The folder that a virtual machine shares with the computer around it

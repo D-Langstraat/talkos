@@ -533,7 +533,8 @@ impl Assistant {
     pub(super) fn about_their_ways(&mut self, text: &str) -> Option<Reply> {
         let forgets = about_ways(text)?;
         if !forgets {
-            let ways = self.learned.ways();
+            let mut ways = self.learned.ways();
+            ways.extend(self.titles_they_gave());
             if ways.is_empty() {
                 return Some(Reply::say(
                     "I haven't picked up any of your own ways to say things yet.",
@@ -545,6 +546,7 @@ impl Assistant {
                     .choice("Forget these", FORGET_WAYS),
             );
         }
+        self.forget_titles_they_gave();
         Some(match self.learned.forget_ways(&self.parts.memory) {
             Ok(_) => Reply::say("Forgotten. I'll start over with how you say things."),
             Err(e) => Reply::sorry(format!("I couldn't forget that: {e}.")),
