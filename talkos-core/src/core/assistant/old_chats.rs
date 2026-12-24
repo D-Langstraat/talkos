@@ -372,7 +372,7 @@ impl Assistant {
             return Reply::say(match all.known {
                 0 => t!("old_chats.there_are_no_chats_in_there").to_string(),
                 1 => t!("old_chats.i_know_that_one_already").to_string(),
-                n => t!("old_chats.i_know_all_of_those_already", n = n),
+                n => t!("old_chats.i_know_all_of_those_already", count = n),
             });
         }
         progress(Progress::Doing(
@@ -381,15 +381,13 @@ impl Assistant {
         if let Err(e) = self.search.index_chats(&self.parts.memory) {
             self.log("WARN", &format!("chat index update failed: {e:?}"));
         }
-        let chats = if all.new == 1 { "chat" } else { "chats" };
         let known = match all.known {
             0 => String::new(),
-            n => t!("old_chats.i_had_more_already", n = n),
+            n => t!("old_chats.i_had_more_already", count = n),
         };
         Reply::say(t!(
             "old_chats.ive_read_old_and_they_stay",
-            new = all.new,
-            chats = chats,
+            count = all.new,
             known = known
         ))
         .choice(t!("old_chats.forget_them_again"), "forget my old chats")
@@ -436,7 +434,7 @@ impl Assistant {
         Reply::say(match gone.len() {
             0 => t!("old_chats.i_dont_have_any_old_chats").to_string(),
             1 => t!("old_chats.gone_that_one_chat_and_nothing").to_string(),
-            n => t!("old_chats.gone_all_of_them_and_nothing", n = n),
+            n => t!("old_chats.gone_all_of_them_and_nothing", count = n),
         })
     }
 }

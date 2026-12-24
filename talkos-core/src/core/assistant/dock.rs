@@ -297,13 +297,13 @@ impl Assistant {
             return Reply::sorry(t!("dock.that_didnt_change")).details(outcome.stderr);
         }
         let which = done.join(" and ");
-        let are = if done.len() == 1 { "is" } else { "are" };
+        let count = done.len();
         let says = match on {
-            true => t!("dock.on_the_dock_now", which = which, are = are),
+            true => t!("dock.on_the_dock_now", which = which, count = count),
             false => t!(
                 "dock.off_the_dock_whats_running_still",
                 which = which,
-                are = are
+                count = count
             ),
         };
         self.remember_change(&says, "the dock".into(), Vec::new(), vec![set(&before)])

@@ -5,6 +5,7 @@
 //! or gets wrong, is as it was made, so a broken file still gives a window
 //! that can be read.
 
+use crate::core::lang;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -128,8 +129,7 @@ pub struct Theme {
     /// For commands and what they print.
     pub code_font: String,
     pub colors: Colors,
-    /// Other words for a piece of the window, by its usual ones. Empty takes it
-    /// away.
+    /// Other words for a piece of the window, by its name. Empty takes it away.
     pub words: BTreeMap<String, String>,
 }
 
@@ -207,7 +207,13 @@ impl Theme {
 
     /// What a piece of the window says, by its usual words.
     pub fn word<'a>(&'a self, usual: &'a str) -> &'a str {
-        self.words.get(usual).map_or(usual, String::as_str)
+        let piece = WORDS.iter().find(|w| w.usual() == usual);
+        piece.map_or(usual, |piece| self.says(piece))
+    }
+
+    pub fn says(&self, piece: &Shown) -> &str {
+        let own = self.words.get(piece.id);
+        own.map_or_else(|| piece.usual(), String::as_str)
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -242,154 +248,109 @@ impl Theme {
 /// Words in the window that a person can change.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Shown {
-    pub usual: &'static str,
-    /// Said about it: "The hint in the box says ... now."
-    pub name: &'static str,
-    /// What people call it, without its words.
-    pub called: &'static [&'static str],
+    /// How the file with the look calls it.
+    pub id: &'static str,
+    /// Where the language file has its words. Empty for the greeting, which
+    /// has many.
+    words: &'static str,
     /// The window works without it.
     pub can_go: bool,
 }
 
-const fn shown(
-    usual: &'static str,
-    name: &'static str,
-    called: &'static [&'static str],
-    can_go: bool,
-) -> Shown {
-    Shown {
-        usual,
-        name,
-        called,
-        can_go,
+const fn shown(id: &'static str, words: &'static str, can_go: bool) -> Shown {
+    Shown { id, words, can_go }
+}
+
+impl Shown {
+    /// What it says as it was made.
+    pub fn usual(&self) -> &'static str {
+        match self.words {
+            "" => self.id,
+            words => lang::text(words),
+        }
+    }
+
+    /// Said about it: "The hint in the box says ... now."
+    pub fn name(&self) -> &'static str {
+        lang::text(&format!("in_the_window.{}.name", self.id))
+    }
+
+    /// What people call it, without its words.
+    pub fn called(&self) -> &'static [String] {
+        lang::list(&format!("in_the_window.{}.called", self.id))
+    }
+
+    /// Older files with a look have the English words in place of the name.
+    fn is(&self, name: &str) -> bool {
+        self.id == name || !self.words.is_empty() && lang::english(self.words) == name
     }
 }
 
 pub const WORDS: &[Shown] = &[
-    shown(
-        "Say what you want",
-        "The hint in the box",
-        &[
-            "hint",
-            "placeholder",
-            "box",
-            "input",
-            "prompt",
-            "input field",
-            "typing line",
-            "empty line",
-            "grey text",
-            "gray text",
-        ],
-        true,
-    ),
-    shown(
-        "Paco",
-        "The name over my answers",
-        &[
-            "paco label",
-            "name label",
-            "your label",
-            "paco's label",
-            "label paco",
-            "name over",
-        ],
-        true,
-    ),
-    shown(
-        "greeting",
-        "My greeting",
-        &[
-            "greeting",
-            "greet",
-            "welcome",
-            "you open",
-            "i open you",
-            "hello",
-        ],
-        false,
-    ),
-    shown(
-        "copy",
-        "The copy button",
-        &["copy button", "copy link"],
-        true,
-    ),
-    shown("Chats", "The chats button", &["chats button"], false),
-    shown(
-        "New chat",
-        "The button for a new chat",
-        &["new chat button"],
-        false,
-    ),
-    shown(
-        "What do you know about me?",
-        "That button",
-        &["about me button"],
-        false,
-    ),
-    shown("Look", "That heading", &["look heading"], false),
-    shown("Colors", "That label", &["colors label"], false),
-    shown("This window", "That heading", &["window heading"], false),
-    shown("Place", "That label", &["place label"], false),
-    shown("In front of other windows", "That label", &[], false),
-    shown(
-        "The conversation",
-        "That heading",
-        &["conversation heading"],
-        false,
-    ),
-    shown("Newest", "That label", &["newest label"], false),
-    shown(
-        "This computer",
-        "That heading",
-        &["computer heading"],
-        false,
-    ),
+    shown("hint", "window.say_what_you_want", true),
+    shown("paco", "menu.paco", true),
+    shown("greeting", "", false),
+    shown("copy", "window.copy", true),
+    shown("chats", "window_menu.chats", false),
+    shown("new_chat", "window_menu.new_chat", false),
+    shown("about_me", "window_menu.what_do_you_know_about_me", false),
+    shown("look", "menu.look", false),
+    shown("colors", "menu.colors", false),
+    shown("this_window", "menu.this_window", false),
+    shown("place", "menu.place", false),
+    shown("in_front", "menu.in_front_of_other_windows", false),
+    shown("conversation", "menu.the_conversation", false),
+    shown("newest", "menu.newest", false),
+    shown("this_computer", "menu.this_computer", false),
 ];
 
 /// These say what a switch really does, or where something goes. They stay
 /// true under every look, also one from someone else.
-pub const TRUE_WORDS: &[&str] = &[
-    "Private chat",
-    "End private chat",
-    "Your terminal",
-    "Paco can see it",
-    "Commands to keep",
-    "Typos in commands",
-    "Without asking first",
-    "Change files and settings",
-    "Delete, with a way back",
-    "What can't come back",
-    "Paco speaks out loud",
-    "Microphone",
-    "He thinks",
-    "He speaks",
-    "Reading",
-    "Inside your files",
-    "The window in front, when you ask",
-    "Show the commands behind it",
-    "Paco brings things up",
-    "Network, screen, users and the rest",
-    "More settings",
-    "Always",
-    "Just this time",
-    "Never",
-    "Ask first",
-    "Ask before changes",
-    "Just fix",
-    "On this computer",
-    "Here first",
-    "In the cloud",
-    "Volume of his voice",
-    "When I ask",
-    "What matters",
-    "Everything",
-    "Yes",
-    "No",
-    "Stop it (Esc)",
-    "delete",
+const TRUE_WORDS: &[&str] = &[
+    "window_menu.private_chat",
+    "window_menu.end_private_chat",
+    "menu.your_terminal",
+    "menu.paco_can_see_it",
+    "menu.commands_to_keep",
+    "menu.typos_in_commands",
+    "menu.without_asking_first",
+    "menu.change_files_and_settings",
+    "menu.delete_with_a_way_back",
+    "menu.what_cant_come_back",
+    "menu.paco_speaks_out_loud",
+    "menu.microphone",
+    "menu.he_thinks",
+    "menu.he_speaks",
+    "menu.reading",
+    "menu.inside_your_files",
+    "menu.the_window_in_front_when_you",
+    "menu.show_the_commands_behind_it",
+    "menu.paco_brings_things_up",
+    "menu.network_screen_users_and_the_rest",
+    "menu.more_settings",
+    "menu.always",
+    "menu.just_this_time",
+    "menu.never",
+    "menu.ask_first",
+    "menu.ask_before_changes",
+    "menu.just_fix",
+    "menu.on_this_computer",
+    "menu.here_first",
+    "menu.in_the_cloud",
+    "menu.volume_of_his_voice",
+    "menu.when_i_ask",
+    "menu.what_matters",
+    "menu.everything",
+    "reply.yes",
+    "reply.no",
+    "window.stop_it_esc",
+    "window.delete",
 ];
+
+/// [`TRUE_WORDS`] in the language that is spoken now.
+pub fn true_words() -> impl Iterator<Item = &'static str> {
+    TRUE_WORDS.iter().map(|key| lang::text(key))
+}
 
 /// One short line that shows what it holds, or nothing.
 pub fn fit_to_show(words: &str) -> Option<String> {
@@ -407,10 +368,10 @@ fn read_words(table: &toml::Table) -> BTreeMap<String, String> {
     let all = table.get("words").and_then(toml::Value::as_table);
     all.into_iter()
         .flatten()
-        .filter_map(|(usual, new)| {
-            let piece = WORDS.iter().find(|w| w.usual == usual)?;
+        .filter_map(|(name, new)| {
+            let piece = WORDS.iter().find(|w| w.is(name))?;
             let new = fit_to_show(new.as_str()?)?;
-            (piece.can_go || !new.is_empty()).then(|| (usual.clone(), new))
+            (piece.can_go || !new.is_empty()).then(|| (piece.id.to_string(), new))
         })
         .collect()
 }
@@ -522,7 +483,8 @@ mod tests {
         for usual in ["Chats", "Never", "Private chat", "Paco"] {
             assert_eq!(look.word(usual), usual);
         }
-        assert!(WORDS.iter().all(|w| !TRUE_WORDS.contains(&w.usual)));
+        assert!(WORDS.iter().all(|w| !TRUE_WORDS.contains(&w.words)));
+        assert!(WORDS.iter().all(|w| true_words().all(|t| t != w.usual())));
         let again = Theme::read(&toml::to_string_pretty(&look).unwrap());
         assert_eq!(again, look);
     }

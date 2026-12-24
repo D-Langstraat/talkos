@@ -408,8 +408,12 @@ impl Assistant {
         let mut reply = Reply::say(match all.len() {
             0 => t!("chats.we_havent_talked_yet").to_string(),
             1 => t!("chats.this_is_the_only_one").to_string(),
-            n if n > LISTED => t!("chats.we_have_chats_these_are_the", n = n, LISTED = LISTED),
-            n => t!("chats.we_have_chats_the_newest_first", n = n),
+            n if n > LISTED => t!(
+                "chats.we_have_chats_these_are_the",
+                count = n,
+                shown = LISTED
+            ),
+            n => t!("chats.we_have_chats_the_newest_first", count = n),
         });
         reply.chats = all.iter().take(LISTED).map(|c| self.line(c)).collect();
         reply
@@ -620,7 +624,7 @@ impl Assistant {
                 let line = self.line(one);
                 t!("chats.delete_from", title = line.title, when = line.when)
             }
-            many => t!("chats.delete_these_chats", many = many.len()),
+            many => t!("chats.delete_these_chats", count = many.len()),
         };
         let mut reply = Reply::ask(t!("chats.its_gone_for_good_also_from", what = what), "yes");
         let dont_ask = Choice::new(
@@ -630,12 +634,12 @@ impl Assistant {
         if !facts.is_empty() {
             reply.text.push_str(&t!(
                 "chats.i_also_learned_something_from_listed",
-                ids = if ids.len() == 1 { "it" } else { "them" }
+                count = ids.len()
             ));
             reply.choices = vec![
                 Choice::new(t!("chats.yes_and_keep_what_you_learned"), "yes"),
                 Choice::new(t!("chats.yes_and_forget_that_too"), "yes, everything"),
-                Choice::new("No", "no"),
+                Choice::new(t!("reply.no"), "no"),
             ];
             if ids.len() == 1 {
                 reply.choices.insert(2, dont_ask);
@@ -669,7 +673,7 @@ impl Assistant {
                 };
                 let gone = match doomed.ids.len() {
                     1 => t!("chats.gone").to_string(),
-                    n => t!("chats.gone_all", n = n),
+                    n => t!("chats.gone_all", count = n),
                 };
                 Reply::say(format!("{gone}{kept}")).choice(t!("chats.all_chats"), "show my chats")
             }

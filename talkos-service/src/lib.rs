@@ -59,6 +59,7 @@ pub fn assistant() -> Result<Assistant, String> {
     paths::create_private_dir(&paths::data_dir())
         .map_err(|e| format!("cannot use {}: {e}", paths::data_dir().display()))?;
     let settings = Settings::load()?;
+    talkos_core::core::lang::follow(&settings.language);
     let source = source_code();
     if let Some(folder) = &source {
         // The code index resolves paths against this. Set before any thread

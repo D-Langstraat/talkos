@@ -69,6 +69,7 @@ mod settings;
 pub mod setups;
 mod slips;
 pub mod speaking_up;
+mod speaks;
 mod speech;
 mod sticks;
 mod subject;

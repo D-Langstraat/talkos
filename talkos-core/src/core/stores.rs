@@ -4,6 +4,7 @@
 //! list: the user can ask to see it, and `clear` removes it. Nothing else in
 //! TalkOS may build a path in the data folder; a test holds the code to that.
 
+use crate::core::lang;
 use std::path::{Path, PathBuf};
 
 use super::exec::journal::Journal;
@@ -29,91 +30,79 @@ pub enum Part {
 pub struct Store {
     /// The file or folder in the data folder.
     pub name: &'static str,
-    /// What is in it, said to the user.
-    pub holds: &'static str,
     pub part: Part,
+}
+
+impl Store {
+    /// What is in it, said to the user.
+    pub fn holds(&self) -> &'static str {
+        lang::named("holds", self.name)
+    }
 }
 
 pub const STORES: &[Store] = &[
     Store {
         name: "memory.db",
-        holds: "our chats, what you've told me, and the commands that ran",
         part: Part::Chats,
     },
     Store {
         name: "semantic_index",
-        holds: "the index I search chats, logs and code with",
         part: Part::Search,
     },
     Store {
         name: "files.db",
-        holds: "the text of files in folders you let me read",
         part: Part::Search,
     },
     Store {
         name: "logs",
-        holds: "errors, and every word that went to the cloud",
         part: Part::Records,
     },
     Store {
         name: "history",
-        holds: "what you typed in the old shell",
         part: Part::Records,
     },
     Store {
         name: "self",
-        holds: "changes I made to my own code",
         part: Part::Changes,
     },
     Store {
         name: "setups.json",
-        holds: "apps and files you open together, like for work",
         part: Part::Chats,
     },
     Store {
         name: "media.json",
-        holds: "where your music and films are, which episode you saw last, and which title has \
-                which number",
         part: Part::Chats,
     },
     Store {
         name: "schedules.json",
-        holds: "what to do at a set time, and your reminders",
         part: Part::Chats,
     },
     Store {
         name: "leaving.json",
-        holds: "which chat you just deleted, for the seconds you can undo it",
         part: Part::Chats,
     },
     Store {
         name: "running.json",
-        holds: "the command that runs right now, until it ends",
         part: Part::Records,
     },
     Store {
         name: "always.json",
-        holds: "commands you told me to stop asking about",
         part: Part::Records,
     },
     Store {
         name: "cloud.key",
-        holds: "your key for the cloud voice and the cloud model",
         part: Part::Keys,
     },
     Store {
         name: "undo.json",
-        holds: "what I changed for you, and how to put it back",
         part: Part::Changes,
     },
     Store {
         name: "copies",
-        holds: "files as they were just before I changed or deleted them, for 30 days",
         part: Part::Changes,
     },
     Store {
         name: "desktop-before.json",
-        holds: "how your desktop looked before me, to put it back",
         part: Part::Undo,
     },
 ];
@@ -197,7 +186,7 @@ pub fn list() -> Vec<String> {
                 0..=999_999 => format!("{} KB", size.div_ceil(1000)),
                 _ => format!("{:.1} MB", size as f64 / 1e6),
             };
-            format!("{}: {} ({size})", store.name, store.holds)
+            format!("{}: {} ({size})", store.name, store.holds())
         })
         .collect()
 }

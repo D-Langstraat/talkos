@@ -52,6 +52,9 @@ impl FromStr for AiMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Settings {
+    /// "es" for Spanish. Empty follows the system.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub language: String,
     pub ai: AiSettings,
     pub local: LocalSettings,
     pub cloud: CloudSettings,

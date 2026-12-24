@@ -120,7 +120,7 @@ impl CanonResolver {
             .os_canon
             .entries()
             .map(|(question, answer, others, how)| {
-                let said = how.map_or("", |how| how.words);
+                let said = how.map_or("", |how| how.words.as_str());
                 (question, answer, others, said, how.is_some(), true)
             });
         let character = character_canon

@@ -5,6 +5,7 @@
 //! right every time.
 
 use crate::core::exec::plan::{quote, Plan, Undo};
+use crate::core::lang;
 use crate::t;
 
 /// A way to say something, with `{}` where the user's own words go.
@@ -34,7 +35,7 @@ const RECIPES: &[Recipe] = &[
             "i need {} installed",
             "download and install {}",
         ],
-        summary: "Install {}",
+        summary: "recipes.install",
         command: "sudo apt-get install -y {}",
         takes: Takes::Package,
     },
@@ -45,7 +46,7 @@ const RECIPES: &[Recipe] = &[
             "remove the {} package",
             "remove the program {}",
         ],
-        summary: "Uninstall {}",
+        summary: "recipes.uninstall",
         command: "sudo apt-get remove -y {}",
         takes: Takes::Package,
     },
@@ -55,7 +56,7 @@ const RECIPES: &[Recipe] = &[
             "do i have {} installed",
             "what version of {} do i have",
         ],
-        summary: "Look up {}",
+        summary: "recipes.look_up",
         command: "dpkg -s {}",
         takes: Takes::Package,
     },
@@ -71,7 +72,7 @@ const RECIPES: &[Recipe] = &[
             "is port {} in use",
             "is something using port {}",
         ],
-        summary: "See what is using port {}",
+        summary: "recipes.see_what_is_using_port",
         command: "ss -ltnp 'sport = :{}'",
         takes: Takes::Port,
     },
@@ -82,13 +83,13 @@ const RECIPES: &[Recipe] = &[
             "what is listening",
             "what's listening",
         ],
-        summary: "See which programs accept connections",
+        summary: "recipes.see_which_programs_accept_connections",
         command: "ss -ltnp",
         takes: Takes::Nothing,
     },
     Recipe {
         said: &["unzip {}", "extract {}", "unpack {}", "open the zip {}"],
-        summary: "Unpack {} here",
+        summary: "recipes.unpack_here",
         command: "",
         takes: Takes::File,
     },
@@ -100,14 +101,14 @@ const RECIPES: &[Recipe] = &[
             "make a zip file of {}",
             "zip up {}",
         ],
-        summary: "Pack {} into one file next to it",
+        summary: "recipes.pack_into_one_file_next_to_it",
         // Python is always there, zip may not be. Nothing is written over.
         command: "test ! -e {}.zip && python3 -m zipfile -c {}.zip {}",
         takes: Takes::File,
     },
     Recipe {
         said: &["make {} executable", "make {} runnable", "let me run {}"],
-        summary: "Mark {} as a program",
+        summary: "recipes.mark_as_a_program",
         command: "chmod +x {}",
         takes: Takes::File,
     },
@@ -117,7 +118,7 @@ const RECIPES: &[Recipe] = &[
             "count the lines in {}",
             "how long is the file {}",
         ],
-        summary: "Count the lines in {}",
+        summary: "recipes.count_the_lines_in",
         command: "wc -l {}",
         takes: Takes::File,
     },
@@ -129,7 +130,7 @@ const RECIPES: &[Recipe] = &[
             "check the system log",
             "show me the system log",
         ],
-        summary: "Read the newest errors in the system log",
+        summary: "recipes.read_the_newest_errors_in_the_system_log",
         command: "journalctl -p err -b -n 20 --no-pager",
         takes: Takes::Nothing,
     },
@@ -140,7 +141,7 @@ const RECIPES: &[Recipe] = &[
             "show failed services",
             "what services are failing",
         ],
-        summary: "List services that failed",
+        summary: "recipes.list_services_that_failed",
         command: "systemctl --failed --no-pager",
         takes: Takes::Nothing,
     },
@@ -150,7 +151,7 @@ const RECIPES: &[Recipe] = &[
             "how long has my computer been on",
             "how long has it been running",
         ],
-        summary: "See how long the computer has been on",
+        summary: "recipes.see_how_long_the_computer_has_been_on",
         command: "uptime -p",
         takes: Takes::Nothing,
     },
@@ -162,7 +163,7 @@ const RECIPES: &[Recipe] = &[
             "show connected drives",
             "is my usb drive connected",
         ],
-        summary: "List the drives",
+        summary: "recipes.list_the_drives",
         command: "lsblk -o NAME,SIZE,TYPE,LABEL,MOUNTPOINTS",
         takes: Takes::Nothing,
     },
@@ -172,7 +173,7 @@ const RECIPES: &[Recipe] = &[
             "where am i",
             "what directory am i in",
         ],
-        summary: "Show the current folder",
+        summary: "recipes.show_the_current_folder",
         command: "pwd",
         takes: Takes::Nothing,
     },
@@ -195,7 +196,7 @@ pub fn recipe(words: &[String], typed: &[String]) -> Option<Plan> {
                 recipe.command.replace("{}", &name)
             };
             return Some(Plan::new(
-                recipe.summary.replace("{}", &name),
+                lang::fill(recipe.summary, &[("name", name.clone())]),
                 vec![command],
             ));
         }

@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
+use talkos_core::t;
 
 use talkos_core::core::assistant::commands::this_time_is_over;
 use talkos_core::core::assistant::get_model::Download;
@@ -99,7 +100,7 @@ pub fn listen(path: &Path) -> std::io::Result<UnixListener> {
         if UnixStream::connect(path).is_ok() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AddrInUse,
-                "TalkOS is already running",
+                t!("service.already_running"),
             ));
         }
         std::fs::remove_file(path)?;
@@ -186,8 +187,8 @@ fn point_out_questions() {
         }
         pointed_out = question.id;
         notify(match question.password {
-            true => "I need your password to go on. Press the Windows key and type it there.",
-            false => "Something asks you a question. Press the Windows key to answer it.",
+            true => t!("service.i_need_your_password"),
+            false => t!("service.something_asks"),
         });
     }
 }

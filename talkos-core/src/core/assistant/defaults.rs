@@ -3,6 +3,7 @@
 //! "Make Firefox my default browser", "start Spotify when I log in", "mute my
 //! mic". These are the settings that people send each other screenshots for.
 
+use crate::core::lang;
 use crate::t;
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +32,12 @@ struct Kind {
     what: &'static str,
     category: &'static str,
     types: &'static [&'static str],
+}
+
+impl Kind {
+    fn shown(&self) -> &'static str {
+        lang::named("kinds_of_files", self.what)
+    }
 }
 
 const KINDS: &[Kind] = &[
@@ -346,10 +353,10 @@ impl Assistant {
         match wish {
             Wish::Mic(on) => self.mute_the_mic(on),
             Wish::WhichOpens(_) => match self.opener(kind) {
-                Some(name) => Reply::say(t!("defaults.open_in", what = kind.what, name = name)),
+                Some(name) => Reply::say(t!("defaults.open_in", what = kind.shown(), name = name)),
                 None => Reply::say(t!(
                     "defaults.nothing_is_set_to_open",
-                    what = lower(kind.what)
+                    what = lower(kind.shown())
                 )),
             },
             Wish::Opens(_, None) => self.which_opener(kind),
@@ -394,14 +401,14 @@ impl Assistant {
         if fitting.is_empty() {
             return Reply::sorry(t!(
                 "defaults.i_see_no_program_here_that",
-                what = lower(kind.what)
+                what = lower(kind.shown())
             ));
         }
         if let [only] = fitting.as_slice() {
             return Reply::say(t!(
                 "defaults.is_the_only_program_here_that",
                 name = only.name,
-                what = lower(kind.what)
+                what = lower(kind.shown())
             ));
         }
         let mut reply = Reply::ask_back(t!("defaults.which_one"));
@@ -428,7 +435,7 @@ impl Assistant {
         if before == app.id {
             return Reply::say(t!(
                 "defaults.already_open_in",
-                what = kind.what,
+                what = kind.shown(),
                 name = app.name
             ));
         }
@@ -439,7 +446,7 @@ impl Assistant {
         }
         let says = t!(
             "defaults.open_in_from_now_on",
-            what = kind.what,
+            what = kind.shown(),
             name = app.name
         );
         if before.is_empty() {
@@ -447,7 +454,7 @@ impl Assistant {
         }
         self.remember_change(
             &says,
-            format!("what opens {}", lower(kind.what)),
+            format!("what opens {}", lower(kind.shown())),
             Vec::new(),
             set(&before),
         )

@@ -97,27 +97,10 @@ pub enum StillDown {
 impl std::fmt::Display for StillDown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            StillDown::NeedsPassword(Trouble::Gone) => {
-                write!(
-                    f,
-                    "My language model isn't running, so I can't talk that one through."
-                )
-            }
-            StillDown::NeedsPassword(Trouble::Stuck) => {
-                write!(
-                    f,
-                    "My language model is stuck. It runs, but it doesn't answer."
-                )
-            }
-            StillDown::Missing => {
-                write!(f, "I have no language model on this computer yet, so I can't talk that one through.")
-            }
-            StillDown::Failed(why) => {
-                write!(
-                    f,
-                    "My language model isn't running, and starting it didn't work: {why}"
-                )
-            }
+            StillDown::NeedsPassword(Trouble::Gone) => f.write_str(t!("brain.isnt_running")),
+            StillDown::NeedsPassword(Trouble::Stuck) => f.write_str(t!("brain.is_stuck")),
+            StillDown::Missing => f.write_str(t!("brain.no_model_yet")),
+            StillDown::Failed(why) => f.write_str(&t!("brain.starting_it_didnt_work", why = why)),
         }
     }
 }
@@ -499,7 +482,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_model_that_stopped_is_started_again_and_answers() {
-        let local = FakeModel::saying(&[t!("brain.here_i_am")]);
+        let local = FakeModel::saying(&["Here I am."]);
         local
             .answers
             .lock()
@@ -523,8 +506,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_stuck_model_is_restarted_before_the_question_waits_on_it() {
-        let (_dir, mut brain, _) =
-            brain(AiMode::Local, FakeModel::saying(&[t!("brain.here_i_am")]));
+        let (_dir, mut brain, _) = brain(AiMode::Local, FakeModel::saying(&["Here I am."]));
         let stuck = Arc::new(Mutex::new(true));
         let (seen, woken) = (Arc::clone(&stuck), Arc::clone(&stuck));
         brain.is_stuck = Some(Box::new(move || *seen.lock().unwrap()));

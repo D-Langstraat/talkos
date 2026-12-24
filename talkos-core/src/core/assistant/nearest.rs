@@ -6,6 +6,7 @@
 //! model only says which of them it is, or none. How this person said things
 //! before is on the list too, so it gets better with them.
 
+use crate::core::lang;
 use crate::t;
 use std::collections::HashMap;
 
@@ -181,6 +182,11 @@ fn read_before() -> impl Iterator<Item = (String, Vec<f32>)> {
         })
 }
 
+/// A request, and how it is said in the language that is spoken now.
+pub(super) fn in_any_words(request: &'static str) -> impl Iterator<Item = &'static str> {
+    std::iter::once(request).chain(lang::other_ways(request).iter().map(String::as_str))
+}
+
 /// The texts that were read before, by what they say.
 #[derive(Default)]
 pub(super) struct Meanings(HashMap<String, Vec<f32>>);
@@ -274,7 +280,7 @@ impl Assistant {
         // What they said before, and what it stood for.
         let mut all: Vec<(String, String)> = REQUESTS
             .iter()
-            .map(|r| (without_braces(r), r.to_string()))
+            .flat_map(|r| in_any_words(r).map(|said| (without_braces(said), r.to_string())))
             .collect();
         // Those are theirs, so a model in the cloud doesn't get to see them.
         if self.brain.keeps_it_here() {
@@ -529,6 +535,49 @@ mod tests {
         let unknown: Vec<String> = all.filter(|request| !is_built_in(request)).collect();
         assert!(unknown.is_empty(), "{unknown:?}");
     }
+
+    /// All that can be asked for or about, for whoever adds a language.
+    /// `UPDATE_THE_LIST=1` writes it.
+    #[test]
+    fn the_language_file_has_every_request() {
+        let requests = REQUESTS.iter().map(|r| r.to_string());
+        let looks = crate::core::assistant::machine::ways_to_ask().map(|(ask, _)| ask.to_string());
+        let data = my_data::ways_to_ask().map(|(ask, _, _)| ask);
+        let place = concat!(env!("CARGO_MANIFEST_DIR"), "/lang/en/hears.toml");
+        let now = std::fs::read_to_string(place).unwrap();
+        let mut file = String::from(HEARS);
+        for (about, asks) in [
+            (
+                "What I can do. Keep what is in braces as an example.",
+                requests.collect::<Vec<_>>(),
+            ),
+            ("What I can look up on this computer.", looks.collect()),
+            ("What I keep.", data.collect()),
+        ] {
+            file += &format!("\n# {about}\n");
+            let mut seen = Vec::new();
+            for ask in asks {
+                if !seen.contains(&ask) {
+                    file += &format!("{ask:?} = []\n");
+                    seen.push(ask);
+                }
+            }
+        }
+        if std::env::var_os("UPDATE_THE_LIST").is_some() {
+            std::fs::write(place, file).unwrap();
+        } else {
+            assert_eq!(now, file, "run this with UPDATE_THE_LIST=1");
+        }
+    }
+
+    const HEARS: &str = "\
+# How people say what TalkOS can do. A test makes this file from the code.
+#
+# In English each line says it already. Another language gets a few of its own
+# ways between the brackets, and any other way is found by its meaning:
+#
+#     \"make the volume quieter\" = [\"baja el volumen\", \"más bajito\"]
+";
 
     fn every_text() -> Vec<String> {
         let requests = REQUESTS.iter().map(|r| without_braces(r));

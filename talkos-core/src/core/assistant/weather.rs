@@ -584,7 +584,7 @@ fn in_words(seen: &Outlook, ask: &Ask) -> String {
                     let wet = wet.map_or(String::new(), |c| format!(", {c}%"));
                     t!(
                         "weather.to",
-                        n = name_of(day, n, false),
+                        day = name_of(day, n, false),
                         conditions = sky_name(&day.conditions),
                         wet = wet,
                         low = whole(day.low),

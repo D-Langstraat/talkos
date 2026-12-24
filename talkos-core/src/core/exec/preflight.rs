@@ -460,7 +460,7 @@ fn with_sudo(command: &str, name: &str) -> Option<String> {
     found
         .next()
         .is_none()
-        .then(|| t!("preflight.sudo", at = &command[..at], at2 = &command[at..]))
+        .then(|| format!("{}sudo {}", &command[..at], &command[at..]))
 }
 
 /// "echo x > /etc/y" as "echo x | sudo tee /etc/y", for a single command

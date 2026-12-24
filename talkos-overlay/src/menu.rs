@@ -110,8 +110,8 @@ impl Open {
             Message::FromMenu("what do you know about me".to_string()),
         );
         let top = row![
-            chip("Chats", "show my chats"),
-            chip("New chat", "new chat"),
+            chip(t!("window_menu.chats"), "show my chats"),
+            chip(t!("window_menu.new_chat"), "new chat"),
             private,
             text(date)
                 .size(12)

@@ -329,11 +329,11 @@ pub(super) fn verdict(
         (0, 1) if found.is_empty() => t!("logs.i_dont_know_this_line_so").into(),
         (0, 1) => t!("logs.nothing_i_know_here_is_a").into(),
         (0, n) if found.is_empty() => {
-            t!("logs.i_dont_know_any_of_these", n = n)
+            t!("logs.i_dont_know_any_of_these", count = n)
         }
-        (0, n) => t!("logs.nothing_i_know_here_is_a_2", n = n),
+        (0, n) => t!("logs.nothing_i_know_here_is_a_2", count = n),
         (1, _) => t!("logs.one_thing_here_matters").into(),
-        (n, _) => t!("logs.things_here_matter", n = n),
+        (n, _) => t!("logs.things_here_matter", count = n),
     };
     // What matters comes first, and otherwise the order they happened in.
     found.sort_by_key(|f| !f.matters);
@@ -348,7 +348,7 @@ pub(super) fn verdict(
         let times = match finding.count {
             1 => String::new(),
             2 => "twice".into(),
-            n => t!("logs.times", n = n),
+            n => t!("logs.times", count = n),
         };
         let last = finding.last.map(clock).unwrap_or_default();
         let when = match (times.is_empty(), last.is_empty()) {
@@ -362,7 +362,7 @@ pub(super) fn verdict(
     if serious > 0 && not_known > 0 {
         lines.push(match not_known {
             1 => t!("logs.one_line_i_dont_know").to_string(),
-            n => t!("logs.lines_i_dont_know", n = n),
+            n => t!("logs.lines_i_dont_know", count = n),
         });
     }
     Verdict {

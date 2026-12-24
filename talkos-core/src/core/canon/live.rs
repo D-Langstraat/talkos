@@ -19,25 +19,25 @@ pub fn fill_in(text: &str, settings: &Settings) -> String {
     if !text.contains('{') {
         return text.to_string();
     }
-    let on = |on: bool| if on { "on" } else { "off" }.to_string();
+    let on = |on: bool| if on { t!("live.on") } else { t!("live.off") }.to_string();
     let folders = &settings.files.indexed_folders;
     let model = match (settings.ai.mode, settings.cloud.model.as_str()) {
-        (AiMode::Cloud, "") => "a cloud model".to_string(),
+        (AiMode::Cloud, "") => t!("live.a_cloud_model").to_string(),
         (AiMode::Cloud, model) => t!(
             "live.in_the_cloud_or_without_it",
             model = model,
-            model2 = settings.local.model
+            local = settings.local.model
         ),
         _ => settings.local.model.clone(),
     };
-    let holds: Vec<&str> = stores::STORES.iter().map(|s| s.holds).collect();
+    let holds: Vec<&str> = stores::STORES.iter().map(|s| s.holds()).collect();
     let values = [
         ("{model}", model),
         (
             "{by_meaning}",
             match settings.local.embedding_model.as_str() {
                 "" => String::new(),
-                model => format!(", and by what they mean with a second small model, {model}"),
+                model => t!("live.and_by_meaning", model = model),
             },
         ),
         ("{stores}", holds.join("; ")),
@@ -51,11 +51,9 @@ pub fn fill_in(text: &str, settings: &Settings) -> String {
         (
             "{mode}",
             match settings.ai.mode {
-                AiMode::Local => "local only, so nothing goes to a cloud model",
-                AiMode::Cloud => "cloud, so questions go to a model at the service you picked",
-                AiMode::Auto => {
-                    "automatic: the model here first, and the cloud only when it can't answer"
-                }
+                AiMode::Local => t!("live.local_only"),
+                AiMode::Cloud => t!("live.cloud"),
+                AiMode::Auto => t!("live.automatic"),
             }
             .into(),
         ),

@@ -380,7 +380,7 @@ impl Tree {
                     t!(
                         "make.and_more",
                         names = names[..3].join(", "),
-                        names2 = names.len() - 3
+                        count = names.len() - 3
                     )
                 }
                 Layer::Names(names) => names.join(", "),
@@ -616,7 +616,7 @@ impl Assistant {
         if folders.is_empty() {
             return Reply::sorry(t!(
                 "make.that_comes_to_more_than_folders",
-                MOST_FOLDERS = MOST_FOLDERS
+                most = MOST_FOLDERS
             ));
         }
         let Some(place) = tree.place.clone() else {

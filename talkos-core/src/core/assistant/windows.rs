@@ -315,7 +315,7 @@ impl Assistant {
         match left.as_slice() {
             [] => Reply::say(match ids {
                 [one] => t!("windows.closed", one = name(*one).unwrap_or_default()),
-                many => t!("windows.closed_windows", many = many.len()),
+                many => t!("windows.closed_windows", count = many.len()),
             }),
             [one, ..] => {
                 self.act_on(one.id, "show");

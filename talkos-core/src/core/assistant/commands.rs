@@ -521,7 +521,7 @@ impl Assistant {
                 match gone {
                     0 => text.push('.'),
                     1 => text.push_str(t!("commands.and_the_command_i_had_from")),
-                    n => text.push_str(&t!("commands.and_the_commands_i_had_from", n = n)),
+                    n => text.push_str(&t!("commands.and_the_commands_i_had_from", count = n)),
                 }
                 let left = self.commands_that_ran().len();
                 if left == 0 {
@@ -763,7 +763,7 @@ fn day_of(record: &Record) -> Option<NaiveDate> {
 fn commands_in_words(count: usize) -> String {
     match count {
         1 => "1 command".into(),
-        n => t!("commands.commands", n = n),
+        n => t!("commands.commands", count = n),
     }
 }
 

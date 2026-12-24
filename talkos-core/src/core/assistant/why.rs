@@ -416,7 +416,7 @@ impl Assistant {
         });
         let often = match crash.times {
             0 | 1 => String::new(),
-            n => t!("why.thats_times_by_now", n = n),
+            n => t!("why.thats_times_by_now", count = n),
         };
         session.results = vec![Evidence::new("the system's own report", &crash.notes)];
         let reply = Reply::say(t!(

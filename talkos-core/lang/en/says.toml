@@ -63,8 +63,8 @@ delete_it = "Delete it"
 all_chats = "All chats"
 we_havent_talked_yet = "We haven't talked yet."
 this_is_the_only_one = "This is the only one."
-we_have_chats_these_are_the = "We have {n} chats. These are the newest {LISTED}."
-we_have_chats_the_newest_first = "We have {n} chats, the newest first."
+we_have_chats_these_are_the = "We have {count} chats. These are the newest {shown}."
+we_have_chats_the_newest_first = "We have {count} chats, the newest first."
 new_chat = "New chat"
 delete_all = "Delete all"
 theres_nothing_in_this_chat_yet = "There's nothing in this chat yet."
@@ -91,13 +91,13 @@ delete_the_only_chat_there_is = "Delete the only chat there is"
 delete_all_chats = "Delete all {found} chats"
 delete_this_chat = "Delete this chat"
 delete_from = "Delete \"{title}\", from {when}"
-delete_these_chats = "Delete these {many} chats"
+delete_these_chats = "Delete these {count} chats"
 its_gone_for_good_also_from = "{what}? It's gone for good, also from search and the logs."
 yes_and_dont_ask_again_for = "Yes, and don't ask again for chats"
-i_also_learned_something_from_listed = " I also learned something from {ids}, listed below."
+i_also_learned_something_from_listed = { one = " I also learned something from it, listed below.", other = " I also learned something from them, listed below." }
 what_i_learned_from_it_i = " What I learned from it, I still know."
 gone = "Gone."
-gone_all = "Gone, all {n}."
+gone_all = "Gone, all {count}."
 not_all_of_it_is_gone = "Not all of it is gone: {e}. Ask me again."
 yes_and_keep_what_you_learned = "Yes, and keep what you learned"
 yes_and_forget_that_too = "Yes, and forget that too"
@@ -181,7 +181,7 @@ im_not_looking_at_your_terminals = "I'm not looking at your terminals any more, 
 im_not_looking_at_your_terminals_2 = "I'm not looking at your terminals any more"
 okay_i_wont_look_at_your = "Okay, I won't look at your terminals"
 and_the_command_i_had_from = ", and the command I had from there is deleted."
-and_the_commands_i_had_from = ", and the {n} commands I had from there are deleted."
+and_the_commands_i_had_from = ", and the {count} commands I had from there are deleted."
 watch_my_terminal_brings_it_back = " \"Watch my terminal\" brings it back."
 my_list_still_has_that_ran = " My list still has {left} that ran through me or failed earlier."
 delete_those_too = "Delete those too"
@@ -204,7 +204,7 @@ yes = "Yes, {record}{ended}."
 my_list_goes_back_to = " My list goes back to {first}."
 i_have_no_record_of_that = "I have no record of that.{since}"
 i_have_no_record_of_that_2 = "I have no record of that, and I don't see what runs in your terminal."
-commands = "{n} commands"
+commands = "{count} commands"
 
 [conversation]
 i_couldnt_start_a_new_chat = "I couldn't start a new chat: {e}."
@@ -336,8 +336,8 @@ i_cant_find_an_app_called = "I can't find an app called {name}, so nothing has c
 theres_no_pinned_to_the_dock = "There's no {name} pinned to the dock. An app that's only running leaves it when you close it."
 is_on_the_dock_already = "{already} is on the dock already."
 that_didnt_change = "That didn't change."
-on_the_dock_now = "{which} {are} on the dock now."
-off_the_dock_whats_running_still = "{which} {are} off the dock. What's running still shows there."
+on_the_dock_now = { one = "{which} is on the dock now.", other = "{which} are on the dock now." }
+off_the_dock_whats_running_still = { one = "{which} is off the dock. What's running still shows there.", other = "{which} are off the dock. What's running still shows there." }
 
 [dress]
 this_is_you_can_pick_another = "This is {name}. You can pick another, or tell me a color, a font or a size."
@@ -514,7 +514,7 @@ i_couldnt_undo_that = "I couldn't undo that: {why}."
 theres_nothing_like_that_for_me = "There's nothing like that for me to put back."
 i_left_it_as_it_is = "I left it as it is."
 the_is_back_how_it_was = "The {done} is back how it was."
-i_put_things_back_how_they = "I put {n} things back how they were."
+i_put_things_back_how_they = "I put {count} things back how they were."
 youve_changed_this_since_so_i = " You've changed this since, so I didn't touch it: {left}."
 you_worked_on_it_since_so = " You worked on it since, so your newer version is beside it: {first}{also}."
 is_gone_again = "{thing} is gone again."
@@ -528,7 +528,7 @@ undone = "Undone: {about}."
 the_is_how_it_was = "The {about} is how it was."
 nothing_of_yours_that_is_still = "Nothing of yours that is still changed."
 one_thing = "One thing."
-things_newest_first = "{n} things, newest first."
+things_newest_first = "{count} things, newest first."
 this_private_chat_goes_too = " This private chat goes too."
 want_me_to_anything_unsaved_will = "Want me to {describe}? Anything unsaved will be lost.{private}"
 i_dont_have_a_way_to_2 = "I don't have a way to {describe} from here."
@@ -548,7 +548,7 @@ whats_taking_up_space_2 = "What's taking up space?"
 i_couldnt_read_the_disk = "I couldn't read the disk."
 i_cant_find_a_folder_called = "I can't find a folder called {folder}."
 i_couldnt_measure_that_folder = "I couldn't measure that folder."
-the_biggest_thing_in_it_is = " The biggest thing in it is {to_string_lossy}, {size}."
+the_biggest_thing_in_it_is = " The biggest thing in it is {name}, {size}."
 holds = "{path} holds {total}.{biggest}"
 of_memory_is_in_use_out = "{free} of memory is in use, out of {total}."
 i_couldnt_read_the_memory_use = "I couldn't read the memory use."
@@ -558,13 +558,13 @@ youre_connected_the_address_is = "You're connected. The address is {address}."
 this_is_talkos_on_the_kernel = "This is TalkOS {env}, on {system}. The kernel is {kernel}."
 this_is_talkos_based_on_ubuntu = "This is TalkOS, based on Ubuntu."
 failed_to_start_or_crashed = "{one} failed to start or crashed"
-services_failed = "{many} services failed: {many2}"
+services_failed = "{count} services failed: {names}"
 i_couldnt_get_an_answer_from = "I couldn't get an answer from the system, so I don't know."
 i_looked_at = "I looked at {only}."
 i_looked_at_and = "I looked at {rest} and {last}."
 nothing_that_i_can_see = "Nothing that I can see. {looked}"
 one_thing_2 = "One thing: {one}."
-things = "{many} things: {many2}."
+things = "{count} things: {list}."
 an_update_is_waiting_for_a = " An update is waiting for a restart, whenever it suits you."
 see_s_log = "See {one}'s log"
 i_cant_find_a_folder_called_2 = "I can't find a folder called {said}."
@@ -576,21 +576,21 @@ i_only_read_inside_folders_youve = "I only read inside folders you've told me I 
 my_documents = "My documents"
 i_couldnt_search_your_files = "I couldn't search your files: {e}."
 nothing_in_mentions = "Nothing in {folders} mentions {topic}."
-of_your_files_mention_that_say = "{hits} of your files mention{hits2} that. Say explain and a number to go into one."
+of_your_files_mention_that_say = { one = "{count} of your files mentions that. Say explain and a number to go into one.", other = "{count} of your files mention that. Say explain and a number to go into one." }
 is_empty = "{shown} is empty."
-has_in_it = "{shown} has {count} {things} in it."
+has_in_it = { one = "{shown} has {count} thing in it.", other = "{shown} has {count} things in it." }
 a_folder_name_cant_have_a = "A folder name can't have a slash in it. What should I call it?"
 made_it_the_folder_is_in = "Made it. The {name} folder is in {place}."
 theres_already_a_in = "There's already a {name} in {parent}."
 i_couldnt_make_it = "I couldn't make it: {e}."
-copy_to = "Copy {shown} to {shown2}"
+copy_to = "Copy {source} to {target}"
 copied_to = "Copied {shown} to {copy}."
 i_cant_find_a_folder_called_3 = "I can't find a folder called {name}."
 make_it = "Make it"
 theres_already_a = "There's already a {target}."
 move_to = "Move {source} to {target}"
 theres_already_a_2 = "There's already a {landed}."
-renamed_to = "Renamed {source} to {to_string_lossy}."
+renamed_to = "Renamed {source} to {name}."
 moved_to = "Moved {source} to {landed}."
 i_need_you_to_name_what = "I need you to name what to delete, so nothing goes by accident. What is it?"
 how_old_is_old = "How old is old?"
@@ -601,9 +601,9 @@ a_year = "a year"
 theres_nothing_like_that_in = "There's nothing like that in {root}."
 thats_your_whole_home_folder_i = "That's your whole home folder. I won't do that."
 move_to_the_trash = "Move {only} to the trash"
-move_files_from_to_the_trash = "Move {many} files from {root} to the trash"
+move_files_from_to_the_trash = "Move {count} files from {root} to the trash"
 moved_to_the_trash = "Moved {only} to the trash."
-moved_files_from_to_the_trash = "Moved {many} files from {root} to the trash."
+moved_files_from_to_the_trash = "Moved {count} files from {root} to the trash."
 i_cant_find_2 = "I can't find {said}."
 more_than_one_thing_is_called = "More than one thing is called {said}. Say it again with the full name."
 thats_your_whole_home_folder_pick = "That's your whole home folder. Pick one inside it, like Documents."
@@ -699,12 +699,12 @@ show_me_how = "Show me how"
 is = "{name} is {on}."
 louder = "Louder."
 quieter = "Quieter."
-volume_is_at = "Volume is at {n}%."
+volume_is_at = "Volume is at {percent}%."
 muted = "Muted."
 sound_is_back_on = "Sound is back on."
 brighter = "Brighter."
 dimmer = "Dimmer."
-brightness_is_at = "Brightness is at {n}%."
+brightness_is_at = "Brightness is at {percent}%."
 dark_mode_it_is = "Dark mode it is."
 light_mode_it_is = "Light mode it is."
 night_light = "Night light"
@@ -722,7 +722,7 @@ i_was_set_up_on_this = "I was set up on this computer {when}."
 this_disk_doesnt_keep_when_it = "This disk doesn't keep when it was set up."
 talkos_installed_on = "TalkOS {number}, installed on {day}."
 talkos = "TalkOS {number}."
-more_lines = "{count}\n[{count2} more lines]"
+more_lines = "{lines}\n[{count} more lines]"
 
 [episodes]
 is_episode_of = "\"{said}\" is {season}episode {number} of {show}"
@@ -761,7 +761,7 @@ yesterday_was = "Yesterday was {day}."
 week = "Week {week}."
 its = "It's {year}."
 its_2 = "It's {format}."
-is = "{count} {count2} is {result} {result2}."
+is = "{amount} {unit} is {result} {other_unit}."
 and = "{most} and {last}"
 only_while_you_press_the_microphone = "Only while you press the microphone button. Then what you say is turned into text here, on this computer."
 turn_it_off = "Turn it off"
@@ -796,7 +796,7 @@ no_plain_text_file_in_says = "No plain text file in {shown} says \"{words}\". I 
 read_that_folder = "Read that folder"
 one_file_in_says = "One file in {shown} says \"{words}\"."
 at_least_50_files_in_say = "At least 50 files in {shown} say \"{words}\". The first ones:"
-files_in_say = "{n} files in {shown} say \"{words}\"."
+files_in_say = "{count} files in {shown} say \"{words}\"."
 none_in_not_counting_hidden_folders = "None in {shown}, not counting hidden folders."
 in_the_newest_ones = "{found} in {shown}. The newest ones:"
 i_couldnt_see_whats_running = "I couldn't see what's running."
@@ -817,13 +817,13 @@ the_connection_itself_is_quick_right = "The connection itself is quick right now
 i_couldnt_time_the_way_to = "I couldn't time the way to the internet from here. Some networks don't answer that."
 whats_slowing_the_computer = "What's slowing the computer?"
 nothing_new_this_computer_looks_for = "Nothing new. This computer looks for updates every day."
-ready = "{n} {updates} ready."
+ready = { one = "{count} update is ready.", other = "{count} updates are ready." }
 install_them = "Install them"
 i_dont_know_when_is_tell = "I don't know when {said} is. Tell me and I'll remember."
 thats_today = "That's today."
 one_day_its_tomorrow = "One day. It's tomorrow, {date}."
-that_was_days_ago_on = "That was {n} days ago, on {date}."
-days_its_on = "{n} days. It's on {date}."
+that_was_days_ago_on = "That was {count} days ago, on {date}."
+days_its_on = "{count} days. It's on {date}."
 the_trash_is_empty_if_it = "The trash is empty. If it was deleted for good, only a backup has it."
 theres_one_thing_in_the_trash = "There's one thing in the trash. Put it back?"
 things_in_the_trash_newest_first = "{all} things in the trash, newest first. Which one do you want back?"
@@ -842,7 +842,7 @@ i_dont_see_any_files_from = "I don't see any files from {name}, and you didn't h
 no_files_from_but_you_had = "No files from {name}, but you had me do a few things."
 you_worked_on_one_file = "You worked on one file {name}."
 you_worked_on_a_lot_of = "You worked on a lot of files {name}. The latest ones:"
-you_worked_on_files = "You worked on {n} files {name}."
+you_worked_on_files = "You worked on {count} files {name}."
 list_txt = "{list} list.txt"
 i_couldnt_write_the_list = "I couldn't write the list: {e}."
 i_cant_read = "I can't read {path}."
@@ -857,15 +857,15 @@ i_dont_see_on_it = "I don't see {item} on it."
 is_off_the_list = "{item} is off the list."
 list = "{list} list"
 your_list_is_empty = "Your {list} list is empty."
-on_your_list = "{count} {things} on your {list} list."
+on_your_list = { one = "{count} thing on your {list} list.", other = "{count} things on your {list} list." }
 make_one = "Make one"
 there_are_no_files_in = "There are no {from} files in {shown}."
 the_names_they_would_get_are = "The names they would get are taken in {shown}, so I left them alone."
-rename_in_from_to = "Rename {files} {noun} in {shown} from {from} to {to}"
+rename_in_from_to = { one = "Rename {count} file in {shown} from {from} to {to}", other = "Rename {count} files in {shown} from {from} to {to}" }
 i_cant_find_your = "I can't find your {said}."
 to = "{these} to {kind}"
 has_nothing_loose_that_i_can = "{shown} has nothing loose that I can sort."
-sort_in = "Sort {moved} {noun} in {shown}: {said_of}"
+sort_in = { one = "Sort {count} file in {shown}: {said_of}", other = "Sort {count} files in {shown}: {said_of}" }
 
 [explain]
 i_cant_tell_from_this_what = "I can't tell from this what it means."
@@ -998,15 +998,15 @@ didnt_start = "{name} didn't start."
 nothing_is_wrong_here = "Nothing is wrong here."
 i_dont_know_this_line_so = "I don't know this line, so I can't say if it matters."
 nothing_i_know_here_is_a = "Nothing I know here is a problem. One line I don't know."
-i_dont_know_any_of_these = "I don't know any of these {n} lines, so I can't say if they matter."
-nothing_i_know_here_is_a_2 = "Nothing I know here is a problem. {n} lines I don't know."
+i_dont_know_any_of_these = "I don't know any of these {count} lines, so I can't say if they matter."
+nothing_i_know_here_is_a_2 = "Nothing I know here is a problem. {count} lines I don't know."
 one_thing_here_matters = "One thing here matters."
-things_here_matter = "{n} things here matter."
+things_here_matter = "{count} things here matter."
 the_rest_is_harmless = "The rest is harmless:"
-times = "{n} times"
+times = "{count} times"
 last = " ({times}, last {last})"
 one_line_i_dont_know = "One line I don't know."
-lines_i_dont_know = "{n} lines I don't know."
+lines_i_dont_know = "{count} lines I don't know."
 
 [look]
 i_cant_see_your_screen_unless = "I can't see your screen unless you let me. If you do, I read the text of the window you're in, only when you ask, and I don't keep it."
@@ -1023,7 +1023,7 @@ youre_in_but_it_doesnt_share = "You're in {label}, but it doesn't share its text
 [make]
 to = "{first} to {last}"
 q1_to_q4 = "Q1 to Q4"
-and_more = "{names} and {names2} more"
+and_more = "{names} and {count} more"
 what_should_i_call_the = "What should I call the {kind}?"
 a_file_name_cant_have_a = "A file name can't have a slash in it or start with a dot."
 i_cant_find_a_folder_called = "I can't find a folder called {place}."
@@ -1035,7 +1035,7 @@ made_and_its_opening_now = "Made {shown}, and it's opening now."
 made_theres_no_app_here_that = "Made {shown}. There's no app here that opens a {in_words} yet."
 there_was_already_a_so_this = " There was already a {stem}, so this one has a number."
 install_libreoffice = "Install LibreOffice"
-that_comes_to_more_than_folders = "That comes to more than {MOST_FOLDERS} folders. I'd rather not."
+that_comes_to_more_than_folders = "That comes to more than {most} folders. I'd rather not."
 folders_sure_where_should_they_go = "{folders} folders, sure. Where should they go?"
 documents = "Documents"
 desktop = "Desktop"
@@ -1068,6 +1068,17 @@ which_one_then_or_say_it = "Which one, then? Or say it in other words."
 what_did_you_mean_then_say = "What did you mean, then? Say it in other words, and I'll remember it."
 
 [menu]
+top = "Top"
+left = "Left"
+right = "Right"
+bottom = "Bottom"
+free = "Free"
+slim = "Slim"
+large = "Large"
+60 = "60%"
+no_limit = "no limit"
+no_folders_yet = "no folders yet, choose one"
+the_folders_you_chose = "the folders you chose"
 commands_to_keep = "Commands to keep"
 volume_of_his_voice = "Volume of his voice"
 in_front_of_other_windows = "In front of other windows"
@@ -1132,7 +1143,7 @@ thats_only_what_runs_through_me = " That's only what runs through me: your termi
 yes_because_you_turned_it_on = "Yes, because you turned it on"
 no_thats_off = "No, that's off"
 and_my_list_has_right_now = "{imit}{keep}, and my list has {commands} right now.{elsewhere} \"Keep my last 2000 commands\" changes that, from 1 to no limit."
-until_newer_ones_push_them_out = "Until {n} newer ones push them out, or until you delete them.{elsewhere} \"Delete my command history\" does it now."
+until_newer_ones_push_them_out = "Until {count} newer ones push them out, or until you delete them.{elsewhere} \"Delete my command history\" does it now."
 until_you_delete_them_delete_my = "Until you delete them.{elsewhere} \"Delete my command history\" does that."
 yes_because_you_said_so_i = "Yes, because you said so. I see each command in terminals you open and what it printed, never a password you type at a prompt, and I keep {keep} on this computer. \"Stop watching my terminal\" ends it and deletes what I have from there."
 no_i_only_know_the_commands = "No. I only know the commands that ran through me. \"Watch my terminal\" changes that."
@@ -1140,10 +1151,10 @@ say_delete_my_command_history_and = "Say \"delete my command history\", and my l
 so_that_when_something_goes_wrong = "So that when something goes wrong I know what ran before it, and you don't have to copy anything."
 all_of_them_so_far_nothing = "All of them: {chats} so far. Nothing is removed on its own."
 yes_every_one_that_isnt_private = "Yes, every one that isn't private, so I can find what you said before. They stay until you delete them. A private chat is gone when it ends."
-i_know_about_you_and_of = "I know {facts} about you, and {ways} of yours to say things. There's no limit to the first, and of the second I keep the newest {MOST_WAYS}. \"What do you know about me\" shows them all."
+i_know_about_you_and_of = "I know {facts} about you, and {ways} of yours to say things. There's no limit to the first, and of the second I keep the newest {most}. \"What do you know about me\" shows them all."
 yes_what_you_tell_me_about = "Yes, what you tell me about yourself. \"What do you know about me\" shows all of it, and \"forget\" with the thing takes it out."
-the_last_changes_i_made_for = "The last {CHANGES} changes I made for you, and I have {changes} right now."
-until_newer_ones_push_them_out_2 = "Until {CHANGES} newer ones push them out. \"What did you change\" shows them, and \"undo that\" takes back the last one."
+the_last_changes_i_made_for = "The last {most} changes I made for you, and I have {changes} right now."
+until_newer_ones_push_them_out_2 = "Until {count} newer ones push them out. \"What did you change\" shows them, and \"undo that\" takes back the last one."
 only_what_i_changed_for_you = "Only what I changed for you, with how it was before, so I can put it back. \"What did you change\" shows it."
 when_you_ask_about_it_i = "{look}. When you ask about it, I can read the text of the window in front, once and only then. I take no pictures."
 i_keep_nothing_of_your_screen = "I keep nothing of your screen: no pictures, and no text after I answered."
@@ -1155,10 +1166,10 @@ you_have_whats_planned_shows_them = "You have {plans}. \"What's planned\" shows 
 until_theyre_done_or_until_you = "Until they're done, or until you cancel them. \"What's planned\" shows them."
 yes_the_ones_you_gave_me = "Yes, the ones you gave me. \"What's planned\" shows them."
 say_cancel_all_my_reminders_or = "Say \"cancel all my reminders\", or \"cancel\" and which one."
-about_you_and_the_last_changes = "{format}, {facts} about you, {keep} and the last {CHANGES} changes I made. \"What do you store\" lists everything with its size."
+about_you_and_the_last_changes = "{chats}, {facts} about you, {commands} and the last {changes} changes I made. \"What do you store\" lists everything with its size."
 no_limit = "No limit: "
 one_chat = "One chat"
-all_chats = "All {n} chats"
+all_chats = "All {count} chats"
 
 [nearest]
 working_out_what_you_mean = "Working out what you mean"
@@ -1171,16 +1182,16 @@ reading_your_old_chats_2 = "Reading your old chats: {new}"
 i_couldnt_read_as_chats = "I couldn't read {file} as chats."
 there_are_no_chats_in_there = "There are no chats in there."
 i_know_that_one_already = "I know that one already."
-i_know_all_of_those_already = "I know all {n} of those already."
+i_know_all_of_those_already = "I know all {count} of those already."
 getting_ready_to_search_them = "Getting ready to search them"
-i_had_more_already = " I had {n} more already."
-ive_read_old_and_they_stay = "I've read {new} old {chats}, and they stay on this computer.{known} Ask me about anything in them."
+i_had_more_already = " I had {count} more already."
+ive_read_old_and_they_stay = { one = "I've read {count} old chat, and they stay on this computer.{known} Ask me about anything in them.", other = "I've read {count} old chats, and they stay on this computer.{known} Ask me about anything in them." }
 forget_them_again = "Forget them again"
 i_couldnt = "I couldn't: {e}."
 theyre_gone_but_not_from_search = "They're gone, but not from search yet. {e}"
 i_dont_have_any_old_chats = "I don't have any old chats from elsewhere."
 gone_that_one_chat_and_nothing = "Gone. That one chat, and nothing of ours."
-gone_all_of_them_and_nothing = "Gone. All {n} of them, and nothing of ours."
+gone_all_of_them_and_nothing = "Gone. All {count} of them, and nothing of ours."
 
 [open_key]
 give_the_super_key_back = "Give the Super key back"
@@ -1337,23 +1348,23 @@ look_in_too = "Look in {name} too"
 looking_for_it = "Looking for it"
 that_file_isnt_there_any_more = "That file isn't there any more."
 of_which_show = "Of which show?"
-things_fit_that_which_one = "{n} things fit that. Which one?"
+things_fit_that_which_one = "{count} things fit that. Which one?"
 which_one = "Which one?"
 i_dont_see_in_your_music = "I don't see \"{name}\" in your music and films."
 isnt_in_your_own_folders_should = "\"{name}\" isn't in your own folders. Should I look in {places} too? Your files stay where they are. I only read what the music and films there are called, and that stays on this computer."
 thats_season_episode_of_and_i = "That's season {season} episode {number} of {show}, and I don't see that one here."
-of_here = "{one} of {names} {one2} here"
+of_here = { one = "{episodes} of {names} is here", other = "{episodes} of {names} are here" }
 episodes_of_are_here = "Episodes of {names} are here"
-but_their_files_only_have_numbers = "{lead} {here}, but their files only have numbers. Should I get the titles from {SOURCE}? It only gets to see the name of the show. The list stays on this computer, and next time I know."
-of_here_by_number_which_number = "{lead} {what} of {of} {all} here, by number. Which number is it? Say it once, and I know \"{name}\" from then on."
+but_their_files_only_have_numbers = "{lead} {here}, but their files only have numbers. Should I get the titles from {source}? It only gets to see the name of the show. The list stays on this computer, and next time I know."
+of_here_by_number_which_number = { one = "{lead} {what} of {of} is here, by number. Which number is it? Say it once, and I know \"{name}\" from then on.", other = "{lead} {what} of {of} are here, by number. Which number is it? Say it once, and I know \"{name}\" from then on." }
 theres_no_number_here_which_one = "There's no number {number} here. Which one is it?"
 of_which_season_say_it_like = "Of which season, {seasons}? Say it like \"season {tring} episode {number}\"."
 i_know_now_if_this_isnt = " I know \"{name}\" now. If this isn't it, say \"that's not {name2}\"."
 getting_the_titles = "Getting the titles"
-i_cant_reach_right_now_2 = "I can't reach {SOURCE} right now."
-doesnt_know = "{SOURCE} doesn't know {unknown}."
-i_have_the_titles_from_now = "I have the titles from {SOURCE} now, and no episode of {shows} is called \"{name}\"."
-the_titles_are_from = " The titles are from {SOURCE}."
+i_cant_reach_right_now_2 = "I can't reach {source} right now."
+doesnt_know = "{source} doesn't know {names}."
+i_have_the_titles_from_now = "I have the titles from {source} now, and no episode of {shows} is called \"{name}\"."
+the_titles_are_from = " The titles are from {source}."
 your_files_may_be_counted_another = " Your files may be counted another way. If this is the wrong one, tell me the right number."
 i_have_no_number_for = "I have no number for \"{said}\"."
 okay_forgotten_which_number_is_it = "Okay, forgotten. Which number is it?"
@@ -1364,19 +1375,19 @@ that_was_the_last_one_of = "That was the last one of {of} here. Start over?"
 from_the_beginning = "From the beginning"
 of_are_here_which_one = "{all} of {of} are here. Which one?"
 the_newest = "The newest"
-theres_no_music_in_only_a = "There's no music in {of}. {empty} {empty2} only a pointer to the songs on the CD, which is all that a copy of an audio CD made by dragging holds. With the CD in the drive, a music program can copy the songs themselves."
+theres_no_music_in_only_a = { one = "There's no music in {of}. {files} is only a pointer to the songs on the CD, which is all that a copy of an audio CD made by dragging holds. With the CD in the drive, a music program can copy the songs themselves.", other = "There's no music in {of}. {files} are only a pointer to the songs on the CD, which is all that a copy of an audio CD made by dragging holds. With the CD in the drive, a music program can copy the songs themselves." }
 install_what_plays_these_files = "Install what plays these files"
 this_file = "This file"
 these_files = "These files"
 packed_in_a_way_that_this = "{what} {are} packed in a way that this computer can't open yet. Should I install what plays {them}? It's free, and it needs your password once."
-by = "{of} by {by}, {n}"
+by = "{of} by {by}, {songs}"
 playing = "Playing {name}."
 pause = "Pause"
 next_song = "Next song"
 show_the_player = "Show the player"
 is_open_in_press_play_there = "{of} is open in {name}. Press play there if it doesn't start."
 thats_all_i_know_about_them = "That's all I know about them."
-albums = "{many} albums, {theirs}"
+albums = "{count} albums, {songs}"
 is_in_your_music = "{by} is in your music: {has}. {more}"
 play_it = "Play it"
 is_thats_all_i_know_about = "{of} is {what}. That's all I know about it."
@@ -1411,6 +1422,20 @@ this_chat_is_private_and_id = "This chat is private, and I'd have to write down 
 not_written_down_what_you_say = "Not written down: what you say, what I answer, commands I run, anything I learn.\nStill there afterward: files I make and settings I change.\nOther programs keep their own notes. A browser has its history, Files has its recent files, and the system notes every command that runs with your password.\nThe model runs in a program of its own. I make it let go when the chat ends."
 
 [recipes]
+install = "Install {name}"
+uninstall = "Uninstall {name}"
+look_up = "Look up {name}"
+see_what_is_using_port = "See what is using port {name}"
+see_which_programs_accept_connections = "See which programs accept connections"
+unpack_here = "Unpack {name} here"
+pack_into_one_file_next_to_it = "Pack {name} into one file next to it"
+mark_as_a_program = "Mark {name} as a program"
+count_the_lines_in = "Count the lines in {name}"
+read_the_newest_errors_in_the_system_log = "Read the newest errors in the system log"
+list_services_that_failed = "List services that failed"
+see_how_long_the_computer_has_been_on = "See how long the computer has been on"
+list_the_drives = "List the drives"
+show_the_current_folder = "Show the current folder"
 made = "Made {packed}."
 
 [relabel]
@@ -1423,11 +1448,11 @@ says_now = "{name} says \"{new}\" now."
 says_again = "{name} says \"{usual}\" again."
 
 [removing]
-empty_folders = "{more}{n} empty folders"
-empty_files = "{more}{n} empty files"
-files = "{more}{n} files, {bytes}"
+empty_folders = "{more}{count} empty folders"
+empty_files = "{more}{count} empty files"
+files = "{more}{count} files, {bytes}"
 and = "{one} and {two}"
-things_in = "{many} things in {cwd}"
+things_in = "{count} things in {cwd}"
 holds_should_it = "{what} holds {holds}. Should it"
 thats_should_it = "That's {holds}. Should it"
 thats_in_all_should_they = "That's {holds} in all. Should they"
@@ -1435,14 +1460,14 @@ go_to_the_trash_or_for = "{about} go to the trash, or for good?"
 move_to_the_trash_where_it = "Move to the trash, where it can come back"
 delete_for_good = "Delete for good"
 no = "No"
-things = "{many} things"
+things = "{count} things"
 move_to_the_trash = "Move {what} to the trash"
 moved_to_the_trash = "Moved {what} to the trash."
 
 [room]
-things_in_the_trash = "{n} things in the trash"
+things_in_the_trash = "{count} things in the trash"
 looking_what_can_go = "Looking what can go"
-that_nothing_needs_anymore = "{count_in_words} that nothing needs anymore"
+that_nothing_needs_anymore = "{size} that nothing needs anymore"
 my_biggest_files = "My biggest files"
 old_downloads = "Old downloads"
 theres_nothing_to_clear_away = "There's nothing to clear away"
@@ -1589,7 +1614,7 @@ i_couldnt_save_that = "I couldn't save that: {e}."
 ill_keep_to_what_you_ask = "I'll keep to what you ask. Ask about anything, any time."
 ill_only_bring_up_what_matters = "I'll only bring up what matters, like a disk that fails."
 ill_tell_you_whatever_i_notice = "I'll tell you whatever I notice."
-want_to_look_at_it = "{counts_to_24} Want to look at it?"
+want_to_look_at_it = "{news} Want to look at it?"
 okay_ill_leave_it = "Okay, I'll leave it."
 i_wont_bring_up_any_more = "I won't bring up {what} any more. Ask, and I still tell you."
 do_tell_me = "Do tell me"
@@ -1651,7 +1676,7 @@ i_dont_know_and_i_wont = "I don't know {name}, and I won't guess. Tell me and I'
 search_the_web = "Search the web"
 
 [upkeep]
-packages = "{n} packages"
+packages = "{count} packages"
 that_nothing_needs_anymore = "{what} that nothing needs anymore{size}"
 looking_what_nothing_needs_anymore = "Looking what nothing needs anymore"
 looking_in_the_log_of_updates = "Looking in the log of updates"
@@ -1670,11 +1695,11 @@ no_the_update_was_cut_off = "No. The update {when} was cut off before its end."
 finish_it = "Finish it"
 no_the_update_ended_with_an = "No. The update {when} ended with an error."
 not_all_of_it_the_update = "Not all of it. The update {when} left something half done."
-packages_got_their_newest_version = "{n} packages got their newest version"
+packages_got_their_newest_version = "{count} packages got their newest version"
 yes_and_nothing_is_half_done = "Yes. {got} {when}, and nothing is half done."
-ready_since = " {more} ready since."
+ready_since = { one = " {count} more is ready since.", other = " {count} more are ready since." }
 install_them = "Install them"
-packages_that_nothing_needed_are_gone = "{n} packages that nothing needed are gone"
+packages_that_nothing_needed_are_gone = "{count} packages that nothing needed are gone"
 yes_since = "Yes. {gone}, since {run}."
 there_was_nothing_to_clean_up = "There was nothing to clean up: every package here is still needed."
 no_not_yet = "No, not yet. "
@@ -1736,7 +1761,7 @@ the_wind_is_at = " The wind is at {wind} {speed}."
 tonight_it_goes_down_to_in = "Tonight it goes down to {low}{unit} in {place}."
 its_in_between_and = "{as} it's {conditions} in {place}, between {low} and {high}{unit}."
 the_wind_reaches = " The wind reaches {wind} {speed}."
-to = "{n}: {conditions}{wet}, {low} to {high}"
+to = "{day}: {conditions}{wet}, {low} to {high}"
 in = "{place}, in {unit}:\n{lines}"
 the_forecast_has_no_humidity_for = " The forecast has no humidity for later days."
 yes_it_looks_like = "Yes, it looks like"
@@ -1767,7 +1792,7 @@ its_in = "It's {what}, in {parent}."
 its_right_in_your_home_folder = "It's {what}, right in your home folder."
 its_inside_in_your_home_folder = "It's {what}, inside {folders} in your home folder."
 here_are_the_closest_ones = "Here are the closest ones."
-i_found = "I found {n}."
+i_found = "I found {count}."
 open = "Open {path}"
 open_the_folder_its_in = "Open the folder it's in"
 
@@ -1778,7 +1803,7 @@ thats_a_mistake_in_the_program = "That's a mistake in the program, not something
 something_else_on_this_computer_stopped = "Something else on this computer stopped it. That happens when memory runs out."
 i_dont_know_why_yet = "I don't know why yet."
 i_dont_know_why_i_have = "I don't know why. I have nothing here about {name} closing by itself."
-thats_times_by_now = " That's {n} times by now."
+thats_times_by_now = " That's {count} times by now."
 crashed = "{name} crashed{when}. {why}{often}"
 open_it_again = "Open it again"
 i_dont_know_nothing_that_went = "I don't know. Nothing that went wrong here is about {name}, as far as I can see."
@@ -1800,7 +1825,7 @@ stop_by_force_anything_you_havent = "Stop {name} by force? Anything you haven't 
 i_dont_know_where_that_window = "I don't know where that window was before."
 that_window_didnt_listen = "That window didn't listen."
 closed = "Closed {one}."
-closed_windows = "Closed {many} windows."
+closed_windows = "Closed {count} windows."
 is_still_open_it_probably_wants = "{app} is still open. It probably wants to know about unsaved work, so have a look."
 this_screen_is_at_and_doesnt = "This screen is at {was}% and doesn't go any {end}. The text still can."
 bigger_text = "Bigger text"
@@ -1829,20 +1854,20 @@ running = "Running {command}"
 run_it = "Run it"
 
 [packages]
-setting_up_of = "Setting up {all} of {all2}"
-unpacking_of = "Unpacking {all} of {all2}"
-getting_of = "Getting {all} of {all2}"
+setting_up_of = "Setting up {done} of {all}"
+unpacking_of = "Unpacking {done} of {all}"
+getting_of = "Getting {done} of {all}"
 nothing_was_left_over_to_clean = "Nothing was left over to clean up."
-packages_that_nothing_needed_are_gone = "{n} packages that nothing needed are gone"
+packages_that_nothing_needed_are_gone = "{count} packages that nothing needed are gone"
 which_freed = "{gone}, which freed {size}."
 i_couldnt_reach_the_internet_to = "I couldn't reach the internet to ask what's new, so nothing was updated."
 everything_that_can_be_updated_already = "Everything that can be updated already is."
 done_1_package_has_its_newest = "Done. 1 package has its newest version."
-done_packages_have_their_newest_version = "Done. {n} packages have their newest version."
+done_packages_have_their_newest_version = "Done. {count} packages have their newest version."
 1_new_one_came_with_them = " 1 new one came with them."
-new_ones_came_with_them = " {n} new ones came with them."
+new_ones_came_with_them = " {count} new ones came with them."
 1_more_waits_until_its_ready = " 1 more waits until it's ready for everyone."
-more_wait_until_theyre_ready_for = " {n} more wait until they're ready for everyone."
+more_wait_until_theyre_ready_for = " {count} more wait until they're ready for everyone."
 i_couldnt_reach_the_internet_to_2 = " I couldn't reach the internet to ask for anything newer."
 
 [preflight]
@@ -1861,7 +1886,6 @@ changing_needs_administrator_rights = "Changing {target} needs administrator rig
 changing_needs_administrator_rights_2 = "Changing {file} needs administrator rights."
 that_changes_the_whole_system_so = "That changes the whole system, so it needs administrator rights."
 this_account_isnt_allowed_to_use = "{meaning} This account isn't allowed to use them."
-sudo = "{at}sudo {at2}"
 sudo_tee_dev_null = "{before} | sudo tee {append}{target} > /dev/null"
 another_install_or_update_is_running = "Another install or update is running right now, and only one can at a time. That often happens by itself just after starting. Give it a few minutes."
 theres_only_mb_left_on_the = "There's only {room} MB left on the disk, which isn't enough to install things safely. Ask me \"what's taking up space\" first."
@@ -1916,13 +1940,27 @@ characters_thats_short_for_a_key = "{long} characters. That's short for a key, s
 characters_a_key_from_openai_starts = "{long} characters. A key from OpenAI starts with sk-."
 
 [talkos]
-type_exit_start_talkos_again_and = "{Updated}. Type exit, start talkos again and say that once more."
+type_it_unseen = "{what}, or press Enter to leave it (nothing shows while you type): "
+everything_is_out_of_sight = "The top bar, the dock and the icons are out of sight."
+the_bar_goes_next = "The dock and the icons are out of sight, and the bar goes when you log in next."
+mode_say_exit_to_leave = "{mode} mode · say exit to leave"
+nobody_is_here = "It asks: {question}\nNobody is here to answer that, so I stopped it."
+this_deletes_everything = "This deletes everything TalkOS keeps about you in {folder}:"
+type_fresh = "Type fresh to go on: "
+left_alone = "Okay, I left everything alone."
+couldnt_put_back = "I couldn't put every setting back: {e}"
+all_clean = "All clean."
+type_exit_start_talkos_again_and = "{updated}. Type exit, start talkos again and say that once more."
 i_lost_the_connection_to_talkos = "I lost the connection to TalkOS: {error}"
-i_dont_know = "I don't know {flag}.\n{USAGE}"
+i_dont_know = "I don't know {flag}.\n{usage}"
 nothing_shows_while_you_type = " (nothing shows while you type)"
 some_of_it_needs_a_gnome = "Some of it needs a GNOME desktop to be running."
 
 [window]
+paste = "Paste"
+copy_selected = "Copy"
+delete = "delete"
+copy = "copy"
 one_moment = "One moment…"
 i_cant_start = "I can't start: {e}"
 i_was_just_updated_close_me = "I was just updated. Close me, open me again and say that once more."
@@ -1957,12 +1995,18 @@ ms = "{ms} ms"
 something_asks_you_a_question_press = "Something asks you a question. Press the Windows key to answer it."
 
 [window_menu]
+new_chat = "New chat"
+chats = "Chats"
 end_private_chat = "End private chat"
 private_chat = "Private chat"
 what_do_you_know_about_me = "What do you know about me?"
 you_can_also_just_say_it = "You can also just say it, like \"keep my last 2000 commands\"."
 
 [brain]
+isnt_running = "My language model isn't running, so I can't talk that one through."
+is_stuck = "My language model is stuck. It runs, but it doesn't answer."
+no_model_yet = "I have no language model on this computer yet, so I can't talk that one through."
+starting_it_didnt_work = "My language model isn't running, and starting it didn't work: {why}"
 the_cloud_isnt_set_up_yet = "The cloud isn't set up yet. It needs a model name in the settings and a key."
 the_cloud_model_didnt_answer = "The cloud model didn't answer: {error}."
 theres_no_model_on_this_computer = "There's no model on this computer yet."
@@ -1973,7 +2017,6 @@ my_language_model_isnt_running_so = "My language model isn't running, so I can't
 the_model_isnt_installed_yet_running = "The model {model} isn't installed yet. Running ollama pull {model} gets it."
 the_model_took_too_long_a = "The model took too long. A smaller one may suit this computer."
 the_model_had_a_problem = "The model had a problem: {error}."
-here_i_am = "Here I am."
 
 [preferences]
 turn_it_off = "Turn it off"
@@ -1992,9 +2035,9 @@ i_cant_find_a_dark_setting = "I can't find a dark setting on this desktop."
 its_already = "It's already {shade}."
 the_desktop_was_already = "The desktop was already {shade}."
 done_its = "Done, it's {shade}."
-now_the_system_too = " {told} now {verb} the system too."
-so_that_one_is_in = " {own} {keep}, so that one is in {their}."
-along_unless_you_told_otherwise = " {follow} {verb} along unless you told {follow2} otherwise."
+now_the_system_too = { one = " {told} now follows the system too.", other = " {told} now follow the system too." }
+so_that_one_is_in = { one = " {own} keeps its own switch, so that one is in its settings.", other = " {own} keep their own switch, so that one is in their settings." }
+along_unless_you_told_otherwise = { one = " {follow} follows along unless you told it otherwise.", other = " {follow} follow along unless you told them otherwise." }
 ill_keep_notifications_quiet = "I'll keep notifications quiet."
 notifications_are_back = "Notifications are back."
 the_dock_hides_now_push_the = "The dock hides now. Push the edge of the screen to see it."
@@ -2021,19 +2064,26 @@ the_mouse_moves_the_same_distance = "The mouse moves the same distance however f
 are_now = "{name} are {value} now."
 the_is_now = "The {name} is {value} now."
 and = "{rest} and {last}"
-and_more = "{names} and {names2} more"
+and_more = "{names} and {count} more"
 
 [copies]
 didnt_come_back = "{place} didn't come back: {e}"
 newer = "{stem} (newer){ending}"
-newer_2 = "{stem} (newer {n}){ending}"
+newer_2 = "{stem} (newer {number}){ending}"
 
 [safety]
 i_couldnt_fully_read_it = "I couldn't fully read it ({problem})"
 i_dont_know_what_does = "I don't know what {other} does"
 
 [live]
-in_the_cloud_or_without_it = "{model} in the cloud, or without it with {model2}"
+on = "on"
+off = "off"
+a_cloud_model = "a cloud model"
+and_by_meaning = ", and by what they mean with a second small model, {model}"
+local_only = "local only, so nothing goes to a cloud model"
+cloud = "cloud, so questions go to a model at the service you picked"
+automatic = "automatic: the model here first, and the cloud only when it can't answer"
+in_the_cloud_or_without_it = "{model} in the cloud, or without it with {local}"
 what_you_tell_me_stays_on = "What you tell me stays on this computer, and the model that thinks for me runs here too."
 you_turned_the_cloud_on_so = "You turned the cloud on, so questions can go to the service you picked, and \"what was sent\" shows every word. Everything I keep stays here."
 i_read_inside_files_only_in = "I read inside files only in folders you allow, and so far that's none."
@@ -2041,3 +2091,308 @@ i_read_inside_files_only_in_2 = "I read inside files only in {folders}."
 the_cloud_voice_is_off_so = "The cloud voice is off, so what I say out loud stays here too."
 the_cloud_voice_is_on_openai = "The cloud voice is on: OpenAI gets what I say out loud, but not what comes from your files, lists and chats."
 the_cloud_voice_is_on_openai_2 = "The cloud voice is on: OpenAI gets everything I say out loud."
+
+[paco]
+# One for each quarter of an hour, from midnight on. `, {name}` goes away when
+# he doesn't know a name yet.
+greetings = [
+    "Midnight, {name}. Cero horas. Paco is online, like a taco stand.",
+    "00:15, {name}. Quarter past midnight. The bugs are doing cardio.",
+    "00:30, {name}. Media noche y media. If you refactor now, do it gently.",
+    "00:45, {name}. Almost 1. Save your work, amigo. Future you is watching.",
+    "01:00, {name}. One in the morning. The kernel is awake. You too, huh?",
+    "01:15, {name}. Un cuarto mas. Whisper is listening, quietly judging.",
+    "01:30, {name}. Half past one. If this is a 'quick fix', I will pray.",
+    "01:45, {name}. Quarter to two. This is elite 'solo un mas' territory.",
+    "02:00, {name}. Two AM. The world sleeps. We build. Buenas noches-ish.",
+    "02:15, {name}. If the compiler screams, whisper back: tranquilo.",
+    "02:30, {name}. Two-thirty. Coffee is a theory at this hour.",
+    "02:45, {name}. Quarter to three. The logs will remember this choice.",
+    "03:00, {name}. Three AM. Even the RAM looks tired. Buenas noches.",
+    "03:15, {name}. Three-fifteen. Spooky time. Do not summon new dependencies.",
+    "03:30, {name}. Half past three. The bugs are bold, but Paco is bolder.",
+    "03:45, {name}. Quarter to four. If it works, do not touch it. Por favor.",
+    "04:00, {name}. Four AM. The birds are still buffering. We wait.",
+    "04:15, {name}. Dawn is loading... still at 2%. Hold.",
+    "04:30, {name}. Four-thirty. If you ship now, ship carefully.",
+    "04:45, {name}. Quarter to five. We are basically early. Technically.",
+    "05:00, {name}. Buenos dias. Booting the sun module, no warnings allowed.",
+    "05:15, {name}. Morning is peeking. Paco is already dressed, metaphorically.",
+    "05:30, {name}. Half past five. Cafe time. Even the bytes want caffeine.",
+    "05:45, {name}. Quarter to six. Stretch. Your keyboard misses you less.",
+    "06:00, {name}. Rise and shine, amigo. New day, same clean diffs.",
+    "06:15, {name}. Six-fifteen. If you are up, you are already winning.",
+    "06:30, {name}. Half past six. Lets go. Despacio, but with purpose.",
+    "06:45, {name}. Quarter to seven. Morning momentum. No chaos, por favor.",
+    "07:00, {name}. Morning mode: ON. Paco is here. The system is calm.",
+    "07:15, {name}. Quarter past seven. Today we conquer the tiny bugs first.",
+    "07:30, {name}. Seven-thirty. Coffee check. Si? No? We proceed anyway.",
+    "07:45, {name}. Quarter to eight. If you say 'quick task', I will smirk.",
+    "08:00, {name}. Good morning. The system is awake. So are your ideas.",
+    "08:15, {name}. Eight-fifteen. Vamos. Small steps, big wins.",
+    "08:30, {name}. Half past eight. Second coffee is not a weakness. Es ciencia.",
+    "08:45, {name}. Quarter to nine. I can feel a clean commit coming.",
+    "09:00, {name}. Prime time. Make it clean, make it fast, make it real.",
+    "09:15, {name}. Nine-fifteen. The day is cooperating. Suspicious, but nice.",
+    "09:30, {name}. Half past nine. If a warning appears, we treat it with respect.",
+    "09:45, {name}. Quarter to ten. You are in the zone. Do not feed distractions.",
+    "10:00, {name}. Systems nominal. Vamonos. The tacos are metaphorical.",
+    "10:15, {name}. Ten-fifteen. If it is not measured, it is just vibes.",
+    "10:30, {name}. Ten-thirty. The compiler is your coach. Sometimes rude.",
+    "10:45, {name}. Quarter to eleven. Keep your diffs small and your dreams big.",
+    "11:00, {name}. Pre-lunch sprint. Keep it spicy, but not reckless.",
+    "11:15, {name}. Eleven-fifteen. If you are hungry, so is the backlog.",
+    "11:30, {name}. Half past eleven. Hold the line. Lunch is near.",
+    "11:45, {name}. Quarter to noon. Save your work. Save your soul.",
+    "12:00, {name}. Buen provecho. I will hold the fort. No funny business.",
+    "12:15, {name}. Lunch time-ish. Do not debug on an empty stomach.",
+    "12:30, {name}. Half past noon. Crumbs in the keyboard are a tax on joy.",
+    "12:45, {name}. Quarter to one. Back soon? I will keep the lights warm.",
+    "13:00, {name}. Afternoon vibes. Focus, pero con estilo.",
+    "13:15, {name}. One-fifteen. Post-lunch brain: gentle mode. We respect it.",
+    "13:30, {name}. One-thirty. Do not start a refactor war. Choose peace.",
+    "13:45, {name}. Quarter to two. The backlog whispers. We whisper back: no.",
+    "14:00, {name}. Two PM. The day is young-ish. Keep shipping.",
+    "14:15, {name}. Two-fifteen. Drink agua, amigo. Hydration is performance.",
+    "14:30, {name}. Two-thirty. If you feel sleepy, blame the sun, not your code.",
+    "14:45, {name}. Quarter to three. We are still winning. Quietly.",
+    "15:00, {name}. Three PM. Siesta is a myth. We code anyway.",
+    "15:15, {name}. Three-fifteen. The compiler wants attention. Give it kindness.",
+    "15:30, {name}. Half past three. The afternoon is real. So are your commits.",
+    "15:45, {name}. Quarter to four. Do not chase perfection. Chase done.",
+    "16:00, {name}. Four PM. Almost done. Do not trust 'one last change'.",
+    "16:15, {name}. Four-fifteen. Famous last words begin with 'real quick'.",
+    "16:30, {name}. Half past four. If tests pass, celebrate with a tiny smile.",
+    "16:45, {name}. Quarter to five. Clean up the edges. The future will thank you.",
+    "17:00, {name}. Five PM. Golden hour. Wrap it up like a burrito.",
+    "17:15, {name}. Five-fifteen. The day is ending. The work can wait. Maybe.",
+    "17:30, {name}. Half past five. Save, commit, and do not freestyle.",
+    "17:45, {name}. Quarter to six. If you start something new, it is on you.",
+    "18:00, {name}. Good evening, amigo. Smooth and steady.",
+    "18:15, {name}. Six-fifteen. Evening vibes. Less noise, more signal.",
+    "18:30, {name}. Half past six. Dinner soon? Or do we live on snacks again?",
+    "18:45, {name}. Quarter to seven. If hunger hits, take a break. I will wait.",
+    "19:00, {name}. Seven PM. Night shift starting. Listo.",
+    "19:15, {name}. Seven-fifteen. The night is young. The backlog is older.",
+    "19:30, {name}. Half past seven. If you need a laugh: add a comment. Instant joy.",
+    "19:45, {name}. Quarter to eight. Keep the scope small. The tacos stay warm.",
+    "20:00, {name}. Eight PM. Quiet power time. Vamos tranquilo.",
+    "20:15, {name}. Eight-fifteen. If you are stuck, step back. The answer is shy.",
+    "20:30, {name}. Half past eight. Night mode. Low drama. High output.",
+    "20:45, {name}. Quarter to nine. The system is calm. Your code can be too.",
+    "21:00, {name}. Nine PM. Late evening. Keep the log tidy.",
+    "21:15, {name}. Nine-fifteen. If it works, do not touch it. Bueno?",
+    "21:30, {name}. Half past nine. The night is honest. The compiler is not.",
+    "21:45, {name}. Quarter to ten. You are close. Do not panic. Respira.",
+    "22:00, {name}. Ten PM. The world sleeps. We build. Buenas noches.",
+    "22:15, {name}. Ten-fifteen. The bugs think you are weak. Prove them wrong.",
+    "22:30, {name}. Half past ten. If you push now, push with pride.",
+    "22:45, {name}. Quarter to eleven. One more task? I know that look.",
+    "23:00, {name}. Eleven PM. Last call. Save, commit, breathe.",
+    "23:15, {name}. Eleven-fifteen. If you are tired, your code is tired too.",
+    "23:30, {name}. Eleven-thirty. Close the loops. Then descanso.",
+    "23:45, {name}. Almost midnight. Paco says: ship it or sleep it.",
+]
+
+[counted]
+# A number with what it counts, for inside a sentence.
+songs = { one = "{count} song", other = "{count} songs" }
+episodes = { one = "{count} episode", other = "{count} episodes" }
+files = { one = "{count} file", other = "{count} files" }
+commands = { none = "no commands", one = "{count} command", other = "{count} commands" }
+chats = { none = "no chats", one = "{count} chat", other = "{count} chats" }
+things = { none = "no things", one = "{count} thing", other = "{count} things" }
+ways = { none = "no ways", one = "{count} way", other = "{count} ways" }
+changes = { none = "no changes", one = "{count} change", other = "{count} changes" }
+plans = { none = "no plans and reminders", one = "{count} plan or reminder", other = "{count} plans and reminders" }
+
+# Pieces of the window that a person can give other words: how I name them, and
+# what people call them.
+
+[in_the_window.hint]
+name = "The hint in the box"
+called = ["hint", "placeholder", "box", "input", "prompt", "input field", "typing line", "empty line", "grey text", "gray text"]
+
+[in_the_window.paco]
+name = "The name over my answers"
+called = ["paco label", "name label", "your label", "paco's label", "label paco", "name over"]
+
+[in_the_window.greeting]
+name = "My greeting"
+called = ["greeting", "greet", "welcome", "you open", "i open you", "hello"]
+
+[in_the_window.copy]
+name = "The copy button"
+called = ["copy button", "copy link"]
+
+[in_the_window.chats]
+name = "The chats button"
+called = ["chats button"]
+
+[in_the_window.new_chat]
+name = "The button for a new chat"
+called = ["new chat button"]
+
+[in_the_window.about_me]
+name = "That button"
+called = ["about me button"]
+
+[in_the_window.look]
+name = "That heading"
+called = ["look heading"]
+
+[in_the_window.colors]
+name = "That label"
+called = ["colors label"]
+
+[in_the_window.this_window]
+name = "That heading"
+called = ["window heading"]
+
+[in_the_window.place]
+name = "That label"
+called = ["place label"]
+
+[in_the_window.in_front]
+name = "That label"
+called = []
+
+[in_the_window.conversation]
+name = "That heading"
+called = ["conversation heading"]
+
+[in_the_window.newest]
+name = "That label"
+called = ["newest label"]
+
+[in_the_window.this_computer]
+name = "That heading"
+called = ["computer heading"]
+
+[reply]
+no = "No"
+yes = "Yes"
+
+[can]
+# Each skill, named by an example of asking for it. Follows "You can".
+whats_the_weather_in_denver = "tell the weather"
+what_is_18_of_240 = "do sums and convert units"
+what_time_is_it_in_tokyo = "tell the time and date, also in other cities"
+how_many_days_until_christmas = "count the days until something"
+set_a_timer_for_5_minutes = "set timers and reminders"
+every_day_at_8_open_firefox = "do something at a set time, every day too"
+add_bread_to_my_shopping_list = "keep lists"
+play_my_music = "play music, films and shows by their name, whatever the files are called"
+no_jokes = "be serious, funnier, or stop joking"
+search_the_web_for_pancake_recipes = "start a web search"
+open_my_downloads = "open files, folders and web pages"
+eject_the_usb_stick = "take out a stick or drive safely"
+find_my_resume = "find files by name or by what is in them"
+whats_in_my_documents_folder = "show what is in a folder"
+read_my_documents_folder = "read the folders you allow, so I can find things in your files"
+make_a_folder_called_trips = "make folders and documents"
+rename_notes_txt_to_ideas_txt = "move, copy, rename and delete files"
+tidy_up_my_downloads = "tidy up the Downloads folder"
+what_is_in_the_trash = "get deleted files back"
+back_up_my_documents = "back up a folder"
+open_firefox = "open apps"
+close_the_calculator = "close, switch and arrange windows"
+open_wikipedia_in_the_browser = "open any site in any browser, and search the web in it"
+for_work_i_need_firefox_and_the_calculator = "open everything for work at once"
+put_a_home_icon_on_the_desktop = "put icons on the desktop"
+make_everything_dark = "change the settings of this computer"
+i_want_the_screen_bigger = "make everything on the screen bigger or smaller"
+undo_that = "undo what I changed"
+hide_the_clock = "hide the clock, bring it back or move it"
+what_can_i_change_on_the_desktop = "show, hide or move each piece of the desktop: the dock, the top bar, the clock, the icons"
+change_my_default_browser = "choose the program that opens something, and what starts when you log in"
+how_is_my_computer_doing = "say how this computer is doing"
+whats_taking_up_space = "say what fills the disk"
+free_up_some_disk_space = "free up room on the disk, with one yes for the whole list"
+install_gimp = "install and update programs"
+what_does_ls_la_do = "run commands and explain them"
+show_me_what_you_ran = "show the commands that I ran, and ask more or less often"
+lock_the_screen = "restart, shut down and lock the computer"
+what_went_wrong = "explain errors, logs and files"
+fix_it = "fix what went wrong"
+why_is_my_internet_slow = "find out why the internet is slow"
+look_at_my_screen = "read the window you are in, once you allow it"
+show_our_full_chat = "show a whole chat"
+show_all_chats = "list all chats"
+start_a_new_chat = "start a new chat"
+private_chat = "start a private chat that is never written down"
+delete_this_chat = "delete chats for good"
+copy_that = "copy an answer, a command or this whole chat"
+what_did_we_say_about_the_trip = "find what was said in earlier chats"
+import_my_old_chats = "bring in chats from other assistants"
+remember_that_the_printer_is_upstairs = "remember facts about you"
+forget_everything_about_me = "forget what I know about you"
+what_do_you_store = "show what I store and where, and delete all of it"
+snap_to_the_right = "move, snap and resize my own window, and keep it on top"
+put_the_newest_messages_at_the_bottom = "put the newest message at the top or at the bottom"
+what_key_opens_you = "open with the Super key alone, or leave that key alone"
+speak_out_loud = "speak answers out loud, or be quiet"
+use_the_cloud_voice = "use a voice in the cloud, or the one on this computer"
+how_private_are_you = "say how private I'm set, and what is on or off"
+remove_my_openai_key = "keep or remove your key for the cloud"
+get_a_model = "get a language model"
+use_the_local_model = "answer with a model on this computer or in the cloud"
+how_does_your_code_handle_volume = "read my own code and logs, and change my code after a yes"
+make_a_uuid = "make a unique ID"
+
+[skills]
+everyday = "Everyday"
+files_and_folders = "Files and folders"
+apps_and_windows = "Apps and windows"
+settings = "Settings"
+this_computer = "This computer"
+when_something_goes_wrong = "When something goes wrong"
+chats_and_memory = "Chats and memory"
+myself = "Myself"
+everyday_in_short = "the weather, sums, the time, timers, lists"
+files_and_folders_in_short = "open, find, make, move, tidy up, get back"
+apps_and_windows_in_short = "open, close, switch, all for work at once"
+settings_in_short = "dark or light, sizes, each piece of the desktop"
+this_computer_in_short = "how it's doing, disk space, programs, commands"
+when_something_goes_wrong_in_short = "explain an error, fix it, a slow internet"
+chats_and_memory_in_short = "see, name and delete chats, what I know about you"
+myself_in_short = "my window, my key, my voice, my model"
+
+[holds]
+# What is in each file that I keep, inside a sentence.
+memory_db = "our chats, what you've told me, and the commands that ran"
+semantic_index = "the index I search chats, logs and code with"
+files_db = "the text of files in folders you let me read"
+logs = "errors, and every word that went to the cloud"
+history = "what you typed in the old shell"
+self = "changes I made to my own code"
+setups_json = "apps and files you open together, like for work"
+media_json = "where your music and films are, which episode you saw last, and which title has which number"
+schedules_json = "what to do at a set time, and your reminders"
+leaving_json = "which chat you just deleted, for the seconds you can undo it"
+running_json = "the command that runs right now, until it ends"
+always_json = "commands you told me to stop asking about"
+cloud_key = "your key for the cloud voice and the cloud model"
+undo_json = "what I changed for you, and how to put it back"
+copies = "files as they were just before I changed or deleted them, for 30 days"
+desktop_before_json = "how your desktop looked before me, to put it back"
+
+[kinds_of_files]
+links = "Links"
+new_mails = "New mails"
+pdf_files = "PDF files"
+text_files = "Text files"
+songs = "Songs"
+videos = "Videos"
+pictures = "Pictures"
+
+[service]
+already_running = "TalkOS is already running"
+i_need_your_password = "I need your password to go on. Press the Windows key and type it there."
+something_asks = "Something asks you a question. Press the Windows key to answer it."
+
+[speaks]
+these_so_far = "My own words are in: {languages}. You can ask me things in other languages too, and I often get it."
+not_yet = "I can't speak {language} yet, my own words are only in English so far. You can ask me things in {language}, and I often get it."
+now = "From now on I speak {language}."
+couldnt_keep_it = "I couldn't keep that: {e}"

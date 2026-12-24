@@ -1433,37 +1433,24 @@ impl Hand<'_> {
             });
         }
         if !told.is_empty() {
-            let verb = if told.len() == 1 { "follows" } else { "follow" };
             says += &t!(
                 "preferences.now_the_system_too",
                 told = list(&told),
-                verb = verb
+                count = told.len()
             );
         }
         if !own.is_empty() {
-            let (keep, their) = if own.len() == 1 {
-                ("keeps its own switch", "its settings")
-            } else {
-                ("keep their own switch", "their settings")
-            };
             says += &t!(
                 "preferences.so_that_one_is_in",
                 own = list(&own),
-                keep = keep,
-                their = their
+                count = own.len()
             );
         }
         if !follow.is_empty() {
-            let verb = if follow.len() == 1 {
-                "follows"
-            } else {
-                "follow"
-            };
             says += &t!(
                 "preferences.along_unless_you_told_otherwise",
                 follow = list(&follow),
-                verb = verb,
-                follow2 = if follow.len() == 1 { "it" } else { "them" }
+                count = follow.len()
             );
         }
         done.says = says;
@@ -1566,7 +1553,7 @@ fn list(names: &[String]) -> String {
         _ => t!(
             "preferences.and_more",
             names = names[..3].join(", "),
-            names2 = names.len() - 3
+            count = names.len() - 3
         ),
     }
 }

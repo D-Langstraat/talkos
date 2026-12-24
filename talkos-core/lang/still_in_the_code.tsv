@@ -1,7 +1,7 @@
 6	talkos-core/src/config/voice_config.rs
 10	talkos-core/src/core/assistant/abilities.rs
 1	talkos-core/src/core/assistant/around.rs
-6	talkos-core/src/core/assistant/brain.rs
+4	talkos-core/src/core/assistant/brain.rs
 13	talkos-core/src/core/assistant/browser.rs
 1	talkos-core/src/core/assistant/chats.rs
 3	talkos-core/src/core/assistant/cloud_voice.rs
@@ -28,7 +28,6 @@
 4	talkos-core/src/core/assistant/nearest.rs
 1	talkos-core/src/core/assistant/playing.rs
 1	talkos-core/src/core/assistant/private_chat.rs
-12	talkos-core/src/core/assistant/recipes.rs
 1	talkos-core/src/core/assistant/relabel.rs
 1	talkos-core/src/core/assistant/safe.rs
 2	talkos-core/src/core/assistant/self_repair.rs
@@ -41,11 +40,9 @@
 4	talkos-core/src/core/assistant/told.rs
 1	talkos-core/src/core/assistant/windows.rs
 28	talkos-core/src/core/assistant/work.rs
-331	talkos-core/src/core/canon/character_canon_paco.rs
-159	talkos-core/src/core/canon/os_canon.rs
 1	talkos-core/src/core/capture/build_log.rs
 3	talkos-core/src/core/capture/mod.rs
-3	talkos-core/src/core/characters/paco.rs
+1	talkos-core/src/core/characters/paco.rs
 11	talkos-core/src/core/desktop/apps.rs
 1	talkos-core/src/core/desktop/gnome.rs
 5	talkos-core/src/core/desktop/panels.rs
@@ -86,7 +83,7 @@
 1	talkos-core/src/core/skills/registry.rs
 2	talkos-core/src/core/stores.rs
 21	talkos-core/src/core/stt/whisper_backend.rs
-55	talkos-core/src/core/theme.rs
+3	talkos-core/src/core/theme.rs
 1	talkos-core/src/core/tts/espeak_backend.rs
 4	talkos-core/src/core/tts/mod.rs
 7	talkos-core/src/core/tts/openai_backend.rs
@@ -99,8 +96,7 @@
 1	talkos-core/src/interprocess_communication/messages.rs
 1	talkos-core/src/testing.rs
 1	talkos-overlay/src/main.rs
-2	talkos-overlay/src/menu.rs
-11	talkos-service/src/bin/talkos.rs
+1	talkos-overlay/src/menu.rs
+1	talkos-service/src/bin/talkos.rs
 2	talkos-service/src/client.rs
-3	talkos-service/src/server.rs
 2	talkos-service/src/setup.rs

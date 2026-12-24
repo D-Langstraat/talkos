@@ -394,7 +394,7 @@ impl Assistant {
         self.brought_up.replace(Some(topic));
         Some(t!(
             "speaking_up.want_to_look_at_it",
-            counts_to_24 = found.in_words(now, self.counts_to_24)
+            news = found.in_words(now, self.counts_to_24)
         ))
     }
 

@@ -70,6 +70,7 @@ use super::settings;
 use super::setups::{self, Item, Setups, Thing, Wish};
 use super::slips;
 use super::speaking_up::{self, Topic};
+use super::speaks;
 use super::speech::{self, Speaker};
 use super::subject::Subject;
 use super::teach;
@@ -400,8 +401,8 @@ pub struct Assistant {
     following: bool,
     /// The chat that is going on is a private one, and this was before it.
     pub(super) private: Option<super::private_chat::Private>,
-    canon: CanonResolver,
-    characters: CharacterRegistry,
+    pub(super) canon: CanonResolver,
+    pub(super) characters: CharacterRegistry,
     pub(super) search: SemanticSearchService,
     /// A model on its way here.
     pub(super) download: Arc<Download>,
@@ -613,8 +614,8 @@ impl Assistant {
             return format!("{hey}{unfinished}");
         }
         let own = Theme::load();
-        if own.words.contains_key("greeting") {
-            return own.word("greeting").to_string();
+        if let Some(greeting) = own.words.get("greeting") {
+            return greeting.clone();
         }
         let temper = self.parts.memory.load_character_settings();
         if temper.is_ok_and(|temper| temper::is_plain(&temper)) {
@@ -1368,6 +1369,9 @@ impl Assistant {
         // Words from another kind of computer, where they lead to something.
         if let Some(here) = super::elsewhere::certain(text).filter(|here| self.knows(here)) {
             return self.first_answer(session, &here, progress);
+        }
+        if let Some(wish) = speaks::understand(text) {
+            return self.speak_a_language(wish);
         }
         if let Some(wish) = temper::understand(text) {
             return self.temper(wish, self.learned.brief());
@@ -3836,7 +3840,7 @@ impl Assistant {
                 "engine.the_is_back_how_it_was",
                 done = done.join(" and the ")
             ),
-            n => t!("engine.i_put_things_back_how_they", n = n),
+            n => t!("engine.i_put_things_back_how_they", count = n),
         };
         if !left.is_empty() {
             left.sort();
@@ -3934,7 +3938,7 @@ impl Assistant {
         match open.len() {
             0 => Reply::say(t!("engine.nothing_of_yours_that_is_still")),
             1 => Reply::say(t!("engine.one_thing")),
-            n => Reply::say(t!("engine.things_newest_first", n = n)),
+            n => Reply::say(t!("engine.things_newest_first", count = n)),
         }
         .details(open.join("\n"))
     }
@@ -4063,7 +4067,7 @@ impl Assistant {
                     let name = Path::new(name).file_name().unwrap_or_default();
                     t!(
                         "engine.the_biggest_thing_in_it_is",
-                        to_string_lossy = name.to_string_lossy(),
+                        name = name.to_string_lossy(),
                         size = find::human_size(*size)
                     )
                 });
@@ -4170,8 +4174,8 @@ impl Assistant {
             [one] => wrong.push(t!("engine.failed_to_start_or_crashed", one = one)),
             many => wrong.push(t!(
                 "engine.services_failed",
-                many = many.len(),
-                many2 = many.join(", ")
+                count = many.len(),
+                names = many.join(", ")
             )),
         }
         let disks =
@@ -4230,8 +4234,8 @@ impl Assistant {
             [one] => Reply::say(t!("engine.one_thing_2", one = one)),
             many => Reply::say(t!(
                 "engine.things",
-                many = many.len(),
-                many2 = many.join("; ")
+                count = many.len(),
+                list = many.join("; ")
             )),
         };
         if restart {
@@ -4423,8 +4427,7 @@ impl Assistant {
             .collect();
         let mut reply = Reply::say(t!(
             "engine.of_your_files_mention_that_say",
-            hits = hits.len(),
-            hits2 = if hits.len() == 1 { "s" } else { "" }
+            count = hits.len()
         ))
         .details(excerpts.join("\n"));
         for hit in &hits {
@@ -4466,15 +4469,9 @@ impl Assistant {
                 if more > 0 {
                     names.push(format!("and {more} more"));
                 }
-                let things = if count == 1 { "thing" } else { "things" };
-                Reply::say(t!(
-                    "engine.has_in_it",
-                    shown = shown,
-                    count = count,
-                    things = things
-                ))
-                .details(names.join("\n"))
-                .choice(t!("engine.open_it"), format!("open {shown}"))
+                Reply::say(t!("engine.has_in_it", shown = shown, count = count))
+                    .details(names.join("\n"))
+                    .choice(t!("engine.open_it"), format!("open {shown}"))
             }
             FileChange::MakeFolder { name, folder } => {
                 let parent = match folder {
@@ -4539,7 +4536,7 @@ impl Assistant {
                     && source
                         .file_name()
                         .is_some_and(|name| target.join(name).exists());
-                let mut summary = t!("engine.copy_to", shown = shown.0, shown2 = shown.1);
+                let mut summary = t!("engine.copy_to", source = shown.0, target = shown.1);
                 let command = match &except {
                     Some(name) => {
                         summary.push_str(&format!(", leaving out {name}"));
@@ -4643,7 +4640,7 @@ impl Assistant {
                         Some(name) => t!(
                             "engine.renamed_to",
                             source = paths::friendly(&source),
-                            to_string_lossy = name.to_string_lossy()
+                            name = name.to_string_lossy()
                         ),
                         None => t!(
                             "engine.moved_to",
@@ -4765,7 +4762,7 @@ impl Assistant {
             [only] => t!("engine.move_to_the_trash", only = paths::friendly(only)),
             many => t!(
                 "engine.move_files_from_to_the_trash",
-                many = many.len(),
+                count = many.len(),
                 root = paths::friendly(&root)
             ),
         };
@@ -4783,7 +4780,7 @@ impl Assistant {
             [only] => t!("engine.moved_to_the_trash", only = paths::friendly(only)),
             many => t!(
                 "engine.moved_files_from_to_the_trash",
-                many = many.len(),
+                count = many.len(),
                 root = paths::friendly(&root)
             ),
         };
@@ -6177,7 +6174,7 @@ impl Assistant {
                     took_ms: reply.took_ms,
                     ..Reply::say(t!(
                         "engine.yes_i_can_2",
-                        replace = ability.what.replace("your", "my")
+                        replace = ability.what().replace("your", "my")
                     ))
                 }
                 .choice(ability.say, ability.say);
@@ -7149,6 +7146,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || commands::understand(text).is_some()
         || again::understand(text).is_some()
         || temper::understand(text).is_some()
+        || speaks::understand(text).is_some()
         || meant::about_ways(text).is_some()
         || everyday::understand(text).is_some()
         || schedule::about_plans(text).is_some()
@@ -7376,12 +7374,12 @@ fn done(action: &SystemAction) -> String {
     match action {
         SystemAction::Volume(Level::Up) => t!("engine.louder").into(),
         SystemAction::Volume(Level::Down) => t!("engine.quieter").into(),
-        SystemAction::Volume(Level::Set(n)) => t!("engine.volume_is_at", n = n),
+        SystemAction::Volume(Level::Set(n)) => t!("engine.volume_is_at", percent = n),
         SystemAction::Mute(true) => t!("engine.muted").into(),
         SystemAction::Mute(false) => t!("engine.sound_is_back_on").into(),
         SystemAction::Brightness(Level::Up) => t!("engine.brighter").into(),
         SystemAction::Brightness(Level::Down) => t!("engine.dimmer").into(),
-        SystemAction::Brightness(Level::Set(n)) => t!("engine.brightness_is_at", n = n),
+        SystemAction::Brightness(Level::Set(n)) => t!("engine.brightness_is_at", percent = n),
         SystemAction::Wifi(on) => on_off("Wi-Fi", *on),
         SystemAction::Bluetooth(on) => on_off("Bluetooth", *on),
         SystemAction::DarkMode(true) => t!("engine.dark_mode_it_is").into(),
@@ -7544,8 +7542,8 @@ fn last_or_first(text: &str, count: usize) -> String {
     }
     t!(
         "engine.more_lines",
-        count = lines[..count].join("\n"),
-        count2 = lines.len() - count
+        lines = lines[..count].join("\n"),
+        count = lines.len() - count
     )
 }
 

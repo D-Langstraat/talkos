@@ -1,5 +1,6 @@
 //! What the assistant says back.
 
+use crate::t;
 use serde::{Deserialize, Serialize};
 
 use super::brain::Source;
@@ -111,7 +112,10 @@ impl Reply {
     pub fn ask(text: impl Into<String>, yes: &str) -> Self {
         Self {
             asks: true,
-            choices: vec![Choice::new("Yes", yes), Choice::new("No", "no")],
+            choices: vec![
+                Choice::new(t!("reply.yes"), yes),
+                Choice::new(t!("reply.no"), "no"),
+            ],
             ..Self::say(text)
         }
     }

@@ -224,7 +224,8 @@ pub(super) const NOTHING: &str = "nothing found";
 pub(super) fn ways_to_ask() -> impl Iterator<Item = (&'static str, &'static str)> {
     PLACES
         .iter()
-        .flat_map(|place| place.asks.iter().map(|ask| (*ask, place.title)))
+        .flat_map(|place| place.asks.iter().map(|ask| (ask, place.title)))
+        .flat_map(|(ask, title)| super::nearest::in_any_words(ask).map(move |said| (said, title)))
 }
 
 /// More than this only slows a small model down.

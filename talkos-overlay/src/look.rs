@@ -6,6 +6,8 @@ use std::time::SystemTime;
 
 use iced::{Color, Font};
 
+use talkos_core::core::lang;
+use talkos_core::core::settings::Settings;
 use talkos_core::core::theme::{Rgb, Theme};
 
 struct Now {
@@ -23,8 +25,23 @@ static NOW: RwLock<Now> = RwLock::new(Now {
     code: Font::MONOSPACE,
 });
 
+/// Speak the language that is chosen now. This only reads the settings when
+/// their file changed.
+pub fn read_language() {
+    static FROM: RwLock<Option<Option<SystemTime>>> = RwLock::new(None);
+    let from = std::fs::metadata(Settings::path())
+        .and_then(|about| about.modified())
+        .ok();
+    let mut last = FROM.write().unwrap_or_else(|e| e.into_inner());
+    if *last != Some(from) {
+        *last = Some(from);
+        lang::follow(&Settings::load().unwrap_or_default().language);
+    }
+}
+
 /// Read it again when its file changed. Returns whether it did.
 pub fn read() -> bool {
+    read_language();
     let from = std::fs::metadata(Theme::path())
         .and_then(|about| about.modified())
         .ok();

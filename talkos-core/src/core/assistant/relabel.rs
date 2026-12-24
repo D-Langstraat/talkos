@@ -9,7 +9,7 @@
 use super::engine::{Assistant, Session};
 use super::reply::Reply;
 use crate::core::text::is_typo_of;
-use crate::core::theme::{fit_to_show, Shown, Theme, TRUE_WORDS, WORDS};
+use crate::core::theme::{fit_to_show, true_words, Shown, Theme, WORDS};
 use crate::core::undo::LOOK;
 use crate::t;
 
@@ -97,8 +97,8 @@ fn same(said: &str, shown: &str) -> bool {
 
 /// The piece that shows these words now, or did as it was made.
 fn showing(said: &str, look: &Theme) -> Option<&'static Shown> {
-    let now = WORDS.iter().find(|w| same(said, look.word(w.usual)));
-    now.or_else(|| WORDS.iter().find(|w| same(said, w.usual)))
+    let now = WORDS.iter().find(|w| same(said, look.says(w)));
+    now.or_else(|| WORDS.iter().find(|w| same(said, w.usual())))
 }
 
 /// What the plain words around a quote call it: "the typing hint".
@@ -110,7 +110,7 @@ fn called(said: &str) -> Option<&'static Shown> {
     };
     WORDS
         .iter()
-        .find(|w| w.called.iter().any(|name| fits(name)))
+        .find(|w| w.called().iter().any(|name| fits(name)))
 }
 
 /// Between what it says and what it should say.
@@ -236,7 +236,7 @@ fn known(old: &str, new: &str, look: &Theme, shown: &[String]) -> Option<Wish> {
     if let Some(piece) = showing(old, look) {
         return Some(Wish::Say(piece, Some(fit_to_show(new)?)));
     }
-    if let Some(stays) = TRUE_WORDS.iter().find(|w| same(old, w)) {
+    if let Some(stays) = true_words().find(|w| same(old, w)) {
         return Some(Wish::StaysTrue(stays));
     }
     let old = plain(old);
@@ -264,7 +264,7 @@ fn without_quotes(text: &str, look: &Theme) -> Option<(&'static Shown, String)> 
         let low = rest.to_lowercase();
         let (piece, name) = WORDS
             .iter()
-            .flat_map(|w| w.called.iter().map(move |name| (w, *name)))
+            .flat_map(|w| w.called().iter().map(move |name| (w, name.as_str())))
             .filter(|(_, name)| low.starts_with(&format!("{name} ")))
             .max_by_key(|(_, name)| name.len())?;
         return Some((piece, fit_to_show(rest.get(name.len()..)?.trim())?));
@@ -280,8 +280,8 @@ fn without_quotes(text: &str, look: &Theme) -> Option<(&'static Shown, String)> 
             // One word alone is as well about something else.
             let said = plain(&rest[..at]);
             let several =
-                plain(look.word(piece.usual)).contains(' ') || plain(piece.usual).contains(' ');
-            let only = [plain(look.word(piece.usual)), plain(piece.usual)]
+                plain(look.says(piece)).contains(' ') || plain(piece.usual()).contains(' ');
+            let only = [plain(look.says(piece)), plain(piece.usual())]
                 .iter()
                 .any(|shown| {
                     let before = said.strip_suffix(shown.as_str()).unwrap_or("?").trim();
@@ -315,7 +315,7 @@ fn ends_in_a_piece(before: &str, look: &Theme) -> Option<&'static Shown> {
         let tail = said[said.len() - many..].join(" ");
         WORDS
             .iter()
-            .find(|w| plain(look.word(w.usual)) == tail || plain(w.usual) == tail)
+            .find(|w| plain(look.says(w)) == tail || plain(w.usual()) == tail)
     })
 }
 
@@ -367,11 +367,11 @@ impl Assistant {
         let before = Theme::load();
         let mut look = before.clone();
         match &new {
-            Some(new) if new != piece.usual => {
-                look.words.insert(piece.usual.to_string(), new.clone());
+            Some(new) if new != piece.usual() => {
+                look.words.insert(piece.id.to_string(), new.clone());
             }
             _ => {
-                look.words.remove(piece.usual);
+                look.words.remove(piece.id);
             }
         }
         if look == before {
@@ -381,9 +381,13 @@ impl Assistant {
             return Reply::sorry(t!("relabel.i_couldnt_keep_that", e = e));
         }
         let says = match new.as_deref() {
-            Some("") => t!("relabel.is_gone", name = piece.name),
-            Some(new) => t!("relabel.says_now", name = piece.name, new = new),
-            None => t!("relabel.says_again", name = piece.name, usual = piece.usual),
+            Some("") => t!("relabel.is_gone", name = piece.name()),
+            Some(new) => t!("relabel.says_now", name = piece.name(), new = new),
+            None => t!(
+                "relabel.says_again",
+                name = piece.name(),
+                usual = piece.usual()
+            ),
         };
         let back = toml::to_string(&before).unwrap_or_default();
         self.remember_change(
@@ -402,7 +406,7 @@ mod tests {
     fn u(text: &str) -> Option<(String, String)> {
         let shown = ["I can start a new chat for you.".to_string()];
         Some(match understand(text, &Theme::default(), &shown)? {
-            Wish::Say(piece, new) => (piece.usual.into(), new.unwrap_or("USUAL".into())),
+            Wish::Say(piece, new) => (piece.usual().into(), new.unwrap_or("USUAL".into())),
             Wish::StaysTrue(_) => ("FIXED".into(), String::new()),
             Wish::Elsewhere(what) => ("ELSEWHERE".into(), what),
         })

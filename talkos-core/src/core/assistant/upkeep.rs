@@ -254,7 +254,7 @@ impl LeftOver {
     pub fn count_in_words(&self) -> String {
         match self.names.len() {
             1 => "1 package".to_string(),
-            n => t!("upkeep.packages", n = n),
+            n => t!("upkeep.packages", count = n),
         }
     }
 
@@ -417,7 +417,7 @@ impl Assistant {
         }
         let got = match run.newer {
             1 => "1 package got its newest version".to_string(),
-            n => t!("upkeep.packages_got_their_newest_version", n = n),
+            n => t!("upkeep.packages_got_their_newest_version", count = n),
         };
         let mut text = t!(
             "upkeep.yes_and_nothing_is_half_done",
@@ -431,16 +431,7 @@ impl Assistant {
             .filter(|line| line.contains("[upgradable"))
             .count();
         if waiting > 0 {
-            let more = if waiting == 1 {
-                "1 more is"
-            } else {
-                "more are"
-            };
-            let more = match waiting {
-                1 => more.to_string(),
-                n => format!("{n} {more}"),
-            };
-            text.push_str(&t!("upkeep.ready_since", more = more));
+            text.push_str(&t!("upkeep.ready_since", count = waiting));
         }
         let mut reply = Reply::say(text);
         if waiting > 0 {
@@ -459,7 +450,7 @@ impl Assistant {
         if let Some(run) = cleaned {
             let gone = match run.removed {
                 1 => "1 package that nothing needed is gone".to_string(),
-                n => t!("upkeep.packages_that_nothing_needed_are_gone", n = n),
+                n => t!("upkeep.packages_that_nothing_needed_are_gone", count = n),
             };
             return Reply::say(t!(
                 "upkeep.yes_since",

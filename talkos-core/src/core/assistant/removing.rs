@@ -60,14 +60,14 @@ impl Contents {
         let more = if self.more { "more than " } else { "" };
         match (self.files, self.folders) {
             (0, 0 | 1) => "an empty folder".to_string(),
-            (0, n) => t!("removing.empty_folders", more = more, n = n),
+            (0, n) => t!("removing.empty_folders", more = more, count = n),
             (1, _) if self.bytes == 0 => "1 empty file".to_string(),
             (1, _) => format!("1 file, {}", human_size(self.bytes)),
-            (n, _) if self.bytes == 0 => t!("removing.empty_files", more = more, n = n),
+            (n, _) if self.bytes == 0 => t!("removing.empty_files", more = more, count = n),
             (n, _) => t!(
                 "removing.files",
                 more = more,
-                n = n,
+                count = n,
                 bytes = human_size(self.bytes)
             ),
         }
@@ -147,7 +147,7 @@ pub(super) fn in_full(commands: &[String], cwd: &Path) -> Option<String> {
         [one, two] => Some(t!("removing.and", one = one, two = two)),
         many => Some(t!(
             "removing.things_in",
-            many = many.len(),
+            count = many.len(),
             cwd = paths::friendly(cwd)
         )),
     }
@@ -201,7 +201,7 @@ impl Assistant {
         let paths = named(command, &self.cwd(session), &home)?;
         let what = match paths.as_slice() {
             [only] => paths::friendly(only),
-            many => t!("removing.things", many = many.len()),
+            many => t!("removing.things", count = many.len()),
         };
         let mut trash = Plan::new(
             t!("removing.move_to_the_trash", what = what),

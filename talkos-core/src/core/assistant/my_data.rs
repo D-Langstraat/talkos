@@ -12,6 +12,7 @@
 //! from what is there right now.
 
 use crate::core::canon::live::fill_in;
+use crate::core::lang;
 use crate::core::settings::{AiMode, Settings};
 use crate::t;
 
@@ -523,7 +524,11 @@ pub(super) fn ways_to_ask() -> impl Iterator<Item = (String, Option<What>, Wants
     let short = ASKS
         .iter()
         .flat_map(|(wants, _, short)| short.iter().map(move |ask| (ask.to_string(), None, *wants)));
-    whole.chain(short)
+    whole.chain(short).flat_map(|(ask, what, wants)| {
+        let others = lang::other_ways(&ask).iter().cloned();
+        let all = std::iter::once(ask).chain(others);
+        all.map(move |ask| (ask, what, wants))
+    })
 }
 
 /// Whether it asks what TalkOS sees, keeps or passes on, in words that
@@ -776,15 +781,6 @@ fn question_mark(text: &str) -> bool {
     text.trim_end().ends_with('?')
 }
 
-/// One, or several with their number.
-fn count(n: usize, one: &str, many: &str) -> String {
-    match n {
-        0 => format!("no {many}"),
-        1 => format!("1 {one}"),
-        n => format!("{n} {many}"),
-    }
-}
-
 /// The answer to a question that `understand` read.
 pub(super) fn answer((what, wants): (What, Wants), now: &Now) -> String {
     let settings = now.settings;
@@ -866,13 +862,13 @@ fn of_its_own(what: What, wants: Wants, now: &Now) -> Option<String> {
                 ""
             },
             keep = keep,
-            commands = count(now.commands, "command", "commands"),
+            commands = t!("counted.commands", count = now.commands),
             elsewhere = elsewhere
         ),
         (What::Commands, Wants::HowLong) => match keep {
             crate::core::settings::Keep::Newest(n) => t!(
                 "my_data.until_newer_ones_push_them_out",
-                n = n,
+                count = n,
                 elsewhere = elsewhere
             ),
             crate::core::settings::Keep::NoLimit => t!(
@@ -888,25 +884,24 @@ fn of_its_own(what: What, wants: Wants, now: &Now) -> Option<String> {
         (What::Commands, Wants::Why) => t!("my_data.so_that_when_something_goes_wrong").into(),
         (What::Chats, Wants::HowMany) => t!(
             "my_data.all_of_them_so_far_nothing",
-            chats = count(now.chats, "chat", "chats")
+            chats = t!("counted.chats", count = now.chats)
         ),
         (What::Chats, Wants::Sees) => t!("my_data.yes_every_one_that_isnt_private").into(),
         (What::Facts | What::Ways, Wants::HowMany) => t!(
             "my_data.i_know_about_you_and_of",
-            facts = count(now.facts, "thing", "things"),
-            ways = count(now.ways, "way", "ways"),
-            MOST_WAYS = MOST_WAYS
+            facts = t!("counted.things", count = now.facts),
+            ways = t!("counted.ways", count = now.ways),
+            most = MOST_WAYS
         ),
         (What::Facts | What::Ways, Wants::Sees) => t!("my_data.yes_what_you_tell_me_about").into(),
         (What::Changes, Wants::HowMany) => t!(
             "my_data.the_last_changes_i_made_for",
-            CHANGES = CHANGES,
-            changes = count(now.changes, "change", "changes")
+            most = CHANGES,
+            changes = t!("counted.changes", count = now.changes)
         ),
-        (What::Changes, Wants::HowLong) => t!(
-            "my_data.until_newer_ones_push_them_out_2",
-            CHANGES = CHANGES
-        ),
+        (What::Changes, Wants::HowLong) => {
+            t!("my_data.until_newer_ones_push_them_out_2", count = CHANGES)
+        }
         (What::Changes, Wants::Sees) => t!("my_data.only_what_i_changed_for_you").into(),
         (What::Files, Wants::Sees | Wants::HowMany) => {
             "I can find any file by its name. {folders} \"Read my documents folder\" allows one."
@@ -943,20 +938,20 @@ fn of_its_own(what: What, wants: Wants, now: &Now) -> Option<String> {
         (What::Media, Wants::Sees | Wants::HowMany) => t!("my_data.i_keep_a_list_of_where").into(),
         (What::Plans, Wants::HowMany) => t!(
             "my_data.you_have_whats_planned_shows_them",
-            plans = count(now.plans, "plan or reminder", "plans and reminders")
+            plans = t!("counted.plans", count = now.plans)
         ),
         (What::Plans, Wants::HowLong) => t!("my_data.until_theyre_done_or_until_you").into(),
         (What::Plans, Wants::Sees) => t!("my_data.yes_the_ones_you_gave_me").into(),
         (What::Plans, Wants::Delete) => t!("my_data.say_cancel_all_my_reminders_or").into(),
         (What::All | What::Logs, Wants::HowMany) => t!(
             "my_data.about_you_and_the_last_changes",
-            format = match now.chats {
+            chats = match now.chats {
                 1 => t!("my_data.one_chat").to_string(),
-                n => t!("my_data.all_chats", n = n),
+                n => t!("my_data.all_chats", count = n),
             },
-            facts = count(now.facts, "thing", "things"),
-            keep = keep,
-            CHANGES = CHANGES
+            facts = t!("counted.things", count = now.facts),
+            commands = keep,
+            changes = CHANGES
         ),
         (What::All, Wants::Sees) => {
             "What you type to me, and what you allow. {folders} Reading the window in front is \

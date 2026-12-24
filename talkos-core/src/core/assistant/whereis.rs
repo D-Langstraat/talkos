@@ -175,7 +175,7 @@ impl Assistant {
         let Some(one) = the_one else {
             let mut reply = Reply::say(match hits.len() {
                 9 => t!("whereis.here_are_the_closest_ones").to_string(),
-                n => t!("whereis.i_found", n = n),
+                n => t!("whereis.i_found", count = n),
             });
             for hit in hits {
                 let path = paths::friendly(&hit.path);

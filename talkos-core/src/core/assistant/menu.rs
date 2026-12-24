@@ -4,6 +4,7 @@
 //! menu and asking are one thing and can't drift apart, and a test says every
 //! one of these sentences and looks whether the menu shows it.
 
+use crate::core::lang;
 use crate::t;
 use serde::{Deserialize, Serialize};
 
@@ -101,7 +102,7 @@ fn commands_to_keep(keep: Keep) -> Row {
             .map(|keep| Choice {
                 label: match keep {
                     Keep::Newest(most) => most.to_string(),
-                    Keep::NoLimit => "no limit".to_string(),
+                    Keep::NoLimit => t!("menu.no_limit").to_string(),
                 },
                 say: keep_in_words(keep),
             })
@@ -138,17 +139,17 @@ struct Window {
 }
 
 const SIDES: &[(&str, &str, &str)] = &[
-    ("top", "Top", "snap to the top"),
-    ("left", "Left", "snap to the left"),
-    ("right", "Right", "snap to the right"),
-    ("bottom", "Bottom", "snap to the bottom"),
-    ("free", "Free", "unsnap"),
+    ("top", "menu.top", "snap to the top"),
+    ("left", "menu.left", "snap to the left"),
+    ("right", "menu.right", "snap to the right"),
+    ("bottom", "menu.bottom", "snap to the bottom"),
+    ("free", "menu.free", "unsnap"),
 ];
 
-const SIZES: &[(&str, &str)] = &[
-    ("Slim", "make this window a slim line"),
-    ("60%", "make this window 60% of the screen"),
-    ("Large", "make this window 90% of the screen"),
+const SIZES: [(&str, &str); 3] = [
+    ("menu.slim", "make this window a slim line"),
+    ("menu.60", "make this window 60% of the screen"),
+    ("menu.large", "make this window 90% of the screen"),
 ];
 
 impl Window {
@@ -181,11 +182,15 @@ impl Window {
     }
 
     fn section(&self) -> Section {
-        let sides: Vec<(&str, &str)> = SIDES.iter().map(|(_, name, say)| (*name, *say)).collect();
+        let sides: Vec<(&str, &str)> = SIDES
+            .iter()
+            .map(|(_, name, say)| (lang::text(name), *say))
+            .collect();
         let mut rows = vec![pick(t!("menu.place"), &sides, self.side)];
         // A loose one is as big as it was pulled.
         if self.side.is_some_and(|side| SIDES[side].0 != "free") {
-            rows.push(pick(t!("menu.size"), SIZES, self.size()));
+            let sizes = SIZES.map(|(name, say)| (lang::text(name), say));
+            rows.push(pick(t!("menu.size"), &sizes, self.size()));
         }
         rows.push(switch(
             t!("menu.in_front_of_other_windows"),
@@ -301,9 +306,12 @@ impl Assistant {
         ];
         let folders = &set.files.indexed_folders;
         let inside = match folders.as_slice() {
-            [] => ("no folders yet, choose one", "read my documents folder"),
+            [] => (t!("menu.no_folders_yet"), "read my documents folder"),
             [one] => (one.as_str(), "which folders do you read"),
-            _ => ("the folders you chose", "which folders do you read"),
+            _ => (
+                t!("menu.the_folders_you_chose"),
+                "which folders do you read",
+            ),
         };
         let reading = vec![
             row(t!("menu.inside_your_files"), Kind::Link, &[inside], None),

@@ -527,7 +527,7 @@ fn beside(place: &Path) -> PathBuf {
     (1..)
         .map(|n| match n {
             1 => t!("copies.newer", stem = stem, ending = ending),
-            n => t!("copies.newer_2", stem = stem, n = n, ending = ending),
+            n => t!("copies.newer_2", stem = stem, number = n, ending = ending),
         })
         .map(|name| place.with_file_name(name))
         .find(|p| p.symlink_metadata().is_err())

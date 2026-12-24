@@ -1516,7 +1516,7 @@ impl App {
         let mut items = column![].width(180);
         let under = self.selection.borrow().under;
         if self.selected().is_some() {
-            items = items.push(menu_item("Copy", Message::CopySelected));
+            items = items.push(menu_item(t!("window.copy_selected"), Message::CopySelected));
         } else if let Some(piece) = under.filter(|piece| self.text_of(*piece).is_some()) {
             let what = match piece.1 {
                 ASKED => t!("window.copy_what_i_said"),
@@ -1527,7 +1527,7 @@ impl App {
         }
         items = items
             .push(menu_item(t!("window.select_all"), Message::SelectAll))
-            .push(menu_item("Paste", Message::Paste));
+            .push(menu_item(t!("window.paste"), Message::Paste));
         let menu = container(items).padding(4).style(|_| container::Style {
             background: Some(Background::Color(look::inset())),
             border: border::rounded(8).width(1).color(look::line()),
@@ -1956,7 +1956,10 @@ impl App {
             true => look::private(),
             false => look::accent(),
         };
-        text(look::word("Paco")).size(13).color(color).into()
+        text(look::word(t!("menu.paco")))
+            .size(13)
+            .color(color)
+            .into()
     }
 
     /// The small things about an exchange show up under the mouse.
@@ -1995,7 +1998,7 @@ impl App {
         if self.copied == Some(piece) {
             return text("copied").size(12).color(look::accent()).into();
         }
-        quiet(look::word("copy"), Message::Copy(piece))
+        quiet(look::word(t!("window.copy")), Message::Copy(piece))
     }
 
     fn piece<'a>(&self, text: &'a str, piece: Piece) -> Words<'a> {
@@ -2065,7 +2068,7 @@ impl App {
                 .padding(Padding::from([8, 12]))
                 .on_press(Message::Say(say))
                 .style(plain(None)),
-            button(text("delete").size(12))
+            button(text(t!("window.delete")).size(12))
                 .padding(Padding::from([9, 12]))
                 .on_press(Message::Say(format!("delete chat {}", chat.id)))
                 .style(plain(Some(look::cloud()))),

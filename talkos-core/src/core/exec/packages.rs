@@ -52,17 +52,17 @@ impl Progress {
         Some(if self.set_up > 0 {
             t!(
                 "packages.setting_up_of",
-                all = self.set_up.min(all),
-                all2 = all
+                done = self.set_up.min(all),
+                all = all
             )
         } else if self.unpacked > 0 {
             t!(
                 "packages.unpacking_of",
-                all = self.unpacked.min(all),
-                all2 = all
+                done = self.unpacked.min(all),
+                all = all
             )
         } else if self.got > 0 {
-            t!("packages.getting_of", all = self.got.min(all), all2 = all)
+            t!("packages.getting_of", done = self.got.min(all), all = all)
         } else {
             return None;
         })
@@ -177,7 +177,7 @@ impl Updated {
             Some((count, freed)) => {
                 let gone = match count {
                     1 => "1 package that nothing needed is gone".to_string(),
-                    n => t!("packages.packages_that_nothing_needed_are_gone", n = n),
+                    n => t!("packages.packages_that_nothing_needed_are_gone", count = n),
                 };
                 match freed {
                     Some(size) => t!("packages.which_freed", gone = gone, size = size),
@@ -207,17 +207,20 @@ impl Updated {
             0 if self.old_list => return t!("packages.i_couldnt_reach_the_internet_to").into(),
             0 => t!("packages.everything_that_can_be_updated_already").to_string(),
             1 => t!("packages.done_1_package_has_its_newest").to_string(),
-            n => t!("packages.done_packages_have_their_newest_version", n = n),
+            n => t!(
+                "packages.done_packages_have_their_newest_version",
+                count = n
+            ),
         };
         match added {
             0 => {}
             1 => says.push_str(t!("packages.1_new_one_came_with_them")),
-            n => says.push_str(&t!("packages.new_ones_came_with_them", n = n)),
+            n => says.push_str(&t!("packages.new_ones_came_with_them", count = n)),
         }
         match waiting {
             0 => {}
             1 => says.push_str(t!("packages.1_more_waits_until_its_ready")),
-            n => says.push_str(&t!("packages.more_wait_until_theyre_ready_for", n = n)),
+            n => says.push_str(&t!("packages.more_wait_until_theyre_ready_for", count = n)),
         }
         if self.old_list {
             says.push_str(t!("packages.i_couldnt_reach_the_internet_to_2"));

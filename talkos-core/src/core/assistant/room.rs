@@ -185,7 +185,7 @@ fn from_the_trash(home: &Path, keep: Keep) -> Option<Goes> {
     }
     let things = match names.len() {
         1 => "1 thing in the trash".to_string(),
-        n => t!("room.things_in_the_trash", n = n),
+        n => t!("room.things_in_the_trash", count = n),
     };
     let command = if everything {
         // Ubuntu's own command would empty the trash of every drive as well.
@@ -308,7 +308,7 @@ impl Assistant {
                 all.push(Goes {
                     what: t!(
                         "room.that_nothing_needs_anymore",
-                        count_in_words = left.count_in_words()
+                        size = left.count_in_words()
                     ),
                     bytes: left.bytes,
                     command: CLEAN_UP.to_string(),

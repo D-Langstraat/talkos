@@ -1414,10 +1414,10 @@ fn convert(words: &[String]) -> Option<String> {
     };
     Some(t!(
         "everyday.is",
-        count = count,
-        count2 = name(from, count),
+        amount = count,
+        unit = name(from, count),
         result = result,
-        result2 = name(to, result)
+        other_unit = name(to, result)
     ))
 }
 
@@ -2200,7 +2200,12 @@ impl Assistant {
                 shown = shown,
                 words = words
             ),
-            n => t!("everyday.files_in_say", n = n, shown = shown, words = words),
+            n => t!(
+                "everyday.files_in_say",
+                count = n,
+                shown = shown,
+                words = words
+            ),
         };
         found.iter().take(6).fold(Reply::say(text), |reply, path| {
             reply.choice(path.clone(), format!("open {path}"))
@@ -2352,12 +2357,9 @@ impl Assistant {
             .collect();
         match names.len() {
             0 => Reply::say(t!("everyday.nothing_new_this_computer_looks_for")),
-            n => {
-                let updates = if n == 1 { "update is" } else { "updates are" };
-                Reply::say(t!("everyday.ready", n = n, updates = updates))
-                    .details(names.join(", "))
-                    .choice(t!("everyday.install_them"), "update everything")
-            }
+            n => Reply::say(t!("everyday.ready", count = n))
+                .details(names.join(", "))
+                .choice(t!("everyday.install_them"), "update everything"),
         }
     }
 
@@ -2376,8 +2378,8 @@ impl Assistant {
         Reply::say(match days {
             0 => t!("everyday.thats_today").to_string(),
             1 => t!("everyday.one_day_its_tomorrow", date = date),
-            n if n < 0 => t!("everyday.that_was_days_ago_on", n = -n, date = date),
-            n => t!("everyday.days_its_on", n = n, date = date),
+            n if n < 0 => t!("everyday.that_was_days_ago_on", count = -n, date = date),
+            n => t!("everyday.days_its_on", count = n, date = date),
         })
     }
 
@@ -2547,7 +2549,7 @@ impl Assistant {
             0 => t!("everyday.no_files_from_but_you_had", name = name),
             1 => t!("everyday.you_worked_on_one_file", name = name),
             n if n >= 400 => t!("everyday.you_worked_on_a_lot_of", name = name),
-            n => t!("everyday.you_worked_on_files", n = n, name = name),
+            n => t!("everyday.you_worked_on_files", count = n, name = name),
         };
         let mut reply = Reply::say(text);
         for hit in files.iter().take(5) {
@@ -2684,18 +2686,12 @@ impl Assistant {
             }
             Ok(text) => {
                 let count = text.lines().filter(|l| !l.trim().is_empty()).count();
-                let things = if count == 1 { "thing" } else { "things" };
-                Reply::say(t!(
-                    "everyday.on_your_list",
-                    count = count,
-                    things = things,
-                    list = list
-                ))
-                .details(text.trim_end().to_string())
-                .choice(
-                    t!("everyday.open_it"),
-                    format!("open {}", paths::friendly(&path)),
-                )
+                Reply::say(t!("everyday.on_your_list", count = count, list = list))
+                    .details(text.trim_end().to_string())
+                    .choice(
+                        t!("everyday.open_it"),
+                        format!("open {}", paths::friendly(&path)),
+                    )
             }
             Err(_) => Reply::say(t!("everyday.you_dont_have_a_list_yet", list = list))
                 .choice(t!("everyday.make_one"), format!("make a {list} list")),
@@ -2761,11 +2757,9 @@ impl Assistant {
             .map(|path| turn(&path.with_extension(to), path))
             .collect();
         let join = |all: Vec<String>| all.chunks(100).map(|c| c.join(" && ")).collect::<Vec<_>>();
-        let noun = if files.len() == 1 { "file" } else { "files" };
         let mut summary = t!(
             "everyday.rename_in_from_to",
-            files = files.len(),
-            noun = noun,
+            count = files.len(),
             shown = shown,
             from = from,
             to = to
@@ -2845,11 +2839,9 @@ impl Assistant {
             return Reply::say(t!("everyday.has_nothing_loose_that_i_can", shown = shown));
         }
         back.extend(made);
-        let noun = if moved == 1 { "file" } else { "files" };
         let summary = t!(
             "everyday.sort_in",
-            moved = moved,
-            noun = noun,
+            count = moved,
             shown = shown,
             said_of = together(&said_of)
         );

@@ -14,6 +14,7 @@ use talkos_core::core::exec::copies::Copies;
 use talkos_core::core::exec::journal::{Journal, Record};
 use talkos_core::core::exec::runner::{BashRunner, Outcome};
 use talkos_core::core::keys::{wipe, Secret};
+use talkos_core::core::lang;
 use talkos_core::core::paths;
 use talkos_core::core::settings::Settings;
 use talkos_core::core::undo::{Hand, UndoLog};
@@ -35,12 +36,13 @@ talkos --shell-hook     print the Bash code that starts one in every terminal";
 /// Why there is no answer, without the parts only a programmer can read.
 fn lost(error: &std::io::Error) -> String {
     match Updated::is(error) {
-        true => t!("talkos.type_exit_start_talkos_again_and", Updated = Updated),
+        true => t!("talkos.type_exit_start_talkos_again_and", updated = Updated),
         false => t!("talkos.i_lost_the_connection_to_talkos", error = error),
     }
 }
 
 fn main() {
+    lang::follow(&Settings::load().unwrap_or_default().language);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match words.as_slice() {
@@ -60,9 +62,9 @@ fn main() {
         ["--setup", rest @ ..] => setup(rest.contains(&"--minimal")),
         ["--bare", "on"] => desktop().minimal_look().map(|now| {
             if now {
-                println!("The top bar, the dock and the icons are out of sight.");
+                println!("{}", t!("talkos.everything_is_out_of_sight"));
             } else {
-                println!("The dock and the icons are out of sight, and the bar goes when you log in next.");
+                println!("{}", t!("talkos.the_bar_goes_next"));
             }
         }),
         ["--bare", "off"] => desktop().usual_look(),
@@ -78,7 +80,9 @@ fn main() {
             note_failure(code, folder, command);
             Ok(())
         }
-        [flag, ..] if flag.starts_with("--") => Err(t!("talkos.i_dont_know", flag = flag, USAGE = USAGE)),
+        [flag, ..] if flag.starts_with("--") => {
+            Err(t!("talkos.i_dont_know", flag = flag, usage = USAGE))
+        }
         _ => {
             stop_on_ctrl_c();
             bring_questions();
@@ -107,7 +111,10 @@ fn converse() -> Result<(), String> {
     println!("{}", screen.bold(&welcome.greeting));
     println!(
         "{}",
-        screen.dim(&format!("{} mode · say exit to leave", welcome.status.mode))
+        screen.dim(&t!(
+            "talkos.mode_say_exit_to_leave",
+            mode = welcome.status.mode
+        ))
     );
     let input = std::io::stdin();
     loop {
@@ -200,7 +207,7 @@ fn hidden_line(what: &str) -> Option<Secret> {
     if !std::io::stdin().is_terminal() {
         return None;
     }
-    print!("{what}, or press Enter to leave it (nothing shows while you type): ");
+    print!("{}", t!("talkos.type_it_unseen", what = what));
     let _ = std::io::stdout().flush();
     let quiet = NoEcho::on()?;
     let mut line = String::new();
@@ -275,8 +282,8 @@ fn ask(question: &Question, now: &mut dyn FnMut() -> Now) {
     };
     if !std::io::stdin().is_terminal() {
         println!(
-            "{clear}It asks: {}\nNobody is here to answer that, so I stopped it.",
-            question.text
+            "{clear}{}",
+            t!("talkos.nobody_is_here", question = question.text)
         );
         Client::stop(&paths::socket_path());
         std::thread::sleep(std::time::Duration::from_secs(3));
@@ -531,17 +538,18 @@ fn check() -> Result<(), String> {
 /// were; how TalkOS itself is set, and the models, stay.
 fn fresh(sure: bool) -> Result<(), String> {
     if !sure {
+        let folder = format!("{}", paths::data_dir().display());
         println!(
-            "This deletes everything TalkOS keeps about you in {}:\n  {}",
-            paths::data_dir().display(),
+            "{}\n  {}",
+            t!("talkos.this_deletes_everything", folder = folder),
             talkos_core::core::stores::list().join("\n  ")
         );
-        print!("Type fresh to go on: ");
+        print!("{}", t!("talkos.type_fresh"));
         let _ = std::io::stdout().flush();
         let mut line = String::new();
         let _ = std::io::stdin().read_line(&mut line);
         if line.trim() != "fresh" {
-            println!("Okay, I left everything alone.");
+            println!("{}", t!("talkos.left_alone"));
             return Ok(());
         }
     }
@@ -559,12 +567,12 @@ fn fresh(sure: bool) -> Result<(), String> {
     };
     let changes = UndoLog::at(talkos_core::core::stores::at("undo.json"));
     if let Err(e) = hand.put_all_back(&changes) {
-        println!("I couldn't put every setting back: {e}");
+        println!("{}", t!("talkos.couldnt_put_back", e = e));
     }
     let cleared = talkos_core::core::stores::clear_all();
     service("start");
     cleared?;
-    println!("All clean.");
+    println!("{}", t!("talkos.all_clean"));
     Ok(())
 }
 

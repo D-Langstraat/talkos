@@ -115,6 +115,12 @@ fn texts(file: &Path) -> BTreeMap<String, Vec<(String, String)>> {
                     all.insert(key, texts.collect());
                 }
                 toml::Value::Table(inner) => walk(&key, inner, all),
+                toml::Value::Array(list) => {
+                    let texts = list
+                        .iter()
+                        .map(|t| ("any".to_string(), t.as_str().unwrap().into()));
+                    all.insert(key, texts.collect());
+                }
                 other => panic!("{key} is no text: {other}"),
             }
         }
@@ -126,7 +132,7 @@ fn texts(file: &Path) -> BTreeMap<String, Vec<(String, String)>> {
 }
 
 fn english() -> BTreeMap<String, Vec<(String, String)>> {
-    texts(&root().join("talkos-core/lang/en.toml"))
+    texts(&root().join("talkos-core/lang/en/says.toml"))
 }
 
 /// Every `t!` in the code: where, its key, and what it fills in.
@@ -198,7 +204,30 @@ fn everything_that_is_said_has_its_text() {
             wrong.push(format!("{file}: {key} depends on a count, and gets none"));
         }
     }
-    let used: BTreeSet<&String> = said.iter().map(|(_, key, _)| key).collect();
+    let mut used: BTreeSet<&String> = said.iter().map(|(_, key, _)| key).collect();
+    // Some are looked up by a key from a list, or from the name of a piece.
+    let code: String = code().into_iter().map(|(_, text)| text).collect();
+    let names_in_code: BTreeSet<String> = strings(&code)
+        .into_iter()
+        .map(|(from, to)| {
+            let words = code[from..to].to_lowercase().replace('\'', "");
+            let words = words.split(|c: char| !c.is_ascii_alphanumeric());
+            let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
+            words.join("_")
+        })
+        .collect();
+    used.extend(texts.keys().filter(|key| {
+        let (part, name) = key.split_once('.').unwrap();
+        match part {
+            "in_the_window" => code.contains(&format!("\"{}\"", name.split('.').next().unwrap())),
+            // By the English name in a list, or a part of it.
+            "can" | "skills" | "holds" | "kinds_of_files" => {
+                let name = name.trim_end_matches("_in_short");
+                names_in_code.contains(name)
+            }
+            _ => code.contains(&format!("\"{key}\"")),
+        }
+    }));
     for key in texts.keys().filter(|key| !used.contains(key)) {
         wrong.push(format!("nobody says {key}"));
     }
@@ -210,11 +239,22 @@ fn everything_that_is_said_has_its_text() {
 #[test]
 fn other_languages_fit_the_english_one() {
     let english = english();
+    let names = |path: &Path| -> BTreeSet<String> {
+        let facts: toml::Table = std::fs::read_to_string(path).unwrap().parse().unwrap();
+        facts.keys().cloned().collect()
+    };
     for entry in std::fs::read_dir(root().join("talkos-core/lang")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_none_or(|e| e != "toml") {
+        let folder = entry.unwrap().path();
+        if !folder.is_dir() {
             continue;
         }
+        for file in ["paco.toml", "system.toml"] {
+            let known = names(&root().join("talkos-core/lang/en").join(file));
+            let theirs = names(&folder.join(file));
+            let new: Vec<_> = theirs.difference(&known).collect();
+            assert!(new.is_empty(), "{}: {new:?}", folder.display());
+        }
+        let path = folder.join("says.toml");
         for (key, all) in texts(&path) {
             let at = format!("{}: {key}", path.display());
             let ours = english
@@ -286,7 +326,7 @@ fn nothing_new_is_said_outside_of_the_language_file() {
         .collect();
     assert!(
         more.is_empty(),
-        "New sentences belong in talkos-core/lang/en.toml, with t!(\"part.name\"):\n{}",
+        "New sentences belong in talkos-core/lang/en/says.toml, with t!(\"part.name\"):\n{}",
         more.join("\n")
     );
 }

@@ -25,7 +25,8 @@
 !**/Cargo.toml
 !Cargo.lock
 # What TalkOS says, one file for each language
-!talkos-core/lang/*.toml
+!talkos-core/lang/**/
+!talkos-core/lang/*/*.toml
 !talkos-core/lang/*.tsv
 
 # Python source + manifests (skills runtime, tools)

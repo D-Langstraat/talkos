@@ -730,7 +730,7 @@ impl Assistant {
             Match::Show(all) => self.next_of(session, all, &play),
             Match::Several(some) => {
                 let mut reply = Reply::ask_back(match some.len() {
-                    n if n > 6 => t!("playing.things_fit_that_which_one", n = n),
+                    n if n > 6 => t!("playing.things_fit_that_which_one", count = n),
                     _ => t!("playing.which_one").to_string(),
                 });
                 for item in some.iter().take(6) {
@@ -833,13 +833,9 @@ impl Assistant {
             let here = match to_get.as_slice() {
                 [one] => t!(
                     "playing.of_here",
-                    one = capital(&count(shows[one.as_str()].len(), "episode")),
+                    episodes = capital(&count(shows[one.as_str()].len(), "episode")),
                     names = names[0],
-                    one2 = if shows[one.as_str()].len() == 1 {
-                        "is"
-                    } else {
-                        "are"
-                    }
+                    count = shows[one.as_str()].len()
                 ),
                 _ => t!(
                     "playing.episodes_of_are_here",
@@ -850,7 +846,7 @@ impl Assistant {
                 "playing.but_their_files_only_have_numbers",
                 lead = lead,
                 here = here,
-                SOURCE = SOURCE
+                source = SOURCE
             );
             session.pending = Some(Pending::GetEpisodes(to_get, Box::new(play)));
             return Reply::ask(text, "yes");
@@ -892,7 +888,7 @@ impl Assistant {
             lead = lead,
             what = capital(&count(all.len(), what)),
             of = first.of,
-            all = if all.len() == 1 { "is" } else { "are" },
+            count = all.len(),
             name = play.name
         );
         session.pending = Some(Pending::WhichNumber(first.group.clone(), Box::new(play)));
@@ -992,11 +988,11 @@ impl Assistant {
         }
         if got.is_empty() {
             let lead = match trouble {
-                Some(_) => t!("playing.i_cant_reach_right_now_2", SOURCE = SOURCE),
+                Some(_) => t!("playing.i_cant_reach_right_now_2", source = SOURCE),
                 None => t!(
                     "playing.doesnt_know",
-                    SOURCE = SOURCE,
-                    unknown = everyday::together(&unknown)
+                    source = SOURCE,
+                    names = everyday::together(&unknown)
                 ),
             };
             return self.which_number(session, groups, play, &lead);
@@ -1021,7 +1017,7 @@ impl Assistant {
             let shows: Vec<String> = got.values().map(|list| list.show.clone()).collect();
             let lead = t!(
                 "playing.i_have_the_titles_from_now",
-                SOURCE = SOURCE,
+                source = SOURCE,
                 shows = everyday::together(&shows),
                 name = play.name
             );
@@ -1031,7 +1027,7 @@ impl Assistant {
         if reply.ok && !reply.asks {
             reply
                 .text
-                .push_str(&t!("playing.the_titles_are_from", SOURCE = SOURCE));
+                .push_str(&t!("playing.the_titles_are_from", source = SOURCE));
             if otherwise {
                 reply
                     .text
@@ -1212,8 +1208,8 @@ impl Assistant {
                     true => "those files".to_string(),
                     false => format!("\"{}\"", empty[0].of),
                 },
-                empty = count(empty.len(), "file"),
-                empty2 = if empty.len() == 1 { "is" } else { "are" }
+                files = count(empty.len(), "file"),
+                count = empty.len()
             ));
         };
         let target = first.path.to_string_lossy().into_owned();
@@ -1250,7 +1246,7 @@ impl Assistant {
                     "playing.by",
                     of = first.of,
                     by = first.by,
-                    n = count(n, "song")
+                    songs = count(n, "song")
                 ),
             },
         };
@@ -1360,8 +1356,8 @@ impl Assistant {
                 [one] => format!("the album {one}, {}", count(theirs.len(), "song")),
                 many => t!(
                     "playing.albums",
-                    many = many.len(),
-                    theirs = count(theirs.len(), "song")
+                    count = many.len(),
+                    songs = count(theirs.len(), "song")
                 ),
             };
             Reply::say(t!(
@@ -1485,9 +1481,10 @@ impl Assistant {
 const CODECS: &str = "gstreamer1.0-libav gstreamer1.0-plugins-ugly";
 
 fn count(n: usize, what: &str) -> String {
-    match n {
-        1 => format!("1 {what}"),
-        n => format!("{n} {what}s"),
+    match what {
+        "song" => t!("counted.songs", count = n),
+        "episode" => t!("counted.episodes", count = n),
+        _ => t!("counted.files", count = n),
     }
 }
 
