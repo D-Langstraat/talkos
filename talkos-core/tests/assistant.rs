@@ -5,6 +5,7 @@
 //! so that errors and their explanations are genuine.
 
 mod people;
+mod playing;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use talkos_core::core::ai_router::{LlmClient, LlmError, LlmRequest, LlmResponse}
 use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::gate::{CloudModel, Gate, Permit};
 use talkos_core::core::assistant::get_model::Places;
+use talkos_core::core::assistant::playing::Shelf;
 use talkos_core::core::assistant::schedule::Schedules;
 use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::voice;
@@ -88,6 +90,31 @@ impl CarefulRunner {
     }
 }
 
+impl CarefulRunner {
+    /// What a computer says about its music player, from files of a test.
+    fn player(&self, command: &str) -> Option<Outcome> {
+        let read = |file: &str| std::fs::read_to_string(self.home.join(file)).ok();
+        let stdout = match command {
+            c if c.contains("gio info") => {
+                read(".player").map(|_| "standard::content-type: a/b".into())
+            }
+            c if c.contains("gio mime") => read(".player").map(|p| match p.is_empty() {
+                true => "No default applications".to_string(),
+                false => format!("Default application for a/b: {p}.desktop"),
+            }),
+            c if c.starts_with("playerctl -a metadata") => read(".now-playing"),
+            c if c.contains("gstreamer1.0-libav 2>") => read(".codecs"),
+            c if c.contains("vmware-hgfsclient") => read(".shares"),
+            _ => return None,
+        }?;
+        Some(Outcome {
+            exit_code: Some(0),
+            stdout,
+            ..Outcome::default()
+        })
+    }
+}
+
 impl Runner for CarefulRunner {
     fn run(&self, command: &str, cwd: &Path, timeout: Duration) -> Outcome {
         const REAL: &[&str] = &[
@@ -110,6 +137,9 @@ impl Runner for CarefulRunner {
             return output;
         }
         self.pretended.lock().unwrap().push(command.to_string());
+        if let Some(output) = self.player(command) {
+            return output;
+        }
         // A program that starts gets a window, except the one that never does.
         let opens = command.contains("gio ") || command.contains("gnome-control-center");
         if opens && !command.contains("solitaire") {
@@ -380,6 +410,15 @@ fn start(
         journal: Journal::default(),
         undo: UndoLog::at(home.join("undo.json")),
         setups: Setups::at(home.join("setups.json")),
+        shelf: Shelf::at(home.join("../data/media.json")),
+        drives: {
+            // A drive is a folder beside the home folder in here.
+            let drives = home.parent().unwrap().join("drives");
+            Box::new(move || {
+                let there = std::fs::read_dir(&drives).into_iter().flatten().flatten();
+                there.map(|entry| entry.path()).collect()
+            })
+        },
         schedules: Schedules::at(home.join("schedules.json")),
         always: Always::at(home.join("always.json")),
         // Nothing listens there, as without a network.

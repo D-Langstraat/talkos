@@ -16,6 +16,7 @@ use super::cloud_voice::{key_wish, voice_wish};
 use super::diagnose;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, Zoom};
 use super::learned::Lesson;
+use super::playing;
 use super::recipes::recipe;
 use super::slips;
 use super::weather;
@@ -67,7 +68,9 @@ fn recognise(said: &Said) -> Option<Intent> {
     }
     if forbids && !about_commands && !said.starts("do not disturb") {
         // "Don't show the seconds" is a setting all the same.
-        return preferences::forbidden(&said.low).map(Intent::Change);
+        return preferences::forbidden(&said.low)
+            .map(Intent::Change)
+            .or_else(|| playing::understand(&said.text()).map(Intent::Play));
     }
     if let Some(all) = several(&said) {
         return Some(all);
@@ -89,6 +92,7 @@ fn one(said: &Said) -> Option<Intent> {
         .or_else(|| facts(said))
         .or_else(|| calculate(said))
         .or_else(|| file_changes(said))
+        .or_else(|| playing::understand(&said.text()).map(Intent::Play))
         .or_else(|| find_files(said))
         .or_else(|| open(said))
 }

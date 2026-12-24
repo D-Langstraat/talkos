@@ -37,6 +37,7 @@ mod old_chats;
 mod open_key;
 mod pieces;
 mod place;
+pub mod playing;
 mod private_chat;
 pub mod recipes;
 pub mod reply;

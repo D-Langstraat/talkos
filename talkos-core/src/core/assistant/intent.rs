@@ -26,6 +26,8 @@ pub enum Intent {
     /// Look through past conversations.
     SearchChats(String),
     System(SystemAction),
+    /// Music, a film or a show by its name.
+    Play(super::playing::Wish),
     /// A setting, changed by asking: "make the text bigger".
     Change(Ask),
     ShowWindows,

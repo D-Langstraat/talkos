@@ -143,6 +143,14 @@ impl Assistant {
         self.open_it(name, Some(app), Some(address))
     }
 
+    /// The app's own command, with what it opens already in it.
+    pub(super) fn launch_own(&mut self, name: &str, app: &App, command: &str) -> Reply {
+        let before = self.window_list();
+        let started = Instant::now();
+        let seen = self.start(&app.id, command, before.as_deref(), Some(app), PATIENCE);
+        self.say_how(name, command, &seen, started)
+    }
+
     fn open_it(&mut self, name: &str, app: Option<&App>, target: Option<&str>) -> Reply {
         let before = self.window_list();
         let started = Instant::now();
@@ -301,7 +309,7 @@ impl Assistant {
     }
 
     /// What the desktop opens a file, folder or address with.
-    fn usual_app_for(&self, target: &str) -> Option<App> {
+    pub(super) fn usual_app_for(&self, target: &str) -> Option<App> {
         let kind = match target.split_once(':') {
             _ if Path::new(target).is_dir() => "inode/directory".to_string(),
             Some(("trash", _)) => "inode/directory".to_string(),

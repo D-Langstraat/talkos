@@ -60,6 +60,7 @@ const ABILITIES: &[Ability] = &[
     can(EVERYDAY, "set timers and reminders", "timer alarm remind reminder minutes wake", "set a timer for 5 minutes"),
     can(EVERYDAY, "do something at a set time, every day too", "schedule every day daily time automatic automatically", "every day at 8 open firefox"),
     can(EVERYDAY, "keep lists", "list lists shopping todo task tasks", "add bread to my shopping list"),
+    can(EVERYDAY, "play music, films and shows by their name, whatever the files are called", "play music song album movie film show episode watch listen", "play my music"),
     can(EVERYDAY, "start a web search", "search web google internet look up online", "search the web for pancake recipes"),
     can(FILES, "open files, folders and web pages", "open file files folder folders website page site web directory", "open my downloads"),
     can(FILES, "find files by name or by what is in them", "find search file files document documents photo photos lost where", "find my resume"),
@@ -339,6 +340,7 @@ mod tests {
                 I::ReadFolder(_) | I::ForgetFolder(_) => "read the folders",
                 I::Calculate(_) => "do sums",
                 I::Weather(_) => "tell the weather",
+                I::Play(_) => "play music",
                 I::NewChat => "start a new chat",
                 I::WatchTerminal(_) => "explain errors",
                 // About the talking itself, or made of the others.

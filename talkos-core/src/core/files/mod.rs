@@ -6,3 +6,5 @@
 
 pub mod find;
 pub mod index;
+pub mod media;
+pub mod tags;

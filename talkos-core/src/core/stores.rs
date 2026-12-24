@@ -70,6 +70,11 @@ pub const STORES: &[Store] = &[
         part: Part::Chats,
     },
     Store {
+        name: "media.json",
+        holds: "where your music and films are, and which episode you saw last",
+        part: Part::Chats,
+    },
+    Store {
         name: "schedules.json",
         holds: "what to do at a set time, and your reminders",
         part: Part::Chats,

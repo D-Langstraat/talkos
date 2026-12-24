@@ -44,6 +44,7 @@ use super::old_chats;
 use super::open_key;
 use super::pieces;
 use super::place;
+use super::playing;
 use super::private_chat::{self, Later};
 use super::recipes;
 use super::reply::{Choice, Progress, Reply};
@@ -125,6 +126,10 @@ pub struct Parts {
     pub undo: UndoLog,
     /// What opens together.
     pub setups: Setups,
+    /// Where music and films are, and how far someone got.
+    pub shelf: playing::Shelf,
+    /// Drives and shared folders that are connected.
+    pub drives: Box<dyn Fn() -> Vec<PathBuf> + Send>,
     /// What happens at a set time.
     pub schedules: Schedules,
     /// What needs no question any more.
@@ -197,6 +202,10 @@ pub(super) enum Pending {
     Name(NewPaper),
     /// A new document in a folder that would have to be made.
     PaperIn(NewPaper, PathBuf),
+    /// Look for music and films on this drive as well, and then play.
+    LookThere(PathBuf, Box<playing::Play>),
+    /// Do this first, and then play.
+    PlayAfter(Plan, Box<playing::Play>),
     /// Something for later, with one thing left to ask.
     When(schedule::Draft),
     /// Leave the private chat, and then do this.
@@ -1128,6 +1137,15 @@ impl Assistant {
                 return reply;
             }
         }
+        let intent = match intent {
+            Some(Intent::Play(playing::Wish::Play(play))) if !play.sure => {
+                if let Some(reply) = self.play_if_there(session, play, progress) {
+                    return reply;
+                }
+                None
+            }
+            other => other,
+        };
         let folders = matches!(
             intent,
             None | Some(Intent::Files(FileChange::MakeFolder { .. }))
@@ -1360,6 +1378,7 @@ impl Assistant {
             Intent::ForgetFolder(folder) => self.forget_folder(&folder),
             Intent::Calculate(expression) => calculate(&expression),
             Intent::Weather(place) => self.weather(session, place),
+            Intent::Play(wish) => self.playing(session, wish, progress),
             Intent::NewChat => self.new_chat(),
             Intent::Help => abilities::skills(),
             Intent::SkillsIn(group) => abilities::in_group(&group),
@@ -1423,6 +1442,16 @@ impl Assistant {
                     reply.text.push_str(&self.dont_ask_again(&plan, answer));
                 }
                 reply
+            }
+            Pending::LookThere(place, play) => {
+                self.look_there_and_play(session, &place, *play, progress)
+            }
+            Pending::PlayAfter(plan, play) => {
+                let reply = self.run_plan(session, &plan, progress);
+                match reply.ok {
+                    true => self.after_that(session, &plan, *play, progress),
+                    false => reply,
+                }
             }
             Pending::GetModel(needs) => self.start_download(needs),
             Pending::Power(action) => self.do_power(action),

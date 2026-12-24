@@ -1,0 +1,1087 @@
+//! Music, films and shows, played by their name.
+//!
+//! What there is comes from [`media`], from the home folder and from the
+//! places someone said yes to: a stick, a drive, a shared folder. It plays in
+//! the program this computer uses for it, and "playing" is only said when
+//! that program says so too.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use super::engine::{ask_permission, Assistant, OnProgress, Pending, Session};
+use super::everyday;
+use super::reply::Reply;
+use super::Progress;
+use crate::core::desktop::apps::{self, App};
+use crate::core::exec::plan::{quote, Plan};
+use crate::core::files::media::{self, Item, Kind, Look, Match, Wanted};
+use crate::core::files::tags;
+use crate::core::paths;
+
+/// What someone wants to hear or see.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Play {
+    /// The name, as they said it.
+    pub name: String,
+    pub kind: Option<Kind>,
+    /// The album or everything by someone, and no single song.
+    pub whole: bool,
+    pub step: Step,
+    /// Whether the words can mean anything else.
+    pub sure: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Step {
+    #[default]
+    None,
+    Next,
+    Before,
+    First,
+    Last,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Wish {
+    Play(Play),
+    /// "My movies are on the shared folder."
+    TheyAreIn(String),
+    /// "Don't look for music on the stick any more."
+    NotIn(String),
+    /// "What can you play?"
+    WhatIsThere,
+}
+
+/// Where to look besides the home folder, and how far someone got.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Kept {
+    #[serde(default)]
+    places: Vec<PathBuf>,
+    /// The last episode, by show.
+    #[serde(default)]
+    seen: BTreeMap<String, PathBuf>,
+    #[serde(default)]
+    last_show: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Shelf {
+    path: PathBuf,
+}
+
+impl Shelf {
+    pub fn at(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    fn read(&self) -> Kept {
+        std::fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, kept: &Kept) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(kept).map_err(|e| e.to_string())?;
+        if let Some(folder) = self.path.parent() {
+            paths::create_private_dir(folder).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&self.path, text).map_err(|e| e.to_string())
+    }
+}
+
+const SURE: &[&str] = &[
+    "let's watch ",
+    "lets watch ",
+    "i want to watch ",
+    "i wanna watch ",
+    "i'd like to watch ",
+    "i want to listen to ",
+    "i wanna listen to ",
+    "i want to hear ",
+    "i wanna hear ",
+    "play me ",
+    "play ",
+    "start playing ",
+    "put on some ",
+];
+const UNSURE: &[&str] = &[
+    "watch ",
+    "i want to see the ",
+    "listen to ",
+    "put on ",
+    "continue watching ",
+    "continue with ",
+    "go on with ",
+    "keep watching ",
+    "continue ",
+    "resume ",
+];
+
+/// Said of the player and not of a name.
+const PLAYER: &[&str] = &[
+    "music",
+    "it",
+    "that",
+    "this",
+    "again",
+    "something",
+    "anything",
+    "sound",
+    "a song",
+    "song",
+    "the song",
+    "the music",
+    "some music",
+    "my music",
+    "a movie",
+    "a film",
+    "a video",
+    "a game",
+    "games",
+    "video",
+    "tv",
+    "audio",
+    "on",
+    "along",
+    "back",
+    "it again",
+    "that again",
+    "next",
+    "next song",
+    "next track",
+    "last song",
+    "the video",
+    "the movie",
+    "songs",
+    "some songs",
+    "movies",
+    "videos",
+];
+
+pub(super) fn understand(text: &str) -> Option<Wish> {
+    let text = text.trim().replace('\u{2019}', "'");
+    let text = text.trim_end_matches(['.', '!', '?', ' ']);
+    let low = text.to_lowercase();
+    // The same places in both, or the name would be cut wrong.
+    if low.len() != text.len() {
+        return None;
+    }
+    if [
+        "play my music",
+        "what can you play",
+        "what can i play",
+        "what can i watch",
+        "what music do i have",
+        "what movies do i have",
+        "what shows do i have",
+        "what do i have to watch",
+        "show my music",
+        "show my movies",
+        "show my albums",
+    ]
+    .contains(&low.as_str())
+    {
+        return Some(Wish::WhatIsThere);
+    }
+    if let Some(wish) = about_places(text, &low) {
+        return Some(wish);
+    }
+    let (sure, start) = (SURE.iter().map(|s| (true, s)))
+        .chain(UNSURE.iter().map(|s| (false, s)))
+        .find(|(_, start)| low.starts_with(**start))
+        .map(|(sure, start)| (sure, start.len()))?;
+    let rest = text[start..].trim();
+    let low = low[start..].trim();
+    // Somewhere else than on this computer.
+    let elsewhere = [
+        " youtube",
+        " spotify",
+        " netflix",
+        " browser",
+        " web",
+        " internet",
+        " online",
+        " radio",
+    ];
+    if elsewhere.iter().any(|place| low.ends_with(place)) || PLAYER.contains(&low) || low.is_empty()
+    {
+        return None;
+    }
+    let mut play = Play {
+        sure,
+        ..Play::default()
+    };
+    let mut words: Vec<&str> = rest.split_whitespace().collect();
+    let is = |word: Option<&&str>, any: &[&str]| {
+        word.is_some_and(|w| any.contains(&w.to_lowercase().as_str()))
+    };
+    const WHOLE: &[&str] = &["album", "record", "ep", "cd"];
+    const SONG: &[&str] = &["song", "track", "tune"];
+    const FILM: &[&str] = &["movie", "film", "show", "series", "video", "clip"];
+    loop {
+        if is(
+            words.first(),
+            &["the", "my", "some", "whole", "entire", "a"],
+        ) && words.get(1).is_some_and(|w| {
+            let w = w.to_lowercase();
+            let w = w.as_str();
+            WHOLE.contains(&w)
+                || SONG.contains(&w)
+                || FILM.contains(&w)
+                || [
+                    "next", "first", "last", "latest", "newest", "previous", "whole", "entire",
+                    "episode",
+                ]
+                .contains(&w)
+        }) {
+            words.remove(0);
+        } else if is(words.first(), WHOLE) && words.len() > 1 && !is(words.get(1), &["of"]) {
+            (play.whole, play.kind) = (true, Some(Kind::Audio));
+            words.remove(0);
+        } else if is(words.first(), SONG) && words.len() > 1 && words[1].parse::<u32>().is_err() {
+            play.kind = Some(Kind::Audio);
+            words.remove(0);
+        } else if is(words.first(), FILM) && words.len() > 1 {
+            play.kind = Some(Kind::Video);
+            words.remove(0);
+        } else if is(
+            words.first(),
+            &[
+                "songs",
+                "music",
+                "something",
+                "everything",
+                "all",
+                "some",
+                "anything",
+            ],
+        ) && is(words.get(1), &["by", "from", "of"])
+        {
+            play.whole = true;
+            words.drain(..2);
+        } else if is(words.first(), &["some"]) && words.len() > 1 {
+            words.remove(0);
+        } else if let Some(step) = words
+            .first()
+            .and_then(|w| step_of(w))
+            .filter(|_| is(words.get(1), &["episode", "one"]))
+        {
+            play.step = step;
+            play.kind = Some(Kind::Video);
+            words.drain(..2);
+            if is(words.first(), &["of", "from", "in"]) {
+                words.remove(0);
+            }
+        } else {
+            break;
+        }
+    }
+    if words.len() > 1 {
+        if is(words.last(), &["album"]) {
+            (play.whole, play.kind) = (true, Some(Kind::Audio));
+            words.pop();
+        } else if is(words.last(), &["movie", "film", "show", "series"]) {
+            play.kind = Some(Kind::Video);
+            words.pop();
+        }
+    }
+    let from_the_start = [["from", "the", "beginning"], ["from", "the", "start"]];
+    if words.len() > 3 {
+        let end: Vec<String> = words[words.len() - 3..]
+            .iter()
+            .map(|w| w.to_lowercase())
+            .collect();
+        if from_the_start.iter().any(|f| f[..] == end[..]) {
+            words.truncate(words.len() - 3);
+            play.step = Step::First;
+        }
+    }
+    play.name = words
+        .join(" ")
+        .trim_matches(['"', '\'', '\u{201c}', '\u{201d}'])
+        .to_string();
+    let named = !play.name.is_empty() && !PLAYER.contains(&play.name.to_lowercase().as_str());
+    (named || play.step != Step::None).then_some(Wish::Play(play))
+}
+
+fn step_of(word: &str) -> Option<Step> {
+    Some(match word.to_lowercase().as_str() {
+        "next" => Step::Next,
+        "previous" => Step::Before,
+        "first" => Step::First,
+        "last" | "latest" | "newest" => Step::Last,
+        _ => return None,
+    })
+}
+
+/// "My movies are in the shared folder", "look for music on the stick too".
+fn about_places(text: &str, low: &str) -> Option<Wish> {
+    const WHAT: &[&str] = &[
+        "music",
+        "songs",
+        "albums",
+        "movies",
+        "films",
+        "shows",
+        "tv shows",
+        "series",
+        "videos",
+        "media",
+        "cds",
+        "music and movies",
+        "movies and music",
+        "movies and shows",
+    ];
+    let place = |from: usize| {
+        let place = text[from..].trim();
+        let place = ["my ", "the ", "a "]
+            .iter()
+            .find_map(|w| {
+                place
+                    .to_lowercase()
+                    .starts_with(w)
+                    .then(|| &place[w.len()..])
+            })
+            .unwrap_or(place);
+        (!place.is_empty() && place.split_whitespace().count() <= 6).then(|| place.to_string())
+    };
+    for what in WHAT {
+        for (start, stop) in [
+            (format!("my {what} are "), false),
+            (format!("my {what} is "), false),
+            (format!("look for {what} "), false),
+            (format!("don't look for {what} "), true),
+            (format!("dont look for {what} "), true),
+            (format!("stop looking for {what} "), true),
+        ] {
+            let Some(rest) = low.strip_prefix(&start) else {
+                continue;
+            };
+            for on in ["in ", "on ", "inside "] {
+                if !rest.starts_with(on) {
+                    continue;
+                }
+                let place = place(start.len() + on.len())?;
+                let place = [" too", " as well", " any more", " anymore"]
+                    .iter()
+                    .fold(place, |p, end| {
+                        p.strip_suffix(end).map_or(p.clone(), str::to_string)
+                    });
+                return Some(if stop {
+                    Wish::NotIn(place)
+                } else {
+                    Wish::TheyAreIn(place)
+                });
+            }
+        }
+    }
+    None
+}
+
+/// Drives, sticks and shared folders that are connected right now. Only the
+/// list of them is read. Looking into one could take minutes.
+pub fn connected_places() -> Vec<PathBuf> {
+    let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+    places_in(&mounts)
+}
+
+fn places_in(mounts: &str) -> Vec<PathBuf> {
+    let mut places: Vec<PathBuf> = mounts
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .map(|place| place.replace("\\040", " "))
+        .filter(|place| {
+            ["/media/", "/run/media/", "/mnt/"]
+                .iter()
+                .any(|under| place.starts_with(under))
+                || place == "/mnt"
+                || place.starts_with("/run/user/") && place.ends_with("/gvfs")
+        })
+        .map(PathBuf::from)
+        .collect();
+    places.dedup();
+    places
+}
+
+/// How a place is called when I speak of it.
+fn called(place: &Path) -> String {
+    let name = place.file_name().unwrap_or_default().to_string_lossy();
+    match name.as_ref() {
+        "hgfs" => "the shared folder".into(),
+        "gvfs" => "your network folders".into(),
+        name => format!("\"{name}\""),
+    }
+}
+
+/// What the found things are, for picking one.
+fn say_for(item: &Item) -> String {
+    match (item.season, item.number) {
+        (Some(season), Some(number)) if item.kind == Kind::Video => {
+            format!("play season {season} episode {number} of {}", item.of)
+        }
+        _ if item.title.is_empty() || item.of.is_empty() => format!("play {}", item.path.display()),
+        _ => format!("play {} from {}", item.title, item.of),
+    }
+}
+
+/// "Harbor Lights, season 4, episode 7: The Lost Kite"
+fn in_full(item: &Item) -> String {
+    match item.of.is_empty() || item.number.is_none() && item.kind == Kind::Video {
+        true => item.in_words(),
+        false => format!("{}, {}", item.of, item.in_words()),
+    }
+}
+
+impl Assistant {
+    pub(super) fn playing(
+        &mut self,
+        session: &mut Session,
+        wish: Wish,
+        progress: OnProgress,
+    ) -> Reply {
+        match wish {
+            Wish::Play(play) => self.play(session, play, progress),
+            Wish::WhatIsThere => self.what_is_there(progress),
+            Wish::TheyAreIn(place) => match self.media_place(&place) {
+                Some(folder) => self.look_there_too(&folder, progress),
+                None => Reply::sorry(format!(
+                    "I can't find a folder or drive called \"{place}\". If it's a drive, is it connected?"
+                )),
+            },
+            Wish::NotIn(place) => {
+                let mut kept = self.parts.shelf.read();
+                let folder = self.media_place(&place);
+                let low = place.to_lowercase();
+                let before = kept.places.len();
+                kept.places
+                    .retain(|p| Some(p) != folder.as_ref() && !called(p).to_lowercase().contains(&low));
+                if kept.places.len() == before {
+                    return Reply::say("I wasn't looking there.");
+                }
+                match self.parts.shelf.save(&kept) {
+                    Ok(()) => Reply::say("Okay, I don't look there any more."),
+                    Err(e) => Reply::sorry(format!("I couldn't save that: {e}.")),
+                }
+            }
+        }
+    }
+
+    /// A folder that someone names: by its path, its name, or what it is.
+    fn media_place(&self, said: &str) -> Option<PathBuf> {
+        if said.starts_with(['/', '~']) {
+            let path = said.replacen('~', &self.parts.home.to_string_lossy(), 1);
+            return Some(PathBuf::from(path)).filter(|p| p.is_dir());
+        }
+        let low = said.to_lowercase();
+        let places = (self.parts.drives)();
+        let is_a = |words: &[&str]| words.iter().any(|w| low.contains(w));
+        let shared = places
+            .iter()
+            .find(|p| p.ends_with("hgfs") || p.ends_with("gvfs"));
+        let named = places.iter().find(|p| {
+            p.file_name()
+                .is_some_and(|n| low.contains(&n.to_string_lossy().to_lowercase()))
+        });
+        let stick = places
+            .iter()
+            .find(|p| p.to_string_lossy().contains("media/"));
+        named
+            .or(shared.filter(|_| is_a(&["share", "network"])))
+            .or(stick.filter(|_| is_a(&["stick", "usb", "drive", "disk", "disc"])))
+            .cloned()
+            .or_else(|| self.folder(said.trim_end_matches(" folder")))
+    }
+
+    fn look_there_too(&mut self, folder: &Path, progress: OnProgress) -> Reply {
+        progress(Progress::Doing("Looking what's there".into()));
+        let name = called(folder);
+        let found = match media::look_in(folder) {
+            Look::Found(items) => items,
+            Look::NoAnswer => {
+                return Reply::sorry(format!("{} doesn't answer right now.", capital(&name)))
+            }
+            Look::NotThere => {
+                return Reply::sorry(format!("{} isn't there right now.", capital(&name)))
+            }
+        };
+        let mut kept = self.parts.shelf.read();
+        if !kept.places.contains(&folder.to_path_buf()) && !folder.starts_with(&self.parts.home) {
+            kept.places.push(folder.to_path_buf());
+            if let Err(e) = self.parts.shelf.save(&kept) {
+                return Reply::sorry(format!("I couldn't save that: {e}."));
+            }
+        }
+        let there = summary(&found);
+        match there.is_empty() {
+            true => Reply::say(format!(
+                "Okay, I look in {name} too. There's no music and no film in it yet."
+            )),
+            false => Reply::say(format!("Okay, I look in {name} too. {there}.")),
+        }
+    }
+
+    /// Everything that can be played, and the places that didn't answer.
+    fn media(&self) -> (Vec<Item>, Vec<String>) {
+        let mut roots = vec![self.parts.home.clone()];
+        roots.extend(self.parts.shelf.read().places);
+        let (mut items, mut away) = (Vec::new(), Vec::new());
+        // All at the same time, so that a slow one costs no more than itself.
+        let looks: Vec<(PathBuf, Look)> = std::thread::scope(|all| {
+            let looking: Vec<_> = roots
+                .iter()
+                .map(|root| all.spawn(move || (root.clone(), media::look_in(root))))
+                .collect();
+            looking
+                .into_iter()
+                .filter_map(|look| look.join().ok())
+                .collect()
+        });
+        for (root, look) in looks {
+            match look {
+                Look::Found(found) => items.extend(found),
+                Look::NoAnswer | Look::NotThere => away.push(called(&root)),
+            }
+        }
+        (items, away)
+    }
+
+    fn what_is_there(&mut self, progress: OnProgress) -> Reply {
+        progress(Progress::Doing("Looking what's there".into()));
+        let (items, away) = self.media();
+        let there = summary(&items);
+        let mut reply = match there.is_empty() {
+            true => Reply::say("I don't see any music or films in your folders."),
+            false => Reply::say(format!("{there}.")).details(names(&items).join("\n")),
+        };
+        if !away.is_empty() {
+            reply.text.push_str(&format!(
+                " I can't reach {} right now.",
+                everyday::together(&away)
+            ));
+        }
+        let more = self.places_not_asked_about();
+        if let Some(place) = more.first() {
+            let name = called(place);
+            reply = reply.choice(
+                format!("Look in {name} too"),
+                format!("look for music in {}", place.display()),
+            );
+        }
+        reply
+    }
+
+    fn places_not_asked_about(&self) -> Vec<PathBuf> {
+        let kept = self.parts.shelf.read();
+        (self.parts.drives)()
+            .into_iter()
+            .filter(|place| !kept.places.contains(place))
+            .collect()
+    }
+
+    pub(super) fn play(
+        &mut self,
+        session: &mut Session,
+        mut play: Play,
+        progress: OnProgress,
+    ) -> Reply {
+        progress(Progress::Doing("Looking for it".into()));
+        let kept = self.parts.shelf.read();
+        // One that was picked from a list.
+        if play.name.starts_with('/') {
+            let path = PathBuf::from(&play.name);
+            let item = path.parent().and_then(|folder| media::one(folder, &path));
+            return match item.filter(|_| path.exists()) {
+                Some(item) => self.start_playing(session, vec![item], &play),
+                None => Reply::sorry("That file isn't there any more."),
+            };
+        }
+        if play.name.is_empty() {
+            if kept.last_show.is_empty() {
+                return Reply::ask_back("Of which show?");
+            }
+            play.name = kept.last_show.clone();
+        }
+        let (items, away) = self.media();
+        let mut wanted = Wanted::read(&play.name);
+        (wanted.kind, wanted.whole) = (play.kind, play.whole);
+        // "Episode 7" of what was on before.
+        if wanted.words.is_empty() && wanted.number.is_some() && !kept.last_show.is_empty() {
+            wanted.words = media::plain(&kept.last_show);
+        }
+        let found = match (media::find(&items, &wanted), &play.step) {
+            (Match::One(item), step) if *step != Step::None => {
+                match items.iter().filter(|i| i.group == item.group).count() {
+                    1 => Match::One(item),
+                    _ => Match::Show(
+                        items
+                            .iter()
+                            .filter(|i| i.group == item.group)
+                            .cloned()
+                            .collect(),
+                    ),
+                }
+            }
+            (found, _) => found,
+        };
+        match found {
+            Match::One(item) => self.start_playing(session, vec![item], &play),
+            Match::All(all) if all[0].kind == Kind::Video => self.next_of(session, all, &play),
+            Match::All(all) => self.start_playing(session, all, &play),
+            Match::Show(all) => self.next_of(session, all, &play),
+            Match::Several(some) => {
+                let mut reply = Reply::ask_back(match some.len() {
+                    n if n > 6 => format!("{n} things fit that. Which one?"),
+                    _ => "Which one?".to_string(),
+                });
+                for item in some.iter().take(6) {
+                    reply = reply.choice(in_full(item), say_for(item));
+                }
+                reply
+            }
+            Match::Nothing => self.nothing_to_play(session, play, &items, &away),
+        }
+    }
+
+    /// "Watch out" isn't about a film. So words that can mean something else
+    /// only count when there is something of that name.
+    pub(super) fn play_if_there(
+        &mut self,
+        session: &mut Session,
+        play: Play,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        let reply = self.play(session, play, progress);
+        (!reply.missed).then_some(reply)
+    }
+
+    fn nothing_to_play(
+        &mut self,
+        session: &mut Session,
+        play: Play,
+        items: &[Item],
+        away: &[String],
+    ) -> Reply {
+        let name = &play.name;
+        // A game is played too.
+        let installed = (self.parts.apps)();
+        if let Some(app) = apps::only_a_name(name, &installed) {
+            if let Some(app) = installed.iter().find(|a| a.name == app) {
+                return self.launch_app(&app.clone());
+            }
+        }
+        if !play.sure {
+            return Reply::missed(format!("I don't see \"{name}\" in your music and films."));
+        }
+        if let Some(place) = self.places_not_asked_about().into_iter().next() {
+            let text = format!(
+                "I don't see \"{name}\" in your folders. Should I look in {} too? I read what the music \
+                 and films there are called, and that stays on this computer.",
+                called(&place)
+            );
+            session.pending = Some(Pending::LookThere(place, Box::new(play)));
+            return Reply::ask(text, "yes");
+        }
+        if let Some(reply) = self.a_share_to_connect(session, &play) {
+            return reply;
+        }
+        let mut reply = Reply::missed(format!("I don't see \"{name}\" in your music and films."));
+        if !away.is_empty() {
+            reply.text.push_str(&format!(
+                " I can't reach {} right now.",
+                everyday::together(away)
+            ));
+        }
+        // It may be there, under a number.
+        let mut shows: BTreeMap<&str, Vec<&Item>> = BTreeMap::new();
+        for item in items.iter().filter(|i| i.number.is_some()) {
+            shows.entry(&item.group).or_default().push(item);
+        }
+        let numbered: Vec<&Vec<&Item>> = shows
+            .values()
+            .filter(|all| all.iter().all(|i| i.title.is_empty()))
+            .collect();
+        if let Some(all) = numbered.first() {
+            let what = if all[0].kind == Kind::Video {
+                "episodes"
+            } else {
+                "songs"
+            };
+            reply.text.push_str(&format!(
+                " {} of {} are here, but their files only have numbers. Which number is it?",
+                match all.len() {
+                    1 => "One".to_string(),
+                    n => format!("{n} {what}"),
+                },
+                all[0].of
+            ));
+            for item in all.iter().take(4) {
+                reply = reply.choice(capital(&item.in_words()), say_for(item));
+            }
+            reply.missed = false;
+        }
+        reply
+    }
+
+    /// The folder that a virtual machine shares with the computer around it
+    /// is gone after each restart, until someone connects it again.
+    fn a_share_to_connect(&mut self, session: &mut Session, play: &Play) -> Option<Reply> {
+        let shares = self.look_up("command -v vmhgfs-fuse >/dev/null && vmware-hgfsclient");
+        let there = shares.success() && !shares.stdout.trim().is_empty();
+        if !there || (self.parts.drives)().iter().any(|p| p.ends_with("hgfs")) {
+            return None;
+        }
+        let commands = vec![
+            "sudo mkdir -p /mnt/hgfs".to_string(),
+            "sudo vmhgfs-fuse .host:/ /mnt/hgfs -o allow_other".to_string(),
+        ];
+        let plan = Plan::new("Connect the shared folder", commands);
+        let text = format!(
+            "I don't see \"{}\" in your folders. The shared folder of this virtual machine isn't \
+             connected. Should I connect it and look there? That needs your password.",
+            play.name
+        );
+        Some(self.first_this(session, text, plan, play))
+    }
+
+    /// Something has to be done first, and then it plays.
+    fn first_this(
+        &mut self,
+        session: &mut Session,
+        text: String,
+        plan: Plan,
+        play: &Play,
+    ) -> Reply {
+        let (plan, notes) = match self.fit(session, plan) {
+            Ok(fitting) => fitting,
+            Err((_, problem)) => return Reply::sorry(problem.meaning),
+        };
+        let text = format!("{text} {notes}");
+        let reply = ask_permission(text.trim_end(), &plan).details(plan.commands.join("\n"));
+        session.pending = Some(Pending::PlayAfter(plan, Box::new(play.clone())));
+        reply
+    }
+
+    pub(super) fn look_there_and_play(
+        &mut self,
+        session: &mut Session,
+        place: &Path,
+        play: Play,
+        progress: OnProgress,
+    ) -> Reply {
+        let looked = self.look_there_too(place, progress);
+        match looked.ok {
+            true => self.play(session, play, progress),
+            false => looked,
+        }
+    }
+
+    /// A drive that was only just connected was asked about with it.
+    pub(super) fn after_that(
+        &mut self,
+        session: &mut Session,
+        plan: &Plan,
+        play: Play,
+        progress: OnProgress,
+    ) -> Reply {
+        let new = self.places_not_asked_about().into_iter().find(|place| {
+            let place = place.to_string_lossy();
+            plan.commands.iter().any(|c| c.contains(place.as_ref()))
+        });
+        match new {
+            Some(place) => self.look_there_and_play(session, &place, play, progress),
+            None => self.play(session, play, progress),
+        }
+    }
+
+    /// One of a show: the one after the last, or the one that was asked for.
+    fn next_of(&mut self, session: &mut Session, all: Vec<Item>, play: &Play) -> Reply {
+        let kept = self.parts.shelf.read();
+        let last = kept
+            .seen
+            .get(&all[0].group)
+            .and_then(|path| all.iter().position(|i| i.path == *path));
+        let at = match (play.step, last) {
+            (Step::First, _) => 0,
+            (Step::Last, _) => all.len() - 1,
+            (Step::Before, Some(last)) => last.saturating_sub(1),
+            (_, Some(last)) if last + 1 < all.len() => last + 1,
+            (_, Some(_)) => {
+                return Reply::ask_back(format!(
+                    "That was the last one of {} here. Start over?",
+                    all[0].of
+                ))
+                .choice(
+                    "From the beginning",
+                    format!("play the first episode of {}", all[0].of),
+                )
+            }
+            (Step::Next, None) => 0,
+            // Nobody knows how far they are.
+            (_, None) => {
+                let mut reply = Reply::ask_back(format!(
+                    "{} of {} are here. Which one?",
+                    capital(&count(all.len(), "episode")),
+                    all[0].of
+                ));
+                for item in all.iter().take(4) {
+                    reply = reply.choice(capital(&item.in_words()), say_for(item));
+                }
+                if all.len() > 4 {
+                    reply = reply.choice(
+                        "The newest",
+                        format!("play the last episode of {}", all[0].of),
+                    );
+                }
+                return reply;
+            }
+        };
+        self.start_playing(session, vec![all[at].clone()], play)
+    }
+
+    fn start_playing(&mut self, session: &mut Session, items: Vec<Item>, play: &Play) -> Reply {
+        let (empty, items): (Vec<Item>, Vec<Item>) =
+            items.into_iter().partition(|i| i.empty_marker);
+        let Some(first) = items.first().cloned() else {
+            return Reply::sorry(format!(
+                "There's no music in {}. {} {} only a pointer to the songs on the CD, which is all that a \
+                 copy of an audio CD made by dragging holds. With the CD in the drive, a music program can \
+                 copy the songs themselves.",
+                match empty[0].of.is_empty() {
+                    true => "those files".to_string(),
+                    false => format!("\"{}\"", empty[0].of),
+                },
+                count(empty.len(), "file"),
+                if empty.len() == 1 { "is" } else { "are" },
+            ));
+        };
+        let target = first.path.to_string_lossy().into_owned();
+        let Some(app) = self.usual_app_for(&target) else {
+            return self.offer_a_player(session, first.kind, play);
+        };
+        if items
+            .iter()
+            .take(30)
+            .any(|i| tags::needs_more_codecs(&i.path))
+            && self.lacks_codecs(&app)
+        {
+            let plan = Plan::new(
+                "Install what plays these files",
+                vec![format!("sudo apt-get install -y {CODECS}")],
+            );
+            let text = "These files are packed in a way that Ubuntu can't open by itself. Should I install \
+                        what plays them? It's free, and it needs your password once."
+                .to_string();
+            return self.first_this(session, text, plan, play);
+        }
+        let name = match items.len() {
+            1 => in_full(&first),
+            n => format!("{} ({})", first.of, count(n, "song")),
+        };
+        let targets: Vec<String> = items
+            .iter()
+            .map(|i| i.path.to_string_lossy().into_owned())
+            .collect();
+        let opened = match targets.len() {
+            1 => self.launch_target(&name, &target),
+            _ => self.launch_many(&name, &app, &targets),
+        };
+        if !opened.ok {
+            return opened;
+        }
+        if first.kind == Kind::Video && first.number.is_some() && !self.is_private() {
+            let mut kept = self.parts.shelf.read();
+            kept.seen.insert(first.group.clone(), first.path.clone());
+            kept.last_show = first.of.clone();
+            if let Err(e) = self.parts.shelf.save(&kept) {
+                self.log("WARN", &format!("episode not kept: {e}"));
+            }
+        }
+        let text = match self.is_it_playing(&first) {
+            true => format!("Playing {name}."),
+            false => format!(
+                "{name} is open in {}. Press play there if it doesn't start.",
+                app.name
+            ),
+        };
+        Reply { text, ..opened }
+    }
+
+    /// The player's own word for it. It may take a moment to begin.
+    fn is_it_playing(&self, item: &Item) -> bool {
+        let started = Instant::now();
+        let patience = Duration::from_secs(6).min(self.patience);
+        loop {
+            let said = self.look_up(
+                "playerctl -a metadata --format '{{status}} {{xesam:url}} {{title}}' 2>/dev/null",
+            );
+            let file = item.path.file_name().unwrap_or_default().to_string_lossy();
+            let mine = |line: &str| {
+                let line = percent_decoded(line);
+                line.contains(file.as_ref()) || !item.title.is_empty() && line.contains(&item.title)
+            };
+            let on: Vec<&str> = said
+                .stdout
+                .lines()
+                .filter(|l| l.starts_with("Playing"))
+                .collect();
+            // Some players tell nothing but that they play.
+            if on.iter().any(|l| mine(l) || l.trim() == "Playing") {
+                return true;
+            }
+            if started.elapsed() >= patience {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
+    fn lacks_codecs(&self, app: &App) -> bool {
+        // These bring their own.
+        let own = ["vlc", "mpv", "celluloid", "haruna", "smplayer", "kodi"];
+        let low = app.id.to_lowercase();
+        if own.iter().any(|name| low.contains(name)) || low.contains('_') {
+            return false;
+        }
+        let state = self
+            .look_up("dpkg-query -W -f='${db:Status-Status}' gstreamer1.0-libav 2>/dev/null; echo");
+        state.success() && state.stdout.trim() != "installed"
+    }
+
+    fn offer_a_player(&mut self, session: &mut Session, kind: Kind, play: &Play) -> Reply {
+        let (what, package) = match kind {
+            Kind::Audio => ("music", "rhythmbox"),
+            Kind::Video => ("films", "showtime"),
+        };
+        let plan = Plan::new(
+            format!("Install a player for {what}"),
+            vec![format!("sudo apt-get install -y {package} {CODECS}")],
+        );
+        let text = format!(
+            "I found it, but this computer has no program that plays {what} yet. Should I install one? \
+             It's Ubuntu's own, it's free, and it needs your password once."
+        );
+        self.first_this(session, text, plan, play)
+    }
+
+    /// An album goes to the player at once, in its order.
+    fn launch_many(&mut self, name: &str, app: &App, targets: &[String]) -> Reply {
+        // Given many files, this one plays the last of them. The first plays
+        // now and the others wait behind it.
+        if app.id.contains("Rhythmbox") {
+            let all: Vec<String> = targets.iter().map(|t| quote(t)).collect();
+            let command = format!(
+                "rhythmbox-client --clear-queue --play-uri={} --enqueue {}",
+                all[0],
+                all[1..].join(" ")
+            );
+            return self.launch_own(name, app, &command);
+        }
+        if let Some(command) = apps::own_command_for(app, targets) {
+            return self.launch_own(name, app, &command);
+        }
+        let list = std::env::var_os("XDG_RUNTIME_DIR")
+            .map_or_else(std::env::temp_dir, Into::into)
+            .join("talkos-playing.m3u");
+        match std::fs::write(&list, targets.join("\n")) {
+            Ok(()) => self.launch_target(name, &list.to_string_lossy()),
+            Err(e) => Reply::sorry(format!("I couldn't make a list of the songs: {e}.")),
+        }
+    }
+}
+
+const CODECS: &str = "gstreamer1.0-libav gstreamer1.0-plugins-ugly";
+
+fn count(n: usize, what: &str) -> String {
+    match n {
+        1 => format!("1 {what}"),
+        n => format!("{n} {what}s"),
+    }
+}
+
+fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => String::new(),
+    }
+}
+
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = (bytes[i] == b'%')
+            .then(|| text.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match hex {
+            Some(byte) => {
+                out.push(byte);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Shows, albums and films, by name.
+fn names(items: &[Item]) -> Vec<String> {
+    let mut groups: BTreeMap<&str, Vec<&Item>> = BTreeMap::new();
+    let mut names = Vec::new();
+    for item in items.iter().filter(|i| !i.empty_marker) {
+        match item.number.is_some() || item.kind == Kind::Audio && !item.of.is_empty() {
+            true => groups.entry(&item.group).or_default().push(item),
+            false => names.push(item.in_words()),
+        }
+    }
+    let kind = |all: &[&Item]| {
+        if all[0].kind == Kind::Video {
+            "episode"
+        } else {
+            "song"
+        }
+    };
+    names.extend(
+        groups
+            .values()
+            .map(|all| format!("{} ({})", all[0].of, count(all.len(), kind(all)))),
+    );
+    names.sort_by_key(|name| name.to_lowercase());
+    names
+}
+
+fn summary(items: &[Item]) -> String {
+    let some = |kind: Kind, numbered: Option<bool>| {
+        items
+            .iter()
+            .filter(|i| {
+                !i.empty_marker
+                    && i.kind == kind
+                    && numbered.is_none_or(|n| i.number.is_some() == n)
+            })
+            .count()
+    };
+    let parts: Vec<String> = [
+        (some(Kind::Audio, None), "song"),
+        (some(Kind::Video, Some(true)), "episode"),
+        (some(Kind::Video, Some(false)), "film"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| count(n, what))
+    .collect();
+    match () {
+        _ if parts.is_empty() => String::new(),
+        _ if parts[0].starts_with("1 ") => format!("There is {}", everyday::together(&parts)),
+        _ => format!("There are {}", everyday::together(&parts)),
+    }
+}

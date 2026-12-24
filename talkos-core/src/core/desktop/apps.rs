@@ -401,10 +401,17 @@ pub fn open_command(target: &str) -> String {
 /// address when there is one. `None` for what has to run inside a terminal.
 pub fn own_command(app: &App, target: Option<&str>) -> Option<String> {
     let text = std::fs::read_to_string(&app.file).ok()?;
-    own_command_in(&text, &app.name, target)
+    own_command_in(&text, &app.name, target.map(quote), false)
 }
 
-fn own_command_in(text: &str, name: &str, target: Option<&str>) -> Option<String> {
+/// The same for many files at once. `None` when it takes only one.
+pub fn own_command_for(app: &App, targets: &[String]) -> Option<String> {
+    let text = std::fs::read_to_string(&app.file).ok()?;
+    let all: Vec<String> = targets.iter().map(|t| quote(t)).collect();
+    own_command_in(&text, &app.name, Some(all.join(" ")), true)
+}
+
+fn own_command_in(text: &str, name: &str, target: Option<String>, many: bool) -> Option<String> {
     // Only the application itself, not the actions under it.
     let mut own = text
         .lines()
@@ -422,7 +429,6 @@ fn own_command_in(text: &str, name: &str, target: Option<&str>) -> Option<String
         return None;
     }
     let exec = exec?.replace("\\\\", "\\");
-    let target = target.map(quote);
     let mut out = String::new();
     let mut used = false;
     let mut chars = exec.chars();
@@ -432,6 +438,7 @@ fn own_command_in(text: &str, name: &str, target: Option<&str>) -> Option<String
             continue;
         }
         match chars.next()? {
+            'u' | 'f' if many => return None,
             'u' | 'U' | 'f' | 'F' => {
                 used = true;
                 out.push_str(target.as_deref().unwrap_or_default());
@@ -546,7 +553,9 @@ pub(crate) mod tests {
         let editor = "[Desktop Entry]\nName=Text Editor\nExec=gnome-text-editor %U\n\
                       DBusActivatable=true\n[Desktop Action new-window]\n\
                       Exec=gnome-text-editor --new-window\n";
-        let run = |text: &str, target| own_command_in(text, "Some App", target);
+        let run = |text: &str, target: Option<&str>| {
+            own_command_in(text, "Some App", target.map(quote), false)
+        };
         assert_eq!(run(editor, None).as_deref(), Some("gnome-text-editor"));
         assert_eq!(
             run(editor, Some("/home/me/a b.txt")).as_deref(),
