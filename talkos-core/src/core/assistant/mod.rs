@@ -19,6 +19,7 @@ mod cut_off;
 pub mod defaults;
 mod diagnose;
 mod dock;
+mod dress;
 mod elsewhere;
 pub mod engine;
 pub mod episodes;

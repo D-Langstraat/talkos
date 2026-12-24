@@ -1629,7 +1629,10 @@ fn a_job_shows_each_change_first() {
     assert!(reply.asks, "{reply:?}");
     let reply = s.say("yes");
     assert_eq!(s.pretended().len(), 2, "{:?}", s.pretended());
-    assert!(reply.asks && reply.text.contains("keep a copy"), "{reply:?}");
+    assert!(
+        reply.asks && reply.text.contains("keep a copy"),
+        "{reply:?}"
+    );
     assert_eq!(reply.details.as_deref(), Some("rm Documents/4.txt"));
     // And there is no way to have that stop asking.
     let labels: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();

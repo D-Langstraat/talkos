@@ -191,11 +191,11 @@ fn how_much_to_ask(said: &Said) -> Option<Intent> {
 /// before you delete".
 fn about_approval(said: &Said) -> Option<(Approval, bool)> {
     let has = |any: &[&str]| said.has_any(any);
-    if said.low.len() > 14
-        || has(&[
-            "what", "which", "how", "did", "why", "typo", "typos", "chats", "chat",
-        ])
-    {
+    let asks = said
+        .low
+        .first()
+        .is_some_and(|w| ["what", "which", "how", "did", "why"].contains(&w.as_str()));
+    if said.low.len() > 14 || asks || has(&["typo", "typos", "chats", "chat"]) {
         return None;
     }
     let for_good = said.has_phrase("come back")

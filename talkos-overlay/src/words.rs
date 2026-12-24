@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use crate::look;
 use iced::advanced::graphics::text::cosmic_text::{Affinity, Cursor};
 use iced::advanced::text::{self, paragraph, Paragraph as _};
 use iced::advanced::widget::{self, tree, Widget};
@@ -176,16 +177,25 @@ pub fn words<'a>(text: &'a str, piece: Piece, selection: &Shared) -> Words<'a> {
         piece,
         selection: Rc::clone(selection),
         size: 16.0,
-        font: Font::DEFAULT,
+        font: look::font(),
         color: Color::WHITE,
         width: Length::Fill,
-        mark: Color::from_rgba8(0x5e, 0xc8, 0xb4, 0.35),
+        mark: Color {
+            a: 0.35,
+            ..look::accent()
+        },
     }
 }
 
 impl Words<'_> {
     pub fn size(mut self, size: f32) -> Self {
         self.size = size;
+        self
+    }
+
+    /// Only as wide as its longest line, for a bubble.
+    pub fn shrunk(mut self) -> Self {
+        self.width = Length::Shrink;
         self
     }
 

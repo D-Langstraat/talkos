@@ -5,6 +5,7 @@
 //! quick key again, or Escape, puts it away. The conversation lives in the
 //! service, so closing the window loses nothing.
 
+mod look;
 mod menu;
 mod toggle;
 mod words;
@@ -16,14 +17,15 @@ use std::time::{Duration, Instant};
 use iced::futures::channel::mpsc;
 use iced::keyboard::{self, key};
 use iced::widget::{
-    button, column, container, mouse_area, operation, pin, row, scrollable, space, stack, text,
+    button, column, container, hover, mouse_area, operation, pin, row, scrollable, space, stack,
     text_input, Column,
 };
 use iced::{
-    border, clipboard, event, mouse, window, Background, Color, Element, Event, Fill, Font, Length,
+    border, clipboard, event, mouse, window, Background, Color, Element, Event, Fill, Length,
     Padding, Point, Shadow, Shrink, Size, Subscription, Task, Theme,
 };
 
+use look::text;
 use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::chats::ChatLine;
 use talkos_core::core::assistant::matches::{Match, Matches};
@@ -68,16 +70,6 @@ static POINTER: Mutex<Point> = Mutex::new(Point::ORIGIN);
 /// Older exchanges than this many stay in the chat, not in the window.
 const SHOWN: usize = 60;
 
-const PAPER: Color = Color::from_rgb8(0x16, 0x1a, 0x21);
-const INSET: Color = Color::from_rgb8(0x0e, 0x11, 0x16);
-const LINE: Color = Color::from_rgb8(0x2c, 0x33, 0x3f);
-const INK: Color = Color::from_rgb8(0xec, 0xef, 0xf4);
-const FAINT: Color = Color::from_rgb8(0x93, 0x9d, 0xad);
-const ACCENT: Color = Color::from_rgb8(0x5e, 0xc8, 0xb4);
-const CLOUD: Color = Color::from_rgb8(0xf0, 0xb4, 0x5b);
-/// A chat that isn't written down.
-const PRIVATE: Color = Color::from_rgb8(0xc3, 0xa1, 0xf5);
-
 fn main() -> iced::Result {
     let press = match std::env::args().nth(1).as_deref() {
         Some("--settings") => Press::Settings,
@@ -88,6 +80,7 @@ fn main() -> iced::Result {
         return Ok(());
     };
     let presses = Arc::new(Mutex::new(Some(presses)));
+    look::read();
     iced::application(
         move || App::new(Arc::clone(&presses), press == Press::Settings),
         App::update,
@@ -96,6 +89,7 @@ fn main() -> iced::Result {
     .title("TalkOS")
     .subscription(App::subscription)
     .theme(App::theme)
+    .scale_factor(|_| look::size())
     .window(window::Settings {
         size: last_size().unwrap_or(FIRST),
         min_size: Some(LEAST),
@@ -113,6 +107,8 @@ fn main() -> iced::Result {
 
 #[derive(Debug, Clone)]
 enum Message {
+    /// Whatever it looks like, this can always be read again.
+    UsualLook,
     Connected(Result<(Shared, Arc<Welcome>), String>),
     Typed(String),
     Matched(Matches),
@@ -400,12 +396,12 @@ impl App {
         Theme::custom(
             "TalkOS",
             iced::theme::Palette {
-                background: PAPER,
-                text: INK,
-                primary: ACCENT,
-                success: ACCENT,
-                warning: CLOUD,
-                danger: Color::from_rgb8(0xe5, 0x7a, 0x7a),
+                background: look::paper(),
+                text: look::ink(),
+                primary: look::accent(),
+                success: look::accent(),
+                warning: look::cloud(),
+                danger: look::danger(),
             },
         )
     }
@@ -441,6 +437,7 @@ impl App {
                 let own = status == event::Status::Ignored;
                 match (key, text) {
                     (keyboard::Key::Character(c), _) if modifiers.command() => match c.as_str() {
+                        "0" => Some(Message::UsualLook),
                         "c" | "C" => Some(Message::CopySelected),
                         "a" if own => Some(Message::SelectAll),
                         "v" | "V" if own => Some(Message::Paste),
@@ -577,6 +574,7 @@ impl App {
                 Task::none()
             }
             Message::Answered(answer) => {
+                look::read();
                 self.busy = false;
                 self.no_more_questions();
                 self.now.job = None;
@@ -733,7 +731,14 @@ impl App {
             }
             Message::Scrolled(view) => self.scrolled(&view),
             Message::ToNewest => self.show_newest(),
-            Message::Older => Task::none(),
+            Message::UsualLook => {
+                look::as_made();
+                Task::none()
+            }
+            Message::Older => {
+                look::read();
+                Task::none()
+            }
             Message::NoMenu => {
                 self.menu = None;
                 Task::none()
@@ -952,9 +957,9 @@ impl App {
         };
         let time = said_at::now().format(clock).to_string();
         let color = match (self.status.private, self.status.mode) {
-            (true, _) => PRIVATE,
-            (false, AiMode::Local) => INK,
-            (false, AiMode::Cloud | AiMode::Auto) => CLOUD,
+            (true, _) => look::private(),
+            (false, AiMode::Local) => look::ink(),
+            (false, AiMode::Cloud | AiMode::Auto) => look::cloud(),
         };
         let (open, here) = (self.settings.is_some(), self.on_the_time);
         button(text(time).size(14))
@@ -964,10 +969,10 @@ impl App {
                 let lit =
                     open || matches!(status, button::Status::Hovered | button::Status::Pressed);
                 button::Style {
-                    background: lit.then_some(Background::Color(LINE)),
+                    background: lit.then_some(Background::Color(look::line())),
                     text_color: color,
                     border: border::rounded(12).width(1).color(match open || here {
-                        true => ACCENT,
+                        true => look::accent(),
                         false => Color::TRANSPARENT,
                     }),
                     ..button::Style::default()
@@ -1329,7 +1334,11 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let mark = if self.status.private { PRIVATE } else { ACCENT };
+        let mark = if self.status.private {
+            look::private()
+        } else {
+            look::accent()
+        };
         // The rest of the line is what to hold on to.
         let hold = || {
             mouse_area(container(space().width(Fill)).height(Fill).width(Fill))
@@ -1355,6 +1364,7 @@ impl App {
         };
         let field = text_input(asks.unwrap_or(usual), &self.input)
             .secure(secure)
+            .font(look::font())
             .id(INPUT)
             .on_input(Message::Typed)
             .on_paste(Message::PastedInto)
@@ -1362,12 +1372,15 @@ impl App {
             .size(22)
             .padding(Padding::from([10, 4]))
             .style(|_, _| text_input::Style {
-                background: Background::Color(PAPER),
+                background: Background::Color(look::paper()),
                 border: border::width(0),
-                icon: FAINT,
-                placeholder: FAINT,
-                value: INK,
-                selection: Color { a: 0.35, ..ACCENT },
+                icon: look::faint(),
+                placeholder: look::faint(),
+                value: look::ink(),
+                selection: Color {
+                    a: 0.35,
+                    ..look::accent()
+                },
             });
         // Commands run in another folder than home. Pressing it goes back.
         let folder = self.status.folder.as_deref().map(|folder| {
@@ -1376,8 +1389,8 @@ impl App {
                 .padding(Padding::from([2, 6]))
                 .style(|_, state| button::Style {
                     text_color: match state {
-                        button::Status::Hovered | button::Status::Pressed => ACCENT,
-                        _ => FAINT,
+                        button::Status::Hovered | button::Status::Pressed => look::accent(),
+                        _ => look::faint(),
                     },
                     ..button::Style::default()
                 })
@@ -1402,7 +1415,7 @@ impl App {
                 true => "Working",
                 false => "",
             });
-            let going = text(going).size(12).color(FAINT);
+            let going = text(going).size(12).color(look::faint());
             match height < TIME_ABOVE {
                 true => column![row![line, going, self.time()]
                     .spacing(16)
@@ -1419,8 +1432,8 @@ impl App {
             .width(Fill)
             .height(Fill)
             .style(|_| container::Style {
-                background: Some(Background::Color(PAPER)),
-                border: border::width(1).color(LINE),
+                background: Some(Background::Color(look::paper())),
+                border: border::width(1).color(look::line()),
                 ..container::Style::default()
             });
         let mut layers = stack![page, edges(self.side.as_deref())];
@@ -1455,8 +1468,8 @@ impl App {
             .push(menu_item("Select all", Message::SelectAll))
             .push(menu_item("Paste", Message::Paste));
         let menu = container(items).padding(4).style(|_| container::Style {
-            background: Some(Background::Color(INSET)),
-            border: border::rounded(8).width(1).color(LINE),
+            background: Some(Background::Color(look::inset())),
+            border: border::rounded(8).width(1).color(look::line()),
             ..container::Style::default()
         });
         // Kept inside the window.
@@ -1477,7 +1490,7 @@ impl App {
             let Some(looks) = keys::how_it_looks(&self.input) else {
                 return space().into();
             };
-            return container(text(looks).size(12).color(FAINT))
+            return container(text(looks).size(12).color(look::faint()))
                 .padding(Padding::ZERO.bottom(12))
                 .into();
         }
@@ -1494,16 +1507,15 @@ impl App {
                 "{count} lines pasted. Nothing runs until you press Enter."
             ))
             .size(12)
-            .color(FAINT)
+            .color(look::faint())
             .width(Fill),
             quiet("remove", Message::DropBlock),
         ]
         .align_y(iced::Center);
-        let block =
-            container(column![about, text(shown).size(13).font(Font::MONOSPACE)].spacing(6))
-                .padding(12)
-                .width(Fill)
-                .style(inset);
+        let block = container(column![about, text(shown).size(13).font(look::code())].spacing(6))
+            .padding(12)
+            .width(Fill)
+            .style(inset);
         container(block).padding(Padding::ZERO.bottom(12)).into()
     }
 
@@ -1528,7 +1540,7 @@ impl App {
             button(
                 row![
                     text(&found.label).size(16).width(Fill),
-                    text(&found.kind).size(12).color(FAINT),
+                    text(&found.kind).size(12).color(look::faint()),
                 ]
                 .align_y(iced::Center),
             )
@@ -1538,8 +1550,8 @@ impl App {
             .style(move |_, status| {
                 let lit = picked || matches!(status, button::Status::Hovered);
                 button::Style {
-                    background: lit.then_some(Background::Color(LINE)),
-                    text_color: INK,
+                    background: lit.then_some(Background::Color(look::line())),
+                    text_color: look::ink(),
                     border: border::rounded(8),
                     ..button::Style::default()
                 }
@@ -1557,7 +1569,7 @@ impl App {
                     true => Shrink,
                     false => Fill,
                 }),
-            text(hint).size(12).color(FAINT),
+            text(hint).size(12).color(look::faint()),
             space().height(12),
         ]
         .spacing(8)
@@ -1584,7 +1596,7 @@ impl App {
         let Some(going) = &self.now.download else {
             return space().into();
         };
-        let line = text(&going.text).size(13).color(INK);
+        let line = text(&going.text).size(13).color(look::ink());
         if going.over {
             return line.into();
         }
@@ -1610,9 +1622,9 @@ impl App {
             parts.reverse();
         }
         let body = column(parts)
-            .spacing(18)
+            .spacing(34)
             .width(Fill)
-            .padding(Padding::ZERO.bottom(12));
+            .padding(Padding::ZERO.top(6).bottom(12));
         let bar = scrollable::Scrollbar::new()
             .width(6)
             .scroller_width(6)
@@ -1655,11 +1667,11 @@ impl App {
     fn newest(&self) -> Element<'_, Message> {
         let place = self.place(self.number);
         let mut body = column![].spacing(12).width(Fill);
-        let asked = self.header(&self.asked, place, self.at);
         let Some(reply) = self.reply.as_ref().filter(|_| !self.is_working()) else {
             if !self.asked.is_empty() {
-                body = body.push(asked);
+                body = body.push(self.bubble(&self.asked, place));
             }
+            body = body.push(self.name());
             if let Some((question, _)) = &self.question {
                 return self.asking(body, question).into();
             }
@@ -1673,16 +1685,16 @@ impl App {
             let line: Element<'_, Message> = match counted.or(self.doing.as_deref()) {
                 Some(doing) => text(format!("{doing}… Esc stops it."))
                     .size(17)
-                    .color(FAINT)
+                    .color(look::faint())
                     .into(),
                 // Another window asked for it, and this one opened later.
                 None if self.client.is_none() => {
                     text("Still busy with what you asked for… Esc stops it.")
                         .size(17)
-                        .color(FAINT)
+                        .color(look::faint())
                         .into()
                 }
-                None if self.streaming.is_empty() => text("…").size(17).color(FAINT).into(),
+                None if self.streaming.is_empty() => text("…").size(17).color(look::faint()).into(),
                 None => self
                     .piece(&self.streaming, (place, ANSWER))
                     .size(17.0)
@@ -1722,8 +1734,13 @@ impl App {
             .as_ref()
             .map(|details| self.as_it_is(details, (place, DETAILS)));
         let mut later = None;
+        let alone = self.asked.is_empty();
+        if !alone {
+            body = body.push(self.bubble(&self.asked, place));
+        }
+        body = body.push(self.name());
         if together {
-            body = body.push(asked).push(answer);
+            body = body.push(answer);
             match details {
                 // The first lines of it above the buttons, and all below.
                 Some(all) if long && !self.status.newest_at_bottom => {
@@ -1738,7 +1755,7 @@ impl App {
                         container(
                             text(format!("{}\n…", first.join("\n")))
                                 .size(13)
-                                .font(Font::MONOSPACE),
+                                .font(look::code()),
                         )
                         .padding(12)
                         .width(Fill)
@@ -1750,14 +1767,15 @@ impl App {
                 None => {}
             }
         } else {
+            body = body.push(answer);
             if let Some(buttons) = buttons {
                 body = body.push(buttons);
             }
-            body = body.push(asked).push(answer);
             if let Some(details) = details {
                 body = body.push(details);
             }
-            return self.with_chats_and_source(body, reply).into();
+            let all = self.with_chats_and_source(body, reply);
+            return self.with_the_time(all, place, self.at, alone);
         }
         let mut body = if reply.chats.is_empty() {
             body
@@ -1770,7 +1788,8 @@ impl App {
         if let Some(later) = later {
             body = body.push(later);
         }
-        body.push(source_line(reply)).into()
+        let all = body.push(source_line(reply));
+        self.with_the_time(all, place, self.at, alone)
     }
 
     /// What the running command has printed.
@@ -1779,7 +1798,7 @@ impl App {
         let Some(job) = job.filter(|job| !job.output.trim().is_empty()) else {
             return space().into();
         };
-        container(text(&job.output).size(13).font(Font::MONOSPACE))
+        container(text(&job.output).size(13).font(look::code()))
             .padding(12)
             .width(Fill)
             .style(inset)
@@ -1819,7 +1838,7 @@ impl App {
                 .on_press(stop)
                 .style(|_, status| choice_style(false, status)),
         );
-        body.push(text(says).size(17).color(CLOUD))
+        body.push(text(says).size(17).color(look::cloud()))
             .push(buttons)
             .push(self.output())
     }
@@ -1841,27 +1860,62 @@ impl App {
             .into()
     }
 
-    /// What was said, with a way to copy the answer and the time.
-    fn header<'a>(&'a self, asked: &'a str, place: i64, at: Option<i64>) -> Element<'a, Message> {
-        let asked = self.piece(asked, (place, ASKED)).size(14.0).color(FAINT);
-        self.with_the_time(asked.into(), place, at)
+    /// What someone said, on their own side and as easy to read as the
+    /// answer.
+    fn bubble<'a>(&'a self, asked: &'a str, place: i64) -> Element<'a, Message> {
+        let words = self
+            .piece(asked, (place, ASKED))
+            .size(16.0)
+            .color(look::bubble_ink())
+            .shrunk();
+        let bubble = container(words)
+            .padding(Padding::from([8, 14]))
+            .style(|_| container::Style {
+                background: Some(Background::Color(look::bubble())),
+                border: border::rounded(14),
+                ..container::Style::default()
+            });
+        // Room stays on the other side, for the time and to see whose it is.
+        container(bubble)
+            .width(Fill)
+            .align_right(Fill)
+            .padding(Padding::ZERO.left(130))
+            .into()
     }
 
+    /// Whose words follow.
+    fn name(&self) -> Element<'_, Message> {
+        let color = match self.status.private {
+            true => look::private(),
+            false => look::accent(),
+        };
+        text("Paco").size(13).color(color).into()
+    }
+
+    /// The small things about an exchange show up under the mouse.
     fn with_the_time<'a>(
         &'a self,
-        words: Element<'a, Message>,
+        all: impl Into<Element<'a, Message>>,
         place: i64,
         at: Option<i64>,
+        alone: bool,
     ) -> Element<'a, Message> {
         let when = at.map(|at| self.when(at)).unwrap_or_default();
-        row![
-            words,
+        let small = row![
             self.copy_button((place, ANSWER)),
-            text(when).size(12).color(FAINT),
+            text(when).size(12).color(look::faint()),
         ]
-        .spacing(14)
-        .align_y(iced::Top)
-        .into()
+        .spacing(14);
+        let small = container(small).padding(Padding::from([9, 0]));
+        // Beside the bubble. Without one, on the other side of the name.
+        let small = match alone {
+            true => small.width(Fill).align_right(Fill).padding(0),
+            false => small.width(Fill),
+        };
+        if self.copied == Some((place, ANSWER)) {
+            return stack![all.into(), small].into();
+        }
+        hover(all, small)
     }
 
     fn when(&self, at: i64) -> String {
@@ -1870,36 +1924,36 @@ impl App {
 
     fn copy_button(&self, piece: Piece) -> Element<'_, Message> {
         if self.copied == Some(piece) {
-            return text("copied").size(12).color(ACCENT).into();
+            return text("copied").size(12).color(look::accent()).into();
         }
         quiet("copy", Message::Copy(piece))
     }
 
     fn piece<'a>(&self, text: &'a str, piece: Piece) -> Words<'a> {
-        words(text, piece, &self.selection).color(INK)
+        words(text, piece, &self.selection).color(look::ink())
     }
 
     /// An exchange from before: readable, without its buttons.
     fn earlier<'a>(&'a self, exchange: &'a Exchange) -> Element<'a, Message> {
         let place = self.place(exchange.number);
-        let answer = self.piece(&exchange.answer, (place, ANSWER)).size(16.0);
-        // Something I said by myself has no question above it.
-        let mut body = if exchange.asked.is_empty() {
-            column![self.with_the_time(answer.into(), place, exchange.at)]
-        } else {
-            column![self.header(&exchange.asked, place, exchange.at), answer]
+        // Something he said by himself has no question above it.
+        let alone = exchange.asked.is_empty();
+        let mut body = column![].spacing(6).width(Fill);
+        if !alone {
+            body = body.push(self.bubble(&exchange.asked, place));
         }
-        .spacing(6)
-        .width(Fill);
+        body = body
+            .push(self.name())
+            .push(self.piece(&exchange.answer, (place, ANSWER)).size(16.0));
         if let Some(details) = &exchange.details {
             body = body.push(self.as_it_is(details, (place, DETAILS)));
         }
-        body.into()
+        self.with_the_time(body, place, exchange.at, alone)
     }
 
     /// Commands and their output.
     fn as_it_is<'a>(&'a self, details: &'a str, piece: Piece) -> Element<'a, Message> {
-        let words = self.piece(details, piece).size(13.0).font(Font::MONOSPACE);
+        let words = self.piece(details, piece).size(13.0).font(look::code());
         container(row![words, self.copy_button(piece)].spacing(12))
             .padding(12)
             .width(Fill)
@@ -1916,7 +1970,7 @@ impl App {
         };
         let title = row![
             text(&chat.title).size(15).width(Fill),
-            text(when).size(12).color(FAINT),
+            text(when).size(12).color(look::faint()),
         ]
         .spacing(12)
         .align_y(iced::Center);
@@ -1924,8 +1978,8 @@ impl App {
             move |_: &Theme, status: button::Status| {
                 let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
                 button::Style {
-                    background: lit.then_some(Background::Color(LINE)),
-                    text_color: hovered.filter(|_| lit).unwrap_or(INK),
+                    background: lit.then_some(Background::Color(look::line())),
+                    text_color: hovered.filter(|_| lit).unwrap_or(look::ink()),
                     border: border::rounded(8),
                     ..button::Style::default()
                 }
@@ -1945,7 +1999,7 @@ impl App {
             button(text("delete").size(12))
                 .padding(Padding::from([9, 12]))
                 .on_press(Message::Say(format!("delete chat {}", chat.id)))
-                .style(plain(Some(CLOUD))),
+                .style(plain(Some(look::cloud()))),
         ]
         .align_y(iced::Center)
         .into()
@@ -1960,8 +2014,8 @@ fn menu_item(label: &str, message: Message) -> Element<'_, Message> {
         .on_press(message)
         .style(|_, status| button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                .then_some(Background::Color(LINE)),
-            text_color: INK,
+                .then_some(Background::Color(look::line())),
+            text_color: look::ink(),
             border: border::rounded(6),
             ..button::Style::default()
         })
@@ -1976,8 +2030,8 @@ fn quiet(label: &str, message: Message) -> Element<'_, Message> {
         .style(|_, status| button::Style {
             background: None,
             text_color: match status {
-                button::Status::Hovered | button::Status::Pressed => INK,
-                _ => FAINT,
+                button::Status::Hovered | button::Status::Pressed => look::ink(),
+                _ => look::faint(),
             },
             ..button::Style::default()
         })
@@ -2003,7 +2057,7 @@ fn edges(side: Option<&str>) -> Element<'static, Message> {
             .width(44)
             .height(3)
             .style(|_| container::Style {
-                background: Some(Background::Color(FAINT)),
+                background: Some(Background::Color(look::faint())),
                 border: border::rounded(2),
                 ..container::Style::default()
             });
@@ -2043,26 +2097,32 @@ fn edges(side: Option<&str>) -> Element<'static, Message> {
 /// Who answered, how fast, and from what.
 fn source_line(reply: &Reply) -> Element<'_, Message> {
     let color = match reply.source {
-        Source::Cloud(_) => CLOUD,
-        _ => FAINT,
+        Source::Cloud(_) => look::cloud(),
+        _ => look::faint(),
     };
     let took = match reply.took_ms {
         ms if ms < 1000 => format!("{ms} ms"),
         ms => format!("{:.1} s", ms as f64 / 1000.0),
     };
+    let small = |line: String| text(line).size(12).color(color);
     let mut line = format!("{} · {took}", reply.source.label());
-    if let Some(ran) = &reply.ran {
-        line = format!("ran {ran} · {line}");
-    }
     if !reply.evidence.is_empty() {
         line = format!("from {} · {line}", reply.evidence.join(", "));
     }
-    text(line).size(12).color(color).into()
+    // What ran instead of what was typed, and what the cloud said, is always
+    // in sight.
+    if let Some(ran) = &reply.ran {
+        return small(format!("ran {ran} · {line}")).into();
+    }
+    match reply.source {
+        Source::Cloud(_) => small(line).into(),
+        _ => hover(container(space()).width(Fill).height(16), small(line)),
+    }
 }
 
 fn inset(_: &Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(INSET)),
+        background: Some(Background::Color(look::inset())),
         border: border::rounded(8),
         ..container::Style::default()
     }
@@ -2110,7 +2170,7 @@ fn bar(share: Option<f32>, ticks: usize) -> Element<'static, Message> {
     let bar = match share {
         Some(share) => {
             let done = (share.clamp(0.0, 1.0) * f32::from(PARTS)) as u16;
-            row![part(done, ACCENT), part(PARTS - done, LINE)]
+            row![part(done, look::accent()), part(PARTS - done, look::line())]
         }
         None => {
             // A short piece that goes back and forth.
@@ -2119,9 +2179,9 @@ fn bar(share: Option<f32>, ticks: usize) -> Element<'static, Message> {
             let at = ticks * 45 % (2 * way);
             let at = at.min(2 * way - at) as u16;
             row![
-                part(at, LINE),
-                part(PIECE, ACCENT),
-                part(PARTS - PIECE - at, LINE)
+                part(at, look::line()),
+                part(PIECE, look::accent()),
+                part(PARTS - PIECE - at, look::line())
             ]
         }
     };
@@ -2221,10 +2281,10 @@ fn point_out() {
 fn choice_style(main: bool, status: button::Status) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     let (background, ink, line) = match (main, hovered) {
-        (true, false) => (ACCENT, INSET, ACCENT),
-        (true, true) => (Color::from_rgb8(0x7a, 0xd9, 0xc7), INSET, ACCENT),
-        (false, false) => (PAPER, INK, LINE),
-        (false, true) => (LINE, INK, LINE),
+        (true, false) => (look::accent(), look::on_accent(), look::accent()),
+        (true, true) => (look::accent_lit(), look::on_accent(), look::accent()),
+        (false, false) => (look::paper(), look::ink(), look::line()),
+        (false, true) => (look::line(), look::ink(), look::line()),
     };
     button::Style {
         background: Some(Background::Color(background)),

@@ -2,13 +2,14 @@
 //! change it. What there is comes from the service.
 
 use iced::widget::{
-    button, column, container, mouse_area, row, scrollable, slider, space, stack, text, Column, Row,
+    button, column, container, mouse_area, row, scrollable, slider, space, stack, Column, Row,
 };
 use iced::{border, Background, Color, Element, Fill, Padding, Shrink};
 
 use talkos_core::core::assistant::menu::{Kind, Menu, Row as Setting, Section};
 
-use super::{quiet, Message, ACCENT, FAINT, INK, INSET, LINE, PAPER};
+use super::look::{self, text};
+use super::{quiet, Message};
 
 /// Narrower than this, the two halves stand below each other.
 const TWO_HALVES: f32 = 800.0;
@@ -111,7 +112,11 @@ impl Open {
             chip("Chats", "show my chats"),
             chip("New chat", "new chat"),
             private,
-            text(date).size(12).color(FAINT).width(Fill).center(),
+            text(date)
+                .size(12)
+                .color(look::faint())
+                .width(Fill)
+                .center(),
             about,
         ]
         .spacing(10)
@@ -142,13 +147,13 @@ impl Open {
             text(hint)
                 .size(12)
                 .color(match self.says {
-                    Some(_) => INK,
-                    None => FAINT,
+                    Some(_) => look::ink(),
+                    None => look::faint(),
                 })
                 .width(Fill),
             text("Arrows move   Enter changes   Esc closes")
                 .size(12)
-                .color(FAINT),
+                .color(look::faint()),
         ]
         .spacing(16);
         let inside = column![
@@ -161,8 +166,8 @@ impl Open {
         let card = container(inside)
             .max_width(WIDEST)
             .style(|_| container::Style {
-                background: Some(Background::Color(INSET)),
-                border: border::rounded(12).width(1).color(LINE),
+                background: Some(Background::Color(look::inset())),
+                border: border::rounded(12).width(1).color(look::line()),
                 ..container::Style::default()
             });
         // The rest steps back, and a press on it closes the menu.
@@ -172,7 +177,10 @@ impl Open {
                     .width(Fill)
                     .height(Fill)
                     .style(|_| container::Style {
-                        background: Some(Background::Color(Color { a: 0.55, ..INSET })),
+                        background: Some(Background::Color(Color {
+                            a: 0.55,
+                            ..look::inset()
+                        })),
                         ..container::Style::default()
                     }),
             )
@@ -188,7 +196,7 @@ impl Open {
     }
 
     fn section<'a>(&'a self, section: &'a Section, first: usize) -> Element<'a, Message> {
-        let title = text(&section.title).size(12).color(ACCENT);
+        let title = text(&section.title).size(12).color(look::accent());
         let mut all = column![title].spacing(10);
         for (i, setting) in section.rows.iter().enumerate() {
             let number = first + i;
@@ -225,15 +233,18 @@ impl Open {
                 .width(150)
                 .style(|_, _| slider::Style {
                     rail: slider::Rail {
-                        backgrounds: (Background::Color(ACCENT), Background::Color(LINE)),
+                        backgrounds: (
+                            Background::Color(look::accent()),
+                            Background::Color(look::line())
+                        ),
                         width: 4.0,
                         border: border::rounded(2),
                     },
                     handle: slider::Handle {
                         shape: slider::HandleShape::Circle { radius: 7.0 },
-                        background: Background::Color(INK),
+                        background: Background::Color(look::ink()),
                         border_width: 0.0,
-                        border_color: LINE,
+                        border_color: look::line(),
                     },
                 }),
             container(text(label).size(13))
@@ -241,10 +252,12 @@ impl Open {
                 .padding(Padding::from([4, 0]))
                 .center_x(72)
                 .style(move |_| container::Style {
-                    background: Some(Background::Color(PAPER)),
-                    border: border::rounded(8)
-                        .width(1)
-                        .color(if lit { ACCENT } else { LINE }),
+                    background: Some(Background::Color(look::paper())),
+                    border: border::rounded(8).width(1).color(if lit {
+                        look::accent()
+                    } else {
+                        look::line()
+                    }),
                     ..container::Style::default()
                 }),
         ]
@@ -259,7 +272,7 @@ fn line() -> Element<'static, Message> {
         .width(Fill)
         .height(1)
         .style(|_| container::Style {
-            background: Some(Background::Color(LINE)),
+            background: Some(Background::Color(look::line())),
             ..container::Style::default()
         })
         .into()
@@ -272,7 +285,11 @@ fn switch(setting: &Setting, lit: bool) -> Element<'_, Message> {
         .width(14)
         .height(14)
         .style(move |_| container::Style {
-            background: Some(Background::Color(if on { INSET } else { INK })),
+            background: Some(Background::Color(if on {
+                look::inset()
+            } else {
+                look::ink()
+            })),
             border: border::rounded(7),
             ..container::Style::default()
         });
@@ -288,10 +305,14 @@ fn switch(setting: &Setting, lit: bool) -> Element<'_, Message> {
         .style(move |_, status| {
             let hovered = matches!(status, button::Status::Hovered);
             button::Style {
-                background: Some(Background::Color(if on { ACCENT } else { LINE })),
+                background: Some(Background::Color(if on {
+                    look::accent()
+                } else {
+                    look::line()
+                })),
                 border: border::rounded(9)
                     .width(if lit || hovered { 1 } else { 0 })
-                    .color(if on { INK } else { ACCENT }),
+                    .color(if on { look::ink() } else { look::accent() }),
                 ..button::Style::default()
             }
         })
@@ -308,10 +329,14 @@ fn pick(setting: &Setting, at: Option<usize>) -> Element<'_, Message> {
             .style(move |_, status| {
                 let hovered = matches!(status, button::Status::Hovered);
                 button::Style {
-                    background: now.then_some(Background::Color(LINE)),
-                    text_color: if now || hovered || here { INK } else { FAINT },
+                    background: now.then_some(Background::Color(look::line())),
+                    text_color: if now || hovered || here {
+                        look::ink()
+                    } else {
+                        look::faint()
+                    },
                     border: border::rounded(7).width(1).color(if here {
-                        ACCENT
+                        look::accent()
                     } else {
                         Color::TRANSPARENT
                     }),
@@ -322,8 +347,8 @@ fn pick(setting: &Setting, at: Option<usize>) -> Element<'_, Message> {
     });
     container(Row::with_children(choices))
         .style(|_| container::Style {
-            background: Some(Background::Color(PAPER)),
-            border: border::rounded(8).width(1).color(LINE),
+            background: Some(Background::Color(look::paper())),
+            border: border::rounded(8).width(1).color(look::line()),
             ..container::Style::default()
         })
         .into()
@@ -339,9 +364,9 @@ fn link(setting: &Setting, lit: bool) -> Element<'_, Message> {
         .style(move |_, status| button::Style {
             background: None,
             text_color: match status {
-                button::Status::Hovered | button::Status::Pressed => INK,
-                _ if lit => INK,
-                _ => ACCENT,
+                button::Status::Hovered | button::Status::Pressed => look::ink(),
+                _ if lit => look::ink(),
+                _ => look::accent(),
             },
             ..button::Style::default()
         })

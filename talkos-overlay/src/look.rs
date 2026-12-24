@@ -1,0 +1,146 @@
+//! Every color, font and size in the window comes from here, and here it
+//! comes from the person's own look (see `talkos_core::core::theme`).
+
+use std::sync::RwLock;
+use std::time::SystemTime;
+
+use iced::{Color, Font};
+
+use talkos_core::core::theme::{Rgb, Theme};
+
+struct Now {
+    look: Option<Theme>,
+    /// When the file changed that this was read from.
+    from: Option<SystemTime>,
+    font: Font,
+    code: Font,
+}
+
+static NOW: RwLock<Now> = RwLock::new(Now {
+    look: None,
+    from: None,
+    font: Font::DEFAULT,
+    code: Font::MONOSPACE,
+});
+
+/// Read it again when its file changed. Returns whether it did.
+pub fn read() -> bool {
+    let from = std::fs::metadata(Theme::path())
+        .and_then(|about| about.modified())
+        .ok();
+    let mut now = NOW.write().unwrap_or_else(|e| e.into_inner());
+    if now.look.is_some() && now.from == from {
+        return false;
+    }
+    let look = Theme::load();
+    let named = |name: &str, usual: Font| match name {
+        "" => usual,
+        // Fonts are named for as long as the program runs, and there are few.
+        name => Font::with_name(Box::leak(name.to_string().into_boxed_str())),
+    };
+    now.font = named(&look.font, Font::DEFAULT);
+    now.code = named(&look.code_font, Font::MONOSPACE);
+    now.look = Some(look);
+    now.from = from;
+    true
+}
+
+/// The words in the window, in the font of the look.
+pub fn text<'a>(words: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    iced::widget::text(words).font(font())
+}
+
+/// As it was made, for when nothing can be read any more.
+pub fn as_made() {
+    if let Err(e) = Theme::default().save() {
+        eprintln!("the look stays: {e}");
+    }
+    NOW.write().unwrap_or_else(|e| e.into_inner()).look = None;
+    read();
+}
+
+fn with<T>(get: impl Fn(&Theme) -> T) -> T {
+    let now = NOW.read().unwrap_or_else(|e| e.into_inner());
+    match &now.look {
+        Some(look) => get(look),
+        None => get(&Theme::default()),
+    }
+}
+
+fn color(get: impl Fn(&Theme) -> Rgb) -> Color {
+    let Rgb(red, green, blue) = with(get);
+    Color::from_rgb8(red, green, blue)
+}
+
+pub fn paper() -> Color {
+    color(|look| look.colors.background)
+}
+
+pub fn inset() -> Color {
+    color(|look| look.colors.panel)
+}
+
+pub fn line() -> Color {
+    color(|look| look.colors.line)
+}
+
+pub fn ink() -> Color {
+    color(|look| look.colors.text)
+}
+
+pub fn faint() -> Color {
+    color(|look| look.colors.faint)
+}
+
+pub fn accent() -> Color {
+    color(|look| look.colors.accent)
+}
+
+/// The main button while the mouse is on it.
+pub fn accent_lit() -> Color {
+    color(|look| look.colors.accent.mix(look.colors.text, 0.2))
+}
+
+/// On top of the accent.
+pub fn on_accent() -> Color {
+    color(|look| {
+        let c = &look.colors;
+        [c.panel, c.background, c.text]
+            .into_iter()
+            .max_by(|a, b| a.contrast(c.accent).total_cmp(&b.contrast(c.accent)))
+            .unwrap_or(c.panel)
+    })
+}
+
+pub fn bubble() -> Color {
+    color(|look| look.colors.bubble)
+}
+
+pub fn bubble_ink() -> Color {
+    color(|look| look.colors.bubble_text)
+}
+
+pub fn cloud() -> Color {
+    color(|look| look.colors.cloud)
+}
+
+pub fn private() -> Color {
+    color(|look| look.colors.private)
+}
+
+pub fn danger() -> Color {
+    color(|look| look.colors.danger)
+}
+
+pub fn size() -> f32 {
+    with(|look| look.size)
+}
+
+pub fn font() -> Font {
+    NOW.read().unwrap_or_else(|e| e.into_inner()).font
+}
+
+/// For commands and what they print.
+pub fn code() -> Font {
+    NOW.read().unwrap_or_else(|e| e.into_inner()).code
+}

@@ -30,6 +30,7 @@ use super::cloud_voice::{self, KeyFor};
 use super::commands::{self, See};
 use super::copying;
 use super::diagnose::{self, Diagnosis};
+use super::dress;
 use super::episodes;
 use super::everyday;
 use super::explain::{self, Evidence};
@@ -1386,6 +1387,9 @@ impl Assistant {
         }
         if let Some(wish) = copying::understand(bare.as_deref().unwrap_or(text)) {
             return self.copy(wish);
+        }
+        if let Some(wish) = dress::understand(bare.as_deref().unwrap_or(text)) {
+            return self.dress(wish);
         }
         if let Some(on_top) = copying::newest_on_top(bare.as_deref().unwrap_or(text)) {
             return self.put_newest(on_top);

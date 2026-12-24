@@ -10,6 +10,7 @@ use super::commands::{keep_in_words, See};
 use super::engine::{Assistant, OnProgress, Session};
 use super::reply::Reply;
 use crate::core::settings::{AiMode, BringsUp, Keep, Showing, Typos};
+use crate::core::theme::{self, Theme};
 
 /// What the menu shows, read at the moment it opens.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,6 +287,31 @@ impl Assistant {
                 AiMode::Cloud => 2,
             }),
         )];
+        let look = Theme::load();
+        let looks: Vec<(String, String)> = theme::names()
+            .iter()
+            .map(|name| {
+                let say = format!("use the {} look", name.to_lowercase());
+                (name.to_string(), say)
+            })
+            .collect();
+        let looks: Vec<(&str, &str)> = looks
+            .iter()
+            .map(|(name, say)| (name.as_str(), say.as_str()))
+            .collect();
+        let at = theme::names().iter().position(|name| *name == look.name);
+        const SIZES: [(f32, &str, &str); 5] = [
+            (0.85, "85%", "smart terminal text size 85%"),
+            (1.0, "100%", "smart terminal text size 100%"),
+            (1.15, "115%", "smart terminal text size 115%"),
+            (1.3, "130%", "smart terminal text size 130%"),
+            (1.6, "160%", "smart terminal text size 160%"),
+        ];
+        let sizes = SIZES.map(|(_, label, say)| (label, say));
+        let size = SIZES
+            .iter()
+            .position(|(s, _, _)| (s - look.size).abs() < 0.01);
+        let looks = vec![pick("Colors", &looks, at), pick("Size", &sizes, size)];
         let mut talk = vec![
             pick(
                 "Newest",
@@ -332,6 +358,7 @@ impl Assistant {
         Menu {
             sections: vec![
                 section("Your terminal", terminal),
+                section("Look", looks),
                 section("Without asking first", free),
                 section("Voice", voice),
                 section("Reading", reading),
