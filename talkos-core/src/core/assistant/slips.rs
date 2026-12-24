@@ -180,6 +180,11 @@ pub(super) fn in_their_language(word: &str) -> bool {
     })
 }
 
+/// Whether there is such a list on this computer.
+pub(super) fn has_their_words() -> bool {
+    std::path::Path::new("/usr/share/hunspell/en_US.dic").exists()
+}
+
 fn joined(text: &str) -> Option<String> {
     let plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut low = format!(" {} ", plain.to_lowercase());

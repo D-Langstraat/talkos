@@ -803,7 +803,7 @@ impl Assistant {
         // What is only about the window or the list of chats isn't talk.
         let about_a_chat = matches!(session.pending, Some(Pending::DeleteChats(_)))
             && (confirmation(text).is_some() || pick(text, &session.choices).is_some());
-        let is_bash = bash_or_talk::read_here(text) != Read::Talk;
+        let is_bash = bash_or_talk::read_here(text, &(self.parts.apps)()) != Read::Talk;
         self.kept_request = !about_a_chat && !self.by_menu && (is_bash || !is_housekeeping(text));
         if self.kept_request {
             self.remember("user", text, false);
@@ -1000,7 +1000,7 @@ impl Assistant {
         session.put_right = false;
         session.looked_for = false;
         // Before anything looks at the words.
-        match bash_or_talk::read_here(text) {
+        match bash_or_talk::read_here(text, &(self.parts.apps)()) {
             Read::Bash { script, certain } if certain || !answers_a_question => {
                 session.pending = None;
                 return self.bash(session, &script, progress);

@@ -16,6 +16,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::understand::{self, BUILT_IN};
 use super::{diagnose, mistyped, slips};
+use crate::core::desktop::apps::App;
 use crate::core::exec::lexer;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +47,9 @@ pub(super) struct Words<'a> {
     pub is_a_word: &'a dyn Fn(&str) -> bool,
     /// Whether a program by that name could be installed.
     pub is_to_be_had: &'a dyn Fn(&str) -> bool,
+    /// Whether people say the program's name in a sentence, like the name of an
+    /// app. Without a list of their words, any could be.
+    pub is_said_in_talk: &'a dyn Fn(&str) -> bool,
 }
 
 fn is_word(name: &str, words: &Words) -> bool {
@@ -70,13 +74,18 @@ enum Line {
     Talk,
 }
 
-pub(super) fn read_here(text: &str) -> Read {
+pub(super) fn read_here(text: &str, apps: &[App]) -> Read {
     read(
         text,
         &Words {
             programs: &diagnose::programs(),
             is_a_word: &slips::in_their_language,
             is_to_be_had: &is_to_be_had,
+            is_said_in_talk: &|name| {
+                name == "talkos"
+                    || apps.iter().any(|app| app.program == name)
+                    || !slips::has_their_words()
+            },
         },
     )
 }
@@ -322,11 +331,41 @@ fn one_line(line: &str, words: &Words) -> Line {
         }
         _ => (quoted || numbers) && !everyday || braces || format,
     };
-    if fits || several_commands(line, words) || reads_or_writes_a_file(&said, everyday) {
+    if fits
+        || is_given_words(&said, words)
+        || several_commands(line, words)
+        || reads_or_writes_a_file(&said, everyday)
+    {
         Line::Bash
     } else {
         Line::Talk
     }
+}
+
+/// "cowsay hello": a program that is here, with a name that means nothing in
+/// their language, and words for it. "ncdu is slow" is about it.
+fn is_given_words(said: &[&str], words: &Words) -> bool {
+    const ABOUT_IT: &[&str] = &[
+        "is", "isn't", "isnt", "was", "wasn't", "are", "has", "had", "hasn't", "does", "doesn't",
+        "doesnt", "did", "didn't", "didnt", "can", "can't", "cant", "could", "will", "won't",
+        "wont", "would", "should", "keeps", "never", "always", "just", "and", "or", "please",
+        "says", "said", "gives", "stopped", "crashed", "looks", "seems", "needs", "when", "why",
+        "where", "how",
+    ];
+    // What somebody asks to have something done with.
+    const MEANT: &[&str] = &[
+        "it", "this", "that", "these", "those", "them", "my", "our", "the", "me", "again",
+    ];
+    let (name, rest) = (said[0], &said[1..]);
+    (1..8).contains(&rest.len())
+        && !understand::PROGRAMS.contains(&name)
+        && !BUILT_IN.contains(&name)
+        && is_plain_name(name)
+        && !is_word(name, words)
+        && !(words.is_said_in_talk)(name)
+        && !ABOUT_IT.contains(&rest[0].to_lowercase().as_str())
+        && !rest.iter().any(|w| MEANT.contains(w))
+        && !rest.iter().any(|w| w.ends_with(','))
 }
 
 /// "sort < words.txt"
@@ -520,7 +559,7 @@ mod tests {
         sudo apt systemctl journalctl ip ping uname whoami sed awk free uptime lsblk lscpu find \
         make sort head tail kill test time python3 node date who w sleep notify-send touch wc \
         history reboot zip unzip stat less more seq env uniq pkill xdg-open cal watch top last \
-        open play copy file look write mail sync true false bash sh ln id tee xargs tr cut";
+        open play copy file look write mail sync cowsay ffplay evince true false bash sh ln id tee xargs tr cut";
 
     fn score(lines: &str) -> (Vec<String>, Vec<String>, usize) {
         let programs = HERE.split_whitespace().map(String::from).collect();
@@ -545,6 +584,7 @@ mod tests {
                 ]
                 .contains(&w)
             },
+            is_said_in_talk: &|w| w == "evince",
         };
         let (mut taken_for_talk, mut taken_for_bash, mut all) = (vec![], vec![], 0);
         for line in lines
@@ -605,6 +645,7 @@ mod tests {
             programs: &programs,
             is_a_word: &|_| false,
             is_to_be_had: &|_| false,
+            is_said_in_talk: &|_| false,
         };
         let got = read(
             "what does this do?\nfor f in *.tmp; do\n  rm \"$f\"\ndone",
