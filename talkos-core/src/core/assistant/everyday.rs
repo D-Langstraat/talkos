@@ -9,6 +9,7 @@ use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
 
 use super::engine::{Assistant, OnProgress, Session, MANY_FILES};
 use super::reply::{Progress, Reply};
+use super::upkeep::{self, Upkeep};
 use crate::core::desktop::apps::{self, Found};
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::files::find::{self, Kind, Query};
@@ -46,6 +47,7 @@ pub enum Everyday {
     ShowList(String),
     Tidy(String),
     Updates,
+    Upkeep(Upkeep),
     /// Where the network is slow: the signal, the router or what is behind it.
     WhyIsItSlow,
     MostMemory,
@@ -251,6 +253,9 @@ pub fn understand(text: &str) -> Option<Everyday> {
     let words = words(text);
     let said = words.join(" ");
     let same = |all: &[&str]| all.contains(&said.as_str());
+    if let Some(ask) = upkeep::understand(&said) {
+        return Some(Everyday::Upkeep(ask));
+    }
     if same(&[
         "are you listening",
         "are you listening to me",
@@ -588,8 +593,6 @@ pub fn understand(text: &str) -> Option<Everyday> {
         "my disk is full",
         "i'm out of space",
         "i'm running out of space",
-        "clean up my computer",
-        "clean my computer",
     ]) {
         return Some(Everyday::Offer(
             "Let's see what can go. Nothing leaves without you saying so.",
@@ -1954,6 +1957,7 @@ impl Assistant {
             Everyday::Wallpaper(name) => self.wallpaper(&name),
             Everyday::PlainBackground { color, code } => self.plain_background(&color, &code),
             Everyday::Updates => self.updates(),
+            Everyday::Upkeep(ask) => self.upkeep(session, ask, progress),
             Everyday::LastFile => self.last_file(),
             Everyday::WhatIDid(from, to, name) => self.what_you_did(from, to, name),
             Everyday::BackUp(folder) => self.back_up(session, &folder, progress),
@@ -2077,7 +2081,7 @@ impl Assistant {
 
     /// One color, for the light and the dark style. The picture is kept, so
     /// undo has it back.
-    fn plain_background(&mut self, color: &str, code: &str) -> Reply {
+    pub(super) fn plain_background(&mut self, color: &str, code: &str) -> Reply {
         if !self.parts.desktop.has_preferences() {
             return Reply::sorry("I don't know where this desktop keeps its background yet.");
         }
@@ -2761,7 +2765,7 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// Text as it has to be inside a web or file address.
-fn for_an_address(text: &str) -> String {
+pub(super) fn for_an_address(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
             b if b.is_ascii_alphanumeric() || b"-._~".contains(&b) => (b as char).to_string(),

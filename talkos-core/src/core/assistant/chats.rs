@@ -645,6 +645,16 @@ fn in_pairs(messages: &[ConversationMessage]) -> Vec<Said> {
     all
 }
 
+/// "today at 6:33 AM", "on June 1, 2025"
+pub(super) fn on_day_and_time(time: chrono::DateTime<Local>) -> String {
+    let when = day_and_time(&time.to_rfc3339());
+    let when = when.replacen(", ", " at ", usize::from(when.ends_with('M')));
+    match when.starts_with("today") || when.starts_with("yesterday") {
+        true => when,
+        false => format!("on {when}"),
+    }
+}
+
 fn local(time: &str) -> Option<chrono::DateTime<Local>> {
     chrono::DateTime::parse_from_rfc3339(time)
         .ok()

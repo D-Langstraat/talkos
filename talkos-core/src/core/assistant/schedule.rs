@@ -849,7 +849,7 @@ impl Assistant {
 }
 
 /// The command that shows a message from Paco.
-pub(super) fn notification(text: &str, stays: bool) -> String {
+pub fn notification(text: &str, stays: bool) -> String {
     format!(
         "gdbus call --session --timeout 5 --dest org.freedesktop.Notifications \
          --object-path /org/freedesktop/Notifications \

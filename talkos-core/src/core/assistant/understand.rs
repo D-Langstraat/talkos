@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use super::abilities;
 use super::cloud_voice::{key_wish, voice_wish};
+use super::diagnose;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, Zoom};
 use super::learned::Lesson;
 use super::recipes::recipe;
@@ -22,6 +23,7 @@ use super::windows::{Move, Order, Which};
 use crate::core::desktop::preferences;
 use crate::core::desktop::{Level, PowerAction, SystemAction};
 use crate::core::exec::consent::Asking;
+use crate::core::exec::lexer;
 use crate::core::files::find::Kind;
 use crate::core::settings::{AiMode, Showing};
 use crate::core::undo::PutBack;
@@ -1946,7 +1948,56 @@ const PROGRAMS: &[&str] = &[
     "talkos",
 ];
 
+/// Built into Bash, so there is no file by that name.
+const BUILT_IN: &[&str] = &[
+    "cd", "echo", "export", "source", ".", "[", "test", "true", "false", "read", "set", "unset",
+    "alias", "exit", "printf", "type", "ulimit", "umask", "wait", "eval", "exec", "command", ":",
+];
+
+/// A line of Bash with programs that nobody listed here, like one copied from
+/// a guide. Words alone don't make a command: there has to be an option, a
+/// path or a sign that only Bash uses, and every program has to be there.
+pub(super) fn is_a_line_of_bash(text: &str) -> bool {
+    let line = text.trim();
+    let signs = [
+        "&&", "||", " | ", "$(", " > ", " >> ", "2>", "; do ", "; then ",
+    ];
+    let is_option = |w: &str| {
+        w.len() > 1
+            && w.starts_with('-')
+            && w[1..].starts_with(|c: char| c == '-' || c.is_ascii_alphanumeric())
+    };
+    let written =
+        signs.iter().any(|s| line.contains(s)) || line.split_whitespace().skip(1).any(is_option);
+    // A sentence starts with a capital letter and ends like one.
+    let starts = line.starts_with(|c: char| c.is_ascii_lowercase() || "./~{([$_".contains(c));
+    if !written || !starts || line.ends_with(['?', '!']) {
+        return false;
+    }
+    let Ok(script) = lexer::parse(line) else {
+        return false;
+    };
+    let names: Vec<&str> = script.commands.iter().filter_map(|c| c.name()).collect();
+    if names.is_empty() || names.iter().all(|n| BUILT_IN.contains(n)) {
+        return false;
+    }
+    let here = diagnose::programs();
+    // What a "sudo apt install" in the same line brings along counts too, so
+    // one that is missing is no reason to doubt the rest.
+    let known = names
+        .iter()
+        .filter(|n| BUILT_IN.contains(n) || here.contains(**n))
+        .count();
+    let first = names
+        .first()
+        .is_some_and(|n| BUILT_IN.contains(n) || here.contains(*n));
+    first && (known == names.len() || known * 2 > names.len() && line.contains("&&"))
+}
+
 fn looks_like_a_command(text: &str) -> bool {
+    if is_a_line_of_bash(text) {
+        return true;
+    }
     let mut words = text.split_whitespace();
     let Some(first) = words.next() else {
         return false;
@@ -1955,7 +2006,8 @@ fn looks_like_a_command(text: &str) -> bool {
         return true;
     }
     let second = words.next();
-    let symbols = text.contains(" -")
+    let option = |w: &str| w.starts_with('-') && !w.trim_matches('-').is_empty();
+    let symbols = text.split_whitespace().skip(1).any(option)
         || text.contains(" | ")
         || text.contains(" && ")
         || text.contains(" > ");
@@ -3000,6 +3052,27 @@ mod tests {
             "ps aux | grep fire",
         ] {
             assert_eq!(u(text), Some(Intent::Command(text.into())), "{text}");
+        }
+        // Copied from somewhere, with a program first that is on no list.
+        for text in [
+            "mountpoint -q /mnt/x || { sudo mkdir -p /mnt/x; }; cp -v /mnt/x/a.* /tmp/a.deb && \
+             sudo apt install /tmp/a.deb && pkill thing",
+            "mountpoint -q /mnt",
+            "sort -u names.txt | head -5",
+            "test -e x && echo yes",
+        ] {
+            assert_eq!(u(text), Some(Intent::Command(text.into())), "{text}");
+        }
+        for text in [
+            "find my files and sort them",
+            "test my microphone",
+            "make a folder - and call it x",
+            "sort my downloads; then open them",
+            "cut the volume in half",
+            "time to go -- see you",
+            "who is on -call this week?",
+        ] {
+            assert!(!matches!(u(text), Some(Intent::Command(_))), "{text}");
         }
         assert_eq!(u("$ uptime"), Some(Intent::Command("uptime".into())));
         assert_eq!(u("!make test"), Some(Intent::Command("make test".into())));

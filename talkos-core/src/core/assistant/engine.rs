@@ -21,6 +21,7 @@ use super::about::{self, About};
 use super::again::{self, Acted};
 use super::asks;
 use super::brain::{Brain, NoAnswer, Question, Source, Task};
+use super::browser;
 use super::chats;
 use super::claims;
 use super::cloud_voice::{self, KeyFor};
@@ -54,7 +55,7 @@ use super::setups::{self, Item, Setups, Thing, Wish};
 use super::slips;
 use super::speech::{self, Speaker};
 use super::teach;
-use super::understand::{all_of_a_kind, exactly, understand};
+use super::understand::{all_of_a_kind, exactly, is_a_line_of_bash, understand};
 use super::voice;
 use super::whereis;
 use super::windows::{self, Move};
@@ -73,6 +74,8 @@ use crate::core::exec::consent::{must_ask, Agreed, Asking};
 use crate::core::exec::journal::{Journal, Record};
 use crate::core::exec::mistakes::known_mistake;
 
+use crate::core::exec::how_far::how_far;
+use crate::core::exec::packages::{without_noise, Updated};
 use crate::core::exec::plan::{quote, Plan, PlanResult};
 use crate::core::exec::preflight::{self, Problem, World};
 use crate::core::exec::runner;
@@ -277,6 +280,8 @@ pub struct Assistant {
     pub(super) acted: Option<Acted>,
     /// What "it" stood for in the request that is being answered.
     pub(super) stood_for: Option<String>,
+    /// What became of a command that was stopped.
+    pub(super) cut_off: Option<String>,
     /// Whether a program can have a place of its own, once that was tried.
     pub(super) scopes: Option<bool>,
     /// How long a window may take to come.
@@ -311,6 +316,7 @@ impl Assistant {
             before: None,
             acted: None,
             stood_for: None,
+            cut_off: None,
             scopes: None,
             patience: launch::PATIENCE,
             following: false,
@@ -621,6 +627,7 @@ impl Assistant {
             && !matches!(session.pending, Some(Pending::Meant(_)));
         let changes = self.open_changes();
         self.stood_for = None;
+        self.cut_off = None;
         self.brain.answered = None;
         let mut reply = self.answer(session, text, progress);
         // Also where a model only worked out what was meant: that is what the
@@ -656,7 +663,7 @@ impl Assistant {
             session.pending = None;
             reply = Reply {
                 details: reply.details,
-                ..Reply::say("Stopped.")
+                ..Reply::say(self.cut_off.take().unwrap_or("Stopped.".into()))
             };
         }
         if reply.took_ms == 0 {
@@ -761,7 +768,7 @@ impl Assistant {
             }
         }
         if !answers_a_question {
-            if let Some(asks) = asks::split(text) {
+            if let Some(asks) = asks::split(text, &(self.parts.apps)()) {
                 return self.one_by_one(session, asks, progress);
             }
         }
@@ -1011,7 +1018,15 @@ impl Assistant {
             return self.put_newest(on_top);
         }
         if let Some(wish) = pieces::understand(bare.as_deref().unwrap_or(text)) {
-            return self.pieces(wish);
+            return match wish {
+                pieces::Wish::TimeOrClock if self.clock_is_there() => {
+                    self.answer(session, "what time is it", progress)
+                }
+                wish => self.pieces(wish),
+            };
+        }
+        if let Some(wish) = browser::understand(text, &(self.parts.apps)()) {
+            return self.browse(&wish);
         }
         if let Some(wish) = open_key::understand(bare.as_deref().unwrap_or(text)) {
             return self.open_key(wish);
@@ -1544,7 +1559,7 @@ impl Assistant {
         progress(Progress::Doing(plan.summary.clone()));
         let mut cwd = self.cwd(session);
         self.ran.borrow_mut().extend(plan.commands.iter().cloned());
-        let result = plan.run(self.parts.runner.as_ref(), &mut cwd, &self.parts.journal);
+        let result = self.run_noted(plan, &mut cwd);
         session.cwd = Some(cwd);
         let mut reply = self.report(session, plan, &result);
         // Part of it may have happened. The way back skips what didn't.
@@ -1579,6 +1594,14 @@ impl Assistant {
                         .choice("Install it again", format!("install {name}"));
                 }
             }
+            if let Some(says) = result
+                .steps
+                .iter()
+                .rev()
+                .find_map(|(c, o)| Updated::of(c, o))
+            {
+                return self.after_updates(Reply::say(says).details(output));
+            }
             let changed = plan.assess().needs_confirmation();
             let text = match (changed, output.is_empty()) {
                 (true, _) => voice::done(),
@@ -1590,20 +1613,36 @@ impl Assistant {
         let Some((command, outcome)) = result.failure() else {
             return Reply::sorry("It didn't finish.");
         };
+        if let Some(says) = self.cut_off.clone() {
+            return Reply::sorry(says).details(output);
+        }
         let record = Record::new(command, &self.cwd(session), outcome);
+        let around = how_far(command, &outcome.trace).around();
         let mut reply = match self.diagnose(&record) {
             Some(found) => self.offer_fix(session, found),
             None => {
                 Reply::sorry(diagnose::plain_facts(&record)).choice("Explain it", "what went wrong")
             }
         };
+        reply.text.push_str(&around);
         if result.skipped > 0 {
             reply
                 .text
                 .push_str(" I stopped there and didn't run the rest.");
         }
-        let errors = last_lines(outcome.stderr.trim(), SHOWN_LINES);
+        let errors = without_noise(outcome.stderr.trim());
+        let errors = last_lines(errors.trim(), SHOWN_LINES);
         reply.details(if errors.is_empty() { output } else { errors })
+    }
+
+    /// Some updates only count after a restart, and Ubuntu notes which.
+    pub(super) fn after_updates(&mut self, mut reply: Reply) -> Reply {
+        let note = self.run_quietly("stat -c %n /var/run/reboot-required");
+        if note.success() && !note.stdout.trim().is_empty() {
+            reply.text.push_str(" Part of it waits for a restart.");
+            reply = reply.choice("Restart now", "restart the computer");
+        }
+        reply
     }
 
     // -- explaining -------------------------------------------------------
@@ -2020,6 +2059,10 @@ impl Assistant {
 
     fn open(&mut self, session: &mut Session, target: &str, progress: OnProgress) -> Reply {
         let said = target.trim();
+        // A model writes "google in firefox".
+        if let Some(wish) = browser::understand(&format!("open {said}"), &(self.parts.apps)()) {
+            return self.browse(&wish);
+        }
         let lower = said.to_lowercase();
         let place = lower
             .trim_start_matches("my ")
@@ -2028,7 +2071,7 @@ impl Assistant {
             .trim_end_matches(" directory")
             .to_string();
 
-        if let Some(url) = web_address(said) {
+        if let Some(url) = browser::address(said) {
             return self.launch_target(&url, &url);
         }
         let lesson = self.learned.app_for(&place).map(str::to_string);
@@ -2072,7 +2115,7 @@ impl Assistant {
             }
             Found::Nothing => {}
         }
-        if let Some((name, url)) = well_known_site(&place) {
+        if let Some((name, url)) = browser::well_known(&place) {
             return self.launch_target(name, url);
         }
 
@@ -2387,7 +2430,7 @@ impl Assistant {
 
     /// What someone means by a word in a list: an app, a place or a site.
     fn find_thing(&self, said: &str) -> Option<Item> {
-        if let Some(address) = web_address(said) {
+        if let Some(address) = browser::address(said) {
             return Some(Item {
                 name: said.to_string(),
                 thing: Thing::Site(address),
@@ -2449,7 +2492,7 @@ impl Assistant {
             let panel = panels::best(&(self.parts.panels)(), &ask.setting);
             if let Some(panel) = panel {
                 self.log("INFO", &format!("no way to set it: {why}"));
-                return self.open_page(&panel);
+                return self.open_page(&panel, &ask.setting);
             }
         }
         self.changed(&ask.setting, outcome)
@@ -2469,7 +2512,7 @@ impl Assistant {
             false => panels::sure(&panels, text),
         };
         match panel {
-            Some(panel) => Some(self.open_page(&panel)),
+            Some(panel) => Some(self.open_page(&panel, text)),
             None if settings::names_settings(text) => {
                 let open = self.parts.desktop.settings_command(None)?;
                 Some(self.launch("Settings", &open))
@@ -2484,27 +2527,37 @@ impl Assistant {
             return None;
         }
         let panel = panels::best(&(self.parts.panels)(), text)?;
-        Some(self.open_page(&panel))
+        Some(self.open_page(&panel, text))
     }
 
-    fn open_page(&mut self, panel: &panels::Panel) -> Reply {
+    /// Open the page that has what was asked for. Where no page has it, that is
+    /// what I say, with what I can do about the same thing.
+    fn open_page(&mut self, panel: &panels::Panel, asked: &str) -> Reply {
+        let name = &panel.name;
+        let says = match panels::fit(&(self.parts.panels)(), panel, asked) {
+            panels::Fit::Holds => {
+                format!("I can't change that one myself yet, but this is the page for it: {name}.")
+            }
+            panels::Fit::MayHold => format!(
+                "I can't change that one myself yet, and I'm not sure Ubuntu has a switch for \
+                 it. {name} is the closest page."
+            ),
+            panels::Fit::Not => {
+                let reply = Reply::sorry(
+                    "I can't do that yet, and Ubuntu's settings have no switch for it.",
+                );
+                let close = abilities::about(asked);
+                return close.into_iter().fold(reply, |reply, ability| {
+                    reply.choice(ability.say, ability.say)
+                });
+            }
+        };
         let command = detached(&panel.command);
-        match self.bring_up(&format!("the {} page", panel.name), &command) {
-            Ok(true) => Reply::say(format!(
-                "I can't change that one myself yet, but this is the page for it: {}.",
-                panel.name
-            ))
-            .stepping_aside(),
-            Ok(false) => Reply::say(format!(
-                "I can't change that one myself yet. The page for it, {}, is on its way.",
-                panel.name
-            ))
-            .stepping_aside(),
+        match self.bring_up(&format!("the {name} page"), &command) {
+            Ok(true) => Reply::say(says).stepping_aside(),
+            Ok(false) => Reply::say(format!("{says} It's on its way.")).stepping_aside(),
             Err(failed) => Reply {
-                text: format!(
-                    "It's under {} in Settings, but that didn't open.",
-                    panel.name
-                ),
+                text: format!("It's under {name} in Settings, but that didn't open."),
                 ..*failed
             },
         }
@@ -4282,7 +4335,8 @@ impl Assistant {
                      act on this computer when asked to. You can't do \
                      that from inside this answer, so never say it is done, and never say that \
                      you have no access. There is no support, account or website to send anyone \
-                     to: what you can't do, you say you can't. You can't send mail or messages, buy things or look \
+                     to: what you can't do, you say you can't. Never name a button, menu or feature that \
+                     isn't in what you were given. You can't send mail or messages, buy things or look \
                      anything up on the internet yet; say so when they ask. If they want something done, tell them the short \
                      sentence to say to you. When they are sad or something went wrong for \
                      them, be kind first.\n\n",
@@ -4309,7 +4363,7 @@ impl Assistant {
         }
         // Two requests in one: each of them has to be known.
         mended.or_else(|| {
-            asks::split(&likeliest)
+            asks::split(&likeliest, &(self.parts.apps)())
                 .filter(|asks| asks.iter().all(|ask| self.knows(ask)))
                 .map(|_| likeliest)
         })
@@ -4435,7 +4489,13 @@ impl Assistant {
                 ..not_done(text)
             });
         }
-        if !acted && !all.iter().any(|s| claims::sends_away(s, text)) {
+        // A command that they would have to type, though I can run it.
+        let mine = match acted || wants_to_type(text) {
+            true => None,
+            false => all.iter().find_map(|s| self.could_run(s)),
+        };
+        let wrong = |s: &str| claims::sends_away(s, text) || self.names_what_i_cant_find(s, text);
+        if !acted && mine.is_none() && !all.iter().any(|s| wrong(s)) {
             return reply;
         }
         self.log(
@@ -4453,7 +4513,19 @@ impl Assistant {
                 return reply;
             }
         }
-        let left = claims::without(&reply.text, |s| unfounded(s, text));
+        let left = claims::without(&reply.text, |s| {
+            unfounded(s, text)
+                || self.names_what_i_cant_find(s, text)
+                || mine.is_some() && self.could_run(s).is_some()
+        });
+        let offer = mine.and_then(|command| self.offer_to_run(session, &command, &left));
+        if let Some(offer) = offer {
+            return Reply {
+                source: reply.source,
+                took_ms: reply.took_ms,
+                ..offer
+            };
+        }
         if left.is_empty() {
             return Reply {
                 source: reply.source,
@@ -4466,6 +4538,46 @@ impl Assistant {
         }
         reply.text = left;
         reply
+    }
+
+    /// The command that a sentence tells someone to type, when I could run it.
+    fn could_run(&self, sentence: &str) -> Option<String> {
+        claims::command_to_type(sentence).filter(|c| is_a_line_of_bash(c))
+    }
+
+    /// Ask to do it myself, with what the answer said besides.
+    fn offer_to_run(&mut self, session: &mut Session, command: &str, said: &str) -> Option<Reply> {
+        let plan = Plan::new("Should I do that for you", vec![command.to_string()]);
+        let (plan, _) = self.fit(session, plan).ok()?;
+        if plan.assess().is_forbidden() {
+            return None;
+        }
+        let shown = plan.commands.join("\n");
+        let text = format!("{said} Should I do that for you?");
+        session.pending = Some(Pending::Plan(plan.clone()));
+        Some(ask_permission(text.trim(), &plan).details(shown))
+    }
+
+    /// Whether a sentence names a button or a menu that isn't known to be
+    /// there: no app, no page of the settings, and nothing they said.
+    fn names_what_i_cant_find(&self, sentence: &str, question: &str) -> bool {
+        // Who asks for the way through an app gets what the model has read.
+        if is_writing(question) || asks_for_the_way(question) {
+            return false;
+        }
+        let names = claims::names_of_controls(sentence);
+        if names.is_empty() {
+            return false;
+        }
+        let asked = question.to_lowercase();
+        let apps = (self.parts.apps)();
+        let pages = (self.parts.panels)();
+        names.iter().any(|name| {
+            let low = name.to_lowercase();
+            !asked.contains(&low)
+                && !apps.iter().any(|app| app.name.to_lowercase() == low)
+                && !pages.iter().any(|page| page.name.to_lowercase() == low)
+        })
     }
 
     fn chat(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
@@ -4570,7 +4682,13 @@ impl Assistant {
                     held.push_str(&piece);
                     let begun = claims::sentences(&held);
                     let whole = begun.len() > 1 || held.len() > 200;
-                    if whole && !LOOK.starts_with(begun[0].trim()) && !unfounded(begun[0], text) {
+                    let tells_the_way = claims::command_to_type(&held).is_some()
+                        || !claims::names_of_controls(&held).is_empty();
+                    if whole
+                        && !tells_the_way
+                        && !LOOK.starts_with(begun[0].trim())
+                        && !unfounded(begun[0], text)
+                    {
                         shown = true;
                         progress(Progress::Text(std::mem::take(&mut held)));
                     }
@@ -5217,6 +5335,33 @@ fn how_to_understand() -> String {
     )
 }
 
+/// "Which command shows my memory?" wants the command, and not a run of it.
+fn wants_to_type(question: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "command", "commands", "bash", "terminal", "shell", "type", "script",
+    ];
+    question
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| WORDS.contains(&w))
+}
+
+/// "How do I add a chart in Calc?"
+fn asks_for_the_way(question: &str) -> bool {
+    let low = question.to_lowercase();
+    [
+        "how do i",
+        "how can i",
+        "how to",
+        "how would i",
+        "where is",
+        "where do i",
+        "where can i",
+    ]
+    .iter()
+    .any(|start| low.contains(start))
+}
+
 /// A sentence that isn't so: an act that nobody carried out, or a place to go
 /// that doesn't exist.
 fn unfounded(sentence: &str, question: &str) -> bool {
@@ -5752,52 +5897,6 @@ fn looks_typed(said: &str) -> bool {
 }
 
 /// Places on the web that people ask for by name.
-fn well_known_site(said: &str) -> Option<(&'static str, &'static str)> {
-    const SITES: &[(&str, &str)] = &[
-        ("YouTube", "https://www.youtube.com"),
-        ("Google", "https://www.google.com"),
-        ("Gmail", "https://mail.google.com"),
-        ("Google Maps", "https://maps.google.com"),
-        ("Google Docs", "https://docs.google.com"),
-        ("Google Drive", "https://drive.google.com"),
-        ("Wikipedia", "https://www.wikipedia.org"),
-        ("Facebook", "https://www.facebook.com"),
-        ("Instagram", "https://www.instagram.com"),
-        ("Reddit", "https://www.reddit.com"),
-        ("Netflix", "https://www.netflix.com"),
-        ("Amazon", "https://www.amazon.com"),
-        ("GitHub", "https://github.com"),
-        ("LinkedIn", "https://www.linkedin.com"),
-        ("Outlook", "https://outlook.com"),
-        ("WhatsApp", "https://web.whatsapp.com"),
-        ("Notion", "https://www.notion.so"),
-        ("OpenStreetMap", "https://www.openstreetmap.org"),
-    ];
-    SITES
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(said))
-        .copied()
-}
-
-fn web_address(said: &str) -> Option<String> {
-    if said.starts_with("http://") || said.starts_with("https://") {
-        return Some(said.to_string());
-    }
-    const ENDINGS: &[&str] = &[
-        "com", "org", "net", "io", "dev", "gov", "edu", "app", "ai", "co", "uk", "de", "tv", "me",
-        "us", "ca",
-    ];
-    let host = said.split('/').next()?;
-    let (name, ending) = host.rsplit_once('.')?;
-    let fits = !name.is_empty()
-        && !said.contains(char::is_whitespace)
-        && ENDINGS.contains(&ending.to_lowercase().as_str())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-.".contains(c));
-    fits.then(|| format!("https://{said}"))
-}
-
 /// The number, and the day it was put on this computer.
 /// When this Ubuntu was put on this computer. Its main folder was made then.
 fn when_installed() -> Reply {
@@ -5805,14 +5904,8 @@ fn when_installed() -> Reply {
     match made {
         Ok(made) => {
             let made = chrono::DateTime::<chrono::Local>::from(made);
-            let when = chats::day_and_time(&made.to_rfc3339());
-            // "today, 6:33 AM" and "June 1, 2025"
-            let when = when.replacen(", ", " at ", usize::from(when.ends_with('M')));
-            let on = match when.starts_with("today") || when.starts_with("yesterday") {
-                true => "",
-                false => "on ",
-            };
-            Reply::say(format!("This Ubuntu was installed {on}{when}."))
+            let when = chats::on_day_and_time(made);
+            Reply::say(format!("This Ubuntu was installed {when}."))
         }
         Err(_) => Reply::sorry("This disk doesn't keep when it was set up."),
     }

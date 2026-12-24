@@ -367,6 +367,132 @@ pub(super) fn sends_away(sentence: &str, question: &str) -> bool {
             .any(|p| word_in(&low, p) && !word_in(&asked, p))
 }
 
+/// The names of buttons, menus and features in a sentence: `the "Clean up"
+/// feature`, `click "Apply"`, `Settings > Power > Sleep`. A model knows such
+/// names by their sound, and many of them don't exist.
+pub(super) fn names_of_controls(sentence: &str) -> Vec<String> {
+    const KINDS: &[&str] = &[
+        "button", "buttons", "checkbox", "dialog", "entry", "feature", "field", "icon", "link",
+        "menu", "option", "options", "panel", "section", "setting", "switch", "tab", "tool",
+        "toggle", "window",
+    ];
+    const PRESSES: &[&str] = &[
+        "choose",
+        "click",
+        "clicking",
+        "hit",
+        "open",
+        "pick",
+        "press",
+        "pressing",
+        "select",
+        "selecting",
+        "tap",
+        "toggle",
+        "use",
+        "under",
+        "on",
+    ];
+    let even = sentence
+        .replace(['\u{201c}', '\u{201d}', '\u{2018}'], "\"")
+        .replace("**", "\"")
+        .replace(['\u{2192}', '\u{203a}'], ">")
+        .replace("->", ">");
+    let words_of = |text: &str| -> Vec<String> {
+        text.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let is =
+        |list: &[&str], word: Option<&String>| word.is_some_and(|w| list.contains(&w.as_str()));
+    let mut names = Vec::new();
+    let parts: Vec<&str> = even.split('"').collect();
+    // Without a last quote, the last name never closed.
+    for i in (1..parts.len().saturating_sub(1)).step_by(2) {
+        let (before, after) = (words_of(parts[i - 1]), words_of(parts[i + 1]));
+        let is_one = is(KINDS, after.first())
+            || is(PRESSES, before.last())
+            || i > 1 && is(KINDS, before.last());
+        let name = parts[i].trim();
+        if is_one && !name.is_empty() && name.split_whitespace().count() <= 6 {
+            names.push(name.to_string());
+        }
+    }
+    // A way through menus. In a command, ">" writes to a file.
+    if !even.contains('`') {
+        let steps: Vec<&str> = even.split(" > ").collect();
+        for (i, step) in steps.iter().enumerate().skip(1) {
+            let ends = step.find(['.', ',', ';', '(']).unwrap_or(step.len());
+            let words: Vec<&str> = step[..ends]
+                .trim()
+                .trim_matches('"')
+                .split_whitespace()
+                .collect();
+            let named = words
+                .iter()
+                .take_while(|w| w.starts_with(char::is_uppercase))
+                .count();
+            // In the middle of a way the whole step is the name.
+            let long = if i + 1 < steps.len() {
+                words.len()
+            } else {
+                named
+            };
+            if named > 0 && long <= 5 {
+                names.push(words[..long].join(" "));
+            }
+        }
+    }
+    names
+}
+
+/// The command in "you can run sudo apt autoremove or ...". Whether it is one,
+/// the caller has to see.
+pub(super) fn command_to_type(sentence: &str) -> Option<String> {
+    const LEADS: &[&str] = &[
+        "you can run ",
+        "you could run ",
+        "you should run ",
+        "you need to run ",
+        "you'll need to run ",
+        "you can use the command ",
+        "you can use ",
+        "you can type ",
+        "by running ",
+        "try running ",
+        "please run ",
+        "run the command ",
+        "run ",
+        "use ",
+        "with the command ",
+        "execute ",
+    ];
+    // Both keep their length, so the command can be cut out as it is.
+    let even = sentence.replace('\u{2019}', "'");
+    let low = even.to_ascii_lowercase();
+    let at = LEADS
+        .iter()
+        .find_map(|lead| Some(low.find(lead)? + lead.len()))?;
+    let rest = even[at..].trim_start();
+    let quoted = ['`', '"', '\'']
+        .iter()
+        .find_map(|q| rest.strip_prefix(*q)?.split_once(*q));
+    let command = match quoted {
+        Some((command, _)) => command,
+        None => {
+            let ends = [
+                " or ", " to ", " in ", " and ", " if ", " which ", ", ", "; ",
+            ];
+            let cut = ends.iter().filter_map(|end| rest.find(end)).min();
+            rest[..cut.unwrap_or(rest.len())].trim_end_matches(['.', '!', '?', ':', ' '])
+        }
+    };
+    let command = command.trim().trim_start_matches("$ ");
+    (!command.is_empty()).then(|| command.to_string())
+}
+
 /// What is left of an answer without the sentences that aren't so.
 pub(super) fn without(answer: &str, wrong: impl Fn(&str) -> bool) -> String {
     sentences(answer)
@@ -380,6 +506,44 @@ pub(super) fn without(answer: &str, wrong: impl Fn(&str) -> bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_of_buttons_and_menus_are_seen() {
+        for (said, names) in [
+            (
+                "To remove those, you can run sudo apt autoremove or use the \"Clean up\" feature in Software & Updates.",
+                vec!["Clean up"],
+            ),
+            ("Click \u{201c}Apply\u{201d} when you are ready.", vec!["Apply"]),
+            (
+                "Go to Settings > Power > Automatic Suspend and turn it off.",
+                vec!["Power", "Automatic Suspend"],
+            ),
+            ("Open **Disk Cleaner** from the menu.", vec!["Disk Cleaner"]),
+            ("She said \"hello\" to me.", vec![]),
+            ("The word \"option\" has six letters.", vec![]),
+            ("Type `ls > files.txt` for that.", vec![]),
+            ("5 > 3 is true.", vec![]),
+        ] {
+            assert_eq!(names_of_controls(said), names, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_command_to_type_is_seen() {
+        for (said, command) in [
+            (
+                "To remove those, you can run sudo apt autoremove or use the \"Clean up\" feature.",
+                Some("sudo apt autoremove"),
+            ),
+            ("You can run `df -h` to see that.", Some("df -h")),
+            ("Try running \"free -h\".", Some("free -h")),
+            ("It is run by volunteers.", Some("by volunteers")),
+            ("Nothing to do.", None),
+        ] {
+            assert_eq!(command_to_type(said).as_deref(), command, "{said}");
+        }
+    }
 
     #[test]
     fn reports_of_acts_are_seen_by_how_they_are_built() {

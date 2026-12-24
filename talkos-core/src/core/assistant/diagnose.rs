@@ -64,7 +64,7 @@ pub fn diagnose(
 
     if record.timed_out {
         return Some(Diagnosis::new(
-            "It was still going after 15 minutes, so I stopped it.",
+            "It was still going after an hour, so I stopped it.",
         ));
     }
     if let Some(found) = wrong_shell(record, &output, &lower) {
@@ -111,12 +111,12 @@ pub fn diagnose(
     }
     if has("incorrect password attempt") || has("incorrect authentication attempt") {
         return Some(Diagnosis::new(
-            "That password wasn't right, so nothing was done. It's the one you log in with.",
+            "That password wasn't right, so it didn't run. It's the one you log in with.",
         ));
     }
     if has("authentication required but not attempted") || has("no password was provided") {
         return Some(Diagnosis::new(
-            "You closed the password window, so nothing was done.",
+            "It needed your password and didn't get it, so it didn't run.",
         ));
     }
     if has("a terminal is required to") {

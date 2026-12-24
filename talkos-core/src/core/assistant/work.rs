@@ -20,9 +20,11 @@ use super::reply::{Progress, Reply};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::exec::always::{self, Allowed};
 use crate::core::exec::consent::{must_ask, Agreed, Asking, Author};
+use crate::core::exec::how_far::how_far;
 use crate::core::exec::journal::{redact, Record};
 use crate::core::exec::lexer;
 use crate::core::exec::mistakes::known_mistake_unattended;
+use crate::core::exec::packages::Updated;
 use crate::core::exec::plan::Plan;
 use crate::core::exec::runner;
 use crate::core::exec::safety::Risk;
@@ -99,6 +101,8 @@ pub struct Job {
     looked: Vec<String>,
     /// Changes that failed.
     tried: Vec<String>,
+    /// What came of the last of those.
+    fell_short: Option<String>,
     /// How the last step ended.
     went_well: bool,
     /// Commands that take back what the job did to files, newest first.
@@ -117,6 +121,8 @@ pub struct Job {
     changed: bool,
     /// It has come up with a step that was already tried.
     repeated: bool,
+    /// How an update of everything ended, in Ubuntu's own numbers.
+    updated: Option<String>,
     /// The step waiting for a yes.
     next: Option<Plan>,
     /// What the built-in way found, or rather didn't.
@@ -287,6 +293,9 @@ impl Assistant {
         if let Some(plan) = job.next.take() {
             job.allowed.add(&plan.commands.join(" && "));
             self.do_step(session, &mut job, &plan, progress);
+            if let Some(says) = self.cut_off.clone() {
+                return self.wrap_up(&job, &says, false);
+            }
         }
         while job.done.len() < MAX_STEPS && !runner::stopping() {
             progress(Progress::Doing("Working out the next step".into()));
@@ -348,7 +357,8 @@ impl Assistant {
                         return page;
                     }
                     let not_done = super::engine::not_done(&job.goal);
-                    let mut reply = self.wrap_up(&job, &not_done.text, false);
+                    let text = job.fell_short.clone().unwrap_or(not_done.text);
+                    let mut reply = self.wrap_up(&job, &text, false);
                     reply.choices.extend(not_done.choices);
                     reply
                 } else if only_promises(&say) && !job.touched.is_empty() {
@@ -460,6 +470,9 @@ impl Assistant {
                 return reply.details(command);
             }
             self.do_step(session, &mut job, &plan, progress);
+            if let Some(says) = self.cut_off.clone() {
+                return self.wrap_up(&job, &says, false);
+            }
         }
         let why = match &job.turned_down {
             // What it says after that is what the model should do about it.
@@ -609,7 +622,7 @@ impl Assistant {
             .then(|| Witness::before(&command, &cwd, &self.parts.home))
             .flatten();
         self.ran.borrow_mut().extend(plan.commands.iter().cloned());
-        let result = plan.run(self.parts.runner.as_ref(), &mut cwd, &self.parts.journal);
+        let result = self.run_noted(plan, &mut cwd);
         if rating.needs_confirmation() {
             // What was looked at before may look different now.
             job.looked.clear();
@@ -643,6 +656,7 @@ impl Assistant {
         }
         let about_me = asks_about_talkos(&job.goal);
         for (command, outcome) in &result.steps {
+            job.updated = Updated::of(command, outcome).or(job.updated.take());
             let mut outcome = outcome.clone();
             if !about_me {
                 outcome.stdout = without_own_files(&outcome.stdout);
@@ -657,6 +671,7 @@ impl Assistant {
                 );
             }
         }
+        let cwd_then = cwd.clone();
         session.cwd = Some(cwd);
         job.turned_down = None;
         if !rating.needs_confirmation() || (result.success() && !in_vain) {
@@ -664,6 +679,12 @@ impl Assistant {
         } else {
             job.tried.push(command.clone());
             job.went_well = false;
+            // A step that failed may have done a part of its work first.
+            job.fell_short = result.failure().map(|(command, outcome)| {
+                let record = Record::new(command, &cwd_then, outcome);
+                let around = how_far(command, &outcome.trace).around();
+                format!("{}{around}", diagnose::plain_facts(&record))
+            });
         }
         job.ran.push(command);
     }
@@ -819,7 +840,13 @@ impl Assistant {
         if job.ran.len() > 1 {
             shown.push(format!("All I ran:\n{}", job.ran.join("\n")));
         }
-        let text = if say.is_empty() { "Done." } else { say };
+        // Counted beats told.
+        let updated = job.updated.as_deref().filter(|_| ok);
+        let text = match updated {
+            Some(says) => says,
+            None if say.is_empty() => "Done.",
+            None => say,
+        };
         let reply = if ok {
             Reply::say(text)
         } else {
@@ -831,7 +858,10 @@ impl Assistant {
                 self.remember_change("", job.goal.clone(), Vec::new(), job.way_back.clone());
             reply.choices.extend(noted.choices);
         }
-        reply
+        match updated {
+            Some(_) => self.after_updates(reply),
+            None => reply,
+        }
     }
 }
 /// "which time" for "move the time to the right". Many everyday words are

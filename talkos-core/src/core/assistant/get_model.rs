@@ -98,6 +98,12 @@ enum Start {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Going {
     pub text: String,
+    /// The command it is about, when it is one.
+    #[serde(default)]
+    pub command: String,
+    /// The last lines it printed.
+    #[serde(default)]
+    pub output: String,
     /// From 0 to 1, when the end is known.
     pub share: Option<f32>,
     pub over: bool,
@@ -141,6 +147,7 @@ impl Download {
                 text: text.clone(),
                 share: None,
                 over: true,
+                ..Going::default()
             });
         }
         if state.total == 0 {
@@ -161,6 +168,7 @@ impl Download {
             ),
             share: Some(share as f32),
             over: false,
+            ..Going::default()
         })
     }
 

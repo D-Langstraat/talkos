@@ -28,21 +28,6 @@ enum Takes {
 const RECIPES: &[Recipe] = &[
     Recipe {
         said: &[
-            "update my system",
-            "update the system",
-            "update my computer",
-            "update the computer",
-            "update everything",
-            "install updates",
-            "update ubuntu",
-            "check for updates and install them",
-        ],
-        summary: "Get the newest version of everything installed",
-        command: "sudo apt-get update && sudo apt-get upgrade -y",
-        takes: Takes::Nothing,
-    },
-    Recipe {
-        said: &[
             "install {}",
             "get me {} installed",
             "i need {} installed",
@@ -370,12 +355,7 @@ mod tests {
         ] {
             assert!(!asks(look), "{look}");
         }
-        for change in [
-            "install vlc",
-            "update my system",
-            "make run.sh executable",
-            "unzip a.zip",
-        ] {
+        for change in ["install vlc", "make run.sh executable", "unzip a.zip"] {
             assert!(asks(change), "{change}");
         }
     }

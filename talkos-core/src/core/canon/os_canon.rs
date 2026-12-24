@@ -966,7 +966,8 @@ impl OsCanon {
             "What only looks, I just do. What changes something I can't take back, I \
              show first: 1 is yes, 2 is yes and don't ask again, 3 is no. The worst \
              commands, like wiping a disk, I refuse. When a command needs your \
-             password, Ubuntu asks for it in a window, and I never see it. \"What do you \
+             password, I ask you for it in a hidden box, hand it to the command and keep \
+             it nowhere. \"What do you \
              run without asking\" lists what you said yes to for good.",
             "command commands run permission permissions approve approval ask sudo \
              password break dangerous damage harm control safe confirm allowed buttons \
@@ -974,7 +975,7 @@ impl OsCanon {
             &[
                 ("talkos-core/src/core/exec/consent.rs", "pub fn must_ask"),
                 ("talkos-core/src/core/exec/always.rs", "pub enum Allowed"),
-                ("packaging/sudo.sh", "sudo -A"),
+                ("talkos-core/src/core/exec/answers.rs", "pub hidden: bool"),
             ],
         );
 

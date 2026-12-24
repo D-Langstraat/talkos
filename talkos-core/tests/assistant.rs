@@ -63,6 +63,29 @@ impl CarefulRunner {
     }
 }
 
+impl CarefulRunner {
+    /// Ubuntu's own words about an update, from the files a test wrote.
+    fn updates(&self, command: &str) -> Option<Outcome> {
+        let file = match command {
+            c if c.contains("apt") && c.contains("upgrade -y") => "apt-says",
+            c if c.contains("reboot-required") => "restart-wanted",
+            c if c.contains("-s autoremove") => "could-go",
+            c if c.contains("Installed-Size") => "sizes",
+            c if c.contains("autoremove -y") => "apt-says",
+            c if c.contains("apt/history.log") => "apt-log",
+            "dpkg --audit" => "half-done",
+            _ => return None,
+        };
+        let stdout = std::fs::read_to_string(self.home.join(file)).ok()?;
+        self.pretended.lock().unwrap().push(command.to_string());
+        Some(Outcome {
+            exit_code: Some(0),
+            stdout,
+            ..Outcome::default()
+        })
+    }
+}
+
 impl Runner for CarefulRunner {
     fn run(&self, command: &str, cwd: &Path, timeout: Duration) -> Outcome {
         const REAL: &[&str] = &[
@@ -71,7 +94,11 @@ impl Runner for CarefulRunner {
         ];
         let first = command.split_whitespace().next().unwrap_or_default();
         if REAL.contains(&first) && cwd.starts_with(&self.home) {
-            return BashRunner.run(command, cwd, timeout);
+            return BashRunner.run_for_someone(command, cwd, timeout);
+        }
+        // What an update leaves behind, when the test says so.
+        if let Some(output) = self.updates(command) {
+            return output;
         }
         self.pretended.lock().unwrap().push(command.to_string());
         // A program that starts gets a window, except the one that never does.
@@ -2872,9 +2899,279 @@ fn a_model_that_gives_up_is_not_the_end() {
     let mut s = lived_in(&[nothing, gives_up]);
     let reply = s.say("make the taskbar transparent");
     assert!(
-        reply.text.contains("the page for it: Ubuntu Desktop"),
+        reply
+            .text
+            .contains("Ubuntu's settings have no switch for it"),
         "{reply:?}"
     );
+}
+
+#[test]
+fn a_command_that_ends_halfway_says_what_ran() {
+    let mut s = lived_in(&[]);
+    std::fs::write(s.home.join("a.txt"), "x").unwrap();
+    let mut reply = s.say("cp -v a.txt b.txt && ls /nowhere-at-all && touch c.txt");
+    if reply.asks {
+        reply = s.say("yes");
+    }
+    assert!(!reply.ok);
+    for part in [
+        "Before that, \"cp -v a.txt b.txt\" went through.",
+        "\"touch c.txt\" didn't run.",
+    ] {
+        assert!(reply.text.contains(part), "{part}: {reply:?}");
+    }
+    assert!(!reply.text.contains("othing has changed"), "{reply:?}");
+    assert!(s.home.join("b.txt").exists());
+}
+
+#[test]
+fn an_update_cleans_up_and_ends_with_ubuntus_own_numbers() {
+    const SAYS: &str = "WARNING: apt does not have a stable CLI interface. Use with caution in \
+                        scripts.\n176 upgraded, 3 newly installed, 0 to remove and 2 not upgraded.\n\
+                        Setting up plymouth ...\n";
+    const GONE: &str = "0 upgraded, 0 newly installed, 2 to remove and 2 not upgraded.\n\
+                        After this operation, 210 MB disk space will be freed.\nRemoving old ...\n";
+    const TOLD: &str = "Done. 176 packages have their newest version. 3 new ones came with them. \
+                        Ubuntu holds 2 more back for now.";
+    let mut s = lived_in(&[]);
+    s.write("apt-says", &format!("{SAYS}{GONE}"));
+    s.write("could-go", "Reading...\nRemv old [1]\nRemv older [2]\n");
+    s.write("sizes", "100000\n105000\n");
+    let reply = s.say("update apps");
+    assert!(reply.asks, "{reply:?}");
+    assert!(
+        reply.text.starts_with(
+            "Get the newest version of everything installed, then remove the 2 packages that \
+             nothing needs anymore (210 MB)?"
+        ),
+        "{reply:?}"
+    );
+    let shown = reply.details.unwrap();
+    assert!(shown.contains("apt-get autoremove -y") && shown.ends_with("To remove: old, older"));
+    let reply = s.say("yes");
+    assert_eq!(
+        reply.text,
+        format!("{TOLD} 2 packages that nothing needed are gone, which freed 210 MB.")
+    );
+    assert!(!reply.details.unwrap().contains("stable CLI"));
+    // Typed, and with a restart to come.
+    s.write("apt-says", SAYS);
+    s.write("restart-wanted", "/var/run/reboot-required\n");
+    let mut reply = s.say("$ sudo apt update && sudo apt upgrade -y");
+    if reply.asks {
+        reply = s.say("yes");
+    }
+    assert_eq!(
+        reply.text,
+        format!("{TOLD} Part of it waits for a restart.")
+    );
+    assert_eq!(reply.choices[0].label, "Restart now");
+    assert!(s.say("restart the computer").asks);
+    assert_eq!(s.questions_to_the_model(), 0);
+}
+
+#[test]
+fn cleaning_up_alone_takes_only_what_ubuntu_lists() {
+    let mut s = lived_in(&[]);
+    s.write("could-go", "Reading package lists...\n");
+    let reply = s.say("clean old unneeded files");
+    assert!(!reply.asks && reply.ok, "{reply:?}");
+    assert!(reply.text.starts_with("Nothing is left over"), "{reply:?}");
+    s.write("could-go", "Remv old [1]\n");
+    s.write("sizes", "2048\n");
+    let reply = s.say("clean up");
+    assert!(reply.asks, "{reply:?}");
+    assert!(reply
+        .text
+        .starts_with("Remove the 1 package that nothing needs anymore"));
+    s.write(
+        "apt-says",
+        "0 upgraded, 0 newly installed, 1 to remove and 0 not upgraded.\n",
+    );
+    assert_eq!(s.say("yes").text, "1 package that nothing needed is gone.");
+    let ran = s.pretended();
+    assert!(
+        ran.contains(&"sudo apt-get autoremove -y".to_string()),
+        "{ran:?}"
+    );
+    assert!(!ran.iter().any(|c| c.contains("purge")));
+}
+
+/// Said on 0.4.1, word for word but for the subject. There is no such feature,
+/// and nobody should have to type a command that I can run.
+#[test]
+fn what_i_can_do_is_offered_and_made_up_features_stay_out() {
+    let mut s = lived_in(&[
+        "The cache of old pictures is still there. To remove it, you can run rm -r old-pictures \
+         or use the \"Clean up\" feature in Software & Updates.",
+    ]);
+    std::fs::create_dir(s.home.join("old-pictures")).unwrap();
+    s.write("old-pictures/a.txt", "x");
+    let reply = s.say("is the cache of old pictures still around?");
+    assert!(reply.asks, "{reply:?}");
+    assert_eq!(
+        reply.text,
+        "The cache of old pictures is still there. Should I do that for you?"
+    );
+    assert!(reply.details.unwrap().contains("old-pictures"));
+    s.say("no");
+    drop(s);
+    let mut s =
+        lived_in(&["Squirrels sleep a lot in winter. Click \"Squirrel Mode\" to see more."]);
+    let reply = s.say("do squirrels sleep in winter?");
+    assert_eq!(reply.text, "Squirrels sleep a lot in winter.");
+}
+
+/// Asked on 0.4.1. The model read "package lists refreshed" as a success, and
+/// told someone who asked about a cleanup which command to type.
+#[test]
+fn questions_about_an_update_are_answered_from_ubuntus_log() {
+    let today = chrono::Local::now().format("%Y-%m-%d");
+    let log = format!(
+        "Start-Date: {today}  00:01:32\nCommandline: apt upgrade -y\n\
+         Upgrade: a:amd64 (1, 2), b:all (1, 2)\nEnd-Date: {today}  00:01:54\n"
+    );
+    let mut s = lived_in(&[]);
+    s.write("half-done", "");
+    s.write("apt-log", &log);
+    s.write("could-go", "Remv old [1]\n");
+    let reply = s.say("was the update succesful?");
+    assert_eq!(
+        reply.text,
+        "Yes. 2 packages got their newest version today at 12:01 AM, and nothing is half done."
+    );
+    let reply = s.say("did it also clean old uneeded files?");
+    assert!(reply.asks, "{reply:?}");
+    assert!(
+        reply.text.starts_with("No, not yet. Remove the 1 package"),
+        "{reply:?}"
+    );
+    s.say("no");
+    s.write(
+        "apt-log",
+        &format!(
+            "{log}\nStart-Date: {today}  00:02:00\nCommandline: apt-get autoremove -y\n\
+             Remove: old:amd64 (1)\nEnd-Date: {today}  00:02:01\n"
+        ),
+    );
+    let reply = s.say("did it clean up?");
+    assert_eq!(
+        reply.text,
+        "Yes. 1 package that nothing needed is gone, since today at 12:02 AM."
+    );
+    s.write(
+        "apt-log",
+        &format!("{log}Error: Sub-process /usr/bin/dpkg returned an error code (1)\n"),
+    );
+    assert!(s.say("did the update work").text.starts_with("No. "));
+    s.write("apt-log", &log);
+    s.write(
+        "half-done",
+        "The following packages are only half configured: x\n",
+    );
+    assert!(s
+        .say("did the update work")
+        .text
+        .starts_with("Not all of it."));
+    assert_eq!(s.questions_to_the_model(), 0);
+}
+
+/// Seen on 0.4.1: the model closed an update with "as indicated by the
+/// successful completion of the apt upgrade process".
+#[test]
+fn the_models_word_doesnt_count_for_an_update() {
+    let mut s = lived_in(&[
+        r#"{"action":"command","target":"x"}"#,
+        r#"{"about":"Updates all.","command":"sudo apt update && sudo apt upgrade -y","finished":false}"#,
+        r#"{"about":"The system has already updated all installed packages.","command":"","finished":true}"#,
+    ]);
+    s.write(
+        "apt-says",
+        "1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n",
+    );
+    let mut reply = s.say("bring all my programs to their latest release please");
+    if reply.asks {
+        reply = s.say("yes");
+    }
+    assert_eq!(
+        reply.text, "Done. 1 package has its newest version.",
+        "{reply:?}"
+    );
+}
+
+#[test]
+fn a_command_cut_off_by_a_restart_is_owned_up_to() {
+    let mut s = lived_in(&[]);
+    s.say("hello");
+    // What a service that ended in the middle leaves behind.
+    let note = talkos_core::core::stores::at("running.json");
+    std::fs::write(
+        &note,
+        r#"{"command":"cp -v a b && sudo apt install /tmp/x.deb"}"#,
+    )
+    .unwrap();
+    s.restart();
+    s.assistant.own_up_to_what_was_cut_off();
+    let last = s.assistant.so_far(5).pop().unwrap();
+    assert!(
+        last.answer.contains("I can't tell how far it got") && last.answer.contains("apt install"),
+        "{last:?}"
+    );
+    assert!(!note.exists());
+    // Said once, not at every start.
+    let before = s.assistant.so_far(50).len();
+    s.assistant.own_up_to_what_was_cut_off();
+    assert_eq!(s.assistant.so_far(50).len(), before);
+}
+
+#[test]
+fn the_clock_goes_wherever_it_is() {
+    const SHOW: &str = "org.talkos.desktop show-clock";
+    const MOVED: &str = "org.talkos.desktop move-clock";
+    for order in ["turn the clock off", "turn teh clock off", "turn it off"] {
+        let mut s = lived_in(&[]);
+        assert!(s.say("move time to bottom left").ok);
+        assert_eq!(s.now(SHOW), "true");
+        let reply = s.say(order);
+        assert_eq!(reply.text, "The clock is gone.", "{order}");
+        assert_eq!(s.now(SHOW), "false", "{order}");
+        assert_eq!(s.now(MOVED), "true", "{order}");
+        // And back where it was.
+        s.say("turn the clock on");
+        assert_eq!(s.now(SHOW), "true", "{order}");
+        assert_eq!(s.now("org.talkos.desktop clock-corner"), "'bottom-left'");
+        drop(s);
+    }
+    // The one in the middle of the top bar, where it is at first.
+    let mut s = lived_in(&[]);
+    assert_eq!(s.say("turn the clock off").text, "The clock is gone.");
+    assert_eq!(s.now(MOVED), "true");
+    s.say("show the clock");
+    assert_eq!(s.now(MOVED), "false");
+}
+
+#[test]
+fn a_browser_goes_where_it_is_told() {
+    let mut s = lived_in(&[]);
+    let reply = s.say("open firefox to google");
+    assert!(reply.ok, "{reply:?}");
+    let ran = s.pretended().join("\n");
+    assert!(ran.contains("https://www.google.com"), "{ran}");
+    // A name nobody told me the address of is looked for, never guessed.
+    let reply = s.say("open firefox to bobs burgers of boulder");
+    assert!(reply.text.contains("I don't know the address"), "{reply:?}");
+    let ran = s.pretended().join("\n");
+    assert!(
+        ran.contains("duckduckgo.com/?q=bobs%20burgers%20of%20boulder"),
+        "{ran}"
+    );
+    let reply = s.say("open vivaldi and go to youtube");
+    assert!(
+        !reply.ok && reply.text.contains("Vivaldi isn't installed"),
+        "{reply:?}"
+    );
+    assert_eq!(reply.choices[0].say, "open youtube in Firefox");
 }
 
 #[test]
