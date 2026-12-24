@@ -688,7 +688,7 @@ impl Assistant {
         if let Some(reply) = self.a_share_to_connect(session, &play) {
             return reply;
         }
-        let mut reply = Reply::missed(format!("I don't see \"{name}\" in your music and films."));
+        let mut reply = Reply::sorry(format!("I don't see \"{name}\" in your music and films."));
         if !away.is_empty() {
             reply.text.push_str(&format!(
                 " I can't reach {} right now.",
@@ -721,7 +721,6 @@ impl Assistant {
             for item in all.iter().take(4) {
                 reply = reply.choice(capital(&item.in_words()), say_for(item));
             }
-            reply.missed = false;
         }
         reply
     }

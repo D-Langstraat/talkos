@@ -64,6 +64,7 @@ const ABILITIES: &[Ability] = &[
     can(EVERYDAY, "be serious, funnier, or stop joking", "joke jokes joking serious funny humor personality character", "no jokes"),
     can(EVERYDAY, "start a web search", "search web google internet look up online", "search the web for pancake recipes"),
     can(FILES, "open files, folders and web pages", "open file files folder folders website page site web directory", "open my downloads"),
+    can(FILES, "take out a stick or drive safely", "eject usb stick drive unmount remove", "eject the usb stick"),
     can(FILES, "find files by name or by what is in them", "find search file files document documents photo photos lost where", "find my resume"),
     can(FILES, "show what is in a folder", "what in folder list files show", "what's in my documents folder"),
     can(FILES, "read the folders you allow, so I can find things in your files", "read folder index inside files notes", "read my documents folder"),
@@ -342,6 +343,7 @@ mod tests {
                 I::Calculate(_) => "do sums",
                 I::Weather(_) => "tell the weather",
                 I::Play(_) => "play music",
+                I::TakeOut(_) => "take out a stick",
                 I::NewChat => "start a new chat",
                 I::WatchTerminal(_) => "explain errors",
                 // About the talking itself, or made of the others.

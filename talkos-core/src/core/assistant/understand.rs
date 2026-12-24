@@ -91,6 +91,7 @@ fn one(said: &Said) -> Option<Intent> {
         .or_else(|| preference(said))
         .or_else(|| facts(said))
         .or_else(|| calculate(said))
+        .or_else(|| super::sticks::understand(&said.text()).map(Intent::TakeOut))
         .or_else(|| file_changes(said))
         .or_else(|| playing::understand(&said.text()).map(Intent::Play))
         .or_else(|| find_files(said))

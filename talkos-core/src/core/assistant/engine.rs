@@ -1037,6 +1037,10 @@ impl Assistant {
         if let Some(browser) = names::private_window(text) {
             return self.open_private(&browser);
         }
+        // Words from another kind of computer, where they lead to something.
+        if let Some(here) = super::elsewhere::certain(text).filter(|here| self.knows(here)) {
+            return self.first_answer(session, &here, progress);
+        }
         if let Some(wish) = temper::understand(text) {
             return self.temper(wish, self.learned.brief());
         }
@@ -1427,6 +1431,7 @@ impl Assistant {
             Intent::Calculate(expression) => calculate(&expression),
             Intent::Weather(place) => self.weather(session, place),
             Intent::Play(wish) => self.playing(session, wish, progress),
+            Intent::TakeOut(name) => self.take_out(&name),
             Intent::NewChat => self.new_chat(),
             Intent::Help => abilities::skills(),
             Intent::SkillsIn(group) => abilities::in_group(&group),
@@ -3648,12 +3653,20 @@ impl Assistant {
                     ));
                 }
                 self.at_hand.note(&landed);
+                let same_place = source.parent() == landed.parent();
                 let plan = plan.with_undo(
-                    format!(
-                        "Moved {} to {}.",
-                        paths::friendly(&source),
-                        paths::friendly(&landed)
-                    ),
+                    match landed.file_name().filter(|_| same_place) {
+                        Some(name) => format!(
+                            "Renamed {} to {}.",
+                            paths::friendly(&source),
+                            name.to_string_lossy()
+                        ),
+                        None => format!(
+                            "Moved {} to {}.",
+                            paths::friendly(&source),
+                            paths::friendly(&landed)
+                        ),
+                    },
                     vec![back_again(&landed, &source)],
                 );
                 self.propose(session, plan, &mut |_| {})

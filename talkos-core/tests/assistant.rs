@@ -3561,3 +3561,25 @@ fn a_folder_can_be_said_short() {
         reply.text
     );
 }
+
+#[test]
+fn words_from_other_computers_work_here() {
+    let mut s = setup(&[]);
+    s.setting("org.gnome.desktop.interface color-scheme", "default");
+    s.say("use the dark appearance");
+    assert_eq!(
+        s.now("org.gnome.desktop.interface color-scheme"),
+        "'prefer-dark'"
+    );
+    let reply = s.say("airplane mode on");
+    assert!(
+        reply.text.contains("Wi-Fi is off. Bluetooth is off."),
+        "{}",
+        reply.text
+    );
+    std::fs::create_dir_all(s.home.parent().unwrap().join("drives/Blue Stick")).unwrap();
+    assert_eq!(
+        s.say("eject the usb").text,
+        "You can take \"Blue Stick\" out now."
+    );
+}

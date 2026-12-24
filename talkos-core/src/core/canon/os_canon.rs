@@ -844,6 +844,22 @@ impl OsCanon {
         );
 
         self.add_how(
+            "how do you find my music and films",
+            "I read what the files and folders in your home folder are called, and \
+             the title inside a song or film when its name has none. A stick, a \
+             drive or a shared folder is only looked at after your yes. Which \
+             episode you saw last stays on this computer, a private chat keeps not \
+             even that, and nothing about it is sent anywhere.",
+            "music film films movie movies show shows episode song songs play watch \
+             find look media videos album private",
+            &[
+                ("talkos-core/src/core/files/media.rs", "Only names are read"),
+                ("talkos-core/src/core/assistant/playing.rs", "LookThere"),
+                ("talkos-core/src/core/stores.rs", "media.json"),
+            ],
+        );
+
+        self.add_how(
             "how do i delete my memory",
             "You decide what stays. \"New chat\" starts clean but keeps the old one, \
              \"forget\" with a thing removes that thing, and \"nuke everything\" deletes \

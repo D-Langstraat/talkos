@@ -1337,6 +1337,15 @@ impl Hand<'_> {
         } else {
             format!("Done, it's {shade}.")
         };
+        for names in [&mut told, &mut follow, &mut own] {
+            // Two programs may have the same name.
+            let mut seen = Vec::new();
+            names.retain(|name| {
+                let new = !seen.contains(name);
+                seen.push(name.clone());
+                new
+            });
+        }
         if !told.is_empty() {
             let verb = if told.len() == 1 { "follows" } else { "follow" };
             says += &format!(" {} now {verb} the system too.", list(&told));

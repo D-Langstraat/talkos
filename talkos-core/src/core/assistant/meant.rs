@@ -224,6 +224,9 @@ pub(super) fn other_ways(text: &str) -> Vec<String> {
     let text = text.trim().trim_end_matches(['.', '!', '?', ' ']);
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let mut ways = Vec::new();
+    if let Some(here) = super::elsewhere::in_words_from_here(text) {
+        ways.push(here);
+    }
     if let Some(bare) = again::without_chatter(text) {
         ways.push(bare.clone());
         ways.extend(other_ways(&bare));

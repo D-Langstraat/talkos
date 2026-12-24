@@ -26,6 +26,8 @@ pub enum Intent {
     /// Look through past conversations.
     SearchChats(String),
     System(SystemAction),
+    /// A stick or a drive, by its name, before it is pulled out.
+    TakeOut(String),
     /// Music, a film or a show by its name.
     Play(super::playing::Wish),
     /// A setting, changed by asking: "make the text bigger".

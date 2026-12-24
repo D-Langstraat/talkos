@@ -6,6 +6,10 @@ use std::path::Path;
 
 /// Who may open connections, and why.
 const MAY_CONNECT: &[(&str, &str)] = &[
+    (
+        "talkos-core/tests/people/mod.rs",
+        "a test that asks the model on this computer",
+    ),
     ("llm/ollama/src/lib.rs", "the model on this computer"),
     (
         "llm/cloud/src/lib.rs",
