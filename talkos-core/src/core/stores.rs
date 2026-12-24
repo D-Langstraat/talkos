@@ -107,6 +107,11 @@ pub const STORES: &[Store] = &[
         part: Part::Changes,
     },
     Store {
+        name: "copies",
+        holds: "files as they were just before I changed or deleted them, for 30 days",
+        part: Part::Changes,
+    },
+    Store {
         name: "desktop-before.json",
         holds: "how your desktop looked before me, to put it back",
         part: Part::Undo,

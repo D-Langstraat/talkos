@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::engine::{out_of_the_trash, Assistant, Pending, Session};
 use super::reply::Reply;
+use crate::core::exec::copies::starred;
 use crate::core::exec::lexer;
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::files::find::human_size;
@@ -140,38 +141,6 @@ pub(super) fn in_full(commands: &[String], cwd: &Path) -> Option<String> {
         [one, two] => Some(format!("{one} and {two}")),
         many => Some(format!("{} things in {}", many.len(), paths::friendly(cwd))),
     }
-}
-
-/// "*.tmp" in the last part of a path. `None` when it fits nothing.
-fn starred(at: &Path) -> Option<Vec<PathBuf>> {
-    let form = at.file_name()?.to_str()?;
-    if form.contains(['?', '[', '{', '$']) || !form.contains('*') {
-        return None;
-    }
-    let parts: Vec<&str> = form.split('*').collect();
-    let fits = |name: &str| {
-        let (first, rest) = (parts[0], &parts[1..]);
-        let Some(mut left) = name.strip_prefix(first) else {
-            return false;
-        };
-        let (last, between) = rest.split_last().unwrap_or((&"", &[]));
-        for part in between {
-            match left.find(part) {
-                Some(found) => left = &left[found + part.len()..],
-                None => return false,
-            }
-        }
-        left.ends_with(last)
-    };
-    let mut found: Vec<PathBuf> = std::fs::read_dir(at.parent()?)
-        .ok()?
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| fits(name) && (!name.starts_with('.') || form.starts_with('.')))
-        .map(|name| at.with_file_name(name))
-        .collect();
-    found.sort();
-    (!found.is_empty()).then_some(found)
 }
 
 impl Assistant {
