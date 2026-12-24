@@ -54,6 +54,7 @@ use super::private_chat::{self, Later};
 use super::recipes;
 use super::removing;
 use super::reply::{Choice, Progress, Reply};
+use super::running;
 use super::said_at::{self, Said};
 use super::schedule::{self, Schedules};
 use super::sense;
@@ -175,6 +176,8 @@ pub struct Session {
     put_right: bool,
     /// The same for a name that wasn't in the folder.
     pub(super) looked_for: bool,
+    /// The list behind an answer in words.
+    pub(super) behind: Option<String>,
     pub(super) pending: Option<Pending>,
     /// What picking a number means.
     pub(super) choices: Vec<Choice>,
@@ -1279,6 +1282,9 @@ impl Assistant {
         if let Some(reply) = self.about_what_came_up(session, text, progress) {
             return reply;
         }
+        if let Some(list) = session.behind.take().filter(|_| text == running::SHOW) {
+            return Reply::say(voice::here_it_is()).details(list);
+        }
         if let Some(reply) = self.why_it_went_away(session) {
             return reply;
         }
@@ -1650,7 +1656,7 @@ impl Assistant {
                 );
                 Reply::say("Back in a second.")
             }
-            Intent::Fact(fact) => self.fact(&fact),
+            Intent::Fact(fact) => self.fact(session, &fact),
             Intent::Installed => when_installed(),
             Intent::Files(change) => self.change_files(session, change),
             Intent::Command(command) => self.propose_command(session, &command, progress),
@@ -3742,7 +3748,7 @@ impl Assistant {
         }
     }
 
-    fn fact(&mut self, fact: &Fact) -> Reply {
+    fn fact(&mut self, session: &mut Session, fact: &Fact) -> Reply {
         let now = chrono::Local::now();
         match fact {
             Fact::Time => Reply::say(now.format("It's %-I:%M %p.").to_string()),
@@ -3851,29 +3857,8 @@ impl Assistant {
                     _ => Reply::sorry("I couldn't read the memory use."),
                 }
             }
-            Fact::Busy | Fact::Hungry => {
-                let hungry = *fact == Fact::Hungry;
-                let by = if hungry { "%mem" } else { "%cpu" };
-                let out =
-                    self.run_quietly(&format!("ps -eo comm:24,%cpu,%mem --sort=-{by} | head -7"));
-                let top = out
-                    .stdout
-                    .lines()
-                    .nth(1)
-                    .and_then(|l| l.split_whitespace().next())
-                    .unwrap_or_default()
-                    .to_string();
-                if top.is_empty() {
-                    Reply::sorry("I couldn't see what's running.")
-                } else {
-                    let most = if hungry {
-                        "using the most memory"
-                    } else {
-                        "working the hardest"
-                    };
-                    Reply::say(format!("{top} is {most} right now.")).details(out.stdout)
-                }
-            }
+            Fact::Hungry => self.what_takes_the_most(session, true),
+            Fact::Busy => self.what_takes_the_most(session, false),
             Fact::Network => {
                 let out = self.run_quietly(
                     "nmcli -t -f NAME,TYPE connection show --active 2>/dev/null | grep -v loopback | head -3; \
