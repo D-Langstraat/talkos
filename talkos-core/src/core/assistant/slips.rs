@@ -165,11 +165,18 @@ pub(super) fn in_their_language(word: &str) -> bool {
         lists.push(language);
     }
     let low = word.to_lowercase();
-    let bases = ["", "s", "es", "ed", "d", "ing"]
+    // The list has "on" and says that "only" comes from it, and "mind" for
+    // "remind".
+    let bases = ["", "s", "es", "ed", "d", "ing", "ly", "er", "r", "est"]
         .iter()
         .filter_map(|end| low.strip_suffix(end))
         .filter(|base| base.len() > 1);
+    let bare = ["un", "re", "dis", "mis"]
+        .iter()
+        .filter_map(|start| low.strip_prefix(start))
+        .filter(|base| base.len() > 2);
     let marked: Vec<String> = bases
+        .chain(bare)
         .flat_map(|base| [format!("\n{base}/"), format!("\n{base}\n")])
         .collect();
     lists.iter().any(|list| {
@@ -177,6 +184,19 @@ pub(super) fn in_their_language(word: &str) -> bool {
             let words = String::from_utf8_lossy(&words);
             marked.iter().any(|m| words.contains(m.as_str()))
         })
+    })
+}
+
+/// Whether the list has it as a name, with a capital: "Sam".
+pub(super) fn is_a_name(word: &str) -> bool {
+    let mut letters = word.trim().chars();
+    let Some(first) = letters.next() else {
+        return false;
+    };
+    let name = first.to_uppercase().chain(letters).collect::<String>();
+    std::fs::read("/usr/share/hunspell/en_US.dic").is_ok_and(|words| {
+        let words = String::from_utf8_lossy(&words);
+        words.contains(&format!("\n{name}/")) || words.contains(&format!("\n{name}\n"))
     })
 }
 

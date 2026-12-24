@@ -1013,7 +1013,11 @@ impl Assistant {
                     && confirmation(text).is_none()
                     && bash_or_talk::is_one_word(text) =>
             {
-                let program = bash_or_talk::runs_alone(text);
+                // There is a program called `sam`, and people are called Sam.
+                let is_me = self.first_words
+                    && self.first_name(text).is_some()
+                    && (!slips::has_their_words() || slips::is_a_name(text));
+                let program = !is_me && bash_or_talk::runs_alone(text);
                 if program && !self.knows(text) && !self.is_an_app(text) {
                     return self.bash(session, text, progress);
                 }

@@ -342,6 +342,12 @@ fn one_line(line: &str, words: &Words) -> Line {
     }
 }
 
+/// What somebody asks to have something done with: "unhide the clock" is no
+/// call for the program `unhide`.
+const MEANT: &[&str] = &[
+    "it", "this", "that", "these", "those", "them", "my", "our", "the", "me", "again",
+];
+
 /// "cowsay hello": a program that is here, with a name that means nothing in
 /// their language, and words for it. "ncdu is slow" is about it.
 fn is_given_words(said: &[&str], words: &Words) -> bool {
@@ -352,10 +358,6 @@ fn is_given_words(said: &[&str], words: &Words) -> bool {
         "says", "said", "gives", "stopped", "crashed", "looks", "seems", "needs", "when", "why",
         "where", "how",
     ];
-    // What somebody asks to have something done with.
-    const MEANT: &[&str] = &[
-        "it", "this", "that", "these", "those", "them", "my", "our", "the", "me", "again",
-    ];
     let (name, rest) = (said[0], &said[1..]);
     (1..8).contains(&rest.len())
         && !understand::PROGRAMS.contains(&name)
@@ -364,7 +366,7 @@ fn is_given_words(said: &[&str], words: &Words) -> bool {
         && !is_word(name, words)
         && !(words.is_said_in_talk)(name)
         && !ABOUT_IT.contains(&rest[0].to_lowercase().as_str())
-        && !rest.iter().any(|w| MEANT.contains(w))
+        && !MEANT.iter().any(|m| rest.contains(m))
         && !rest.iter().any(|w| w.ends_with(','))
 }
 
@@ -492,7 +494,8 @@ fn one_to_get(line: &str, words: &Words) -> Option<String> {
     let said: Vec<&str> = line.split_whitespace().collect();
     let name = *said.first()?;
     let sentence = line.ends_with(['?', '!', ',']) || said.len() > 8 && !line.contains(['"', '\'']);
-    if said.len() < 2 || sentence || !is_plain_name(name) || is_known(name, words) {
+    let meant = said[1..].iter().any(|w| MEANT.contains(w));
+    if said.len() < 2 || sentence || meant || !is_plain_name(name) || is_known(name, words) {
         return None;
     }
     (!is_word(name, words) && (words.is_to_be_had)(name)).then(|| name.to_string())

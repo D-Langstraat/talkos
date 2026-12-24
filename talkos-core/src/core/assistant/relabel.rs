@@ -250,7 +250,8 @@ fn known(old: &str, new: &str, look: &Theme, shown: &[String]) -> Option<Wish> {
 /// anything": most people type no quotes. What stands on the screen, word for
 /// word where the old words belong, tells just as much.
 fn without_quotes(text: &str, look: &Theme) -> Option<(&'static Shown, String)> {
-    let text = text.trim().trim_end_matches(" please").trim();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = text.trim_end_matches(" please").trim();
     let text = ["please ", "can you ", "could you "]
         .iter()
         .find_map(|polite| text.strip_prefix(polite))
