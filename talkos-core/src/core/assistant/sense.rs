@@ -800,7 +800,12 @@ impl Said {
             });
         }
         let nothing_named = !self.marks.iter().any(|(m, _, _)| thing_of(m).is_some());
-        if has(Messages) || self.has(Bothers) && nothing_named {
+        // "Don't bother me with this" names nothing that could be switched, so
+        // it isn't one for the whole computer.
+        let points = ["this", "that", "it", "again", "these", "those"]
+            .iter()
+            .any(|w| self.word(w));
+        if has(Messages) || self.has(Bothers) && nothing_named && !points {
             // Those of one app only are another matter.
             if self.word("from") && self.unplaced(&[]) > 0 {
                 return None;

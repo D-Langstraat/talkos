@@ -120,8 +120,13 @@ pub(super) fn as_it_is(path: &Path) -> Option<String> {
             (false, false) => "and you can't change it either",
             _ => write,
         };
+        let home = match is_home_of(path, &owner) {
+            true if owner == "root" => " It's the private folder of the administrator account.",
+            true => " It's that account's own folder.",
+            false => "",
+        };
         return Some(format!(
-            "The {what} {shown} is there and belongs to {owner}. {read}, {write}."
+            "The {what} {shown} is there and belongs to {owner}.{home} {read}, {write}."
         ));
     }
     let folder = folder_that_is_there(path)?;
@@ -145,6 +150,14 @@ pub(super) fn as_it_is(path: &Path) -> Option<String> {
         text.push_str(&format!(" the folder belongs to {owner}."));
     }
     Some(text)
+}
+
+fn is_home_of(path: &Path, owner: &str) -> bool {
+    let accounts = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    accounts.lines().any(|line| {
+        let mut parts = line.split(':');
+        parts.next() == Some(owner) && parts.nth(4).is_some_and(|home| Path::new(home) == path)
+    })
 }
 
 /// What looks like it: the same beginning or the same ending.

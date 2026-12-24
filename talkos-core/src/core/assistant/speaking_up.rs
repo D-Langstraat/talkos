@@ -1,0 +1,535 @@
+//! What Paco brings up without being asked.
+//!
+//! Everything that he says by himself goes through here: whether it matters
+//! enough, whether this person wants to hear about it, and whether he said it
+//! before. Keeping quiet about something changes nothing in what is kept, and
+//! asking still gets the whole answer.
+
+use chrono::{DateTime, Local};
+use serde::{Deserialize, Serialize};
+
+use super::engine::{confirmation, Assistant, Confirmation, OnProgress, Session};
+use super::learned::Lesson;
+use super::reply::Reply;
+use super::said_at;
+use crate::core::exec::journal::Record;
+use crate::core::exec::lexer;
+use crate::core::settings::BringsUp;
+
+const MINUTE: i64 = 60_000;
+/// Right after it stopped they know.
+const FRESH: i64 = 30 * MINUTE;
+const A_DAY: i64 = 24 * 60 * MINUTE;
+/// After as many other commands they have moved on.
+const MOVED_ON: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// Something they set out to do that ended halfway.
+    Unfinished,
+    /// The desktop switched the add-ons off.
+    AddOns,
+}
+
+/// One thing he may bring up.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Topic {
+    pub kind: Kind,
+    /// One app or one drive. Empty for all of this kind.
+    pub about: String,
+}
+
+impl Topic {
+    pub fn all(kind: Kind) -> Self {
+        Self {
+            kind,
+            about: String::new(),
+        }
+    }
+
+    /// Fits after "hear about".
+    pub fn in_words(&self) -> String {
+        match self.kind {
+            Kind::Unfinished => "things that stopped partway".to_string(),
+            Kind::AddOns => "add-ons that were switched off".to_string(),
+        }
+    }
+
+    fn covers(&self, other: &Self) -> bool {
+        self.kind == other.kind && (self.about.is_empty() || self.about == other.about)
+    }
+}
+
+/// Something they set out to do, and why it stopped.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Unfinished {
+    pub record: Record,
+    /// "Installing vlc".
+    pub goal: String,
+    why: Option<&'static str>,
+}
+
+impl Unfinished {
+    fn in_words(&self, now: DateTime<Local>, counts_to_24: bool) -> String {
+        let at = said_at::beside(self.record.time_utc_ms / 1000, now, counts_to_24);
+        let when = match at.split_once(", ") {
+            Some(("Yesterday", clock)) => format!("yesterday at {clock}"),
+            _ => format!("at {at}"),
+        };
+        let why = self
+            .why
+            .map_or(String::new(), |why| format!(", because {why}"));
+        format!("{} stopped partway {when}{why}.", self.goal)
+    }
+}
+
+/// What is worth going on with. Looking for a file that isn't there, a slip of
+/// the finger or a wrong option is nothing anyone set out to finish.
+pub(super) fn unfinished(records: &[Record], now_ms: i64) -> Option<Unfinished> {
+    for (later, record) in records.iter().rev().enumerate() {
+        let age = now_ms - record.time_utc_ms;
+        if later > MOVED_ON || age > A_DAY {
+            return None;
+        }
+        let Some(goal) = goal(&record.command).filter(|_| record.failed()) else {
+            continue;
+        };
+        let why = why(record);
+        // It was at work, and not just turned away.
+        let at_work = why.is_some() || record.timed_out || record.duration_ms > 5_000;
+        let stopped_by_hand = record.exit_code == Some(130);
+        if !at_work || stopped_by_hand {
+            continue;
+        }
+        if age < FRESH {
+            return None;
+        }
+        return Some(Unfinished {
+            record: record.clone(),
+            goal,
+            why,
+        });
+    }
+    None
+}
+
+fn why(record: &Record) -> Option<&'static str> {
+    let said = format!("{}\n{}", record.stdout_tail, record.stderr_tail).to_lowercase();
+    let has = |any: &[&str]| any.iter().any(|part| said.contains(part));
+    if has(&["no space left", "enough free space", "disk quota"]) {
+        Some("the disk was full")
+    } else if has(&[
+        "failed to fetch",
+        "could not resolve",
+        "temporary failure in name",
+        "connection reset",
+        "connection timed out",
+        "connection lost",
+        "network is unreachable",
+        "unable to connect",
+    ]) {
+        Some("the connection was lost")
+    } else if has(&["input/output error", "i/o error"]) {
+        Some("the drive had an error")
+    } else if has(&["dpkg was interrupted", "out of memory"]) || record.exit_code == Some(137) {
+        Some("it was cut off")
+    } else {
+        None
+    }
+}
+
+/// What a command is for, when that is something to finish: "Installing vlc",
+/// "The update", "Copying photos".
+fn goal(command: &str) -> Option<String> {
+    let script = lexer::parse(command).ok()?;
+    script.commands.iter().rev().find_map(|one| {
+        let words: Vec<&str> = one
+            .words
+            .iter()
+            .map(|w| w.text.as_str())
+            .skip_while(|w| *w == "sudo" || w.starts_with('-'))
+            .collect();
+        let (program, rest) = words.split_first()?;
+        let plain: Vec<&str> = rest
+            .iter()
+            .copied()
+            .filter(|w| !w.starts_with('-') && !w.is_empty())
+            .collect();
+        let name = |word: &str| {
+            let word = word.trim_end_matches('/');
+            word.rsplit('/').next().unwrap_or(word).to_string()
+        };
+        let first = plain.first().copied();
+        let second = plain.get(1).map(|w| name(w));
+        match *program {
+            "apt" | "apt-get" | "aptitude" | "snap" | "flatpak" | "pip" | "pip3" | "npm" => {
+                match (first?, second) {
+                    ("upgrade" | "full-upgrade" | "dist-upgrade" | "refresh" | "update", _) => {
+                        Some("The update".to_string())
+                    }
+                    ("install", Some(what)) => {
+                        // "vlc_3.0_amd64.deb" is vlc.
+                        let what = match what.strip_suffix(".deb") {
+                            Some(file) => file.split('_').next().unwrap_or(file).to_string(),
+                            None => what,
+                        };
+                        Some(format!("Installing {what}"))
+                    }
+                    ("remove" | "purge" | "uninstall", Some(what)) => {
+                        Some(format!("Removing {what}"))
+                    }
+                    _ => None,
+                }
+            }
+            "cp" | "rsync" | "scp" => Some(format!("Copying {}", name(first?))),
+            "mv" => Some(format!("Moving {}", name(first?))),
+            "wget" | "curl" => {
+                let keeps = *program == "wget"
+                    || rest
+                        .iter()
+                        .any(|w| w.starts_with(['-']) && w.to_lowercase().contains('o'));
+                let from = plain.iter().find(|w| w.contains("://"))?;
+                keeps.then(|| format!("Downloading {}", name(from)))
+            }
+            "ollama" if first == Some("pull") => Some(format!("Getting the model {}", second?)),
+            "git" if first == Some("clone") => Some(format!("Getting {}", second?)),
+            "tar" | "unzip" | "7z" => {
+                let packed = plain.iter().find(|w| w.contains('.'))?;
+                Some(format!("Unpacking {}", name(packed)))
+            }
+            "do-release-upgrade" => Some("The upgrade to a new version".to_string()),
+            _ => None,
+        }
+    })
+}
+
+/// What was said about something he brought up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Wish {
+    /// "Don't bother me with this again."
+    Quiet,
+    /// "You can tell me about that again."
+    Again,
+}
+
+/// Words, not sentences: something that says no more, something about
+/// speaking, and something that points at what was just said.
+pub(super) fn understand(text: &str) -> Option<Wish> {
+    let low = text
+        .to_lowercase()
+        .replace('\u{2019}', "'")
+        .replace("any more", "anymore")
+        .replace("bring up", "mention")
+        .replace("bringing up", "mention");
+    let words: Vec<&str> = low
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    if words.is_empty() || words.len() > 14 {
+        return None;
+    }
+    let no = has(&[
+        "don't", "dont", "not", "never", "stop", "quit", "enough", "no", "skip", "without",
+        "nobody", "less", "didn't",
+    ]);
+    let silence = has(&[
+        "ignore", "mute", "silence", "drop", "hush", "shush", "forget", "leave",
+    ]);
+    let speaks = has(&[
+        "bother",
+        "bothering",
+        "tell",
+        "telling",
+        "remind",
+        "reminding",
+        "reminders",
+        "mention",
+        "mentioning",
+        "bring",
+        "bringing",
+        "say",
+        "saying",
+        "nag",
+        "nagging",
+        "notify",
+        "warn",
+        "warning",
+        "warnings",
+        "hear",
+        "hearing",
+        "know",
+        "report",
+        "care",
+        "annoy",
+        "annoying",
+        "talk",
+        "talking",
+        "show",
+        "showing",
+        "ask",
+        "asking",
+        "need",
+        "interested",
+        "worry",
+        "alert",
+        "alerts",
+        "pester",
+        "bug",
+        "bugging",
+        "message",
+        "messages",
+        "see",
+    ]);
+    let points = has(&[
+        "this", "that", "it", "these", "those", "such", "them", "again", "anymore", "about",
+    ]);
+    if has(&["again"])
+        && !no
+        && speaks
+        && (has(&["can", "may", "please", "do", "could"]) || words.len() <= 6)
+    {
+        return Some(Wish::Again);
+    }
+    (points && (no && speaks || silence && words.len() <= 8)).then_some(Wish::Quiet)
+}
+
+/// "Only bring things up when I ask", "tell me everything you notice".
+pub(super) fn how_much(text: &str) -> Option<BringsUp> {
+    let low = format!(" {} ", text.to_lowercase().replace('\u{2019}', "'"));
+    let has = |any: &[&str]| any.iter().any(|part| low.contains(part));
+    let speaks = has(&[
+        " bring things up",
+        " bring up",
+        " bring anything up",
+        " speak up",
+        " you notice",
+        " bring something up",
+        " bring everything up",
+    ]);
+    if !speaks || low.split_whitespace().count() > 14 {
+        return None;
+    }
+    if has(&[
+        " when i ask",
+        " if i ask",
+        " when asked",
+        " nothing",
+        " don't ",
+        " never ",
+        " stop ",
+    ]) {
+        Some(BringsUp::WhenAsked)
+    } else if has(&[" matter", " important", " serious"]) {
+        Some(BringsUp::WhatMatters)
+    } else {
+        has(&[" everything", " all ", " anything"]).then_some(BringsUp::Everything)
+    }
+}
+
+impl Assistant {
+    pub(super) fn set_brings_up(&mut self, how: BringsUp) -> Reply {
+        let mut settings = self.settings.clone();
+        settings.paco.brings_up = how;
+        if let Err(e) = settings.save() {
+            return Reply::sorry(format!("I couldn't save that: {e}."));
+        }
+        self.settings = settings;
+        Reply::say(match how {
+            BringsUp::WhenAsked => "I'll keep to what you ask. Ask about anything, any time.",
+            BringsUp::WhatMatters => "I'll only bring up what matters, like a disk that fails.",
+            BringsUp::Everything => "I'll tell you whatever I notice.",
+        })
+    }
+
+    /// Whether something may be brought up now. `matters` is for what a
+    /// person would want to be woken for.
+    pub(super) fn may_bring_up(&self, topic: &Topic, matters: bool) -> bool {
+        let enough = match self.settings.paco.brings_up {
+            BringsUp::WhenAsked => false,
+            BringsUp::WhatMatters => matters,
+            BringsUp::Everything => true,
+        };
+        enough && !self.learned.hushed().any(|quiet| quiet.covers(topic))
+    }
+
+    /// Something that stopped partway, for the hello. Once.
+    pub(super) fn something_unfinished(&self) -> Option<String> {
+        let topic = Topic::all(Kind::Unfinished);
+        if self.is_private() || !self.may_bring_up(&topic, true) {
+            return None;
+        }
+        let now = said_at::now();
+        let now_ms = now.timestamp_millis();
+        let recent = self.parts.journal.between(now_ms - A_DAY, now_ms);
+        let commands: Vec<Record> = recent
+            .into_iter()
+            .filter(|r| !r.command.is_empty() && r.is_a_command())
+            .collect();
+        let found = unfinished(&commands, now_ms)?;
+        let mark = format!("asked about what stopped at {}", found.record.time_utc_ms);
+        if self.parts.journal.last_note(&mark).is_some() {
+            return None;
+        }
+        self.parts.journal.note(&mark);
+        self.brought_up.replace(Some(topic));
+        Some(format!(
+            "{} Want to look at it?",
+            found.in_words(now, self.counts_to_24)
+        ))
+    }
+
+    /// An answer to what he brought up a moment ago.
+    pub(super) fn about_what_came_up(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        let topic = self.brought_up.take();
+        if let Some(topic) = &topic {
+            if topic.kind == Kind::Unfinished {
+                match confirmation(text) {
+                    Some(Confirmation::No) => return Some(Reply::say("Okay, I'll leave it.")),
+                    Some(_) => return Some(self.explain_failure(session, false, progress)),
+                    None => {}
+                }
+            }
+        }
+        match (understand(text)?, topic) {
+            (Wish::Quiet, Some(topic)) => {
+                let what = topic.in_words();
+                let lesson = Lesson::Hush(topic);
+                Some(match self.learned.add(lesson, false, &self.parts.memory) {
+                    Ok(_) => Reply::say(format!(
+                        "I won't bring up {what} any more. Ask, and I still tell you."
+                    ))
+                    .choice("Do tell me", "you can tell me about that again"),
+                    Err(e) => Reply::sorry(format!("I couldn't keep that: {e}.")),
+                })
+            }
+            (Wish::Again, _) => {
+                let quiet = self.learned.hushed().last()?.clone();
+                let what = quiet.in_words();
+                Some(match self.learned.unhush(&quiet, &self.parts.memory) {
+                    Ok(()) => Reply::say(format!("I'll tell you about {what} again.")),
+                    Err(e) => Reply::sorry(format!("I couldn't change that: {e}.")),
+                })
+            }
+            (Wish::Quiet, None) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::exec::runner::Outcome;
+    use std::path::Path;
+
+    const HOUR: i64 = 60 * MINUTE;
+
+    fn ran(command: &str, hours_ago: i64, seconds: u64, code: i32, says: &str) -> Record {
+        let outcome = Outcome {
+            exit_code: Some(code),
+            stderr: says.to_string(),
+            duration_ms: seconds * 1000,
+            ..Outcome::default()
+        };
+        let mut record = Record::new(command, Path::new("/home/ines"), &outcome);
+        record.time_utc_ms = 100 * HOUR - hours_ago * HOUR;
+        record
+    }
+
+    #[test]
+    fn only_what_stopped_partway_is_unfinished() {
+        let goal = |records: &[Record]| unfinished(records, 100 * HOUR).map(|u| u.goal);
+        let full = "E: You don't have enough free space in /var/cache/apt/archives/.";
+        let install = ran("sudo apt-get install -y krita", 3, 2, 100, full);
+        assert_eq!(
+            goal(std::slice::from_ref(&install)).as_deref(),
+            Some("Installing krita")
+        );
+        // Looking for something, a slip and a wrong option are nothing to finish.
+        for idle in [
+            ran(
+                "cat /etc/orchard.conf",
+                1,
+                0,
+                1,
+                "cat: /etc/orchard.conf: No such file or directory",
+            ),
+            ran("sl -la", 1, 0, 127, "bash: sl: command not found"),
+            ran(
+                "sudo apt isntall krita",
+                1,
+                0,
+                100,
+                "E: Invalid operation isntall",
+            ),
+            ran("cp -Q a b", 1, 0, 1, "cp: invalid option -- 'Q'"),
+        ] {
+            assert_eq!(goal(std::slice::from_ref(&idle)), None, "{}", idle.command);
+            // And they don't hide what is.
+            assert!(goal(&[install.clone(), idle]).is_some());
+        }
+        // They stopped it, or it just happened, or it is long ago.
+        assert_eq!(goal(&[ran("rsync -a photos /mnt", 2, 300, 130, "")]), None);
+        assert_eq!(goal(&[ran("rsync -a photos /mnt", 0, 300, 23, "")]), None);
+        assert_eq!(goal(&[ran("rsync -a photos /mnt", 30, 300, 23, "")]), None);
+        // They went on with other things.
+        let others = (0..5).map(|_| ran("ls", 1, 0, 0, ""));
+        let moved_on: Vec<Record> = std::iter::once(install).chain(others).collect();
+        assert_eq!(goal(&moved_on), None);
+    }
+
+    #[test]
+    fn a_goal_reads_like_one() {
+        for (command, expected) in [
+            ("sudo apt update && sudo apt upgrade -y", "The update"),
+            ("sudo apt install ./krita_5.2_amd64.deb", "Installing krita"),
+            ("cp -r ~/Pictures/spring /media/stick/", "Copying spring"),
+            (
+                "wget https://example.org/maps/alps.zip",
+                "Downloading alps.zip",
+            ),
+            ("tar -xf backup.tar.gz", "Unpacking backup.tar.gz"),
+        ] {
+            assert_eq!(goal(command).as_deref(), Some(expected), "{command}");
+        }
+        assert_eq!(goal("grep x y"), None);
+    }
+
+    #[test]
+    fn enough_of_that_in_many_words() {
+        for text in [
+            "don't bother me with this again",
+            "stop telling me about it",
+            "i don't care about that",
+            "no need to remind me of this",
+            "never mention that again",
+            "quit nagging me about this",
+            "ignore it",
+            "I'd rather not hear about these anymore",
+            "enough with these warnings",
+        ] {
+            assert_eq!(understand(text), Some(Wish::Quiet), "{text}");
+        }
+        for text in [
+            "you can tell me about that again",
+            "please mention it again",
+        ] {
+            assert_eq!(understand(text), Some(Wish::Again), "{text}");
+        }
+        for text in [
+            "open files",
+            "what is that",
+            "make it bigger",
+            "do that again",
+            "no",
+        ] {
+            assert_eq!(understand(text), None, "{text}");
+        }
+    }
+}

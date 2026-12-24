@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::facts::{self, Fact, Statement, Tense};
 use super::manner;
+use super::speaking_up::Topic;
 use crate::core::memory::MemoryCache;
 
 const KEY: &str = "assistant.learned";
@@ -32,6 +33,8 @@ pub enum Lesson {
         said: String,
         meant: String,
     },
+    /// Something I don't bring up by myself any more.
+    Hush(Topic),
     /// Anything else, in the user's words: "my sister's name is Ana".
     Note(String),
 }
@@ -97,6 +100,7 @@ impl Lesson {
             Lesson::Wants { said, meant } => {
                 format!("When you say \"{said}\", you want \"{meant}\".")
             }
+            Lesson::Hush(topic) => format!("You don't want to hear about {}.", topic.in_words()),
             Lesson::Note(text) => match self.statement() {
                 Some(s) if s.fact.kind.is_empty() => sentence(&to_second_person(text)),
                 Some(s) => s.fact.in_words(s.tense).map_or_else(
@@ -136,6 +140,7 @@ impl Lesson {
             (Lesson::CallMe(_), Lesson::CallMe(_)) | (Lesson::Brief(_), Lesson::Brief(_)) => true,
             (Lesson::Means { word: a, .. }, Lesson::Means { word: b, .. }) => a == b,
             (Lesson::Wants { said: a, .. }, Lesson::Wants { said: b, .. }) => key(a) == key(b),
+            (Lesson::Hush(a), Lesson::Hush(b)) => a == b,
             (Lesson::Note(a), Lesson::Note(b)) => {
                 let subjects = (Self::subject(a), Self::subject(b));
                 a.eq_ignore_ascii_case(b) || matches!(subjects, (Some(a), Some(b)) if a == b)
@@ -703,6 +708,20 @@ impl Learned {
             }
         }
         all
+    }
+
+    /// What I keep quiet about, the newest last.
+    pub fn hushed(&self) -> impl Iterator<Item = &Topic> {
+        self.lessons().filter_map(|lesson| match lesson {
+            Lesson::Hush(topic) => Some(topic),
+            _ => None,
+        })
+    }
+
+    pub fn unhush(&mut self, topic: &Topic, memory: &MemoryCache) -> Result<(), String> {
+        self.kept
+            .retain(|k| !matches!(&k.lesson, Lesson::Hush(quiet) if quiet == topic));
+        self.save(memory)
     }
 
     /// Their ways of saying things that I picked up.
