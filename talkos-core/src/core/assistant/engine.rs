@@ -870,6 +870,12 @@ impl Assistant {
         if let Some(reply) = self.settings_page_for(text) {
             return reply;
         }
+        if self.goes_on_talking(text) {
+            let talk = self.chat(session, text, progress);
+            if talk.ok {
+                return talk;
+            }
+        }
         progress(Progress::Doing("Looking further".into()));
         let further = self.work_on(session, Job::after_a_miss(text, &reply.text), progress);
         // Its own miss says it better than a job that got nowhere.
@@ -878,6 +884,17 @@ impl Assistant {
         } else {
             reply
         }
+    }
+
+    /// "Where do I find the main valve?" in the middle of a talk about a tap is
+    /// part of that talk, and not about a file. The model still says when it
+    /// would have to look here.
+    fn goes_on_talking(&self, text: &str) -> bool {
+        let mut said = self.turns.iter().rev().filter(|t| t.role == "user");
+        let was_talk = said.nth(1).is_some_and(|before| before.sent.is_some());
+        let low = text.to_lowercase();
+        let theirs = low.split_whitespace().any(|w| ["my", "our"].contains(&w));
+        was_talk && ends_open(text) && !theirs && !is_about_the_computer(text)
     }
 
     pub(super) fn first_answer(
@@ -5444,6 +5461,18 @@ fn asks_about_their_life(text: &str) -> bool {
         && words.iter().any(|w| theirs.contains(w))
         && !low.starts_with("how do i ")
         && !is_about_the_computer(text)
+}
+
+/// It asks something, with or without the mark for it.
+fn ends_open(text: &str) -> bool {
+    let low = text.trim().to_lowercase();
+    let first = low.split_whitespace().next().unwrap_or_default();
+    low.ends_with('?')
+        || [
+            "who", "what", "when", "where", "which", "why", "how", "is", "are", "do", "does",
+            "can", "should", "where's", "what's",
+        ]
+        .contains(&first)
 }
 
 fn is_about_the_computer(text: &str) -> bool {

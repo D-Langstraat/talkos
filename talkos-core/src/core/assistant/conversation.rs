@@ -6,6 +6,7 @@ use super::engine::{tokens, Assistant, Turn};
 use super::reply::Reply;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::chat_name::{self, NamedBy};
+use crate::core::exec::runner::stopping;
 use crate::core::memory::ConversationMessage;
 use crate::core::semantic_search::{database, meaning};
 use crate::core::settings::AiMode;
@@ -114,7 +115,8 @@ impl Assistant {
             }
         }
         self.index_own_code();
-        self.embed_some() || self.sum_up_long_chat() || self.name_a_chat() || self.sum_up_old_chat()
+        // A name takes a moment and is seen at once. The rest can take a while.
+        self.name_a_chat() || self.embed_some() || self.sum_up_long_chat() || self.sum_up_old_chat()
     }
 
     fn embed_some(&mut self) -> bool {
@@ -162,6 +164,9 @@ impl Assistant {
                 .filter_map(|m| chat_name::guess(&m.message))
                 .collect();
             let Some(name) = self.name_for(&said) else {
+                if stopping() {
+                    self.no_name_for.remove(&chat.id);
+                }
                 return true;
             };
             let kept = self.parts.memory.name_chat(chat.id, &name, NamedBy::Model);

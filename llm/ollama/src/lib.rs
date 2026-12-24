@@ -6,7 +6,6 @@
 //! otherwise.
 
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -31,6 +30,8 @@ pub struct OllamaClient {
     default_temperature: f32,
     default_context_tokens: Option<u32>,
     http: Client,
+    /// The longest wait for the next piece of an answer.
+    patience: Duration,
     ready: Mutex<Ready>,
 }
 
@@ -89,6 +90,7 @@ impl OllamaClient {
             default_temperature,
             default_context_tokens: None,
             http,
+            patience: timeout.unwrap_or(Duration::from_secs(24 * 60 * 60)),
             ready: Mutex::default(),
         }
     }
@@ -198,8 +200,7 @@ impl OllamaClient {
         }
         // Without it the question just takes longer.
         if self
-            .post("/api/generate", &only)
-            .and_then(|r| r.text().map_err(|e| LlmError::Transport(e.to_string())))
+            .lines("/api/generate", &only, &mut |_| Ok(true))
             .is_ok()
         {
             ready.beginnings.insert(known);
@@ -214,6 +215,71 @@ impl OllamaClient {
             .send()
             .map(|_| ())
             .map_err(connection_error)
+    }
+
+    /// Ask for an answer and hand on each line of it, until `each` says that it
+    /// was the last. When someone stops it, the line is cut there and then,
+    /// and Ollama turns to the next question instead of finishing this one.
+    fn lines(
+        &self,
+        path: &str,
+        body: &Value,
+        each: &mut dyn FnMut(&str) -> Result<bool, LlmError>,
+    ) -> Result<(), LlmError> {
+        let failed = |e: String| LlmError::Transport(e);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| failed(e.to_string()))?;
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(3))
+            .no_proxy()
+            .build()
+            .map_err(|e| failed(e.to_string()))?;
+        let request = http.post(format!("{}{path}", self.endpoint)).json(body);
+        let too_long = || LlmError::Timeout("no answer in time".into());
+        let answer = async {
+            let sent = tokio::time::timeout(self.patience, request.send()).await;
+            let mut response = sent.map_err(|_| too_long())?.map_err(connection_error)?;
+            let status = response.status();
+            if !status.is_success() {
+                return Err(refused(status, &response.text().await.unwrap_or_default()));
+            }
+            let mut rest: Vec<u8> = Vec::new();
+            loop {
+                let next = tokio::time::timeout(self.patience, response.chunk()).await;
+                let piece = next
+                    .map_err(|_| too_long())?
+                    .map_err(|e| LlmError::Transport(format!("answer cut off: {e}")))?;
+                let ended = piece.is_none();
+                rest.extend(piece.iter().flatten());
+                if ended {
+                    rest.push(b'\n');
+                }
+                while let Some(end) = rest.iter().position(|b| *b == b'\n') {
+                    let line: Vec<u8> = rest.drain(..=end).collect();
+                    let line = String::from_utf8_lossy(&line);
+                    if !line.trim().is_empty() && each(line.trim())? {
+                        return Ok(());
+                    }
+                }
+                if ended {
+                    return Ok(());
+                }
+            }
+        };
+        let stopped = async {
+            while !stopping() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        runtime.block_on(async {
+            tokio::select! {
+                biased;
+                () = stopped => Err(failed("stopped".into())),
+                answer = answer => answer,
+            }
+        })
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<Response, LlmError> {
@@ -310,23 +376,17 @@ impl LlmClient for OllamaClient {
             .unwrap_or_else(|e| e.into_inner())
             .used
             .insert(self.model_for(&request).to_string());
-        let response = match self.written_out(&request)? {
+        let (path, body) = match self.written_out(&request)? {
             Some((beginning, body)) => {
                 self.read_ahead(&beginning, &body);
-                self.post("/api/generate", &body)?
+                ("/api/generate", body)
             }
-            None => self.post("/api/chat", &self.chat_body(&request)?)?,
+            None => ("/api/chat", self.chat_body(&request)?),
         };
         let mut text = String::new();
-        for line in BufReader::new(response).lines() {
-            let line = line.map_err(|e| LlmError::Transport(format!("answer cut off: {e}")))?;
-            if stopping() {
-                return Err(LlmError::Transport("stopped".into()));
-            }
-            if line.trim().is_empty() {
-                continue;
-            }
-            let piece: Piece = serde_json::from_str(&line)
+        let mut end = None;
+        self.lines(path, &body, &mut |line| {
+            let piece: Piece = serde_json::from_str(line)
                 .map_err(|e| LlmError::Protocol(format!("unreadable answer from Ollama: {e}")))?;
             if let Some(error) = piece.error {
                 return Err(LlmError::Model(error));
@@ -336,23 +396,34 @@ impl LlmClient for OllamaClient {
                 on_text(&part);
                 text.push_str(&part);
             }
-            if piece.done {
-                let ms = |ns: Option<u64>| ns.map(|ns| ns / 1_000_000);
-                return Ok(LlmResponse {
-                    model_used: piece
-                        .model
-                        .unwrap_or_else(|| self.model_for(&request).to_string()),
-                    request_id: request.request_id,
-                    conversation_id: request.conversation_id,
-                    text,
-                    total_duration_ms: ms(piece.total_duration),
-                    load_duration_ms: ms(piece.load_duration),
-                    eval_duration_ms: ms(piece.eval_duration),
-                    eval_count: piece.eval_count,
-                });
+            let done = piece.done;
+            if done {
+                end = Some((
+                    piece.model,
+                    [
+                        piece.total_duration,
+                        piece.load_duration,
+                        piece.eval_duration,
+                    ],
+                    piece.eval_count,
+                ));
             }
-        }
-        Err(LlmError::Protocol("the answer ended early".to_string()))
+            Ok(done)
+        })?;
+        let Some((model, times, eval_count)) = end else {
+            return Err(LlmError::Protocol("the answer ended early".to_string()));
+        };
+        let [total, load, eval] = times.map(|ns| ns.map(|ns| ns / 1_000_000));
+        Ok(LlmResponse {
+            model_used: model.unwrap_or_else(|| self.model_for(&request).to_string()),
+            request_id: request.request_id,
+            conversation_id: request.conversation_id,
+            text,
+            total_duration_ms: total,
+            load_duration_ms: load,
+            eval_duration_ms: eval,
+            eval_count,
+        })
     }
 }
 
@@ -449,21 +520,25 @@ fn check_status(response: Response) -> Result<Response, LlmError> {
     if status.is_success() {
         return Ok(response);
     }
-    let body = response.text().unwrap_or_default();
-    let detail = serde_json::from_str::<Value>(&body)
+    Err(refused(status, &response.text().unwrap_or_default()))
+}
+
+fn refused(status: reqwest::StatusCode, body: &str) -> LlmError {
+    let detail = serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|v| v["error"].as_str().map(str::to_string))
-        .unwrap_or(body);
-    Err(if status.is_client_error() {
+        .unwrap_or_else(|| body.to_string());
+    if status.is_client_error() {
         LlmError::Model(detail)
     } else {
         LlmError::Transport(format!("Ollama answered {status}: {detail}"))
-    })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use talkos_core::core::exec::runner;
     use talkos_core::testing::FakeServer;
 
     fn client(server: &FakeServer) -> OllamaClient {
@@ -473,6 +548,28 @@ mod tests {
             context_tokens: 2048,
             ..LocalSettings::small()
         })
+    }
+
+    #[test]
+    fn a_stop_hangs_up_while_the_model_still_reads() {
+        // Takes the question and says nothing.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = OllamaClient::from_settings(&LocalSettings {
+            endpoint: format!("http://{}", silent.local_addr().unwrap()),
+            model: "tiny".into(),
+            ..LocalSettings::small()
+        });
+        let started = Instant::now();
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            runner::someone_came();
+        });
+        let request = LlmRequest {
+            messages: Some(vec![LlmChatMessage::new("user", "hi")]),
+            ..LlmRequest::default()
+        };
+        let answer = runner::quietly(|| client.stream(request, &mut |_| {}));
+        assert!(answer.is_err() && started.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

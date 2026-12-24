@@ -61,6 +61,7 @@ impl Shared {
     fn touch(&self) {
         let now = self.started.elapsed().as_millis() as u64;
         self.last_request.store(now, Ordering::Relaxed);
+        runner::someone_came();
     }
 
     /// Read the names of apps and files again, unless that was just done.
@@ -150,14 +151,14 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
 fn quiet_work(shared: &Shared) {
     // Once soon after start, so the indexes are ready for the first question.
     std::thread::sleep(Duration::from_secs(5));
-    let mut more = shared.assistant().quiet_work();
+    let mut more = runner::quietly(|| shared.assistant().quiet_work());
     loop {
         let pause = if more { 2 } else { 30 };
         std::thread::sleep(Duration::from_secs(pause));
         if shared.quiet_for() < QUIET_AFTER {
             more = true;
         } else if more {
-            more = shared.assistant().quiet_work();
+            more = runner::quietly(|| shared.assistant().quiet_work());
         }
     }
 }

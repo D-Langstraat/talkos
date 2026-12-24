@@ -335,7 +335,9 @@ impl Assistant {
             .iter()
             .map(|goes| format!("- {}: {}", human_size(goes.bytes), goes.what))
             .collect();
-        let commands: Vec<String> = all.iter().map(|goes| goes.command.clone()).collect();
+        let mut commands: Vec<String> = all.iter().map(|goes| goes.command.clone()).collect();
+        // A wrong password stops the rest, so what needs none goes first.
+        commands.sort_by_key(|command| command.starts_with("sudo "));
         let plan = Plan::new(format!("Free {}", human_size(bytes)), commands.clone());
         let promise = match keep {
             Some(days) => format!(

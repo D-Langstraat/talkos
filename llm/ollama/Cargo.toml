@@ -35,6 +35,9 @@ talkos-core = { path = "../../talkos-core" }
 # The "blocking" feature lets us use a simple synchronous API for now.
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 
+# Lets a stopped question hang up at once, also while the model still reads.
+tokio = { version = "1", features = ["rt", "time", "net", "macros"] }
+
 # Serialization and deserialization for JSON payloads exchanged with Ollama.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

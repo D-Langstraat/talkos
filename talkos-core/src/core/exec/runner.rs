@@ -59,11 +59,31 @@ pub fn stop() {
 }
 
 pub fn stopping() -> bool {
+    if QUIETLY.get() {
+        return SOMEONE_CAME.load(Ordering::Relaxed);
+    }
     !ON_MY_OWN.get() && STOP.load(Ordering::Relaxed)
+}
+
+static SOMEONE_CAME: AtomicBool = AtomicBool::new(false);
+
+/// Work for a moment when nobody waits. It ends as soon as somebody does.
+pub fn quietly<T>(work: impl FnOnce() -> T) -> T {
+    SOMEONE_CAME.store(false, Ordering::Relaxed);
+    QUIETLY.set(true);
+    let done = work();
+    QUIETLY.set(false);
+    done
+}
+
+/// Somebody is here, so quiet work gives way.
+pub fn someone_came() {
+    SOMEONE_CAME.store(true, Ordering::Relaxed);
 }
 
 thread_local! {
     static ON_MY_OWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static QUIETLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static UNSHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 

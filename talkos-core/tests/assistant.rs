@@ -877,6 +877,18 @@ fn how_private_it_is_set_is_read_and_each_thing_can_be_closed() {
 }
 
 #[test]
+fn a_question_in_the_middle_of_a_talk_is_part_of_it() {
+    let mut s = setup(&["Turn the water off first.", "Usually under the sink."]);
+    s.say("how do people fix a dripping tap");
+    let reply = s.say("where can i find the main valve");
+    assert_eq!(reply.text, "Usually under the sink.");
+    // What is theirs is still looked for here.
+    s.write("Documents/lease.odt", "x");
+    let reply = s.say("where is my lease");
+    assert!(reply.text.contains("Documents"), "{reply:?}");
+}
+
+#[test]
 fn chats_are_named_after_what_they_were_about() {
     let mut s = setup(&[
         "A lawn needs sun.",

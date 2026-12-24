@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::gate::{CloudModel, Gate, Personal, Refused};
 use crate::core::ai_router::{LlmChatMessage, LlmClient, LlmError, LlmRequest};
+use crate::core::exec::runner::stopping;
 use crate::core::settings::{AiMode, LocalSettings, Settings};
 
 /// Who produced an answer.
@@ -374,6 +375,9 @@ impl Brain {
             true => Err(LlmError::Timeout("no sign of life".into())),
             false => local.stream(request.clone(), on_text),
         };
+        if stopping() {
+            return Err("I stopped there.".to_string());
+        }
         let trouble = match &answer {
             Err(LlmError::Transport(_)) => Some(Trouble::Gone),
             Err(LlmError::Timeout(_)) => Some(Trouble::Stuck),
