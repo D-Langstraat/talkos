@@ -94,8 +94,8 @@ impl Open {
     }
 
     pub fn view<'a>(&'a self, private: bool, date: String, width: f32) -> Element<'a, Message> {
-        let chip = |label: &'a str, say: &'a str| {
-            button(text(label).size(14))
+        let chip = |label: &str, say: &'a str| {
+            button(text(look::word(label)).size(14))
                 .padding(Padding::from([6, 14]))
                 .on_press(Message::FromMenu(say.to_string()))
                 .style(|_, status| super::choice_style(false, status))
@@ -105,7 +105,7 @@ impl Open {
             false => chip("Private chat", "private chat"),
         };
         let about = quiet(
-            "What do you know about me?",
+            look::word("What do you know about me?"),
             Message::FromMenu("what do you know about me".to_string()),
         );
         let top = row![
@@ -196,7 +196,7 @@ impl Open {
     }
 
     fn section<'a>(&'a self, section: &'a Section, first: usize) -> Element<'a, Message> {
-        let title = text(&section.title).size(12).color(look::accent());
+        let title = text(look::word(&section.title)).size(12).color(look::accent());
         let mut all = column![title].spacing(10);
         for (i, setting) in section.rows.iter().enumerate() {
             let number = first + i;
@@ -207,7 +207,7 @@ impl Open {
     }
 
     fn setting<'a>(&'a self, setting: &'a Setting, at: Option<usize>) -> Element<'a, Message> {
-        let label = text(&setting.label).size(14).width(Fill);
+        let label = text(look::word(&setting.label)).size(14).width(Fill);
         let control: Element<'a, Message> = match setting.kind {
             Kind::Switch => switch(setting, at.is_some()),
             Kind::Pick => pick(setting, at),

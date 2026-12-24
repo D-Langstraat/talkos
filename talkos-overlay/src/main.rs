@@ -1347,10 +1347,13 @@ impl App {
         let strip = row![hold(), self.time(), hold()]
             .height(28)
             .align_y(iced::Center);
-        let usual = match self.status.private {
-            true => "Say what you want. Nothing is written down.",
-            false => "Say what you want",
-        };
+        let mut usual = look::word("Say what you want");
+        if self.status.private {
+            // That part is a promise, so it stays.
+            let ends = usual.is_empty() || usual.ends_with(['.', '!', '?']);
+            usual += if ends { "" } else { "." };
+            usual = format!("{usual} Nothing is written down.").trim().into();
+        }
         let asks = self.question.as_ref().map(|(question, _)| match question {
             q if q.hidden => q.text.trim_end_matches(':'),
             q if !q.choices.is_empty() => "Yes or no?",
@@ -1361,7 +1364,7 @@ impl App {
             Some((question, _)) => question.hidden,
             None => self.after_a_secret || self.is_secret(&self.input),
         };
-        let field = text_input(asks.unwrap_or(usual), &self.input)
+        let field = text_input(asks.unwrap_or(&usual), &self.input)
             .secure(secure)
             .font(look::font())
             .id(INPUT)
@@ -1893,7 +1896,7 @@ impl App {
             true => look::private(),
             false => look::accent(),
         };
-        text("Paco").size(13).color(color).into()
+        text(look::word("Paco")).size(13).color(color).into()
     }
 
     /// The small things about an exchange show up under the mouse.
@@ -1932,7 +1935,7 @@ impl App {
         if self.copied == Some(piece) {
             return text("copied").size(12).color(look::accent()).into();
         }
-        quiet("copy", Message::Copy(piece))
+        quiet(look::word("copy"), Message::Copy(piece))
     }
 
     fn piece<'a>(&self, text: &'a str, piece: Piece) -> Words<'a> {
@@ -2029,7 +2032,10 @@ fn menu_item(label: &str, message: Message) -> Element<'_, Message> {
 }
 
 /// A word to press that stays in the background.
-fn quiet(label: &str, message: Message) -> Element<'_, Message> {
+fn quiet<'a>(
+    label: impl iced::widget::text::IntoFragment<'a>,
+    message: Message,
+) -> Element<'a, Message> {
     button(text(label).size(12))
         .padding(0)
         .on_press(message)

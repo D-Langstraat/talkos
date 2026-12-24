@@ -54,6 +54,7 @@ mod place;
 pub mod playing;
 mod private_chat;
 pub mod recipes;
+mod relabel;
 mod removing;
 pub mod reply;
 pub mod room;

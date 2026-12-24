@@ -56,6 +56,7 @@ use super::place;
 use super::playing;
 use super::private_chat::{self, Later};
 use super::recipes;
+use super::relabel;
 use super::removing;
 use super::reply::{Choice, Progress, Reply};
 use super::running;
@@ -113,6 +114,7 @@ use crate::core::semantic_search::{chat_indexer, SemanticSearchService};
 use crate::core::settings::{AiMode, CloudSettings, Keep, Settings, Showing, Typos, VoiceSettings};
 use crate::core::stores::{self, Part};
 use crate::core::text::shorten;
+use crate::core::theme::Theme;
 use crate::core::undo::{Change, Done, Hand, Place, PutBack, Set, UndoLog};
 use crate::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
 
@@ -608,6 +610,10 @@ impl Assistant {
         }
         if let Some(unfinished) = self.something_unfinished() {
             return format!("{hey}{unfinished}");
+        }
+        let own = Theme::load();
+        if own.words.contains_key("greeting") {
+            return own.word("greeting").to_string();
         }
         let temper = self.parts.memory.load_character_settings();
         if temper.is_ok_and(|temper| temper::is_plain(&temper)) {
@@ -1324,6 +1330,10 @@ impl Assistant {
         if let Some(picked) = pick(text, &session.choices) {
             session.choices.clear();
             return self.answer(session, &picked, progress);
+        }
+        if let Some(wish) = relabel::understand(text, &Theme::load(), &self.on_the_screen(session))
+        {
+            return self.relabel(wish);
         }
         if let Some(parts) = open_parts::read(text, &(self.parts.apps)()) {
             if let Some(reply) = self.open_in_parts(&parts) {

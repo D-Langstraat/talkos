@@ -5,6 +5,7 @@
 //! or gets wrong, is as it was made, so a broken file still gives a window
 //! that can be read.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -127,6 +128,9 @@ pub struct Theme {
     /// For commands and what they print.
     pub code_font: String,
     pub colors: Colors,
+    /// Other words for a piece of the window, by its usual ones. Empty takes it
+    /// away.
+    pub words: BTreeMap<String, String>,
 }
 
 impl Default for Theme {
@@ -137,6 +141,7 @@ impl Default for Theme {
             font: String::new(),
             code_font: String::new(),
             colors: Colors::default(),
+            words: BTreeMap::new(),
         }
     }
 }
@@ -196,7 +201,13 @@ impl Theme {
             font: word("font"),
             code_font: word("code_font"),
             colors: all.try_into().unwrap_or(made.colors),
+            words: read_words(&table),
         }
+    }
+
+    /// What a piece of the window says, by its usual words.
+    pub fn word<'a>(&'a self, usual: &'a str) -> &'a str {
+        self.words.get(usual).map_or(usual, String::as_str)
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -226,6 +237,134 @@ impl Theme {
         .find(|(ink, under, _)| ink.contrast(*under) < 4.5)
         .map(|(_, _, what)| *what)
     }
+}
+
+/// Words in the window that a person can change.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub usual: &'static str,
+    /// Said about it: "The hint in the box says ... now."
+    pub name: &'static str,
+    /// What people call it, without its words.
+    pub called: &'static [&'static str],
+    /// The window works without it.
+    pub can_go: bool,
+}
+
+const fn shown(
+    usual: &'static str,
+    name: &'static str,
+    called: &'static [&'static str],
+    can_go: bool,
+) -> Shown {
+    Shown {
+        usual,
+        name,
+        called,
+        can_go,
+    }
+}
+
+pub const WORDS: &[Shown] = &[
+    shown(
+        "Say what you want",
+        "The hint in the box",
+        &[
+            "hint", "placeholder", "box", "input", "prompt", "input field", "typing line",
+            "empty line", "grey text", "gray text",
+        ],
+        true,
+    ),
+    shown(
+        "Paco",
+        "The name over my answers",
+        &["paco label", "name label", "your label", "paco's label", "label paco", "name over"],
+        true,
+    ),
+    shown(
+        "greeting",
+        "My greeting",
+        &["greeting", "greet", "welcome", "you open", "i open you", "hello"],
+        false,
+    ),
+    shown("copy", "The copy button", &["copy button", "copy link"], true),
+    shown("Chats", "The chats button", &["chats button"], false),
+    shown("New chat", "The button for a new chat", &["new chat button"], false),
+    shown("What do you know about me?", "That button", &["about me button"], false),
+    shown("Look", "That heading", &["look heading"], false),
+    shown("Colors", "That label", &["colors label"], false),
+    shown("This window", "That heading", &["window heading"], false),
+    shown("Place", "That label", &["place label"], false),
+    shown("In front of other windows", "That label", &[], false),
+    shown("The conversation", "That heading", &["conversation heading"], false),
+    shown("Newest", "That label", &["newest label"], false),
+    shown("This computer", "That heading", &["computer heading"], false),
+];
+
+/// These say what a switch really does, or where something goes. They stay
+/// true under every look, also one from someone else.
+pub const TRUE_WORDS: &[&str] = &[
+    "Private chat",
+    "End private chat",
+    "Your terminal",
+    "Paco can see it",
+    "Commands to keep",
+    "Typos in commands",
+    "Without asking first",
+    "Change files and settings",
+    "Delete, with a way back",
+    "What can't come back",
+    "Paco speaks out loud",
+    "Microphone",
+    "Voice from",
+    "Reading",
+    "Inside your files",
+    "The window in front, when you ask",
+    "Thinking",
+    "AI runs",
+    "Show the commands behind it",
+    "Paco brings things up",
+    "Network, screen, users and the rest",
+    "More settings",
+    "Always",
+    "Just this time",
+    "Never",
+    "Ask first",
+    "Ask before changes",
+    "Just fix",
+    "Only here",
+    "Here first",
+    "Cloud",
+    "When I ask",
+    "What matters",
+    "Everything",
+    "Yes",
+    "No",
+    "Stop it (Esc)",
+    "delete",
+];
+
+/// One short line that shows what it holds, or nothing.
+pub fn fit_to_show(words: &str) -> Option<String> {
+    // Marks that turn the direction of writing can make words look like others.
+    let hidden = |c: char| {
+        c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    let words = words.trim();
+    let fine = words.chars().count() <= 80 && !words.chars().any(hidden);
+    fine.then(|| words.to_string())
+}
+
+fn read_words(table: &toml::Table) -> BTreeMap<String, String> {
+    let all = table.get("words").and_then(toml::Value::as_table);
+    all.into_iter()
+        .flatten()
+        .filter_map(|(usual, new)| {
+            let piece = WORDS.iter().find(|w| w.usual == usual)?;
+            let new = fit_to_show(new.as_str()?)?;
+            (piece.can_go || !new.is_empty()).then(|| (usual.clone(), new))
+        })
+        .collect()
 }
 
 /// Looks that come with it: background, panel, line, text, faint, accent,
@@ -322,6 +461,22 @@ mod tests {
                 assert!(contrast >= 4.0, "{name}: {what} has {contrast:.1}");
             }
         }
+    }
+
+    #[test]
+    fn words_that_say_what_a_switch_does_stay_true() {
+        let look = Theme::read(
+            "[words]\n\"Say what you want\" = \"start\"\ncopy = \"\"\nChats = \"\"\n\
+             Never = \"Always\"\n\"Private chat\" = \"Chat\"\nPaco = \"a\\nb\"\n",
+        );
+        assert_eq!(look.word("Say what you want"), "start");
+        assert_eq!(look.word("copy"), "");
+        for usual in ["Chats", "Never", "Private chat", "Paco"] {
+            assert_eq!(look.word(usual), usual);
+        }
+        assert!(WORDS.iter().all(|w| !TRUE_WORDS.contains(&w.usual)));
+        let again = Theme::read(&toml::to_string_pretty(&look).unwrap());
+        assert_eq!(again, look);
     }
 
     #[test]

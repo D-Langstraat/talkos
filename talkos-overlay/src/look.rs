@@ -50,6 +50,12 @@ pub fn text<'a>(words: impl iced::widget::text::IntoFragment<'a>) -> iced::widge
     iced::widget::text(words).font(font())
 }
 
+/// What a piece of the window says, in the words of the person when they chose
+/// others.
+pub fn word(usual: &str) -> String {
+    with(|look| look.word(usual).to_string())
+}
+
 /// As it was made, for when nothing can be read any more.
 pub fn as_made() {
     if let Err(e) = Theme::default().save() {
