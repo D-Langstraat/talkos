@@ -6,6 +6,7 @@ Made from the code by a test. TalkOS changes these by itself, and "undo" puts th
 | --- | --- |
 | accent color | set accent color to blue |
 | animations | turn animations on |
+| app icon size | make the app icons bigger |
 | apps button in the dock | turn apps button in the dock on |
 | automatic brightness | turn automatic brightness on |
 | automatic screen lock | turn automatic screen lock on |
@@ -17,6 +18,7 @@ Made from the code by a test. TalkOS changes these by itself, and "undo" puts th
 | corner clock | turn corner clock on |
 | cursor blinking | turn cursor blinking on |
 | dark or light style | make everything dark |
+| desktop icon size | make the desktop icons bigger |
 | do not disturb | turn do not disturb on |
 | dock | set dock to left |
 | dock hiding | turn dock hiding on |

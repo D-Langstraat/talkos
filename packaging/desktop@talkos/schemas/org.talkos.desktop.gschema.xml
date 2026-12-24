@@ -64,6 +64,11 @@
       <default>true</default>
       <summary>Start without the overview, on a GNOME that has no such setting of its own</summary>
     </key>
+    <key name="apps-icon-size" type="i">
+      <range min="32" max="256"/>
+      <default>96</default>
+      <summary>How big the icons in the list of apps are. 96 leaves it to the desktop</summary>
+    </key>
     <key name="icons-hidden" type="b">
       <default>false</default>
       <summary>TalkOS switched Ubuntu's desktop icons off, on request</summary>

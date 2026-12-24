@@ -13,10 +13,12 @@ import GnomeDesktop from 'gi://GnomeDesktop';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
+import Pango from 'gi://Pango';
 import St from 'gi://St';
 
-import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 const SIGTERM = 15;
 const PROGRAM = '/usr/bin/talkos-overlay';
@@ -51,6 +53,14 @@ const INTERFACE = `
       <arg type="s" name="which" direction="in"/>
       <arg type="u" name="now" direction="out"/>
     </method>
+    <method name="Spot">
+      <arg type="s" name="key" direction="in"/>
+      <arg type="s" name="where" direction="in"/>
+      <arg type="i" name="x" direction="out"/>
+      <arg type="i" name="y" direction="out"/>
+      <arg type="s" name="there" direction="out"/>
+      <arg type="b" name="seen" direction="out"/>
+    </method>
     <method name="Scale">
       <arg type="s" name="key" direction="in"/>
       <arg type="s" name="wish" direction="in"/>
@@ -62,6 +72,11 @@ const INTERFACE = `
 
 // Ubuntu's dock, which has no other way to be found.
 const DOCK_NAME = 'dashtodockContainer';
+// The list of apps chooses its own size of icons until it's told one.
+const USUAL_ICONS = 96;
+const NAME_LINE = 20;
+// What an icon on Ubuntu's desktop takes, with its name under it.
+const ICON = {width: 120, height: 106, gap: 2};
 const DOCK_SCHEMA = 'org.gnome.shell.extensions.dash-to-dock';
 
 // Dropped this near to a side, by share of the screen, a window belongs to it.
@@ -69,6 +84,9 @@ const CLOSE = 0.02;
 // The smallest TalkOS window there is, which is one line to type in, and how
 // far a slim one opens to show an answer.
 const LEAST_WIDE = 480;
+// Between our window and the menu beside or above it.
+const GAP = 8;
+const ENOUGH = 420;
 const LEAST_HIGH = 56;
 const OPEN_SHARE = 0.6;
 
@@ -97,9 +115,14 @@ export default class TalkosDesktop extends Extension {
         this._screen();
         this._offerWindows();
         this._placeOurs();
+        this._dockMenu();
+        this._appIcons();
     }
 
     disable() {
+        this._appIcons(USUAL_ICONS);
+        this._injected?.clear();
+        this._injected = null;
         this._settings.disconnectObject(this);
         global.display.disconnectObject(this);
         Main.overview.disconnectObject(this);
@@ -211,6 +234,24 @@ export default class TalkosDesktop extends Extension {
             logError(e, 'TalkOS did not start');
             Main.overview.show();
         }
+    }
+
+    // The menu on our own icon in the dock. TalkOS belongs to the computer and
+    // is there once, so of "All Windows", "New Window", "Unpin" and "Quit"
+    // nothing is of use. What is left is "Restart". The dock builds its menu
+    // new each time, right before it opens, and any other menu, or one that is
+    // built in another way, stays as it is.
+    _dockMenu() {
+        this._injected = new InjectionManager();
+        this._injected.overrideMethod(PopupMenu.PopupMenu.prototype, 'open', original =>
+            function (...args) {
+                try {
+                    onlyRestart(this);
+                } catch (e) {
+                    logError(e, 'the menu of TalkOS in the dock stays as it was');
+                }
+                return original.apply(this, args);
+            });
     }
 
     // -- the screen -------------------------------------------------------
@@ -599,6 +640,16 @@ export default class TalkosDesktop extends Extension {
         global.display.connectObject('window-created', (_, window) => {
             const actor = window.get_compositor_private();
             actor?.connectObject('first-frame', () => {
+                const follow = () => {
+                    const menu = global.display.list_all_windows().find(isMenu);
+                    if (menu)
+                        this._placeMenu(menu);
+                };
+                if (isMenu(window) || isOurs(window)) {
+                    window.connectObject(
+                        'size-changed', follow, 'position-changed', follow, this);
+                    follow();
+                }
                 if (!isOurs(window))
                     return;
                 // A new window has no answer to show yet.
@@ -639,6 +690,51 @@ export default class TalkosDesktop extends Extension {
         window.change_workspace(global.workspace_manager.get_active_workspace());
         Main.activateWindow(window);
         return true;
+    }
+
+    // The settings are a window of their own, right under the time and as big
+    // as what is in them, however slim our window is. They go to the side with
+    // room, and only a screen that is too small makes them smaller.
+    _placeMenu(menu) {
+        const window = this._ours();
+        if (!window)
+            return;
+        const area = window.get_work_area_current_monitor();
+        const ours = window.get_frame_rect();
+        const size = menu.get_frame_rect();
+        const width = Math.min(size.width, area.width);
+        let height = Math.min(size.height, area.height);
+        // Where the time is, which only the window itself knows.
+        const [across, down] = menu.get_title().split(' ').slice(-2).map(Number);
+        const below = ours.y + down;
+        const place = this._settings.get_string('window-place');
+        const beside = place === 'left' ? ours.x + ours.width + GAP
+            : place === 'right' ? ours.x - GAP - width : -1;
+        let x = ours.x + across - width / 2;
+        let y = below;
+        if (beside >= area.x && beside + width <= area.x + area.width) {
+            x = beside;
+            y = ours.y + GAP;
+        } else {
+            const under = area.y + area.height - below;
+            const above = ours.y - GAP - area.y;
+            const up = height > under && above > under;
+            // Less high, so that the time stays in sight, unless hardly
+            // anything of it would be left.
+            if (Math.max(under, above) >= ENOUGH)
+                height = Math.min(height, up ? above : under);
+            if (up)
+                y = ours.y - GAP - height;
+        }
+        const to = inside(area, {x: Math.round(x), y: Math.round(y), width, height});
+        if (window.above)
+            menu.make_above();
+        if (['x', 'y', 'width', 'height'].some(side => Math.abs(size[side] - to[side]) > 1))
+            menu.move_resize_frame(false, to.x, to.y, to.width, to.height);
+        if (!this._shown?.has(menu)) {
+            this._shown = new WeakSet([menu]);
+            Main.activateWindow(menu);
+        }
     }
 
     _ours() {
@@ -807,6 +903,114 @@ export default class TalkosDesktop extends Extension {
         return true;
     }
 
+    // The icons in the list of apps, in the size that was asked for. Smaller
+    // ones fit more on a page, and their names get a second line instead of
+    // being cut off.
+    _appIcons(always) {
+        const size = () => always ?? this._settings.get_int('apps-icon-size');
+        const grid = Main.overview._overview?._controls?._appDisplay?._grid;
+        const layout = grid?.layout_manager;
+        if (!layout)
+            return;
+        const dress = () => {
+            const own = size() !== USUAL_ICONS;
+            for (const item of grid.get_children()) {
+                const text = item.icon?.label?.clutter_text;
+                if (!text || !own && !item._talkosNames)
+                    continue;
+                item._talkosNames = own;
+                const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+                const side = Math.round(size() + 2.6 * NAME_LINE);
+                item.set_style(own ? `min-width: ${Math.max(side, 96) / scale}px; min-height: ${side / scale}px;` : null);
+                text.set({
+                    line_wrap: own,
+                    line_wrap_mode: own ? Pango.WrapMode.WORD_CHAR : Pango.WrapMode.NONE,
+                    ellipsize: Pango.EllipsizeMode.END,
+                });
+            }
+        };
+        const apply = () => {
+            const own = size() !== USUAL_ICONS;
+            dress();
+            layout.fixed_icon_size = own ? size() : -1;
+            // It only counts again when a page has another size.
+            layout._childrenMaxSize = -1;
+            layout.adaptToSize(layout._pageWidth, layout._pageHeight - 1);
+            layout.adaptToSize(layout._pageWidth, layout._pageHeight + 1);
+            grid.queue_relayout();
+        };
+        grid.disconnectObject(this);
+        if (always === undefined) {
+            this._settings.connectObject('changed::apps-icon-size', apply, this);
+            grid.connectObject('child-added', dress, this);
+        }
+        if (always === undefined ? size() !== USUAL_ICONS : grid.get_children().some(i => i._talkosNames))
+            apply();
+    }
+
+    // Room for an icon on the desktop: at a side or in a corner, like "right"
+    // or "bottom left", or anywhere. It has to be in sight, so it isn't under
+    // our own window or the dock when that can be helped. Says where it is, and
+    // whether it can be seen there.
+    Spot(key, where) {
+        this._check(key);
+        const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
+        const covered = [];
+        const window = this._ours();
+        if (window && !window.minimized) {
+            const {x, y, width, height} = window.get_frame_rect();
+            const place = this._settings.get_string('window-place');
+            // A slim one opens for every answer.
+            const most = Math.max(height, Math.round(area.height * OPEN_SHARE));
+            covered.push(place === 'top' ? {x, y, width, height: most}
+                : place === 'bottom' ? {x, y: y + height - most, width, height: most}
+                    : {x, y, width, height});
+        }
+        const dock = this._dockActor()?._slider ?? this._dockActor();
+        if (dock?.visible) {
+            const [x, y] = dock.get_transformed_position();
+            const [width, height] = dock.get_transformed_size();
+            // A dock along a side is an actor as long as that side, and only
+            // what is drawn of it covers anything.
+            if ([x, y, width, height].every(Number.isFinite) && width * height < area.width * area.height / 4)
+                covered.push({x, y, width, height});
+        }
+        const free = (x, y) => !covered.some(c => x < c.x + c.width && x + ICON.width > c.x &&
+            y < c.y + c.height && y + ICON.height > c.y);
+        const wish = where.split(' ');
+        const third = (at, size, names) => names[Math.min(2, Math.floor(3 * at / size))];
+        const spots = [];
+        const columns = Math.max(1, Math.floor(area.width / ICON.width));
+        const rows = Math.max(1, Math.floor(area.height / ICON.height));
+        for (let column = 0; column < columns; column++) {
+            for (let row = 0; row < rows; row++) {
+                const x = area.x + Math.round((column + 0.5) * area.width / columns);
+                const y = area.y + Math.round((row + 0.5) * area.height / rows);
+                const across = third(x - area.x, area.width, ['left', 'middle', 'right']);
+                const down = third(y - area.y, area.height, ['top', 'middle', 'bottom']);
+                const there = `${down} ${across}`;
+                if (['left', 'right'].some(w => wish.includes(w) && across !== w) ||
+                    ['top', 'bottom'].some(w => wish.includes(w) && down !== w) ||
+                    where === 'middle' && there !== 'middle middle')
+                    continue;
+                // From the edge that was named. On the right at the top is where
+                // an icon is least in the way.
+                const from = wish.includes('left') ? column : columns - 1 - column;
+                const off = wish.includes('bottom') ? rows - 1 - row : row;
+                const far = where === 'middle'
+                    ? Math.hypot(2 * column - columns + 1, 2 * row - rows + 1)
+                    : from * rows + off;
+                const seen = free(x - ICON.width / 2, y - ICON.height / 2);
+                spots.push({x, y, there, seen, far: seen ? far : far + 1e6});
+            }
+        }
+        const best = spots.sort((a, b) => a.far - b.far)[0];
+        if (!best)
+            return [area.x, area.y, 'top left', false];
+        return [best.x - ICON.width / 2 + ICON.gap, best.y - ICON.height / 2 + ICON.gap,
+            best.there, best.seen].map(it => typeof it === 'number' ? Math.round(it) : it);
+    }
+
     // "bigger", "smaller" or a percentage. The numbers that come back are how
     // big everything is now and how big it was.
     ScaleAsync([key, wish], invocation) {
@@ -844,6 +1048,19 @@ export default class TalkosDesktop extends Extension {
     }
 }
 
+function onlyRestart(menu) {
+    const app = menu.sourceActor?.app;
+    if (app?.get_id?.() !== 'talkos.desktop' || typeof menu._rebuildMenu !== 'function')
+        return;
+    const info = app.get_app_info();
+    if (!info?.list_actions().includes('restart'))
+        return;
+    menu.removeAll();
+    menu.addAction(info.get_action_name('restart'), () => {
+        info.launch_action('restart', global.create_app_launch_context(0, -1));
+    });
+}
+
 function inside(area, {x, y, width, height}) {
     const w = Math.min(width, area.width);
     const h = Math.min(height, area.height);
@@ -860,7 +1077,12 @@ function shareOf(size, whole) {
 }
 
 function isOurs(window) {
-    return window.get_wm_class() === 'talkos-overlay';
+    return window.get_wm_class() === 'talkos-overlay' && !isMenu(window);
+}
+
+function isMenu(window) {
+    return window.get_wm_class() === 'talkos-overlay' &&
+        (window.get_title() ?? '').startsWith('TalkOS menu');
 }
 
 function displayConfig(method, params) {

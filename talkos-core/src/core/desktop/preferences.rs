@@ -48,6 +48,8 @@ enum Kind {
     Speed,
     /// Sizes that exist. The first is the usual one.
     Sizes(&'static [u32]),
+    /// Sizes with a name, from small to large, and the usual one.
+    Steps(&'static [(&'static str, &'static str)], &'static str),
     /// Minutes until something happens, kept in seconds. 0 is never.
     Minutes,
 }
@@ -355,6 +357,35 @@ const SETTINGS: &[Setting] = &[
         ],
         places: &[(DOCK, "dash-max-icon-size")],
         kind: Kind::Sizes(&[48, 24, 32, 40, 56, 64]),
+    },
+    Setting {
+        name: "app icon size",
+        said: &[
+            "app icons",
+            "icons in show apps",
+            "icons in the list of apps",
+            "icons in the app grid",
+        ],
+        places: &[(OURS, "apps-icon-size")],
+        kind: Kind::Sizes(&[96, 40, 48, 64, 80, 128]),
+    },
+    Setting {
+        name: "desktop icon size",
+        said: &[
+            "desktop icons",
+            "icons on the desktop",
+            "icons on my desktop",
+        ],
+        places: &[(ICONS, "icon-size")],
+        kind: Kind::Steps(
+            &[
+                ("tiny", "'tiny'"),
+                ("small", "'small'"),
+                ("normal", "'standard'"),
+                ("large", "'large'"),
+            ],
+            "'standard'",
+        ),
     },
     Setting {
         name: "long dock",
@@ -867,10 +898,14 @@ fn read_for(setting: &Setting, name: &str, words: &[String]) -> Option<Ask> {
                 Some(To::Exactly(number.to_string()))
             }
             Kind::Switch(..) if FLIP.contains(word) => Some(To::Flip),
-            Kind::Percent(..) | Kind::Sizes(_) | Kind::Speed if MORE.contains(word) => {
+            Kind::Percent(..) | Kind::Sizes(_) | Kind::Steps(..) | Kind::Speed
+                if MORE.contains(word) =>
+            {
                 Some(To::More)
             }
-            Kind::Percent(..) | Kind::Sizes(_) | Kind::Speed if LESS.contains(word) => {
+            Kind::Percent(..) | Kind::Sizes(_) | Kind::Steps(..) | Kind::Speed
+                if LESS.contains(word) =>
+            {
                 Some(To::Less)
             }
             _ if USUAL.contains(word) => Some(To::Usual),
@@ -1007,7 +1042,7 @@ pub fn now(
             t!("preferences.turn_it_on").to_string(),
             format!("turn {called} on"),
         )),
-        Kind::Percent(..) | Kind::Sizes(_) => {
+        Kind::Percent(..) | Kind::Sizes(_) | Kind::Steps(..) => {
             Some(("Bigger".to_string(), format!("make the {called} bigger")))
         }
         Kind::Speed => Some(("Faster".to_string(), format!("make the {called} faster"))),
@@ -1089,7 +1124,9 @@ pub fn all() -> Vec<(&'static str, String)> {
             let example = match &setting.kind {
                 Kind::Switch(..) => format!("turn {said} on"),
                 Kind::Choice(choices) => format!("set {said} to {}", choices[0].0),
-                Kind::Percent(..) | Kind::Sizes(_) => format!("make the {said} bigger"),
+                Kind::Percent(..) | Kind::Sizes(_) | Kind::Steps(..) => {
+                    format!("make the {said} bigger")
+                }
                 Kind::Speed => format!("make the {said} faster"),
                 Kind::Minutes => format!("set {said} to 10 minutes"),
             };
@@ -1235,6 +1272,20 @@ impl Kind {
                 };
                 size.copied().unwrap_or(24).to_string()
             }
+            (Kind::Steps(steps, usual), to) => {
+                let now = steps.iter().position(|(_, value)| *value == now);
+                let now = now.unwrap_or(steps.len() / 2);
+                match to {
+                    To::More => steps[(now + 1).min(steps.len() - 1)].1.to_string(),
+                    To::Less => steps[now.saturating_sub(1)].1.to_string(),
+                    To::Usual => usual.to_string(),
+                    To::Exactly(word) => match steps.iter().find(|(say, _)| say == word) {
+                        Some((_, value)) => value.to_string(),
+                        None => return no(),
+                    },
+                    _ => return no(),
+                }
+            }
             (Kind::Minutes, To::Exactly(minutes)) => match minutes.parse::<u32>() {
                 Ok(minutes) if minutes <= 720 => format!("uint32 {}", minutes * 60),
                 _ => return no(),
@@ -1249,7 +1300,7 @@ impl Kind {
     fn in_words(&self, value: &str) -> String {
         match self {
             Kind::Switch(on, _) => if value == *on { "on" } else { "off" }.to_string(),
-            Kind::Choice(choices) => choices
+            Kind::Choice(choices) | Kind::Steps(choices, _) => choices
                 .iter()
                 .rev()
                 .find(|(_, v)| *v == value)
@@ -1483,6 +1534,11 @@ fn say(setting: &Setting, value: &str) -> String {
         ("do not disturb", _) => t!("preferences.notifications_are_back").into(),
         ("dock hiding", "on") => t!("preferences.the_dock_hides_now_push_the").into(),
         ("dock hiding", _) => t!("preferences.the_dock_stays_in_sight_now").into(),
+        ("app icon size", "96") => t!("preferences.the_app_icons_are_usual").into(),
+        ("app icon size", size) => match size.parse::<u32>().unwrap_or(96) < 96 {
+            true => t!("preferences.more_apps_on_a_page").into(),
+            false => t!("preferences.fewer_apps_on_a_page").into(),
+        },
         ("scroll direction", _) => t!("preferences.scrolling_goes_the_other_way_now").into(),
         ("screen timeout", "never") => t!("preferences.the_screen_stays_on_now").into(),
         ("screen timeout", time) => {
