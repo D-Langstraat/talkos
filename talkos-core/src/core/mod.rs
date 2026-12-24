@@ -189,6 +189,7 @@ pub mod desktop;
 /// Text helpers.
 pub mod terminal;
 pub mod text;
+pub mod theme;
 
 /// Finding files by name and by what is in them.
 pub mod files;

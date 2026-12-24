@@ -42,7 +42,8 @@ impl Cover {
             Cover::None(Without::TooBig) => {
                 " It's too much to keep a copy of first, so I can't undo this one."
             }
-            Cover::None(Without::Unknown) => {
+            Cover::NothingToLose => "",
+            Cover::None(Without::Unnamed) => {
                 " I can't tell which files it changes, so there's no copy first and I can't undo \
                  this one."
             }

@@ -223,7 +223,8 @@ fn about_approval(said: &Said) -> Option<(Approval, bool)> {
     let approves = has(&["approve", "approved", "allow", "allowed"]);
     let always = has(&["always", "all", "automatically"]);
     let no_question = said.has_phrase("without asking") || said.has_phrase("don't ask before");
-    let stops = has(&["stop", "never", "no", "don't", "dont", "not"]);
+    // The "not" in "what can't come back" stops nothing.
+    let stops = has(&["stop", "never", "don't", "dont"]) || !for_good && has(&["no", "not"]);
     let asks = said.has_phrase("ask before")
         || said.has_phrase("ask me before")
         || said.has_phrase("ask first before");

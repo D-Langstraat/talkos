@@ -2099,7 +2099,7 @@ impl Assistant {
                 asking,
                 &Agreed::default(),
             )
-            || cover == Cover::None(Without::Unknown) && !rating.sudo;
+            || cover == Cover::None(Without::Unnamed);
         let approved = self.settings.commands.approved;
         // The trash is where an approved delete goes, when it can.
         if rating.is_destructive() && plan.typed && approved.deletes {

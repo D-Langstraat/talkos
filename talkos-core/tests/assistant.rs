@@ -1164,7 +1164,7 @@ fn works_towards_a_goal_with_real_output_and_asks_before_changing_anything() {
         reply.details.as_deref(),
         Some("chmod -w Documents/draft-1.txt")
     );
-    assert!(reply.text.contains("can't undo"), "{}", reply.text);
+    assert!(reply.text.contains("Undo should work"), "{}", reply.text);
     assert!(s.pretended().is_empty());
     assert!(s.model.asked.lock().unwrap()[2].contains("draft-1.txt"));
 
@@ -1622,13 +1622,14 @@ fn a_job_shows_each_change_first() {
         r#"{"about":"Protects them.","command":"chmod -w Documents/1.txt Documents/2.txt","finished":false}"#,
         r#"{"about":"Now the old one goes.","command":"rm Documents/4.txt","finished":false}"#,
     ]);
+    s.write("Documents/4.txt", "old");
     let reply = s.say("get my drafts into some order");
     // Making a folder is no question. Changing rights is.
     assert_eq!(s.pretended(), ["mkdir Documents/safe"]);
     assert!(reply.asks, "{reply:?}");
     let reply = s.say("yes");
     assert_eq!(s.pretended().len(), 2, "{:?}", s.pretended());
-    assert!(reply.asks && reply.text.contains("undone"), "{reply:?}");
+    assert!(reply.asks && reply.text.contains("keep a copy"), "{reply:?}");
     assert_eq!(reply.details.as_deref(), Some("rm Documents/4.txt"));
     // And there is no way to have that stop asking.
     let labels: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();

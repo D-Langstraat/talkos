@@ -58,8 +58,10 @@ impl Default for Limits {
 pub enum Without {
     /// More than one job may take, or more than the disk has room for.
     TooBig,
-    /// The command doesn't say what it touches.
+    /// It runs a program that may touch anything.
     Unknown,
+    /// It changes files, and only Bash can tell which.
+    Unnamed,
     Failed(String),
 }
 
@@ -74,6 +76,8 @@ pub struct Targets {
     pub wide: bool,
     /// It is about files at all.
     pub files: bool,
+    /// It changes files, and doesn't name them.
+    unnamed: bool,
     /// What it takes away from its place.
     moved: Vec<PathBuf>,
 }
@@ -159,13 +163,15 @@ impl Copies {
     }
 
     fn look_at(&self, targets: &Targets) -> Result<Vec<Item>, Without> {
+        let why = match (targets.sure, targets.unnamed) {
+            (true, _) => Without::TooBig,
+            (false, true) => Without::Unnamed,
+            (false, false) => Without::Unknown,
+        };
         if targets.wide {
-            return Err(Without::Unknown);
+            return Err(why);
         }
-        let items = self.look(&targets.paths).ok_or(match targets.sure {
-            true => Without::TooBig,
-            false => Without::Unknown,
-        })?;
+        let items = self.look(&targets.paths).ok_or(why)?;
         let bytes: u64 = items.iter().map(Item::weight).sum();
         match free_at(&self.root).is_some_and(|free| free < bytes + self.limits.free) {
             true => Err(Without::TooBig),
@@ -734,8 +740,10 @@ fn read_into(script: &Script, here: &mut PathBuf, found: &mut Targets) {
             _ if NOT_FILES.contains(&name) => {}
             _ => {
                 let text: Vec<String> = words.iter().map(|w| quote(&w.text)).collect();
-                if assess(&text.join(" ")).needs_confirmation() {
+                let rating = assess(&text.join(" "));
+                if rating.unsure || rating.is_destructive() {
                     found.sure = false;
+                    found.unnamed |= rating.is_destructive();
                 }
             }
         }
@@ -747,8 +755,13 @@ impl Targets {
         self.files = true;
         match filled(word, here) {
             Some(paths) => self.paths.extend(paths),
-            None => self.sure = false,
+            None => self.cant_tell(),
         }
+    }
+
+    fn cant_tell(&mut self) {
+        self.sure = false;
+        self.unnamed = true;
     }
 
     /// Copying and moving only lose what was at the other end.
@@ -759,10 +772,7 @@ impl Targets {
         self.files = true;
         let to = match filled(last, here).as_deref() {
             Some([only]) => only.clone(),
-            _ => {
-                self.sure = false;
-                return;
-            }
+            _ => return self.cant_tell(),
         };
         if !to.is_dir() {
             self.paths.push(to);
@@ -773,7 +783,7 @@ impl Targets {
                 Some(paths) => self
                     .paths
                     .extend(paths.iter().filter_map(|p| Some(to.join(p.file_name()?)))),
-                None => self.sure = false,
+                None => self.cant_tell(),
             }
         }
     }
@@ -951,7 +961,7 @@ mod tests {
         place.sh("echo 'my own new list' > shop/prices.csv");
         let back = place.copies.put_back(&name).unwrap();
         let newer = place.home.join("shop/prices (newer).csv");
-        assert_eq!(back.beside, [newer.clone()]);
+        assert_eq!(back.beside, std::slice::from_ref(&newer));
         assert_eq!(fs::read_to_string(newer).unwrap(), "my own new list\n");
         let was = fs::read_to_string(place.home.join("shop/prices.csv"));
         assert_eq!(was.unwrap(), "wool,4\n");
