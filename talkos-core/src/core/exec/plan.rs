@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use super::consent::Author;
 use super::journal::{Journal, Record};
+use super::packages::without_noise;
 use super::runner::{Outcome, Runner};
 use super::safety::{self, Assessment, Risk};
 
@@ -52,7 +53,7 @@ impl PlanResult {
             .map(|(_, o)| o.stdout.trim_end())
             .filter(|text| !text.is_empty())
             .collect();
-        parts.join("\n")
+        without_noise(&parts.join("\n"))
     }
 
     pub fn failure(&self) -> Option<&(String, Outcome)> {
@@ -130,7 +131,7 @@ impl Plan {
                     stderr: message,
                     ..Outcome::default()
                 },
-                None => runner.run(command, cwd, STEP_TIMEOUT),
+                None => runner.run_for_someone(command, cwd, STEP_TIMEOUT),
             };
             journal.append(&Record::new(command, cwd, &outcome));
             let failed = !outcome.success();

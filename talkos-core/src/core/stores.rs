@@ -80,6 +80,11 @@ pub const STORES: &[Store] = &[
         part: Part::Chats,
     },
     Store {
+        name: "running.json",
+        holds: "the command that runs right now, until it ends",
+        part: Part::Records,
+    },
+    Store {
         name: "always.json",
         holds: "commands you told me to stop asking about",
         part: Part::Records,

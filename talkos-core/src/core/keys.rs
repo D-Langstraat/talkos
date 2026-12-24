@@ -26,6 +26,23 @@ impl Secret {
     }
 }
 
+/// It doesn't stay behind in memory that is used for something else next.
+impl Drop for Secret {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
+/// Write over text before its memory is given back.
+pub fn wipe(text: &mut String) {
+    // SAFETY: zeros are valid text, and the length stays the same.
+    for byte in unsafe { text.as_bytes_mut() } {
+        // SAFETY: a byte of the text that nobody else can reach.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    text.clear();
+}
+
 impl std::fmt::Debug for Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Secret")

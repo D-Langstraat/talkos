@@ -9,13 +9,17 @@
 //!    leave this computer always waits for a yes.
 //! 4. [`runner`] runs the commands in order and stops at the first failure, and
 //!    [`journal`] records what happened, so "why did that fail?" has a real
-//!    answer.
+//!    answer. When a command asks something, [`answers`] brings the question
+//!    to the user and the answer back.
 
 pub mod always;
+pub mod answers;
 pub mod consent;
+pub mod how_far;
 pub mod journal;
 pub mod lexer;
 pub mod mistakes;
+pub mod packages;
 pub mod plan;
 pub mod preflight;
 pub mod runner;

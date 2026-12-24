@@ -634,6 +634,7 @@ const READ_ONLY: &[&str] = &[
     "lspci",
     "lsusb",
     "md5sum",
+    "mountpoint",
     "nl",
     "nproc",
     "paste",
