@@ -5632,9 +5632,9 @@ fn a_window_goes_to_another_desktop() {
     assert_eq!(reply.text, "Firefox is on desktop 1 now.");
     assert!(reply.choices.iter().any(|c| c.say == "go to workspace 1"));
     let sent = |s: &Setup, what: &str| s.pretended().iter().any(|c| c.contains(what));
-    assert!(sent(&s, "Send \"$key\" 7 '1'"), "{:?}", s.pretended());
+    assert!(sent(&s, "Send \"$key\" 7 1"), "{:?}", s.pretended());
     s.say("undo that");
-    assert!(sent(&s, "Send \"$key\" 7 '2'"), "{:?}", s.pretended());
+    assert!(sent(&s, "Send \"$key\" 7 2"), "{:?}", s.pretended());
     let reply = s.say("send zebra to the other workspace");
     assert!(!reply.ok, "{reply:?}");
     assert_eq!(s.questions_to_the_model(), 0);
