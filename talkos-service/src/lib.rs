@@ -32,6 +32,7 @@ use talkos_core::core::paths;
 use talkos_core::core::semantic_search::meaning::Embedder;
 use talkos_core::core::settings::{CloudSettings, Settings};
 use talkos_core::core::stores;
+use talkos_core::core::exec::copies::Copies;
 use talkos_core::core::undo::UndoLog;
 use talkos_llm_cloud::CloudClient;
 use talkos_llm_ollama::{OllamaClient, OllamaEmbedder};
@@ -81,6 +82,7 @@ pub fn assistant() -> Result<Assistant, String> {
         memory: MemoryCache::new().map_err(|e| e.to_string())?,
         journal: Journal::default(),
         undo: UndoLog::at(stores::at("undo.json")),
+        copies: Copies::at(stores::at("copies")),
         setups: Setups::at(stores::at("setups.json")),
         shelf: Shelf::at(stores::at("media.json")),
         drives: Box::new(playing::connected_places),

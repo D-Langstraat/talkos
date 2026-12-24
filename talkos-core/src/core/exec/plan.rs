@@ -23,6 +23,8 @@ pub struct Plan {
     pub show_first: bool,
     /// The user typed exactly this.
     pub typed: bool,
+    /// They chose that nothing stays of it, so there is no copy either.
+    pub for_good: bool,
     /// What the user typed, when this is the same with a slip put right.
     pub instead_of: Option<String>,
 }
@@ -70,6 +72,7 @@ impl Plan {
             commands,
             undo: None,
             show_first: false,
+            for_good: false,
             instead_of: None,
             typed: false,
         }

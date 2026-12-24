@@ -72,6 +72,10 @@ pub struct Targets {
     pub sure: bool,
     /// It works in the home folder itself, or above it.
     pub wide: bool,
+    /// It is about files at all.
+    pub files: bool,
+    /// What it takes away from its place.
+    moved: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,21 +134,11 @@ impl Copies {
     /// Copy what is about to be touched. Returns the name of the copy, or
     /// `None` when there is nothing there yet to lose.
     pub fn keep(&self, targets: &Targets, private: bool) -> Result<Option<String>, Without> {
-        if targets.wide {
-            return Err(Without::Unknown);
-        }
-        let items = self.look(&targets.paths).ok_or(match targets.sure {
-            true => Without::TooBig,
-            false => Without::Unknown,
-        })?;
+        let items = self.look_at(targets)?;
         if items.is_empty() {
             return Ok(None);
         }
-        let bytes: u64 = items.iter().map(Item::weight).sum();
-        self.make_room(bytes);
-        if free_at(&self.root).is_some_and(|free| free < bytes + self.limits.free) {
-            return Err(Without::TooBig);
-        }
+        self.make_room(items.iter().map(Item::weight).sum());
         let failed = |e: std::io::Error| Without::Failed(e.to_string());
         let name = self.new_name();
         let folder = self.root.join(&name);
@@ -157,6 +151,43 @@ impl Copies {
         }
         lock(&folder);
         Ok(Some(name))
+    }
+
+    /// Whether there is something to keep a copy of, without making it.
+    pub fn would_keep(&self, targets: &Targets) -> Result<bool, Without> {
+        self.look_at(targets).map(|items| !items.is_empty())
+    }
+
+    fn look_at(&self, targets: &Targets) -> Result<Vec<Item>, Without> {
+        if targets.wide {
+            return Err(Without::Unknown);
+        }
+        let items = self.look(&targets.paths).ok_or(match targets.sure {
+            true => Without::TooBig,
+            false => Without::Unknown,
+        })?;
+        let bytes: u64 = items.iter().map(Item::weight).sum();
+        match free_at(&self.root).is_some_and(|free| free < bytes + self.limits.free) {
+            true => Err(Without::TooBig),
+            false => Ok(items),
+        }
+    }
+
+    /// Whether a command would reach the copies, or a folder that holds them.
+    pub fn are_touched_by(&self, targets: &Targets) -> bool {
+        // Without a name for what it touches, only the folder it works in
+        // is known, and that is asked about anyway.
+        let named = targets.paths.iter().filter(|_| targets.sure);
+        named
+            .chain(&targets.moved)
+            .any(|path| self.is_in_the_way(path))
+    }
+
+    /// Let go of what is too old. Also what a private chat left behind when
+    /// the computer went off.
+    pub fn tidy(&self) {
+        self.make_room(0);
+        self.forget_private();
     }
 
     fn fill(&self, folder: &Path, items: Vec<Item>, private: bool) -> std::io::Result<()> {
@@ -347,7 +378,7 @@ impl Copies {
 
     /// Whether this is the folder of copies, something in it, or a folder that
     /// holds it. Nothing that Paco comes up with may touch those.
-    pub fn is_in_the_way(&self, path: &Path) -> bool {
+    fn is_in_the_way(&self, path: &Path) -> bool {
         let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         let (root, path) = (real(&self.root), real(path));
         path.starts_with(&root) || root.starts_with(&path)
@@ -680,6 +711,10 @@ fn read_into(script: &Script, here: &mut PathBuf, found: &mut Targets) {
                 }
             }
             "mv" | "cp" | "ln" | "install" => {
+                if name == "mv" {
+                    let from = plain().filter_map(|word| filled(word, here)).flatten();
+                    found.moved.extend(from);
+                }
                 found.lands(&plain().copied().collect::<Vec<_>>(), here)
             }
             "find" => {
@@ -709,6 +744,7 @@ fn read_into(script: &Script, here: &mut PathBuf, found: &mut Targets) {
 
 impl Targets {
     fn name(&mut self, word: &Word, here: &Path) {
+        self.files = true;
         match filled(word, here) {
             Some(paths) => self.paths.extend(paths),
             None => self.sure = false,
@@ -720,6 +756,7 @@ impl Targets {
         let Some((last, from)) = words.split_last() else {
             return;
         };
+        self.files = true;
         let to = match filled(last, here).as_deref() {
             Some([only]) => only.clone(),
             _ => {

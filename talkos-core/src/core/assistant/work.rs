@@ -18,6 +18,7 @@ use super::explain::Evidence;
 use super::gate::Personal;
 use super::machine;
 use super::reply::{Progress, Reply};
+use super::safe::{After, NOT_THE_COPIES};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::exec::always::{self, Allowed};
 use crate::core::exec::consent::{must_ask, Agreed, Asking, Author};
@@ -569,6 +570,9 @@ impl Assistant {
                 job.turned_down = None;
                 continue;
             }
+            if self.reaches_the_copies(session, &plan) {
+                return Reply::sorry(NOT_THE_COPIES).details(command);
+            }
             // It was misunderstood once already, so a change is shown first.
             let asking = if job.miss.is_some() {
                 Asking::More
@@ -580,10 +584,12 @@ impl Assistant {
             {
                 job.next = Some(plan.clone());
                 session.pending = Some(Pending::Job(Box::new(job)));
+                let cover = self.cover(session, &plan, &rating);
                 let mut reply = if rating.is_destructive() {
                     let why = rating.reasons.first().map_or("it deletes things", |r| r);
+                    let back = cover.in_words();
                     ask_permission(
-                        format!("{notes}{say} Careful: {why}. It can't be undone. Go ahead?"),
+                        format!("{notes}{say} Careful: {why}.{back} Go ahead?"),
                         &plan,
                     )
                 } else {
@@ -600,7 +606,7 @@ impl Assistant {
                             .all(|r| can_come_back(r, &self.cwd(session)));
                     let undo = if rating.sudo && rating.risk == Risk::ReadOnly {
                         "It only looks, but it needs your password."
-                    } else if undoable {
+                    } else if undoable || cover.is_safe() {
                         "Undo should work for it."
                     } else {
                         "I can't undo this step."
@@ -770,9 +776,7 @@ impl Assistant {
         progress(Progress::Doing(format!("Running {command}")));
         let mut cwd = self.cwd(session);
         let rating = plan.assess();
-        let witness = (rating.risk > Risk::ReadOnly && !rating.sudo)
-            .then(|| Witness::before(&command, &cwd, &self.parts.home))
-            .flatten();
+        let before = self.look_first(&plan.commands, &cwd, &rating);
         self.ran.borrow_mut().extend(plan.commands.iter().cloned());
         let result = self.run_noted(plan, &mut cwd);
         if rating.needs_confirmation() {
@@ -781,7 +785,7 @@ impl Assistant {
         } else {
             job.looked.push(command.clone());
         }
-        let traces = witness.and_then(|w| w.after());
+        let After { traces, back, lost } = self.look_after(before);
         // Many a loop and every "find -exec" ends well whatever happened
         // inside, so files say more than the exit code.
         let no_trace = traces
@@ -794,16 +798,14 @@ impl Assistant {
         });
         let in_vain = no_trace && about_files;
         job.changed |= rating.risk > Risk::ReadOnly && result.success() && !no_trace;
+        // The newest step goes back first.
+        job.way_back.splice(0..0, back);
+        // Part of it can't come back, so don't promise any of it.
+        job.no_way_back |= lost;
         if let Some(traces) = traces {
-            match traces.way_back() {
-                Some(mut back) => {
-                    back.append(&mut job.way_back);
-                    job.way_back = back;
-                    job.touched = traces.in_words();
-                }
-                // Part of it can't come back, so don't promise any of it.
-                None if !traces.lost.is_empty() => job.no_way_back = true,
-                None => {}
+            let words = traces.in_words();
+            if !words.is_empty() {
+                job.touched = words;
             }
         }
         let about_me = asks_about_talkos(&job.goal);

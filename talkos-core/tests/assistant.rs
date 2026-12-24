@@ -33,6 +33,7 @@ use talkos_core::core::files::index::FileIndex;
 use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::settings::{AiMode, Settings};
 use talkos_core::core::tts::openai_backend::Trouble;
+use talkos_core::core::exec::copies::Copies;
 use talkos_core::core::undo::UndoLog;
 
 /// Runs commands that only look, or that work inside the test's own folder.
@@ -443,6 +444,7 @@ fn start(
         memory: MemoryCache::new().unwrap(),
         journal: Journal::default(),
         undo: UndoLog::at(home.join("undo.json")),
+        copies: Copies::at(home.join("../data/copies")),
         setups: Setups::at(home.join("setups.json")),
         shelf: Shelf::at(home.join("../data/media.json")),
         drives: {
@@ -4595,4 +4597,62 @@ fn a_why_is_about_what_was_asked_for_others_too() {
     let (right, wrong) = whys(include_str!("people/why_unseen.tsv"));
     println!("{right} of {}", right + wrong.len());
     assert!(right >= 20, "{right} of {}", right + wrong.len());
+}
+
+/// Whatever goes wrong, one sentence brings it back exactly.
+#[test]
+fn a_wrecked_folder_comes_back_with_one_sentence() {
+    let looks = |s: &Setup| {
+        let all = std::process::Command::new("bash")
+            .args([
+                "-c",
+                "find Workshop -printf '%p %y %m %T@\\n' | sort; find Workshop -type f | sort | xargs cat",
+            ])
+            .current_dir(&s.home)
+            .output()
+            .unwrap();
+        String::from_utf8(all.stdout).unwrap()
+    };
+    let fill = |s: &Setup| {
+        for (name, text) in [
+            ("Workshop/orders.csv", "oak,3\n"),
+            ("Workshop/letters/ines.txt", "dear Ines"),
+            ("Workshop/letters/omar.txt", "dear Omar"),
+        ] {
+            std::fs::create_dir_all(s.home.join(name).parent().unwrap()).unwrap();
+            s.write(name, text);
+        }
+    };
+    // Typed by the person, and it runs at once.
+    for command in [
+        "echo oops > Workshop/orders.csv",
+        "mv Workshop/letters/ines.txt Workshop/letters/omar.txt",
+        "cp Workshop/orders.csv Workshop/letters/ines.txt",
+    ] {
+        let mut s = setup(&[]);
+        fill(&s);
+        let before = looks(&s);
+        let reply = s.say(command);
+        assert!(reply.ok && !reply.asks, "{command}: {reply:?}");
+        assert_ne!(looks(&s), before, "{command}");
+        let reply = s.say("put it back");
+        assert!(reply.ok, "{command}: {reply:?}");
+        assert_eq!(looks(&s), before, "{command}: {reply:?}");
+    }
+    // A model got it wrong in two steps, and both go back.
+    let mut s = setup(&[
+        r#"{"action":"command","target":"x"}"#,
+        r#"{"about":"Joins them.","command":"mv Workshop/letters/ines.txt Workshop/letters/omar.txt","finished":false}"#,
+        r#"{"about":"Starts over.","command":"cp Workshop/letters/omar.txt Workshop/orders.csv","finished":false}"#,
+        r#"{"about":"All tidy.","command":"","finished":true}"#,
+    ]);
+    fill(&s);
+    let before = looks(&s);
+    let mut reply = s.say("get my drafts into some order");
+    while reply.asks {
+        reply = s.say("yes");
+    }
+    assert_ne!(looks(&s), before, "{reply:?}");
+    let reply = s.say("put it back");
+    assert_eq!(looks(&s), before, "{reply:?}");
 }

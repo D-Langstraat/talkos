@@ -14,6 +14,7 @@ use talkos_core::core::exec::runner::{BashRunner, Outcome};
 use talkos_core::core::keys::{wipe, Secret};
 use talkos_core::core::paths;
 use talkos_core::core::settings::Settings;
+use talkos_core::core::exec::copies::Copies;
 use talkos_core::core::undo::{Hand, UndoLog};
 use talkos_service::client::{Client, Now, Updated};
 use talkos_service::setup::{Setup, BASH_HOOK};
@@ -553,6 +554,7 @@ fn fresh(sure: bool) -> Result<(), String> {
     let hand = Hand {
         runner: &BashRunner,
         home: &paths::home_dir(),
+        copies: &Copies::at(talkos_core::core::stores::at("copies")),
     };
     let changes = UndoLog::at(talkos_core::core::stores::at("undo.json"));
     if let Err(e) = hand.put_all_back(&changes) {

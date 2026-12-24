@@ -55,6 +55,7 @@ mod removing;
 pub mod reply;
 pub mod room;
 mod running;
+mod safe;
 pub mod said_at;
 pub mod schedule;
 pub mod self_repair;

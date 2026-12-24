@@ -15,8 +15,22 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::exec::copies::Copies;
 use crate::core::exec::plan::quote;
 use crate::core::exec::runner::Runner;
+
+/// A step of the way back that isn't a command: files come back from their
+/// copy. The name of the copy follows.
+pub const COPY: &str = "put back copy ";
+
+/// What came of putting something back.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Done {
+    /// Changed by someone else since, so it was left alone.
+    pub left: Vec<String>,
+    /// Newer versions of files, which were kept.
+    pub beside: Vec<PathBuf>,
+}
 
 /// What to put back.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -169,6 +183,7 @@ impl UndoLog {
 pub struct Hand<'a> {
     pub runner: &'a dyn Runner,
     pub home: &'a Path,
+    pub copies: &'a Copies,
 }
 
 impl Hand<'_> {
@@ -239,17 +254,21 @@ impl Hand<'_> {
 
     /// Put a change back. Returns what was left alone because it has been
     /// changed again since.
-    pub fn put_back(&self, change: &Change) -> Result<Vec<String>, String> {
-        let mut left = Vec::new();
+    pub fn put_back(&self, change: &Change) -> Result<Done, String> {
+        let mut done = Done::default();
         for set in change.set.iter().rev() {
             match self.read(&set.place) {
                 Some(Some(now)) if now == set.after => {
                     self.write(&set.place, set.before.as_deref())?;
                 }
-                _ => left.push(set.what.clone()),
+                _ => done.left.push(set.what.clone()),
             }
         }
         for command in &change.undo {
+            if let Some(name) = command.strip_prefix(COPY) {
+                done.beside.extend(self.copies.put_back(name)?.beside);
+                continue;
+            }
             let outcome = self
                 .runner
                 .run(command, self.home, Duration::from_secs(15 * 60));
@@ -260,8 +279,8 @@ impl Hand<'_> {
                 });
             }
         }
-        left.dedup();
-        Ok(left)
+        done.left.dedup();
+        Ok(done)
     }
 }
 

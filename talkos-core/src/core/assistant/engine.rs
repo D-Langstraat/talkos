@@ -55,6 +55,7 @@ use super::recipes;
 use super::removing;
 use super::reply::{Choice, Progress, Reply};
 use super::running;
+use super::safe::{Cover, NOT_THE_COPIES};
 use super::said_at::{self, Said};
 use super::schedule::{self, Schedules};
 use super::sense;
@@ -83,6 +84,7 @@ use crate::core::desktop::spoken_key;
 use crate::core::desktop::{detached, Desktop, Level, PowerAction, SystemAction};
 use crate::core::exec::always::{self, Allowed, Always};
 use crate::core::exec::consent::{must_ask, Agreed, Asking, Author};
+use crate::core::exec::copies::{Copies, Without};
 use crate::core::exec::journal::{self, Journal, Record};
 use crate::core::exec::mistakes::{better_form, known_mistake};
 
@@ -107,7 +109,7 @@ use crate::core::semantic_search::{chat_indexer, SemanticSearchService};
 use crate::core::settings::{AiMode, CloudSettings, Keep, Settings, Showing, Typos, VoiceSettings};
 use crate::core::stores::{self, Part};
 use crate::core::text::shorten;
-use crate::core::undo::{Change, Hand, Place, PutBack, Set, UndoLog};
+use crate::core::undo::{Change, Done, Hand, Place, PutBack, Set, UndoLog};
 use crate::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
 
 /// A fact should be quick to read; a stuck probe must not hold up the answer.
@@ -136,6 +138,8 @@ pub struct Parts {
     pub journal: Journal,
     /// What was changed, and how to put it back.
     pub undo: UndoLog,
+    /// Files as they were just before a job touched them.
+    pub copies: Copies,
     /// What opens together.
     pub setups: Setups,
     /// Where music and films are, and how far someone got.
@@ -1198,6 +1202,8 @@ impl Assistant {
                     let short = said.split_whitespace().count() <= 8;
                     if let Pending::Remove(removes, trashes) = pending {
                         if short && has(&["for good", "forever", "permanent"]) {
+                            let mut removes = removes;
+                            removes.for_good = true;
                             return self.run_plan(session, &removes, progress);
                         }
                         if short && has(&["trash", "bin"])
@@ -2070,8 +2076,15 @@ impl Assistant {
         }
         // A command changed to fit this computer is no longer what was typed.
         plan.typed &= plan.commands == typed;
+        if self.reaches_the_copies(session, &plan) {
+            return Reply::sorry(NOT_THE_COPIES).details(plan.commands.join("\n"));
+        }
         let author = plan.author();
         let asking = self.settings.commands.ask;
+        let cover = match plan.undo {
+            Some(_) => Cover::NothingToLose,
+            None => self.cover(session, &plan, &rating),
+        };
         let way_back = plan.undo.is_some() && !rating.is_destructive() && asking != Asking::More;
         let ask = !way_back
             && must_ask(
@@ -2080,7 +2093,8 @@ impl Assistant {
                 author,
                 asking,
                 &Agreed::default(),
-            );
+            )
+            || cover == Cover::None(Without::Unknown) && !rating.sudo;
         let always = self.parts.always.covers(&plan.commands, author);
         if always || (!ask && !plan.show_first) {
             let mut reply = self.run_plan(session, &plan, progress);
@@ -2108,7 +2122,7 @@ impl Assistant {
             }
         }
         if plan.undo.is_none() {
-            text.push_str(" I can't undo this one.");
+            text.push_str(cover.in_words());
         }
         let mut reply = ask_permission(text, &plan);
         reply.careful = rating.is_destructive();
@@ -2196,7 +2210,10 @@ impl Assistant {
         progress(Progress::Doing(plan.summary.clone()));
         let mut cwd = self.cwd(session);
         self.ran.borrow_mut().extend(plan.commands.iter().cloned());
+        let before = (plan.undo.is_none() && !plan.for_good)
+            .then(|| self.look_first(&plan.commands, &cwd, &plan.assess()));
         let result = self.run_noted(plan, &mut cwd);
+        let after = before.map(|before| self.look_after(before));
         session.cwd = Some(cwd);
         // What it printed is what "that" means now, and no older list.
         session.results.clear();
@@ -2208,6 +2225,11 @@ impl Assistant {
             reply
                 .text
                 .push_str(" If part of it went through, undo that puts it back.");
+        }
+        if let Some(after) = after.filter(|a| !a.lost && !a.back.is_empty()) {
+            let about = format!("\"{}\"", shorten(&plan.commands.join(" && "), 60));
+            let noted = self.remember_change("", about, Vec::new(), after.back);
+            reply.choices.extend(noted.choices);
         }
         reply
     }
@@ -3372,6 +3394,7 @@ impl Assistant {
         Hand {
             runner: self.parts.runner.as_ref(),
             home: &self.parts.home,
+            copies: &self.parts.copies,
         }
     }
 
@@ -3623,7 +3646,7 @@ impl Assistant {
 
     pub(super) fn do_put_back(&mut self, how_many: usize, about: Option<&str>) -> Reply {
         let mut all = self.parts.undo.all();
-        let (mut done, mut left) = (Vec::new(), Vec::new());
+        let (mut done, mut left, mut beside) = (Vec::new(), Vec::new(), Vec::new());
         let mut any_step = false;
         for change in all
             .iter_mut()
@@ -3632,7 +3655,11 @@ impl Assistant {
             .take(how_many)
         {
             match self.hand().put_back(change) {
-                Ok(others) => {
+                Ok(Done {
+                    left: others,
+                    beside: newer,
+                }) => {
+                    beside.extend(newer);
                     change.undone = true;
                     any_step |= !change.undo.is_empty();
                     if others.len() < change.set.len() || !change.undo.is_empty() {
@@ -3671,6 +3698,16 @@ impl Assistant {
             says += &format!(
                 " You've changed this since, so I didn't touch it: {}.",
                 left.join(", ")
+            );
+        }
+        if let [first, others @ ..] = beside.as_slice() {
+            let also = match others.len() {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            says += &format!(
+                " You worked on it since, so your newer version is beside it: {}{also}.",
+                paths::friendly(first)
             );
         }
         Reply::say(says)

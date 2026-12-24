@@ -122,6 +122,23 @@ impl Traces {
         Some(back)
     }
 
+    /// The part of the way back that needs no copy: names and places, and
+    /// away with what is new. What stands in the place of a lost file isn't
+    /// new to anyone.
+    pub fn moves_back(&self) -> Vec<String> {
+        let moves = Self {
+            moved: self.moved.clone(),
+            made: self
+                .made
+                .iter()
+                .filter(|made| !self.lost.contains(made))
+                .cloned()
+                .collect(),
+            lost: Vec::new(),
+        };
+        moves.way_back().unwrap_or_default()
+    }
+
     /// "3 files got a new name or place, 1 is new"
     pub fn in_words(&self) -> String {
         let count = |n: usize, one: &str, many: &str| match n {
