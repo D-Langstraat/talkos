@@ -1961,9 +1961,10 @@ pub(super) fn is_a_line_of_bash(text: &str) -> bool {
     let line = text.trim();
     let signs = ["&&", "||", " | ", "$(", " > ", " >> ", "2>"];
     let is_option = |w: &str| {
-        w.len() > 1
-            && w.starts_with('-')
-            && w[1..].starts_with(|c: char| c == '-' || c.is_ascii_alphanumeric())
+        // A dash or two on their own are a pause in a sentence.
+        w.strip_prefix("--")
+            .or_else(|| w.strip_prefix('-'))
+            .is_some_and(|name| name.starts_with(|c: char| c.is_ascii_alphanumeric()))
     };
     // "Sort them; then open them" is a sentence, unless it began with an "if".
     let has_branch = ["if ", "for ", "while ", "until "]
