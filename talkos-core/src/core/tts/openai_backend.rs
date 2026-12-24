@@ -78,7 +78,7 @@ impl std::fmt::Display for Trouble {
         f.write_str(match self {
             Trouble::WrongKey => "OpenAI doesn't accept that key",
             Trouble::NoBalance => "there's no money left on your OpenAI account",
-            Trouble::NotAllowed => "that key isn't allowed to use the voice",
+            Trouble::NotAllowed => "that key isn't allowed to do this",
             Trouble::Unreachable => "I can't reach OpenAI",
             Trouble::Stopped => "stopped",
             Trouble::Other(what) => what,
@@ -88,7 +88,7 @@ impl std::fmt::Display for Trouble {
 
 impl Trouble {
     /// What the service said, in words a person can use.
-    fn from_code(code: &str, message: &str) -> Self {
+    pub fn from_code(code: &str, message: &str) -> Self {
         let all = format!("{code} {message}").to_lowercase();
         let has = |parts: &[&str]| parts.iter().any(|part| all.contains(part));
         if has(&[

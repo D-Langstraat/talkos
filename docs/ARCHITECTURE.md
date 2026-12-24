@@ -94,6 +94,8 @@ Search by meaning uses a small embedding model and an HNSW index (`hnsw.rs`), jo
 
 `gate.rs` is the only way out. Sending needs a `Permit` that only the gate can make, so code that skips it doesn't compile. The gate asks before personal material leaves, removes secrets and names, writes down every word it is about to send, and sends nothing if it can't write it down.
 
+A question for the cloud is built twice. The version for the model here has what TalkOS knows about the person, their name, earlier chats and everything said so far. The one that leaves has none of that, only the question and what was said while the cloud was on. A question about their own life goes to the model here first.
+
 ## Changing itself
 
 `self_repair.rs` lets TalkOS propose a change to its own code. It works on a copy, runs the tests, shows the difference and waits for a yes. The last version is one word away. The files that hold the safety rules can't be changed this way.
@@ -106,7 +108,6 @@ People control their own data. `stores.rs` lists every place something is kept, 
 | --- | --- |
 | `~/.local/share/talkos` | Everything in `stores.rs` |
 | `~/.config/talkos/config.toml` | Settings |
-| `~/.config/talkos/cloud.key` | The cloud key, if there is one |
 
 ## The desktop
 

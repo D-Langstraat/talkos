@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use super::abilities;
-use super::cloud_voice::{key_wish, voice_wish};
+use super::cloud_voice::{cloud_wish, key_wish, voice_wish};
 use super::diagnose;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, Zoom};
 use super::learned::Lesson;
@@ -317,6 +317,9 @@ fn about_talkos(said: &Said) -> Option<Intent> {
     }
     if let Some(wish) = key_wish(&words) {
         return Some(Intent::Key(wish));
+    }
+    if let Some(wish) = cloud_wish(&said.raw.join(" ")) {
+        return Some(wish);
     }
     if said.is_any(&[
         "be quiet",

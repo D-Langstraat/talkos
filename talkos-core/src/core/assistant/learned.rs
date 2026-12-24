@@ -919,6 +919,15 @@ impl Learned {
             .then(|| format!("{what} was yesterday. How did it go?"))
     }
 
+    /// Whether something they told me is about what this question is about.
+    pub fn knows_about(&self, question: &str) -> bool {
+        let wanted = key_words(question);
+        self.kept.iter().any(|kept| {
+            matches!(kept.lesson, Lesson::Note(_))
+                && kept.words().iter().any(|w| wanted.contains(w))
+        })
+    }
+
     /// The few lines worth telling a model for this question.
     pub fn for_prompt(&self, question: &str) -> String {
         const ENOUGH: usize = 5;

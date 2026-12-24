@@ -338,7 +338,7 @@ mod tests {
                 I::Forget(_) => "forget what I know",
                 I::Voice(_) => "use a voice in the cloud",
                 I::Key(_) => "keep or remove your key",
-                I::SetMode(_) | I::WhatWasSent => "answer with a model",
+                I::SetMode(_) | I::AskCloud(_) | I::WhatWasSent => "answer with a model",
                 I::ReadFolder(_) | I::ForgetFolder(_) => "read the folders",
                 I::Calculate(_) => "do sums",
                 I::Weather(_) => "tell the weather",

@@ -60,6 +60,10 @@ pub struct Question {
     pub personal: Vec<Personal>,
     pub schema: Option<Value>,
     pub max_tokens: Option<u32>,
+    /// The same question without what is theirs, for the cloud.
+    pub out: Option<Vec<LlmChatMessage>>,
+    /// Better answered here, because it is about their own life.
+    pub here: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -134,6 +138,8 @@ pub struct Brain {
     /// This chat is private. The model here answers, and every question to
     /// the cloud needs a yes of its own.
     pub private: bool,
+    /// They want this one from the cloud, whatever is set.
+    pub(super) cloud_this_time: bool,
     /// Who answered last, for the label under a reply.
     pub answered: Option<Source>,
     /// Gets the program that runs the model going again.
@@ -158,6 +164,7 @@ impl Brain {
             gate,
             mode: settings.ai.mode,
             private: false,
+            cloud_this_time: false,
             answered: None,
             waker: None,
             is_stuck: None,
@@ -196,6 +203,11 @@ impl Brain {
         }
     }
 
+    /// Whether whatever is known about the user may be in a question.
+    pub fn keeps_it_here(&self) -> bool {
+        self.private || self.share_personal || (self.mode == AiMode::Local && !self.cloud_this_time)
+    }
+
     /// Room for the conversation, leaving space for the answer.
     pub fn prompt_budget(&self) -> usize {
         (self.context_tokens.saturating_sub(self.max_answer_tokens)) as usize
@@ -227,14 +239,16 @@ impl Brain {
             temperature: Some(if question.schema.is_some() { 0.0 } else { 0.3 }),
             response_schema: question.schema.clone(),
             context_tokens: Some(self.context_tokens),
+            quick: question.task == Task::Understand,
             ..LlmRequest::default()
         };
 
         let mut why_not_local = None;
         // In a private chat a yes was for the cloud, after this one couldn't.
         let here_first = match self.private {
+            _ if self.cloud_this_time => false,
             true => !agreed || self.cloud.is_none(),
-            false => self.mode != AiMode::Cloud,
+            false => self.mode != AiMode::Cloud || (question.here && self.local.is_some()),
         };
         if here_first {
             let here = LlmRequest {
@@ -269,6 +283,13 @@ impl Brain {
             return Err(NoAnswer::NeedsConsent(items));
         }
         let agreed = agreed || self.share_personal;
+        let request = LlmRequest {
+            messages: match &question.out {
+                Some(out) if !self.keeps_it_here() => Some(out.clone()),
+                _ => request.messages.clone(),
+            },
+            ..request
+        };
         match self
             .gate
             .send(&cloud, request, &question.personal, agreed, on_text)

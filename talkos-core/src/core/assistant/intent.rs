@@ -94,6 +94,9 @@ pub enum Intent {
     /// Forget what matches these words; empty means everything.
     Forget(String),
     SetMode(AiMode),
+    /// One question for the model in the cloud, whatever is set. Without
+    /// words of its own it is the last one again.
+    AskCloud(Option<String>),
     /// The cloud voice, or the one on this computer.
     Voice(VoiceWish),
     /// The user's key for the cloud.

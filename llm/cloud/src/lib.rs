@@ -15,6 +15,16 @@ use talkos_core::core::ai_router::{LlmError, LlmRequest, LlmResponse};
 use talkos_core::core::assistant::gate::{CloudModel, Permit};
 use talkos_core::core::exec::runner::stopping;
 use talkos_core::core::settings::CloudSettings;
+use talkos_core::core::tts::openai_backend::Trouble;
+
+/// The most widely used service of this kind. Others may not know its extras.
+const OPENAI: &str = "api.openai.com";
+
+/// Models that think first write that down too, out of sight. It counts as
+/// part of the answer, so a tight limit leaves nothing of the answer itself.
+const ROOM_TO_THINK: u32 = 25_000;
+/// For a model I don't know, which may refuse more than it can write.
+const SOME_ROOM: u32 = 8_000;
 
 pub struct CloudClient {
     base_url: String,
@@ -63,7 +73,16 @@ impl CloudClient {
         };
         let mut body = json!({ "model": self.model, "messages": messages, "stream": true });
         if let Some(max) = request.max_tokens {
-            body["max_completion_tokens"] = json!(max);
+            let usual = self.model == CloudSettings::USUAL_MODEL;
+            let room = if usual { ROOM_TO_THINK } else { SOME_ROOM };
+            body["max_completion_tokens"] = json!(max + room);
+        }
+        if self.host == OPENAI {
+            // Whether they keep a copy otherwise depends on the account.
+            body["store"] = json!(false);
+        }
+        if request.quick && self.model == CloudSettings::USUAL_MODEL {
+            body["reasoning_effort"] = json!("none");
         }
         if let Some(schema) = &request.response_schema {
             body["response_format"] = json!({
@@ -107,11 +126,18 @@ impl CloudModel for CloudClient {
         if !status.is_success() {
             let body: Value = response.json().unwrap_or_default();
             let detail = body["error"]["message"].as_str().unwrap_or("no details");
-            return Err(match status.as_u16() {
-                401 | 403 => LlmError::Other(format!("{} didn't accept the key", self.host)),
-                429 => LlmError::Other(format!("{} says you've reached a limit", self.host)),
-                code => LlmError::Model(format!("{} answered {code}: {detail}", self.host)),
-            });
+            let code = body["error"]["code"].as_str().unwrap_or_default();
+            return Err(LlmError::Service(match status.as_u16() {
+                401 => Trouble::WrongKey,
+                403 => Trouble::NotAllowed,
+                429 if !matches!(Trouble::from_code(code, ""), Trouble::NoBalance) => {
+                    Trouble::Other(format!("{} says that's too much at once", self.host))
+                }
+                _ => match Trouble::from_code(code, detail) {
+                    Trouble::Other(_) => Trouble::Other(format!("{} said: {detail}", self.host)),
+                    known => known,
+                },
+            }));
         }
 
         let mut text = String::new();
@@ -147,6 +173,9 @@ impl CloudModel for CloudClient {
         if !finished {
             return Err(LlmError::Protocol("the answer ended early".to_string()));
         }
+        if text.trim().is_empty() {
+            return Err(LlmError::Protocol("the answer was empty".to_string()));
+        }
         Ok(LlmResponse {
             request_id: request.request_id,
             conversation_id: request.conversation_id,
@@ -174,6 +203,25 @@ mod tests {
             model: "big".to_string(),
             ..CloudSettings::default()
         }
+    }
+
+    #[test]
+    fn they_are_asked_not_to_keep_it_and_to_be_quick_with_small_things() {
+        let settings = CloudSettings {
+            model: CloudSettings::USUAL_MODEL.into(),
+            ..CloudSettings::default()
+        };
+        let client = CloudClient::from_settings(&settings, Some("k".into())).unwrap();
+        let mut request = LlmRequest {
+            max_tokens: Some(20),
+            ..LlmRequest::default()
+        };
+        let body = client.body(&request);
+        assert_eq!(body["store"], json!(false));
+        assert_eq!(body["max_completion_tokens"], json!(20 + ROOM_TO_THINK));
+        assert!(body.get("reasoning_effort").is_none());
+        request.quick = true;
+        assert_eq!(client.body(&request)["reasoning_effort"], json!("none"));
     }
 
     /// The only way in is the gate, so that is how it is tested.
@@ -225,18 +273,27 @@ mod tests {
         let server = FakeServer::start(vec![
             (401, "{\"error\":{\"message\":\"bad key k\"}}"),
             (429, "{}"),
+            (429, "{\"error\":{\"code\":\"insufficient_quota\"}}"),
+            // It thought until there was no room left for an answer.
+            (
+                200,
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+            ),
             (
                 200,
                 "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
             ),
         ]);
-        assert!(ask(&server, &mut Vec::new())
-            .unwrap_err()
-            .contains("didn't accept the key"));
-        assert!(ask(&server, &mut Vec::new()).unwrap_err().contains("limit"));
-        assert!(ask(&server, &mut Vec::new())
-            .unwrap_err()
-            .contains("ended early"));
+        for says in [
+            "WrongKey",
+            "too much at once",
+            "NoBalance",
+            "was empty",
+            "ended early",
+        ] {
+            let why = ask(&server, &mut Vec::new()).unwrap_err();
+            assert!(why.contains(says) && !why.contains("bad key"), "{why}");
+        }
     }
 
     #[test]

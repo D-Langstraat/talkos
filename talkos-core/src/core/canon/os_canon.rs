@@ -931,9 +931,10 @@ impl OsCanon {
         self.add_how(
             "how do i turn off cloud",
             "I'm set to {mode}. With the cloud on, questions can go to a model at a \
-             service you pick, with your own key. I ask before anything from your \
-             files, logs or chats goes along, and take out secrets and names. \"What was \
-             sent\" shows every word, and \"local only\" turns it off.",
+             service you pick, with your own key. What I know about you stays here, I \
+             ask before anything from your files, logs or chats goes along, and I take \
+             out secrets and names. \"What was sent\" shows every word, \"ask the \
+             cloud\" sends just one question, and \"local only\" turns it off.",
             "cloud openai api key chatgpt gpt claude gemini bigger stronger service \
              online local",
             &[

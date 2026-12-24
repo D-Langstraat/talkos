@@ -16,6 +16,7 @@
 // with other backends in the future.
 // ============================================================================
 
+use crate::core::tts::openai_backend::Trouble;
 use std::error::Error;
 use std::fmt;
 
@@ -86,6 +87,9 @@ pub struct LlmRequest {
 
     /// Size of the context window to ask for, where the backend has a choice.
     pub context_tokens: Option<u32>,
+
+    /// Small sorting work that needs no long thought first.
+    pub quick: bool,
 }
 
 /// A single message in a chat conversation.
@@ -172,6 +176,9 @@ pub enum LlmError {
     /// not loaded, or rejected by the backend).
     Model(String),
 
+    /// A service in the cloud didn't let the question in.
+    Service(Trouble),
+
     /// Any other error that does not fit the categories above.
     Other(String),
 }
@@ -183,6 +190,7 @@ impl fmt::Display for LlmError {
             LlmError::Timeout(msg) => write!(f, "timeout error: {}", msg),
             LlmError::Protocol(msg) => write!(f, "protocol error: {}", msg),
             LlmError::Model(msg) => write!(f, "model error: {}", msg),
+            LlmError::Service(trouble) => write!(f, "{trouble}"),
             LlmError::Other(msg) => write!(f, "llm error: {}", msg),
         }
     }

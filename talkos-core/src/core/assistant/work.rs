@@ -529,6 +529,7 @@ impl Assistant {
             personal: vec![Personal("your goal and what the commands printed".into())],
             schema: None,
             max_tokens: Some(160),
+            ..Question::default()
         };
         let answer = self.brain.ask(&question, job.agreed, &mut |_| {}).ok()?;
         let text = answer.text.trim().to_string();
@@ -742,6 +743,7 @@ impl Assistant {
                 "required": ["about", "command", "finished"]
             })),
             max_tokens: Some(300),
+            ..Question::default()
         }
     }
 
@@ -781,6 +783,7 @@ impl Assistant {
                 "required": ["about", "command"]
             })),
             max_tokens: Some(300),
+            ..Question::default()
         };
         for _ in 0..2 {
             let answer = self.brain.ask(&asked, false, &mut |_| {}).ok()?;

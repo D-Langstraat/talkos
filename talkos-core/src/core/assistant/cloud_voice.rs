@@ -1,4 +1,5 @@
-//! Turning the cloud voice on and off, and the key that it needs.
+//! Turning the cloud on and off, for the voice and for thinking, and the key
+//! that both need.
 //!
 //! The voice on this computer is the default. The other one belongs to a
 //! company: it hears the words it says and sends the user a bill. So turning
@@ -7,10 +8,14 @@
 //! voice here until the user says otherwise.
 
 use super::engine::{Assistant, OnProgress, Pending, Session};
+use super::gate::Refused;
+use super::intent::Intent;
 use super::reply::{Progress, Reply};
+use crate::core::ai_router::{LlmChatMessage, LlmError, LlmRequest};
 use crate::core::desktop::apps;
 use crate::core::keys::{self, Secret};
-use crate::core::settings::AiMode;
+use crate::core::paths;
+use crate::core::settings::{AiMode, CloudSettings, Settings};
 use crate::core::tts::openai_backend::{CloudVoice, Trouble, DEFAULT_VOICE, VOICES};
 
 /// Where someone makes a key.
@@ -44,6 +49,8 @@ pub enum KeyWish {
 pub enum KeyFor {
     Voice,
     Model(AiMode),
+    /// They only want to hand it over. What for comes after.
+    Later,
 }
 
 /// "I want to change to cloud for voice", in whatever words.
@@ -96,6 +103,85 @@ pub fn voice_wish(text: &str) -> Option<VoiceWish> {
         .iter()
         .find(|name| words.contains(name))
         .map(|name| VoiceWish::Named(name.to_string()))
+}
+
+/// "Ask the cloud why the sky is blue", "think in the cloud from now on",
+/// "only use the cloud when you're stuck", in whatever words.
+pub(super) fn cloud_wish(text: &str) -> Option<Intent> {
+    let text = text.trim().trim_end_matches(['.', '!']);
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let cloud = &["cloud", "openai", "chatgpt"];
+    // Files in a cloud are something else, and a question is for the canon.
+    let other = &[
+        "voice", "file", "files", "folder", "photos", "backup", "drive", "upload", "sync", "key",
+        "storage", "open", "website", "site", "install", "download", "sent", "send",
+    ];
+    let asks = &[
+        "how", "what's", "why", "who", "which", "does", "is", "are", "when", "where",
+    ];
+    if !has(cloud) || has(other) || words.first().is_some_and(|w| asks.contains(w)) {
+        return None;
+    }
+    // "Ask the cloud" and what follows it, in their own spelling.
+    let start = ["please ", "can you ", "could you ", "just ", "now "]
+        .iter()
+        .find_map(|polite| low.strip_prefix(polite))
+        .unwrap_or(&low);
+    for verb in ["ask the cloud", "ask cloud", "ask chatgpt", "ask openai"] {
+        let Some(rest) = start.strip_prefix(verb) else {
+            continue;
+        };
+        if rest.starts_with(char::is_alphanumeric) || low.len() != text.len() {
+            return None;
+        }
+        let rest = &text[text.len() - rest.len()..];
+        let rest = rest.trim_start_matches([':', ',', ' ']);
+        let again = [
+            "",
+            "that",
+            "it",
+            "again",
+            "about it",
+            "about that",
+            "this",
+            "instead",
+        ];
+        return Some(Intent::AskCloud(
+            (!again.contains(&rest.to_lowercase().as_str())).then(|| rest.to_string()),
+        ));
+    }
+    if words.len() > 14 {
+        return None;
+    }
+    let one =
+        low.starts_with("what does the cloud say") || low.starts_with("try that in the cloud");
+    if one {
+        return Some(Intent::AskCloud(None));
+    }
+    if words.first() == Some(&"what") {
+        return None;
+    }
+    if has(&["stuck", "needed", "necessary"])
+        || low.contains("you can't")
+        || low.contains("need it")
+    {
+        return Some(Intent::SetMode(AiMode::Auto));
+    }
+    let off = &[
+        "off", "stop", "disable", "don't", "without", "no", "not", "never", "leave",
+    ];
+    if has(off) {
+        return Some(Intent::SetMode(AiMode::Local));
+    }
+    let wants = &[
+        "use", "switch", "think", "thinking", "turn", "enable", "change", "go",
+    ];
+    has(wants).then_some(Intent::SetMode(AiMode::Cloud))
 }
 
 /// "Change my key", "remove my OpenAI key", "where do I get a key?"
@@ -212,7 +298,7 @@ impl Assistant {
 
     pub(super) fn about_key(&mut self, session: &mut Session, wish: KeyWish) -> Reply {
         match wish {
-            KeyWish::Give => ask_for_key(session, KeyFor::Voice),
+            KeyWish::Give => ask_for_key(session, self.what_the_key_is_for()),
             KeyWish::WhereFrom => {
                 // The box stays open while the user is on that page.
                 let waiting = session.pending.is_none();
@@ -225,13 +311,14 @@ impl Assistant {
                      and paste it here."
                 };
                 if waiting {
-                    session.pending = Some(Pending::Key(KeyFor::Voice));
+                    session.pending = Some(Pending::Key(self.what_the_key_is_for()));
                 }
                 key_box(words)
             }
             KeyWish::AddMoney => match self.visit(BILLING_PAGE) {
                 true => Reply::say("That's your billing page at OpenAI. Then try me again.")
-                    .choice("Try again", "use the cloud voice"),
+                    .choice("Try the voice", "use the cloud voice")
+                    .choice("Try the cloud model", "use the cloud"),
                 false => Reply::sorry(
                     "I couldn't open a browser. It's under Billing at platform.openai.com.",
                 ),
@@ -279,7 +366,7 @@ impl Assistant {
         let what_for = match session.pending.take() {
             Some(Pending::Key(what_for)) => what_for,
             // Pasted into the chat without being asked.
-            _ => KeyFor::Voice,
+            _ => self.what_the_key_is_for(),
         };
         if !keys::is_a_key(secret.reveal()) {
             session.pending = Some(Pending::Key(what_for));
@@ -290,10 +377,109 @@ impl Assistant {
         }
         match what_for {
             KeyFor::Voice => self.start_cloud_voice(session, secret, progress),
-            KeyFor::Model(mode) => match keys::keep(secret) {
-                Ok(()) => self.set_mode(session, mode),
-                Err(e) => Reply::sorry(e),
-            },
+            KeyFor::Model(_) | KeyFor::Later => {
+                self.start_cloud_model(session, what_for, secret, progress)
+            }
+        }
+    }
+
+    /// What uses a key at the moment.
+    fn what_the_key_is_for(&self) -> KeyFor {
+        match self.settings.ai.mode {
+            _ if self.settings.voice.cloud => KeyFor::Voice,
+            AiMode::Local => KeyFor::Later,
+            mode => KeyFor::Model(mode),
+        }
+    }
+
+    /// Ask the model something short with the key. That checks the key and
+    /// the balance at once.
+    pub(super) fn start_cloud_model(
+        &mut self,
+        session: &mut Session,
+        what_for: KeyFor,
+        key: &Secret,
+        progress: OnProgress,
+    ) -> Reply {
+        progress(Progress::Doing("Trying the key".into()));
+        let mut settings = self.settings.clone();
+        if settings.cloud.model.is_empty() {
+            settings.cloud.model = CloudSettings::USUAL_MODEL.to_string();
+        }
+        let known = key.reveal().trim().to_string();
+        let had_it = keys::cloud_key().as_deref() == Some(known.as_str());
+        let Some(cloud) = (self.parts.cloud_from)(&settings.cloud, Some(known)) else {
+            return Reply::sorry("The address of the cloud in the settings file isn't right.")
+                .details(paths::friendly(&Settings::path()));
+        };
+        let hello = LlmRequest {
+            messages: Some(vec![LlmChatMessage::new("user", "Say only: ready.")]),
+            quick: true,
+            ..LlmRequest::default()
+        };
+        let tried = self.parts.gate.send(&cloud, hello, &[], false, &mut |_| {});
+        let trouble = match tried {
+            Ok(_) => {
+                if let Err(e) = keys::keep(key) {
+                    return Reply::sorry(e);
+                }
+                self.brain.cloud = Some(cloud);
+                self.settings.cloud.model = settings.cloud.model;
+                let KeyFor::Model(mode) = what_for else {
+                    if let Err(e) = self.settings.save() {
+                        self.log("WARN", &e);
+                    }
+                    return Reply::say(
+                        "The key works, and it stays on this computer. Nothing uses it yet. \
+                         What is it for?",
+                    )
+                    .choice("Thinking", "use the cloud")
+                    .choice("Your voice", "use the cloud voice");
+                };
+                return self.now_in(mode);
+            }
+            Err(Refused::Failed(LlmError::Service(trouble))) => trouble,
+            Err(Refused::Failed(LlmError::Transport(_) | LlmError::Timeout(_))) => {
+                Trouble::Unreachable
+            }
+            Err(Refused::Failed(e)) => Trouble::Other(e.to_string()),
+            Err(Refused::NeedsConsent(_)) => Trouble::Other("it needs a yes first".into()),
+        };
+        match trouble {
+            Trouble::NoBalance => {
+                // The key is good, so nobody has to paste it twice.
+                let kept = keys::keep(key).is_ok();
+                Reply::sorry(if kept {
+                    "The key works, but there's no money on that OpenAI account. I kept the key. \
+                     Add some there, then try again. Until then I think on this computer."
+                } else {
+                    "The key works, but there's no money on that OpenAI account."
+                })
+                .choice("Open the billing page", "open the openai billing page")
+                .choice("Try again", "use the cloud")
+            }
+            trouble @ (Trouble::Unreachable | Trouble::Other(_) | Trouble::Stopped) if had_it => {
+                Reply::sorry(format!(
+                    "The cloud didn't answer, so I stay with the model here: {trouble}."
+                ))
+                .choice("Try again", "use the cloud")
+            }
+            trouble => {
+                session.pending = Some(Pending::Key(what_for));
+                key_box(match trouble {
+                    Trouble::WrongKey => "OpenAI doesn't accept that key, so I didn't keep it. \
+                                          Paste it again, or make a new one."
+                        .to_string(),
+                    Trouble::NotAllowed => "OpenAI knows that key, but it isn't allowed to use \
+                                            the model. Make one with all permissions and paste it."
+                        .to_string(),
+                    Trouble::Unreachable => "I can't reach OpenAI, so I couldn't check the key \
+                                             and didn't keep it. Look at your internet and paste \
+                                             it again."
+                        .to_string(),
+                    other => format!("That didn't work, and I didn't keep the key: {other}."),
+                })
+            }
         }
     }
 
@@ -317,6 +503,11 @@ impl Assistant {
                 }
                 self.settings.voice.cloud = true;
                 self.settings.voice.speak = true;
+                if !had_it && self.brain.cloud.is_some() {
+                    // The one from before still has the old key.
+                    self.brain.cloud =
+                        (self.parts.cloud_from)(&self.settings.cloud, keys::cloud_key());
+                }
                 if let Err(e) = self.settings.save() {
                     self.log("WARN", &e);
                 }
@@ -385,9 +576,13 @@ pub(super) fn ask_for_key(session: &mut Session, what_for: KeyFor) -> Reply {
              It stays on this computer, and never shows in our chat."
         }
         KeyFor::Model(_) => {
-            "Thinking in the cloud needs a key from your account at OpenAI, and they bill you \
-             for each question. Paste the key. It stays on this computer, and never shows in our \
-             chat."
+            "Thinking in the cloud uses a model from OpenAI, and it needs a key from your account \
+             there. They bill you, usually less than a cent a question. Paste the key. It stays \
+             on this computer, and never shows in our chat."
+        }
+        KeyFor::Later => {
+            "Paste your key from OpenAI. It stays on this computer, never shows in our chat, and \
+             nothing uses it until you say what for."
         }
     })
 }
@@ -455,6 +650,46 @@ mod tests {
             "what is the local voice",
         ] {
             assert_eq!(voice_wish(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_cloud_can_think_always_when_stuck_or_once() {
+        let ask = |text: &str| Some(Intent::AskCloud(Some(text.into())));
+        for (text, wish) in [
+            (
+                "Ask the cloud why Venus spins backwards",
+                ask("why Venus spins backwards"),
+            ),
+            (
+                "please ask the cloud: is glass a liquid?",
+                ask("is glass a liquid?"),
+            ),
+            ("ask the cloud", Some(Intent::AskCloud(None))),
+            ("ask the cloud about that", Some(Intent::AskCloud(None))),
+            (
+                "what does the cloud say about it",
+                Some(Intent::AskCloud(None)),
+            ),
+            (
+                "from now on think in the cloud",
+                Some(Intent::SetMode(AiMode::Cloud)),
+            ),
+            (
+                "only use the cloud when you're stuck",
+                Some(Intent::SetMode(AiMode::Auto)),
+            ),
+            (
+                "i don't want you to use the cloud",
+                Some(Intent::SetMode(AiMode::Local)),
+            ),
+            ("is the cloud on", None),
+            ("what is the cloud", None),
+            ("open chatgpt", None),
+            ("upload my photos to the cloud", None),
+            ("draw a cloud", None),
+        ] {
+            assert_eq!(cloud_wish(text), wish, "{text}");
         }
     }
 

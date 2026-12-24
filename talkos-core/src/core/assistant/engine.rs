@@ -63,7 +63,7 @@ use super::voice;
 use super::whereis;
 use super::windows::{self, Move};
 use super::work::{looks_up_a_word, Job};
-use crate::core::ai_router::{LlmChatMessage, LlmRequest};
+use crate::core::ai_router::LlmChatMessage;
 use crate::core::canon::resolver::CanonResolver;
 use crate::core::capture::RuntimeLogCapture;
 use crate::core::characters::CharacterRegistry;
@@ -237,6 +237,8 @@ pub(super) struct Turn {
     pub text: String,
     /// Holds something read from the user's files, logs or chats.
     pub private: bool,
+    /// Said while everything stayed on this computer, so it still does.
+    pub stayed: bool,
     /// How it was put to the model, when that was more than the text. The next
     /// question has to begin the same way, or the model reads it all again.
     pub sent: Option<String>,
@@ -1410,7 +1412,8 @@ impl Assistant {
             }
             Intent::WhatYouKnow => self.what_you_know(),
             Intent::Forget(words) => self.forget(session, &words),
-            Intent::SetMode(mode) => self.set_mode(session, mode),
+            Intent::SetMode(mode) => self.set_mode(session, mode, progress),
+            Intent::AskCloud(question) => self.ask_the_cloud(session, question, progress),
             Intent::Voice(wish) => self.change_voice(session, wish, progress),
             Intent::Key(wish) => self.about_key(session, wish),
             Intent::Speak(on) => self.set_voice(
@@ -2170,7 +2173,9 @@ impl Assistant {
             .as_ref()
             .map_or_else(String::new, |c| c.host().to_string());
         let preview: Vec<String> = question
-            .messages
+            .out
+            .as_ref()
+            .unwrap_or(&question.messages)
             .iter()
             .skip(1)
             .map(|m| m.content.clone())
@@ -4361,58 +4366,76 @@ impl Assistant {
         Reply::say(voice::asking(how))
     }
 
-    pub(super) fn set_mode(&mut self, session: &mut Session, mode: AiMode) -> Reply {
-        let mut settings = self.settings.clone();
-        settings.ai.mode = mode;
+    pub(super) fn set_mode(
+        &mut self,
+        session: &mut Session,
+        mode: AiMode,
+        progress: OnProgress,
+    ) -> Reply {
         if mode != AiMode::Local && self.brain.cloud.is_none() {
-            let Some(key) = keys::cloud_key() else {
-                return cloud_voice::ask_for_key(session, KeyFor::Model(mode));
+            let what_for = KeyFor::Model(mode);
+            return match keys::cloud_key() {
+                Some(key) => self.start_cloud_model(session, what_for, &Secret::new(key), progress),
+                None => cloud_voice::ask_for_key(session, what_for),
             };
-            if settings.cloud.model.is_empty() {
-                settings.cloud.model = CloudSettings::USUAL_MODEL.to_string();
-            }
-            let Some(cloud) = (self.parts.cloud_from)(&settings.cloud, Some(key)) else {
-                return Reply::sorry("The address of the cloud in the settings file isn't right.")
-                    .details(paths::friendly(&Settings::path()));
-            };
-            // One short question tells whether key and balance are fine.
-            let hello = LlmRequest {
-                messages: Some(vec![LlmChatMessage::new("user", "Say only: ready.")]),
-                ..LlmRequest::default()
-            };
-            if let Err(e) = self.parts.gate.send(&cloud, hello, &[], false, &mut |_| {}) {
-                let why = match e {
-                    super::gate::Refused::Failed(e) => e.to_string(),
-                    super::gate::Refused::NeedsConsent(_) => "it needs a yes first".into(),
-                };
-                return Reply::sorry(format!(
-                    "The cloud didn't answer, so I stay with the model here. {why}."
-                ))
-                .choice("Change the key", "change my openai key")
-                .choice("Try again", "use the cloud");
-            }
-            self.brain.cloud = Some(cloud);
         }
-        if let Err(e) = settings.save() {
+        self.now_in(mode)
+    }
+
+    /// One question for the cloud, because they said so.
+    fn ask_the_cloud(
+        &mut self,
+        session: &mut Session,
+        question: Option<String>,
+        progress: OnProgress,
+    ) -> Reply {
+        let before = || {
+            let mut said = self.turns.iter().rev().filter(|t| t.role == "user");
+            said.nth(1).map(|turn| turn.text.clone())
+        };
+        let Some(question) = question.or_else(before) else {
+            return Reply::ask_back("What should I ask it?");
+        };
+        if self.brain.cloud.is_none() {
+            return Reply::ask_back(
+                "That would go to a model in the cloud, and I'm not connected to one.",
+            )
+            .choice("Connect one", "use the cloud")
+            .choice("You answer it", question);
+        }
+        self.brain.cloud_this_time = true;
+        let reply = self.chat(session, &question, progress);
+        self.brain.cloud_this_time = false;
+        reply
+    }
+
+    /// Think here or in the cloud from now on.
+    pub(super) fn now_in(&mut self, mode: AiMode) -> Reply {
+        self.settings.ai.mode = mode;
+        self.brain.mode = mode;
+        if let Err(e) = self.settings.save() {
             return Reply::sorry(format!("I couldn't save that: {e}."));
         }
-        self.settings = settings;
-        self.brain.mode = mode;
         let host = self
             .brain
             .cloud
             .as_ref()
             .map(|c| c.host().to_string())
             .unwrap_or_default();
-        Reply::say(match mode {
-            AiMode::Local => "Local only. Nothing you say leaves this computer.".to_string(),
-            AiMode::Cloud => format!(
-                "Using the cloud. Your questions go to {host}, and I'll ask before sending anything from your files, logs or chats."
-            ),
-            AiMode::Auto => format!(
-                "I'll answer on this computer when I can, and ask {host} when I can't."
-            ),
-        })
+        let stays = "What I know about you stays here, and I ask before anything from your files, \
+                     logs or chats goes along.";
+        match mode {
+            AiMode::Local => Reply::say("Local only. Nothing you say leaves this computer."),
+            AiMode::Cloud => Reply::say(format!(
+                "I think in the cloud now. Your questions go to {host}. {stays}"
+            ))
+            .choice("Only when you get stuck", "local first")
+            .choice("Back to local", "local only"),
+            AiMode::Auto => Reply::say(format!(
+                "I think on this computer, and ask {host} when the model here can't. {stays}"
+            ))
+            .choice("Back to local", "local only"),
+        }
     }
 
     fn what_was_sent(&self) -> Reply {
@@ -4572,6 +4595,7 @@ impl Assistant {
                 let user = self
                     .learned
                     .name()
+                    .filter(|_| self.brain.keeps_it_here())
                     .map_or("the user".to_string(), |n| format!("the user, {n}"));
                 format!(
                     "{}You are {name}. The person writing to you is {user}, not {name}; never \
@@ -4873,6 +4897,48 @@ impl Assistant {
         })
     }
 
+    /// The question with the conversation before it, newest first as far as it
+    /// fits. What is theirs is only in there when it `stays` here.
+    fn with_what_was_said(
+        &self,
+        system: &str,
+        extra: &str,
+        text: &str,
+        stays: bool,
+    ) -> Vec<LlmChatMessage> {
+        let mut budget = self
+            .brain
+            .prompt_budget()
+            .saturating_sub(tokens(system) + tokens(extra) + tokens(text));
+        let mut messages = Vec::new();
+        for turn in self.turns.iter().rev().skip(1) {
+            if !stays && (turn.private || turn.stayed) {
+                continue;
+            }
+            let said = match &turn.sent {
+                Some(sent) if stays => sent,
+                _ => &turn.text,
+            };
+            let cost = tokens(said) + 4;
+            if cost > budget {
+                break;
+            }
+            budget -= cost;
+            messages.push(match turn.role {
+                "summary" => LlmChatMessage::new(
+                    "system",
+                    format!("Earlier in this conversation:\n{}", turn.text),
+                ),
+                role => LlmChatMessage::new(role, said.clone()),
+            });
+        }
+        messages.push(LlmChatMessage::new("system", system));
+        messages.reverse();
+        let put = format!("[Only for you, they didn't write this]\n{extra}[They write]\n{text}");
+        messages.push(LlmChatMessage::new("user", put));
+        messages
+    }
+
     fn chat(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
         progress(Progress::Doing("Thinking".into()));
         // What never changes comes first, because the model reads that once.
@@ -4884,12 +4950,6 @@ impl Assistant {
             chrono::Local::now().format("%A, %B %-d, %Y, %-I:%M %p")
         );
         let facts = self.learned.for_prompt(text);
-        if !facts.is_empty() {
-            extra.push_str(&format!(
-                "What you know about the user. Use it when it helps, without reciting \
-                 it:\n{facts}\n"
-            ));
-        }
         if self.is_private() {
             extra.push_str(
                 "This chat is private: it is thrown away when it ends. While it lasts, use \
@@ -4906,13 +4966,16 @@ impl Assistant {
                  write {LOOK}.\n{facts}\n"
             ));
         }
-        let mut budget = self
-            .brain
-            .prompt_budget()
-            .saturating_sub(tokens(&system) + tokens(&extra) + tokens(text));
-        // Newest first, as far as they fit. Private turns stay home.
-        let keep_private = self.brain.mode == AiMode::Local || self.is_private();
-        let recalled = if keep_private && about.is_none() && asks_about_their_life(text) {
+        // For the cloud there is a second version, without what is theirs.
+        let goes_out = !self.brain.keeps_it_here();
+        let bare = extra.clone();
+        if !facts.is_empty() {
+            extra.push_str(&format!(
+                "What you know about the user. Use it when it helps, without reciting \
+                 it:\n{facts}\n"
+            ));
+        }
+        let recalled = if about.is_none() && asks_about_their_life(text) {
             self.recall_talk(text)
         } else {
             Vec::new()
@@ -4928,41 +4991,24 @@ impl Assistant {
                  know.\n{}\n",
                 lines.join("\n")
             );
-            budget = budget.saturating_sub(tokens(&part));
             extra.push_str(&part);
         }
-        let mut history = Vec::new();
-        for turn in self.turns.iter().rev().skip(1) {
-            if turn.private && !keep_private {
-                continue;
-            }
-            let said = match &turn.sent {
-                Some(sent) if keep_private => sent,
-                _ => &turn.text,
-            };
-            let cost = tokens(said) + 4;
-            if cost > budget {
-                break;
-            }
-            budget -= cost;
-            history.push(match turn.role {
-                "summary" => LlmChatMessage::new(
-                    "system",
-                    format!("Earlier in this conversation:\n{}", turn.text),
-                ),
-                role => LlmChatMessage::new(role, said.clone()),
-            });
-        }
-        history.reverse();
-        let mut messages = vec![LlmChatMessage::new("system", system)];
-        messages.append(&mut history);
-        let put = format!("[Only for you, they didn't write this]\n{extra}[They write]\n{text}");
-        messages.push(LlmChatMessage::new("user", &put));
+        let messages = self.with_what_was_said(&system, &extra, text, true);
+        let out = goes_out.then(|| {
+            let extra = format!(
+                "{bare}What you know about the user, their files and earlier chats stays on their \
+                 computer and isn't in here. If the answer needs that, say so in a few words.\n"
+            );
+            self.with_what_was_said(&system, &extra, text, false)
+        });
+        let put = messages.last().map(|m| m.content.clone());
         if let Some(turn) = self.turns.last_mut().filter(|t| t.role == "user") {
-            turn.sent = Some(put);
+            turn.sent = put;
         }
         let question = Question {
             messages,
+            out,
+            here: !recalled.is_empty() || self.learned.knows_about(text),
             ..Question::default()
         };
         // Nobody should see the word that only says to go and look, and no

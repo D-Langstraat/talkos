@@ -7,6 +7,7 @@ use super::reply::Reply;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::memory::ConversationMessage;
 use crate::core::semantic_search::{database, meaning};
+use crate::core::settings::AiMode;
 
 /// Turns that stay word for word after a summary.
 const KEEP_AFTER_SUMMARY: usize = 4;
@@ -43,6 +44,7 @@ impl Assistant {
             role,
             text: text.to_string(),
             private,
+            stayed: self.brain.mode == AiMode::Local,
             sent: None,
             at: chrono::Utc::now().timestamp(),
         });
@@ -71,6 +73,7 @@ impl Assistant {
                 // Which of these held private material isn't stored, so all of
                 // them stay on this computer.
                 private: true,
+                stayed: true,
                 sent: None,
                 at: seconds(&m.timestamp).unwrap_or_default(),
             })
@@ -153,6 +156,7 @@ impl Assistant {
             role: "summary",
             text: summary,
             private: true,
+            stayed: true,
             sent: None,
         }];
         self.turns.append(&mut kept);

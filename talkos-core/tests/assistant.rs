@@ -31,7 +31,8 @@ use talkos_core::core::exec::runner::{BashRunner, Outcome, Runner};
 use talkos_core::core::exec::situation::{Admin, Situation};
 use talkos_core::core::files::index::FileIndex;
 use talkos_core::core::memory::MemoryCache;
-use talkos_core::core::settings::Settings;
+use talkos_core::core::settings::{AiMode, Settings};
+use talkos_core::core::tts::openai_backend::Trouble;
 use talkos_core::core::undo::UndoLog;
 
 /// Runs commands that only look, or that work inside the test's own folder.
@@ -207,6 +208,8 @@ impl LlmClient for Model {
 
 struct Cloud {
     got: Mutex<Vec<String>>,
+    /// What it says instead of an answer.
+    trouble: Mutex<Option<Trouble>>,
 }
 
 impl CloudModel for Cloud {
@@ -225,7 +228,10 @@ impl CloudModel for Cloud {
         let messages = request.messages.unwrap_or_default();
         let prompt: Vec<String> = messages.iter().map(|m| m.content.clone()).collect();
         self.got.lock().unwrap().push(prompt.join("\n"));
-        Ok(response("cloudy".into(), "big"))
+        match self.trouble.lock().unwrap().clone() {
+            Some(trouble) => Err(LlmError::Service(trouble)),
+            None => Ok(response("cloudy".into(), "big")),
+        }
     }
 }
 
@@ -358,6 +364,7 @@ fn setup(answers: &[&str]) -> Setup {
     });
     let cloud = Arc::new(Cloud {
         got: Mutex::default(),
+        trouble: Mutex::default(),
     });
     let assistant = start(&home, &runner, &model, &cloud);
     Setup {
@@ -431,7 +438,10 @@ fn start(
             ..Places::usual(home, &Settings::default().local)
         },
         gate: Gate::default(),
-        cloud_from: Box::new(|_, _| None),
+        cloud_from: {
+            let cloud = cloud.clone();
+            Box::new(move |_, key| key.map(|_| cloud.clone() as Arc<dyn CloudModel>))
+        },
         voice_endpoint: std::env::var("TALKOS_TEST_VOICE").ok(),
         files: FileIndex::open_default().ok(),
         embedder: people::embedder(),
@@ -441,8 +451,12 @@ fn start(
         situation: Box::new(Situation::default),
         world: Box::new(ThisComputer),
     };
-    Assistant::new(Settings::load().unwrap(), parts)
-        .with_models(Some(model.clone()), Some(cloud.clone()))
+    let settings = Settings::load().unwrap();
+    // Connected already, unless a test wants to see how that goes.
+    let connected = std::env::var_os("TALKOS_TEST_NO_CLOUD").is_none()
+        || !settings.cloud.model.is_empty() && talkos_core::core::keys::cloud_key().is_some();
+    let there = connected.then(|| cloud.clone() as Arc<dyn CloudModel>);
+    Assistant::new(settings, parts).with_models(Some(model.clone()), there)
 }
 
 impl Setup {
@@ -783,6 +797,104 @@ fn the_cloud_gets_nothing_personal_without_a_yes() {
     // What was read from the diary is not dragged into the next question.
     s.say("tell me something nice");
     assert!(!s.cloud.got.lock().unwrap()[2].contains("very private line"));
+}
+
+#[test]
+fn the_cloud_never_hears_who_they_are_or_what_was_said_before() {
+    let mut s = setup(&["It is all in the light.", "You feed Biscuit at six."]);
+    s.say("my name is Robin");
+    s.say("remember that my dog Biscuit eats at six");
+    // Said while everything stayed here.
+    s.say("why do i feel so tired after the hospital");
+    s.say("use the cloud");
+    assert_eq!(
+        s.say("why is the sky blue").source,
+        Source::Cloud("big".into())
+    );
+    let sent = s.cloud.got.lock().unwrap().join("\n");
+    for theirs in ["Robin", "Biscuit", "hospital"] {
+        assert!(!sent.contains(theirs), "{theirs} went out: {sent}");
+    }
+    // What was asked with the cloud on may be built on there.
+    s.say("and why is it red in the evening");
+    let sent = s.cloud.got.lock().unwrap().last().unwrap().clone();
+    assert!(sent.contains("why is the sky blue"), "{sent}");
+
+    // About their own life, the model here knows more.
+    let reply = s.say("tell me a rhyme with Biscuit in it");
+    assert_eq!(reply.source, Source::Local("small".into()), "{reply:?}");
+    assert_eq!(s.cloud.got.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn one_question_can_go_to_the_cloud_and_nothing_else_does() {
+    let mut s = setup(&["A small answer.", "Another one."]);
+    s.say("why is venus so hot");
+    let reply = s.say("ask the cloud");
+    assert_eq!(reply.source, Source::Cloud("big".into()), "{reply:?}");
+    assert!(s.cloud.got.lock().unwrap()[0].ends_with("why is venus so hot"));
+    let reply = s.say("ask the cloud why Mars is red");
+    assert_eq!(reply.source, Source::Cloud("big".into()), "{reply:?}");
+    let reply = s.say("why is the sea salty");
+    assert_eq!(reply.source, Source::Local("small".into()), "{reply:?}");
+    assert_eq!(s.cloud.got.lock().unwrap().len(), 2);
+    assert_eq!(s.assistant.status().mode, AiMode::Local);
+}
+
+#[test]
+fn thinking_in_the_cloud_takes_one_box() {
+    use talkos_core::core::keys::Secret;
+    std::env::set_var("TALKOS_TEST_NO_CLOUD", "1");
+    let mut s = setup(&["From here."]);
+    let data = PathBuf::from(std::env::var("TALKOS_DATA_DIR").unwrap());
+    let give = |s: &mut Setup| {
+        s.assistant
+            .handle_secret(&mut s.session, &Secret::new(KEY), &mut |_| {})
+    };
+
+    let reply = s.say("ask the cloud why the sky is blue");
+    assert!(reply.asks && reply.text.contains("not connected"));
+    let reply = s.say("use the cloud");
+    assert!(reply.secret.is_some() && reply.text.contains("bill"));
+    assert!(s.cloud.got.lock().unwrap().is_empty());
+
+    // A wrong key isn't kept, and the box stays open.
+    *s.cloud.trouble.lock().unwrap() = Some(Trouble::WrongKey);
+    let reply = give(&mut s);
+    assert!(reply.secret.is_some() && reply.text.contains("doesn't accept"));
+    assert!(!data.join("cloud.key").exists());
+    assert_eq!(s.assistant.status().mode, AiMode::Local);
+
+    // A good one without money is.
+    *s.cloud.trouble.lock().unwrap() = Some(Trouble::NoBalance);
+    let reply = give(&mut s);
+    assert!(!reply.ok && reply.text.contains("no money"), "{reply:?}");
+    assert!(data.join("cloud.key").exists());
+    assert_eq!(s.assistant.status().mode, AiMode::Local);
+
+    *s.cloud.trouble.lock().unwrap() = None;
+    let reply = s.say("use the cloud");
+    assert!(reply.ok && reply.secret.is_none(), "{reply:?}");
+    assert_eq!(s.assistant.status().mode, AiMode::Cloud);
+    assert!(!everything_written(&data).contains(KEY));
+
+    // It is still so after a restart, and one ask turns it back.
+    s.restart();
+    let reply = s.say("why is the sky blue");
+    assert_eq!(reply.source, Source::Cloud("big".into()));
+    s.say("local only");
+    let reply = s.say("why is the sea salty");
+    assert_eq!(reply.source, Source::Local("small".into()));
+
+    // A key without a purpose is kept, and turns nothing on.
+    s.say("remove my openai key");
+    let reply = s.say("add my openai key");
+    assert!(reply.secret.is_some(), "{reply:?}");
+    let reply = give(&mut s);
+    assert!(reply.text.contains("What is it for?"), "{reply:?}");
+    let now = s.assistant.status();
+    assert!(now.mode == AiMode::Local && !now.cloud_voice);
+    std::env::remove_var("TALKOS_TEST_NO_CLOUD");
 }
 
 #[test]
@@ -2461,6 +2573,7 @@ fn a_key_that_fails_says_why_and_isnt_kept() {
         std::env::set_var("TALKOS_TEST_VOICE", &service.endpoint);
         s.restart();
         let data = PathBuf::from(std::env::var("TALKOS_DATA_DIR").unwrap());
+        s.say("use the cloud voice");
         // Pasted straight into the chat, it still stays out of the chat.
         let reply = s.say(&format!("my key is {KEY}"));
         assert!(!reply.ok || reply.secret.is_some(), "{}", reply.text);

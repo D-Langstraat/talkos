@@ -203,7 +203,10 @@ impl Assistant {
             .iter()
             .map(|r| (without_braces(r), r.to_string()))
             .collect();
-        all.extend(self.learned.said_and_meant());
+        // Those are theirs, so a model in the cloud doesn't get to see them.
+        if self.brain.keeps_it_here() {
+            all.extend(self.learned.said_and_meant());
+        }
         let mut texts: Vec<String> = all.iter().map(|(said, _)| said.clone()).collect();
         texts.push(text.to_string());
         self.read_meanings(&texts)?;
