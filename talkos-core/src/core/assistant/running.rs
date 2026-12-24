@@ -105,7 +105,24 @@ fn whose(group: &str, program: &str, apps: &[App]) -> (String, bool) {
         return (app.name.clone(), false);
     }
     let known = KNOWN.iter().find(|(name, _)| *name == program);
-    let name = known.map_or(program, |(_, name)| name);
+    let helps = [
+        "gsd-",
+        "xdg-",
+        "at-spi",
+        "ibus-",
+        "goa-",
+        "gvfs",
+        "evolution-",
+    ];
+    let name = match known {
+        Some((_, name)) => name,
+        None if group.contains("/session.slice/") => "the desktop",
+        None if helps.iter().any(|start| program.starts_with(start)) => "the desktop",
+        None if group.contains("/system.slice/") || group.ends_with("/init.scope") => {
+            "the system itself"
+        }
+        None => program,
+    };
     (name.to_string(), false)
 }
 

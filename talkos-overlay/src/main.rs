@@ -457,6 +457,9 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        // The look may be another one by now. This only asks for the date of
+        // its file.
+        look::read();
         match message {
             Message::Connected(Ok((client, welcome))) => {
                 no_crash_report(welcome.status.private);
@@ -574,7 +577,6 @@ impl App {
                 Task::none()
             }
             Message::Answered(answer) => {
-                look::read();
                 self.busy = false;
                 self.no_more_questions();
                 self.now.job = None;
@@ -735,10 +737,7 @@ impl App {
                 look::as_made();
                 Task::none()
             }
-            Message::Older => {
-                look::read();
-                Task::none()
-            }
+            Message::Older => Task::none(),
             Message::NoMenu => {
                 self.menu = None;
                 Task::none()
@@ -1775,7 +1774,7 @@ impl App {
                 body = body.push(details);
             }
             let all = self.with_chats_and_source(body, reply);
-            return self.with_the_time(all, place, self.at, alone);
+            return self.with_the_time(all, place, self.at, alone, source(reply));
         }
         let mut body = if reply.chats.is_empty() {
             body
@@ -1788,8 +1787,10 @@ impl App {
         if let Some(later) = later {
             body = body.push(later);
         }
-        let all = body.push(source_line(reply));
-        self.with_the_time(all, place, self.at, alone)
+        if let Some(line) = source_line(reply) {
+            body = body.push(line);
+        }
+        self.with_the_time(body, place, self.at, alone, source(reply))
     }
 
     /// What the running command has printed.
@@ -1851,7 +1852,10 @@ impl App {
         if !reply.chats.is_empty() {
             body = body.push(self.chats(reply));
         }
-        body.push(source_line(reply))
+        match source_line(reply) {
+            Some(line) => body.push(line),
+            None => body,
+        }
     }
 
     fn chats<'a>(&'a self, reply: &'a Reply) -> Element<'a, Message> {
@@ -1899,11 +1903,13 @@ impl App {
         place: i64,
         at: Option<i64>,
         alone: bool,
+        source: String,
     ) -> Element<'a, Message> {
         let when = at.map(|at| self.when(at)).unwrap_or_default();
         let small = row![
             self.copy_button((place, ANSWER)),
             text(when).size(12).color(look::faint()),
+            text(source).size(12).color(look::faint()),
         ]
         .spacing(14);
         let small = container(small).padding(Padding::from([9, 0]));
@@ -1948,7 +1954,7 @@ impl App {
         if let Some(details) = &exchange.details {
             body = body.push(self.as_it_is(details, (place, DETAILS)));
         }
-        self.with_the_time(body, place, exchange.at, alone)
+        self.with_the_time(body, place, exchange.at, alone, String::new())
     }
 
     /// Commands and their output.
@@ -2095,29 +2101,34 @@ fn edges(side: Option<&str>) -> Element<'static, Message> {
 }
 
 /// Who answered, how fast, and from what.
-fn source_line(reply: &Reply) -> Element<'_, Message> {
-    let color = match reply.source {
-        Source::Cloud(_) => look::cloud(),
-        _ => look::faint(),
-    };
+fn source(reply: &Reply) -> String {
     let took = match reply.took_ms {
         ms if ms < 1000 => format!("{ms} ms"),
         ms => format!("{:.1} s", ms as f64 / 1000.0),
     };
-    let small = |line: String| text(line).size(12).color(color);
-    let mut line = format!("{} · {took}", reply.source.label());
-    if !reply.evidence.is_empty() {
-        line = format!("from {} · {line}", reply.evidence.join(", "));
+    let line = format!("{} · {took}", reply.source.label());
+    match reply.evidence.is_empty() {
+        true => line,
+        false => format!("from {} · {line}", reply.evidence.join(", ")),
     }
-    // What ran instead of what was typed, and what the cloud said, is always
-    // in sight.
-    if let Some(ran) = &reply.ran {
-        return small(format!("ran {ran} · {line}")).into();
+}
+
+/// What has to be in sight without a mouse on it: that the cloud answered, or
+/// what ran instead of what was typed.
+fn always_seen(reply: &Reply) -> Option<String> {
+    match (&reply.ran, &reply.source) {
+        (Some(ran), _) => Some(format!("ran {ran} · {}", source(reply))),
+        (None, Source::Cloud(_)) => Some(source(reply)),
+        _ => None,
     }
-    match reply.source {
-        Source::Cloud(_) => small(line).into(),
-        _ => hover(container(space()).width(Fill).height(16), small(line)),
-    }
+}
+
+fn source_line(reply: &Reply) -> Option<Element<'_, Message>> {
+    let color = match reply.source {
+        Source::Cloud(_) => look::cloud(),
+        _ => look::faint(),
+    };
+    Some(text(always_seen(reply)?).size(12).color(color).into())
 }
 
 fn inset(_: &Theme) -> container::Style {
