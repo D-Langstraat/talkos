@@ -89,6 +89,7 @@ use super::whereis;
 use super::why;
 use super::windows::{self, Move};
 use super::work::{looks_up_a_word, Job};
+use super::workspaces;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::canon::resolver::CanonResolver;
 use crate::core::capture::RuntimeLogCapture;
@@ -1465,6 +1466,9 @@ impl Assistant {
         }
         if let Some(told) = told::read(text, self.spoken_of().as_deref()) {
             return self.be_told(session, told);
+        }
+        if let Some(wish) = workspaces::understand(text) {
+            return self.send_window(&wish);
         }
         if let Some(wish) = layouts::understand(text) {
             return self.layouts(wish);
@@ -7242,6 +7246,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || places::understand(text).is_some()
         || bookmarks::understand(text).is_some()
         || layouts::understand(text).is_some()
+        || workspaces::understand(text).is_some()
         || bookmarks::connects_the_share(text).is_some()
         || whereis::asked(text).is_some_and(|(_, certain)| certain)
         || about::asks_which_version(text)

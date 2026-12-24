@@ -224,7 +224,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
             );
             let what = bare(&without_the_side(rest)?);
             let what = off_the_end(&what, &["out of", "off", "from", "away", "out"]);
-            (!what.is_empty()).then(|| Wish::Remove(what))
+            (!what.is_empty()).then_some(Wish::Remove(what))
         }
         "rename" | "call" | "change" => {
             let rest = off_the_front(&order[first.len()..], &["the name of", "the", "my"]);

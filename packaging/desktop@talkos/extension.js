@@ -53,6 +53,14 @@ const INTERFACE = `
       <arg type="s" name="which" direction="in"/>
       <arg type="u" name="now" direction="out"/>
     </method>
+    <method name="Send">
+      <arg type="s" name="key" direction="in"/>
+      <arg type="t" name="window" direction="in"/>
+      <arg type="s" name="to" direction="in"/>
+      <arg type="u" name="was" direction="out"/>
+      <arg type="u" name="now" direction="out"/>
+      <arg type="u" name="here" direction="out"/>
+    </method>
     <method name="Spot">
       <arg type="s" name="key" direction="in"/>
       <arg type="s" name="where" direction="in"/>
@@ -75,6 +83,7 @@ const DOCK_NAME = 'dashtodockContainer';
 // The list of apps chooses its own size of icons until it's told one.
 const USUAL_ICONS = 96;
 const NAME_LINE = 20;
+const TIGHT = 8;
 // What an icon on Ubuntu's desktop takes, with its name under it.
 const ICON = {width: 120, height: 106, gap: 2};
 const DOCK_SCHEMA = 'org.gnome.shell.extensions.dash-to-dock';
@@ -100,6 +109,14 @@ function moveTo(actor, x, y) {
         return;
     if (actor.x !== x || actor.y !== y)
         actor.set_position(x, y);
+}
+
+// Room at the sides of a page of apps, and not half of the screen.
+function aside(padding) {
+    const less = new Clutter.Margin();
+    for (const side of ['top', 'right', 'bottom', 'left'])
+        less[side] = Math.min(padding[side], 40);
+    return less;
 }
 
 // For as long as the desktop runs, also when this is switched off and on.
@@ -584,6 +601,44 @@ export default class TalkosDesktop extends Extension {
         return to + 1;
     }
 
+    // A window to another workspace: a number, "here", "other", "next",
+    // "previous" or "new", or "screen 2" for a monitor when there is one. What
+    // comes back is where it was, where it is and where we are, counted from
+    // 1, and a monitor from 101. There is no such place when "now" is 0.
+    Send(key, id, to) {
+        this._check(key);
+        const window = this._windows().find(w => w.get_id() === id);
+        const manager = global.workspace_manager;
+        const here = manager.get_active_workspace_index();
+        const last = manager.get_n_workspaces() - 1;
+        if (!window)
+            return [0, 0, here + 1];
+        const [first, number] = to.split(' ');
+        const monitors = global.display.get_n_monitors();
+        if (first === 'screen' && monitors > 1) {
+            const was = window.get_monitor();
+            const there = Number(number) - 1;
+            if (there < 0 || there >= monitors)
+                return [101 + was, 0, 101 + was];
+            window.move_to_monitor(there);
+            return [101 + was, 101 + there, 101 + was];
+        }
+        const was = window.get_workspace().index();
+        // With two in use, "the other one" is the one it isn't on.
+        const other = was !== here ? here : was > 0 ? was - 1 : was + 1;
+        let there = {here, other, next: was + 1, previous: was - 1, new: last}[first] ??
+            Number(number ?? first) - 1;
+        // There is always an empty one at the end, and that is as far as a new
+        // number goes.
+        if (!Number.isInteger(there) || there < 0)
+            return [was + 1, 0, here + 1];
+        there = Math.min(there, last);
+        window.change_workspace_by_index(there, false);
+        if (there === here)
+            Main.activateWindow(window);
+        return [was + 1, there + 1, here + 1];
+    }
+
     // Number, app, title, and "hidden" or "".
     Windows(key) {
         this._check(key);
@@ -920,8 +975,11 @@ export default class TalkosDesktop extends Extension {
                     continue;
                 item._talkosNames = own;
                 const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-                const side = Math.round(size() + 2.6 * NAME_LINE);
-                item.set_style(own ? `min-width: ${Math.max(side, 96) / scale}px; min-height: ${side / scale}px;` : null);
+                // The icon, two lines for the name and what is between them.
+                const side = Math.round(size() / scale + 2.2 * NAME_LINE);
+                item.set_style(own ? `min-width: ${side}px; min-height: ${side}px;` : null);
+                // One line or two, the icons stand in a row.
+                item.icon.set({y_expand: own, y_align: own ? Clutter.ActorAlign.START : Clutter.ActorAlign.FILL});
                 text.set({
                     line_wrap: own,
                     line_wrap_mode: own ? Pango.WrapMode.WORD_CHAR : Pango.WrapMode.NONE,
@@ -929,10 +987,17 @@ export default class TalkosDesktop extends Extension {
                 });
             }
         };
+        // The theme says how far apart they are, and says it again now and then.
+        const space = () => {
+            if (size() !== USUAL_ICONS)
+                layout.set({column_spacing: TIGHT, row_spacing: TIGHT, page_padding: aside(layout.page_padding)});
+        };
         const apply = () => {
             const own = size() !== USUAL_ICONS;
+            grid.style_changed();
             dress();
             layout.fixed_icon_size = own ? size() : -1;
+            space();
             // It only counts again when a page has another size.
             layout._childrenMaxSize = -1;
             layout.adaptToSize(layout._pageWidth, layout._pageHeight - 1);
@@ -943,6 +1008,7 @@ export default class TalkosDesktop extends Extension {
         if (always === undefined) {
             this._settings.connectObject('changed::apps-icon-size', apply, this);
             grid.connectObject('child-added', dress, this);
+            grid.connectObject('style-changed', space, this);
         }
         if (always === undefined ? size() !== USUAL_ICONS : grid.get_children().some(i => i._talkosNames))
             apply();

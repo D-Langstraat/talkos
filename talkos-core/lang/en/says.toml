@@ -950,6 +950,15 @@ in_the_middle = "in the middle"
 off_the_desktop_what_it_points = "Off the desktop. What it points at stays where it is."
 i_couldnt_take_that_off = "I couldn't take that off."
 
+[workspaces]
+is_on = "{name} is on desktop {number} now."
+is_on_a_screen = "{name} is on screen {number} now."
+is_here = "{name} is here now."
+is_there_already = "{name} is there already."
+no_such_one = "There's no desktop like that: {to}."
+go_there = "Go to desktop {number}"
+needs_the_new_part = "The desktop still runs an older part of me. Log out and in once, and I can move windows between desktops."
+
 [layouts]
 top = "Top layout"
 side = "Side layout"

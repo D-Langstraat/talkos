@@ -197,6 +197,21 @@ impl Runner for CarefulRunner {
                 ..Outcome::default()
             };
         }
+        // Every window is on the second of three, and that is where we are.
+        if let Some((_, rest)) = command.split_once("org.talkos.Desktop.Send ") {
+            let to = rest.rsplit(' ').next().unwrap().trim_matches('\'');
+            let now = match to {
+                "here" => 2,
+                "other" | "previous" => 1,
+                "next" | "new" => 3,
+                n => n.parse().unwrap_or(0),
+            };
+            return Outcome {
+                exit_code: Some(0),
+                stdout: format!("(uint32 2, uint32 {now}, uint32 2)\n"),
+                ..Outcome::default()
+            };
+        }
         // Like a window of ours that covers the whole left half.
         if let Some((_, place)) = command.split_once("org.talkos.Desktop.Spot \"$key\" ") {
             let place = place.trim_matches('\'');
@@ -5605,5 +5620,22 @@ fn a_whole_layout_goes_on_and_off_in_one_go() {
     assert!(!reply.text.contains("layout"), "{reply:?}");
     let reply = s.say("what layouts are there");
     assert_eq!(reply.choices.len(), 2);
+    assert_eq!(s.questions_to_the_model(), 0);
+}
+
+#[test]
+fn a_window_goes_to_another_desktop() {
+    let mut s = lived_in(&[]);
+    *s.runner.windows.lock().unwrap() =
+        "([(uint64 7, 'Firefox', 'News', ''), (uint64 8, 'Files', 'Home', '')],)".into();
+    let reply = s.say("move firefox to desktop 1");
+    assert_eq!(reply.text, "Firefox is on desktop 1 now.");
+    assert!(reply.choices.iter().any(|c| c.say == "go to workspace 1"));
+    let sent = |s: &Setup, what: &str| s.pretended().iter().any(|c| c.contains(what));
+    assert!(sent(&s, "Send \"$key\" 7 '1'"), "{:?}", s.pretended());
+    s.say("undo that");
+    assert!(sent(&s, "Send \"$key\" 7 '2'"), "{:?}", s.pretended());
+    let reply = s.say("send zebra to the other workspace");
+    assert!(!reply.ok, "{reply:?}");
     assert_eq!(s.questions_to_the_model(), 0);
 }

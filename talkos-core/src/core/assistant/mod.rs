@@ -94,6 +94,7 @@ mod whereis;
 mod why;
 pub mod windows;
 mod work;
+mod workspaces;
 
 pub use engine::{Assistant, Parts, Session, Status};
 pub use reply::{Choice, Progress, Reply};
