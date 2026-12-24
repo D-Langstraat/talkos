@@ -17,6 +17,10 @@ use crate::core::theme::{self, Theme};
 /// What the menu shows, read at the moment it opens.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Menu {
+    /// The computer itself: network, sound, notifications and power. In sight
+    /// as soon as the menu opens.
+    #[serde(default)]
+    pub computer: Vec<Row>,
     pub sections: Vec<Section>,
 }
 
@@ -33,6 +37,9 @@ pub struct Row {
     pub choices: Vec<Choice>,
     /// How it is now. `None` when that is none of the choices.
     pub now: Option<usize>,
+    /// A small button in front of it, like "Mute" for a slider.
+    #[serde(default)]
+    pub beside: Option<Choice>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +77,7 @@ fn row(label: &str, kind: Kind, choices: &[(&str, &str)], now: Option<usize>) ->
             })
             .collect(),
         now,
+        beside: None,
     }
 }
 
@@ -107,27 +115,71 @@ fn commands_to_keep(keep: Keep) -> Row {
                 say: keep_in_words(keep),
             })
             .collect(),
+        beside: None,
     }
 }
 
-fn his_volume(now: u8) -> Row {
+/// Every five percent, and where it is now.
+fn percents(label: &str, now: Option<u8>, say: impl Fn(u8) -> String) -> Row {
     let mut steps: Vec<u8> = (0..=20).map(|step| step * 5).collect();
-    if !steps.contains(&now) {
+    if let Some(now) = now.filter(|now| !steps.contains(now)) {
         steps.push(now);
         steps.sort_unstable();
     }
     Row {
-        label: t!("menu.volume_of_his_voice").to_string(),
+        label: label.to_string(),
         kind: Kind::Slide,
-        now: steps.iter().position(|one| *one == now),
+        now: now.and_then(|now| steps.iter().position(|one| *one == now)),
         choices: steps
             .into_iter()
             .map(|percent| Choice {
                 label: format!("{percent}%"),
-                say: format!("set your voice to {percent}%"),
+                say: say(percent),
             })
             .collect(),
+        beside: None,
     }
+}
+
+fn his_volume(now: u8) -> Row {
+    percents(t!("menu.volume_of_his_voice"), Some(now), |percent| {
+        format!("set your voice to {percent}%")
+    })
+}
+
+/// The network in a few words, from what NetworkManager lists: type, state
+/// and name on each line, and how far it reaches on the last.
+fn network_in_words(listed: &str) -> String {
+    let (devices, reaches) = listed.split_once("==").unwrap_or((listed, ""));
+    let on = devices.lines().find_map(|line| {
+        let (kind, rest) = line.split_once(':')?;
+        let (state, name) = rest.split_once(':')?;
+        let real = ["ethernet", "wifi", "gsm"].contains(&kind);
+        (real && state.starts_with("connected")).then(|| match kind {
+            "wifi" => name.replace("\\:", ":"),
+            "gsm" => t!("menu.mobile").to_string(),
+            _ => t!("menu.by_cable").to_string(),
+        })
+    });
+    match (on, reaches.trim()) {
+        (None, _) => t!("menu.not_connected").to_string(),
+        (Some(name), "none" | "limited") => t!("menu.no_internet", name = name),
+        (Some(name), "portal") => t!("menu.sign_in_first", name = name),
+        (Some(name), _) => t!("menu.connected", name = name),
+    }
+}
+
+/// "83" and "Discharging", from the battery that a computer may not have.
+fn battery_in_words(listed: &str) -> Option<String> {
+    let percent = listed.lines().next()?.trim().parse::<u8>().ok()?;
+    let charging = listed
+        .lines()
+        .nth(1)
+        .is_some_and(|how| how.trim() == "Charging");
+    Some(match charging {
+        true => t!("menu.power_and_charging", percent = percent),
+        false => t!("menu.power_and_battery", percent = percent),
+    })
 }
 
 /// Where the window is, from what the desktop part keeps.
@@ -186,7 +238,14 @@ impl Window {
             .iter()
             .map(|(_, name, say)| (lang::text(name), *say))
             .collect();
-        let mut rows = vec![pick(t!("menu.place"), &sides, self.side)];
+        let layouts = [
+            (t!("menu.top"), "use the top layout"),
+            (t!("menu.left"), "use the side layout"),
+        ];
+        let mut rows = vec![
+            pick(t!("menu.layout"), &layouts, None),
+            pick(t!("menu.place"), &sides, self.side),
+        ];
         // A loose one is as big as it was pulled.
         if self.side.is_some_and(|side| SIDES[side].0 != "free") {
             let sizes = SIZES.map(|(name, say)| (lang::text(name), say));
@@ -210,6 +269,79 @@ fn section(title: &str, rows: Vec<Row>) -> Section {
 }
 
 impl Assistant {
+    /// What people look for in the corner of a screen.
+    fn the_computer(&self) -> Vec<Row> {
+        let read = self.look_up(
+            "nmcli -t -f TYPE,STATE,CONNECTION device 2>/dev/null; echo ==; \
+             nmcli -t -f CONNECTIVITY general 2>/dev/null",
+        );
+        let network = network_in_words(&read.stdout);
+        let wireless = read.stdout.lines().any(|line| line.starts_with("wifi:"));
+        let page = if wireless {
+            "open wifi settings"
+        } else {
+            "open network settings"
+        };
+        let read = self.look_up("wpctl get-volume @DEFAULT_AUDIO_SINK@");
+        let volume = read
+            .stdout
+            .split_whitespace()
+            .find_map(|word| word.parse::<f64>().ok())
+            .filter(|_| read.success());
+        let muted = read.stdout.contains("MUTED");
+        let banners = self.look_up("gsettings get org.gnome.desktop.notifications show-banners");
+        let battery = self.look_up(
+            "cat /sys/class/power_supply/BAT*/capacity /sys/class/power_supply/BAT*/status 2>/dev/null",
+        );
+        let power = battery_in_words(&battery.stdout);
+        let mut rows = vec![row(
+            t!("menu.network"),
+            Kind::Link,
+            &[(network.as_str(), page)],
+            None,
+        )];
+        if let Some(volume) = volume {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let percent = (volume * 100.0).round().clamp(0.0, 100.0) as u8;
+            let label = match muted {
+                true => t!("menu.sound_is_off"),
+                false => t!("menu.sound"),
+            };
+            let mut sound = percents(label, Some(percent), |percent| {
+                format!("set the volume to {percent}%")
+            });
+            sound.beside = Some(match muted {
+                true => Choice {
+                    label: t!("menu.unmute").to_string(),
+                    say: "unmute".to_string(),
+                },
+                false => Choice {
+                    label: t!("menu.mute").to_string(),
+                    say: "mute".to_string(),
+                },
+            });
+            rows.push(sound);
+        }
+        rows.push(switch(
+            t!("menu.notifications"),
+            "turn on do not disturb",
+            "turn off do not disturb",
+            banners.stdout.trim() != "false",
+        ));
+        rows.push(pick(
+            power.as_deref().unwrap_or(t!("menu.power")),
+            &[
+                (t!("menu.lock"), "lock the screen"),
+                (t!("menu.sleep"), "sleep"),
+                (t!("menu.log_out"), "log out"),
+                (t!("menu.restart"), "restart the computer"),
+                (t!("menu.shut_down"), "shut down the computer"),
+            ],
+            None,
+        ));
+        rows
+    }
+
     pub fn menu(&self) -> Menu {
         let set = &self.settings;
         let sees = match self.how_it_sees_the_terminal() {
@@ -313,7 +445,13 @@ impl Assistant {
                 "which folders do you read",
             ),
         };
-        let reading = vec![
+        let known = vec![
+            row(
+                t!("menu.what_do_you_know_about_me"),
+                Kind::Link,
+                &[(t!("menu.show_it"), "what do you know about me")],
+                None,
+            ),
             row(t!("menu.inside_your_files"), Kind::Link, &[inside], None),
             switch(
                 t!("menu.the_window_in_front_when_you"),
@@ -387,22 +525,16 @@ impl Assistant {
             }),
         ));
         let kept = self.look_up("gsettings list-recursively org.talkos.desktop 2>/dev/null");
-        let ubuntu = vec![row(
-            t!("menu.network_screen_users_and_the_rest"),
-            Kind::Link,
-            &[(t!("menu.more_settings"), "open settings")],
-            None,
-        )];
         Menu {
+            computer: self.the_computer(),
             sections: vec![
                 section(t!("menu.your_terminal"), terminal),
                 section(t!("menu.look"), looks),
                 section(t!("menu.without_asking_first"), free),
+                section(t!("menu.what_paco_knows"), known),
                 section(t!("menu.paco"), paco),
-                section(t!("menu.reading"), reading),
                 Window::read(&kept.stdout).section(),
                 section(t!("menu.the_conversation"), talk),
-                section(t!("menu.this_computer"), ubuntu),
             ],
         }
     }
@@ -442,6 +574,27 @@ mod tests {
         assert_eq!((pulled.side, pulled.size()), (Some(1), None));
         // Without the desktop part there is nothing to show as set.
         assert_eq!(Window::read("").side, None);
+    }
+
+    #[test]
+    fn the_network_and_the_battery_in_a_few_words() {
+        for (listed, says) in [
+            (
+                "wifi:connected:Orchard\nloopback:connected (externally):lo\n==\nfull\n",
+                "Orchard",
+            ),
+            (
+                "ethernet:connected:Wired connection 1\n==\nlimited\n",
+                "Cable, no internet",
+            ),
+            ("wifi:disconnected:\n==\nnone\n", "Not connected"),
+            ("", "Not connected"),
+        ] {
+            assert_eq!(network_in_words(listed), says, "{listed}");
+        }
+        assert_eq!(battery_in_words(""), None);
+        let says = battery_in_words("83\nDischarging\n").unwrap();
+        assert!(says.contains("83%") && !says.contains("charging"), "{says}");
     }
 
     #[test]

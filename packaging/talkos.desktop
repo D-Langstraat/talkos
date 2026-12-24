@@ -9,3 +9,8 @@ Terminal=false
 Categories=Utility;
 Keywords=paco;ask;terminal;help;search;
 StartupWMClass=talkos-overlay
+Actions=restart;
+
+[Desktop Action restart]
+Name=Restart
+Exec=talkos-overlay --restart

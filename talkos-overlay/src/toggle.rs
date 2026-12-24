@@ -3,9 +3,14 @@
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 
+use std::time::Duration;
+
 use iced::futures::channel::mpsc;
 use talkos_core::core::assistant::windows;
 use talkos_core::core::paths;
+use talkos_core::core::text::shorten;
+use talkos_core::t;
+use talkos_service::client::Client;
 
 /// For the window that takes the place of this one.
 pub fn make_room() {
@@ -66,6 +71,81 @@ fn to_the_front() -> bool {
         .args(["-c", &windows::front_command()])
         .output()
         .is_ok_and(|said| said.stdout.starts_with(b"(true"))
+}
+
+/// "Restart" on the icon in the dock: the service and the window, both in the
+/// version that is installed now. It doesn't ask the window anything, because
+/// that may be what hangs. Returns `false` when it is better not to.
+pub fn start_over() -> bool {
+    let running = Client::for_typing(&paths::socket_path())
+        .and_then(|mut client| client.going())
+        .ok()
+        .and_then(|now| now.job);
+    if let Some(job) = running {
+        let what = shorten(
+            if job.command.is_empty() {
+                &job.text
+            } else {
+                &job.command
+            },
+            60,
+        );
+        if !anyway(&t!("window.something_still_runs", what = what)) {
+            return false;
+        }
+    }
+    let me = std::process::id();
+    let windows = || {
+        let found = said_by("pgrep", &["-x", "-u", &user(), "talkos-overlay"]);
+        found
+            .lines()
+            .filter_map(|line| line.trim().parse::<u32>().ok())
+            .filter(|pid| *pid != me)
+            .map(|pid| pid.to_string())
+            .collect::<Vec<_>>()
+    };
+    for how in ["-TERM", "-KILL"] {
+        for window in windows() {
+            said_by("kill", &[how, &window]);
+        }
+        for _ in 0..15 {
+            if windows().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    said_by("systemctl", &["--user", "restart", "talkosd.service"]);
+    make_room();
+    // The new one is there in a moment.
+    for _ in 0..50 {
+        if UnixStream::connect(paths::socket_path()).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+fn user() -> String {
+    said_by("id", &["-u"]).trim().to_string()
+}
+
+fn said_by(program: &str, with: &[&str]) -> String {
+    let said = std::process::Command::new(program).args(with).output();
+    said.map_or(String::new(), |said| {
+        String::from_utf8_lossy(&said.stdout).into_owned()
+    })
+}
+
+/// Asked beside the windows, where it is seen whatever they do.
+fn anyway(what: &str) -> bool {
+    let yes = format!("yes={}", t!("window.restart_anyway"));
+    let no = format!("no={}", t!("window.let_it_finish"));
+    let with = [
+        "-a", "TalkOS", "-u", "critical", "-A", &yes, "-A", &no, "TalkOS", what,
+    ];
+    said_by("notify-send", &with).trim() == "yes"
 }
 
 const SETTINGS: &[u8] = b"settings";

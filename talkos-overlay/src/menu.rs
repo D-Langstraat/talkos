@@ -1,20 +1,25 @@
 //! The menu behind the time: every setting, how it is now, and a press to
 //! change it. What there is comes from the service.
 
-use iced::widget::{
-    button, column, container, mouse_area, row, scrollable, slider, space, stack, Column, Row,
-};
-use iced::{border, Background, Color, Element, Fill, Padding, Shrink};
+use iced::widget::{button, column, container, row, scrollable, slider, space, stack, Column, Row};
+use iced::{border, Background, Color, Element, Fill, Padding, Size};
 use talkos_core::t;
 
 use talkos_core::core::assistant::menu::{Kind, Menu, Row as Setting, Section};
 
 use super::look::{self, text};
-use super::{quiet, Message};
+use super::Message;
 
 /// Narrower than this, the two halves stand below each other.
 const TWO_HALVES: f32 = 800.0;
-const WIDEST: f32 = 1000.0;
+const WIDE: f32 = 1000.0;
+/// What the pieces are high, to know how big the window has to be.
+const ROW: f32 = 26.0;
+const BETWEEN_ROWS: f32 = 10.0;
+const BETWEEN_SECTIONS: f32 = 18.0;
+const TITLE: f32 = 16.0;
+/// The line with the buttons on top, the hint below, and what is around.
+const AROUND: f32 = 60.0 + 38.0 + 32.0 + 6.0;
 
 /// The menu while it is open.
 #[derive(Debug, Clone, Default)]
@@ -37,7 +42,8 @@ impl Open {
     }
 
     fn rows(&self) -> impl Iterator<Item = &Setting> {
-        self.menu.sections.iter().flat_map(|section| &section.rows)
+        let others = self.menu.sections.iter().flat_map(|section| &section.rows);
+        self.menu.computer.iter().chain(others)
     }
 
     fn row(&self, at: usize) -> Option<&Setting> {
@@ -94,7 +100,39 @@ impl Open {
         row.is_some_and(|row| row.kind == Kind::Link)
     }
 
-    pub fn view<'a>(&'a self, private: bool, date: String, width: f32) -> Element<'a, Message> {
+    /// Where the first half of the sections ends, so that the longer half is as
+    /// short as it can be, and how high that one is.
+    fn halves(&self) -> (usize, f32) {
+        let high = |sections: &[Section]| -> f32 {
+            let each = sections.iter().map(|section| {
+                #[allow(clippy::cast_precision_loss)]
+                let rows = section.rows.len() as f32;
+                TITLE + rows * (ROW + BETWEEN_ROWS) + BETWEEN_SECTIONS
+            });
+            (each.sum::<f32>() - BETWEEN_SECTIONS).max(0.0)
+        };
+        let all = &self.menu.sections;
+        let at = |half: usize| high(&all[..half]).max(high(&all[half..]));
+        (0..=all.len())
+            .map(|half| (half, at(half)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap_or_default()
+    }
+
+    /// As big as everything in it. The screen may have less room, and then it
+    /// scrolls.
+    pub fn size(&self) -> Size {
+        let lines = self.menu.computer.len().div_ceil(2);
+        #[allow(clippy::cast_precision_loss)]
+        let computer = 32.0 + lines as f32 * (ROW + BETWEEN_ROWS) - BETWEEN_ROWS;
+        Size::new(WIDE, AROUND + computer + self.halves().1)
+    }
+
+    pub fn view<'a>(&'a self, private: bool, date: String) -> Element<'a, Message> {
+        iced::widget::responsive(move |room| self.card(private, date.clone(), room.width)).into()
+    }
+
+    fn card<'a>(&'a self, private: bool, date: String, width: f32) -> Element<'a, Message> {
         let chip = |label: &str, say: &'a str| {
             button(text(look::word(label)).size(14))
                 .padding(Padding::from([6, 14]))
@@ -105,41 +143,41 @@ impl Open {
             true => chip(t!("window_menu.end_private_chat"), "end the private chat"),
             false => chip(t!("window_menu.private_chat"), "private chat"),
         };
-        let about = quiet(
-            look::word(t!("window_menu.what_do_you_know_about_me")),
-            Message::FromMenu("what do you know about me".to_string()),
-        );
         let top = row![
             chip(t!("window_menu.chats"), "show my chats"),
             chip(t!("window_menu.new_chat"), "new chat"),
             private,
-            text(date)
-                .size(12)
-                .color(look::faint())
-                .width(Fill)
-                .center(),
-            about,
+            space().width(Fill),
+            chip(t!("window_menu.os_settings"), "open settings"),
         ]
         .spacing(10)
         .align_y(iced::Center);
+        // Right under the time, whatever stands on both sides of it.
+        let date = (width >= TWO_HALVES).then(|| {
+            container(text(date).size(12).color(look::faint()))
+                .center_x(Fill)
+                .center_y(Fill)
+        });
+        let top = stack![top].push(date);
         // The numbers of the rows go on from section to section.
-        let mut number = 0;
+        let mut number = self.menu.computer.len();
         let mut sections: Vec<Element<'a, Message>> = Vec::new();
         for section in &self.menu.sections {
             sections.push(self.section(section, number));
             number += section.rows.len();
         }
-        let half = sections.len().div_ceil(2).saturating_sub(1).max(1);
-        let second = sections.split_off(half.min(sections.len()));
-        let halves = [sections, second].map(|half| Column::with_children(half).spacing(18));
+        let second = sections.split_off(self.halves().0);
+        let halves =
+            [sections, second].map(|half| Column::with_children(half).spacing(BETWEEN_SECTIONS));
         let [first, second] = halves;
         let rows: Element<'a, Message> = if width >= TWO_HALVES {
             row![first.width(Fill), second.width(Fill)]
                 .spacing(48)
                 .into()
         } else {
-            column![first, second].spacing(18).into()
+            column![first, second].spacing(BETWEEN_SECTIONS).into()
         };
+        let computer = self.computer(width);
         let hint = self
             .says
             .as_deref()
@@ -152,7 +190,7 @@ impl Open {
                     None => look::faint(),
                 })
                 .width(Fill),
-            text("Arrows move   Enter changes   Esc closes")
+            text(t!("window_menu.how_the_keys_work"))
                 .size(12)
                 .color(look::faint()),
         ]
@@ -160,47 +198,49 @@ impl Open {
         let inside = column![
             container(top).padding(Padding::from([14, 24])),
             line(),
-            scrollable(container(rows).padding(Padding::from([16, 24]))).height(Shrink),
+            container(computer).padding(Padding::from([16, 24])),
+            line(),
+            scrollable(container(rows).padding(Padding::from([16, 24]))).height(Fill),
             line(),
             container(bottom).padding(Padding::from([10, 24])),
         ];
-        let card = container(inside)
-            .max_width(WIDEST)
+        container(inside)
+            .width(Fill)
+            .height(Fill)
             .style(|_| container::Style {
                 background: Some(Background::Color(look::inset())),
-                border: border::rounded(12).width(1).color(look::line()),
+                border: border::width(1).color(look::line()),
                 ..container::Style::default()
-            });
-        // The rest steps back, and a press on it closes the menu.
-        let away =
-            mouse_area(
-                container(space())
-                    .width(Fill)
-                    .height(Fill)
-                    .style(|_| container::Style {
-                        background: Some(Background::Color(Color {
-                            a: 0.55,
-                            ..look::inset()
-                        })),
-                        ..container::Style::default()
-                    }),
-            )
-            .on_press(Message::Settings);
-        let card = mouse_area(card).on_press(Message::Nothing);
-        stack![
-            away,
-            container(card)
-                .center_x(Fill)
-                .padding(Padding::from([0, 20]).bottom(14))
-        ]
-        .into()
+            })
+            .into()
+    }
+
+    /// The computer itself, always in sight, in the same two halves.
+    fn computer(&self, width: f32) -> Element<'_, Message> {
+        let rows = self.menu.computer.iter().enumerate();
+        let mut rows: Vec<Element<'_, Message>> = rows
+            .map(|(number, setting)| {
+                let at = self.at.filter(|(row, _)| *row == number).map(|(_, c)| c);
+                self.setting(setting, number, at)
+            })
+            .collect();
+        let second = rows.split_off(rows.len().div_ceil(2));
+        let halves = [rows, second].map(|half| Column::with_children(half).spacing(BETWEEN_ROWS));
+        let [first, second] = halves;
+        if width >= TWO_HALVES {
+            row![first.width(Fill), second.width(Fill)]
+                .spacing(48)
+                .into()
+        } else {
+            column![first, second].spacing(BETWEEN_ROWS).into()
+        }
     }
 
     fn section<'a>(&'a self, section: &'a Section, first: usize) -> Element<'a, Message> {
         let title = text(look::word(&section.title))
             .size(12)
             .color(look::accent());
-        let mut all = column![title].spacing(10);
+        let mut all = column![title].spacing(BETWEEN_ROWS);
         for (i, setting) in section.rows.iter().enumerate() {
             let number = first + i;
             let at = self.at.filter(|(row, _)| *row == number).map(|(_, c)| c);
@@ -222,9 +262,17 @@ impl Open {
             Kind::Slide => self.slide(setting, number, at),
             Kind::Link => link(setting, at.is_some()),
         };
-        row![label, control]
+        let beside = setting.beside.as_ref().map(|choice| {
+            button(text(&choice.label).size(12))
+                .padding(Padding::from([4, 9]))
+                .on_press(Message::Pick(choice.say.clone()))
+                .style(|_, status| super::choice_style(false, status))
+        });
+        row![label]
+            .push(beside)
+            .push(control)
             .spacing(16)
-            .height(26)
+            .height(ROW)
             .align_y(iced::Center)
             .into()
     }
@@ -406,6 +454,7 @@ mod tests {
                 })
                 .collect(),
             now,
+            beside: None,
         }
     }
 
@@ -420,6 +469,7 @@ mod tests {
                 title: "All".into(),
                 rows,
             }],
+            ..Menu::default()
         });
         assert_eq!(open.taken(), None);
         open.step(true);
