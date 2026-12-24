@@ -3,3 +3,17 @@
     font-size: 15px;
     padding: 14px 20px;
 }
+
+.talkos-dock-clock .panel-button {
+    color: #f2f2f2;
+    font-weight: bold;
+    padding: 4px 12px;
+    border-radius: 99px;
+    transition-duration: 150ms;
+}
+
+.talkos-dock-clock .panel-button:hover,
+.talkos-dock-clock .panel-button:active,
+.talkos-dock-clock .panel-button:checked {
+    background-color: rgba(255, 255, 255, 0.12);
+}

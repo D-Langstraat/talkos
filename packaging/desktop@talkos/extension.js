@@ -43,6 +43,7 @@ const INTERFACE = `
       <arg type="b" name="done" direction="out"/>
     </method>
     <property name="Pieces" type="b" access="read"/>
+    <property name="MovesClock" type="b" access="read"/>
     <method name="Scale">
       <arg type="s" name="key" direction="in"/>
       <arg type="s" name="wish" direction="in"/>
@@ -51,6 +52,10 @@ const INTERFACE = `
     </method>
   </interface>
 </node>`;
+
+// Ubuntu's dock, which has no other way to be found.
+const DOCK_NAME = 'dashtodockContainer';
+const DOCK_SCHEMA = 'org.gnome.shell.extensions.dash-to-dock';
 
 const KEY_FILE = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'talkos-desktop-key']);
 
@@ -73,6 +78,16 @@ export default class TalkosDesktop extends Extension {
         this._super(false);
         this._superTab(false);
         this._topBar(true);
+        Main.sessionMode.disconnectObject(this);
+        Main.layoutManager.uiGroup.disconnectObject(this);
+        this._dock?.disconnectObject(this);
+        this._dock = null;
+        if (this._soon)
+            GLib.source_remove(this._soon);
+        this._soon = 0;
+        this._barClock('home');
+        this._strip?.destroy();
+        this._strip = null;
         this._clock?.destroy();
         this._clock = null;
         this._wallClock = null;
@@ -186,15 +201,27 @@ export default class TalkosDesktop extends Extension {
             // The overview keeps the bar, so nobody is ever without a way to
             // the network, the sound and the power button.
             this._topBar(!hidden || Main.overview.visible);
-            this._cornerClock(this._settings.get_boolean('show-clock') &&
-                !Main.overview.visible);
+            this._clocks();
         };
         this._settings.connectObject(
             'changed::hide-top-bar', apply,
             'changed::show-clock', apply,
-            'changed::clock-corner', () => this._placeClock(), this);
+            'changed::move-clock', apply,
+            'changed::clock-corner', apply, this);
         Main.overview.connectObject('showing', apply, 'hidden', apply, this);
-        Main.layoutManager.connectObject('monitors-changed', () => this._placeClock(), this);
+        // The dock is made anew when it moves, and the places come a bit later.
+        const soon = () => this._clocksSoon();
+        Main.layoutManager.connectObject('monitors-changed', soon, 'startup-complete', soon, this);
+        global.display.connectObject('workareas-changed', () => this._placeClock(), this);
+        Main.sessionMode.connectObject('updated', soon, this);
+        Main.layoutManager.uiGroup.connectObject('child-added', (_, child) => {
+            if (child.get_name() === DOCK_NAME)
+                soon();
+        }, this);
+        if (Gio.SettingsSchemaSource.get_default().lookup(DOCK_SCHEMA, true)) {
+            this._dock = new Gio.Settings({schema_id: DOCK_SCHEMA});
+            this._dock.connectObject('changed', soon, this);
+        }
         apply();
     }
 
@@ -208,6 +235,115 @@ export default class TalkosDesktop extends Extension {
         box.visible = shown;
         this._barHidden = !shown;
         this._placeClock();
+    }
+
+    _clocksSoon() {
+        if (this._soon)
+            return;
+        this._soon = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
+            this._soon = 0;
+            this._clocks();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    // One clock, wherever it was asked for: the top bar's own at the other end
+    // of the bar or on a dock along the bottom, with its calendar. In a corner
+    // where neither is, a small one on the wall.
+    _clocks() {
+        const shown = this._settings.get_boolean('show-clock');
+        const corner = this._settings.get_string('clock-corner');
+        const [row, side] = corner.split('-');
+        let place = 'home';
+        if (this._settings.get_boolean('move-clock')) {
+            place = 'none';
+            if (shown && row === 'top' && !this._settings.get_boolean('hide-top-bar'))
+                place = side;
+            else if (shown && row === 'bottom' && this._roomOnDock(side))
+                place = 'dock';
+        }
+        this._barClock(place);
+        this._cornerClock(shown && !Main.overview.visible && ['home', 'none'].includes(place));
+    }
+
+    _dockActor() {
+        return Main.layoutManager.uiGroup.get_children().find(a => a.get_name() === DOCK_NAME);
+    }
+
+    // A dock that stays along the whole bottom, with its icons elsewhere.
+    _roomOnDock(side) {
+        const dock = this._dock;
+        return !!dock && !!this._dockActor() &&
+            dock.get_string('dock-position') === 'BOTTOM' &&
+            dock.get_boolean('extend-height') && dock.get_boolean('dock-fixed') &&
+            !dock.get_boolean('manualhide') &&
+            (side === 'right' || dock.get_boolean('always-center-icons'));
+    }
+
+    // The clock of the top bar: 'home', 'left', 'right', 'dock' or 'none'.
+    _barClock(place) {
+        const clock = Main.panel.statusArea.dateMenu?.container;
+        if (!clock || (place === 'home' && !this._clockAway))
+            return;
+        const into = {
+            home: Main.panel._centerBox,
+            left: Main.panel._leftBox,
+            right: Main.panel._rightBox,
+            none: Main.panel._centerBox,
+        }[place];
+        if (place === 'dock') {
+            if (!this._strip) {
+                this._strip = new St.Bin({style_class: 'talkos-dock-clock'});
+                Main.layoutManager.addChrome(this._strip,
+                    {affectsStruts: false, trackFullscreen: true});
+                this._strip.connect('notify::width', () => this._placeStrip());
+            }
+            if (clock.get_parent() !== this._strip) {
+                clock.get_parent()?.remove_child(clock);
+                this._strip.set_child(clock);
+            }
+            this._placeStrip();
+        } else {
+            if (clock.get_parent() !== into) {
+                clock.get_parent()?.remove_child(clock);
+                into.insert_child_at_index(clock, place === 'right' ? -1 : 0);
+            }
+            if (this._strip) {
+                Main.layoutManager.removeChrome(this._strip);
+                this._strip.destroy();
+                this._strip = null;
+            }
+        }
+        clock.visible = place !== 'none';
+        this._clockAway = place !== 'home';
+    }
+
+    _placeStrip() {
+        const dock = this._dockActor();
+        const monitor = Main.layoutManager.primaryMonitor;
+        if (!this._strip || !dock || !monitor)
+            return;
+        Main.layoutManager.uiGroup.set_child_above_sibling(this._strip, dock);
+        const [, width] = this._strip.get_preferred_width(-1);
+        const [, height] = this._strip.get_preferred_height(-1);
+        const area = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
+        const top = area.y + area.height;
+        const high = Math.max(monitor.y + monitor.height - top, height);
+        let left = monitor.x, right = monitor.x + monitor.width;
+        // Beside the button for all apps, at whichever end that is.
+        const button = dock.dash?.showAppsButton;
+        if (button?.mapped) {
+            const [x] = button.get_transformed_position();
+            const [w] = button.get_transformed_size();
+            if (x > monitor.x + monitor.width / 2)
+                right = x;
+            else
+                left = x + w;
+        }
+        const atLeft = this._settings.get_string('clock-corner').endsWith('left');
+        this._strip.set_position(
+            Math.round(atLeft ? left + 6 : right - width - 6),
+            Math.round(monitor.y + monitor.height - high + (high - height) / 2));
     }
 
     _cornerClock(shown) {
@@ -234,13 +370,14 @@ export default class TalkosDesktop extends Extension {
         if (!this._clock || !monitor)
             return;
         const corner = this._settings.get_string('clock-corner');
-        // Below the top bar, when there is one.
-        const bar = this._barHidden ? 0 : Main.layoutManager.panelBox.height;
+        // Clear of the top bar and the dock.
+        const area = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
         const [, width] = this._clock.get_preferred_width(-1);
         const [, height] = this._clock.get_preferred_height(-1);
         this._clock.set_position(
-            monitor.x + (corner.endsWith('left') ? 0 : monitor.width - width),
-            monitor.y + (corner.startsWith('top') ? bar : monitor.height - height));
+            area.x + (corner.endsWith('left') ? 0 : area.width - width),
+            area.y + (corner.startsWith('top') ? 0 : area.height - height));
+        this._placeStrip();
     }
 
     // -- open windows -----------------------------------------------------
@@ -271,6 +408,10 @@ export default class TalkosDesktop extends Extension {
 
     // Tells this version from the one that had a single switch for all.
     get Pieces() {
+        return true;
+    }
+
+    get MovesClock() {
         return true;
     }
 

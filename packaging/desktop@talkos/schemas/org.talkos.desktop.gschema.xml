@@ -34,6 +34,10 @@
       <default>'top-right'</default>
       <summary>Where the clock is</summary>
     </key>
+    <key name="move-clock" type="b">
+      <default>false</default>
+      <summary>The clock of the top bar goes to that corner, instead of a second one</summary>
+    </key>
     <key name="window-place" enum="org.talkos.desktop.Place">
       <default>'free'</default>
       <summary>The side that the TalkOS window sits against</summary>
