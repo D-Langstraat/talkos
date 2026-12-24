@@ -142,10 +142,41 @@ fn readings(text: &str) -> Vec<String> {
     found
 }
 
+/// The words that requests are made of.
+pub(super) fn everyday_words() -> impl Iterator<Item = &'static str> {
+    targets().keys().copied()
+}
+
 /// Whether one of these is a word for a computer, and so hardly a name.
 pub(super) fn any_everyday_word(text: &str) -> bool {
     text.to_lowercase().split_whitespace().any(|word| {
         targets().contains_key(word) || NEAR.lines().any(|l| l.split(' ').any(|w| w == word))
+    })
+}
+
+/// Whether it is a word in the language of this person, going by the list that
+/// the spelling check of the desktop uses. That file is searched and not kept:
+/// it would take several megabytes.
+pub(super) fn in_their_language(word: &str) -> bool {
+    let language = std::env::var("LANG").unwrap_or_default();
+    let language = language.split('.').next().unwrap_or_default();
+    let mut lists = vec!["en_US"];
+    if language.contains('_') && language != "en_US" {
+        lists.push(language);
+    }
+    let low = word.to_lowercase();
+    let bases = ["", "s", "es", "ed", "d", "ing"]
+        .iter()
+        .filter_map(|end| low.strip_suffix(end))
+        .filter(|base| base.len() > 1);
+    let marked: Vec<String> = bases
+        .flat_map(|base| [format!("\n{base}/"), format!("\n{base}\n")])
+        .collect();
+    lists.iter().any(|list| {
+        std::fs::read(format!("/usr/share/hunspell/{list}.dic")).is_ok_and(|words| {
+            let words = String::from_utf8_lossy(&words);
+            marked.iter().any(|m| words.contains(m.as_str()))
+        })
     })
 }
 

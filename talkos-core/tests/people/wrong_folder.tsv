@@ -1,0 +1,22 @@
+# People who name a thing while they are in another folder. The first column is
+# what should happen: "read" answers at once, "edit" shows the whole place and
+# waits, "which" asks, "none" says it looked. Then where they are, what they
+# type and the place that is meant. Made-up things in a made-up home.
+read	/usr/share	ls Documents	Documents
+read	/var/log	ls -la Garden	Garden
+read	/etc	cat seeds.csv	Garden/seeds.csv
+read	Pictures	cat plan.txt	Documents/plan.txt
+read	/tmp	head -n 2 sails.md	Documents/boat/sails.md
+read	/usr	wc -l recipe.txt	Kitchen/recipe.txt
+read	/usr/share	cd Kitchen	Kitchen
+read	/usr/share	du -sh Garden	Garden
+read	/usr/share	cat boat/sails.md	Documents/boat/sails.md
+read	/var	stat letter.odt	Documents/letter.odt
+edit	/usr/share	mv recipe.txt Garden	Kitchen/recipe.txt
+edit	/tmp	chmod +w letter.odt	Documents/letter.odt
+edit	/usr/share	cp seeds.csv Kitchen	Garden/seeds.csv
+edit	Pictures	rm sails.md	Documents/boat/sails.md
+which	/usr/share	rm notes.txt	
+which	/tmp	mv notes.txt Garden	
+none	/usr/share	cat nowhere-9.txt	
+none	/usr/share	ls Submarine	

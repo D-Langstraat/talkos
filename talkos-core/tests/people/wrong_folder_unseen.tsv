@@ -1,0 +1,22 @@
+# The same, by others. Only the number is looked at.
+read	/usr/lib	ls Kitchen	Kitchen
+read	/opt	tail -n 1 recipe.txt	Kitchen/recipe.txt
+read	Garden	ls -1 Music	Music
+read	/usr/share/doc	file song.ogg	Music/song.ogg
+read	/var/log	grep beans seeds.csv	Garden/seeds.csv
+read	/tmp	cat documents/plan.txt	Documents/plan.txt
+read	/usr	ls -l boat	Documents/boat
+read	Kitchen	cd Music	Music
+read	/etc	sha256sum song.ogg	Music/song.ogg
+read	/usr/share	less plan.txt	Documents/plan.txt
+read	Documents	cat Kitchen/recipe.txt	Kitchen/recipe.txt
+edit	/opt	rm song.ogg	Music/song.ogg
+edit	/usr/lib	mv plan.txt Kitchen	Documents/plan.txt
+edit	Garden	cp letter.odt Music	Documents/letter.odt
+edit	/tmp	chmod 600 recipe.txt	Kitchen/recipe.txt
+edit	/var	rm -r boat	Documents/boat
+which	/opt	cp notes.txt Music	
+which	Kitchen	chmod 600 notes.txt	
+none	/opt	cat zeppelin.txt	
+none	/etc	rm zeppelin.txt	
+none	/usr	cd Observatory	

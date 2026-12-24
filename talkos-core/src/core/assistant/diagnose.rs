@@ -9,13 +9,16 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::core::exec::journal::Record;
+use super::bash_or_talk;
+use super::mistyped;
+use crate::core::exec::journal::{Record, NO_PASSWORD};
 use crate::core::exec::mistakes::known_mistake;
 use crate::core::exec::packages::without_noise;
 
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::exec::runner::Runner;
 use crate::core::exec::situation::{Admin, Place, Situation};
+use crate::core::paths;
 use crate::core::text::{edit_distance, is_typo_of, shorten};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -23,13 +26,27 @@ pub struct Diagnosis {
     /// What went wrong, in plain words.
     pub meaning: String,
     pub fix: Option<Plan>,
+    /// The fix is what was typed, with a slip of the finger put right.
+    pub is_a_slip: bool,
 }
 
 impl Diagnosis {
+    fn a_slip(self) -> Self {
+        Self {
+            is_a_slip: true,
+            ..self
+        }
+    }
+
+    pub(super) fn unfixed(meaning: String) -> Self {
+        Self::new(meaning)
+    }
+
     fn new(meaning: impl Into<String>) -> Self {
         Self {
             meaning: meaning.into(),
             fix: None,
+            is_a_slip: false,
         }
     }
 
@@ -51,6 +68,14 @@ pub fn programs() -> BTreeSet<String> {
         .collect()
 }
 
+/// Where the program with this name is.
+pub fn program_file(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|folder| folder.join(name))
+        .find(|file| file.is_file())
+}
+
 /// Recognise what went wrong. `None` when the error is not a known one.
 pub fn diagnose(
     record: &Record,
@@ -63,6 +88,24 @@ pub fn diagnose(
     let command = record.command.as_str();
     let has = |text: &str| lower.contains(text);
 
+    // sudo waits five minutes and then gives up, or somebody stopped it there.
+    let unanswered = [
+        NO_PASSWORD,
+        "timed out reading password",
+        "a password is required",
+        "no password was provided",
+        "conversation failed",
+        "could not identify password",
+        "sudo: timed out",
+    ];
+    if command.contains("sudo") && unanswered.iter().any(|says| has(says)) {
+        return Some(
+            Diagnosis::new(
+                "It was still waiting for your password, so it gave up. Nothing changed.",
+            )
+            .with_fix("Run it again", vec![command.to_string()]),
+        );
+    }
     if record.timed_out {
         return Some(Diagnosis::new(
             "It was still going after an hour, so I stopped it.",
@@ -83,7 +126,7 @@ pub fn diagnose(
     if let Some(package) = after(&output, "Unable to locate package ") {
         return Some(
             Diagnosis::new(format!(
-                "Ubuntu's package list on this computer doesn't have {package}. \
+                "The list of programs on this computer doesn't have {package}. \
                  The list may be old, or the name may be different."
             ))
             .with_fix(
@@ -169,6 +212,18 @@ pub fn diagnose(
             "That place can only be read, not changed, even by the administrator. \
              It's usually a disc image, a snap, or a drive with errors.",
         ));
+    }
+    if let Some((wrong, right)) = mistyped::wrong_word(command, &output) {
+        return Some(
+            Diagnosis::new(format!(
+                "It doesn't know {wrong}. I think you meant {right}."
+            ))
+            .with_fix(
+                "Run it with that word corrected",
+                vec![replace_word(command, &wrong, &right)],
+            )
+            .a_slip(),
+        );
     }
     if let Some(found) = unknown_option(record, &output, runner) {
         return Some(found);
@@ -268,7 +323,7 @@ pub fn diagnose(
                 .success();
         return Some(if known {
             diagnosis.with_fix(
-                &format!("Install it from Ubuntu, as {package}"),
+                &format!("Install it as {package}"),
                 vec![format!("sudo apt-get install -y {package}"), command.into()],
             )
         } else {
@@ -278,7 +333,7 @@ pub fn diagnose(
     if has("externally-managed-environment") {
         return Some(
             Diagnosis::new(
-                "Ubuntu protects its own Python, so pip has to install into a virtual environment.",
+                "The system protects its own Python, so pip has to install into a virtual environment.",
             )
             .with_fix(
                 "Create a virtual environment in this folder",
@@ -409,28 +464,27 @@ fn missing_program(
     let first = record.command.split_whitespace().next().unwrap_or_default();
     let name = named.filter(|n| !n.is_empty()).unwrap_or(first).to_string();
 
-    let mut close: Vec<&String> = programs
-        .iter()
-        .filter(|p| is_typo_of(&name, p) || is_swap(&name, p))
-        .collect();
-    close.sort_by_key(|p| (edit_distance(&name, p), p.len().abs_diff(name.len()), *p));
-    if let Some(meant) = close.first() {
+    if let Some(meant) = mistyped::meant(&name, programs) {
         return Diagnosis::new(format!(
             "There's no program called {name}. I think you meant {meant}."
         ))
         .with_fix(
             "Run it with the name corrected",
-            vec![replace_word(&record.command, &name, meant)],
-        );
+            vec![replace_word(&record.command, &name, &meant)],
+        )
+        .a_slip();
     }
     if plain_name(&name) {
         // Ubuntu's own index of which package holds which program.
-        let lookup = format!("/usr/lib/command-not-found --no-failure-msg -- {name} 2>&1");
-        let answer = runner.run(&lookup, Path::new("/"), Duration::from_secs(5));
-        let text = format!("{}{}", answer.stdout, answer.stderr);
-        if let Some(package) = after(&text, "apt install ").filter(|p| plain_name(p)) {
+        let package = bash_or_talk::package_for(&name).or_else(|| {
+            let lookup = format!("/usr/lib/command-not-found --no-failure-msg -- {name} 2>&1");
+            let answer = runner.run(&lookup, Path::new("/"), Duration::from_secs(5));
+            let text = format!("{}{}", answer.stdout, answer.stderr);
+            after(&text, "apt install ")
+        });
+        if let Some(package) = package.filter(|p| plain_name(p)) {
             return Diagnosis::new(format!(
-                "{name} isn't installed on this computer. Ubuntu has it in the package {package}."
+                "{name} isn't installed yet. It comes with {package}."
             ))
             .with_fix(
                 &format!("Install {package}, then try again"),
@@ -653,19 +707,37 @@ pub(super) const HAS_HELP: &[&str] = &[
     "wc", "touch", "chmod", "chown", "ln", "cat", "diff", "uniq", "free", "lsblk", "stat",
 ];
 
-fn missing_file(record: &Record, output: &str) -> Diagnosis {
+/// The file or folder that a command didn't find, as it was typed.
+pub(super) fn missing_name(record: &Record) -> Option<String> {
+    let output = format!("{}\n{}", record.stdout_tail, record.stderr_tail);
+    let named = output
+        .to_lowercase()
+        .contains("no such file or directory")
+        .then(|| missing_in(&output))??;
+    // "cd" says the whole place, and not what was typed.
+    let named = Path::new(&named)
+        .strip_prefix(&record.cwd)
+        .map_or(named.clone(), |rest| rest.to_string_lossy().into_owned());
+    record.command.contains(named.as_str()).then_some(named)
+}
+
+fn missing_in(output: &str) -> Option<String> {
     let line = output
         .lines()
         .find(|l| l.to_lowercase().contains("no such file"))
         .unwrap_or_default();
-    let named = between(line, "'", "'")
+    between(line, "'", "'")
         .or_else(|| between(line, "‘", "’"))
         .or_else(|| {
             let before = line.split(": No such file").next()?;
             before.rsplit(": ").next().map(str::to_string)
         })
         .map(|name| name.trim().trim_matches('"').to_string())
-        .filter(|name| !name.is_empty());
+        .filter(|name| !name.is_empty())
+}
+
+fn missing_file(record: &Record, output: &str) -> Diagnosis {
+    let named = missing_in(output);
     let Some(name) = named else {
         return Diagnosis::new("A file or folder it needs isn't there.");
     };
@@ -685,6 +757,24 @@ fn missing_file(record: &Record, output: &str) -> Diagnosis {
             other == wanted || is_typo_of(&wanted, &other)
         })
         .min_by_key(|other| (edit_distance(&wanted, &other.to_lowercase()), other.clone()));
+    // Not in this folder, but in their own.
+    let home = paths::home_dir();
+    let at_home = home.join(&name);
+    let is_elsewhere = Path::new(&record.cwd) != home && !Path::new(&name).is_absolute();
+    if nearby.is_none() && is_elsewhere && at_home.exists() && record.command.contains(&name) {
+        return Diagnosis::new(format!(
+            "There's no {name} in {}, but there is one in your home folder.",
+            paths::friendly(Path::new(&record.cwd))
+        ))
+        .with_fix(
+            "Run it with the one in your home folder",
+            vec![replace_word(
+                &record.command,
+                &name,
+                &format!("~/{}", quote(&name)),
+            )],
+        );
+    }
     match nearby {
         Some(other) => {
             let meant = match Path::new(&name).parent() {
@@ -696,14 +786,36 @@ fn missing_file(record: &Record, output: &str) -> Diagnosis {
             let diagnosis = Diagnosis::new(format!(
                 "There's no {name}, but there is a {other} right there."
             ));
+            // Letters in the wrong order are a slip. Another number may well be
+            // another file.
+            let numbers = |s: &str| -> String { s.chars().filter(char::is_ascii_digit).collect() };
+            let same = numbers(&other) == numbers(&wanted);
             if record.command.contains(&name) {
-                diagnosis.with_fix(
+                let diagnosis = diagnosis.with_fix(
                     "Run it with the name corrected",
                     vec![replace_word(&record.command, &name, &quote(&meant))],
-                )
+                );
+                match same {
+                    true => diagnosis.a_slip(),
+                    false => diagnosis,
+                }
             } else {
                 diagnosis
             }
+        }
+        // A slip further up in the path.
+        None if mistyped::path_as_it_is(&name, Path::new(&record.cwd), &paths::home_dir())
+            .is_some() =>
+        {
+            let home = paths::home_dir();
+            let there =
+                mistyped::path_as_it_is(&name, Path::new(&record.cwd), &home).unwrap_or_default();
+            Diagnosis::new(format!("There's no {name}, but there is {there}."))
+                .with_fix(
+                    "Run it with the name corrected",
+                    vec![replace_word(&record.command, &name, &quote(&there))],
+                )
+                .a_slip()
         }
         // A whole path says itself where it would be.
         None if Path::new(&name).is_absolute() => {
@@ -713,17 +825,8 @@ fn missing_file(record: &Record, output: &str) -> Diagnosis {
     }
 }
 
-fn is_swap(a: &str, b: &str) -> bool {
-    let sorted = |text: &str| {
-        let mut letters: Vec<char> = text.chars().collect();
-        letters.sort_unstable();
-        letters
-    };
-    a.len() >= 2 && a.len() == b.len() && edit_distance(a, b) == 1 && sorted(a) == sorted(b)
-}
-
 /// Replace a whole word once, leaving longer words that contain it alone.
-fn replace_word(command: &str, word: &str, with: &str) -> String {
+pub(super) fn replace_word(command: &str, word: &str, with: &str) -> String {
     let edge = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || "'\"|&;()/".contains(c));
     for (at, _) in command.match_indices(word) {
         let before = command[..at].chars().next_back();

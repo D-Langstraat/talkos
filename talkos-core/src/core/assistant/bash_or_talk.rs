@@ -1,0 +1,618 @@
+//! Bash, or talk?
+//!
+//! The first thing to know about what someone typed or pasted. Bash goes to
+//! Bash as a whole, whatever words are inside it: a script that echoes "empty
+//! the trash" empties nothing. Everything else is talk, and only talk reaches
+//! what I can do, and the model.
+//!
+//! No sign in front is needed. The shape of a line tells: options, paths,
+//! variables, loops, pipes, and the programs that are on this computer or
+//! could be. Where only the words speak for a command, it is talk.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use rusqlite::{Connection, OpenFlags};
+
+use super::understand::{self, BUILT_IN};
+use super::{diagnose, mistyped, slips};
+use crate::core::exec::lexer;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Read {
+    /// Runs as it stands. `certain` when it can't be the answer to a question
+    /// either.
+    Bash {
+        script: String,
+        certain: bool,
+    },
+    /// Bash with a program in it that isn't on this computer.
+    Without {
+        script: String,
+        program: String,
+    },
+    /// A sentence, with Bash under it that it is about.
+    About {
+        ask: String,
+        script: String,
+    },
+    Talk,
+}
+
+/// What this computer knows about words.
+pub(super) struct Words<'a> {
+    pub programs: &'a BTreeSet<String>,
+    /// Whether it is a word in the language of this person.
+    pub is_a_word: &'a dyn Fn(&str) -> bool,
+    /// Whether a program by that name could be installed.
+    pub is_to_be_had: &'a dyn Fn(&str) -> bool,
+}
+
+fn is_word(name: &str, words: &Words) -> bool {
+    name.len() == 1 || slips::any_everyday_word(name) || (words.is_a_word)(name)
+}
+
+fn has_option(line: &str) -> bool {
+    let mut rest = line.split_whitespace().skip(1);
+    rest.any(|w| {
+        let name = w.trim_start_matches('-');
+        name != w && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+    })
+}
+
+/// How one line reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    /// Nothing but Bash looks like this.
+    Bash,
+    /// Belongs to Bash or to a sentence: a comment, "done", "date".
+    Either,
+    Talk,
+}
+
+pub(super) fn read_here(text: &str) -> Read {
+    read(
+        text,
+        &Words {
+            programs: &diagnose::programs(),
+            is_a_word: &slips::in_their_language,
+            is_to_be_had: &is_to_be_had,
+        },
+    )
+}
+
+pub(super) fn read(text: &str, words: &Words) -> Read {
+    let text = text.trim().replace("\r\n", "\n");
+    if let Some((script, language)) = fenced(&text) {
+        return match language {
+            "" | "bash" | "sh" | "shell" | "console" | "zsh" => whole(&script, words, true),
+            _ => Read::Talk,
+        };
+    }
+    if let Some(script) = after_the_prompt(&text) {
+        return whole(&script, words, true);
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() < 2 {
+        return match one_line(&text, words) {
+            Line::Bash => whole(&text, words, is_certain(&text)),
+            _ => match mistyped::unknown_program(&text, words.programs)
+                // "cats > dogs"
+                .filter(|name| has_option(&text) || !is_word(name, words))
+                .or_else(|| one_to_get(&text, words))
+            {
+                Some(program) => Read::Without {
+                    script: text,
+                    program,
+                },
+                None => Read::Talk,
+            },
+        };
+    }
+    if text.starts_with("#!") || is_a_script(&text, words) {
+        return whole(&text, words, true);
+    }
+    // "What does this do?" and the script under it.
+    for from in 1..lines.len().min(4) {
+        let script = lines[from..].join("\n");
+        let script = script.trim();
+        let ask = lines[..from].join(" ").trim().to_string();
+        if script.is_empty() {
+            break;
+        }
+        let inside = read(script, words);
+        let same = match &inside {
+            Read::Bash { script, .. } => Some(script.clone()),
+            Read::Without { script, .. } => Some(script.clone()),
+            _ => None,
+        };
+        if let Some(script) = same {
+            return Read::About { ask, script };
+        }
+    }
+    Read::Talk
+}
+
+/// Bash for sure, unless a program in it is missing.
+fn whole(script: &str, words: &Words, certain: bool) -> Read {
+    let missing = match lexer::parse(script) {
+        // What it installs, it will have.
+        Ok(read) if !script.contains("install") && !read.defines_function => read
+            .commands
+            .iter()
+            .filter_map(|command| {
+                let sudo = command.name() == Some("sudo");
+                command.words.get(usize::from(sudo))
+            })
+            .filter(|word| !word.expands)
+            .map(|word| word.text.clone())
+            .find(|name| is_plain_name(name) && !is_known(name, words)),
+        _ => None,
+    };
+    match missing {
+        Some(program) => Read::Without {
+            script: script.to_string(),
+            program,
+        },
+        None => Read::Bash {
+            script: script.to_string(),
+            certain,
+        },
+    }
+}
+
+/// The text between two lines of ```, and the language it names.
+fn fenced(text: &str) -> Option<(String, &str)> {
+    let rest = text.strip_prefix("```")?;
+    let (language, rest) = rest.split_once('\n')?;
+    let script = rest.trim_end().strip_suffix("```")?;
+    (!script.contains("```")).then(|| (script.trim().to_string(), language.trim()))
+}
+
+/// Lines copied with the "$ " that a guide or a terminal puts in front, and
+/// the "!" that other tools ask for.
+fn after_the_prompt(text: &str) -> Option<String> {
+    let bare = |line: &str| line.strip_prefix("$ ").map(|l| l.trim().to_string());
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if let Some(all) = lines.iter().map(|l| bare(l)).collect::<Option<Vec<_>>>() {
+        return Some(all.join("\n")).filter(|s| !s.is_empty());
+    }
+    let one = text.strip_prefix(['!', '$'])?;
+    let starts = one.starts_with(|c: char| c.is_ascii_lowercase() || "./~".contains(c));
+    (lines.len() == 1 && starts).then(|| one.trim().to_string())
+}
+
+/// The usual ones count as known. When one of those is missing, its own error
+/// leads to the same offer.
+fn is_known(name: &str, words: &Words) -> bool {
+    name.contains('/')
+        || BUILT_IN.contains(&name)
+        || understand::PROGRAMS.contains(&name)
+        || words.programs.contains(name)
+}
+
+fn is_plain_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.+".contains(c))
+}
+
+/// Several lines. A sentence in between makes it something else.
+fn is_a_script(text: &str, words: &Words) -> bool {
+    let (mut bash, mut talk) = (0, 0);
+    let mut until: Option<String> = None;
+    let mut goes_on = false;
+    let mut functions: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(end) = &until {
+            if line == end {
+                until = None;
+            }
+            continue;
+        }
+        if line.is_empty() {
+            continue;
+        }
+        if !std::mem::take(&mut goes_on) {
+            let name = line.split_whitespace().next().unwrap_or_default();
+            if let Some(name) = name.strip_suffix("()") {
+                functions.push(name.to_string());
+            }
+            let own = functions.iter().any(|f| f == name);
+            match one_line(line, words) {
+                _ if own => {}
+                Line::Bash => bash += 1,
+                Line::Either => {}
+                Line::Talk if one_to_get(line, words).is_some() => bash += 1,
+                Line::Talk => talk += 1,
+            }
+        }
+        until = here_document(line);
+        goes_on = line.ends_with(['\\', '|']) || line.ends_with("&&") || has_open_quote(line);
+    }
+    let programs_only = talk == 0
+        && text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .all(|l| words.programs.contains(l));
+    talk == 0 && bash > 0 || programs_only
+}
+
+/// The word that ends a text inside a script: `cat <<EOF`.
+fn here_document(line: &str) -> Option<String> {
+    let (_, after) = line.split_once("<<")?;
+    if after.starts_with('<') {
+        return None;
+    }
+    let word = after.trim_start_matches('-').split_whitespace().next()?;
+    Some(word.trim_matches(['"', '\'']).to_string()).filter(|w| !w.is_empty())
+}
+
+fn has_open_quote(line: &str) -> bool {
+    lexer::parse(line).is_err_and(|why| why == "a quote isn't closed")
+}
+
+/// Loops and tests are written like nothing else.
+fn is_certain(line: &str) -> bool {
+    ["; do", "; then", "&&", "||", "$(", " | "]
+        .iter()
+        .any(|sign| line.contains(sign))
+}
+
+fn one_line(line: &str, words: &Words) -> Line {
+    let line = line.trim();
+    if line.starts_with('#') {
+        return Line::Either;
+    }
+    if is_part_of_a_script(line) {
+        return Line::Either;
+    }
+    // "x=5", "name="harbor"", and what follows them.
+    if let Some(rest) = after_assignments(line) {
+        let more = rest.trim_start_matches([';', ' ']);
+        return if more.is_empty() || one_line(more, words) == Line::Bash {
+            Line::Bash
+        } else {
+            Line::Talk
+        };
+    }
+    if opens_a_block(line, words) {
+        return Line::Bash;
+    }
+    if line.starts_with(|c: char| c.is_uppercase()) || line.ends_with(['?', '!']) {
+        return Line::Talk;
+    }
+    let said: Vec<&str> = line.split_whitespace().collect();
+    let first = said.first().copied().unwrap_or_default();
+    let known = is_known(first, words) && !first.contains('/');
+    if said.len() == 1 && known && !understand::PROGRAMS.contains(&first) {
+        return Line::Either;
+    }
+    if understand::looks_like_a_command(line, words.programs) {
+        return Line::Bash;
+    }
+    if !known {
+        return Line::Talk;
+    }
+    let everyday = slips::any_everyday_word(first);
+    let rest = &said[1..];
+    let second = rest.first().copied().unwrap_or_default();
+    let quoted = second.starts_with(['"', '\'']);
+    let numbers = !rest.is_empty()
+        && rest
+            .iter()
+            .all(|w| w.trim_start_matches('+').parse::<f64>().is_ok());
+    let braces = rest.iter().any(|w| w.contains('{') && w.contains(','));
+    let format = second.starts_with("+%") || second.starts_with("'+%");
+    let fits = match first {
+        "echo" | "printf" | "alias" | "unset" | "umask" | "ulimit" | "eval" => !rest.is_empty(),
+        "export" | "declare" | "local" | "readonly" => rest.iter().all(|w| {
+            let name = w.split('=').next().unwrap_or(w);
+            w.contains('=') || name.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+        }),
+        "source" | "." => second.contains(['/', '.']),
+        "[" | "[[" => line.contains(']'),
+        "kill" | "sleep" => numbers,
+        // Named after what they do to a file, and hardly ever said with one.
+        "sort" | "head" | "tail" | "stat" | "less" | "more" => {
+            rest.len() <= 2 && second.contains('.') && !second.ends_with('.')
+        }
+        _ => (quoted || numbers) && !everyday || braces || format,
+    };
+    if fits || several_commands(line, words) || reads_or_writes_a_file(&said, everyday) {
+        Line::Bash
+    } else {
+        Line::Talk
+    }
+}
+
+/// "sort < words.txt"
+fn reads_or_writes_a_file(said: &[&str], everyday: bool) -> bool {
+    said.windows(2).any(|two| {
+        [">", ">>", "<", "2>"].contains(&two[0]) && (!everyday || two[1].contains(['.', '/']))
+    })
+}
+
+/// "pwd; ls; date", where every part is a program and not a sentence.
+fn several_commands(line: &str, words: &Words) -> bool {
+    if !line.contains([';', '|', '&']) {
+        return false;
+    }
+    let parts = line
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty());
+    if parts.clone().count() > 1 && parts.clone().all(|p| one_line(p, words) != Line::Talk) {
+        return true;
+    }
+    let Ok(script) = lexer::parse(line) else {
+        return false;
+    };
+    let mut wordy = 0;
+    let all_known = script.commands.iter().all(|command| {
+        let name = command.name().unwrap_or_default();
+        let plain = command.words.len() > 1 && slips::any_everyday_word(name);
+        wordy += usize::from(plain);
+        is_known(name, words)
+    });
+    script.commands.len() > 1 && all_known && wordy == 0
+}
+
+/// "done", "fi", "}", "else": says nothing alone.
+fn is_part_of_a_script(line: &str) -> bool {
+    let line = line.split(" #").next().unwrap_or(line).trim();
+    [
+        "do", "done", "then", "else", "fi", "esac", "{", "}", ";;", "(", ")", "break", "continue",
+        "return", "exit", "shift",
+    ]
+    .contains(&line)
+        || ["done ", "done;", "} ", "exit ", "return ", "elif "]
+            .iter()
+            .any(|start| line.starts_with(start) && line.contains(['<', '|', '>', '$', '[', ';', '0', '1']))
+        // A case in a case statement.
+        || line.ends_with(";;") && line.contains(')')
+}
+
+/// What follows `NAME=value` at the start of a line.
+fn after_assignments(line: &str) -> Option<&str> {
+    let name = line.split(['=', ' ']).next()?;
+    let is_name = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name
+            .trim_end_matches('+')
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let value = line.get(name.len()..)?.strip_prefix('=')?;
+    // "a = b" is a sum, "a=b" an assignment.
+    if !is_name || value.starts_with([' ', '=']) {
+        return None;
+    }
+    let (mut quote, mut depth) = (None, 0);
+    for (at, c) in value.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'' | '`') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => depth -= 1,
+            (None, ' ' | ';' | '\t') if depth <= 0 => return Some(&value[at..]),
+            _ => {}
+        }
+    }
+    Some("")
+}
+
+/// A loop, a test, a case or a function that begins here.
+fn opens_a_block(line: &str, words: &Words) -> bool {
+    let said: Vec<&str> = line.split_whitespace().collect();
+    let first = said.first().copied().unwrap_or_default();
+    let second = said.get(1).copied().unwrap_or_default();
+    let is_name =
+        |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    match first {
+        "for" | "select" => {
+            second.starts_with("((")
+                || is_name(second)
+                    && said.get(2) == Some(&"in")
+                    && (line.contains("; do") || line.contains(['$', '*', '{', '/']) || {
+                        // "for x in a b c", with "do" on the next line.
+                        line.ends_with(';') || said.len() > 3 && second.len() == 1
+                    })
+        }
+        "while" | "until" | "if" | "elif" => {
+            let command = second.trim_start_matches('!').trim_end_matches(';');
+            let command = if command.is_empty() {
+                said.get(2).copied().unwrap_or_default()
+            } else {
+                command
+            };
+            let tests = command.starts_with(['[', '(']);
+            tests || is_known(command, words) && line.contains([';', '$', '-', '/', '|'])
+        }
+        "case" => said.last() == Some(&"in"),
+        "function" => second.ends_with("()") || said.last() == Some(&"{"),
+        "[[" => line.contains("]]"),
+        "do" | "then" | "else" => one_line(&said[1..].join(" "), words) == Line::Bash,
+        _ => {
+            let name = first.strip_suffix("()").or_else(|| {
+                let (name, rest) = line.split_once('(')?;
+                rest.trim_start().starts_with(')').then_some(name.trim())
+            });
+            name.is_some_and(is_name) && line.contains('{')
+                || first.starts_with("((")
+                || first.starts_with("$(")
+        }
+    }
+}
+
+/// A line that begins with the name of a program which isn't here but could
+/// be, and which means nothing in the language of this person.
+fn one_to_get(line: &str, words: &Words) -> Option<String> {
+    let said: Vec<&str> = line.split_whitespace().collect();
+    let name = *said.first()?;
+    let sentence = line.ends_with(['?', '!', ',']) || said.len() > 8 && !line.contains(['"', '\'']);
+    if said.len() < 2 || sentence || !is_plain_name(name) || is_known(name, words) {
+        return None;
+    }
+    (!is_word(name, words) && (words.is_to_be_had)(name)).then(|| name.to_string())
+}
+
+pub(super) fn is_one_word(text: &str) -> bool {
+    let text = text.trim();
+    !text.contains(char::is_whitespace) && is_plain_name(text)
+}
+
+/// Programs with an ordinary word for a name that answer without being given
+/// anything. The others, like `sort` and `cut`, would only wait.
+const ANSWER_ALONE: &[&str] = &[
+    "top", "last", "free", "uptime", "env", "id", "w", "tree", "cal", "groups", "locale", "mount",
+    "clear", "users", "arch", "sensors",
+];
+
+/// The exact name of a program that is here, as a whole request. When it is a
+/// word of their language too, it has to make sense to run it alone.
+pub(super) fn runs_alone(text: &str) -> bool {
+    let name = text.trim();
+    let word = name.len() > 1 && (slips::any_everyday_word(name) || slips::in_their_language(name));
+    diagnose::programs().contains(name) && (ANSWER_ALONE.contains(&name) || !word)
+}
+
+pub(super) fn could_be_had(text: &str) -> bool {
+    let name = text.trim();
+    name.len() > 2
+        && !diagnose::programs().contains(name)
+        && is_to_be_had(name)
+        && !slips::any_everyday_word(name)
+        && !slips::in_their_language(name)
+}
+
+/// The index of all programs that the system can install, which it keeps for
+/// the message about a missing command.
+const INDEX: &str = "/var/lib/command-not-found/commands.db";
+
+pub(super) fn is_to_be_had(name: &str) -> bool {
+    package_for(name).is_some()
+}
+
+pub(super) fn package_for(name: &str) -> Option<String> {
+    package_with(Path::new(INDEX), name)
+}
+
+/// The package that brings a program: the one with its own name, if there is.
+fn package_with(index: &Path, name: &str) -> Option<String> {
+    let db = Connection::open_with_flags(index, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    db.query_row(
+        "SELECT p.name FROM commands c JOIN packages p ON p.pkgID = c.pkgID \
+         WHERE c.command = ?1 ORDER BY p.name = c.command DESC, p.priority DESC, p.name LIMIT 1",
+        [name],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HERE: &str = "ls cd pwd cat grep ps df du git ssh curl wget tar chmod mkdir rm cp mv \
+        sudo apt systemctl journalctl ip ping uname whoami sed awk free uptime lsblk lscpu find \
+        make sort head tail kill test time python3 node date who w sleep notify-send touch wc \
+        history reboot zip unzip stat less more seq env uniq pkill xdg-open cal watch top last \
+        open play copy file look write mail sync true false bash sh ln id tee xargs tr cut";
+
+    fn score(lines: &str) -> (Vec<String>, Vec<String>, usize) {
+        let programs = HERE.split_whitespace().map(String::from).collect();
+        // Every word that the made-up people use stands for their language.
+        let theirs: BTreeSet<String> = [
+            include_str!("../../../tests/people/hanna.tsv"),
+            include_str!("../../../tests/people/luis.tsv"),
+            include_str!("../../../tests/people/priya.tsv"),
+            include_str!("../../../tests/people/walt.tsv"),
+            "toilet say call paint fix coffee tea cat dog",
+        ]
+        .iter()
+        .flat_map(|said| said.split(|c: char| !c.is_alphabetic()))
+        .map(str::to_lowercase)
+        .collect();
+        let words = Words {
+            programs: &programs,
+            is_a_word: &|w| theirs.contains(w) || theirs.contains(w.trim_end_matches('s')),
+            is_to_be_had: &|w| {
+                [
+                    "cowthink", "figlet", "lolcat", "ncdu", "say", "toilet", "paint",
+                ]
+                .contains(&w)
+            },
+        };
+        let (mut taken_for_talk, mut taken_for_bash, mut all) = (vec![], vec![], 0);
+        for line in lines
+            .lines()
+            .filter(|l| !l.starts_with("# ") && !l.is_empty())
+        {
+            let (kind, text) = line.split_once('\t').unwrap();
+            let text = text.replace("\\n", "\n");
+            // A new line inside a format stays what it is.
+            all += 1;
+            let got = read(&text, &words);
+            let right = match kind {
+                "bash" => matches!(got, Read::Bash { .. }),
+                "unknown" => matches!(got, Read::Without { .. }),
+                _ => got == Read::Talk,
+            };
+            if !right {
+                let list = match kind {
+                    "talk" => &mut taken_for_bash,
+                    _ => &mut taken_for_talk,
+                };
+                list.push(format!("{kind}: {text:?} -> {got:?}"));
+            }
+        }
+        (taken_for_talk, taken_for_bash, all)
+    }
+
+    #[test]
+    fn tells_bash_from_talk() {
+        let (talk, bash, all) = score(include_str!("../../../tests/people/bash_or_talk_seen.tsv"));
+        println!("seen: {} and {} of {all} wrong", talk.len(), bash.len());
+        assert!(
+            talk.is_empty() && bash.is_empty(),
+            "{}\n{}",
+            talk.join("\n"),
+            bash.join("\n")
+        );
+    }
+
+    /// Nobody looks at which ones are wrong: only the number counts.
+    #[test]
+    fn tells_bash_from_talk_for_people_nobody_looked_at() {
+        let (talk, bash, all) = score(include_str!(
+            "../../../tests/people/bash_or_talk_unseen.tsv"
+        ));
+        println!(
+            "unseen: {} of Bash taken for talk, {} of talk taken for Bash, of {all}",
+            talk.len(),
+            bash.len()
+        );
+        assert!(bash.len() <= 1 && talk.len() <= 6);
+    }
+
+    #[test]
+    fn a_question_about_a_script_is_not_the_script() {
+        let programs = HERE.split_whitespace().map(String::from).collect();
+        let words = Words {
+            programs: &programs,
+            is_a_word: &|_| false,
+            is_to_be_had: &|_| false,
+        };
+        let got = read(
+            "what does this do?\nfor f in *.tmp; do\n  rm \"$f\"\ndone",
+            &words,
+        );
+        assert!(
+            matches!(&got, Read::About { ask, script } if ask.starts_with("what") && script.starts_with("for")),
+            "{got:?}"
+        );
+    }
+}

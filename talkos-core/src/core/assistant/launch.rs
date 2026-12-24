@@ -16,6 +16,7 @@ use crate::core::desktop::apps::{self, App};
 use crate::core::exec::journal::Record;
 use crate::core::exec::plan::quote;
 use crate::core::exec::runner::{self, Outcome};
+use crate::core::exec::whole_screen::in_a_terminal;
 
 /// How long a window may take. A browser on a cold start needs a while.
 pub(super) const PATIENCE: Duration = Duration::from_secs(20);
@@ -138,6 +139,30 @@ impl Assistant {
         match seen {
             Seen::Failed(..) => Err(Box::new(reply)),
             seen => Ok(!matches!(seen, Seen::NoWindow)),
+        }
+    }
+
+    /// Run a command where it can draw, in a terminal window of its own.
+    pub(super) fn launch_in_a_terminal(
+        &mut self,
+        program: &str,
+        command: &str,
+        folder: &Path,
+    ) -> Reply {
+        let before = self.window_list();
+        let started = Instant::now();
+        let line = in_a_terminal(command, folder);
+        let seen = self.start(program, &line, before.as_deref(), None, PATIENCE);
+        // They see the command, and not how a terminal is opened.
+        if let Some(last) = self.ran.borrow_mut().last_mut() {
+            *last = command.to_string();
+        }
+        match &seen {
+            Seen::Failed(..) | Seen::NoWindow => self.say_how(program, command, &seen, started),
+            _ => Reply::say(format!(
+                "{program} needs a whole screen to draw on, so it's in a terminal window."
+            ))
+            .stepping_aside(),
         }
     }
 
