@@ -32,6 +32,10 @@ const MAY_CONNECT: &[(&str, &str)] = &[
         "the cloud voice, when switched on",
     ),
     ("talkos-core/src/testing.rs", "a fake server for tests"),
+    (
+        "talkos-core/tests/people/meanings.rs",
+        "a test that asks the Ollama on this computer, when there is one",
+    ),
 ];
 
 fn rust_files(folder: &Path, found: &mut Vec<std::path::PathBuf>) {

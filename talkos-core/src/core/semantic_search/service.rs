@@ -31,6 +31,7 @@ use crate::core::semantic_search::log_chunker::{
 use crate::core::semantic_search::log_discovery::{discover_logs, LogDiscoveryConfig};
 use crate::core::semantic_search::log_indexer::build_log_chunk;
 use crate::core::semantic_search::log_ingestion::safe_read_log;
+use crate::core::semantic_search::tokenizer;
 use crate::core::semantic_search::vectorizer::{vectorize_text, VECTOR_DIMS, VECTOR_VERSION};
 use crate::interprocess_communication::messages::{
     SearchOptions, SearchResult, SearchScope, SearchSource,
@@ -234,9 +235,7 @@ impl SemanticSearchService {
     }
 
     /// Search by words and, when a model is given, by meaning too, returning
-    /// whole passages. A passage found both ways ranks above either alone.
-    ///
-    /// Scores from the two are not comparable, so they are joined by rank.
+    /// whole passages, best first, each with what made it fit.
     pub fn find(
         &self,
         query: &str,
@@ -247,54 +246,91 @@ impl SemanticSearchService {
         let Ok(conn) = database::open_database() else {
             return Vec::new();
         };
-        let mut ranks: HashMap<String, f32> = HashMap::new();
-        let join = |rank: usize| 1.0 / (20.0 + rank as f32);
-
         let wide = SearchOptions {
             top_k: (options.top_k * 3).max(20),
             ..options.clone()
         };
-        for (rank, id) in self.ranked_ids(query, scope, &wide).into_iter().enumerate() {
-            *ranks.entry(id).or_default() += join(rank);
-        }
+        let sources = scope.sources.clone().unwrap_or_default();
+        let by_words = self.ranked_ids(query, scope, &wide);
         // A long message hides one telling line from a comparison of the whole,
         // so rare words count by themselves too.
-        for (rank, id) in by_rare_words(&conn, query, scope, wide.top_k)
-            .into_iter()
-            .enumerate()
-        {
-            *ranks.entry(id).or_default() += 1.5 * join(rank);
-        }
-        if let Some(model) = model {
-            let nearest = self
-                .meaning
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .nearest(&conn, model, query, wide.top_k);
-            match nearest {
-                Ok(hits) => {
-                    // Below this, "nearest" only means "least unrelated".
-                    let close = hits.into_iter().filter(|(_, s)| *s > 0.45);
-                    for (rank, (id, _)) in close.enumerate() {
-                        *ranks.entry(id).or_default() += join(rank);
-                    }
+        let by_rare = by_rare_words(&conn, query, &sources);
+        let by_meaning = model.and_then(|model| {
+            let mut index = self.meaning.lock().unwrap_or_else(|e| e.into_inner());
+            match index.read(&conn, model, query) {
+                Ok(question) => {
+                    let near = index.nearest(&question, &sources, wide.top_k);
+                    Some((question, near))
                 }
-                Err(e) => log::debug!("search by meaning skipped: {e}"),
+                Err(e) => {
+                    log::debug!("search by meaning skipped: {e}");
+                    None
+                }
             }
-        }
+        });
 
-        let mut ranked: Vec<(String, f32)> = ranks.into_iter().collect();
-        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let fits: Vec<(String, Fit)> = match by_meaning {
+            Some((question, near)) if is_talk(&sources) => {
+                let ids = by_words.into_iter().take(wide.top_k);
+                let ids = ids.chain(by_rare.iter().take(wide.top_k).map(|(id, _)| id.clone()));
+                let mut ids: Vec<String> = ids.chain(near.into_iter().map(|(id, _)| id)).collect();
+                ids.sort();
+                ids.dedup();
+                let shares: HashMap<&str, f32> =
+                    by_rare.iter().map(|(id, s)| (id.as_str(), *s)).collect();
+                ids.into_iter()
+                    .map(|id| {
+                        let near = super::meaning::vector_of(&conn, &id)
+                            .map(|there| super::meaning::dot(&question, &there));
+                        let words = shares.get(id.as_str()).copied().unwrap_or_default();
+                        (id, Fit::of(near, words))
+                    })
+                    .collect()
+            }
+            by_meaning => {
+                // Without a comparison that holds for all, they are joined by
+                // rank. Found in more than one way ranks above any alone.
+                let mut fits: HashMap<String, Fit> = HashMap::new();
+                let join = |rank: usize| 1.0 / (20.0 + rank as f32);
+                for (rank, id) in by_words.into_iter().enumerate() {
+                    fits.entry(id).or_default().score += join(rank);
+                }
+                for (rank, (id, words)) in by_rare.into_iter().take(wide.top_k).enumerate() {
+                    let fit = fits.entry(id).or_default();
+                    fit.score += 1.5 * join(rank);
+                    fit.words = words;
+                }
+                let near = by_meaning.map(|(_, near)| near).unwrap_or_default();
+                let close = near.into_iter().filter(|(_, near)| *near > 0.45);
+                for (rank, (id, near)) in close.enumerate() {
+                    let fit = fits.entry(id).or_default();
+                    fit.score += join(rank);
+                    fit.meaning = Some(near);
+                }
+                fits.into_iter().collect()
+            }
+        };
+
+        let mut ranked = fits;
+        ranked.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then_with(|| a.0.cmp(&b.0)));
         ranked
-            .iter()
-            .filter_map(|(id, _)| Passage::load(&conn, id))
-            // Hits by meaning come from the whole index, so check the source.
-            .filter(|p| match &scope.sources {
-                Some(sources) if !sources.is_empty() => sources.contains(&p.source),
-                _ => true,
+            .into_iter()
+            .filter_map(|(id, fit)| {
+                Passage::load(&conn, &id).map(|passage| Passage { fit, ..passage })
             })
             .take(options.top_k)
             .collect()
+    }
+
+    /// Whether searching by meaning does what it should, tried on what is here.
+    pub fn health(
+        &self,
+        model: &dyn super::meaning::Embedder,
+        tries: usize,
+    ) -> Result<super::meaning::Health, String> {
+        let conn = database::open_database().map_err(|e| e.to_string())?;
+        let mut index = self.meaning.lock().unwrap_or_else(|e| e.into_inner());
+        index.health(&conn, model.model(), tries)
     }
 
     fn ranked_ids(&self, query: &str, scope: &SearchScope, options: &SearchOptions) -> Vec<String> {
@@ -476,6 +512,44 @@ impl SemanticSearchService {
     }
 }
 
+/// Why a passage was found. Nothing here is a chance: the first two say how
+/// close it is, and the last only puts them in order.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Fit {
+    /// How close the meaning is, when both have been read for it.
+    pub meaning: Option<f32>,
+    /// How much of what was asked is in it word for word. Rare words are more.
+    pub words: f32,
+    pub score: f32,
+}
+
+impl Fit {
+    /// Closer than this is about the same thing. Below it, "nearest" only means
+    /// "least unrelated". Measured with chats of made-up people.
+    pub const CLOSE: f32 = 0.5;
+    /// All the words of a question are worth this much of being closer.
+    const ALL_THE_WORDS: f32 = 0.25;
+
+    fn of(meaning: Option<f32>, words: f32) -> Self {
+        // Not read for its meaning yet, so that says nothing against it.
+        let near = meaning.unwrap_or(Self::CLOSE);
+        Self {
+            meaning,
+            words,
+            score: near + Self::ALL_THE_WORDS * words,
+        }
+    }
+
+    pub fn by_meaning(&self) -> bool {
+        self.meaning.is_some_and(|near| near >= Self::CLOSE)
+    }
+
+    /// Half of what was asked, by the weight of the words.
+    pub fn by_words(&self) -> bool {
+        self.words >= 0.5
+    }
+}
+
 /// A piece of indexed text, whole, with where and when it is from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Passage {
@@ -485,9 +559,15 @@ pub struct Passage {
     pub end_line: u32,
     pub text: String,
     pub time_ms: Option<i64>,
+    pub fit: Fit,
 }
 
 impl Passage {
+    /// About what was asked, and not only the nearest there is.
+    pub fn fits(&self) -> bool {
+        self.fit.by_meaning() || self.fit.by_words()
+    }
+
     fn load(conn: &rusqlite::Connection, id: &str) -> Option<Self> {
         conn.query_row(
             "SELECT source, path, start_line, end_line, text, time_start_utc_ms
@@ -502,6 +582,7 @@ impl Passage {
                     end_line: r.get(3)?,
                     text: r.get(4)?,
                     time_ms: r.get(5)?,
+                    fit: Fit::default(),
                 })
             },
         )
@@ -509,37 +590,30 @@ impl Passage {
     }
 }
 
-/// The passages with the rarest words of the query in them, best first.
+/// Chats only: code and logs have rules of their own.
+fn is_talk(sources: &[SearchSource]) -> bool {
+    let talk = |s: &SearchSource| matches!(s, SearchSource::Chat | SearchSource::ChatSummary);
+    !sources.is_empty() && sources.iter().all(talk)
+}
+
+/// The passages with telling words of the query in them, best first, and how
+/// much of the query that is. Rare words weigh more.
 fn by_rare_words(
     conn: &rusqlite::Connection,
     query: &str,
-    scope: &SearchScope,
-    limit: usize,
-) -> Vec<String> {
-    let mut words: Vec<String> = query
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() > 2)
-        .map(str::to_string)
-        .collect();
+    sources: &[SearchSource],
+) -> Vec<(String, f32)> {
+    if !is_talk(sources) {
+        return Vec::new();
+    }
+    let mut words: Vec<String> = tokenizer::telling(query);
     words.sort();
     words.dedup();
-    let sources = match &scope.sources {
-        // Chats only: code and logs have rules of their own.
-        Some(sources)
-            if !sources.is_empty()
-                && sources
-                    .iter()
-                    .all(|s| matches!(s, SearchSource::Chat | SearchSource::ChatSummary)) =>
-        {
-            let names: Vec<String> = sources
-                .iter()
-                .map(|s| format!("'{}'", s.db_str()))
-                .collect();
-            names.join(",")
-        }
-        _ => return Vec::new(),
-    };
+    let names: Vec<String> = sources
+        .iter()
+        .map(|s| format!("'{}'", s.db_str()))
+        .collect();
+    let sources = names.join(",");
     let all: f64 = conn
         .query_row(
             &format!("SELECT COUNT(*) FROM chunks WHERE source IN ({sources})"),
@@ -548,6 +622,7 @@ fn by_rare_words(
         )
         .unwrap_or(0.0);
     let mut scores: HashMap<String, f64> = HashMap::new();
+    let mut whole = 0.0;
     for word in words.iter().take(8) {
         let with_it = || -> rusqlite::Result<Vec<String>> {
             conn.prepare_cached(&format!(
@@ -560,19 +635,18 @@ fn by_rare_words(
         let Ok(ids) = with_it() else {
             continue;
         };
-        // In most of them, so it says nothing.
-        let weight = (all / (ids.len() as f64 + 1.0)).ln();
-        if weight < 0.7 {
-            continue;
-        }
+        let weight = (1.0 + all / (ids.len() as f64 + 1.0)).ln();
+        whole += weight;
         for id in ids {
             *scores.entry(id).or_default() += weight;
         }
     }
-    let mut ranked: Vec<(String, f64)> = scores.into_iter().collect();
+    let mut ranked: Vec<(String, f32)> = scores
+        .into_iter()
+        .map(|(id, score)| (id, (score / whole) as f32))
+        .collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    ranked.truncate(limit);
-    ranked.into_iter().map(|(id, _)| id).collect()
+    ranked
 }
 
 impl SemanticSearchService {

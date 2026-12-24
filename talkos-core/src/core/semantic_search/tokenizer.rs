@@ -36,6 +36,64 @@ fn stopwords() -> HashSet<&'static str> {
     .collect()
 }
 
+/// Words that hold a sentence together and never say what it is about. They
+/// are a small closed group in a language, unlike the rest of it.
+const HOLDS_TOGETHER: &str =
+    "a about above across after again against ago all almost along already \
+    also although always am among an and another any anybody anyone anything are around as at away \
+    back be because been before behind being below beside between both but by can cannot could did \
+    do does doing done down during each either else ever every everyone everything few find for \
+    from get gets getting give gives go goes going gone got had has have having he her here hers \
+    him his how i if in inside instead into is it its just last leaving let made make makes many \
+    may maybe me might mine more most much must my never no nobody none nor not nothing now of off \
+    often on once one only onto or other others our ours out outside over own perhaps please put \
+    quite rather really said same say says shall she should show since so some somebody someone \
+    something sometimes soon still such take tell than that the their theirs them then there these \
+    they thing things this those though through time to today together told tomorrow too toward \
+    under until up upon us use used using very want wanted was way we went were what whatever when \
+    whenever where whether which while who whole whom whose why will with within without would yes \
+    yesterday yet you your yours";
+
+/// Words that pick from what was just shown.
+const PICKS: &str = "ok okay sure first second third fourth fifth thanks thank";
+
+/// Whether a message is about something by itself, unlike "yes, do that", "2"
+/// or "the second one".
+pub fn says_something(text: &str) -> bool {
+    let low = text.to_lowercase();
+    let mut words = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && w.parse::<u8>().is_err() && w.chars().count() > 1);
+    let small: HashSet<&str> = HOLDS_TOGETHER
+        .split_whitespace()
+        .chain(PICKS.split_whitespace())
+        .collect();
+    words.any(|w| !small.contains(w))
+}
+
+/// The words of a question that say what it is about, without their plural.
+/// All of its words when it has no others.
+pub fn telling(text: &str) -> Vec<String> {
+    let low = text.to_lowercase();
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() > 1)
+        .collect();
+    let small: HashSet<&str> = HOLDS_TOGETHER.split_whitespace().collect();
+    let about: Vec<&str> = words
+        .iter()
+        .copied()
+        .filter(|w| !small.contains(w))
+        .collect();
+    let kept = if about.is_empty() { words } else { about };
+    kept.into_iter()
+        .map(|w| match w.strip_suffix('s') {
+            Some(one) if one.chars().count() > 3 && !one.ends_with('s') => one.to_string(),
+            _ => w.to_string(),
+        })
+        .collect()
+}
+
 // ============================================================================
 // Tokenizer
 // ============================================================================

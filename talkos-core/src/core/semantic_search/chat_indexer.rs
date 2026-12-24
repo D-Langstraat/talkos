@@ -1,24 +1,24 @@
 //! Makes past conversations searchable.
 //!
-//! A single message is often too short to find ("yes, the second one"), so
-//! each chunk holds a few consecutive messages, and neighbouring chunks share
-//! one message so an exchange is never split without context. Summaries are
-//! chunks of their own.
+//! Each chunk is one thing that was asked with what came of it. Two subjects in
+//! one would be near neither of them. A message that says nothing by itself
+//! ("yes, the second one") belongs to the one before it. Summaries are chunks of
+//! their own.
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::database;
 use super::vectorizer::{vectorize_text, VECTOR_DIMS, VECTOR_VERSION};
+use super::{database, tokenizer};
 use crate::core::memory::{ConversationMessage, MemoryCache};
 use crate::interprocess_communication::messages::SearchSource;
 
-/// Messages in one chunk.
-const WINDOW: usize = 4;
-/// Messages between the starts of two chunks.
-const STEP: usize = 3;
+/// Messages in one chunk, at most.
+const MOST: usize = 8;
 /// One pasted wall of text must not drown the rest of its chunk.
 const MESSAGE_CHARS: usize = 1_500;
-const LAST_ID_KEY: &str = "chat.last_indexed_message_id";
+const LAST_ID_KEY: &str = "chat.last_indexed_message";
+/// The same, from when a chunk was any four messages in a row.
+const OLD_KEY: &str = "chat.last_indexed_message_id";
 
 /// Chats have no project: they belong to the user.
 const WORKSPACE: &str = "global";
@@ -35,6 +35,16 @@ struct Chunk {
 
 pub fn index_chats(conn: &mut Connection, memory: &MemoryCache) -> Result<usize, String> {
     let text = |e: rusqlite::Error| e.to_string();
+    let old = conn
+        .execute("DELETE FROM meta WHERE key = ?1", [OLD_KEY])
+        .map_err(text)?;
+    if old > 0 {
+        conn.execute(
+            "DELETE FROM chunks WHERE source IN ('chat', 'chat_summary')",
+            [],
+        )
+        .map_err(text)?;
+    }
     let last_id: i64 = conn
         .query_row(
             "SELECT value FROM meta WHERE key = ?1",
@@ -174,8 +184,8 @@ fn forget_deleted(conn: &Connection, memory: &MemoryCache) -> Result<(), String>
 }
 
 /// The chunks of one conversation that contain anything newer than `after`.
-/// A chunk's id depends only on where it starts, so a window that was cut
-/// short last time is replaced once it fills up.
+/// A chunk's id depends only on where it starts, so one that had no answer yet
+/// last time is replaced once it has.
 fn chunks(conversation_id: i64, messages: &[ConversationMessage], after: i64) -> Vec<Chunk> {
     let mut out = Vec::new();
     // Positions count from 1, like lines.
@@ -218,15 +228,16 @@ fn chunks(conversation_id: i64, messages: &[ConversationMessage], after: i64) ->
         ));
     }
     let mut start = 0;
-    while start < talk.len() {
-        let end = (start + WINDOW).min(talk.len());
-        if talk[end - 1].1.id > after {
-            out.push(make(SearchSource::Chat, &talk[start..end]));
+    for end in 1..=talk.len() {
+        let over = talk.get(end).is_none_or(|(_, next)| {
+            end - start >= MOST || (next.role == "user" && tokenizer::says_something(&next.message))
+        });
+        if over {
+            if talk[end - 1].1.id > after {
+                out.push(make(SearchSource::Chat, &talk[start..end]));
+            }
+            start = end;
         }
-        if end == talk.len() {
-            break;
-        }
-        start += STEP;
     }
     out
 }
@@ -263,30 +274,48 @@ mod tests {
     }
 
     #[test]
-    fn windows_overlap_and_fill_up_without_duplicates() {
+    fn each_subject_is_a_chunk_and_fills_up_without_duplicates() {
         let (_dir, mut conn, memory) = setup();
         let chat = memory.create_conversation().unwrap();
-        for i in 1..=5 {
-            say(
-                &memory,
-                chat,
-                if i % 2 == 1 { "user" } else { "assistant" },
-                &format!("m{i}"),
-            );
-        }
+        say(&memory, chat, "user", "bake bread");
+        say(&memory, chat, "assistant", "White or dark?");
+        say(&memory, chat, "user", "the second one");
+        say(&memory, chat, "assistant", "45 minutes.");
+        say(&memory, chat, "user", "lock the screen");
         index_chats(&mut conn, &memory).unwrap();
         let first = texts(&conn, "chat");
         assert_eq!(first.len(), 2);
-        assert_eq!(first[0], "user: m1\nassistant: m2\nuser: m3\nassistant: m4");
-        assert_eq!(first[1], "assistant: m4\nuser: m5");
+        assert_eq!(
+            first[0],
+            "user: bake bread\nassistant: White or dark?\nuser: the second one\n\
+             assistant: 45 minutes."
+        );
+        assert_eq!(first[1], "user: lock the screen");
 
         assert_eq!(index_chats(&mut conn, &memory).unwrap(), 0);
 
-        say(&memory, chat, "assistant", "m6");
+        say(&memory, chat, "assistant", "Locked.");
         assert_eq!(index_chats(&mut conn, &memory).unwrap(), 1);
         let second = texts(&conn, "chat");
         assert_eq!(second.len(), 2);
-        assert!(second[1].ends_with("assistant: m6"));
+        assert!(second[1].ends_with("assistant: Locked."));
+    }
+
+    #[test]
+    fn chunks_from_before_are_made_again() {
+        let (_dir, mut conn, memory) = setup();
+        let chat = memory.create_conversation().unwrap();
+        for text in ["bake bread", "lock the screen"] {
+            say(&memory, chat, "user", text);
+        }
+        super::super::meaning::tests::add(&conn, "old", "user: bake bread\nuser: lock the screen");
+        conn.execute("INSERT INTO meta (key, value) VALUES (?1, '2')", [OLD_KEY])
+            .unwrap();
+        index_chats(&mut conn, &memory).unwrap();
+        assert_eq!(
+            texts(&conn, "chat"),
+            ["user: bake bread", "user: lock the screen"]
+        );
     }
 
     #[test]

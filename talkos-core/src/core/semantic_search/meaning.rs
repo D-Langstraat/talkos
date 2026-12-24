@@ -8,16 +8,23 @@
 //! Vectors are kept in the same database as the word index, under a version
 //! number of their own, and only new or changed text is ever sent to the model.
 
+use std::collections::HashMap;
+
 use rusqlite::{params, Connection};
 
 use super::database;
 use super::hnsw::Hnsw;
+use crate::interprocess_communication::messages::SearchSource;
 
 /// Version number of these vectors in the database.
 pub const MEANING_VERSION: u32 = 2;
 const MODEL_KEY: &str = "meaning.model";
 /// Texts per call to the model.
 const BATCH: usize = 16;
+/// A chunk whose text changed is newer than its vector.
+const WAITING: &str = "FROM chunks c
+    LEFT JOIN vectors v ON v.chunk_id = c.id AND v.version = ?1
+    WHERE v.chunk_id IS NULL OR v.updated_at < c.updated_at";
 
 /// Turns text into vectors, close together when the meaning is.
 pub trait Embedder: Send + Sync {
@@ -28,7 +35,8 @@ pub trait Embedder: Send + Sync {
     fn forget(&self) {}
 }
 
-/// Embed up to `limit` chunks that have no vector yet, newest first. Returns
+/// Embed up to `limit` chunks that have no vector yet, chats before anything
+/// else and the newest first. Returns
 /// how many were done; zero means everything is up to date.
 pub fn catch_up(conn: &Connection, model: &dyn Embedder, limit: usize) -> Result<usize, String> {
     let text = |e: rusqlite::Error| e.to_string();
@@ -48,14 +56,11 @@ pub fn catch_up(conn: &Connection, model: &dyn Embedder, limit: usize) -> Result
         .map_err(text)?;
     }
 
-    // A chunk whose text changed has a word vector newer than its meaning.
     let waiting: Vec<(String, String)> = conn
-        .prepare(
-            "SELECT c.id, c.text FROM chunks c
-             LEFT JOIN vectors v ON v.chunk_id = c.id AND v.version = ?1
-             WHERE v.chunk_id IS NULL OR v.updated_at < c.updated_at
-             ORDER BY c.updated_at DESC LIMIT ?2",
-        )
+        .prepare(&format!(
+            "SELECT c.id, c.text {WAITING} ORDER BY c.source NOT IN ('chat', 'chat_summary'), \
+                 c.updated_at DESC LIMIT ?2"
+        ))
         .and_then(|mut statement| {
             statement
                 .query_map(params![MEANING_VERSION, limit as i64], |r| {
@@ -86,50 +91,139 @@ fn normalise(vector: &mut [f32]) {
     }
 }
 
-/// Finds the chunks nearest to a question. Holds the vectors in memory and
-/// reads only what changed since the last question.
-#[derive(Default)]
-pub struct MeaningIndex {
-    graph: Option<Hnsw>,
+/// The vectors of one kind of text, linked by nearness.
+struct Graph {
+    links: Hnsw,
     /// Chunk for each item in the graph. Replaced chunks leave a stale item
     /// behind, which is skipped.
     chunks: Vec<String>,
-    current: std::collections::HashMap<String, u32>,
+    current: HashMap<String, u32>,
+}
+
+impl Graph {
+    fn nearest(&mut self, to: &[f32], limit: usize) -> Vec<(String, f32)> {
+        let wanted = limit * 2;
+        let found = self.links.search(to, wanted, wanted.max(64));
+        found
+            .into_iter()
+            .filter(|(item, _)| self.current.get(&self.chunks[*item as usize]) == Some(item))
+            .take(limit)
+            .map(|(item, near)| (self.chunks[item as usize].clone(), near.clamp(0.0, 1.0)))
+            .collect()
+    }
+}
+
+/// Finds the chunks nearest to a question. Holds the vectors in memory and
+/// reads only what changed since the last question.
+///
+/// Every kind of text has a graph of its own. In one for everything, a question
+/// about a chat can have its nearest places taken by something else that is
+/// kept here, like the source code, and then no chat is left.
+#[derive(Default)]
+pub struct MeaningIndex {
+    graphs: HashMap<String, Graph>,
     seen_until: i64,
     model: String,
 }
 
+/// How searching by meaning is doing, counted and tried just now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Health {
+    pub texts: usize,
+    /// Written, and not yet turned into a vector.
+    pub waiting: usize,
+    /// Questions for which the graph was compared with looking at everything,
+    /// and how many of the nearest it found.
+    pub tried: usize,
+    pub nearest: usize,
+    pub found: usize,
+}
+
 impl MeaningIndex {
-    /// The `limit` chunks closest in meaning, with their similarity (0 to 1).
-    pub fn nearest(
+    /// The question as a vector, with the vectors that are here up to date.
+    pub fn read(
         &mut self,
         conn: &Connection,
         model: &dyn Embedder,
         question: &str,
-        limit: usize,
-    ) -> Result<Vec<(String, f32)>, String> {
+    ) -> Result<Vec<f32>, String> {
         self.refresh(conn, model.model())?;
-        let Some(graph) = self.graph.as_mut().filter(|g| !g.is_empty()) else {
-            return Ok(Vec::new());
-        };
         let mut question = model
             .embed(&[question.to_string()])?
             .pop()
             .ok_or("no embedding for the question")?;
         normalise(&mut question);
-        if question.len() != graph.dims() {
+        let other = |graph: &Graph| graph.links.dims() != question.len();
+        if self.graphs.values().any(other) {
             return Err("the embedding model changed; its vectors are being rebuilt".into());
         }
-        let wanted = limit * 2;
-        let mut found = Vec::new();
-        for (item, similarity) in graph.search(&question, wanted, wanted.max(64)) {
-            let chunk = &self.chunks[item as usize];
-            if self.current.get(chunk) == Some(&item) {
-                found.push((chunk.clone(), similarity.clamp(0.0, 1.0)));
+        Ok(question)
+    }
+
+    /// The `limit` chunks closest in meaning, with their similarity (0 to 1).
+    /// From all kinds of text when none are named.
+    pub fn nearest(
+        &mut self,
+        question: &[f32],
+        sources: &[SearchSource],
+        limit: usize,
+    ) -> Vec<(String, f32)> {
+        let mut found: Vec<(String, f32)> = self
+            .graphs
+            .iter_mut()
+            .filter(|(of, _)| sources.is_empty() || sources.iter().any(|s| s.db_str() == **of))
+            .flat_map(|(_, graph)| graph.nearest(question, limit))
+            .collect();
+        found.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        found.truncate(limit);
+        found
+    }
+
+    /// The texts themselves are the questions: up to `tries` of them, spread
+    /// over all there are, each asked for its five nearest both ways.
+    pub fn health(
+        &mut self,
+        conn: &Connection,
+        model: &str,
+        tries: usize,
+    ) -> Result<Health, String> {
+        const NEAREST: usize = 5;
+        self.refresh(conn, model)?;
+        let waiting = conn
+            .query_row(
+                &format!("SELECT COUNT(*) {WAITING}"),
+                [MEANING_VERSION],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let mut health = Health {
+            texts: self.graphs.values().map(|g| g.current.len()).sum(),
+            waiting: usize::try_from(waiting).unwrap_or_default(),
+            tried: 0,
+            nearest: 0,
+            found: 0,
+        };
+        let apart = (health.texts / tries.max(1)).max(1);
+        for graph in self.graphs.values_mut() {
+            let mut ids: Vec<String> = graph.current.keys().cloned().collect();
+            ids.sort();
+            let all: Vec<(String, Vec<f32>)> = ids
+                .into_iter()
+                .filter_map(|id| Some((id.clone(), vector_of(conn, &id)?)))
+                .collect();
+            for (_, question) in all.iter().step_by(apart) {
+                let mut exact: Vec<f32> = all.iter().map(|(_, v)| dot(question, v)).collect();
+                exact.sort_by(|a, b| b.total_cmp(a));
+                exact.truncate(NEAREST);
+                let quick = graph.nearest(question, NEAREST);
+                health.tried += 1;
+                health.nearest += exact.len();
+                // By nearness, because the same text can be there twice.
+                let last = exact.last().map_or(0.0, |near| near - 0.001);
+                health.found += quick.iter().filter(|(_, near)| *near >= last).count();
             }
         }
-        found.truncate(limit);
-        Ok(found)
+        Ok(health)
     }
 
     fn refresh(&mut self, conn: &Connection, model: &str) -> Result<(), String> {
@@ -140,12 +234,28 @@ impl MeaningIndex {
                 ..Self::default()
             };
         }
+        // Something was deleted, and it may not hold a place any longer.
+        let known: usize = self.graphs.values().map(|g| g.current.len()).sum();
+        let there: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM vectors v JOIN chunks c ON c.id = v.chunk_id
+                 WHERE v.version = ?1",
+                [MEANING_VERSION],
+                |r| r.get(0),
+            )
+            .map_err(text)?;
+        if usize::try_from(there).is_ok_and(|there| there < known) {
+            self.graphs.clear();
+            self.seen_until = 0;
+        }
         // Rows from the same millisecond as the last look are read again; the
         // chunk map keeps that harmless.
         let mut statement = conn
             .prepare(
-                "SELECT chunk_id, vector, updated_at FROM vectors
-                 WHERE version = ?1 AND updated_at >= ?2 ORDER BY updated_at, chunk_id",
+                "SELECT v.chunk_id, v.vector, v.updated_at, c.source FROM vectors v
+                 JOIN chunks c ON c.id = v.chunk_id
+                 WHERE v.version = ?1 AND v.updated_at >= ?2
+                 ORDER BY v.updated_at, v.chunk_id",
             )
             .map_err(text)?;
         let mut rows = statement
@@ -155,33 +265,50 @@ impl MeaningIndex {
             let chunk: String = row.get(0).map_err(text)?;
             let bytes: Vec<u8> = row.get(1).map_err(text)?;
             let updated: i64 = row.get(2).map_err(text)?;
-            if updated == self.seen_until && self.current.contains_key(&chunk) {
+            let source: String = row.get(3).map_err(text)?;
+            let vector = floats(&bytes);
+            let graph = self.graphs.entry(source).or_insert_with(|| Graph {
+                links: Hnsw::new(vector.len()),
+                chunks: Vec::new(),
+                current: HashMap::new(),
+            });
+            if updated == self.seen_until && graph.current.contains_key(&chunk) {
                 continue;
             }
-            let vector: Vec<f32> = bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-                .collect();
-            let graph = self.graph.get_or_insert_with(|| Hnsw::new(vector.len()));
-            if vector.len() != graph.dims() {
+            if vector.len() != graph.links.dims() {
                 continue;
             }
-            let item = graph.insert(&vector)?;
-            self.chunks.resize(item as usize + 1, String::new());
-            self.chunks[item as usize] = chunk.clone();
-            self.current.insert(chunk, item);
+            let item = graph.links.insert(&vector)?;
+            graph.chunks.resize(item as usize + 1, String::new());
+            graph.chunks[item as usize] = chunk.clone();
+            graph.current.insert(chunk, item);
             self.seen_until = updated;
         }
         Ok(())
     }
 }
 
+fn floats(bytes: &[u8]) -> Vec<f32> {
+    let numbers = bytes.as_chunks::<4>().0.iter();
+    numbers.map(|b| f32::from_le_bytes(*b)).collect()
+}
+
+/// The vector of one chunk, when it has one.
+pub fn vector_of(conn: &Connection, chunk: &str) -> Option<Vec<f32>> {
+    conn.prepare_cached("SELECT vector FROM vectors WHERE chunk_id = ?1 AND version = ?2")
+        .ok()?
+        .query_row(params![chunk, MEANING_VERSION], |r| r.get::<_, Vec<u8>>(0))
+        .ok()
+        .map(|bytes| floats(&bytes))
+}
+
+pub fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::interprocess_communication::messages::SearchSource;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Knows a few topics, so "aeroplane" and "flight" land close together.
@@ -218,23 +345,13 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn add(conn: &Connection, id: &str, text: &str) {
+        add_to(conn, SearchSource::Chat, id, text);
+    }
+
+    pub(crate) fn add_to(conn: &Connection, source: SearchSource, id: &str, text: &str) {
         database::insert_chunk(
-            conn,
-            id,
-            &SearchSource::Chat,
-            "global",
-            "chat/1",
-            1,
-            1,
-            text,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            conn, id, &source, "global", "chat/1", 1, 1, text, None, None, None, None, None, None,
+            None, None,
         )
         .unwrap();
     }
@@ -249,17 +366,19 @@ pub(crate) mod tests {
         assert_eq!(catch_up(&conn, &model, 100).unwrap(), 2);
 
         let mut index = MeaningIndex::default();
-        let hits = index
-            .nearest(&conn, &model, "when is my aeroplane", 1)
-            .unwrap();
-        assert_eq!(hits[0].0, "trip");
+        let mut ask = |question: &str| {
+            let question = index.read(&conn, &model, question).unwrap();
+            index.nearest(&question, &[SearchSource::Chat], 1)[0]
+                .0
+                .clone()
+        };
+        assert_eq!(ask("when is my aeroplane"), "trip");
 
         // Text added later is found without starting over.
         std::thread::sleep(std::time::Duration::from_millis(5));
         add(&conn, "noise", "It is too loud, lower the volume");
         catch_up(&conn, &model, 100).unwrap();
-        let hits = index.nearest(&conn, &model, "sound", 1).unwrap();
-        assert_eq!(hits[0].0, "noise");
+        assert_eq!(ask("sound"), "noise");
     }
 
     #[test]
@@ -275,5 +394,34 @@ pub(crate) mod tests {
         add(&conn, "a", "bread and oven");
         assert_eq!(catch_up(&conn, &model, 100).unwrap(), 1);
         assert_eq!(model.texts_seen.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn nothing_else_takes_the_places_of_a_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = database::open_database_at(&dir.path().join("i.sqlite")).unwrap();
+        let model = ToyModel::default();
+        for i in 0..100 {
+            let id = format!("code {i:03}");
+            add_to(&conn, SearchSource::Code, &id, "flight aeroplane airport");
+        }
+        add(
+            &conn,
+            "trip",
+            "The flight to Lisbon, and bread for on the way",
+        );
+        while catch_up(&conn, &model, 50).unwrap() > 0 {}
+
+        let mut index = MeaningIndex::default();
+        let question = index.read(&conn, &model, "aeroplane").unwrap();
+        let hits = index.nearest(&question, &[SearchSource::Chat], 5);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, "trip");
+
+        add(&conn, "later", "bake a loaf");
+        let health = index.health(&conn, "toy", 20).unwrap();
+        assert_eq!((health.texts, health.waiting), (101, 1));
+        assert!(health.tried >= 20, "{health:?}");
+        assert_eq!(health.found, health.nearest);
     }
 }

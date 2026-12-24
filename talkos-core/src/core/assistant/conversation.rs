@@ -1,6 +1,8 @@
 //! The running conversation: what is kept, what is summed up, and the quiet
 //! work done between questions.
 
+use std::time::{Duration, Instant};
+
 use super::brain::Question;
 use super::engine::{is_housekeeping, tokens, Assistant, Turn};
 use super::reply::Reply;
@@ -125,18 +127,29 @@ impl Assistant {
     }
 
     fn embed_some(&mut self) -> bool {
+        const TRY_AGAIN_AFTER: Duration = Duration::from_secs(300);
         let Some(model) = self.parts.embedder.clone() else {
             return false;
         };
+        let lately = |(at, _): &(Instant, String)| at.elapsed() < TRY_AGAIN_AFTER;
+        if self.no_meaning.as_ref().is_some_and(lately) {
+            return false;
+        }
         let done = database::open_database()
             .map_err(|e| e.to_string())
             .and_then(|conn| meaning::catch_up(&conn, model.as_ref(), EMBED_AT_A_TIME));
         match done {
-            Ok(count) => count == EMBED_AT_A_TIME,
+            Ok(count) => {
+                self.no_meaning = None;
+                count == EMBED_AT_A_TIME
+            }
             Err(e) => {
-                // Usually the model isn't installed. Words still work.
-                self.log("INFO", &format!("search by meaning is off: {e}"));
-                self.parts.embedder = None;
+                // Usually the model isn't installed, and it may be there later.
+                // Words still work.
+                if self.no_meaning.is_none() {
+                    self.log("INFO", &format!("search by meaning is off: {e}"));
+                }
+                self.no_meaning = Some((Instant::now(), e));
                 false
             }
         }
