@@ -18,6 +18,40 @@ const NEEDS_KEYS: &[(&str, &str)] = &[
     ("watch", "the command by itself"),
 ];
 
+/// A command that works, and one that does more of what was probably wanted:
+/// why, and that other one. It is only offered.
+pub fn better_form(command: &str) -> Option<(String, String)> {
+    let script = lexer::parse(command).ok()?;
+    let [one] = script.commands.as_slice() else {
+        return None;
+    };
+    let words = plain(one);
+    let (name, rest) = words.split_first()?;
+    let rest = rest.join(" ");
+    match *name {
+        "ping" => {
+            let counts = words
+                .iter()
+                .any(|w| w.starts_with("-c") || w.starts_with("-w") || *w == "-h" || *w == "-V");
+            (!counts && !rest.is_empty()).then(|| {
+                (
+                    "Ping goes on until you stop it.".to_string(),
+                    command.replacen("ping ", "ping -c 4 ", 1),
+                )
+            })
+        }
+        "top" | "htop" if rest.is_empty() => Some((
+            format!("{name} draws a whole screen of its own, which belongs in a terminal."),
+            "ps aux --sort=-%cpu | head".to_string(),
+        )),
+        "less" | "more" if !rest.is_empty() => Some((
+            format!("{name} waits for keys to turn the page. Here you can scroll."),
+            command.replacen(name, "cat", 1),
+        )),
+        _ => None,
+    }
+}
+
 /// What is wrong with a command and what works instead, or `None`.
 pub fn known_mistake(command: &str) -> Option<String> {
     let script = lexer::parse(command).ok()?;
@@ -199,7 +233,7 @@ fn pip_into_the_system(one: &Command) -> Option<String> {
         return None;
     }
     Some(format!(
-        "Ubuntu protects its own Python, so pip can't install into it. Either \
+        "The system protects its own Python, so pip can't install into it. Either \
          sudo apt-get install -y python3-{wanted}, or a virtual environment: \
          python3 -m venv .venv && .venv/bin/pip install {wanted}"
     ))

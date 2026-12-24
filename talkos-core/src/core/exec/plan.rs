@@ -23,6 +23,8 @@ pub struct Plan {
     pub show_first: bool,
     /// The user typed exactly this.
     pub typed: bool,
+    /// What the user typed, when this is the same with a slip put right.
+    pub instead_of: Option<String>,
 }
 
 /// The way back from a plan. A plan that has one needs no question first.
@@ -68,6 +70,7 @@ impl Plan {
             commands,
             undo: None,
             show_first: false,
+            instead_of: None,
             typed: false,
         }
     }
@@ -133,7 +136,10 @@ impl Plan {
                 },
                 None => runner.run_for_someone(command, cwd, STEP_TIMEOUT),
             };
-            journal.append(&Record::new(command, cwd, &outcome));
+            journal.append(&Record {
+                typed: self.instead_of.clone(),
+                ..Record::new(command, cwd, &outcome)
+            });
             let failed = !outcome.success();
             steps.push((command.clone(), outcome));
             if failed {
@@ -163,7 +169,10 @@ fn lone_cd(command: &str, cwd: &Path) -> Option<Result<PathBuf, String>> {
     };
     Some(match target.canonicalize() {
         Ok(path) if path.is_dir() => Ok(path),
-        _ => Err(format!("cd: {}: no such folder", target.display())),
+        _ => Err(format!(
+            "cd: {}: No such file or directory",
+            target.display()
+        )),
     })
 }
 

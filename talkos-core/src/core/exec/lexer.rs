@@ -379,7 +379,11 @@ impl Lexer {
     fn dollar(&mut self, text: &mut String, expands: &mut bool) -> Result<(), &'static str> {
         self.pos += 1;
         match self.peek() {
-            Some('(') if self.peek_at(1) == Some('(') => return Err("it uses shell arithmetic"),
+            Some('(') if self.peek_at(1) == Some('(') => {
+                self.arithmetic()?;
+                text.push_str("$((...))");
+                *expands = true;
+            }
             Some('(') => {
                 self.pos += 1;
                 self.substitution(')')?;
@@ -411,6 +415,58 @@ impl Lexer {
             _ => text.push('$'),
         }
         Ok(())
+    }
+
+    /// At `((` of `$((a + 1))`. Sums only: with a command or an index inside,
+    /// Bash may run something.
+    fn arithmetic(&mut self) -> Result<(), &'static str> {
+        const SUMS: &str = " \t_+-*/%()<>=!&|^~?:,$";
+        let mut depth = 0;
+        while let Some(c) = self.peek() {
+            self.pos += 1;
+            match c {
+                '(' if self.chars.get(self.pos.wrapping_sub(2)) == Some(&'$') && depth > 0 => {
+                    return Err("it uses shell arithmetic")
+                }
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return self.names_hold_numbers();
+                    }
+                }
+                c if c.is_ascii_alphanumeric() || SUMS.contains(c) => {}
+                _ => return Err("it uses shell arithmetic"),
+            }
+        }
+        Err("a bracket isn't closed")
+    }
+
+    /// Bash works out what is in a name, and that may be a command in an
+    /// index: `x='a[$(rm b)]'; echo $((x))`. So nothing here may put one there.
+    fn names_hold_numbers(&self) -> Result<(), &'static str> {
+        let all: String = self.chars.iter().collect();
+        let all = all.replace("$((", "((");
+        let index = all
+            .split('[')
+            .skip(1)
+            .any(|after| !after.starts_with([' ', '[']) && !after.is_empty());
+        let filled = [
+            "=$(",
+            "=`",
+            "=\"$(",
+            "=\"`",
+            "read ",
+            "printf -v",
+            "mapfile",
+            "$'",
+        ]
+        .iter()
+        .any(|way| all.contains(way));
+        match index || filled {
+            true => Err("it uses shell arithmetic"),
+            false => Ok(()),
+        }
     }
 
     /// Collect the text up to the matching close, minding nesting and quotes.
@@ -556,6 +612,17 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_plain_sum() {
+        for sum in [
+            "echo $((1+1))",
+            "n=0; n=$((n + 1)); echo \"$n\"",
+            "echo $(( (2+3) * 4 ))",
+        ] {
+            assert!(parse(sum).is_ok(), "{sum}");
+        }
+    }
+
+    #[test]
     fn refuses_what_it_cannot_read() {
         for bad in [
             "echo 'x",
@@ -563,7 +630,10 @@ mod tests {
             "echo $(x",
             "cat <<EOF\nx\nEOF",
             "case x in a) ;; esac",
-            "echo $((1+1))",
+            "echo $((1+$(rm a)))",
+            "echo $((a[0]))",
+            "x='a[$(rm b)]'; echo $((x))",
+            "x=$(cat list); echo $((x + 1))",
             "echo $'\\x72m'",
         ] {
             assert!(parse(bad).is_err(), "{bad:?} should not parse");

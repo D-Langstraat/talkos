@@ -311,7 +311,14 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
     let mut waited_for_password = false;
     let (exit_code, timed_out) = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break (status.code(), false),
+            Ok(Some(status)) => {
+                // sudo itself gives up when nobody answers.
+                #[cfg(unix)]
+                if !status.success() {
+                    waited_for_password |= talk.is_at_the_password();
+                }
+                break (status.code(), false);
+            }
             Ok(None) => {}
             Err(_) => break (None, false),
         }

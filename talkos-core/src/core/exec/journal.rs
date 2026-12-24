@@ -60,7 +60,13 @@ pub struct Record {
     pub stderr_tail: String,
     #[serde(default)]
     pub place: Place,
+    /// What was typed, when a slip in it was put right before it ran.
+    #[serde(default)]
+    pub typed: Option<String>,
 }
+
+/// Noted with a command that waited for the password and never got it.
+pub const NO_PASSWORD: &str = "sudo: no password was given";
 
 impl Record {
     pub fn new(command: &str, cwd: &Path, outcome: &Outcome) -> Self {
@@ -72,8 +78,12 @@ impl Record {
             timed_out: outcome.timed_out,
             duration_ms: outcome.duration_ms,
             stdout_tail: redact(tail(&outcome.stdout)),
-            stderr_tail: redact(tail(&outcome.stderr)),
+            stderr_tail: match outcome.waited_for_password {
+                true => redact(tail(&format!("{}\n{NO_PASSWORD}", outcome.stderr))),
+                false => redact(tail(&outcome.stderr)),
+            },
             place: Place::Here,
+            typed: None,
         }
     }
 
@@ -82,6 +92,11 @@ impl Record {
             place: Place::Terminal,
             ..self
         }
+    }
+
+    /// Something that ran, and not a note of my own.
+    pub fn is_a_command(&self) -> bool {
+        self.place != Place::Itself
     }
 
     pub fn failed(&self) -> bool {
@@ -108,7 +123,8 @@ impl Default for Journal {
     }
 }
 
-const COLUMNS: &str = "at_ms, place, what, folder, exit_code, timed_out, took_ms, output, errors";
+const COLUMNS: &str =
+    "at_ms, place, what, folder, exit_code, timed_out, took_ms, output, errors, details";
 
 impl Journal {
     pub fn at(path: PathBuf) -> Self {
@@ -299,6 +315,10 @@ impl Journal {
                     duration_ms: row.get::<_, i64>(6)?.max(0) as u64,
                     stdout_tail: row.get(7)?,
                     stderr_tail: row.get(8)?,
+                    typed: row
+                        .get::<_, Option<String>>(9)?
+                        .and_then(|details| serde_json::from_str::<Details>(&details).ok())
+                        .and_then(|details| details.typed),
                 })
             })?;
             rows.collect()
@@ -352,6 +372,11 @@ impl Journal {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct Details {
+    typed: Option<String>,
+}
+
 /// "What" is a command, or in a few words what TalkOS did to itself. With the
 /// time as an index, what happened shortly before something is one quick look.
 ///
@@ -380,7 +405,7 @@ fn write(conn: &Connection, record: &Record, chat: Option<i64>) -> rusqlite::Res
     conn.execute(
         &format!(
             "INSERT INTO timeline ({COLUMNS}, chat, kind) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
         ),
         params![
             record.time_utc_ms,
@@ -392,6 +417,10 @@ fn write(conn: &Connection, record: &Record, chat: Option<i64>) -> rusqlite::Res
             i64::try_from(record.duration_ms).unwrap_or(i64::MAX),
             record.stdout_tail,
             record.stderr_tail,
+            record.typed.as_ref().and_then(|typed| {
+                let typed = Some(without_secrets(typed));
+                serde_json::to_string(&Details { typed }).ok()
+            }),
             // What runs in a terminal belongs to no chat.
             chat.filter(|_| record.place == Place::Here),
             match record.place {

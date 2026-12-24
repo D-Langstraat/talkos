@@ -196,7 +196,8 @@ impl Updated {
         } = tally;
         let mut says = match newer {
             0 if self.old_list => {
-                return "I couldn't reach Ubuntu to ask what's new, so nothing was updated.".into()
+                return "I couldn't reach the internet to ask what's new, so nothing was updated."
+                    .into()
             }
             0 => "Everything that can be updated already is.".to_string(),
             1 => "Done. 1 package has its newest version.".to_string(),
@@ -209,11 +210,11 @@ impl Updated {
         }
         match waiting {
             0 => {}
-            1 => says.push_str(" Ubuntu holds 1 more back for now."),
-            n => says.push_str(&format!(" Ubuntu holds {n} more back for now.")),
+            1 => says.push_str(" 1 more waits until it's ready for everyone."),
+            n => says.push_str(&format!(" {n} more wait until they're ready for everyone.")),
         }
         if self.old_list {
-            says.push_str(" I couldn't reach Ubuntu to ask for anything newer.");
+            says.push_str(" I couldn't reach the internet to ask for anything newer.");
         }
         says
     }
@@ -278,7 +279,7 @@ mod tests {
             ),
             (
                 "Summary:\n  Upgrading: 1, Installing: 2, Reinstalling: 0, Removing: 0, Not Upgrading: 3\n",
-                "Done. 1 package has its newest version. 2 new ones came with them. Ubuntu holds 3 more back for now.",
+                "Done. 1 package has its newest version. 2 new ones came with them. 3 more wait until they're ready for everyone.",
             ),
             (
                 "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
@@ -286,11 +287,11 @@ mod tests {
             ),
             (
                 "W: Failed to fetch http://archive.ubuntu.com/x  Temporary failure resolving\n0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
-                "I couldn't reach Ubuntu to ask what's new, so nothing was updated.",
+                "I couldn't reach the internet to ask what's new, so nothing was updated.",
             ),
             (
                 "W: Some index files failed to download.\n4 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.",
-                "Done. 4 packages have their newest version. I couldn't reach Ubuntu to ask for anything newer.",
+                "Done. 4 packages have their newest version. I couldn't reach the internet to ask for anything newer.",
             ),
         ] {
             assert_eq!(says(output), words);

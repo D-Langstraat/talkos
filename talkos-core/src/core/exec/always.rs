@@ -58,7 +58,9 @@ pub fn meaning(commands: &[String], author: Author) -> Option<BTreeSet<Allowed>>
     let mut all = BTreeSet::new();
     for command in commands {
         let rating = safety::assess(command);
-        if rating.is_forbidden() || (rating.is_destructive() && author != Author::User) {
+        if rating.is_forbidden()
+            || rating.is_destructive() && (author != Author::User || deletes(command))
+        {
             return None;
         }
         if !rating.needs_confirmation() {
@@ -75,6 +77,19 @@ pub fn meaning(commands: &[String], author: Author) -> Option<BTreeSet<Allowed>>
         }
     }
     (!all.is_empty()).then_some(all)
+}
+
+/// What is gone for good is worth a question every time, whoever typed it.
+fn deletes(command: &str) -> bool {
+    lexer::parse(command).is_ok_and(|script| {
+        script.commands.iter().any(|one| {
+            one.words.iter().any(|word| {
+                let name = word.text.rsplit('/').next().unwrap_or_default();
+                ["rm", "shred", "dd", "wipefs", "truncate", "-delete"].contains(&name)
+                    || name.starts_with("mkfs")
+            })
+        })
+    })
 }
 
 /// `sudo apt-get install` for `sudo apt-get install -y vlc`.
@@ -192,7 +207,7 @@ mod tests {
             "curl -fsSL https://example.com/other.sh | sh",
             User
         ));
-        assert!(covers("rm a.txt", User, "rm a.txt", User));
+        assert!(!covers("rm a.txt", User, "rm a.txt", User));
         assert!(!covers("rm a.txt", User, "rm b.txt", User));
         assert_eq!(meaning(&["rm a.txt".to_string()], Paco), None);
         assert_eq!(meaning(&["rm -rf /".to_string()], User), None);

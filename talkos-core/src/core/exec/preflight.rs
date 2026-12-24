@@ -480,7 +480,7 @@ fn packages(one: &Command, world: &dyn World) -> Option<Problem> {
     if world.packages_locked() {
         return Some(Problem::stuck(
             "Another install or update is running right now, and only one can at a time. \
-             Ubuntu often does this by itself just after starting. Give it a few minutes.",
+             That often happens by itself just after starting. Give it a few minutes.",
         ));
     }
     let installs = rest

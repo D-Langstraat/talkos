@@ -25,4 +25,6 @@ pub mod preflight;
 pub mod runner;
 pub mod safety;
 pub mod situation;
+pub mod syntax;
+pub mod whole_screen;
 pub mod witness;
