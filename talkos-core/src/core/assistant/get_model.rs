@@ -141,19 +141,30 @@ pub(super) fn wake(
             .unwrap_or("no reason given.");
         return Err(StillDown::Failed(why.to_string()));
     }
-    let http = Client::builder()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .map_err(|e| StillDown::Failed(e.to_string()))?;
+    match comes_back(places) {
+        true => Ok(()),
+        false => Err(StillDown::Failed(
+            "it doesn't answer yet. Try again in a moment.".into(),
+        )),
+    }
+}
+
+/// Wait until it answers, for as long as a start may take.
+pub(super) fn comes_back(places: &Places) -> bool {
+    let Ok(http) = Client::builder().timeout(Duration::from_secs(2)).build() else {
+        return false;
+    };
     let until = Instant::now() + places.pause * 4;
     loop {
-        if http.get(format!("{endpoint}/api/version")).send().is_ok() {
-            return Ok(());
+        if http
+            .get(format!("{}/api/version", places.endpoint))
+            .send()
+            .is_ok()
+        {
+            return true;
         }
         if Instant::now() > until {
-            return Err(StillDown::Failed(
-                "it doesn't answer yet. Try again in a moment.".into(),
-            ));
+            return false;
         }
         std::thread::sleep(places.pause / 20);
     }

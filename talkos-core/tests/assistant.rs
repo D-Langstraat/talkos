@@ -462,6 +462,8 @@ impl Setup {
                 !c.contains("--collect true")
                     && !c.contains("Desktop.Windows")
                     && *c != "command -v ollama >/dev/null"
+                    && !c.contains("vmware-hgfsclient")
+                    && !c.starts_with("playerctl -a ")
             })
             .cloned()
             .collect()

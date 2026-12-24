@@ -108,7 +108,9 @@ fn id3_text(body: &[u8]) -> String {
         _ => {
             let big = *kind == 2 || text.starts_with(&[0xfe, 0xff]);
             let units: Vec<u16> = text
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|p| match big {
                     true => u16::from_be_bytes([p[0], p[1]]),
                     false => u16::from_le_bytes([p[0], p[1]]),

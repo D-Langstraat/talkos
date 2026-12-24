@@ -133,8 +133,15 @@ impl Assistant {
         };
         let mut hits = find::search(&self.parts.home, &query, 9);
         if !certain {
-            // "Where is Lisbon" is only about a file when there is one.
-            hits.retain(|hit| hit.is_called(name));
+            // "Where is Lisbon" is only about a file when there is one. Two
+            // words that a name begins with are no accident either: the price
+            // list is "price list 2027.pdf".
+            let several = name.contains(' ');
+            let begins = |hit: &Hit| {
+                let own = hit.path.file_name().unwrap_or_default().to_string_lossy();
+                several && own.to_lowercase().starts_with(&name.to_lowercase())
+            };
+            hits.retain(|hit| hit.is_called(name) || begins(hit));
         }
         (!hits.is_empty()).then(|| self.these_places(session, &hits, name))
     }

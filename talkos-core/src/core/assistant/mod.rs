@@ -53,6 +53,7 @@ pub mod setups;
 mod slips;
 pub mod speech;
 pub mod teach;
+pub mod temper;
 pub mod understand;
 mod upkeep;
 pub mod voice;

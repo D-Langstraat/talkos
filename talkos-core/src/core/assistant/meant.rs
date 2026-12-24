@@ -360,8 +360,10 @@ fn put_right(last: &str, meant: &str) -> Option<String> {
 
 /// Something that is worth learning a word for. Making and deleting happen
 /// once, with a name that was only right that time.
+const LONGEST_KEPT: usize = 25;
+
 fn worth_keeping(last: &str) -> bool {
-    last.split_whitespace().count() <= 12
+    last.split_whitespace().count() <= LONGEST_KEPT
         && !matches!(
             built_in(last),
             Some(
@@ -502,7 +504,7 @@ impl Assistant {
 
     /// Remember how they say this.
     pub(super) fn pick_up(&mut self, said: &str, meant: &str) {
-        let short = said.split_whitespace().count() <= 12;
+        let short = said.split_whitespace().count() <= LONGEST_KEPT;
         let useful = worth_keeping(meant) || manner::has_a_slot(said, meant);
         let command = matches!(
             exactly(meant),
@@ -676,7 +678,8 @@ impl Assistant {
         let learns = about_it
             && reply.ok
             && !reply.missed
-            && !reply.asks
+            // Asking whether to shut down is what was meant, when they say so.
+            && (!reply.asks || surely)
             && !self.is_private()
             && worth_keeping(&before.text)
             && worth_keeping(whole);

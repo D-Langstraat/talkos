@@ -61,6 +61,7 @@ const ABILITIES: &[Ability] = &[
     can(EVERYDAY, "do something at a set time, every day too", "schedule every day daily time automatic automatically", "every day at 8 open firefox"),
     can(EVERYDAY, "keep lists", "list lists shopping todo task tasks", "add bread to my shopping list"),
     can(EVERYDAY, "play music, films and shows by their name, whatever the files are called", "play music song album movie film show episode watch listen", "play my music"),
+    can(EVERYDAY, "be serious, funnier, or stop joking", "joke jokes joking serious funny humor personality character", "no jokes"),
     can(EVERYDAY, "start a web search", "search web google internet look up online", "search the web for pancake recipes"),
     can(FILES, "open files, folders and web pages", "open file files folder folders website page site web directory", "open my downloads"),
     can(FILES, "find files by name or by what is in them", "find search file files document documents photo photos lost where", "find my resume"),

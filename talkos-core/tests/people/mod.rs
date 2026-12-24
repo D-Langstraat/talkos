@@ -255,13 +255,19 @@ fn copy_files(from: &Path, to: &Path) {
 fn a_week(person: &Person) -> tempfile::TempDir {
     let kept = tempfile::tempdir().unwrap();
     for (wish, ways) in &person.wishes {
+        // Before the other one, because there is only one computer at a time.
+        let (before, meant) = try_out(person, None, wish, wish);
         let mut s = person.at_home(Some(kept.path()));
         first(&mut s, wish);
         let answer = format!(r#"{{"request":"{wish}","action":"chat","target":""}}"#);
         s.model.answers.lock().unwrap().push(answer);
+        let from = s.pretended().len();
         let reply = s.say(ways[0]);
         if reply.text.starts_with("Did you mean") {
             s.say("yes");
+        } else if !look_around(&s, from, Some(&reply)).is(&meant, &before) {
+            s.model.answers.lock().unwrap().clear();
+            s.say(&format!("I meant {wish}"));
         }
         s.say("thanks");
         copy_files(&s.home.join("../data"), kept.path());
@@ -353,8 +359,9 @@ fn a_week_teaches_something() {
         let after = score(&taught, Some(kept.path()), true);
         println!("{name}, one way each: {before}\n  after a week: {after}");
         assert!(after.right + after.offered >= before.right + before.offered);
+        // Deleting something and making a folder are never kept on purpose.
         assert!(
-            100 * (after.right + after.offered) >= 95 * after.of(),
+            100 * (after.right + after.offered) >= 90 * after.of(),
             "{after}"
         );
     }

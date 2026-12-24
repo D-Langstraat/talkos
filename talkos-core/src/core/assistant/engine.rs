@@ -57,6 +57,7 @@ use super::setups::{self, Item, Setups, Thing, Wish};
 use super::slips;
 use super::speech::{self, Speaker};
 use super::teach;
+use super::temper;
 use super::understand::{all_of_a_kind, exactly, is_a_line_of_bash, understand};
 use super::voice;
 use super::whereis;
@@ -198,6 +199,8 @@ pub(super) enum Pending {
     /// Yes: in addition to what is known. No: in its place.
     AnotherOne(Lesson),
     Job(Box<Job>),
+    /// Do this first, and then answer that.
+    Then(Plan, String),
     /// A request with its end still open: "rename this to ".
     Blank(String),
     /// A new document that has no name yet.
@@ -490,6 +493,10 @@ impl Assistant {
                 shorten(&record.command, 32)
             );
         }
+        let temper = self.parts.memory.load_character_settings();
+        if temper.is_ok_and(|temper| temper::is_plain(&temper)) {
+            return format!("{hey}What do you need?");
+        }
         self.characters
             .get("paco")
             .and_then(|paco| paco.boot_greeting(name))
@@ -685,7 +692,7 @@ impl Assistant {
         self.brain.answered = None;
         let reply = self.answer(session, text, progress);
         let reply = self.offer_the_hunch(text, reply);
-        let mut reply = self.offer_the_model(session, reply);
+        let mut reply = self.offer_the_model(session, text, reply);
         if let Some((said, meant)) = accepted.filter(|_| reply.ok && !reply.missed) {
             self.pick_up(&said, &meant);
         }
@@ -1030,6 +1037,9 @@ impl Assistant {
         if let Some(browser) = names::private_window(text) {
             return self.open_private(&browser);
         }
+        if let Some(wish) = temper::understand(text) {
+            return self.temper(wish, self.learned.brief());
+        }
         if let Some(reply) = self.about_this(session, text, progress) {
             return reply;
         }
@@ -1262,7 +1272,16 @@ impl Assistant {
             return self.work_on(session, Job::new(text), progress);
         }
         let likely = slips::likeliest(text);
-        if might_be_an_order(text) || likely.as_deref().is_some_and(might_be_an_order) {
+        // A few words that ask and tell nothing are most likely an order. With
+        // a model for meanings, that was looked at above.
+        let short = self.parts.embedder.is_none()
+            && self.hunch.is_none()
+            && (2..=6).contains(&text.split_whitespace().count())
+            && !text.contains('?')
+            && !talks_or_asks(text)
+            && !only_tells(text)
+            && !is_writing(text);
+        if short || might_be_an_order(text) || likely.as_deref().is_some_and(might_be_an_order) {
             if let Some(reply) = self.as_understood_by_model(session, text, progress) {
                 return reply;
             }
@@ -1481,6 +1500,19 @@ impl Assistant {
                     true => self.after_that(session, &plan, *play, progress),
                     false => reply,
                 }
+            }
+            Pending::Then(plan, asked) => {
+                let reply = self.run_plan(session, &plan, progress);
+                if !reply.ok {
+                    return reply;
+                }
+                progress(Progress::Doing("Waiting for it to be ready".into()));
+                if !super::get_model::comes_back(&self.parts.models_from) {
+                    return Reply::sorry(
+                        "It started, but it doesn't answer yet. Ask me again in a moment.",
+                    );
+                }
+                self.answer(session, &asked, progress)
             }
             Pending::GetModel(needs) => self.start_download(needs),
             Pending::Power(action) => self.do_power(action),
@@ -4465,6 +4497,8 @@ impl Assistant {
     fn how_to_talk(&self) -> String {
         let mut system = self.persona();
         system.push_str(&abilities::all_for_prompt());
+        let temper = self.parts.memory.load_character_settings();
+        system.push_str(&temper::for_the_model(&temper.unwrap_or_default()));
         system.push_str(match self.learned.brief() {
             Some(true) => "Answer in one or two sentences.\n",
             Some(false) => "Answer in full, with the detail that helps.\n",
@@ -4769,7 +4803,7 @@ impl Assistant {
     }
 
     /// Without a model there was no answer. What would bring one is offered.
-    fn offer_the_model(&mut self, session: &mut Session, reply: Reply) -> Reply {
+    fn offer_the_model(&mut self, session: &mut Session, asked: &str, reply: Reply) -> Reply {
         let down = self
             .brain
             .still_down
@@ -4792,7 +4826,7 @@ impl Assistant {
                     "{} Should I {verb} it? That needs your password.",
                     StillDown::NeedsPassword(trouble)
                 );
-                session.pending = Some(Pending::Plan(plan.clone()));
+                session.pending = Some(Pending::Then(plan.clone(), asked.to_string()));
                 ask_permission(text, &plan)
             }
             Some(StillDown::Missing) if reply.choices.is_empty() && !self.download.is_going() => {
@@ -5687,6 +5721,77 @@ fn not_to_himself(text: &str) -> String {
     text
 }
 
+/// Begins as a question or as small talk does.
+fn talks_or_asks(text: &str) -> bool {
+    const BEGIN: &[&str] = &[
+        "the",
+        "a",
+        "an",
+        "there",
+        "this",
+        "that",
+        "say",
+        "what",
+        "who",
+        "whose",
+        "why",
+        "how",
+        "when",
+        "where",
+        "which",
+        "is",
+        "are",
+        "was",
+        "were",
+        "do",
+        "does",
+        "did",
+        "can",
+        "could",
+        "would",
+        "should",
+        "will",
+        "has",
+        "have",
+        "tell",
+        "explain",
+        "thanks",
+        "thank",
+        "thx",
+        "hi",
+        "hey",
+        "hello",
+        "yo",
+        "good",
+        "great",
+        "nice",
+        "cool",
+        "wow",
+        "lol",
+        "haha",
+        "ok",
+        "okay",
+        "yes",
+        "no",
+        "yeah",
+        "nope",
+        "sorry",
+        "bye",
+        "love",
+        "guess",
+        "imagine",
+        "translate",
+        "define",
+    ];
+    let first: String = text
+        .trim()
+        .chars()
+        .take_while(|c| c.is_alphabetic())
+        .collect::<String>()
+        .to_lowercase();
+    BEGIN.contains(&first.as_str())
+}
+
 /// "My cat eats at noon" asks for nothing, so there is nothing to get wrong.
 fn only_tells(text: &str) -> bool {
     const ABOUT: [&str; 12] = [
@@ -5847,6 +5952,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
     let this_year = chrono::Datelike::year(&chrono::Local::now());
     exactly(text).is_some()
         || again::understand(text).is_some()
+        || temper::understand(text).is_some()
         || meant::about_ways(text).is_some()
         || everyday::understand(text).is_some()
         || schedule::about_plans(text).is_some()

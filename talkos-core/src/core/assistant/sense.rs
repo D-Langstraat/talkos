@@ -583,7 +583,10 @@ impl Said {
             for (i, mark) in part.iter().enumerate() {
                 let compared = COMPARED.iter().any(|(_, m)| m == mark)
                     && words.iter().any(|w| compared(w).is_some());
-                let flipped = (complains || states || beside) && !compared;
+                // "Dark mode, kill the white" says twice what it should be.
+                let both =
+                    matches!(mark, Go(Dark | Light)) && self.has(Go(Dark)) && self.has(Go(Light));
+                let flipped = (complains || states || beside && !both) && !compared;
                 let (of, way) = match mark {
                     // "Show me a sound" turns nothing on. A clock can be shown.
                     Go(On)

@@ -872,9 +872,14 @@ impl Assistant {
                 "Install what plays these files",
                 vec![format!("sudo apt-get install -y {CODECS}")],
             );
-            let text = "These files are packed in a way that Ubuntu can't open by itself. Should I install \
-                        what plays them? It's free, and it needs your password once."
-                .to_string();
+            let (what, are, them) = match items.len() {
+                1 => ("This file", "is", "it"),
+                _ => ("These files", "are", "them"),
+            };
+            let text = format!(
+                "{what} {are} packed in a way that Ubuntu can't open by itself. Should I install what \
+                 plays {them}? It's free, and it needs your password once."
+            );
             return self.first_this(session, text, plan, play);
         }
         let name = match items.len() {
@@ -885,11 +890,18 @@ impl Assistant {
             .iter()
             .map(|i| i.path.to_string_lossy().into_owned())
             .collect();
+        // Two at once is noise.
+        self.look_up("playerctl -a pause 2>/dev/null");
         let opened = match targets.len() {
             1 => self.launch_target(&name, &target),
             _ => self.launch_many(&name, &app, &targets),
         };
-        if !opened.ok {
+        // An error comes with its words. Without them it may only be slow.
+        if !opened.ok && opened.details.is_some() {
+            return opened;
+        }
+        let plays = self.is_it_playing(&first);
+        if !opened.ok && !plays {
             return opened;
         }
         if first.kind == Kind::Video && first.number.is_some() && !self.is_private() {
@@ -900,14 +912,17 @@ impl Assistant {
                 self.log("WARN", &format!("episode not kept: {e}"));
             }
         }
-        let text = match self.is_it_playing(&first) {
+        let text = match plays {
             true => format!("Playing {name}."),
             false => format!(
                 "{name} is open in {}. Press play there if it doesn't start.",
                 app.name
             ),
         };
-        Reply { text, ..opened }
+        Reply {
+            text,
+            ..Reply::say("").stepping_aside()
+        }
     }
 
     /// The player's own word for it. It may take a moment to begin.
