@@ -174,6 +174,8 @@ fn another_workspace(words: &[&str]) -> Option<Place> {
         .iter()
         .any(|w| ["workspace", "workspaces"].contains(w))
         || words.contains(&"virtual") && words.iter().any(|w| w.starts_with("desktop"));
+    // "Give me 6 workspaces" is about how many there are.
+    let how_many = words.iter().any(|w| ["workspaces", "desktops"].contains(w));
     if !about || words.len() > 7 {
         return None;
     }
@@ -193,7 +195,7 @@ fn another_workspace(words: &[&str]) -> Option<Place> {
             number => Place::WorkspaceNumber(number.parse().ok().filter(|n| (1..=36).contains(n))?),
         });
     }
-    place
+    place.filter(|place| !(how_many && matches!(place, Place::WorkspaceNumber(_))))
 }
 
 /// "Smart terminal 40% of the screen", "take up the top third", "be a slim
@@ -489,6 +491,7 @@ mod tests {
             ("put firefox next to the dock", None),
             ("next workspace", Some(Place::Workspace("next"))),
             ("switch to workspace 2", Some(Place::WorkspaceNumber(2))),
+            ("give me 6 workspaces", None),
             ("open a new virtual desktop", Some(Place::Workspace("new"))),
             ("what is a workspace", None),
             (
