@@ -171,6 +171,9 @@ pub(super) fn understand(text: &str, look: &Theme, shown: &[String]) -> Option<W
         .map(|b| b.text.as_str())
         .collect();
     let first = around_words.first().map_or("", String::as_str);
+    if let Some((piece, new)) = without_quotes(text, look).filter(|_| quotes.is_empty()) {
+        return Some(Wish::Say(piece, Some(new)));
+    }
     if ["how", "what", "why", "who", "where"].contains(&first) || has(OTHER) {
         return None;
     }
@@ -241,6 +244,60 @@ fn known(old: &str, new: &str, look: &Theme, shown: &[String]) -> Option<Wish> {
         s == old || old.contains(' ') && s.contains(&old)
     });
     there.then_some(Wish::Elsewhere(old))
+}
+
+/// "Change say what you want to ask me anything", "call the box ask me
+/// anything": most people type no quotes. What stands on the screen, word for
+/// word where the old words belong, tells just as much.
+fn without_quotes(text: &str, look: &Theme) -> Option<(&'static Shown, String)> {
+    let text = text.trim().trim_end_matches(" please").trim();
+    let text = ["please ", "can you ", "could you "]
+        .iter()
+        .find_map(|polite| text.strip_prefix(polite))
+        .unwrap_or(text);
+    let (verb, rest) = text.split_once(' ')?;
+    let verb = verb.to_lowercase();
+    if ["call", "name", "label"].contains(&verb.as_str()) {
+        let rest = rest.strip_prefix("the ")?;
+        let low = rest.to_lowercase();
+        let (piece, name) = WORDS
+            .iter()
+            .flat_map(|w| w.called.iter().map(move |name| (w, *name)))
+            .filter(|(_, name)| low.starts_with(&format!("{name} ")))
+            .max_by_key(|(_, name)| name.len())?;
+        return Some((piece, fit_to_show(rest.get(name.len()..)?.trim())?));
+    }
+    if !["change", "rename", "replace", "make", "turn", "swap"].contains(&verb.as_str()) {
+        return None;
+    }
+    [" to say ", " to read ", " to ", " into ", " with "]
+        .iter()
+        .flat_map(|turn| rest.match_indices(turn))
+        .filter_map(|(at, turn)| {
+            let piece = ends_in_a_piece(&rest[..at], look)?;
+            // One word alone is as well about something else.
+            let said = plain(&rest[..at]);
+            let several =
+                plain(look.word(piece.usual)).contains(' ') || plain(piece.usual).contains(' ');
+            let only = [plain(look.word(piece.usual)), plain(piece.usual)]
+                .iter()
+                .any(|shown| {
+                    let before = said.strip_suffix(shown.as_str()).unwrap_or("?").trim();
+                    [
+                        "",
+                        "the",
+                        "the words",
+                        "the text",
+                        "where it says",
+                        "the hint",
+                        "the button",
+                    ]
+                    .contains(&before)
+                });
+            (several && only).then_some((at, turn, piece))
+        })
+        .min_by_key(|(at, turn, _)| (*at, std::cmp::Reverse(turn.len())))
+        .and_then(|(at, turn, piece)| Some((piece, fit_to_show(rest[at + turn.len()..].trim())?)))
 }
 
 /// "Change where it says Paco to": the words on the screen, without quotes.
@@ -369,6 +426,21 @@ mod tests {
             ),
             ("rename 'Chats' to 'Talks'", "Chats", "Talks"),
             (
+                "change say what you want to ask me anything",
+                "Say what you want",
+                "ask me anything",
+            ),
+            (
+                "Rename where it says new chat to start my day",
+                "New chat",
+                "start my day",
+            ),
+            (
+                "call the box ask me anything",
+                "Say what you want",
+                "ask me anything",
+            ),
+            (
                 "make the hint say \"It's time\"",
                 "Say what you want",
                 "It's time",
@@ -392,6 +464,9 @@ mod tests {
             "say \"hello\"",
             "change 'foo' to 'bar'",
             "copy that",
+            "change chats to dark",
+            "call the plumber back",
+            "make a new chat to plan the trip",
             "it's what's shown",
         ] {
             assert_eq!(u(text), None, "{text}");
