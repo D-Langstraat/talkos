@@ -13,6 +13,7 @@ use serde_json::json;
 
 use super::brain::{json_in, Question, Task};
 use super::engine::{asks_how_it_is, is_writing, Assistant, OnProgress, Session};
+use super::my_data::{self, Wants, What};
 use super::reply::Reply;
 use super::work::Job;
 use super::Progress;
@@ -142,6 +143,10 @@ const CLOSE: f32 = 0.54;
 const ABOUT_HERE: f32 = 0.65;
 /// Below this, a model that wants to change something asks first.
 const NEAR_ENOUGH: f32 = 0.5;
+/// From here on, a question is about what TalkOS sees or keeps. Of the ordinary
+/// requests of made-up people 1 in 100 comes this close, and of their
+/// questions about their data 9 in 10.
+const ABOUT_DATA: f32 = 0.63;
 const SHOWN: usize = 12;
 const LONGEST: usize = 45;
 
@@ -153,6 +158,8 @@ pub(super) enum Near {
     Maybe(String),
     /// Something to look up on this computer, in the place with this title.
     Look(&'static str),
+    /// A question about what TalkOS sees or keeps.
+    Data(What, Wants),
 }
 
 /// The model that read the texts which every TalkOS has, when it was built.
@@ -274,6 +281,7 @@ impl Assistant {
         }
         let mut texts: Vec<String> = all.iter().map(|(said, _)| said.clone()).collect();
         texts.extend(super::machine::ways_to_ask().map(|(ask, _)| ask.to_string()));
+        texts.extend(my_data::ways_to_ask().map(|(ask, _, _)| ask));
         texts.push(text.to_string());
         self.read_meanings(&texts)?;
         let own = self.meanings.0.get(text)?.clone();
@@ -297,6 +305,10 @@ impl Assistant {
             if about_here && near > closest && !asks_in_general(text) {
                 return Some(Near::Look(title));
             }
+        }
+        let farthest = closest.max(place.map_or(0.0, |(near, _)| near));
+        if let Some(asked) = self.about_data(&own, text, farthest) {
+            return Some(asked);
         }
         if closest < CLOSE {
             return None;
@@ -354,6 +366,30 @@ impl Assistant {
             1 if !guessed => Near::Sure(whole),
             _ => Near::Maybe(whole),
         })
+    }
+
+    /// A question about what TalkOS sees or keeps, when that is closer than
+    /// anything else.
+    fn about_data(&self, own: &[f32], text: &str, others: f32) -> Option<Near> {
+        let first = text.split_whitespace().next()?.to_lowercase();
+        let asks = text.contains('?')
+            || [
+                "who", "what", "when", "where", "how", "why", "can", "could", "do", "does", "is",
+                "are", "and", "so", "for",
+            ]
+            .contains(&first.as_str());
+        let short = text.split_whitespace().count() <= 14;
+        let before = self.data_before.filter(|_| short);
+        let (near, what, wants) = my_data::ways_to_ask()
+            .filter_map(|(ask, what, wants)| {
+                Some((
+                    likeness(own, self.meanings.0.get(&ask)?),
+                    what.or(before)?,
+                    wants,
+                ))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))?;
+        (asks && near >= ABOUT_DATA && near > others).then_some(Near::Data(what, wants))
     }
 
     /// The request with what they said in place of the examples, and whether
@@ -456,6 +492,10 @@ impl Assistant {
             near => near,
         };
         match near {
+            Near::Data(what, wants) => {
+                self.data_subject = Some(what);
+                Some(Reply::say(self.about_their_data((what, wants))).for_anyone())
+            }
             Near::Look(title) => {
                 Some(self.work_on(session, Job::question(text).looking_at(title), progress))
             }
@@ -499,6 +539,7 @@ mod tests {
         let ways = crate::core::assistant::machine::ways_to_ask();
         requests
             .chain(ways.map(|(ask, _)| ask.to_string()))
+            .chain(my_data::ways_to_ask().map(|(ask, _, _)| ask))
             .collect()
     }
 
@@ -544,6 +585,41 @@ mod tests {
             "/src/core/assistant/near_meanings.txt"
         );
         std::fs::write(to, file).unwrap();
+    }
+
+    /// With a real Ollama, how many of the questions that nobody looks at
+    /// end where they belong.
+    /// `TALKOS_OLLAMA=http://127.0.0.1:11434 cargo test about_data_by_meaning -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a real Ollama"]
+    fn about_data_by_meaning() {
+        let place = std::env::var("TALKOS_OLLAMA").unwrap();
+        let read: HashMap<String, Vec<f32>> = read_before().collect();
+        for name in ["seen", "unseen"] {
+            let file = format!(
+                "{}/tests/people/about_talkos_{name}.tsv",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let all = std::fs::read_to_string(file).unwrap();
+            let asked: Vec<&str> = all.lines().filter_map(|l| l.split('\t').nth(2)).collect();
+            let ask = json!({ "model": READ_BY, "input": asked }).to_string();
+            let answer = std::process::Command::new("curl")
+                .args(["-s", "--noproxy", "*", "-d", &ask])
+                .arg(format!("{place}/api/embed"))
+                .output()
+                .unwrap();
+            let answer: serde_json::Value = serde_json::from_slice(&answer.stdout).unwrap();
+            let mut close = 0;
+            for own in answer["embeddings"].as_array().unwrap() {
+                let own: Vec<f32> = serde_json::from_value(own.clone()).unwrap();
+                let near = my_data::ways_to_ask()
+                    .filter_map(|(ask, _, _)| Some(likeness(&own, read.get(&ask)?)))
+                    .fold(0.0, f32::max);
+                close += usize::from(near >= ABOUT_DATA);
+            }
+            println!("{name}: {close} of {} are close enough", asked.len());
+            assert!(close * 10 >= asked.len() * 7);
+        }
     }
 
     #[test]

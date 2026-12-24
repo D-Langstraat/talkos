@@ -345,7 +345,9 @@ pub struct Assistant {
     noted: Settings,
     /// What the last answer about their data was about, for "and who can see
     /// it?"
-    data_subject: Option<my_data::What>,
+    pub(super) data_subject: Option<my_data::What>,
+    /// The same from the answer before this one.
+    pub(super) data_before: Option<my_data::What>,
     /// Someone's own words for a request are being followed.
     following: bool,
     /// The chat that is going on is a private one, and this was before it.
@@ -409,6 +411,7 @@ impl Assistant {
             no_name_for: Default::default(),
             looked_for_buttons: false,
             data_subject: None,
+            data_before: None,
             noted: settings.clone(),
             following: false,
             private: None,
@@ -736,6 +739,7 @@ impl Assistant {
             private.may_write &= session.pending.is_some();
         }
         self.first_words = self.is_new_here();
+        self.data_before = self.data_subject.take();
         // What is only about the window or the list of chats isn't talk.
         let about_a_chat = matches!(session.pending, Some(Pending::DeleteChats(_)))
             && (confirmation(text).is_some() || pick(text, &session.choices).is_some());
@@ -986,7 +990,7 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Reply {
-        let before = self.data_subject.take();
+        let before = self.data_before;
         let asked_in_the_greeting = self.asked_for_the_terminal.get() == Some(true);
         if asked_in_the_greeting {
             self.asked_for_the_terminal.set(Some(false));
@@ -4741,7 +4745,7 @@ impl Assistant {
         .choice("How private are you?", "how private are you?")
     }
 
-    fn about_their_data(&self, asked: (my_data::What, my_data::Wants)) -> String {
+    pub(super) fn about_their_data(&self, asked: (my_data::What, my_data::Wants)) -> String {
         let chats = self.parts.memory.list_conversations(usize::MAX >> 1);
         my_data::answer(
             asked,

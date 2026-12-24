@@ -459,6 +459,72 @@ fn subject(low: &str, words: &[String]) -> Option<What> {
     None
 }
 
+/// Plain ways to ask each of these, for whoever says it in other words. Where
+/// there is no subject, it is a question after another one.
+pub(super) fn ways_to_ask() -> impl Iterator<Item = (String, Option<What>, Wants)> {
+    const SUBJECTS: &[(What, &str)] = &[
+        (What::Commands, "the commands i type in the terminal"),
+        (What::Chats, "our chats and conversations"),
+        (What::Facts, "what you know about me, like my name"),
+        (What::Files, "what is written in my documents and files"),
+        (What::Screen, "what is on my screen"),
+        (What::Sound, "my voice and what the microphone hears"),
+        (What::Passwords, "my password"),
+        (What::Changes, "the changes you made for me"),
+        (What::Media, "my movies and music"),
+        (What::Plans, "my reminders and timers"),
+        (What::All, "my data"),
+        (What::All, "everything about me"),
+    ];
+    const ASKS: &[(Wants, &[&str], &[&str])] = &[
+        (
+            Wants::HowMany,
+            &["how many do you keep of {}", "how much of {} is kept"],
+            &["how many do you keep?", "how much of it is there?"],
+        ),
+        (
+            Wants::HowLong,
+            &["how long do you keep {}", "how long is {} stored"],
+            &["how long do you keep it?", "for how long?"],
+        ),
+        (
+            Wants::Where,
+            &["where do you keep {}", "where is {} stored"],
+            &["where do you keep it?", "where is that?"],
+        ),
+        (
+            Wants::Sees,
+            &["can you see or read {}", "do you see {}"],
+            &[
+                "can you see it?",
+                "are you reading it?",
+                "do you look at it?",
+            ],
+        ),
+        (
+            Wants::Who,
+            &["who else can see {}", "does anyone else get {}"],
+            &["who can see it?", "does anyone else see it?"],
+        ),
+        (
+            Wants::Delete,
+            &["how do i delete {}", "how can i get rid of {}"],
+            &["how do i delete it?", "how do i make it go away?"],
+        ),
+    ];
+    let whole = SUBJECTS.iter().flat_map(|(what, name)| {
+        ASKS.iter().flat_map(move |(wants, whole, _)| {
+            whole
+                .iter()
+                .map(move |ask| (ask.replace("{}", name), Some(*what), *wants))
+        })
+    });
+    let short = ASKS
+        .iter()
+        .flat_map(|(wants, _, short)| short.iter().map(move |ask| (ask.to_string(), None, *wants)));
+    whole.chain(short)
+}
+
 /// Whether it asks what TalkOS sees, keeps or passes on, in words that
 /// `understand` can't place.
 pub(super) fn asks_about_keeping(text: &str) -> bool {
@@ -1096,6 +1162,11 @@ mod tests {
         println!("seen: {first} and {second} of {all}");
         // Some of them ask for something else, like where a film is.
         assert!(first * 10 >= all * 5 && second * 10 >= all * 7);
+        // Nobody reads these, so what is missed is only counted.
+        let unseen = include_str!("../../../tests/people/about_talkos_unseen.tsv");
+        let (first, second, all) = score(unseen, false);
+        println!("unseen: {first} and {second} of {all}");
+        assert!(second * 10 >= all * 4);
     }
 
     #[test]
