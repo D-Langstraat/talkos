@@ -98,7 +98,8 @@ Tap **Super**, or type `talkos` in any terminal:
 | `what does this window say?` | Asks if it may look, then reads the text in front of you. |
 | `my sister's birthday is May 4` | Paco remembers, and says so. |
 | `import my chats` | Reads a chat export from Claude or ChatGPT in your Downloads, so Paco knows what was said before TalkOS. `forget my old chats` takes it all out again. |
-| `remove it again`, `put it back` | Does or undoes the last thing once more. |
+| `remove the clock`, `bring it back`, `move it to the right` | "It" is what you were just talking about: a piece of the desktop, a window, a file, the music or a setting. |
+| `remember Low Tide is a band from Cork` | Kept, and known in every chat after this one. A name he can't place gets "I don't know", not a story. |
 | `private chat` | A chat that is never written down, and gone when you end it. |
 | `how long do you keep my chats?` | Until you delete them. |
 | `what do you store?` | Every place, with sizes. |
@@ -114,7 +115,7 @@ Tap **Super**, or type `talkos` in any terminal:
 - **You stay in charge without clicking yes all day.** What can be undone just happens, and `undo` takes it back. A bigger job takes one yes. Losing data asks every time. Commands that could wreck the system are refused.
 - **It looks only when asked.** Seeing your screen is off until you allow it. It reads text, takes no pictures and keeps nothing.
 - **Honest answers.** Every reply says what answered it (built in, local model or cloud), how long it took and which evidence it used.
-- **Quiet by default.** Paco speaks out loud only after `talk to me`, and `be quiet` stops him mid-sentence. The microphone stays off and nothing needs it.
+- **Quiet by default.** Paco speaks out loud only after `talk to me`, and `be quiet` stops him mid-sentence. His voice has a volume of its own, apart from the music: `talk louder`, `voice at 50`. The microphone stays off and nothing needs it.
 
 ---
 

@@ -86,6 +86,7 @@ pub fn fill_in(text: &str, settings: &Settings) -> String {
         ),
         ("{mic}", on(settings.voice.listen)),
         ("{voice}", on(settings.voice.speak)),
+        ("{loudness}", format!("{}%", settings.voice.volume)),
         (
             "{settings}",
             preferences::names().split(", ").count().to_string(),

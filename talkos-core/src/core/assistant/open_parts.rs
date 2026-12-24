@@ -51,6 +51,8 @@ pub(super) struct Parts {
     only_in: bool,
     /// Said with a word that leaves no doubt: "open", and not "show me".
     surely: bool,
+    /// "For my pictures" may name a file, and may be only what it is for.
+    a_reason: bool,
 }
 
 impl Parts {
@@ -114,6 +116,44 @@ const SMALL: &[&str] = &[
     "a", "an", "the", "my", "it", "its", "showing", "make", "put", "have", "new", "please", "by",
     "of", "from", "window", "tab", "mode", "so", "i", "can", "see",
 ];
+/// How soon, and that's all they say.
+const SOON: &[&str] = &[
+    "real",
+    "quick",
+    "quickly",
+    "right",
+    "away",
+    "asap",
+    "fast",
+    "immediately",
+    "already",
+    "sec",
+    "second",
+    "minute",
+    "moment",
+    "bit",
+    "again",
+    "once",
+    "more",
+    "up",
+    "me",
+    "us",
+    "thanks",
+    "thank",
+    "you",
+    "ok",
+    "okay",
+    "man",
+    "bro",
+    "dude",
+    "lol",
+    "now",
+    "there",
+    "here",
+    "real-quick",
+];
+/// What someone wants it for comes after these, and is no place to go.
+const REASONS: &[&str] = &["for", "so", "because", "cause", "cuz", "since", "while"];
 /// Another ability knows what to do with these.
 const NOT_NOW: &[&str] = &[
     "startup",
@@ -574,6 +614,16 @@ pub(super) fn read(text: &str, installed: &[App]) -> Option<Parts> {
     if app.is_none() && !(private && a_window) || has(&["chat", "conversation"]) {
         return None;
     }
+    // "Real quick" at the end is no place to go to.
+    let ends = words.iter().rposition(|w| {
+        w.used || !SOON.contains(&w.low.as_str()) && !SMALL.contains(&w.low.as_str())
+    });
+    let ends = ends
+        .filter(|at| words[*at].used)
+        .map_or(words.len(), |at| at + 1);
+    for word in &mut words[ends..] {
+        word.used = true;
+    }
     let mut pieces: Vec<(usize, Vec<&Word>)> = Vec::new();
     let mut open = false;
     for (at, word) in words.iter().enumerate() {
@@ -592,6 +642,9 @@ pub(super) fn read(text: &str, installed: &[App]) -> Option<Parts> {
     let only_in = pieces.last().is_some_and(|(_, piece)| {
         piece.len() > 1 && piece[0].low == "in" && app.as_ref().is_some_and(|(_, at)| *at == 0)
     });
+    let a_reason = pieces
+        .last()
+        .is_some_and(|(_, piece)| REASONS.contains(&piece[0].low.as_str()));
     let found: Vec<String> = pieces
         .iter()
         .filter_map(|(_, piece)| bare_part(piece))
@@ -663,6 +716,7 @@ pub(super) fn read(text: &str, installed: &[App]) -> Option<Parts> {
         to,
         only_in,
         surely,
+        a_reason,
     })
 }
 
@@ -726,9 +780,11 @@ impl Assistant {
             None => Goal::Nothing,
             Some(to) => self.goal(to, &app, parts),
         };
-        if matches!(goal, Goal::Unclear(_)) && !parts.surely {
-            return None;
-        }
+        let goal = match goal {
+            Goal::Unclear(_) if !parts.surely => return None,
+            Goal::Unclear(_) if parts.a_reason => Goal::Nothing,
+            goal => goal,
+        };
         let option = match () {
             _ if parts.is_private() => match browser::private_option(&app) {
                 Some(option) => Some(option),

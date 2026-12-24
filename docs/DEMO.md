@@ -23,7 +23,7 @@ If that lists nothing, leave the update out.
 
 1. **One key.** Tap the Super key. The first time, Paco says who he is and asks what to call you, so give a name. Then type `open files`. The window steps aside and the file manager is there.
 
-2. **It understands you, you don't learn its syntax.** Super again: `whats taking up space`, then `terminal on top, bar at the bottom`, then `make everything dark`, then `undo`.
+2. **It understands you, you don't learn its syntax.** Super again: `whats taking up space`, then `terminal on top, bar at the bottom`, then `make everything dark`, then `undo`. Then a chain about one thing: `remove the clock`, `bring it back`, `move it to the right`.
 
 3. **The one people remember.** In the plain terminal, type a command with a typo:
 

@@ -1140,7 +1140,8 @@ impl OsCanon {
             "can you speak out loud",
             "Speaking out loud is {voice}. \"Talk to me\" turns it on and \"be quiet\" \
              stops it. The microphone is {mic}, and nothing needs it: typing does \
-             everything.",
+             everything. My voice has a volume of its own, now at {loudness}: \"talk louder\", \
+             \"voice at 50\", or the slider behind the time.",
             "voice speak talk loud sound listen hear microphone mic speech mute quiet",
             &[("talkos-core/src/core/settings.rs", "pub speak: bool")],
         );
