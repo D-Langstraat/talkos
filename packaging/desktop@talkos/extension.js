@@ -84,10 +84,14 @@ function moveTo(actor, x, y) {
         actor.set_position(x, y);
 }
 
+// For as long as the desktop runs, also when this is switched off and on.
+let openedOnce = false;
+
 export default class TalkosDesktop extends Extension {
     enable() {
         this._settings = this.getSettings();
         this._startWithoutOverview();
+        this._openAtTheStart();
         this._takeSuper();
         this._takeSuperTab();
         this._screen();
@@ -220,6 +224,25 @@ export default class TalkosDesktop extends Extension {
         Main.layoutManager.connectObject('startup-complete', () => {
             Main.sessionMode.hasOverview = had;
         }, this);
+    }
+
+    // Where the time and the settings are only in the TalkOS window, it is
+    // there from the start.
+    _openAtTheStart() {
+        if (openedOnce)
+            return;
+        openedOnce = true;
+        const open = () => {
+            const nowhereElse = this._settings.get_boolean('hide-top-bar') &&
+                !this._settings.get_boolean('show-clock');
+            if (nowhereElse && this._settings.get_string('window-place') !== 'free')
+                this._openTalkos();
+        };
+        // A slow computer gets here when the desktop is there already.
+        if (Main.layoutManager._startingUp)
+            Main.layoutManager.connectObject('startup-complete', open, this);
+        else
+            open();
     }
 
     // Each piece goes by its own setting, whatever the others are.

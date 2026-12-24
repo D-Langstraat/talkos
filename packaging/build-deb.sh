@@ -27,7 +27,9 @@ done
 install -D -m 644 packaging/talkos-ollama.service \
     "$stage/usr/lib/systemd/user/talkos-ollama.service"
 install -D -m 644 packaging/talkosd.service "$stage/usr/lib/systemd/user/talkosd.service"
-install -D -m 644 packaging/talkos.desktop "$stage/usr/share/applications/talkos.desktop"
+for entry in talkos talkos-settings; do
+    install -D -m 644 "packaging/$entry.desktop" "$stage/usr/share/applications/$entry.desktop"
+done
 icons="$stage/usr/share/icons/hicolor"
 install -D -m 644 packaging/icons/talkos.svg "$icons/scalable/apps/talkos.svg"
 for size in 16 24 32 48 64 128 256; do

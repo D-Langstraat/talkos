@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::Matches;
+use talkos_core::core::assistant::menu::Menu;
 use talkos_core::core::assistant::said_at::Said;
 use talkos_core::core::assistant::{Assistant, Progress, Reply, Session, Status};
 use talkos_core::core::exec::answers::{self, Question};
@@ -252,6 +253,32 @@ impl Client {
         self.wait_for_answer(ToService::Say(text.to_string()), on_progress)
     }
 
+    /// What can be set, and how it is now.
+    pub fn menu(&mut self) -> std::io::Result<Menu> {
+        if let Client::Own(own) = self {
+            return Ok(own.0.menu());
+        }
+        if self.send(&ToService::Menu).is_err() {
+            self.reconnect()?;
+            self.send(&ToService::Menu)?;
+        }
+        loop {
+            if let FromService::Menu(menu) = self.receive()? {
+                return Ok(menu);
+            }
+        }
+    }
+
+    /// Picked in the menu, which is the same as saying it, outside the chat.
+    pub fn pick(&mut self, say: &str) -> std::io::Result<(Reply, Status)> {
+        if let Client::Own(own) = self {
+            let (assistant, session) = own.as_mut();
+            let reply = assistant.picked_in_the_menu(session, say, &mut |_| {});
+            return Ok((reply, assistant.status()));
+        }
+        self.wait_for_answer(ToService::Pick(say.to_string()), &mut |_| {})
+    }
+
     /// What was typed into the hidden box that a reply asked for.
     pub fn secret(
         &mut self,
@@ -284,12 +311,14 @@ impl Client {
                 FromService::Status(status) => {
                     now = status;
                     if let Client::Service { private, .. } = self {
-                        *private = status.private;
+                        *private = now.private;
                     }
                 }
                 FromService::Reply(reply) => return Ok((*reply, now)),
-                FromService::Hello { .. } | FromService::Matches(_) | FromService::Going { .. } => {
-                }
+                FromService::Hello { .. }
+                | FromService::Matches(_)
+                | FromService::Menu(_)
+                | FromService::Going { .. } => {}
             }
         }
     }

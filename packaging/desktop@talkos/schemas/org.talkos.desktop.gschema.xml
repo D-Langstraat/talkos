@@ -27,7 +27,7 @@
       <summary>Hide the top bar</summary>
     </key>
     <key name="show-clock" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>Show a small clock in a corner</summary>
     </key>
     <key name="clock-corner" enum="org.talkos.desktop.Corner">

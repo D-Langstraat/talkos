@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::Matches;
+use talkos_core::core::assistant::menu::Menu;
 use talkos_core::core::assistant::said_at::Said;
 use talkos_core::core::assistant::{Progress, Reply, Status};
 use talkos_core::core::exec::answers::Question;
@@ -24,6 +25,12 @@ pub enum ToService {
     /// Typed into a hidden box. Answered like something said, and kept out of
     /// the chat and the logs.
     Secret(Secret),
+    /// What can be set, and how it is now. Answered with
+    /// [`FromService::Menu`].
+    Menu,
+    /// One of the sentences of the menu, picked there. Answered like
+    /// something said, and kept out of the chat.
+    Pick(String),
     /// What the user has typed so far. Answered with
     /// [`FromService::Matches`], whatever else is going on.
     Typing(String),
@@ -61,6 +68,7 @@ pub enum FromService {
     },
     Progress(Progress),
     Matches(Matches),
+    Menu(Menu),
     Going {
         /// The command that someone waits for.
         job: Option<Going>,

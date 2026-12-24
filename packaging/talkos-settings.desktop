@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=TalkOS settings
+Comment=Voice, privacy, where the window goes and everything else you can set
+Exec=talkos-overlay --settings
+Icon=talkos
+Terminal=false
+Categories=Settings;
+Keywords=settings;preferences;options;paco;voice;microphone;privacy;cloud;

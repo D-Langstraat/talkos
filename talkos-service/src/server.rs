@@ -254,7 +254,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
         shared.touch();
         match request {
             ToService::Hello { cwd } => {
-                session.cwd = cwd.filter(|folder| folder.is_dir());
+                session = Session::in_folder(cwd.filter(|folder| folder.is_dir()));
                 shared.look_around();
                 let mut assistant = shared.assistant();
                 assistant.look_at_the_clock();
@@ -263,7 +263,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                     greeting: assistant.greeting(),
                     suggestions: assistant.suggestions(),
                     so_far: assistant.so_far(SHOWN_BEFORE),
-                    status: assistant.status(),
+                    status: assistant.status_in(&session),
                     version: env!("CARGO_PKG_VERSION").to_string(),
                 })?;
                 assistant.get_ready();
@@ -289,7 +289,11 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 send(&FromService::Matches(matches))?;
             }
             ToService::Saw(record) => shared.assistant().saw(record),
-            ToService::Say(_) | ToService::Secret(_) => {
+            ToService::Menu => {
+                let menu = shared.assistant().menu();
+                send(&FromService::Menu(menu))?;
+            }
+            ToService::Say(_) | ToService::Secret(_) | ToService::Pick(_) => {
                 let mut gone = false;
                 let mut assistant = shared.assistant();
                 let mut on_progress = |progress| {
@@ -300,9 +304,12 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                         assistant.handle_secret(&mut session, secret, &mut on_progress)
                     }
                     ToService::Say(text) => assistant.handle(&mut session, text, &mut on_progress),
+                    ToService::Pick(say) => {
+                        assistant.picked_in_the_menu(&mut session, say, &mut on_progress)
+                    }
                     _ => continue,
                 };
-                let status = assistant.status();
+                let status = assistant.status_in(&session);
                 shared.keep_off_disk(status.private, who);
                 drop(assistant);
                 shared.touch();
@@ -310,7 +317,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 let text = shorten(&reply.text, 160);
                 // "Done." alone doesn't say what is done.
                 let text = match &request {
-                    ToService::Say(said) if text.len() < 12 => {
+                    ToService::Say(said) | ToService::Pick(said) if text.len() < 12 => {
                         format!("{text} {}", shorten(said, 100))
                     }
                     _ => text,
