@@ -289,7 +289,7 @@ fn beside_the_dock(words: &[&str]) -> Option<Place> {
 }
 
 impl Assistant {
-    fn to_workspace(&mut self, place: Place) -> Reply {
+    fn switch_workspace(&mut self, place: Place) -> Reply {
         let which = match place {
             Place::WorkspaceNumber(number) => number.to_string(),
             Place::Workspace(which) => which.to_string(),
@@ -297,8 +297,10 @@ impl Assistant {
         };
         let outcome = self.run_quietly(&call("Workspace", &format!(" {which}")));
         // "(uint32 2,)"
-        let now = outcome.stdout.split(|c: char| !c.is_ascii_digit());
-        let now = now.filter(|n| !n.is_empty()).next_back();
+        let now = outcome
+            .stdout
+            .rsplit(|c: char| !c.is_ascii_digit())
+            .find(|n| !n.is_empty());
         match now {
             _ if !outcome.success() => Reply::sorry(
                 "That's up to the desktop, and it needs the newest part of me. It starts when \
@@ -341,7 +343,7 @@ impl Assistant {
                     false => self.show_windows(),
                 }
             }
-            Place::Workspace(_) | Place::WorkspaceNumber(_) => return self.to_workspace(place),
+            Place::Workspace(_) | Place::WorkspaceNumber(_) => return self.switch_workspace(place),
             Place::Size(side, percent) => {
                 percents = percent.to_string();
                 first = side;
