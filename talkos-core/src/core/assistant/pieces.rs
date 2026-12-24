@@ -19,6 +19,9 @@ pub(super) enum Wish {
     DockOnTop,
     /// The one that the bare screen of version 0.2 took away.
     OldWallpaper,
+    NoWallpaper,
+    /// "Show the time": the clock, when there is none to be seen.
+    TimeOrClock,
     /// The clock to a corner, of which only a part was said: "the bottom".
     ClockTo(Option<&'static str>, Option<&'static str>),
     /// Something that can't be moved to a place on the screen, like "wifi".
@@ -100,6 +103,12 @@ const NAMES: &[(&str, &str)] = &[
     ("turn off", "hide"),
     ("switch off", "hide"),
     ("don't want", "hide"),
+    ("don't need", "hide"),
+    ("don't show", "hide"),
+    ("dont show", "hide"),
+    ("don't display", "hide"),
+    ("stop showing", "hide"),
+    ("no more", "hide"),
     ("dont want", "hide"),
     ("do not want", "hide"),
     ("bring back", "show"),
@@ -181,6 +190,31 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     if words.len() > 16 {
         return None;
     }
+    if words.len() > 2 && ["what", "how"].contains(&words[0]) && words[1] == "about" {
+        words.drain(..2);
+    }
+    // "Take Help off the taskbar" is about Help.
+    if words.contains(&"take") {
+        let the_clock = words.iter().any(|w| ["clock", "time"].contains(w));
+        let wish = dock::understand(&words, desktop).filter(|_| !the_clock);
+        if let Some(wish @ dock::Wish::Keep(..)) = wish {
+            return Some(Wish::OnTheDock(wish));
+        }
+    }
+    if on_and_off(&mut words) && only_the_time(&words) {
+        return Some(Wish::Change(Change::Clock(false)));
+    }
+    if [
+        "show the time",
+        "show time",
+        "bring back the time",
+        "show me the time again",
+    ]
+    .contains(&words.join(" ").as_str())
+        || words.last() == Some(&"back") && only_the_time(&words)
+    {
+        return Some(Wish::TimeOrClock);
+    }
     the_time_is_the_clock(&mut words);
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
     let asks = [
@@ -188,6 +222,9 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     ];
     if asks.contains(&words[0]) {
         return None;
+    }
+    if let Some(wish) = about_the_wallpaper(&words) {
+        return Some(wish);
     }
     if let Some(wish) = about_the_clock(&words) {
         return Some(wish);
@@ -319,6 +356,160 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
             }
         }
     })
+}
+
+/// "Turn the clock off" is "hide the clock", wherever the "off" stands, and
+/// "turning it on" shows it. Says whether something is to go.
+fn on_and_off(words: &mut Vec<&str>) -> bool {
+    for word in words.iter_mut() {
+        *word = match *word {
+            "turning" => "turn",
+            "switching" => "switch",
+            "taking" => "take",
+            "hiding" => "hide",
+            "removing" => "remove",
+            "showing" => "show",
+            "moving" => "move",
+            "putting" => "put",
+            "getting" => "get",
+            "disabling" => "disable",
+            "enabling" => "enable",
+            other => other,
+        };
+    }
+    const TURNS: &[&str] = &[
+        "turn", "switch", "toggle", "flip", "shut", "turned", "switched",
+    ];
+    const TAKES: &[&str] = &[
+        "take", "get", "make", "put", "have", "want", "keep", "leave", "go",
+    ];
+    // Said after the order, and no part of it.
+    const TAIL: &[&str] = &[
+        "please",
+        "again",
+        "now",
+        "for",
+        "me",
+        "paco",
+        "thanks",
+        "completely",
+    ];
+    let end = words.iter().rposition(|w| !TAIL.contains(w)).unwrap_or(0);
+    let turns = words.iter().any(|w| TURNS.contains(w));
+    let takes = words.iter().any(|w| TAKES.contains(w));
+    let off = words.iter().position(|w| *w == "off");
+    let away = words
+        .iter()
+        .position(|w| ["away", "gone", "out"].contains(w));
+    let goes = match (off, away) {
+        (Some(at), _) if turns || takes => Some(at),
+        (_, Some(at)) if takes && at == end => Some(at),
+        _ => None,
+    };
+    if let Some(at) = goes {
+        words[at] = "hide";
+        words.retain(|w| !TURNS.contains(w) && *w != "take");
+        return true;
+    }
+    if turns && words.get(end) == Some(&"on") {
+        words[end] = "show";
+        words.retain(|w| !TURNS.contains(w));
+    }
+    words
+        .iter()
+        .any(|w| ["hide", "remove", "delete", "disable", "lose", "no"].contains(w))
+}
+
+/// "Hide the time": nothing else is in it, so it can't be a time to set.
+fn only_the_time(words: &[&str]) -> bool {
+    const AROUND: &[&str] = &[
+        "hide",
+        "remove",
+        "delete",
+        "disable",
+        "lose",
+        "no",
+        "the",
+        "my",
+        "from",
+        "of",
+        "take",
+        "get",
+        "put",
+        "make",
+        "want",
+        "i",
+        "don't",
+        "can",
+        "you",
+        "could",
+        "please",
+        "bring",
+        "back",
+        "again",
+        "display",
+        "completely",
+        "screen",
+        "desktop",
+        "dock",
+        "taskbar",
+        "topbar",
+        "corner",
+        "and",
+        "now",
+        "a",
+        "me",
+        "for",
+        "paco",
+        "would",
+        "like",
+        "to",
+    ];
+    let time = words
+        .iter()
+        .filter(|w| ["time", "date"].contains(w))
+        .count();
+    // "No time" is what someone in a hurry says.
+    (1..=2).contains(&time)
+        && words.len() > 2
+        && words
+            .iter()
+            .all(|w| AROUND.contains(w) || ["time", "date"].contains(w))
+}
+
+/// The piece that a request moved, without showing or hiding it.
+pub(super) fn moved(text: &str) -> Option<&'static str> {
+    match understand(text)? {
+        Wish::ClockTo(..) | Wish::Change(Change::ClockAt(_) | Change::ClockHome) => Some("clock"),
+        Wish::Change(Change::DockAt(_)) => Some("dock"),
+        _ => None,
+    }
+}
+
+/// The wallpaper on and off: off is plain black.
+fn about_the_wallpaper(words: &[&str]) -> Option<Wish> {
+    const NAMES: &[&str] = &["wallpaper", "background", "backdrop"];
+    const AROUND: &[&str] = &[
+        "the", "my", "a", "any", "desktop", "from", "of", "please", "can", "you", "could", "i",
+        "want", "again", "now", "and", "me", "for", "picture", "image", "take", "get", "make",
+        "bring", "back", "put", "to", "old",
+    ];
+    const HIDES: &[&str] = &["hide", "remove", "delete", "disable", "lose", "no"];
+    const SHOWS: &[&str] = &["show", "restore", "enable", "back", "again"];
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let fits = words.iter().all(|w| {
+        [NAMES, AROUND, HIDES, SHOWS]
+            .iter()
+            .any(|list| list.contains(w))
+    });
+    if !fits || !has(NAMES) {
+        return None;
+    }
+    match (has(HIDES), has(SHOWS)) {
+        (true, _) => Some(Wish::NoWallpaper),
+        (_, true) => Some(Wish::OldWallpaper),
+        _ => None,
+    }
 }
 
 /// Questions about the whole of it, and "the old desktop".
@@ -546,6 +737,9 @@ impl Assistant {
                     .choice("Bottom", "put the dock at the bottom")
                     .choice("Right", "put the dock on the right")
             }
+            // The engine answers with the time while a clock shows.
+            Wish::TimeOrClock => self.change_piece(&Change::Clock(true)),
+            Wish::NoWallpaper => self.plain_background("black", "#000000"),
             Wish::OldWallpaper => {
                 let steps = pieces::old_wallpaper(&pieces::before(), &|c| self.look_up(c));
                 if steps.is_empty() {
@@ -577,12 +771,25 @@ impl Assistant {
         }
     }
 
+    /// Whether a clock is to be seen anywhere.
+    pub(super) fn clock_is_there(&self) -> bool {
+        let now = pieces::now(&|c| self.look_up(c));
+        now.clock || now.top_bar && !now.clock_moved
+    }
+
     fn change_piece(&mut self, wish: &Change) -> Reply {
         let before = pieces::now(&|c| self.look_up(c));
         // "The clock" is the one in the corner first, then the one on the bar.
         let wish = &match wish {
             Change::Clock(false) if !before.clock || before.clock_moved => Change::NoClock,
-            Change::Clock(true) if before.clock_moved && !before.clock => Change::ClockHome,
+            // Where it was before it went: a corner, when one was chosen.
+            Change::Clock(true) if before.clock_moved && !before.clock => {
+                let chosen = !before.corner.is_empty() && before.corner != "top right";
+                match chosen || !before.top_bar {
+                    true => Change::Clock(true),
+                    false => Change::ClockHome,
+                }
+            }
             other => other.clone(),
         };
         let missing = match wish {
@@ -618,11 +825,6 @@ impl Assistant {
                 | Change::HideAll
                 | Change::ShowAll
         );
-        let bottom = matches!(wish, Change::ClockAt(corner) if corner.starts_with("bottom"));
-        let on_the_dock = before.long && matches!(before.dock, Some((true, Side::Bottom)));
-        if bottom && !on_the_dock {
-            says.push_str(" It's behind your windows, like a clock on the wall.");
-        }
         if *wish == Change::ClockHome && !before.top_bar {
             says.push_str(" The top bar is hidden, so you'll see it once that's back.");
         }
@@ -741,7 +943,7 @@ fn says(wish: &Change, before: &Now) -> String {
     let side = before.dock.map_or(Side::Left, |(_, side)| side);
     match wish {
         Change::Dock(true) => format!("The dock is back, {}.", at(side)),
-        Change::Dock(false) => "The dock is hidden. \"Show the dock\" brings it back.".into(),
+        Change::Dock(false) => "The dock is hidden.".into(),
         Change::DockAt(side) => format!("The dock is {} now.", at(*side)),
         Change::Centered(true) => "The icons are in the middle of the dock now.".into(),
         Change::Centered(false) if side == Side::Bottom => {
@@ -751,13 +953,11 @@ fn says(wish: &Change, before: &Now) -> String {
         Change::Long(true) => "The dock goes all the way from edge to edge now.".into(),
         Change::Long(false) => "The dock is only as long as its icons now.".into(),
         Change::TopBar(true) => "The top bar is back.".into(),
-        Change::TopBar(false) => {
-            "The top bar is hidden. \"Show the top bar\" brings it back.".into()
-        }
-        Change::Clock(true) => "There's a clock in the corner now.".into(),
-        Change::Clock(false) => "The clock in the corner is gone.".into(),
+        Change::TopBar(false) => "The top bar is hidden.".into(),
+        Change::Clock(true) => "The clock is back.".into(),
+        Change::Clock(false) => "The clock is gone.".into(),
         Change::ClockHome => "The clock is back in the middle of the top bar.".into(),
-        Change::NoClock => "The clock is gone. \"Show the clock\" brings it back.".into(),
+        Change::NoClock => "The clock is gone.".into(),
         Change::ClockAt(corner) => {
             format!(
                 "The clock is in the {} corner now.",
@@ -765,10 +965,8 @@ fn says(wish: &Change, before: &Now) -> String {
             )
         }
         Change::Icons(true) => "Icons are on the desktop again.".into(),
-        Change::Icons(false) => "The icons are hidden. The files are still there.".into(),
-        Change::HideAll => "The bars, the dock and the icons are out of sight. You can bring back \
-                            any of them alone, like \"show the dock\"."
-            .into(),
+        Change::Icons(false) => "The icons on the desktop are hidden.".into(),
+        Change::HideAll => "The bars, the dock and the icons are out of sight.".into(),
         Change::ShowAll => "The top bar, the dock and the icons are back.".into(),
     }
 }
@@ -868,6 +1066,192 @@ mod tests {
             ("give me the desktop I had before", Some(Wish::Before)),
         ] {
             assert_eq!(understand(text), wish, "{text}");
+        }
+    }
+
+    /// Every ordinary way to have a piece gone or back, for every piece.
+    #[test]
+    fn every_piece_goes_and_comes_in_every_wording() {
+        let change = |c| Some(Wish::Change(c));
+        let pieces: [(&[&str], Change, Change); 4] = [
+            (
+                &["clock", "time and date", "corner clock"],
+                Change::Clock(false),
+                Change::Clock(true),
+            ),
+            (
+                &["dock", "taskbar", "task bar", "app bar"],
+                Change::Dock(false),
+                Change::Dock(true),
+            ),
+            (
+                &["top bar", "top panel", "bar at the top"],
+                Change::TopBar(false),
+                Change::TopBar(true),
+            ),
+            (
+                &["desktop icons", "icons on the desktop"],
+                Change::Icons(false),
+                Change::Icons(true),
+            ),
+        ];
+        let away = [
+            "turn the X off",
+            "turn off the X",
+            "turn X off",
+            "switch the X off",
+            "switch off the X",
+            "hide the X",
+            "hide X",
+            "remove the X",
+            "remove X",
+            "get rid of the X",
+            "take the X away",
+            "take away the X",
+            "lose the X",
+            "disable the X",
+            "delete the X",
+            "no X please",
+            "no more X",
+            "i don't want the X",
+            "i don't want a X",
+            "don't show the X",
+            "stop showing the X",
+            "make the X go away",
+            "can you turn the X off",
+            "can you hide the X please",
+            "please turn the X off",
+            "what about turning the X off",
+            "i want the X gone",
+            "i want to hide the X",
+            "turn the X off again",
+            "turn the X off for me",
+        ];
+        let here = [
+            "turn the X on",
+            "turn on the X",
+            "turn X on",
+            "switch the X on",
+            "switch on the X",
+            "show the X",
+            "show X",
+            "show me the X",
+            "bring the X back",
+            "bring back the X",
+            "give me the X back",
+            "give me back the X",
+            "put the X back",
+            "i want the X back",
+            "i want the X",
+            "get the X back",
+            "add the X",
+            "enable the X",
+            "unhide the X",
+            "restore the X",
+            "turn the X back on",
+            "can you turn the X on",
+            "can i have the X back",
+            "show the X again",
+            "turn the X on again please",
+        ];
+        let mut wrong = Vec::new();
+        for (names, gone, back) in &pieces {
+            for name in *names {
+                for (forms, wish) in [(&away[..], gone), (&here[..], back)] {
+                    for form in forms {
+                        let text = form.replace('X', name);
+                        let found = understand(&text);
+                        let home = *back == Change::Clock(true)
+                            && wish == back
+                            && found == change(Change::ClockHome);
+                        if found != change(wish.clone()) && !home {
+                            wrong.push(format!("{text} -> {found:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_time_can_be_the_clock() {
+        for text in [
+            "hide the time",
+            "turn the time off",
+            "turn off the time",
+            "remove the time",
+            "take the time off the screen",
+            "remove the time from the desktop",
+            "take the clock off the taskbar",
+            "remove the clock from the top bar",
+            "hide the clock in the corner",
+        ] {
+            assert_eq!(
+                understand(text),
+                Some(Wish::Change(Change::Clock(false))),
+                "{text}"
+            );
+        }
+        for text in [
+            "show the time",
+            "bring the time back",
+            "bring back the time",
+        ] {
+            assert!(
+                matches!(
+                    understand(text),
+                    Some(Wish::TimeOrClock | Wish::Change(Change::ClockHome | Change::Clock(true)))
+                ),
+                "{text} {:?}",
+                understand(text)
+            );
+        }
+        for text in [
+            "no time",
+            "i have no time",
+            "what time is it",
+            "set the time to 8",
+            "take your time",
+            "turn the lights off",
+            "make time for lunch",
+            "change the time zone",
+        ] {
+            assert_eq!(understand(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_wallpaper_goes_and_comes() {
+        for text in [
+            "turn the wallpaper off",
+            "hide the background",
+            "remove my wallpaper",
+            "no wallpaper",
+            "get rid of the desktop background",
+            "i don't want a wallpaper",
+        ] {
+            assert_eq!(understand(text), Some(Wish::NoWallpaper), "{text}");
+        }
+        for text in [
+            "turn the wallpaper on",
+            "bring back the wallpaper",
+            "bring my background back",
+            "show the wallpaper again",
+        ] {
+            assert_eq!(understand(text), Some(Wish::OldWallpaper), "{text}");
+        }
+        for text in [
+            "change the background",
+            "remove the background from this picture of a cat",
+            "background noise",
+        ] {
+            assert_eq!(understand(text), None, "{text}");
         }
     }
 

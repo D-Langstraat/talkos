@@ -138,12 +138,17 @@ impl Assistant {
         }
     }
 
+    /// Open an address in this browser.
+    pub(super) fn launch_in(&mut self, name: &str, app: &App, address: &str) -> Reply {
+        self.open_it(name, Some(app), Some(address))
+    }
+
     fn open_it(&mut self, name: &str, app: Option<&App>, target: Option<&str>) -> Reply {
         let before = self.window_list();
         let started = Instant::now();
         // An app starts with its own command. The other way goes through a
         // service of the desktop, which says yes and may still do nothing.
-        if let Some(command) = app.and_then(|app| apps::own_command(app, None)) {
+        if let Some(command) = app.and_then(|app| apps::own_command(app, target)) {
             let id = app.map_or("app", |app| app.id.as_str());
             let seen = self.start(id, &command, before.as_deref(), app, PATIENCE);
             if seen != Seen::Unknown {
@@ -152,7 +157,10 @@ impl Assistant {
             return Reply::say(format!("Opening {name}.")).stepping_aside();
         }
         let usual = match (app, target) {
-            (Some(app), _) => apps::launch_command(app),
+            (Some(app), None) => apps::launch_command(app),
+            (Some(app), Some(target)) => {
+                format!("{} {}", apps::launch_command(app), quote(target))
+            }
             (None, target) => apps::open_command(target.unwrap_or_default()),
         };
         let scope = self.scope(app.map_or("open", |app| app.id.as_str()));

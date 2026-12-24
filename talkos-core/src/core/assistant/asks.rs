@@ -8,10 +8,11 @@ use super::engine::{
 use super::intent::Intent;
 use super::reply::Reply;
 use super::understand::understand;
-use super::{everyday, make, schedule, setups};
+use super::{browser, everyday, make, schedule, setups};
+use crate::core::desktop::apps::App;
 
 /// The asks in it, when there are more than one and each is one by itself.
-pub(super) fn split(text: &str) -> Option<Vec<String>> {
+pub(super) fn split(text: &str, apps: &[App]) -> Option<Vec<String>> {
     if text.contains('\n') || text.len() > 400 {
         return None;
     }
@@ -29,7 +30,9 @@ pub(super) fn split(text: &str) -> Option<Vec<String>> {
                 | Intent::ImproveSelf(_)
         )
     ) || schedule::understand(text).is_some()
-        || setups::understand(text).is_some();
+        || setups::understand(text).is_some()
+        // "Open firefox and go to google"
+        || browser::understand(text, apps).is_some();
     if one_thing {
         return None;
     }
@@ -217,7 +220,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                split(text),
+                split(text, &[]),
                 Some(parts.iter().map(|p| p.to_string()).collect()),
                 "{text}"
             );
@@ -238,7 +241,7 @@ mod tests {
             "$ cd /tmp && ls; then echo hi",
             "tell me a story about a fox and a hen, then a joke",
         ] {
-            assert_eq!(split(text), None, "{text}");
+            assert_eq!(split(text, &[]), None, "{text}");
         }
     }
 }

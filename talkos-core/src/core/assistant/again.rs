@@ -7,6 +7,7 @@
 
 use super::engine::{Assistant, OnProgress, Session};
 use super::intent::Intent;
+use super::pieces;
 use super::reply::Reply;
 use super::understand::understand as built_in;
 use super::voice;
@@ -256,6 +257,16 @@ impl Assistant {
                 Reply::say("It's back already.").choice("Do it again", "do that again")
             }
             Order::Back => self.take_back(session, progress)?,
+            // "Move the clock to the left", "turn it off": the clock goes.
+            Order::Do(way) if pieces::moved(&acted.text).is_some() => {
+                let piece = pieces::moved(&acted.text)?;
+                let order = match way {
+                    Way::Away => format!("hide the {piece}"),
+                    Way::Here => format!("show the {piece}"),
+                };
+                self.stood_for = Some(order.clone());
+                self.answer(session, &order, progress)
+            }
             Order::Do(way) => {
                 let same = way_of(&acted.text)? == way;
                 match (same, acted.undone) {

@@ -203,7 +203,7 @@ pub const MODEL_ACTIONS: &[ModelAction] = &[
     },
     ModelAction {
         name: "open",
-        help: "open an app, folder, file or website; target = its name",
+        help: "open an app, folder, file or website; target = its name, or SITE in BROWSER",
     },
     ModelAction {
         name: "find_files",

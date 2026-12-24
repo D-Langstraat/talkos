@@ -49,7 +49,7 @@ move the clock to the top left	org.talkos.desktop clock-corner	'top-right'	'top-
 put the clock back in the middle	org.talkos.desktop move-clock	true	false
 put the time back where it was	org.talkos.desktop move-clock	true	false
 hide the time in the top bar	org.talkos.desktop move-clock	false	true
-make the taskbar transparent	page	ubuntu
+make the taskbar transparent	nothing
 change my default browser	page	applications
 make firefox my default browser	page	applications
 start spotify when i log in	page	applications
@@ -61,7 +61,7 @@ mute my microphone	page	sound
 give me 6 workspaces	page	multitasking
 set the resolution to 1920x1080	page	display
 rotate the screen	page	display
-don't sleep when i close the lid	page	power
+don't sleep when i close the lid	nothing
 log me in automatically	page	system users
 change my password	page	system users
 change the computer name to taco	page	system about
@@ -73,14 +73,14 @@ turn my computer into a hotspot	page	wifi
 turn off airplane mode	page	wifi
 change the language to spanish	page	system region
 add a second keyboard layout	page	keyboard
-swap caps lock and control	page	keyboard
+swap caps lock and control	nothing
 change the shortcut for screenshots	page	keyboard
 turn off notifications from firefox	page	notifications
 empty the trash automatically	page	privacy usage
 turn on break reminders	page	wellbeing
 set up my drawing tablet	page	wacom
 calibrate my monitor	page	color
-make double click slower	page	mouse
+make double click slower	page	universal-access
 change my time zone	page	system datetime
 add a printer	page	printers
 add my google account	page	online-accounts

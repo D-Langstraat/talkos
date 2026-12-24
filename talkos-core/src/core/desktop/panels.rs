@@ -179,9 +179,6 @@ const KNOWN: &[(&str, &str, &[&str])] = &[
         "mouse",
         "",
         &[
-            "double click",
-            "double-click",
-            "double clicking",
             "right click",
             "scroll speed",
             "scrolling speed",
@@ -255,8 +252,8 @@ const KNOWN: &[(&str, &str, &[&str])] = &[
             "screen saver",
             "screensaver",
             "lid",
-            "suspend",
             "hibernate",
+            "suspend",
             "sleep",
             "charging",
             "charge limit",
@@ -369,7 +366,6 @@ const KNOWN: &[(&str, &str, &[&str])] = &[
             "another user",
             "new user",
             "user account",
-            "guest account",
             "automatic login",
             "log me in automatically",
             "log in automatically",
@@ -379,7 +375,6 @@ const KNOWN: &[(&str, &str, &[&str])] = &[
             "profile picture",
             "avatar",
             "administrator",
-            "parental controls",
         ],
     ),
     (
@@ -400,6 +395,9 @@ const KNOWN: &[(&str, &str, &[&str])] = &[
         &[
             "accessibility",
             "visual alerts",
+            "double click",
+            "double-click",
+            "double clicking",
             "screen flash",
             "repeat faster",
             "repeat slower",
@@ -407,7 +405,6 @@ const KNOWN: &[(&str, &str, &[&str])] = &[
             "repeat delay",
             "repeat rate",
             "color blind",
-            "captions",
             "typing assist",
         ],
     ),
@@ -433,6 +430,100 @@ const KNOWN: &[(&str, &str, &[&str])] = &[
     ),
     ("wwan", "", &["sim card", "mobile data"]),
 ];
+
+/// What people ask for that the page about it has no switch for, as far as the
+/// labels on it go. Looked up in GNOME 50.
+const NOT_THERE: &[(&str, &[&str])] = &[
+    (
+        "ubuntu",
+        &[
+            "transparent",
+            "transparency",
+            "translucent",
+            "opacity",
+            "opaque",
+            "blur",
+            "blurry",
+            "color",
+            "colour",
+            "black",
+            "white",
+            "round",
+            "rounded",
+            "corners",
+            "shadow",
+            "thinner",
+            "thicker",
+            "width",
+            "height",
+            "top",
+            "font",
+            "clock",
+        ],
+    ),
+    (
+        "system datetime",
+        &[
+            "hide", "off", "remove", "font", "color", "colour", "bigger", "smaller", "size",
+        ],
+    ),
+    (
+        "background",
+        &[
+            "video",
+            "live",
+            "animated",
+            "moving",
+            "slideshow",
+            "gif",
+            "off",
+            "hide",
+            "remove",
+        ],
+    ),
+    (
+        "keyboard",
+        &["light", "backlight", "color", "colour", "sound", "caps"],
+    ),
+    ("mouse", &["color", "colour", "sound", "shake"]),
+    (
+        "notifications",
+        &[
+            "color", "colour", "position", "corner", "left", "right", "bottom", "move",
+        ],
+    ),
+    ("sound", &["equalizer", "bass", "treble"]),
+    ("power", &["hibernate", "hibernation", "saver", "lid"]),
+    ("display", &["contrast", "gamma", "saturation"]),
+    ("wifi", &["faster", "speed", "slow"]),
+];
+
+/// How sure it is that a page has what someone asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    Holds,
+    /// The closest there is.
+    MayHold,
+    /// It is about the same thing, and has no switch for this.
+    Not,
+}
+
+/// Whether this page has the switch for what was said.
+pub fn fit(panels: &[Panel], panel: &Panel, said: &str) -> Fit {
+    let words = words_of(said);
+    let page = panel.command.trim_start_matches("gnome-control-center ");
+    let not = NOT_THERE
+        .iter()
+        .filter(|(name, _)| *name == page)
+        .any(|(_, not)| not.iter().any(|n| words.iter().any(|w| w == n)));
+    if not {
+        return Fit::Not;
+    }
+    match sure(panels, said) {
+        Some(known) if known.command == panel.command => Fit::Holds,
+        _ => Fit::MayHold,
+    }
+}
 
 /// Words of GNOME's that say too little by themselves: "make me a video" is
 /// about no setting.
