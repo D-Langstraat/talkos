@@ -1480,10 +1480,11 @@ fn facts(said: &Said) -> Option<Intent> {
         || said.has("slowing")
         || (said.has_phrase("computer slow") && !said.has_phrase("a computer slow"))
         || said.has_phrase("fan so loud");
-    if slow
-        || (said.has_any(&["cpu", "memory", "ram", "processor"])
-            && said.has_any(&["using", "eating", "hogging", "taking"]))
-    {
+    let takes = said.has_any(&["using", "eating", "hogging", "taking"]);
+    if takes && said.has_any(&["memory", "ram"]) {
+        return fact(Fact::Hungry);
+    }
+    if slow || (takes && said.has_any(&["cpu", "processor"])) {
         return fact(Fact::Busy);
     }
     if said.has_any(&["memory", "ram"])
@@ -2980,7 +2981,7 @@ mod tests {
             ("why is my computer so slow", Fact::Busy),
             ("is anything wrong with my system", Fact::Health),
             ("how's my computer doing?", Fact::Health),
-            ("what's using all my memory", Fact::Busy),
+            ("what's using all my memory", Fact::Hungry),
             ("how much ram do i have", Fact::Memory),
             ("what's my ip address", Fact::Network),
             (

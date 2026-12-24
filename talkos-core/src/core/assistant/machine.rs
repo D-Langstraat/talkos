@@ -71,12 +71,19 @@ const PLACES: &[Place] = &[
         words: "graphics gpu video card driver nvidia amd intel screen resolution monitor display \
                 hardware specs",
         command: "lspci -k 2>/dev/null | grep -iA3 -E 'vga|3d|display'; \
-                  grep -H . /sys/class/drm/*/modes 2>/dev/null | sort -u -t: -k1,1 | head -n 4",
+                  grep -H . /sys/class/drm/*/modes 2>/dev/null | sort -u -t: -k1,1 | head -n 4; \
+                  xrandr --current 2>/dev/null | grep '[*]'",
+    },
+    Place {
+        title: "Encryption of the disk",
+        asks: &["is the disk encrypted"],
+        words: "encrypted encryption encrypt luks",
+        command: "lsblk -no TYPE | grep -q crypt && echo 'The disk is encrypted' || echo 'No disk in use here is encrypted'",
     },
     Place {
         title: "Disks",
-        asks: &["what disks are in this computer", "is the disk encrypted", "which filesystem is it using"],
-        words: "disk disks drive drives ssd hdd partition partitions encrypted encryption luks space \
+        asks: &["what disks are in this computer", "which filesystem is it using"],
+        words: "disk disks drive drives ssd hdd partition partitions space \
                 storage mounted filesystem hardware",
         command: "lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS -e 7; df -h --output=target,size,avail,pcent / /home",
     },
@@ -113,13 +120,15 @@ const PLACES: &[Place] = &[
         asks: &["who has an account here", "which groups is my user in", "am I an administrator"],
         words: "user users account accounts who else people person login admin administrator sudo \
                 rights allowed",
-        command: "getent passwd | grep -E '^[^:]+:[^:]*:[1-5][0-9]{3}:' | cut -d: -f1,5; getent group sudo; id -un; id -Gn",
+        command: "id -Gn | grep -qw sudo && echo 'You are an administrator' || echo 'You are not an administrator'; \
+                  getent passwd | grep -E '^[^:]+:[^:]*:[1-5][0-9]{3}:' | cut -d: -f1,5; getent group sudo; id -un; id -Gn",
     },
     Place {
         title: "Logged in lately",
         asks: &["who logged in lately"],
         words: "logged last login who used",
-        command: "last -n 6 2>/dev/null | head -n 6; who",
+        command: "last -n 6 2>/dev/null | head -n 6; who; \
+                  journalctl -q --no-pager -t systemd-logind -g 'New session' -n 6 2>/dev/null",
     },
     Place {
         title: "Network",
@@ -132,7 +141,7 @@ const PLACES: &[Place] = &[
     },
     Place {
         title: "Listening for connections",
-        asks: &["which ports are open", "is ssh running", "which program listens on this port"],
+        asks: &["which ports are open", "is ssh running", "which program listens on this port", "is there a server running"],
         words: "port ports listening open server servers ssh sshd service services exposed",
         command: "ss -tlnH | awk '{print $4}' | sort -u | head -n 20; ss -tlnH | grep -q ':22 ' \
                   && echo 'the ssh server is running' || echo 'no ssh server is running'",
@@ -154,14 +163,14 @@ const PLACES: &[Place] = &[
         title: "Usual programs",
         asks: &["which browser is my default", "what opens my pdf files"],
         words: "default browser mail editor usual opens",
-        command: "xdg-settings get default-web-browser 2>/dev/null; xdg-mime query default text/plain; \
+        command: "echo \"Opens links: $(xdg-settings get default-web-browser 2>/dev/null | grep . || echo 'no browser is set')\"; xdg-mime query default text/plain; \
                   xdg-mime query default application/pdf",
     },
     Place {
         title: "Shell, language and time zone",
         asks: &["which shell do I use", "what time zone is set", "which keyboard layout is this"],
         words: "shell bash zsh language locale time timezone zone clock keyboard layout",
-        command: "echo $SHELL; echo $LANG; cat /etc/timezone 2>/dev/null; readlink /etc/localtime; \
+        command: "echo $SHELL; echo $LANG; cat /etc/timezone 2>/dev/null; readlink /etc/localtime; grep -s XKBLAYOUT /etc/default/keyboard; \
                   gsettings get org.gnome.desktop.input-sources sources 2>/dev/null",
     },
     Place {
@@ -207,6 +216,9 @@ const PLACES: &[Place] = &[
         command: "python3 --version; perl --version | grep -o 'v5[.0-9]*'; git --version; node --version; gcc --version | head -n 1; java --version; rustc --version",
     },
 ];
+
+/// What stands for a place that was looked at and is empty.
+pub(super) const NOTHING: &str = "nothing found";
 
 /// Every way to ask, with the title of the place that knows.
 pub(super) fn ways_to_ask() -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -275,7 +287,7 @@ impl Assistant {
                     .collect();
                 // Nothing there is an answer as well, in the right place.
                 let shown = match shown.as_slice() {
-                    [] if Some(place.title) == first => vec!["nothing found"],
+                    [] if Some(place.title) == first => vec![NOTHING],
                     _ => shown,
                 };
                 (!shown.is_empty()).then(|| {
@@ -316,7 +328,7 @@ mod tests {
             ("which programs start when i log in", "Starts when"),
             ("what did i install last", "Programs installed"),
             ("what's my ip address", "Network"),
-            ("is the disk encrypted", "Disks"),
+            ("is the disk encrypted", "Encryption"),
             ("who else can log in to this computer", "Accounts"),
             ("am i on wifi or cable", "Network"),
         ] {

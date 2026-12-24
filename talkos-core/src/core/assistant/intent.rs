@@ -162,6 +162,8 @@ pub enum Fact {
     FolderSize(String),
     Memory,
     Busy,
+    /// What uses the most memory.
+    Hungry,
     /// "Is anything wrong with my computer?"
     Health,
     Network,

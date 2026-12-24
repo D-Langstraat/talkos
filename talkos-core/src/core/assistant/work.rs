@@ -16,6 +16,7 @@ use super::diagnose;
 use super::engine::{ask_permission, last_lines, Assistant, OnProgress, Pending, Session};
 use super::explain::Evidence;
 use super::gate::Personal;
+use super::machine;
 use super::reply::{Progress, Reply};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::exec::always::{self, Allowed};
@@ -61,7 +62,8 @@ gio trash, never rm.\n\
 const TO_FIND_OUT: &str = "Someone asks something about their own Ubuntu computer. Some of what this \
 computer says about it may have been read already. If the answer is there, set finished to true, leave \
 the command empty, and use \"about\" to answer in one or two plain sentences with the actual name, \
-number or date. If it isn't, find it out with Bash, one command at a time. Only look, change nothing. In \
+number or date, as a friend would say it, without mentioning outputs or commands. If it isn't, find \
+it out with Bash, one command at a time. Only look, change nothing. In \
 \"about\", say in one plain sentence what the command shows. If an output is empty or doesn't show it, \
 look somewhere else. If nothing on this computer can show it, finish, say what you looked at, and how \
 they could find out.\n\
@@ -85,6 +87,104 @@ const LISTS_ITS_COMMANDS: &[&str] = &[
 
 /// To a model that answers without having looked.
 const LOOK_FIRST: &str = "Nothing was looked at yet. Give the command that shows it.";
+
+/// To a model that hands the looking back to the person.
+const LOOK_YOURSELF: &str =
+    "Don't tell them to run something. Give that command here, and it runs.";
+
+/// To a model that names a number nobody printed.
+const NOT_SEEN: &str =
+    "No output shows that name or number. Say only what an output shows, or look \
+again.";
+
+/// "The resolution is 1920x1080", when nothing on this computer said so.
+fn number_from_nowhere(answer: &str, job: &Job) -> bool {
+    let numbers = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_ascii_digit())
+            .filter(|n| n.len() > 1)
+            .map(str::to_string)
+            .collect()
+    };
+    let seen = numbers(&format!(
+        "{} {} {}",
+        job.goal,
+        job.known.join(" "),
+        job.done.join(" ")
+    ));
+    numbers(answer).iter().any(|n| !seen.contains(n))
+}
+
+/// "The output shows that nothing is open" is about what they never saw.
+fn without_the_output(answer: &str) -> String {
+    let openings = [
+        "The output shows that ",
+        "The output indicates that ",
+        "The command shows that ",
+        "The output confirms that ",
+        "The system output confirms ",
+        "The computer shows that ",
+    ];
+    match openings.iter().find_map(|o| answer.strip_prefix(o)) {
+        Some(rest) => {
+            let mut letters = rest.chars();
+            letters.next().map_or(String::new(), |first| {
+                first.to_uppercase().chain(letters).collect()
+            })
+        }
+        None => answer.to_string(),
+    }
+}
+
+/// "Your browser is Chrome", when no output has that name.
+fn name_from_nowhere(answer: &str, job: &Job) -> bool {
+    const KNOWN: &str = "ubuntu linux gnome talkos paco bash wi-fi internet ethernet bluetooth \
+                         january february march april may june july august september october \
+                         november december monday tuesday wednesday thursday friday saturday sunday";
+    let seen = format!(
+        "{} {} {}",
+        job.goal,
+        job.known.join(" "),
+        job.done.join(" ")
+    )
+    .to_lowercase();
+    claims::sentences(answer).iter().any(|sentence| {
+        sentence.split_whitespace().skip(1).any(|word| {
+            let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+            let name = word.chars().next().is_some_and(char::is_uppercase)
+                && word.chars().filter(|c| c.is_lowercase()).count() > 1;
+            let low = word.to_lowercase();
+            let bare = low.trim_end_matches("'s");
+            name && !KNOWN.contains(bare) && !seen.contains(bare)
+        })
+    })
+}
+
+/// Whether anything at all was printed so far.
+fn saw_something(job: &Job) -> bool {
+    job.known.iter().any(|k| !k.ends_with(machine::NOTHING))
+        || job.done.iter().any(|step| step.contains("--- output ---"))
+}
+
+/// "You need to run lsblk", as if they hadn't just asked someone to look.
+fn hands_it_back(answer: &str) -> bool {
+    let low = answer.to_lowercase().replace('\u{2019}', "'");
+    [
+        "need to run",
+        "need to check",
+        "should check",
+        "you can check",
+        "can run",
+        "should run",
+        "try running",
+        "have to run",
+        "could run",
+        "run the command",
+        "by running",
+        "use the command",
+    ]
+    .iter()
+    .any(|way| low.contains(way))
+}
 
 /// Shown of what the usual places said.
 const LINES_KNOWN: usize = 8;
@@ -222,7 +322,7 @@ fn missing_source(script: &lexer::Script, cwd: &Path) -> Option<String> {
 
 /// Not a note for the model about what to do next.
 fn is_for_people(step: &str) -> bool {
-    !step.contains("\nnot run: ") && !step.starts_with(LOOK_FIRST)
+    !step.contains("\nnot run: ") && ![LOOK_FIRST, LOOK_YOURSELF, NOT_SEEN].contains(&step)
 }
 
 /// "I will rename it now" at the end of a job is about nothing.
@@ -304,7 +404,9 @@ impl Assistant {
                 return self.wrap_up(&job, &says, false);
             }
         }
-        while job.done.len() < MAX_STEPS && !runner::stopping() {
+        // Someone who only asks something waits for it.
+        let most = if job.is_question { 4 } else { MAX_STEPS };
+        while job.done.len() < most && !runner::stopping() {
             progress(Progress::Doing("Working out the next step".into()));
             let answer = match self.brain.ask(
                 &self.next_step(session, &job),
@@ -356,11 +458,32 @@ impl Assistant {
                     job.done.push(LOOK_FIRST.into());
                     continue;
                 }
+                if job.is_question
+                    && hands_it_back(&say)
+                    && !std::mem::replace(&mut job.repeated, true)
+                {
+                    job.done.push(LOOK_YOURSELF.into());
+                    continue;
+                }
+                let a_name = job.is_question && name_from_nowhere(&say, &job);
+                if a_name || job.is_question && number_from_nowhere(&say, &job) {
+                    if !std::mem::replace(&mut job.repeated, true) {
+                        job.done.push(NOT_SEEN.into());
+                        continue;
+                    }
+                    let wants_a_name = ["which", "who", "what"]
+                        .iter()
+                        .any(|w| job.goal.to_lowercase().starts_with(w));
+                    if a_name && wants_a_name || !saw_something(&job) {
+                        return self.wrap_up(&job, "I can't see that from here.", false);
+                    }
+                }
                 let mut reply = if job.is_question {
                     let found = (say.is_empty() || only_promises(&say))
                         .then(|| self.what_it_saw(&job))
                         .flatten();
-                    self.wrap_up(&job, found.as_deref().unwrap_or(&say), true)
+                    let say = without_the_output(found.as_deref().unwrap_or(&say));
+                    self.wrap_up(&job, &say, true)
                 } else if !job.changed
                     && (!job.tried.is_empty()
                         || only_promises(&say)
@@ -396,6 +519,8 @@ impl Assistant {
                     &command,
                     "They didn't ask about a program. That is an ordinary word here.",
                 );
+                // Only said to the model.
+                job.turned_down = None;
                 continue;
             }
             if let Some(reason) = self.wont_work(session, &command) {
@@ -907,6 +1032,28 @@ pub(super) fn looks_up_a_word(command: &str, said: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_comes_from_what_was_seen() {
+        let mut job = Job::question("which browser opens links");
+        job.known
+            .push("Opens links: no browser is set, 2026-12-23".into());
+        for made_up in ["The browser is Chrome.", "It opens at 1920x1080."] {
+            assert!(
+                name_from_nowhere(made_up, &job) || number_from_nowhere(made_up, &job),
+                "{made_up}"
+            );
+        }
+        for seen in [
+            "No browser is set on this Ubuntu.",
+            "Since December 23, none is set.",
+        ] {
+            assert!(
+                !name_from_nowhere(seen, &job) && !number_from_nowhere(seen, &job),
+                "{seen}"
+            );
+        }
+    }
 
     #[test]
     fn an_everyday_word_is_no_program_to_look_up() {

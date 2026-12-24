@@ -444,6 +444,10 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
                     || matches!(*t, "status" | "show" | "statistics" | "query")
                     || t.starts_with("list-")
             }) => {}
+        "xrandr"
+            if texts
+                .iter()
+                .all(|t| matches!(*t, "--current" | "--query" | "-q")) => {}
         "nmcli"
             if !texts.iter().any(|t| {
                 matches!(

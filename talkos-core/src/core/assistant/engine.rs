@@ -3171,8 +3171,11 @@ impl Assistant {
                     _ => Reply::sorry("I couldn't read the memory use."),
                 }
             }
-            Fact::Busy => {
-                let out = self.run_quietly("ps -eo comm:24,%cpu,%mem --sort=-%cpu | head -7");
+            Fact::Busy | Fact::Hungry => {
+                let hungry = *fact == Fact::Hungry;
+                let by = if hungry { "%mem" } else { "%cpu" };
+                let out =
+                    self.run_quietly(&format!("ps -eo comm:24,%cpu,%mem --sort=-{by} | head -7"));
                 let top = out
                     .stdout
                     .lines()
@@ -3183,8 +3186,12 @@ impl Assistant {
                 if top.is_empty() {
                     Reply::sorry("I couldn't see what's running.")
                 } else {
-                    Reply::say(format!("{top} is working the hardest right now."))
-                        .details(out.stdout)
+                    let most = if hungry {
+                        "using the most memory"
+                    } else {
+                        "working the hardest"
+                    };
+                    Reply::say(format!("{top} is {most} right now.")).details(out.stdout)
                 }
             }
             Fact::Network => {

@@ -193,6 +193,41 @@ fn theirs(word: &str, request: &str, said: &str) -> Option<String> {
     (said_so && !words.is_empty()).then(|| words.join(" "))
 }
 
+/// "What is swap", "how does a firewall work": about such things, not about
+/// the one here.
+fn asks_in_general(text: &str) -> bool {
+    let low = text.trim().to_lowercase().replace('\u{2019}', "'");
+    let here = ["this", "my", "here", "the", "i", "our"];
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .collect();
+    let no_one_here = !words.iter().any(|w| here.contains(w));
+    let begins = |starts: &[&str]| starts.iter().any(|s| low.starts_with(s));
+    begins(&[
+        "what does ",
+        "what do ",
+        "how do ",
+        "how does ",
+        "why ",
+        "explain ",
+        "who invented ",
+        "what is a ",
+        "what is an ",
+        "what's a ",
+        "what's an ",
+        "whats a ",
+        "whats an ",
+        "what are ",
+    ]) || (no_one_here && begins(&["what is ", "what's ", "whats "]))
+}
+
+fn starts_a_question(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    let first = first.to_lowercase().replace('\u{2019}', "'");
+    let wh = ["what", "when", "where", "how"];
+    asks_how_it_is(text) || wh.contains(&first.trim_end_matches("'s"))
+}
+
 fn plain_words(text: &str) -> Vec<String> {
     crate::core::files::media::plain(text)
 }
@@ -233,7 +268,9 @@ impl Assistant {
             .filter_map(|(ask, title)| Some((likeness(&own, self.meanings.0.get(ask)?), title)))
             .max_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((near, title)) = place {
-            if near >= ABOUT_HERE && near > closest {
+            let clearly = near >= ABOUT_HERE - 0.1 && near >= closest + 0.1;
+            let about_here = near >= ABOUT_HERE || (clearly && starts_a_question(text));
+            if about_here && near > closest && !asks_in_general(text) {
                 return Some(Near::Look(title));
             }
         }
@@ -279,6 +316,14 @@ impl Assistant {
         let choice = json_in(&answer.text);
         let number = usize::try_from(choice["number"].as_u64()?).ok()?;
         let request = shown.get(number.checked_sub(1)?)?;
+        // The model only saw what can be done. For a question, something to
+        // look up may be closer than what it picked.
+        let picked = order.iter().find(|(_, i)| &all[*i].1 == *request);
+        if let (Some((near, title)), Some((far, _))) = (place, picked) {
+            if near > *far && starts_a_question(text) && !asks_in_general(text) {
+                return Some(Near::Look(title));
+            }
+        }
         let request = request.to_string();
         let (whole, guessed) = self.in_their_words(&request, text)?;
         Some(match number {
@@ -402,6 +447,27 @@ mod tests {
         let all = REQUESTS.iter().map(|request| without_braces(request));
         let unknown: Vec<String> = all.filter(|request| !is_built_in(request)).collect();
         assert!(unknown.is_empty(), "{unknown:?}");
+    }
+
+    #[test]
+    fn what_a_thing_is_isnt_about_the_one_here() {
+        for general in [
+            "what is swap",
+            "how does a firewall work",
+            "what's a kernel",
+            "why do computers crash",
+        ] {
+            assert!(asks_in_general(general), "{general}");
+        }
+        for here in [
+            "is there any swap",
+            "what is my ip",
+            "what's the hostname",
+            "which kernel is this",
+            "how hot is it",
+        ] {
+            assert!(!asks_in_general(here), "{here}");
+        }
     }
 
     #[test]
