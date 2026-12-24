@@ -599,8 +599,11 @@ export default class TalkosDesktop extends Extension {
         global.display.connectObject('window-created', (_, window) => {
             const actor = window.get_compositor_private();
             actor?.connectObject('first-frame', () => {
-                if (isOurs(window))
-                    this._applyPlace(window);
+                if (!isOurs(window))
+                    return;
+                // A new window has no answer to show yet.
+                this._open = false;
+                this._applyPlace(window);
             }, this);
         }, this);
         global.display.connectObject('grab-op-end', (_, window) => {

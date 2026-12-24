@@ -503,7 +503,7 @@ impl App {
             }
             Message::Placed(side) => {
                 self.side = side;
-                Task::none()
+                self.room_for_the_menu()
             }
             Message::Answer(words) => self.answer(words),
             Message::Drag => window::latest().and_then(window::drag),
@@ -512,7 +512,7 @@ impl App {
             }
             Message::Resized(size) => {
                 self.size.0 = Some(size);
-                Task::none()
+                self.room_for_the_menu()
             }
             // It belongs to the command that waits, and to nothing else.
             Message::Typed(typed) if self.question.is_some() || self.after_a_secret => {
@@ -1042,6 +1042,14 @@ impl App {
         }
         self.opened = true;
         in_background(|_| place("open"))
+    }
+
+    /// The menu can be there before it is known that the window is a line.
+    fn room_for_the_menu(&mut self) -> Task<Message> {
+        match self.settings.is_some() {
+            true => self.open_for_an_answer(),
+            false => Task::none(),
+        }
     }
 
     fn slim_again(&mut self) -> Task<Message> {
