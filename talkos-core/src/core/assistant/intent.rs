@@ -11,7 +11,7 @@ use crate::core::desktop::preferences::{self, Ask};
 use crate::core::desktop::{Level, PowerAction, SystemAction};
 use crate::core::exec::consent::Asking;
 use crate::core::files::find::Kind;
-use crate::core::settings::{AiMode, Showing};
+use crate::core::settings::{AiMode, Showing, Typos};
 use crate::core::undo::PutBack;
 
 /// A request in a form the assistant can act on.
@@ -85,6 +85,8 @@ pub enum Intent {
     WatchTerminal(bool),
     /// How often to ask before a change.
     Ask(Asking),
+    /// What to do with a slip in a command that they type.
+    Typos(Typos),
     /// When to show the commands that ran.
     ShowCommands(Showing),
     /// "What settings can you change?"

@@ -32,6 +32,9 @@ pub struct Reply {
     /// Where the answer comes from, such as a file and lines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<String>,
+    /// The command that ran, when that isn't quite what was typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<Choice>,
     /// Chats to open or delete, in a list.
@@ -51,6 +54,9 @@ pub struct Reply {
     /// The assistant waits for a yes or no.
     #[serde(default)]
     pub asks: bool,
+    /// What it asks about can't be undone, so no answer stands out.
+    #[serde(default)]
+    pub careful: bool,
     /// It understood the request and found nothing, so it may have
     /// misunderstood. Someone else may have a better idea.
     #[serde(skip)]

@@ -365,7 +365,7 @@ pub fn understand(text: &str) -> Option<Everyday> {
         "i can't print",
     ]) {
         return Some(Everyday::Offer(
-            "Printers. Let's see whether Ubuntu knows about yours, and what's stuck.",
+            "Printers. Let's see whether this computer knows yours, and what's stuck.",
             &[
                 ("What's waiting to print", "$ lpstat -t"),
                 ("Printer settings", "open printers settings"),
@@ -2325,7 +2325,7 @@ impl Assistant {
             .map(|(name, _)| name)
             .collect();
         match names.len() {
-            0 => Reply::say("Nothing new since Ubuntu last looked, which it does every day."),
+            0 => Reply::say("Nothing new. This computer looks for updates every day."),
             n => {
                 let updates = if n == 1 { "update is" } else { "updates are" };
                 Reply::say(format!("{n} {updates} ready."))

@@ -1473,7 +1473,7 @@ fn say(setting: &Setting, value: &str) -> String {
         ("scroll direction", _) => "Scrolling goes the other way now.".into(),
         ("screen timeout", "never") => "The screen stays on now.".into(),
         ("screen timeout", time) => {
-            format!("The screen turns off after {time} now, and Ubuntu locks it then.")
+            format!("The screen turns off after {time} now, and locks then.")
         }
         ("clock", _) if value.starts_with("24") => "The clock counts to 24 now.".into(),
         ("clock", _) => "The clock counts to 12 now.".into(),

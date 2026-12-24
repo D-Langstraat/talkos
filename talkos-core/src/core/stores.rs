@@ -221,11 +221,12 @@ pub fn scrub_records(wording: &str) -> std::io::Result<()> {
     if wording.trim().is_empty() {
         return Ok(());
     }
-    let timeline = Journal::default();
-    timeline
+    // A broken database is no reason to leave it in the logs.
+    let logs = drop_lines(&|line| line.contains(&wording));
+    Journal::default()
         .scrub(std::slice::from_ref(&wording), &[])
         .map_err(std::io::Error::other)?;
-    drop_lines(&|line| line.contains(&wording))
+    logs
 }
 
 /// Remove everything from the records that was said in a chat.

@@ -191,7 +191,7 @@ const KNOWN: &[Known] = &[
     ("sudo", "runs what follows as administrator", &[]),
     (
         "apt",
-        "manages Ubuntu's packages",
+        "installs, updates and removes programs",
         &[
             ("install", "installing"),
             ("remove", "uninstalling"),
@@ -203,7 +203,7 @@ const KNOWN: &[Known] = &[
     ),
     (
         "apt-get",
-        "manages Ubuntu's packages",
+        "installs, updates and removes programs",
         &[
             ("install", "installing"),
             ("remove", "uninstalling"),

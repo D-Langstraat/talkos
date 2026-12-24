@@ -21,6 +21,7 @@ use super::about::{self, About};
 use super::again::{self, Acted};
 use super::around;
 use super::asks;
+use super::bash_or_talk::{self, Read};
 use super::brain::{Brain, NoAnswer, Question, Source, StillDown, Task, Trouble};
 use super::browser;
 use super::chats;
@@ -38,6 +39,7 @@ use super::icons;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::launch;
 use super::learned::{Care, KeptAs, Learned, Lesson};
+use super::logs;
 use super::look;
 use super::make::{self, Making, NewPaper, Tree};
 use super::meant::{self, Before};
@@ -50,14 +52,16 @@ use super::place;
 use super::playing;
 use super::private_chat::{self, Later};
 use super::recipes;
+use super::removing;
 use super::reply::{Choice, Progress, Reply};
-use super::said_at::Said;
+use super::said_at::{self, Said};
 use super::schedule::{self, Schedules};
 use super::sense;
 use super::set_now;
 use super::settings;
 use super::setups::{self, Item, Setups, Thing, Wish};
 use super::slips;
+use super::speaking_up::{self, Topic};
 use super::speech::{self, Speaker};
 use super::teach;
 use super::temper;
@@ -76,18 +80,20 @@ use crate::core::desktop::preferences::{self, Ask, To};
 use crate::core::desktop::spoken_key;
 use crate::core::desktop::{detached, Desktop, Level, PowerAction, SystemAction};
 use crate::core::exec::always::{self, Allowed, Always};
-use crate::core::exec::consent::{must_ask, Agreed, Asking};
+use crate::core::exec::consent::{must_ask, Agreed, Asking, Author};
 use crate::core::exec::journal::{self, Journal, Record};
-use crate::core::exec::mistakes::known_mistake;
+use crate::core::exec::mistakes::{better_form, known_mistake};
 
 use crate::core::exec::how_far::how_far;
 use crate::core::exec::packages::{without_noise, Updated};
 use crate::core::exec::plan::{quote, Plan, PlanResult};
 use crate::core::exec::preflight::{self, Problem, World};
 use crate::core::exec::runner;
-use crate::core::exec::runner::Runner;
+use crate::core::exec::runner::{Outcome, Runner};
 use crate::core::exec::safety::{self, Risk};
 use crate::core::exec::situation::Situation;
+use crate::core::exec::syntax;
+use crate::core::exec::whole_screen;
 use crate::core::files::find::{self, Hit, Kind, Query};
 use crate::core::files::index::FileIndex;
 use crate::core::keys::{self, Secret};
@@ -96,7 +102,7 @@ use crate::core::paths;
 use crate::core::prompt_builder::PromptBuilder;
 use crate::core::semantic_search::meaning::Embedder;
 use crate::core::semantic_search::{chat_indexer, SemanticSearchService};
-use crate::core::settings::{AiMode, CloudSettings, Keep, Settings, Showing, VoiceSettings};
+use crate::core::settings::{AiMode, CloudSettings, Keep, Settings, Showing, Typos, VoiceSettings};
 use crate::core::stores::{self, Part};
 use crate::core::text::shorten;
 use crate::core::undo::{Change, Hand, Place, PutBack, Set, UndoLog};
@@ -160,6 +166,14 @@ pub struct Parts {
 pub struct Session {
     /// Where commands run.
     pub cwd: Option<PathBuf>,
+    /// Where a new chat starts.
+    pub start: Option<PathBuf>,
+    /// A command that has a better form, which was offered.
+    as_typed: Option<String>,
+    /// A slip was put right for this command already. One try is enough.
+    put_right: bool,
+    /// The same for a name that wasn't in the folder.
+    pub(super) looked_for: bool,
     pub(super) pending: Option<Pending>,
     /// What picking a number means.
     pub(super) choices: Vec<Choice>,
@@ -176,6 +190,7 @@ pub struct Session {
 impl Session {
     pub fn in_folder(cwd: Option<PathBuf>) -> Self {
         Self {
+            start: cwd.clone(),
             cwd,
             ..Self::default()
         }
@@ -185,6 +200,8 @@ impl Session {
 /// Something that waits for a yes.
 pub(super) enum Pending {
     Plan(Plan),
+    /// An `rm`, and the same with the trash instead.
+    Remove(Plan, Plan),
     GetModel(super::get_model::Needs),
     Power(PowerAction),
     /// "Can I see your terminal?"
@@ -264,7 +281,7 @@ pub(super) struct Turn {
 }
 
 /// How TalkOS is set right now, for whatever shows it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Status {
     pub mode: AiMode,
     /// Paco says his answers out loud.
@@ -283,14 +300,23 @@ pub struct Status {
     /// The clock of this desktop goes to 24.
     #[serde(default)]
     pub counts_to_24: bool,
+    /// Where commands run, when that isn't the home folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 pub struct Assistant {
     /// The newest answer and what it showed, for "copy that".
     pub(super) last_answer: Option<(String, Option<String>)>,
+    /// What I brought up by myself in the last thing I said.
+    pub(super) brought_up: RefCell<Option<Topic>>,
+    /// What was said about a log, so that "is that bad?" is still about it.
+    verdict: Option<String>,
     pub(super) counts_to_24: bool,
     /// This request is part of the chat, and not only about the window.
     pub(super) kept_request: bool,
+    /// It was picked in the menu.
+    pub(super) by_menu: bool,
     pub(super) speaker: Speaker,
     /// This answer was said out loud on the way.
     pub(super) spoke_already: bool,
@@ -388,8 +414,11 @@ impl Assistant {
             learned,
             speaker: Speaker::default(),
             last_answer: None,
+            brought_up: RefCell::default(),
+            verdict: None,
             counts_to_24: false,
             kept_request: true,
+            by_menu: false,
             spoke_already: false,
             ran: RefCell::default(),
             seen: VecDeque::new(),
@@ -465,6 +494,16 @@ impl Assistant {
             conversation: self.conversation,
             newest_at_bottom: self.settings.window.newest_at_bottom,
             counts_to_24: self.counts_to_24,
+            folder: None,
+        }
+    }
+
+    /// The same for one window, which can be in a folder of its own.
+    pub fn status_in(&self, session: &Session) -> Status {
+        let folder = self.cwd(session);
+        Status {
+            folder: (folder != self.parts.home).then(|| paths::friendly(&folder)),
+            ..self.status()
         }
     }
 
@@ -521,18 +560,24 @@ impl Assistant {
             let key = spoken_key(&self.settings.desktop.hotkey);
             return format!(
                 "I'm Paco. Say what you want in plain words, and I'll do it. The Windows key opens \
-                 me any time, and so does {key}. What should I call you?"
+                 me any time, and so does {key}. The time on top opens all settings. What should I \
+                 call you?"
             );
         }
         let name = self.learned.name();
         let hey = name.map_or(String::new(), |name| format!("Hey {name}. "));
         // Once is enough: it may be how someone wants it.
-        if self.add_ons_are_off() && !self.told_about_add_ons.replace(true) {
+        let add_ons = Topic::all(speaking_up::Kind::AddOns);
+        if self.add_ons_are_off()
+            && self.may_bring_up(&add_ons, true)
+            && !self.told_about_add_ons.replace(true)
+        {
+            self.brought_up.replace(Some(add_ons));
             self.parts
                 .journal
-                .note("Ubuntu switched all add-ons off, the TalkOS one too");
+                .note("The desktop switched all add-ons off, the TalkOS one too");
             return format!(
-                "{hey}Ubuntu switched all add-ons off after a crash, so the Windows key doesn't \
+                "{hey}The desktop crashed and switched all add-ons off, so the Windows key doesn't \
                  open me. Say \"fix the windows key\" and it does again."
             );
         }
@@ -546,11 +591,8 @@ impl Assistant {
         if let Some(news) = self.learned.coming_up(now.date_naive()) {
             return format!("{hey}{news}");
         }
-        if let Some(record) = self.unfinished_business(now.timestamp_millis()) {
-            return format!(
-                "{hey}\"{}\" still isn't fixed. Want to look at it?",
-                shorten(&record.command, 32)
-            );
+        if let Some(unfinished) = self.something_unfinished() {
+            return format!("{hey}{unfinished}");
         }
         let temper = self.parts.memory.load_character_settings();
         if temper.is_ok_and(|temper| temper::is_plain(&temper)) {
@@ -701,17 +743,6 @@ impl Assistant {
             .to_vec()
     }
 
-    /// The last command, if it failed in the last day and a while ago: right
-    /// after a failure the user knows.
-    fn unfinished_business(&self, now_ms: i64) -> Option<Record> {
-        const MINUTE: i64 = 60_000;
-        let record = self.parts.journal.last().filter(Record::failed)?;
-        let age = now_ms - record.time_utc_ms;
-        (30 * MINUTE..24 * 60 * MINUTE)
-            .contains(&age)
-            .then_some(record)
-    }
-
     /// Answer what someone said.
     pub fn handle(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
         let started = Instant::now();
@@ -743,7 +774,8 @@ impl Assistant {
         // What is only about the window or the list of chats isn't talk.
         let about_a_chat = matches!(session.pending, Some(Pending::DeleteChats(_)))
             && (confirmation(text).is_some() || pick(text, &session.choices).is_some());
-        self.kept_request = !about_a_chat && !is_housekeeping(text);
+        let is_bash = bash_or_talk::read_here(text) != Read::Talk;
+        self.kept_request = !about_a_chat && !self.by_menu && (is_bash || !is_housekeeping(text));
         if self.kept_request {
             self.remember("user", text, false);
         }
@@ -763,7 +795,11 @@ impl Assistant {
         self.hunch = None;
         self.cut_off = None;
         self.brain.answered = None;
+        let chat = self.conversation;
         let reply = self.answer(session, text, progress);
+        if self.conversation != chat {
+            session.cwd = session.start.clone();
+        }
         let reply = self.offer_the_hunch(text, reply);
         let mut reply = self.offer_the_model(session, text, reply);
         if let Some((said, meant)) = accepted.filter(|_| reply.ok && !reply.missed) {
@@ -923,6 +959,38 @@ impl Assistant {
     ) -> Reply {
         let answers_a_question = session.pending.is_some();
         let later = std::mem::take(&mut session.later);
+        session.put_right = false;
+        session.looked_for = false;
+        // Before anything looks at the words.
+        match bash_or_talk::read_here(text) {
+            Read::Bash { script, certain } if certain || !answers_a_question => {
+                session.pending = None;
+                return self.bash(session, &script, progress);
+            }
+            Read::Without { script, program } if !answers_a_question => {
+                return self.no_such_program(session, &script, &program);
+            }
+            Read::Talk
+                if !answers_a_question
+                    && confirmation(text).is_none()
+                    && bash_or_talk::is_one_word(text) =>
+            {
+                let program = bash_or_talk::runs_alone(text);
+                if program && !self.knows(text) && !self.is_an_app(text) {
+                    return self.bash(session, text, progress);
+                }
+            }
+            Read::Talk if !answers_a_question && text.lines().count() > 1 => {
+                if let Some(reply) = self.about_a_pasted_log(session, text) {
+                    return reply;
+                }
+            }
+            Read::About { ask, script } => {
+                session.pending = None;
+                return self.about_a_script(session, &ask, &script, progress);
+            }
+            _ => {}
+        }
         if !answers_a_question && pick(text, &session.choices).is_none() {
             // Slips of the finger go first, so everything below reads what
             // was meant.
@@ -943,6 +1011,10 @@ impl Assistant {
         }
         if !reply.missed || answers_a_question || runner::stopping() {
             return reply;
+        }
+        // The name of a program that could be here, and no word at all.
+        if bash_or_talk::is_one_word(text) && bash_or_talk::could_be_had(text) {
+            return self.no_such_program(session, text, text);
         }
         if let Some(reply) = self.as_other_words(session, text, progress) {
             return reply;
@@ -971,6 +1043,10 @@ impl Assistant {
         } else {
             reply
         }
+    }
+
+    fn is_an_app(&self, name: &str) -> bool {
+        matches!(apps::find(&(self.parts.apps)(), name), Found::One(_))
     }
 
     /// "Where do I find the main valve?" in the middle of a talk about a tap is
@@ -1105,6 +1181,27 @@ impl Assistant {
                         return self.see_the_terminal(see);
                     }
                 }
+                // A bare yes to "the trash, or for good?" is the one that can
+                // be taken back.
+                _ if matches!(pending, Pending::Remove(..)) => {
+                    let picked = pick(text, &session.choices);
+                    let said = picked.as_deref().unwrap_or(text).to_lowercase();
+                    let has = |any: &[&str]| any.iter().any(|w| said.contains(w));
+                    let short = said.split_whitespace().count() <= 8;
+                    if let Pending::Remove(removes, trashes) = pending {
+                        if short && has(&["for good", "forever", "permanent"]) {
+                            return self.run_plan(session, &removes, progress);
+                        }
+                        if short && has(&["trash", "bin"])
+                            || matches!(confirmation(text), Some(a) if a != Confirmation::No)
+                        {
+                            return self.run_plan(session, &trashes, progress);
+                        }
+                    }
+                    if confirmation(text) == Some(Confirmation::No) {
+                        return Reply::say("Okay. Nothing is deleted.");
+                    }
+                }
                 Some(answer) => return self.settle(session, pending, answer, progress),
                 // While the box is open, someone may ask where keys come from.
                 None if matches!(pending, Pending::Key(_)) => {
@@ -1170,6 +1267,15 @@ impl Assistant {
                 self.following = false;
                 return reply;
             }
+        }
+        if let Some(how) = speaking_up::how_much(text) {
+            return self.set_brings_up(how);
+        }
+        if let Some(reply) = self.about_what_came_up(session, text, progress) {
+            return reply;
+        }
+        if self.asks_about_what_is_shown(text) {
+            return self.explain(session, What::Last, progress);
         }
         if let Some(name) = self.first_name(text).filter(|_| self.first_words) {
             let reply = self.learn(session, Lesson::CallMe(name));
@@ -1287,6 +1393,10 @@ impl Assistant {
         }
         // Another way to say something I know, or a small thing of its own.
         let reworded = everyday::reword(text);
+        let away = self.cwd(session) != self.parts.home;
+        if away && reworded.as_deref() == Some("open home") {
+            return self.bash(session, "cd ~", progress);
+        }
         let text = reworded.as_deref().unwrap_or(text);
         if let Some(ask) = everyday::understand(text) {
             return self.everyday(session, ask, progress);
@@ -1487,6 +1597,7 @@ impl Assistant {
                 | Intent::Voice(_)
                 | Intent::SetMode(_)
                 | Intent::Ask(_)
+                | Intent::Typos(_)
                 | Intent::ShowCommands(_)
                 | Intent::WhichSettings
                 | Intent::Calculate(_)
@@ -1583,6 +1694,7 @@ impl Assistant {
                 },
             ),
             Intent::Ask(how) => self.set_asking(how),
+            Intent::Typos(how) => self.set_typos(how),
             Intent::ShowCommands(how) => self.set_showing(how),
             Intent::WhatYouRan => self.what_i_ran(),
             Intent::WhichSettings => which_settings(),
@@ -1668,6 +1780,7 @@ impl Assistant {
                 }
                 reply
             }
+            Pending::Remove(_, trashes) => self.run_plan(session, &trashes, progress),
             Pending::LookThere(places, play) => {
                 self.look_there_and_play(session, &places, *play, progress)
             }
@@ -1766,6 +1879,125 @@ impl Assistant {
         }
     }
 
+    /// What was typed or pasted as Bash. None of its words mean anything to
+    /// me: Bash reads it, and it runs as it stands.
+    fn bash(&mut self, session: &mut Session, script: &str, progress: OnProgress) -> Reply {
+        let as_text = whole_screen::as_text(script);
+        let script = as_text.as_deref().unwrap_or(script);
+        let Some(wrong) = syntax::check(script) else {
+            if let Some(reply) = self.on_a_whole_screen(session, script, progress) {
+                return reply;
+            }
+            return self.propose_command(session, script, progress);
+        };
+        let nothing_ran = Reply::sorry(format!("{} Nothing has run.", wrong.meaning));
+        let Some(repaired) = wrong.repaired else {
+            return nothing_ran;
+        };
+        let mut plan = Plan::new("Run it like this", vec![repaired.clone()]);
+        plan.typed = true;
+        if plan.assess().is_forbidden() {
+            return nothing_ran;
+        }
+        let reply = ask_permission(format!("{} Did you mean this?", wrong.meaning), &plan);
+        session.pending = Some(Pending::Plan(plan));
+        Reply {
+            ok: false,
+            ..reply.details(repaired)
+        }
+    }
+
+    /// `htop` can't be drawn in the box for answers. Where a program has its
+    /// answer as text too, that comes first.
+    fn on_a_whole_screen(
+        &mut self,
+        session: &mut Session,
+        command: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        let needs = whole_screen::needed(command, &diagnose::program_file)?;
+        if safety::assess(command).is_forbidden() {
+            return None;
+        }
+        let live = session.as_typed.take().is_some_and(|c| c == command);
+        if let Some(once) = needs.once.filter(|_| !live) {
+            let mut plan = Plan::new("Look at what runs", vec![once]);
+            plan.instead_of = Some(command.to_string());
+            let mut reply = self.run_plan(session, &plan, progress);
+            if reply.ok {
+                session.as_typed = Some(command.to_string());
+                reply.text = "This is how it is right now.".into();
+                return Some(reply.choice("Watch it live", format!("$ {command}")));
+            }
+        }
+        let folder = self.cwd(session);
+        Some(self.launch_in_a_terminal(&needs.program, command, &folder))
+    }
+
+    /// A command with a slip of the finger that was put right. One that only
+    /// looks runs at once; what changes something asks, as far as they want.
+    /// The safety check decides which it is, on the command as it would run.
+    fn put_right(
+        &mut self,
+        session: &mut Session,
+        typed: &str,
+        found: &Diagnosis,
+    ) -> Option<Reply> {
+        if !found.is_a_slip || std::mem::replace(&mut session.put_right, true) {
+            return None;
+        }
+        let [command] = found.fix.as_ref()?.commands.as_slice() else {
+            return None;
+        };
+        let rating = safety::assess(command);
+        let looks = rating.risk == Risk::ReadOnly && !rating.unsure && !rating.sudo;
+        let agreed = self
+            .parts
+            .always
+            .covers(std::slice::from_ref(command), Author::User);
+        let runs = !rating.is_forbidden()
+            && match self.settings.commands.typos {
+                Typos::Ask => agreed,
+                Typos::Looks => looks || agreed,
+                Typos::Always => agreed || !rating.is_destructive() && !rating.unsure,
+            };
+        if !runs {
+            return None;
+        }
+        let mut plan = Plan::new("Run this command", vec![command.clone()]);
+        plan.typed = true;
+        plan.instead_of = Some(typed.to_string());
+        let (mut plan, _) = self.fit(session, plan).ok()?;
+        plan.typed = true;
+        let mut reply = self.run_plan(session, &plan, &mut |_| {});
+        reply.ran = Some(command.clone());
+        Some(reply)
+    }
+
+    /// "What does this do?" with a script under it. Only "run this" runs it.
+    fn about_a_script(
+        &mut self,
+        session: &mut Session,
+        ask: &str,
+        script: &str,
+        progress: OnProgress,
+    ) -> Reply {
+        let low = ask.to_lowercase();
+        let has = |any: &[&str]| {
+            low.split(|c: char| !c.is_alphanumeric())
+                .any(|w| any.contains(&w))
+        };
+        let runs = has(&["run", "execute", "try", "do"]);
+        let asks = ask.contains('?') || has(&["what", "why", "how", "explain", "does", "not"]);
+        if runs && !asks {
+            return self.bash(session, script, progress);
+        }
+        let evidence = vec![Evidence::new("the script that was pasted", script)];
+        let question = format!("{ask} (This is about the script. Don't run it.)");
+        self.explain_evidence(session, &question, evidence, progress)
+            .choice("Run it", format!("$ {script}"))
+    }
+
     /// A command the user typed. A mistake they may not see is said first.
     fn propose_command(
         &mut self,
@@ -1773,8 +2005,22 @@ impl Assistant {
         command: &str,
         progress: OnProgress,
     ) -> Reply {
+        if let Some(reply) = self.look_before_a_change(session, command) {
+            return reply;
+        }
         let mut plan = Plan::new("Run this command", vec![command.to_string()]);
         plan.typed = true;
+        // Said a second time, or picked: as it was typed.
+        let again = session.as_typed.take().is_some_and(|c| c == command);
+        if let Some((why, better)) = better_form(command).filter(|_| !again) {
+            session.as_typed = Some(command.to_string());
+            return Reply {
+                asks: true,
+                ..Reply::say(format!("{why} Which one do you want?"))
+            }
+            .choice(&better, format!("$ {better}"))
+            .choice("As I typed it", format!("$ {command}"));
+        }
         if let Some(mistake) = known_mistake(command) {
             plan.summary = format!("{mistake} Run it anyway");
             plan.show_first = true;
@@ -1824,6 +2070,11 @@ impl Assistant {
             reply.text.insert_str(0, &notes);
             return reply;
         }
+        if rating.is_destructive() && plan.typed {
+            if let Some(reply) = self.trash_or_for_good(session, &plan) {
+                return reply;
+            }
+        }
         let mut text = notes;
         text.push_str(&format!("{}?", plan.summary.trim_end_matches('.')));
         if rating.sudo {
@@ -1834,10 +2085,16 @@ impl Assistant {
             let why = rating.reasons.first().map_or("it deletes things", |r| r);
             text.push_str(&format!(" Careful: {why}."));
         }
+        if plan.typed && rating.risk >= Risk::Modify {
+            if let Some(what) = removing::in_full(&plan.commands, &self.cwd(session)) {
+                text.push_str(&format!(" This is about {what}."));
+            }
+        }
         if plan.undo.is_none() {
             text.push_str(" I can't undo this one.");
         }
-        let reply = ask_permission(text, &plan);
+        let mut reply = ask_permission(text, &plan);
+        reply.careful = rating.is_destructive();
         let preview = plan.commands.join("\n");
         session.pending = Some(Pending::Plan(plan));
         reply.details(preview)
@@ -1870,6 +2127,13 @@ impl Assistant {
             }
         }
         Ok((plan, notes))
+    }
+
+    /// A command that only went to another folder.
+    fn moved_to(&self, session: &Session, plan: &Plan) -> bool {
+        let last = plan.commands.last().map(|c| c.trim());
+        let goes = last.is_some_and(|c| c == "cd" || c.starts_with("cd ") || c.contains("&& cd "));
+        goes && session.cwd.is_some()
     }
 
     /// "Yes, and don't ask again" is written down once it was worth a yes.
@@ -1906,12 +2170,19 @@ impl Assistant {
         }
     }
 
-    fn run_plan(&mut self, session: &mut Session, plan: &Plan, progress: OnProgress) -> Reply {
+    pub(super) fn run_plan(
+        &mut self,
+        session: &mut Session,
+        plan: &Plan,
+        progress: OnProgress,
+    ) -> Reply {
         progress(Progress::Doing(plan.summary.clone()));
         let mut cwd = self.cwd(session);
         self.ran.borrow_mut().extend(plan.commands.iter().cloned());
         let result = self.run_noted(plan, &mut cwd);
         session.cwd = Some(cwd);
+        // What it printed is what "that" means now, and no older list.
+        session.results.clear();
         let mut reply = self.report(session, plan, &result);
         // Part of it may have happened. The way back skips what didn't.
         if let (Some(undo), false) = (&plan.undo, result.success()) {
@@ -1956,6 +2227,12 @@ impl Assistant {
             let changed = plan.assess().needs_confirmation();
             let text = match (changed, output.is_empty()) {
                 (true, _) => voice::done(),
+                (false, true) if self.moved_to(session, plan) => {
+                    return Reply::say(format!(
+                        "You're in {} now.",
+                        paths::friendly(&self.cwd(session))
+                    ))
+                }
                 (false, true) => voice::nothing_to_say(),
                 (false, false) => voice::here_it_is(),
             };
@@ -1977,7 +2254,26 @@ impl Assistant {
             }
         }
         let mut reply = match self.diagnose(&record) {
-            Some(found) => self.offer_fix(session, found),
+            _ if whole_screen::wanted_one(&format!("{}{}", outcome.stdout, outcome.stderr)) => {
+                session.as_typed = Some(command.clone());
+                let folder = self.cwd(session);
+                return self.launch_in_a_terminal("That program", command, &folder);
+            }
+            _ if plan.typed => match self.find_it_and_go_on(session, &record) {
+                Some(reply) => return reply,
+                None => match self.diagnose(&record) {
+                    Some(found) => match self.put_right(session, command, &found) {
+                        Some(reply) => return reply,
+                        None => self.offer_fix(session, found),
+                    },
+                    None => Reply::sorry(diagnose::plain_facts_of(&record, part))
+                        .choice("Explain it", "what went wrong"),
+                },
+            },
+            Some(found) => match self.put_right(session, command, &found) {
+                Some(reply) => return reply,
+                None => self.offer_fix(session, found),
+            },
             None => Reply::sorry(diagnose::plain_facts_of(&record, part))
                 .choice("Explain it", "what went wrong"),
         };
@@ -2004,13 +2300,35 @@ impl Assistant {
 
     // -- explaining -------------------------------------------------------
 
-    fn diagnose(&self, record: &Record) -> Option<Diagnosis> {
+    pub(super) fn diagnose(&self, record: &Record) -> Option<Diagnosis> {
         diagnose::diagnose(
             record,
             &diagnose::programs(),
             &(self.parts.situation)(),
             self.parts.runner.as_ref(),
         )
+    }
+
+    /// A line written like a command, for a program that isn't here. Nothing
+    /// runs, because the rest of the line might.
+    fn no_such_program(&mut self, session: &mut Session, line: &str, name: &str) -> Reply {
+        let outcome = Outcome {
+            exit_code: Some(127),
+            stderr: format!("bash: line 1: {name}: command not found"),
+            ..Outcome::default()
+        };
+        let record = Record::new(line.trim(), &self.cwd(session), &outcome);
+        let found = self.diagnose(&record).unwrap_or_else(|| {
+            Diagnosis::unfixed(format!(
+                "There's no program called {name} on this computer."
+            ))
+        });
+        if let Some(reply) = self.put_right(session, line, &found) {
+            return reply;
+        }
+        let mut reply = self.offer_fix(session, found);
+        reply.choices.retain(|choice| choice.say != "explain that");
+        reply
     }
 
     /// Say what a failure means and, when there is a remedy, ask to run it.
@@ -2026,7 +2344,11 @@ impl Assistant {
                     }
                 };
                 let shown = plan.commands.join(" && ");
-                let text = format!("{} {notes}Want me to run {shown}?", found.meaning);
+                let about = (plan.assess().risk >= Risk::Modify)
+                    .then(|| removing::in_full(&plan.commands, &self.cwd(session)))
+                    .flatten()
+                    .map_or(String::new(), |what| format!(" This is about {what}."));
+                let text = format!("{} {notes}Want me to run {shown}?{about}", found.meaning);
                 session.pending = Some(Pending::Plan(plan.clone()));
                 Reply {
                     ok: false,
@@ -2061,7 +2383,7 @@ impl Assistant {
         Some(record)
     }
 
-    fn explain_failure(
+    pub(super) fn explain_failure(
         &mut self,
         session: &mut Session,
         in_depth: bool,
@@ -2078,6 +2400,11 @@ impl Assistant {
         let evidence = self.failure_evidence(&record);
         let origins: Vec<String> = evidence.iter().map(|e| e.origin.clone()).collect();
         session.results = evidence.clone();
+        if in_depth {
+            if let Some(found) = self.diagnose(&record) {
+                return self.why_it_is_so(session, &record, found, evidence, progress);
+            }
+        }
         if !in_depth {
             if let Some(mut found) = self.diagnose(&record) {
                 // What stands on the screen already is no answer to "why?".
@@ -2104,7 +2431,7 @@ impl Assistant {
             Ok(answer) => Reply {
                 source: answer.source,
                 took_ms: answer.took_ms,
-                ..Reply::say(answer.text)
+                ..Reply::say(explain::without_idle_advice(&answer.text, &evidence))
             }
             .evidence(origins)
             .choice("Fix it", "fix it"),
@@ -2116,6 +2443,52 @@ impl Assistant {
                     .evidence(origins)
             }
         }
+    }
+
+    /// "Explain more", when what happened is known. That stands. What may be
+    /// added is why this computer works that way, first from what can be seen
+    /// here, and else from a model that gets the finding as settled.
+    fn why_it_is_so(
+        &mut self,
+        session: &mut Session,
+        record: &Record,
+        mut found: Diagnosis,
+        evidence: Vec<Evidence>,
+        progress: OnProgress,
+    ) -> Reply {
+        let origins: Vec<String> = evidence.iter().map(|e| e.origin.clone()).collect();
+        let settled = found.meaning.clone();
+        let (mut source, mut took_ms) = (Source::BuiltIn, 0);
+        let more = self.more_than_that(record).or_else(|| {
+            let ask = format!(
+                "What happened is settled and they have read it: \"{settled}\" Take it as true: \
+                 don't repeat it, doubt it or correct it, and give no command. Say in one or two \
+                 short sentences why a computer works that way."
+            );
+            let question = explain::question(&ask, &evidence, &self.persona());
+            let answer = self
+                .brain
+                .ask_once(&question, false, &mut |t| {
+                    progress(Progress::Text(t.to_string()))
+                })
+                .ok()?;
+            (source, took_ms) = (answer.source, answer.took_ms);
+            explain::only_the_why(&answer.text)
+        });
+        // The remedy stays on the table.
+        found.meaning = match more {
+            Some(more) => more,
+            None => format!("{settled} There's no more to it."),
+        };
+        let mut reply = self.offer_fix(session, found);
+        reply.choices.retain(|choice| choice.say != "explain that");
+        Reply {
+            source,
+            took_ms,
+            ..reply
+        }
+        .details(last_lines(record.stderr_tail.trim(), 12))
+        .evidence(origins)
     }
 
     /// The command itself, and the code its error points at.
@@ -2277,20 +2650,21 @@ impl Assistant {
                 }
                 found => found,
             },
-            // The newest thing that happened: a command in a terminal that went
-            // well, or else the last failure.
-            What::Last
-                if session.results.is_empty()
-                    && self
-                        .commands_that_ran()
-                        .last()
-                        .is_some_and(|r| !r.failed() && r.place == journal::Place::Terminal)
-                    && !self.terminal_evidence().is_empty() =>
-            {
-                self.terminal_evidence()
-            }
-            What::Last if session.results.is_empty() => {
-                return self.explain_failure(session, true, progress)
+            // The newest thing that happened, whether it went well or not. An
+            // older failure is not what "that" is about.
+            What::Last if session.results.first().is_none_or(Evidence::is_a_command) => {
+                match self.commands_that_ran().last() {
+                    Some(record) if !record.failed() && !record.stdout_tail.trim().is_empty() => {
+                        vec![Evidence::command(record)]
+                    }
+                    Some(record) if !record.failed() => {
+                        return Reply::say(format!(
+                    "\"{}\" went well and printed nothing, so there's nothing in it to explain.",
+                    shorten(&record.command, 60)
+                ))
+                    }
+                    _ => return self.explain_failure(session, true, progress),
+                }
             }
             What::Last => session.results.iter().take(3).cloned().collect(),
             What::File(name) => match self.file_as_evidence(session, &name) {
@@ -2299,6 +2673,15 @@ impl Assistant {
             },
         };
         session.results = evidence.clone();
+        if let [one] = evidence.as_slice() {
+            let text = one
+                .text
+                .split_once("--- output ---\n")
+                .map_or(one.text.as_str(), |t| t.1);
+            if let Some(reply) = self.about_a_log(session, text) {
+                return reply.evidence(vec![one.origin.clone()]);
+            }
+        }
         // What a log complains about may have been done by a command.
         let mut evidence = evidence;
         let went_wrong = match evidence.as_slice() {
@@ -2307,6 +2690,104 @@ impl Assistant {
         };
         evidence.extend(went_wrong.and_then(|at| self.what_ran_before(at, None)));
         self.explain_evidence(session, "Explain this.", evidence, progress)
+    }
+
+    /// A log with or without a question above or under it.
+    fn about_a_pasted_log(&mut self, session: &mut Session, text: &str) -> Option<Reply> {
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        let is_log = |line: &str| logs::read(line, said_at::now()).is_some();
+        let from = lines.iter().position(|l| is_log(l)).filter(|at| *at < 3)?;
+        let to = lines.iter().rposition(|l| is_log(l))?;
+        self.about_a_log(session, &lines[from..=to].join("\n"))
+    }
+
+    /// "What does that mean?", "is this bad?", right under what a command
+    /// printed.
+    fn asks_about_what_is_shown(&self, text: &str) -> bool {
+        let low = text.to_lowercase();
+        let words: Vec<&str> = low
+            .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+            .filter(|w| !w.is_empty())
+            .collect();
+        let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+        let points = has(&["that", "this", "it", "these", "those", "all", "here", "any"]);
+        let about = has(&[
+            "mean",
+            "means",
+            "meaning",
+            "bad",
+            "serious",
+            "normal",
+            "worry",
+            "worried",
+            "wrong",
+            "problem",
+            "problems",
+            "trouble",
+            "okay",
+            "ok",
+            "fine",
+            "understand",
+            "english",
+            "concern",
+            "concerned",
+            "dangerous",
+            "matter",
+            "matters",
+            "important",
+        ]);
+        let asks = text.trim_end().ends_with('?')
+            || has(&[
+                "what", "what's", "whats", "is", "are", "should", "do", "does", "explain",
+            ]);
+        if !points || !about || !asks || words.len() > 12 {
+            return false;
+        }
+        let Some((said, shown)) = &self.last_answer else {
+            return false;
+        };
+        if self.verdict.as_ref() == Some(said) {
+            return true;
+        }
+        let Some(shown) = shown else {
+            return false;
+        };
+        let first = shown
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or_default();
+        let printed = self.commands_that_ran().pop();
+        !first.is_empty()
+            && printed
+                .is_some_and(|r| r.stdout_tail.contains(first) || r.stderr_tail.contains(first))
+    }
+
+    /// Whether something is wrong, from the lines of a log.
+    fn about_a_log(&mut self, session: &mut Session, text: &str) -> Option<Reply> {
+        let now = said_at::now();
+        let entries = logs::read(text, now)?;
+        let commands = self.commands_that_ran();
+        let counts_to_24 = self.counts_to_24;
+        let verdict = logs::verdict(&entries, &commands, &|at| {
+            said_at::beside(at.timestamp(), now, counts_to_24)
+        });
+        self.verdict = Some(verdict.text.clone());
+        let mut reply = Reply {
+            anyones: true,
+            ..Reply::say(verdict.text)
+        };
+        if let [first, ..] = verdict.unknown.as_slice() {
+            session.results = verdict
+                .unknown
+                .iter()
+                .map(|line| Evidence::new("a line of the log", line.clone()))
+                .collect();
+            reply = reply
+                .details(verdict.unknown.join("\n"))
+                .choice("Take a guess at it", "explain 1");
+            debug_assert!(!first.is_empty());
+        }
+        Some(reply)
     }
 
     /// Ask a model about evidence, or show the evidence when there is none.
@@ -2326,7 +2807,7 @@ impl Assistant {
             Ok(answer) => Reply {
                 source: answer.source,
                 took_ms: answer.took_ms,
-                ..Reply::say(answer.text)
+                ..Reply::say(explain::without_idle_advice(&answer.text, &evidence))
             }
             .evidence(origins),
             Err(NoAnswer::NeedsConsent(items)) => self.ask_to_send(session, question, items),
@@ -2940,12 +3421,11 @@ impl Assistant {
                 format!("I can't change that one myself yet, but this is the page for it: {name}.")
             }
             panels::Fit::MayHold => format!(
-                "I can't change that one myself yet, and I'm not sure Ubuntu has a switch for \
-                 it. {name} is the closest page."
+                "I can't change that one myself yet, and I'm not sure there's a switch for it. {name} is the closest page."
             ),
             panels::Fit::Not => {
                 let reply = Reply::sorry(
-                    "I can't do that yet, and Ubuntu's settings have no switch for it.",
+                    "I can't do that yet, and the settings have no switch for it.",
                 );
                 let close = abilities::about(asked);
                 return close.into_iter().fold(reply, |reply, ability| {
@@ -4373,6 +4853,7 @@ impl Assistant {
             Lesson::Brief(true) => "Short it is.".to_string(),
             Lesson::Brief(false) => "Okay, I'll say more.".to_string(),
             Lesson::Means { word, app } => format!("Got it: {word} means {app}."),
+            Lesson::Hush(topic) => format!("I won't bring up {} any more.", topic.in_words()),
             Lesson::Wants { said, .. } => format!("Got it: I know what \"{said}\" means."),
             Lesson::Note(_) => format!("{} {}", lesson.describe(), voice::will_remember()),
         };
@@ -4446,7 +4927,7 @@ impl Assistant {
         self.turns.clear();
         self.search = SemanticSearchService::new();
         self.brain.forget_answers();
-        *session = Session::in_folder(session.cwd.take());
+        *session = Session::in_folder(session.start.take());
         match cleared {
             Ok(()) => Reply::say("Gone. All of it. Nice to meet you, I'm Paco."),
             Err(e) => Reply::sorry(format!("Not all of it is gone. {e}")),
@@ -4545,6 +5026,25 @@ impl Assistant {
             }
         }
         reply
+    }
+
+    fn set_typos(&mut self, how: Typos) -> Reply {
+        let mut settings = self.settings.clone();
+        settings.commands.typos = how;
+        if let Err(e) = settings.save() {
+            return Reply::sorry(format!("I couldn't save that: {e}."));
+        }
+        self.settings = settings;
+        Reply::say(match how {
+            Typos::Ask => "I'll show you the right command first, each time you mistype one.",
+            Typos::Looks => {
+                "A mistyped command that only looks at something just runs, put right. One that \
+                 changes something asks first."
+            }
+            Typos::Always => {
+                "I'll put a mistyped command right and run it. What can't be undone still asks."
+            }
+        })
     }
 
     fn set_asking(&mut self, how: Asking) -> Reply {
@@ -4832,7 +5332,9 @@ impl Assistant {
                     .map_or("the user".to_string(), |n| format!("the user, {n}"));
                 format!(
                     "{}You are {name}. The person writing to you is {user}, not {name}; never \
-                     call them {name}. You are part of this computer's own system, TalkOS, and not \
+                     call them {name}. You are this computer speaking, through its system TalkOS: say \
+                     \"I\" and \"this computer\", and don't call the system Ubuntu unless they \
+                     ask what it is built on. You are not \
                      a chatbot on a website: there is no browser, tab or account to look in. You \
                      act on this computer when asked to. You can't do \
                      that from inside this answer, so never say it is done, and never say that \
@@ -5986,6 +6488,7 @@ fn unfounded(sentence: &str, question: &str) -> bool {
         && (claims::reports_an_act(sentence)
             || claims::tells_what_is_kept(sentence)
             || claims::tells_what_ran(sentence)
+            || claims::judges_an_order(sentence, question)
             || claims::sends_away(sentence, question))
 }
 
@@ -6568,7 +7071,7 @@ fn done(action: &SystemAction) -> String {
 }
 
 /// Bring one file back from the trash to where it was.
-fn out_of_the_trash(path: &Path) -> String {
+pub(super) fn out_of_the_trash(path: &Path) -> String {
     // The desktop's own way first. Without a desktop it can't see the trash,
     // so then the file goes back by the note the trash keeps beside it.
     format!(
@@ -6631,14 +7134,24 @@ fn looks_typed(said: &str) -> bool {
 /// The number, and the day it was put on this computer.
 /// When this Ubuntu was put on this computer. Its main folder was made then.
 fn when_installed() -> Reply {
-    let made = std::fs::metadata("/").and_then(|root| root.created());
+    let long_ago = std::time::UNIX_EPOCH + Duration::from_secs(20 * 365 * 24 * 3600);
+    let made = std::fs::metadata("/")
+        .and_then(|root| root.created())
+        .ok()
+        .filter(|made| *made > long_ago)
+        // Not every disk keeps that. These are written once, at the start.
+        .or_else(|| {
+            ["/var/log/installer", "/etc/machine-id", "/etc/hostname"]
+                .iter()
+                .find_map(|file| std::fs::metadata(file).and_then(|f| f.modified()).ok())
+        });
     match made {
-        Ok(made) => {
+        Some(made) => {
             let made = chrono::DateTime::<chrono::Local>::from(made);
             let when = chats::on_day_and_time(made);
-            Reply::say(format!("This Ubuntu was installed {when}."))
+            Reply::say(format!("I was set up on this computer {when}."))
         }
-        Err(_) => Reply::sorry("This disk doesn't keep when it was set up."),
+        None => Reply::sorry("This disk doesn't keep when it was set up."),
     }
 }
 

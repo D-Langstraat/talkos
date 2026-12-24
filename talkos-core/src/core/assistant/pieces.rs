@@ -747,12 +747,10 @@ impl Assistant {
                 .choice("Left", "put the dock on the left")
                 .choice("Bottom", "put the dock at the bottom")
                 .choice("Right", "put the dock on the right"),
-            Wish::DockOnTop => {
-                Reply::sorry("Ubuntu's dock can't go to the top. It can go to these.")
-                    .choice("Left", "put the dock on the left")
-                    .choice("Bottom", "put the dock at the bottom")
-                    .choice("Right", "put the dock on the right")
-            }
+            Wish::DockOnTop => Reply::sorry("The dock can't go to the top. It can go to these.")
+                .choice("Left", "put the dock on the left")
+                .choice("Bottom", "put the dock at the bottom")
+                .choice("Right", "put the dock on the right"),
             // The engine answers with the time while a clock shows.
             Wish::TimeOrClock => self.change_piece(&Change::Clock(true)),
             Wish::NoWallpaper => self.plain_background("black", "#000000"),
@@ -814,9 +812,9 @@ impl Assistant {
             {
                 Some("This desktop has no dock that I know.")
             }
-            Change::Icons(_) if before.icons.is_none() => Some(
-                "This desktop can't show icons yet. Ubuntu's own add-on for that isn't installed.",
-            ),
+            Change::Icons(_) if before.icons.is_none() => {
+                Some("This desktop can't show icons yet. The add-on for that isn't installed.")
+            }
             _ => None,
         };
         if let Some(missing) = missing {

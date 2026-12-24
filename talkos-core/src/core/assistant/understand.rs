@@ -9,6 +9,7 @@
 //! what was typed. When nothing fits, slips of the finger are repaired
 //! ("shutdwon the computre"), as in `slips.rs`, and it is tried again.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use super::abilities;
@@ -26,7 +27,7 @@ use crate::core::desktop::{Level, PowerAction, SystemAction};
 use crate::core::exec::consent::Asking;
 use crate::core::exec::lexer;
 use crate::core::files::find::Kind;
-use crate::core::settings::{AiMode, Showing};
+use crate::core::settings::{AiMode, Showing, Typos};
 use crate::core::undo::PutBack;
 
 /// Recognise a request, also with slips of the finger in it.
@@ -49,7 +50,7 @@ pub(super) fn exactly(text: &str) -> Option<Intent> {
     if said.is_empty() {
         return None;
     }
-    if looks_like_a_command(text) {
+    if looks_like_a_command(text, &diagnose::programs()) {
         return Some(Intent::Command(text.to_string()));
     }
     recognise(&said)
@@ -179,7 +180,36 @@ fn how_much_to_ask(said: &Said) -> Option<Intent> {
     ]) {
         return Some(Intent::Ask(Asking::More));
     }
-    None
+    about_typos(said).map(Intent::Typos)
+}
+
+/// "Always ask before you fix a typo", "just fix my typos".
+fn about_typos(said: &Said) -> Option<Typos> {
+    let has = |any: &[&str]| said.has_any(any);
+    let slips = has(&[
+        "typo",
+        "typos",
+        "misspelled",
+        "mistyped",
+        "misspellings",
+        "misspelling",
+        "mistypes",
+    ]) || said.has_phrase("spelling mistakes");
+    if !slips || said.low.len() > 14 || has(&["what", "which", "how", "did", "why"]) {
+        return None;
+    }
+    let asks = has(&["ask", "asking", "show", "check"]);
+    let not = has(&["don't", "dont", "never", "stop", "without", "no", "not"]);
+    let fixes = has(&["fix", "correct", "repair", "run", "fixing", "correcting"]);
+    let changes = has(&["change", "changes", "changing", "edits", "edit"]);
+    match (asks, not) {
+        (true, true) => Some(Typos::Always),
+        (true, false) if changes => Some(Typos::Looks),
+        (true, false) => Some(Typos::Ask),
+        (false, true) if fixes => Some(Typos::Ask),
+        (false, false) if fixes => Some(Typos::Always),
+        _ => None,
+    }
 }
 
 /// "When did I install this OS?", and not "when did I install Firefox".
@@ -1915,7 +1945,7 @@ fn open(said: &Said) -> Option<Intent> {
 // ---------------------------------------------------------------------------
 
 /// Programs whose names are not everyday verbs, so typing one means running it.
-const PROGRAMS: &[&str] = &[
+pub(super) const PROGRAMS: &[&str] = &[
     "ls",
     "cd",
     "pwd",
@@ -1976,7 +2006,7 @@ const PROGRAMS: &[&str] = &[
 ];
 
 /// Built into Bash, so there is no file by that name.
-const BUILT_IN: &[&str] = &[
+pub(super) const BUILT_IN: &[&str] = &[
     "cd", "echo", "export", "source", ".", "[", "test", "true", "false", "read", "set", "unset",
     "alias", "exit", "printf", "type", "ulimit", "umask", "wait", "eval", "exec", "command", ":",
 ];
@@ -1985,6 +2015,10 @@ const BUILT_IN: &[&str] = &[
 /// a guide. Words alone don't make a command: there has to be an option, a
 /// path or a sign that only Bash uses, and every program has to be there.
 pub(super) fn is_a_line_of_bash(text: &str) -> bool {
+    is_line_of_bash(text, &diagnose::programs())
+}
+
+fn is_line_of_bash(text: &str, here: &BTreeSet<String>) -> bool {
     let line = text.trim();
     let signs = ["&&", "||", " | ", "$(", " > ", " >> ", "2>"];
     let is_option = |w: &str| {
@@ -2028,7 +2062,6 @@ pub(super) fn is_a_line_of_bash(text: &str) -> bool {
     if names.is_empty() || !certain && names.iter().all(|n| BUILT_IN.contains(n)) {
         return false;
     }
-    let here = diagnose::programs();
     // What a "sudo apt install" in the same line brings along counts too, so
     // one that is missing is no reason to doubt the rest.
     let known = names
@@ -2041,8 +2074,8 @@ pub(super) fn is_a_line_of_bash(text: &str) -> bool {
     first && (known == names.len() || known * 2 > names.len() && line.contains("&&"))
 }
 
-fn looks_like_a_command(text: &str) -> bool {
-    if is_a_line_of_bash(text) {
+pub(super) fn looks_like_a_command(text: &str, here: &BTreeSet<String>) -> bool {
+    if is_line_of_bash(text, here) {
         return true;
     }
     let mut words = text.split_whitespace();
@@ -2059,7 +2092,8 @@ fn looks_like_a_command(text: &str) -> bool {
         || text.contains(" && ")
         || text.contains(" > ");
     // "cat notes/plan.txt" is a command; "cat pictures" is not.
-    let names_file = second.is_some_and(|w| w.contains('/') || has_extension(w));
+    let names_file =
+        second.is_some_and(|w| w.contains('/') || has_extension(w) || is_an_address(w));
     match first {
         // Also a word people start sentences with.
         "free" | "snap" | "node" | "echo" | "cat" | "talkos" | "python" | "ping" => {
@@ -2068,8 +2102,29 @@ fn looks_like_a_command(text: &str) -> bool {
                 || (second.is_none() && first != "talkos" && first != "cat" && first != "snap")
         }
         "find" | "make" | "sort" | "head" | "tail" | "kill" | "test" | "time" => symbols,
-        _ => PROGRAMS.contains(&first),
+        _ if PROGRAMS.contains(&first) => true,
+        // Any other program that is here, with what only a command has. One
+        // that is an everyday word too, like "open", needs an option.
+        _ => {
+            let small = first.starts_with(|c: char| c.is_ascii_lowercase());
+            let written = symbols || names_file && !slips::any_everyday_word(first);
+            small && written && !text.trim_end().ends_with(['?', '!']) && here.contains(first)
+        }
     }
+}
+
+/// "127.0.0.1", "example.org", "localhost:8080", "sam@garden".
+fn is_an_address(word: &str) -> bool {
+    let host = word.rsplit('@').next().unwrap_or(word);
+    let (name, port) = host.split_once(':').unwrap_or((host, ""));
+    let parts: Vec<&str> = name.split('.').collect();
+    let whole = parts.iter().all(|part| {
+        !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    });
+    let number = !port.is_empty() && port.chars().all(|c| c.is_ascii_digit());
+    whole
+        && port.chars().all(|c| c.is_ascii_digit())
+        && (parts.len() > 1 || number || name == "localhost" || word.contains('@'))
 }
 
 // ---------------------------------------------------------------------------

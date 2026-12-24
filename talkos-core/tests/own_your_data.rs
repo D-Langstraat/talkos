@@ -103,7 +103,8 @@ fn clearing_leaves_nothing_but_the_way_back() {
     assert!(left().contains(&"memory.db".to_string()));
 
     // Forgetting one thing reaches the logs.
-    stores::scrub_records("Robin lives in Oslo").unwrap();
+    // The database is no real one here. That is said, and the logs are clean.
+    assert!(stores::scrub_records("Robin lives in Oslo").is_err());
     let log = std::fs::read_to_string(stores::at("logs").join("deep/one.log")).unwrap();
     assert_eq!(log, "fine\n");
 

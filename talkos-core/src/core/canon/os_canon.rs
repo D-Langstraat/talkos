@@ -1088,8 +1088,7 @@ impl OsCanon {
             "how do i open talkos",
             "A tap of Super, the Windows key, opens this window from anywhere, and so do \
              Super and Space together. Escape hides it. Super and Tab, or \"show my \
-             windows\", show all windows in Ubuntu's overview. \"Give Super back to \
-             Ubuntu\" does that. Everything also works in a terminal: type talkos and what you \
+             windows\", show all windows at once. \"Give the Super key back\" does that. Everything also works in a terminal: type talkos and what you \
              want.",
             "open key keys keyboard shortcut window start super windows button hide \
              close desktop",
@@ -1103,7 +1102,7 @@ impl OsCanon {
             "what settings can you change",
             "I change {settings} settings of the desktop when you ask in plain words, \
              like \"make everything dark\", and \"undo that\" puts it back. For the rest I \
-             open the right page of Ubuntu's Settings. I also open, close and arrange \
+             open the right page of the settings. I also open, close and arrange \
              apps and windows.",
             "setting settings dark mode desktop dock font theme wallpaper change volume \
              brightness wifi apps windows",

@@ -1206,7 +1206,7 @@ impl Assistant {
                 _ => ("These files", "are", "them"),
             };
             let text = format!(
-                "{what} {are} packed in a way that Ubuntu can't open by itself. Should I install what \
+                "{what} {are} packed in a way that this computer can't open yet. Should I install what \
                  plays {them}? It's free, and it needs your password once."
             );
             return self.first_this(session, text, plan, play);
@@ -1306,7 +1306,7 @@ impl Assistant {
         );
         let text = format!(
             "I found it, but this computer has no program that plays {what} yet. Should I install one? \
-             It's Ubuntu's own, it's free, and it needs your password once."
+             It's free, and it needs your password once."
         );
         self.first_this(session, text, plan, play)
     }

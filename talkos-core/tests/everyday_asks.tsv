@@ -11,7 +11,7 @@ this should open home	runs: home
 downloads	runs: Downloads
 show me my directory	runs: home
 open firefox in incognito mode	runs: --private-window
-when did i install this os?	install
+when did i install this os?	set up on
 what version of talk os is this?	TalkOS
 who is the inventor of talk os	invented by
 how do you remember my chat input?	database
@@ -71,5 +71,5 @@ turn the clock on	back
 open firefox to google	runs: www.google.com
 update apps	newest version of everything
 no	
-was the update succesful?	log
+was the update succesful?	no update this month
 did it also clean old uneeded files?	needed

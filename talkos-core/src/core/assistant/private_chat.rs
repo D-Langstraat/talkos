@@ -405,7 +405,7 @@ impl Assistant {
         "Not written down: what you say, what I answer, commands I run, anything I learn.\n\
          Still there afterward: files I make and settings I change.\n\
          Other programs keep their own notes. A browser has its history, Files has its recent \
-         files, and Ubuntu notes every command that runs with your password.\n\
+         files, and the system notes every command that runs with your password.\n\
          The model runs in a program of its own. I make it let go when the chat ends."
             .to_string()
     }

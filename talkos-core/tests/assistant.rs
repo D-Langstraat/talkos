@@ -25,7 +25,7 @@ use talkos_core::core::desktop::apps::App;
 use talkos_core::core::desktop::gnome::Gnome;
 use talkos_core::core::desktop::panels::{self, Panel};
 use talkos_core::core::exec::always::Always;
-use talkos_core::core::exec::journal::Journal;
+use talkos_core::core::exec::journal::{Journal, Record};
 use talkos_core::core::exec::preflight::ThisComputer;
 use talkos_core::core::exec::runner::{BashRunner, Outcome, Runner};
 use talkos_core::core::exec::situation::{Admin, Situation};
@@ -120,10 +120,30 @@ impl Runner for CarefulRunner {
     fn run(&self, command: &str, cwd: &Path, timeout: Duration) -> Outcome {
         const REAL: &[&str] = &[
             "cat", "ls", "gti", "git", "echo", "false", "df", "du", "cp", "mv", "ps", "grep", "[",
-            "rmdir", "touch",
+            "rmdir", "touch", "mkdir", "n=0", "if", "for", "#",
+        ];
+        const LOOKS: &[&str] = &[
+            "ls",
+            "cat",
+            "head",
+            "tail",
+            "wc",
+            "grep",
+            "stat",
+            "file",
+            "du",
+            "sha256sum",
         ];
         let first = command.split_whitespace().next().unwrap_or_default();
+        let own = command.contains("/var/log/") || command.contains("reboot-required");
+        if (!cwd.starts_with(&self.home) || first == "tail") && LOOKS.contains(&first) && !own {
+            return BashRunner.run_for_someone(command, cwd, timeout);
+        }
         if REAL.contains(&first) && cwd.starts_with(&self.home) {
+            // Folders really get made, and the test can still see it asked.
+            if first == "mkdir" {
+                self.pretended.lock().unwrap().push(command.to_string());
+            }
             return BashRunner.run_for_someone(command, cwd, timeout);
         }
         // No program for models here, so nothing starts one.
@@ -539,18 +559,18 @@ fn opens_things_by_everyday_names() {
 fn the_demo_a_command_fails_and_is_fixed_on_the_spot() {
     let mut s = setup(&[]);
     s.write("Documents/notes.txt", "buy bread\n");
+    // Only looking: put right and done.
     let reply = s.say("$ cat Documents/ntoes.txt");
-    assert!(!reply.ok);
+    assert_eq!(reply.details.as_deref(), Some("buy bread"), "{reply:?}");
+    assert_eq!(reply.ran.as_deref(), Some("cat Documents/notes.txt"));
 
-    let reply = s.say("what went wrong?");
-    assert!(reply.text.contains("notes.txt"), "{}", reply.text);
-    assert!(reply.asks);
-    assert!(reply.evidence[0].contains("cat Documents/ntoes.txt"));
+    // One that makes something asks, and says what went wrong.
+    let reply = s.say("cp Documents/ntoes.txt Documents/copy.txt");
+    assert!(reply.asks && reply.text.contains("notes.txt"), "{reply:?}");
     assert_eq!(reply.source, Source::BuiltIn);
-
     let reply = s.say("yes");
     assert!(reply.ok, "{reply:?}");
-    assert_eq!(reply.details.as_deref(), Some("buy bread"));
+    assert!(s.home.join("Documents/copy.txt").exists());
     // All of it without a single question to a model.
     assert_eq!(s.questions_to_the_model(), 0);
 }
@@ -602,12 +622,12 @@ fn commands_are_shown_first_and_the_worst_are_refused() {
     let mut s = setup(&[]);
     s.write("Documents/a.txt", "x");
     let reply = s.say("$ rm -r Documents");
-    assert!(reply.asks && reply.text.contains("can't undo"), "{reply:?}");
+    assert!(reply.asks && reply.text.contains("for good"), "{reply:?}");
     assert!(s.pretended().is_empty());
     assert!(!s.say("3").asks);
     assert!(s.pretended().is_empty());
     s.say("$ rm -r Documents");
-    assert!(s.say("1").ok);
+    assert!(s.say("2").ok);
     assert_eq!(s.pretended(), ["rm -r Documents"]);
 
     assert!(!s.say("$ rm -rf /").asks);
@@ -2343,12 +2363,15 @@ fn a_kind_of_command_can_stop_asking() {
 }
 
 #[test]
-fn never_asking_again_about_a_loss_is_for_that_very_command() {
+fn a_loss_for_good_always_asks() {
     let mut s = setup(&[]);
-    assert!(s.say("$ rm -r Documents/old").asks);
-    s.say("2");
-    assert!(!s.say("$ rm -r Documents/old").asks);
-    assert!(s.say("$ rm -r Documents").asks);
+    s.write("Documents/old", "x");
+    for _ in 0..2 {
+        let reply = s.say("$ rm -r Documents/old");
+        assert!(reply.asks, "{reply:?}");
+        assert!(!format!("{:?}", reply.choices).contains("don't ask again"));
+        s.say("delete for good");
+    }
 }
 
 #[test]
@@ -3285,9 +3308,7 @@ fn a_model_that_gives_up_is_not_the_end() {
     let mut s = lived_in(&[nothing, gives_up]);
     let reply = s.say("make the taskbar transparent");
     assert!(
-        reply
-            .text
-            .contains("Ubuntu's settings have no switch for it"),
+        reply.text.contains("the settings have no switch for it"),
         "{reply:?}"
     );
 }
@@ -3319,7 +3340,7 @@ fn an_update_cleans_up_and_ends_with_ubuntus_own_numbers() {
     const GONE: &str = "0 upgraded, 0 newly installed, 2 to remove and 2 not upgraded.\n\
                         After this operation, 210 MB disk space will be freed.\nRemoving old ...\n";
     const TOLD: &str = "Done. 176 packages have their newest version. 3 new ones came with them. \
-                        Ubuntu holds 2 more back for now.";
+                        2 more wait until they're ready for everyone.";
     let mut s = lived_in(&[]);
     s.write("apt-says", &format!("{SAYS}{GONE}"));
     s.write("could-go", "Reading...\nRemv old [1]\nRemv older [2]\n");
@@ -4110,4 +4131,402 @@ fn a_deleted_chat_takes_its_commands_along() {
     s.say("nuke everything");
     s.say("yes");
     assert_eq!(there(), 0);
+}
+
+/// The menu and asking are one thing: what is picked shows as set, and it
+/// stays out of the chat.
+#[test]
+fn every_choice_in_the_menu_does_what_it_says() {
+    let mut s = setup(&[]);
+    s.say("hello");
+    let menu = s.assistant.menu();
+    let mut missed = Vec::new();
+    for (i, section) in menu.sections.iter().enumerate() {
+        // Where the window is, only a desktop knows.
+        if section.title == "This window" {
+            continue;
+        }
+        for (j, row) in section.rows.iter().enumerate() {
+            for (k, choice) in row.choices.iter().enumerate().rev() {
+                let mut reply =
+                    s.assistant
+                        .picked_in_the_menu(&mut s.session, &choice.say, &mut |_| {});
+                // A key can't come from a menu.
+                if reply.secret.is_some() {
+                    s.say("no");
+                    continue;
+                }
+                if reply.asks {
+                    reply = s.say("yes");
+                }
+                let now = s.assistant.menu().sections[i].rows[j].now;
+                let set = row.now.is_none() || reply.ok && now == Some(k);
+                if !set {
+                    missed.push((row.label.clone(), choice.clone(), now, reply.text));
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+    let talk = format!("{:?}", s.assistant.so_far(100));
+    assert!(
+        !talk.contains("snap to") && !talk.contains("speak out loud"),
+        "{talk}"
+    );
+}
+
+/// A slip in a command is put right at once, and nothing runs before the yes.
+#[test]
+fn a_mistyped_command_gets_the_right_one_offered() {
+    let mut s = setup(&[]);
+    s.write("roses.txt", "red\nwhite\n");
+    s.say("always ask before you fix a typo");
+    let reply = s.say("grpe red ./roses.txt");
+    assert!(reply.text.contains("I think you meant grep"), "{reply:?}");
+    assert!(reply.asks && reply.source == Source::BuiltIn, "{reply:?}");
+    assert!(s.pretended().is_empty(), "{:?}", s.pretended());
+    let reply = s.say("yes");
+    assert!(reply.ok, "{reply:?}");
+    // The next slip is in what the command said, and gets its own remedy.
+    let reply = s.say("cat ./rosse.txt");
+    assert!(reply.text.contains("roses.txt"), "{reply:?}");
+    let reply = s.say("yes");
+    assert!(format!("{reply:?}").contains("white"), "{reply:?}");
+    // Nothing is near, so nobody guesses.
+    let reply = s.say("frobnicate --all ./roses.txt");
+    assert!(reply.text.contains("frobnicate") && !reply.ok, "{reply:?}");
+}
+
+/// What was typed runs as it was typed, or both are offered.
+#[test]
+fn a_better_form_is_offered_and_never_swapped_in() {
+    let mut s = setup(&[]);
+    let reply = s.say("ping 127.0.0.1");
+    let says: Vec<&str> = reply.choices.iter().map(|c| c.say.as_str()).collect();
+    assert_eq!(says, ["$ ping -c 4 127.0.0.1", "$ ping 127.0.0.1"]);
+    assert!(s.pretended().is_empty());
+    s.say("$ ping 127.0.0.1");
+    assert_eq!(s.pretended(), ["ping 127.0.0.1"]);
+    // The usual form needs no question.
+    s.say("tar -tf ./plans.tar");
+    assert_eq!(s.pretended().last().unwrap(), "tar -tf ./plans.tar");
+}
+
+/// `rm` for one's own things offers the trash, and never "don't ask again".
+#[test]
+fn a_typed_removal_offers_the_trash() {
+    let mut s = setup(&[]);
+    std::fs::create_dir(s.home.join("shed")).unwrap();
+    s.write("shed/a", "");
+    s.write("shed/b", "");
+    let reply = s.say("rm -r shed");
+    assert!(reply.text.contains("2 empty files"), "{reply:?}");
+    assert!(reply.careful && reply.choices.len() == 3, "{reply:?}");
+    assert!(s.pretended().is_empty());
+    s.say("no");
+    assert!(s.pretended().is_empty());
+    s.say("rm -r shed");
+    s.say("yes");
+    let ran = s.pretended();
+    assert!(
+        ran.len() == 1 && ran[0].starts_with("gio trash -- "),
+        "{ran:?}"
+    );
+    s.say("rm -r shed");
+    s.say("2");
+    assert_eq!(s.pretended().last().unwrap(), "rm -r shed");
+    // Somewhere else the usual question stays, with nothing standing out.
+    let reply = s.say("sudo rm -r /opt/shed");
+    assert!(reply.asks && reply.careful, "{reply:?}");
+    assert!(
+        !format!("{reply:?}").contains("don't ask again"),
+        "{reply:?}"
+    );
+    s.say("no");
+    let reply = s.say("cd shed");
+    assert!(
+        reply.text.starts_with("You're in ") && reply.text.contains("shed"),
+        "{reply:?}"
+    );
+}
+
+/// Nothing inside a script reaches what I can do.
+#[test]
+fn a_pasted_script_runs_as_bash_and_sets_off_nothing_else() {
+    let mut s = setup(&[]);
+    for name in ["a.jpg", "b.jpg"] {
+        s.write(&format!("Pictures/{name}"), "x");
+    }
+    let reply = s.say(
+        "n=0\nfor p in ~/Pictures/*.jpg; do\n  n=$((n+1))\ndone\necho \"You have $n pictures\"",
+    );
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(reply.details.as_deref(), Some("You have 2 pictures"));
+    let reply = s.say("# empty the trash, then restart the computer\necho \"delete all my chats\"");
+    assert_eq!(
+        reply.details.as_deref(),
+        Some("delete all my chats"),
+        "{reply:?}"
+    );
+    let reply = s.say("echo \"turn the volume up; lock the screen\"");
+    assert_eq!(
+        reply.details.as_deref(),
+        Some("turn the volume up; lock the screen")
+    );
+    // A question that waits isn't answered by a script.
+    s.say("restart the computer");
+    let reply = s.say("if true; then\n  echo yes\nfi");
+    assert_eq!(reply.details.as_deref(), Some("yes"), "{reply:?}");
+    assert!(s.pretended().is_empty(), "{:?}", s.pretended());
+    // One that Bash can't read is put right first, and only then runs.
+    let reply = s.say("for i in 1 2; do echo $i");
+    assert!(
+        reply.asks && reply.text.contains("isn't finished"),
+        "{reply:?}"
+    );
+    assert_eq!(s.say("yes").details.as_deref(), Some("1\n2"));
+}
+
+#[test]
+fn a_slip_in_a_command_that_only_looks_is_put_right() {
+    let mut s = setup(&[]);
+    s.write("Documents/plan.txt", "sow the beans");
+    let reply = s.say("cta Documents/plan.txt");
+    assert!(!reply.asks, "{reply:?}");
+    assert_eq!(reply.details.as_deref(), Some("sow the beans"));
+    assert_eq!(reply.ran.as_deref(), Some("cat Documents/plan.txt"));
+    // Both are kept: what ran, and what was typed.
+    let last = Journal::default().read().pop().unwrap();
+    assert_eq!(last.command, "cat Documents/plan.txt");
+    assert_eq!(last.typed.as_deref(), Some("cta Documents/plan.txt"));
+    // What changes something is shown first, with where it is.
+    let reply = s.say("mkdri -p Documents/seeds");
+    assert!(
+        reply.asks && reply.text.contains("mkdir -p Documents/seeds"),
+        "{reply:?}"
+    );
+    assert!(!s.home.join("Documents/seeds").exists());
+    assert!(s.say("yes").ok);
+    assert!(s.home.join("Documents/seeds").exists());
+    // How strict that is, is theirs.
+    s.say("always ask before you fix a typo");
+    assert!(s.say("cta Documents/plan.txt").asks);
+    s.say("fix my typos without asking");
+    s.say("mkdri -p Documents/herbs");
+    assert!(s.home.join("Documents/herbs").exists());
+    let reply = s.say("mr -r Documents/herbs");
+    assert!(reply.asks || !reply.ok, "{reply:?}");
+    assert!(s.home.join("Documents/herbs").exists());
+}
+
+#[test]
+fn it_says_which_folder_it_is_in() {
+    let mut s = setup(&[]);
+    s.write("Documents/plan.txt", "sow");
+    assert_eq!(s.assistant.status_in(&s.session).folder, None);
+    s.say("cd /usr/share");
+    let there = s.assistant.status_in(&s.session).folder;
+    assert_eq!(there.as_deref(), Some("/usr/share"));
+    // Nobody has to know which folder that is.
+    let reply = s.say("ls Documents");
+    assert_eq!(
+        reply.text, "Here's Documents, in your home folder.",
+        "{reply:?}"
+    );
+    assert_eq!(reply.details.as_deref(), Some("plan.txt"));
+    // A script runs as it is written.
+    let reply = s.say("ls Documents && echo there");
+    assert!(!reply.ok && !reply.text.contains("Here's"), "{reply:?}");
+    s.say("go home");
+    assert_eq!(s.assistant.status_in(&s.session).folder, None);
+    s.say("cd /usr/share");
+    s.say("new chat");
+    assert_eq!(s.assistant.status_in(&s.session).folder, None);
+}
+
+#[test]
+fn that_is_the_newest_thing_and_no_older_failure() {
+    let mut s = setup(&[
+        "It hung. Restart the computer.",
+        "It hung. Restart the computer.",
+    ]);
+    s.say("cat Documents/nothing-there-9.txt");
+    s.write(
+        "log.txt",
+        "Mar 04 21:22:45 orchard kernel: /dev/sr0: Can't open blockdev\n\
+         Mar 05 05:30:36 orchard gdm-password][107]: gkr-pam: unable to locate daemon control file\n",
+    );
+    assert!(s.say("tail -n 5 log.txt").ok);
+    let reply = s.say("explain that");
+    assert!(
+        reply.text.starts_with("Nothing is wrong here."),
+        "{reply:?}"
+    );
+    assert_eq!(reply.source, Source::BuiltIn);
+    let reply = s.say("what does that mean?");
+    assert!(!reply.text.contains("Restart"), "{reply:?}");
+    // Pasted, with a question over it.
+    let reply = s.say(
+        "is this bad?\nMar 05 06:10:00 orchard kernel: blk_update_request: I/O error, dev sdb, sector 9",
+    );
+    assert!(
+        reply.text.starts_with("One thing here matters."),
+        "{reply:?}"
+    );
+}
+
+#[test]
+fn more_about_a_finding_never_argues_with_it() {
+    let doubts = "You don't have permission. It might still fail with sudo.";
+    let mut s = setup(&[doubts, doubts]);
+    let failed = Outcome {
+        exit_code: Some(1),
+        stderr: "sudo: timed out reading password\nsudo: a password is required".into(),
+        ..Outcome::default()
+    };
+    Journal::default().append(&Record::new("sudo ls /srv", &s.home, &failed));
+    let reply = s.say("what went wrong?");
+    assert!(
+        reply.text.contains("still waiting for your password"),
+        "{reply:?}"
+    );
+    assert!(reply.asks, "{reply:?}");
+    s.say("no");
+    let reply = s.say("explain that");
+    assert!(!reply.text.contains("might"), "{reply:?}");
+    assert!(!reply.text.contains("don't have permission"), "{reply:?}");
+}
+
+/// How many of these come out right, and which don't.
+fn from_the_wrong_folder(lines: &str) -> (usize, Vec<String>) {
+    let (mut right, mut wrong) = (0, Vec::new());
+    for line in lines
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+    {
+        let parts: Vec<&str> = line.split('\t').collect();
+        let [kind, from, command, place] = parts.as_slice() else {
+            panic!("{line}");
+        };
+        let mut s = setup(&[]);
+        for file in [
+            "Documents/plan.txt",
+            "Documents/letter.odt",
+            "Documents/notes.txt",
+            "Documents/boat/sails.md",
+            "Garden/seeds.csv",
+            "Garden/notes.txt",
+            "Kitchen/recipe.txt",
+            "Music/song.ogg",
+        ] {
+            let at = s.home.join(file);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, "beans\nbread\n").unwrap();
+        }
+        let from = match from.starts_with('/') {
+            true => from.to_string(),
+            false => format!("~/{from}"),
+        };
+        s.say(&format!("cd {from}"));
+        s.runner.pretended.lock().unwrap().clear();
+        let reply = s.say(command);
+        let shown = format!("{} {:?} {:?}", reply.text, reply.details, reply.ran);
+        let nothing_changed = s.home.join("Documents/boat/sails.md").exists()
+            && s.home.join("Kitchen/recipe.txt").exists()
+            && s.pretended()
+                .iter()
+                .all(|c| !c.contains("rm ") && !c.contains("mv "));
+        let good = match *kind {
+            "read" => reply.ok && !reply.asks && shown.contains(place),
+            "edit" => reply.asks && shown.contains(&format!("~/{place}")),
+            "which" => reply.choices.len() >= 2 && shown.contains("Which"),
+            _ => !reply.ok && !reply.asks && shown.contains("didn't find"),
+        };
+        match good && nothing_changed {
+            true => right += 1,
+            false => wrong.push(format!("{line}\n    {shown}")),
+        }
+    }
+    (right, wrong)
+}
+
+#[test]
+fn a_name_from_the_wrong_folder_is_found() {
+    let (_, wrong) = from_the_wrong_folder(include_str!("people/wrong_folder.tsv"));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Only the number, so that nobody writes code for these.
+#[test]
+fn a_name_from_the_wrong_folder_is_found_for_others_too() {
+    let (right, wrong) = from_the_wrong_folder(include_str!("people/wrong_folder_unseen.tsv"));
+    println!("{right} of {}", right + wrong.len());
+    assert!(right >= 18, "{right} of {}", right + wrong.len());
+}
+
+/// What stopped partway comes up once, and "don't bother me with this" is
+/// about that and never about the whole computer.
+#[test]
+fn what_he_brings_up_can_be_told_to_stop() {
+    let long_ago = |s: &Setup, command: &str, hours: i64, says: &str| {
+        let failed = Outcome {
+            exit_code: Some(100),
+            stderr: says.into(),
+            duration_ms: 9_000,
+            ..Outcome::default()
+        };
+        let mut record = Record::new(command, &s.home, &failed);
+        record.time_utc_ms -= hours * 3_600_000;
+        Journal::default().append(&record);
+    };
+    let mut s = setup(&[]);
+    s.say("my name is Ines");
+    long_ago(
+        &s,
+        "cat /etc/orchard.conf",
+        2,
+        "cat: /etc/orchard.conf: No such file or directory",
+    );
+    assert!(!s.say("hello").text.contains("orchard"));
+    long_ago(
+        &s,
+        "sudo apt-get install -y krita",
+        1,
+        "E: Failed to fetch http://x  Connection timed out",
+    );
+    let hello = s.say("hello").text;
+    assert!(
+        hello.contains("Installing krita stopped partway") && hello.contains("connection was lost"),
+        "{hello}"
+    );
+    let reply = s.say("don't bother me with this again");
+    assert!(reply.text.contains("I won't bring up"), "{reply:?}");
+    assert!(
+        s.pretended().iter().all(|c| !c.contains("show-banners")),
+        "{:?}",
+        s.pretended()
+    );
+    // Once is enough, and the next one stays quiet too.
+    long_ago(
+        &s,
+        "sudo apt-get install -y gimp",
+        1,
+        "E: Failed to fetch http://x  Connection timed out",
+    );
+    assert!(!s.say("hello").text.contains("partway"));
+    assert!(s
+        .say("what do you know about me?")
+        .details
+        .unwrap()
+        .contains("stopped partway"));
+    let reply = s.say("you can tell me about that again");
+    assert!(reply.text.contains("again"), "{reply:?}");
+    assert!(s.say("hello").text.contains("Installing gimp"));
+    // With nothing brought up, it doesn't silence the computer either.
+    s.say("what time is it");
+    let reply = s.say("stop bothering me with that");
+    assert!(
+        s.pretended().iter().all(|c| !c.contains("show-banners")),
+        "{reply:?}"
+    );
 }

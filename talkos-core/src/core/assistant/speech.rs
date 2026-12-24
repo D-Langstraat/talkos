@@ -178,7 +178,7 @@ fn aloud(
 /// Start the best voice on this computer.
 fn say_here(text: &str, settings: &VoiceSettings) -> Result<Child, String> {
     let command = command(settings).ok_or(
-        "There's no voice on this computer. Ubuntu's comes with: sudo apt install speech-dispatcher",
+        "There's no voice on this computer yet. One comes with: sudo apt install speech-dispatcher",
     )?;
     let mut bash = Command::new("bash");
     // The text goes in as an argument and is never part of the script.

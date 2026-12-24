@@ -33,7 +33,7 @@ const RECIPES: &[Recipe] = &[
             "i need {} installed",
             "download and install {}",
         ],
-        summary: "Install {} from Ubuntu",
+        summary: "Install {}",
         command: "sudo apt-get install -y {}",
         takes: Takes::Package,
     },

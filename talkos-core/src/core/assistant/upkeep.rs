@@ -282,7 +282,7 @@ impl Assistant {
         progress(Progress::Doing(
             match ask {
                 Upkeep::Update | Upkeep::CleanUp => "Looking what nothing needs anymore",
-                Upkeep::DidItUpdate | Upkeep::DidItCleanUp => "Looking in Ubuntu's own log",
+                Upkeep::DidItUpdate | Upkeep::DidItCleanUp => "Looking in the log of updates",
             }
             .into(),
         ));
@@ -298,7 +298,7 @@ impl Assistant {
     pub(super) fn left_over(&self) -> Result<LeftOver, String> {
         let list = self.look_up("apt-get -s autoremove");
         if !list.success() {
-            return Err("Ubuntu can't tell me what is left over right now.".into());
+            return Err("I can't tell what is left over right now.".into());
         }
         let names = would_go(&list.stdout);
         // Ubuntu never lists the running kernel. If it did one day, better
@@ -386,7 +386,7 @@ impl Assistant {
 
     fn did_it_update(&mut self) -> Reply {
         let Some((run, _)) = self.last_update() else {
-            return Reply::say("Ubuntu's own log has no update in it this month.")
+            return Reply::say("There was no update this month.")
                 .choice("Update now", "update everything");
         };
         let when = when_in_words(&run);

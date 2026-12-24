@@ -379,6 +379,14 @@ pub fn terminal_may_be_seen(always: bool) -> bool {
     always || this_time_file().exists()
 }
 
+/// Asks for exactly this many.
+pub(super) fn keep_in_words(keep: Keep) -> String {
+    match keep {
+        Keep::Newest(most) => format!("keep my last {most} commands"),
+        Keep::NoLimit => "keep all my commands".to_string(),
+    }
+}
+
 /// At a new start "just this time" is over.
 pub fn this_time_is_over() {
     let _ = std::fs::remove_file(this_time_file());
@@ -412,6 +420,16 @@ impl Assistant {
 
     pub(super) fn sees_the_terminal(&self) -> bool {
         terminal_may_be_seen(self.settings.terminal.watch)
+    }
+
+    /// `None` until there is an answer.
+    pub(super) fn how_it_sees_the_terminal(&self) -> Option<See> {
+        let set = &self.settings.terminal;
+        match (set.watch, terminal_may_be_seen(false)) {
+            (true, _) => Some(See::Always),
+            (false, true) => Some(See::ThisTime),
+            (false, false) => set.asked.then_some(See::Never),
+        }
     }
 
     /// Whether to ask "Can I see your terminal?": until there is an answer.

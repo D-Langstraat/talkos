@@ -1,0 +1,370 @@
+//! Everything that can be set, for the menu behind the time.
+//!
+//! A choice here is a sentence that does the same when it is typed. So the
+//! menu and asking are one thing and can't drift apart, and a test says every
+//! one of these sentences and looks whether the menu shows it.
+
+use serde::{Deserialize, Serialize};
+
+use super::commands::{keep_in_words, See};
+use super::engine::{Assistant, OnProgress, Session};
+use super::reply::Reply;
+use crate::core::settings::{AiMode, BringsUp, Keep, Showing, Typos};
+
+/// What the menu shows, read at the moment it opens.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Menu {
+    pub sections: Vec<Section>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Section {
+    pub title: String,
+    pub rows: Vec<Row>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Row {
+    pub label: String,
+    pub kind: Kind,
+    pub choices: Vec<Choice>,
+    /// How it is now. `None` when that is none of the choices.
+    pub now: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// Off is the first choice and on the second.
+    Switch,
+    /// One of a few.
+    Pick,
+    /// From little to much.
+    Slide,
+    /// Leads to a question or a list of its own.
+    Link,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub label: String,
+    /// The same thing in words.
+    pub say: String,
+}
+
+/// How many commands the slider can keep. Any other number by asking.
+const AMOUNTS: &[u32] = &[1, 10, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 50_000];
+
+fn row(label: &str, kind: Kind, choices: &[(&str, &str)], now: Option<usize>) -> Row {
+    Row {
+        label: label.to_string(),
+        kind,
+        choices: choices
+            .iter()
+            .map(|(label, say)| Choice {
+                label: (*label).to_string(),
+                say: (*say).to_string(),
+            })
+            .collect(),
+        now,
+    }
+}
+
+fn switch(label: &str, off: &str, on: &str, now: bool) -> Row {
+    let choices = [("Off", off), ("On", on)];
+    row(label, Kind::Switch, &choices, Some(usize::from(now)))
+}
+
+fn pick(label: &str, choices: &[(&str, &str)], now: Option<usize>) -> Row {
+    row(label, Kind::Pick, choices, now)
+}
+
+fn commands_to_keep(keep: Keep) -> Row {
+    let mut amounts: Vec<Keep> = AMOUNTS.iter().copied().map(Keep::Newest).collect();
+    amounts.push(Keep::NoLimit);
+    // One that was asked for by its number has its own place in between.
+    if !amounts.contains(&keep) {
+        amounts.push(keep);
+        amounts.sort_by_key(|keep| match keep {
+            Keep::Newest(most) => *most,
+            Keep::NoLimit => u32::MAX,
+        });
+    }
+    Row {
+        label: "Commands to keep".to_string(),
+        kind: Kind::Slide,
+        now: amounts.iter().position(|one| *one == keep),
+        choices: amounts
+            .into_iter()
+            .map(|keep| Choice {
+                label: match keep {
+                    Keep::Newest(most) => most.to_string(),
+                    Keep::NoLimit => "no limit".to_string(),
+                },
+                say: keep_in_words(keep),
+            })
+            .collect(),
+    }
+}
+
+/// Where the window is, from what the desktop part keeps.
+struct Window {
+    side: Option<usize>,
+    /// Of the height, or of the width at a side.
+    share: Option<f64>,
+    above: bool,
+}
+
+const SIDES: &[(&str, &str, &str)] = &[
+    ("top", "Top", "snap to the top"),
+    ("left", "Left", "snap to the left"),
+    ("right", "Right", "snap to the right"),
+    ("bottom", "Bottom", "snap to the bottom"),
+    ("free", "Free", "unsnap"),
+];
+
+const SIZES: &[(&str, &str)] = &[
+    ("Slim", "make this window a slim line"),
+    ("60%", "make this window 60% of the screen"),
+    ("Large", "make this window 90% of the screen"),
+];
+
+impl Window {
+    fn read(kept: &str) -> Self {
+        let value = |key: &str| {
+            kept.lines().find_map(|line| {
+                let (name, value) = line.strip_prefix("org.talkos.desktop ")?.split_once(' ')?;
+                (name == key).then(|| value.trim().trim_matches('\'').to_string())
+            })
+        };
+        let side = value("window-place").unwrap_or_default();
+        let share = match side.as_str() {
+            "left" | "right" => "width-share",
+            _ => "height-share",
+        };
+        Self {
+            side: SIDES.iter().position(|(name, _, _)| *name == side),
+            share: value(share).and_then(|share| share.parse().ok()),
+            above: value("window-above").as_deref() == Some("true"),
+        }
+    }
+
+    fn size(&self) -> Option<usize> {
+        match self.share? {
+            share if share < 0.12 => Some(0),
+            share if (0.57..0.63).contains(&share) => Some(1),
+            share if share > 0.8 => Some(2),
+            _ => None,
+        }
+    }
+
+    fn section(&self) -> Section {
+        let sides: Vec<(&str, &str)> = SIDES.iter().map(|(_, name, say)| (*name, *say)).collect();
+        let mut rows = vec![pick("Place", &sides, self.side)];
+        // A loose one is as big as it was pulled.
+        if self.side.is_some_and(|side| SIDES[side].0 != "free") {
+            rows.push(pick("Size", SIZES, self.size()));
+        }
+        rows.push(switch(
+            "In front of other windows",
+            "don't stay on top",
+            "stay on top",
+            self.above,
+        ));
+        section("This window", rows)
+    }
+}
+
+fn section(title: &str, rows: Vec<Row>) -> Section {
+    Section {
+        title: title.to_string(),
+        rows,
+    }
+}
+
+impl Assistant {
+    pub fn menu(&self) -> Menu {
+        let set = &self.settings;
+        let sees = match self.how_it_sees_the_terminal() {
+            None => None,
+            Some(See::Always) => Some(0),
+            Some(See::ThisTime) => Some(1),
+            Some(See::Never) => Some(2),
+        };
+        let terminal = vec![
+            pick(
+                "Paco can see it",
+                &[
+                    ("Always", "always watch my terminal"),
+                    ("Just this time", "see my terminal just this time"),
+                    ("Never", "never look at my terminal"),
+                ],
+                sees,
+            ),
+            commands_to_keep(set.terminal.keep),
+            pick(
+                "Typos in commands",
+                &[
+                    ("Ask first", "always ask before you fix a typo"),
+                    ("Ask before changes", "ask about a typo only before changes"),
+                    ("Just fix", "fix my typos without asking"),
+                ],
+                Some(match set.commands.typos {
+                    Typos::Ask => 0,
+                    Typos::Looks => 1,
+                    Typos::Always => 2,
+                }),
+            ),
+        ];
+        let voice = vec![
+            switch(
+                "Paco speaks out loud",
+                "be quiet",
+                "speak out loud",
+                set.voice.speak,
+            ),
+            switch(
+                "Microphone",
+                "microphone off",
+                "microphone on",
+                set.voice.listen,
+            ),
+            pick(
+                "Voice from",
+                &[
+                    ("This computer", "use the local voice"),
+                    ("Cloud", "use the cloud voice"),
+                ],
+                Some(usize::from(set.voice.cloud)),
+            ),
+        ];
+        let folders = &set.files.indexed_folders;
+        let inside = match folders.as_slice() {
+            [] => ("no folders yet, choose one", "read my documents folder"),
+            [one] => (one.as_str(), "which folders do you read"),
+            _ => ("the folders you chose", "which folders do you read"),
+        };
+        let reading = vec![
+            row("Inside your files", Kind::Link, &[inside], None),
+            switch(
+                "The window in front, when you ask",
+                "don't look at my screen",
+                "look at my screen when I ask",
+                set.screen.look,
+            ),
+        ];
+        let thinking = vec![pick(
+            "AI runs",
+            &[
+                ("Only here", "local only"),
+                ("Here first", "local first"),
+                ("Cloud", "use the cloud"),
+            ],
+            Some(match self.status().mode {
+                AiMode::Local => 0,
+                AiMode::Auto => 1,
+                AiMode::Cloud => 2,
+            }),
+        )];
+        let mut talk = vec![
+            pick(
+                "Newest",
+                &[
+                    ("On top", "newest at the top"),
+                    ("At the bottom", "newest at the bottom"),
+                ],
+                Some(usize::from(set.window.newest_at_bottom)),
+            ),
+            pick(
+                "Show the commands behind it",
+                &[
+                    ("When I ask", "show the commands when i ask"),
+                    ("Always", "always show the commands"),
+                    ("Never", "never show the commands"),
+                ],
+                Some(match set.commands.show {
+                    Showing::Asked => 0,
+                    Showing::Always => 1,
+                    Showing::Never => 2,
+                }),
+            ),
+        ];
+        talk.push(pick(
+            "Paco brings things up",
+            &[
+                ("When I ask", "only bring things up when I ask"),
+                ("What matters", "only bring up what matters"),
+                ("Everything", "bring up everything you notice"),
+            ],
+            Some(match set.paco.brings_up {
+                BringsUp::WhenAsked => 0,
+                BringsUp::WhatMatters => 1,
+                BringsUp::Everything => 2,
+            }),
+        ));
+        let kept = self.look_up("gsettings list-recursively org.talkos.desktop 2>/dev/null");
+        let ubuntu = vec![row(
+            "Network, screen, users and the rest",
+            Kind::Link,
+            &[("More settings", "open settings")],
+            None,
+        )];
+        Menu {
+            sections: vec![
+                section("Your terminal", terminal),
+                section("Voice", voice),
+                section("Reading", reading),
+                section("Thinking", thinking),
+                Window::read(&kept.stdout).section(),
+                section("The conversation", talk),
+                section("This computer", ubuntu),
+            ],
+        }
+    }
+
+    /// Picked in the menu. It is no part of the chat, and does the same as
+    /// saying it there.
+    pub fn picked_in_the_menu(
+        &mut self,
+        session: &mut Session,
+        say: &str,
+        progress: OnProgress,
+    ) -> Reply {
+        self.by_menu = true;
+        let reply = self.handle(session, say, progress);
+        self.by_menu = false;
+        reply
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_where_the_window_is() {
+        let at = Window::read(
+            "org.talkos.desktop window-place 'top'\n\
+             org.talkos.desktop height-share 0.59999999999999998\n\
+             org.talkos.desktop width-share 0.5\n\
+             org.talkos.desktop window-above false\n",
+        );
+        assert_eq!((at.side, at.size(), at.above), (Some(0), Some(1), false));
+        // Pulled to somewhere in between, which is none of the three.
+        let pulled = Window::read(
+            "org.talkos.desktop window-place 'left'\norg.talkos.desktop width-share 0.4\n",
+        );
+        assert_eq!((pulled.side, pulled.size()), (Some(1), None));
+        // Without the desktop part there is nothing to show as set.
+        assert_eq!(Window::read("").side, None);
+    }
+
+    #[test]
+    fn any_number_of_commands_has_its_place_on_the_slider() {
+        for keep in [Keep::Newest(500), Keep::Newest(730), Keep::NoLimit] {
+            let row = commands_to_keep(keep);
+            let now = &row.choices[row.now.unwrap()];
+            assert_eq!(now.say, keep_in_words(keep));
+        }
+    }
+}

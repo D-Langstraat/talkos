@@ -109,7 +109,9 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
             "use", "make", "let", "should", "want", "give", "have", "set", "stop", "don't", "dont",
             "turn", "back", "opens", "open", "put",
         ]);
-        if wants && to_ubuntu {
+        // "Give the Super key back" is for the desktop, "give me" is for them.
+        let gives_up = has(&["give"]) && has(&["back"]) && !has(&["me"]);
+        if wants && to_ubuntu || gives_up {
             return Some(Wish::Super(false));
         }
         return (wants && (ours || low.contains("use the") || low.contains("back")))
@@ -132,7 +134,7 @@ impl Assistant {
             Wish::Which => {
                 let reply = Reply::say(self.keys_in_words()).for_anyone();
                 let reply = match self.key_is_ours("super-key") {
-                    true => reply.choice("Give Super back to Ubuntu", "give super back to ubuntu"),
+                    true => reply.choice("Give the Super key back", "give the super key back"),
                     false => {
                         reply.choice("Let Super open you too", "use the super key to open you")
                     }
@@ -184,8 +186,7 @@ impl Assistant {
                 return Reply::sorry("I couldn't switch the add-ons back on.")
                     .details(outcome.stderr);
             }
-            let says =
-                "Ubuntu's desktop had crashed and switched all add-ons off, mine too. They're \
+            let says = "The desktop had crashed and switched all add-ons off, mine too. They're \
                         back on, so a tap of the Windows key opens me again.";
             return self.remember_change(
                 says,
@@ -196,7 +197,7 @@ impl Assistant {
         }
         if !self.key_is_ours("super-key") {
             return Reply::say(format!(
-                "{key} opens me. The Windows key alone is Ubuntu's now."
+                "{key} opens me. The Windows key alone shows all windows now."
             ))
             .choice("Let it open you too", "use the super key to open you");
         }
@@ -216,14 +217,13 @@ impl Assistant {
         let key = spoken_key(&self.settings.desktop.hotkey);
         let opens = match self.key_is_ours("super-key") {
             true if self.add_ons_are_off() => format!(
-                "{key} opens me. The Windows key alone would too, but Ubuntu switched all add-ons \
-                 off after a crash. Say \"fix the windows key\" and it's back."
+                "{key} opens me. The Windows key alone would too, but the desktop crashed and switched all add-ons off. Say \"fix the windows key\" and it's back."
             ),
             true => {
                 format!("A tap of Super, the Windows key, opens me, and so does {key}.")
             }
             false => {
-                format!("{key} opens me. Super is the Windows key, and alone it's Ubuntu's.")
+                format!("{key} opens me. Super is the Windows key, and alone it shows all windows.")
             }
         };
         let tab = match self.key_is_ours("super-tab") {

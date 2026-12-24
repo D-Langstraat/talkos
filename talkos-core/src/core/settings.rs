@@ -65,6 +65,27 @@ pub struct Settings {
     pub window: WindowSettings,
     pub chats: ChatSettings,
     pub self_repair: SelfSettings,
+    pub paco: PacoSettings,
+}
+
+/// How Paco is with someone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PacoSettings {
+    /// "asked", "matters" or "everything": what he says without being asked.
+    pub brings_up: BringsUp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BringsUp {
+    /// Nothing by himself. Asking still gets the whole answer.
+    #[serde(rename = "asked")]
+    WhenAsked,
+    #[default]
+    #[serde(rename = "matters")]
+    WhatMatters,
+    #[serde(rename = "everything")]
+    Everything,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -227,9 +248,25 @@ pub struct CommandSettings {
     /// "more", "normal" or "less". Losing data, sending something out and
     /// commands that can't be judged ask in every case.
     pub ask: Asking,
+    /// "ask", "looks" or "always": which commands run with a slip of the
+    /// finger put right, without asking.
+    pub typos: Typos,
     /// "never", "asked" or "always": when to show the commands that carried
     /// out a request.
     pub show: Showing,
+}
+
+/// What happens with a command that was typed with a slip in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Typos {
+    /// Always show the right one first.
+    Ask,
+    /// One that only looks runs put right. One that changes something asks.
+    #[default]
+    Looks,
+    /// Changes run put right too. What can't be undone still asks.
+    Always,
 }
 
 /// When the commands behind an answer are shown.
@@ -564,6 +601,8 @@ mod tests {
             "voice.piper_voice",
             "desktop.hotkey",
             "commands.ask",
+            "commands.typos",
+            "paco.brings_up",
             "commands.show",
             "screen.access_was_off",
             // How long the list of commands gets, and whether someone was

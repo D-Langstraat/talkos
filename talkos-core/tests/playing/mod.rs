@@ -177,7 +177,7 @@ fn what_is_missing_to_play_is_offered_and_then_it_plays() {
     setup.write(".codecs", "");
     let reply = setup.say("play the long ferry");
     assert!(
-        reply.asks && reply.text.contains("can't open by itself"),
+        reply.asks && reply.text.contains("can't open yet"),
         "{}",
         reply.text
     );

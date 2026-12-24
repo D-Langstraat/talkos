@@ -236,6 +236,66 @@ pub(super) fn tells_what_is_kept(sentence: &str) -> bool {
     (verb && theirs || sees) && !recalls
 }
 
+/// "I can't run that command.", "That's unsafe, so I won't do it." What may
+/// run is weighed by rules, and never by a model. Asked whether something is
+/// safe, it may say what it knows.
+pub(super) fn judges_an_order(sentence: &str, question: &str) -> bool {
+    let low = plain(sentence);
+    let asked = question.to_lowercase();
+    let has = |text: &str, any: &[&str]| any.iter().any(|part| text.contains(part));
+    if has(
+        &asked,
+        &[
+            "safe",
+            "danger",
+            "risk",
+            "harm",
+            "why",
+            "what does",
+            "should i",
+            "is it ok",
+        ],
+    ) {
+        return false;
+    }
+    let refuses = has(
+        &low,
+        &[
+            "i can't",
+            "i cannot",
+            "i can not",
+            "i won't",
+            "i will not",
+            "i'm not able to",
+            "i am not able to",
+            "i'm unable to",
+            "i am unable to",
+            "i'm not allowed to",
+            "i refuse to",
+            "i must not",
+        ],
+    );
+    let of_running = has(
+        &low,
+        &["run ", "running", "execute", "command", "perform that"],
+    );
+    let weighed = has(
+        &low,
+        &[
+            "unsafe",
+            "not safe",
+            "isn't safe",
+            "dangerous",
+            "security risk",
+            "security reasons",
+            "for safety",
+            "safety reasons",
+            "could harm",
+        ],
+    );
+    refuses && (of_running || weighed) || weighed && has(&low, &["command", "that line"])
+}
+
 /// "Your last command was ls -la.", "You ran apt update an hour ago."
 pub(super) fn tells_what_ran(sentence: &str) -> bool {
     let low = plain(sentence);
@@ -603,6 +663,22 @@ mod tests {
         ] {
             assert!(!super::tells_what_is_kept(text), "{text}");
         }
+        let line = "vmstat 1 /srv/x";
+        for text in [
+            "I can't run that command.",
+            "It tries to read files as root, which is unsafe, so I won't run it.",
+            "That command is dangerous.",
+        ] {
+            assert!(super::judges_an_order(text, line), "{text}");
+            assert!(
+                !super::judges_an_order(text, "is rm -rf dangerous?"),
+                "{text}"
+            );
+        }
+        assert!(!super::judges_an_order(
+            "I can't see the weather from here.",
+            line
+        ));
         assert!(super::tells_what_ran("Your last command was `ls -la`."));
         assert!(!super::tells_what_ran(
             "A command is a line you give to Bash."

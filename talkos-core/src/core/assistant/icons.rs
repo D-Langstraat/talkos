@@ -157,13 +157,15 @@ impl Assistant {
         let state = self.look_up(&format!("LC_ALL=C gnome-extensions info {SHOWS_ICONS}"));
         let missing = "doesn't exist";
         if state.stderr.contains(missing) || state.stdout.contains(missing) {
-            return Err(Box::new(Reply::sorry(
-                "This desktop can't show icons yet. Ubuntu's own add-on for that isn't installed.",
-            )
-            .choice(
-                "Install it",
-                "sudo apt install gnome-shell-ubuntu-extensions",
-            )));
+            return Err(Box::new(
+                Reply::sorry(
+                    "This desktop can't show icons yet. The add-on for that isn't installed.",
+                )
+                .choice(
+                    "Install it",
+                    "sudo apt install gnome-shell-ubuntu-extensions",
+                ),
+            ));
         }
         if !state.stdout.contains("Enabled: No") {
             return Ok(Vec::new());
