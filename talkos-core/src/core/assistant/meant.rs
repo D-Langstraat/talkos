@@ -8,22 +8,56 @@
 
 use super::again;
 use super::engine::{
-    is_built_in, is_known_exactly, might_be_an_order, Assistant, OnProgress, Pending, Session,
+    confirmation, is_built_in, is_known_exactly, might_be_an_order, Assistant, Confirmation,
+    OnProgress, Pending, Session,
 };
+use super::everyday;
 use super::icons;
 use super::intent::{FileChange, Intent};
 use super::learned::Lesson;
+use super::manner;
+use super::matches;
 use super::my_data;
 use super::names;
 use super::pieces;
 use super::place;
 use super::reply::Reply;
+use super::sense;
 use super::slips;
 use super::understand::{exactly, understand as built_in};
 use super::whereis;
 use crate::core::desktop::apps::{self, Found};
 use crate::core::files::find::{self, Query};
 use crate::core::paths;
+
+pub(super) const SHOW_WAYS: &str = "show how i say things";
+const FORGET_WAYS: &str = "forget how i say things";
+
+/// What I picked up of how they talk: to see it, or, when true, to forget it.
+pub(super) fn about_ways(text: &str) -> Option<bool> {
+    let low = text.trim().to_lowercase();
+    let theirs = [
+        "how i say things",
+        "how i talk",
+        "how i speak",
+        "the way i talk",
+        "the way i say things",
+        "my way of talking",
+        "my ways of saying things",
+        "my way of saying things",
+    ];
+    if !theirs.iter().any(|t| low.contains(t)) || low.split(' ').count() > 12 {
+        return None;
+    }
+    let has = |words: &[&str]| {
+        low.split(|c: char| !c.is_alphanumeric())
+            .any(|w| words.contains(&w))
+    };
+    if has(&["forget", "delete", "clear", "erase", "drop", "remove"]) {
+        return Some(true);
+    }
+    has(&["show", "list", "what", "see", "learned", "know"]).then_some(false)
+}
 
 /// What was asked last, for "I meant the other one".
 #[derive(Debug, Clone, Default)]
@@ -347,11 +381,154 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Option<Reply> {
+        // How they said other things comes first.
+        let theirs = self.learned.in_their_way(text).into_iter();
+        if let Some(way) = theirs.into_iter().find(|way| self.would_find(way)) {
+            let reply = self.as_mended(session, &way, progress);
+            if !reply.missed {
+                return Some(reply);
+            }
+        }
         let way = other_ways(text)
             .into_iter()
-            .find(|way| self.would_find(way))?;
+            .find(|way| self.would_find(way));
+        let Some(way) = way else {
+            return self.by_its_sense(session, text, progress);
+        };
         let reply = self.first_answer(session, &way, progress);
+        match reply.missed {
+            true => self.by_its_sense(session, text, progress),
+            false => Some(reply),
+        }
+    }
+
+    /// A rule caught one word of a longer sentence: "turn it down, it's loud"
+    /// has a "loud" in it. All the words together know better.
+    pub(super) fn second_opinion(&self, text: &str, first: &Intent) -> Option<String> {
+        let simple = matches!(first, Intent::System(_) | Intent::Change(_));
+        if self.sensing || !simple || text.split_whitespace().count() < 5 {
+            return None;
+        }
+        let sense = sense::of(text, &|_| Vec::new(), &|_| false).filter(|s| s.sure)?;
+        let other = exactly(&sense.request)?;
+        (other != *first && matches!(other, Intent::System(_) | Intent::Change(_)))
+            .then_some(sense.request)
+    }
+
+    /// Not the wording but the words: what they stand for is enough for many
+    /// requests that were never said like this before.
+    fn by_its_sense(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        if self.sensing {
+            return None;
+        }
+        let home = self.parts.home.clone();
+        let own = |said: &str| matches::own_things((self.parts.apps)(), &home, said);
+        let sense = sense::of(text, &own, &everyday::is_a_place)?;
+        if sense.request.eq_ignore_ascii_case(text.trim()) {
+            return None;
+        }
+        if !sense.sure {
+            // Good for a question, when nobody has a better idea.
+            self.hunch = Some(sense.request);
+            return None;
+        }
+        if !self.is_private() {
+            self.log("INFO", &format!("taken as \"{}\"", sense.request));
+        }
+        self.sensing = true;
+        let reply = self.as_mended(session, &sense.request, progress);
+        self.sensing = false;
+        if reply
+            .choices
+            .first()
+            .is_some_and(|c| c.say == sense.request)
+        {
+            self.offered = Some((text.to_string(), sense.request));
+        }
         (!reply.missed).then_some(reply)
+    }
+
+    /// A model worked out what was meant. Whether it was right shows in what
+    /// they say next.
+    pub(super) fn note_what_it_meant(&mut self, said: &str, meant: &str, reply: &Reply) {
+        let pair = Some((said.to_string(), meant.to_string()));
+        if reply.choices.first().is_some_and(|c| c.say == meant) {
+            self.offered = pair;
+        } else if reply.ok && !reply.missed && !reply.asks {
+            self.took_it_for = pair;
+        }
+    }
+
+    /// Before the next thing they say is read: did they object to what I took
+    /// the last one for? An offer that they take is given back.
+    pub(super) fn what_it_meant(&mut self, text: &str) -> Option<(String, String)> {
+        let offered = self.offered.take();
+        let low = text.trim().to_lowercase();
+        let objects = correction(text).is_some()
+            || confirmation(text) == Some(Confirmation::No)
+            || again::understand(text).is_some()
+            || ["no", "not", "wrong", "stop", "undo", "wait", "don't"]
+                .contains(&low.split([' ', ',', '.', '!']).next().unwrap_or_default());
+        if let Some((said, meant)) = self.took_it_for.take().filter(|_| !objects) {
+            self.pick_up(&said, &meant);
+        }
+        offered.filter(|(_, meant)| {
+            text.trim() == meant || confirmation(text).is_some_and(|c| c != Confirmation::No)
+        })
+    }
+
+    /// Remember how they say this.
+    pub(super) fn pick_up(&mut self, said: &str, meant: &str) {
+        let short = said.split_whitespace().count() <= 12;
+        let useful = worth_keeping(meant) || manner::has_a_slot(said, meant);
+        let command = matches!(
+            exactly(meant),
+            Some(Intent::Command(_) | Intent::Several(_) | Intent::Nuke)
+        );
+        if self.is_private() || !short || !useful || command || said.eq_ignore_ascii_case(meant) {
+            return;
+        }
+        if let Err(e) = self.learned.pick_up(said, meant, &self.parts.memory) {
+            self.log("WARN", &format!("a way to say things wasn't kept: {e}"));
+        }
+    }
+
+    pub(super) fn about_their_ways(&mut self, text: &str) -> Option<Reply> {
+        let forgets = about_ways(text)?;
+        if !forgets {
+            let ways = self.learned.ways();
+            if ways.is_empty() {
+                return Some(Reply::say(
+                    "I haven't picked up any of your own ways to say things yet.",
+                ));
+            }
+            return Some(
+                Reply::say("What you say, and what I do for it. It stays on this computer.")
+                    .details(ways.join("\n"))
+                    .choice("Forget these", FORGET_WAYS),
+            );
+        }
+        Some(match self.learned.forget_ways(&self.parts.memory) {
+            Ok(_) => Reply::say("Forgotten. I'll start over with how you say things."),
+            Err(e) => Reply::sorry(format!("I couldn't forget that: {e}.")),
+        })
+    }
+
+    /// What it may have been, when nothing better came.
+    pub(super) fn offer_the_hunch(&mut self, text: &str, reply: Reply) -> Reply {
+        match self.hunch.take() {
+            Some(request) if !reply.ok && !reply.asks => {
+                self.offered = Some((text.to_string(), request.clone()));
+                Reply::ask_back(format!("Did you mean \"{request}\"?"))
+                    .choice("Yes, do that", request)
+            }
+            _ => reply,
+        }
     }
 
     /// Whether this is a request as it stands, or in other words for it.

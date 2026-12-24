@@ -9,9 +9,12 @@ use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 use super::facts::{self, Fact, Statement, Tense};
+use super::manner;
 use crate::core::memory::MemoryCache;
 
 const KEY: &str = "assistant.learned";
+/// As many of their ways of saying things are kept.
+const MOST_WAYS: usize = 300;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,6 +53,9 @@ struct Kept {
     /// The conversation it was said in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chat: Option<i64>,
+    /// Picked up from how a request turned out, and not told.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    picked_up: bool,
     /// Mistakes it replaced, so that forgetting reaches them too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     before: Vec<Lesson>,
@@ -432,6 +438,7 @@ impl Learned {
     pub fn list(&self) -> Vec<String> {
         let now = self
             .current()
+            .filter(|k| !k.picked_up)
             .map(|k| format!("{}  ({})", k.lesson.describe(), k.since));
         let before = self
             .history()
@@ -466,6 +473,7 @@ impl Learned {
             fact: said.as_ref().map(|s| s.fact.clone()),
             ended: None,
             chat: memory.get_or_create_active_conversation().ok(),
+            picked_up: false,
             before: Vec::new(),
         };
 
@@ -659,6 +667,55 @@ impl Learned {
             Lesson::Wants { said, meant } if key(said) == wanted => Some(meant.as_str()),
             _ => None,
         })
+    }
+
+    /// Keep what a request in their own words turned out to mean.
+    pub fn pick_up(&mut self, said: &str, meant: &str, memory: &MemoryCache) -> Result<(), String> {
+        let lesson = Lesson::Wants {
+            said: said.to_string(),
+            meant: meant.to_string(),
+        };
+        // What they told me themselves stays as it is.
+        if self.wants(said).is_some() {
+            return Ok(());
+        }
+        self.add(lesson, false, memory)?;
+        if let Some(newest) = self.kept.last_mut() {
+            newest.picked_up = true;
+        }
+        // The oldest make room. Nobody has this many ways to say things.
+        let ways = self.kept.iter().filter(|k| k.picked_up).count();
+        if ways > MOST_WAYS {
+            if let Some(oldest) = self.kept.iter().position(|k| k.picked_up) {
+                self.kept.remove(oldest);
+            }
+        }
+        self.save(memory)
+    }
+
+    /// What this may mean, going by how they said other things. The newest
+    /// lesson first.
+    pub fn in_their_way(&self, text: &str) -> Vec<String> {
+        let mut all = Vec::new();
+        for kept in self.kept.iter().rev() {
+            if let Lesson::Wants { said, meant } = &kept.lesson {
+                all.extend(manner::read(said, meant, text).filter(|m| !all.contains(m)));
+            }
+        }
+        all
+    }
+
+    /// Their ways of saying things that I picked up.
+    pub fn ways(&self) -> Vec<String> {
+        let picked = self.kept.iter().filter(|k| k.picked_up);
+        picked.map(|k| k.lesson.describe()).collect()
+    }
+
+    pub fn forget_ways(&mut self, memory: &MemoryCache) -> Result<usize, String> {
+        let before = self.kept.len();
+        self.kept.retain(|k| !k.picked_up);
+        self.save(memory)?;
+        Ok(before - self.kept.len())
     }
 
     /// Forget the newest of those, and say which it was.

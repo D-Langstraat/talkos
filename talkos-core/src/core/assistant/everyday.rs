@@ -375,6 +375,7 @@ pub fn understand(text: &str) -> Option<Everyday> {
         "i accidentally deleted a file",
         "restore a deleted file",
         "what's in the trash",
+        "what is in the trash",
         "what's in my trash",
         "show the trash",
         "show me the trash",
@@ -1586,6 +1587,14 @@ enum Zone {
     One(String),
     /// A country with more than one, by the names of some cities.
     Several(Vec<String>),
+}
+
+/// Whether the clock of a place is known by this name.
+pub(super) fn is_a_place(name: &str) -> bool {
+    let read = |file: &str| {
+        std::fs::read_to_string(Path::new("/usr/share/zoneinfo").join(file)).unwrap_or_default()
+    };
+    zone_of(name, &read("zone.tab"), &read("iso3166.tab")).is_some()
 }
 
 /// The time zone of a place, from the lists every Linux system has.

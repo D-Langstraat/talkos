@@ -5,7 +5,7 @@
 //! on. Every answer says who gave it.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -69,6 +69,53 @@ pub struct Answer {
     pub took_ms: u64,
 }
 
+/// What is wrong with the program that runs the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trouble {
+    /// Nothing answers.
+    Gone,
+    /// It took the question and never came back.
+    Stuck,
+}
+
+/// Why it didn't come back by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StillDown {
+    /// It belongs to the whole computer, so starting it takes a password.
+    NeedsPassword(Trouble),
+    /// There is none here yet.
+    Missing,
+    Failed(String),
+}
+
+impl std::fmt::Display for StillDown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StillDown::NeedsPassword(Trouble::Gone) => {
+                write!(
+                    f,
+                    "My language model isn't running, so I can't talk that one through."
+                )
+            }
+            StillDown::NeedsPassword(Trouble::Stuck) => {
+                write!(
+                    f,
+                    "My language model is stuck. It took the question and never came back."
+                )
+            }
+            StillDown::Missing => {
+                write!(f, "I have no language model on this computer yet, so I can't talk that one through.")
+            }
+            StillDown::Failed(why) => {
+                write!(
+                    f,
+                    "My language model isn't running, and starting it didn't work: {why}"
+                )
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum NoAnswer {
     /// The user has to agree before this goes to the cloud.
@@ -76,6 +123,8 @@ pub enum NoAnswer {
     /// No model could answer; the text says why and what would help.
     Unavailable(String),
 }
+
+pub(super) type Waker = Box<dyn Fn(Trouble) -> Result<(), StillDown> + Send + Sync>;
 
 pub struct Brain {
     pub local: Option<Arc<dyn LlmClient>>,
@@ -87,6 +136,10 @@ pub struct Brain {
     pub private: bool,
     /// Who answered last, for the label under a reply.
     pub answered: Option<Source>,
+    /// Gets the program that runs the model going again.
+    pub(super) waker: Option<Waker>,
+    /// Why it couldn't, for what I offer to do about it.
+    pub(super) still_down: Mutex<Option<StillDown>>,
     share_personal: bool,
     context_tokens: u32,
     max_answer_tokens: u32,
@@ -104,6 +157,8 @@ impl Brain {
             mode: settings.ai.mode,
             private: false,
             answered: None,
+            waker: None,
+            still_down: Mutex::default(),
             share_personal: settings.cloud.share_personal_context,
             context_tokens: settings.local.context_tokens,
             max_answer_tokens: settings.ai.max_answer_tokens,
@@ -289,7 +344,29 @@ impl Brain {
             return Err("There's no model on this computer yet.".to_string());
         };
         let model = request.model.clone().unwrap_or_default();
-        match local.stream(request, on_text) {
+        let mut answer = local.stream(request.clone(), on_text);
+        let trouble = match &answer {
+            Err(LlmError::Transport(_)) => Some(Trouble::Gone),
+            Err(LlmError::Timeout(_)) => Some(Trouble::Stuck),
+            _ => None,
+        };
+        if let (Some(trouble), Some(wake)) = (trouble, &self.waker) {
+            match wake(trouble) {
+                // Once. What stops twice in a row has a reason to.
+                Ok(()) if trouble == Trouble::Gone => answer = local.stream(request, on_text),
+                Ok(()) => {
+                    return Err(
+                        "My language model got stuck, so I restarted it. Ask me again.".into(),
+                    )
+                }
+                Err(why) => {
+                    let says = why.to_string();
+                    *self.still_down.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+                    return Err(says);
+                }
+            }
+        }
+        match answer {
             Ok(answer) if !answer.text.trim().is_empty() => {
                 Ok((answer.text.trim().to_string(), answer.model_used))
             }
@@ -368,6 +445,30 @@ pub(crate) mod tests {
                     eval_count: None,
                 })
         }
+    }
+
+    #[test]
+    fn a_model_that_stopped_is_started_again_and_answers() {
+        let local = FakeModel::saying(&["Here I am."]);
+        local
+            .answers
+            .lock()
+            .unwrap()
+            .push(Err(LlmError::Transport("refused".into())));
+        let (_dir, mut brain, _) = brain(AiMode::Local, Arc::clone(&local));
+        let woken = Arc::new(Mutex::new(0));
+        let count = Arc::clone(&woken);
+        brain.waker = Some(Box::new(move |trouble| {
+            assert_eq!(trouble, Trouble::Gone);
+            *count.lock().unwrap() += 1;
+            Ok(())
+        }));
+        let answer = brain.ask(&Question::default(), false, &mut |_| {}).unwrap();
+        assert_eq!(answer.text, "Here I am.");
+        assert_eq!(*woken.lock().unwrap(), 1);
+        // Down again at once: said, and not tried for ever.
+        assert!(brain.ask(&Question::default(), false, &mut |_| {}).is_err());
+        assert_eq!(*woken.lock().unwrap(), 2);
     }
 
     fn brain(mode: AiMode, local: Arc<FakeModel>) -> (tempfile::TempDir, Brain, Arc<FakeCloud>) {

@@ -142,6 +142,13 @@ fn readings(text: &str) -> Vec<String> {
     found
 }
 
+/// Whether one of these is a word for a computer, and so hardly a name.
+pub(super) fn any_everyday_word(text: &str) -> bool {
+    text.to_lowercase().split_whitespace().any(|word| {
+        targets().contains_key(word) || NEAR.lines().any(|l| l.split(' ').any(|w| w == word))
+    })
+}
+
 fn joined(text: &str) -> Option<String> {
     let plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut low = format!(" {} ", plain.to_lowercase());

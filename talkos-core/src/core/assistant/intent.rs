@@ -277,6 +277,32 @@ pub const MODEL_ACTIONS: &[ModelAction] = &[
 ];
 
 impl Intent {
+    /// How to ask for this, when a few words can say all of it.
+    pub fn in_words(&self) -> Option<String> {
+        let on = |on: &bool| if *on { "on" } else { "off" };
+        Some(match self {
+            Intent::Open(what) => format!("open {what}"),
+            Intent::System(action) => match action {
+                SystemAction::Volume(Level::Up) => "turn the volume up".into(),
+                SystemAction::Volume(Level::Down) => "turn the volume down".into(),
+                SystemAction::Mute(true) => "mute the sound".into(),
+                SystemAction::Mute(false) => "unmute the sound".into(),
+                SystemAction::Brightness(Level::Up) => "make the screen brighter".into(),
+                SystemAction::Brightness(Level::Down) => "dim the screen".into(),
+                SystemAction::Wifi(way) => format!("turn wifi {}", on(way)),
+                SystemAction::Bluetooth(way) => format!("turn bluetooth {}", on(way)),
+                SystemAction::DarkMode(true) => "make everything dark".into(),
+                SystemAction::DarkMode(false) => "make everything light".into(),
+                SystemAction::NightLight(way) => format!("turn {} night light", on(way)),
+                SystemAction::DoNotDisturb(way) => format!("turn {} do not disturb", on(way)),
+                SystemAction::Screenshot => "take a screenshot".into(),
+                _ => return None,
+            },
+            Intent::Power(PowerAction::Lock) => "lock the screen".into(),
+            _ => return None,
+        })
+    }
+
     /// Read a model's choice. `None` means it chose to talk, or chose
     /// something that makes no sense.
     pub fn from_model(action: &str, target: &str) -> Option<Intent> {

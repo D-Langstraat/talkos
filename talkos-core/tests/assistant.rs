@@ -4,6 +4,8 @@
 //! real computer are recorded instead of run; a few harmless ones run for real
 //! so that errors and their explanations are genuine.
 
+mod people;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -95,6 +97,13 @@ impl Runner for CarefulRunner {
         let first = command.split_whitespace().next().unwrap_or_default();
         if REAL.contains(&first) && cwd.starts_with(&self.home) {
             return BashRunner.run_for_someone(command, cwd, timeout);
+        }
+        // No program for models here, so nothing starts one.
+        if command == "command -v ollama >/dev/null" {
+            return Outcome {
+                exit_code: Some(1),
+                ..Outcome::default()
+            };
         }
         // What an update leaves behind, when the test says so.
         if let Some(output) = self.updates(command) {
@@ -345,12 +354,18 @@ fn start(
         file: home.join(format!(".apps/{id}.desktop")),
         ..App::default()
     };
-    let installed = vec![
+    let mut installed = vec![
         app("firefox", "Firefox", "WebBrowser"),
         app("spotify", "Spotify", "Audio"),
         app("code_code", "VS Code", "Development"),
         app("org.gnome.Terminal", "Terminal", "TerminalEmulator"),
     ];
+    // Someone else's computer has other programs.
+    let theirs = std::fs::read_to_string(home.join(".apps.tsv")).unwrap_or_default();
+    installed.extend(theirs.lines().filter_map(|line| {
+        let (name, category) = line.split_once('=')?;
+        Some(app(&name.to_lowercase().replace(' ', "-"), name, category))
+    }));
     std::fs::create_dir_all(home.join("../data")).unwrap();
     let parts = Parts {
         home: home.to_path_buf(),
@@ -401,7 +416,11 @@ impl Setup {
     fn pretended(&self) -> Vec<String> {
         let all = self.runner.pretended.lock().unwrap();
         all.iter()
-            .filter(|c| !c.contains("--collect true") && !c.contains("Desktop.Windows"))
+            .filter(|c| {
+                !c.contains("--collect true")
+                    && !c.contains("Desktop.Windows")
+                    && *c != "command -v ollama >/dev/null"
+            })
             .cloned()
             .collect()
     }
@@ -3090,7 +3109,7 @@ fn the_models_word_doesnt_count_for_an_update() {
         "apt-says",
         "1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n",
     );
-    let mut reply = s.say("bring all my programs to their latest release please");
+    let mut reply = s.say("could you freshen up whatever i put on here to what came out lately");
     if reply.asks {
         reply = s.say("yes");
     }
@@ -3391,4 +3410,60 @@ fn what_opens_is_seen_to_open() {
     if reply.text.contains("Solitaire") || reply.text.contains("started") {
         assert!(!reply.ok && !reply.step_aside, "{reply:?}");
     }
+}
+
+/// The program that runs the model belongs to the whole computer here.
+#[test]
+fn a_model_that_is_down_is_offered_back_with_one_yes() {
+    let mut s = lived_in(&[]);
+    s.write("ollama.service", "x");
+    let reply = s.say("tell me something about the sea");
+    assert!(
+        reply.asks && reply.text.contains("isn't running") && reply.text.contains("password"),
+        "{reply:?}"
+    );
+    s.say("yes");
+    let ran = s.pretended().join("\n");
+    assert!(ran.contains("sudo systemctl start ollama"), "{ran}");
+}
+
+/// Whoever says it their own way once has a word for it from then on.
+#[test]
+fn how_someone_says_things_is_picked_up_shown_and_forgotten() {
+    let mut s = lived_in(&[
+        r#"{"request":"mute the sound","action":"volume","target":"mute"}"#,
+        r#"{"request":"open the documents folder","action":"open","target":"documents"}"#,
+    ]);
+    // Something of theirs was named, with a word that I don't know.
+    let reply = s.say("yeet the firefox");
+    assert_eq!(reply.choices[0].say, "open Firefox", "{reply:?}");
+    s.say("yes");
+    let reply = s.say("yeet the spotify");
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    assert!(s.pretended().join("\n").contains("spotify"));
+    assert_eq!(s.questions_to_the_model(), 0);
+    // A model worked this one out, and nobody objected.
+    s.say("please make the goblin shut its mouth");
+    assert_eq!(s.questions_to_the_model(), 1);
+    s.say("open firefox");
+    s.say("make the goblin shut its mouth");
+    assert_eq!(s.questions_to_the_model(), 1, "known by now");
+    // Someone who objects hasn't said it that way.
+    s.say("please take me where the paperwork sleeps");
+    assert_eq!(s.questions_to_the_model(), 2);
+    s.say("no, not that");
+    let shown = s.say("show how i say things").details.unwrap_or_default();
+    assert!(
+        shown.contains("yeet") && shown.contains("goblin") && !shown.contains("paperwork"),
+        "{shown}"
+    );
+    let known = s.say("what do you know about me?");
+    assert!(known
+        .details
+        .unwrap_or_default()
+        .contains("ways you say things"));
+    s.restart();
+    assert!(s.say("show how i say things").details.is_some());
+    s.say("forget how i say things");
+    assert!(s.say("show how i say things").details.is_none());
 }

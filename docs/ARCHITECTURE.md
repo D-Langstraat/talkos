@@ -12,12 +12,15 @@ Everything TalkOS can do lives in one type, `Assistant`, in `talkos-core/src/cor
 
 1. **A pending question.** "Yes" belongs to whatever was just asked in that window.
 2. **Rules** (`understand.rs`). Plain requests become an `Intent`. Slips of the finger are repaired first (`slips.rs`), for every part that recognises requests, and only when the repaired sentence is one that is known. What deletes then asks, and names what was understood. "It", "that" and "again" stand for what was done last (`again.rs`).
-3. **Facts** (`learned.rs`). Something the user told Paco.
-4. **Written answers** (`canon`). Who Paco is, what TalkOS does.
-5. **A model picks an action.** Only from a fixed list; it can't invent one.
-6. **Conversation** with the local model, or the cloud if that is on.
+3. **Sense** (`sense.rs`). A sentence that no rule fits is read word by word: what each word stands for, a thing (the sound, a file that is there) or a way (less, off). "Cut the noise" and "it's way too loud" both come out as less sound. What the person said before and what it meant is tried first (`manner.rs`).
+4. **Facts** (`learned.rs`). Something the user told Paco.
+5. **Written answers** (`canon`). Who Paco is, what TalkOS does.
+6. **A model picks an action.** Only from a fixed list; it can't invent one. What it worked out is kept as this person's way to say it, unless they object with the next thing they say.
+7. **Conversation** with the local model, or the cloud if that is on.
 
 Each step is cheaper than the next, and the first that can answer does.
+
+TalkOS learns people, and not the other way around. So a request that goes wrong is never fixed by adding its wording to a list. `talkos-core/tests/people` holds made-up people with their own words, files and apps, written by a language model that never saw the code. Most of them are for counting only: the test says how many of their requests come out right and shows none of them.
 
 ## Commands
 

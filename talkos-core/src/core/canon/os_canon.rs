@@ -822,6 +822,28 @@ impl OsCanon {
         );
 
         self.add_how(
+            "how do you learn how i say things",
+            "I read what your words stand for, so you don't have to know mine. When I \
+             had to work out what you meant, or you told me, I keep your way of saying \
+             it, on this computer only. The next request like it then comes at once. \
+             \"Show how I say things\" lists them, and \"forget how I say things\" drops \
+             them. It never skips a question that I'd ask anyway.",
+            "learn learns words way say saying speak speech understand understands \
+             phrase phrases slang wording adapt mean meant personal",
+            &[
+                ("talkos-core/src/core/assistant/sense.rs", "What each word"),
+                (
+                    "talkos-core/src/core/assistant/manner.rs",
+                    "on this computer only",
+                ),
+                (
+                    "talkos-core/src/core/assistant/learned.rs",
+                    "pub fn pick_up",
+                ),
+            ],
+        );
+
+        self.add_how(
             "how do i delete my memory",
             "You decide what stays. \"New chat\" starts clean but keeps the old one, \
              \"forget\" with a thing removes that thing, and \"nuke everything\" deletes \

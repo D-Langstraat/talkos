@@ -20,7 +20,7 @@ use super::abilities;
 use super::about::{self, About};
 use super::again::{self, Acted};
 use super::asks;
-use super::brain::{Brain, NoAnswer, Question, Source, Task};
+use super::brain::{Brain, NoAnswer, Question, Source, StillDown, Task, Trouble};
 use super::browser;
 use super::chats;
 use super::claims;
@@ -49,6 +49,7 @@ use super::recipes;
 use super::reply::{Choice, Progress, Reply};
 use super::said_at::Said;
 use super::schedule::{self, Schedules};
+use super::sense;
 use super::set_now;
 use super::settings;
 use super::setups::{self, Item, Setups, Thing, Wish};
@@ -280,6 +281,15 @@ pub struct Assistant {
     pub(super) acted: Option<Acted>,
     /// What "it" stood for in the request that is being answered.
     pub(super) stood_for: Option<String>,
+    /// A request is being tried by what its words stand for.
+    pub(super) sensing: bool,
+    /// What it may have meant, not sure enough to do it.
+    pub(super) hunch: Option<String>,
+    /// What was just said in their own words, and what I took it for. Kept
+    /// for good when the next thing they say doesn't object.
+    pub(super) took_it_for: Option<(String, String)>,
+    /// The same, while I asked "did you mean".
+    pub(super) offered: Option<(String, String)>,
     /// What became of a command that was stopped.
     pub(super) cut_off: Option<String>,
     /// Whether a program can have a place of its own, once that was tried.
@@ -299,7 +309,24 @@ pub struct Assistant {
 
 impl Assistant {
     pub fn new(settings: Settings, parts: Parts) -> Self {
-        let brain = Brain::new(&settings, parts.gate.clone());
+        let mut brain = Brain::new(&settings, parts.gate.clone());
+        let (places, runner) = (parts.models_from.clone(), Arc::clone(&parts.runner));
+        // What just failed isn't tried again for every sentence.
+        let failed: std::sync::Mutex<Option<(Instant, StillDown)>> = std::sync::Mutex::default();
+        brain.waker = Some(Box::new(move |trouble| {
+            let mut failed = failed.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((when, why)) = failed.as_ref() {
+                if when.elapsed() < Duration::from_secs(60) {
+                    return Err(why.clone());
+                }
+            }
+            let woken = super::get_model::wake(&places, runner.as_ref(), trouble);
+            *failed = match &woken {
+                Err(why @ StillDown::Failed(_)) => Some((Instant::now(), why.clone())),
+                _ => None,
+            };
+            woken
+        }));
         let learned = Learned::load(&parts.memory);
         let conversation = parts.memory.get_or_create_active_conversation().ok();
         let mut assistant = Self {
@@ -316,6 +343,10 @@ impl Assistant {
             before: None,
             acted: None,
             stood_for: None,
+            sensing: false,
+            hunch: None,
+            took_it_for: None,
+            offered: None,
             cut_off: None,
             scopes: None,
             patience: launch::PATIENCE,
@@ -524,11 +555,15 @@ impl Assistant {
             || private_chat::understand(name).is_some()
             || everyday::understand(name).is_some()
             || other.contains(&name.to_lowercase().as_str())
+            || names::folder_named(name).is_some()
+            // "End day" is an order, and "Mary Jane" isn't one.
+            || (start == 0
+                && (slips::any_everyday_word(name) || name.split(' ').any(sense::is_known)))
             || apps::kind_of(name).is_some()
             || crate::core::desktop::gnome::settings_page(&name.to_lowercase()).is_some()
             || (self.parts.apps)().iter().any(|app| {
                 // Only an exact word: a name may well look like an app's.
-                app.name.eq_ignore_ascii_case(name)
+                name.split(' ').any(|n| app.name.eq_ignore_ascii_case(n))
                     || app
                         .name
                         .split_whitespace()
@@ -602,6 +637,7 @@ impl Assistant {
                 &format!("input_received cmd=\"{}\"", text.replace('"', "'")),
             );
         }
+        let accepted = self.what_it_meant(text);
         self.speaker.hush();
         if let Some(private) = &mut self.private {
             private.may_write &= session.pending.is_some();
@@ -627,9 +663,15 @@ impl Assistant {
             && !matches!(session.pending, Some(Pending::Meant(_)));
         let changes = self.open_changes();
         self.stood_for = None;
+        self.hunch = None;
         self.cut_off = None;
         self.brain.answered = None;
-        let mut reply = self.answer(session, text, progress);
+        let reply = self.answer(session, text, progress);
+        let reply = self.offer_the_hunch(text, reply);
+        let mut reply = self.offer_the_model(session, reply);
+        if let Some((said, meant)) = accepted.filter(|_| reply.ok && !reply.missed) {
+            self.pick_up(&said, &meant);
+        }
         // Also where a model only worked out what was meant: that is what the
         // time went to.
         if reply.source == Source::BuiltIn {
@@ -930,6 +972,9 @@ impl Assistant {
                 return reply;
             }
         }
+        if let Some(reply) = self.about_their_ways(text) {
+            return reply;
+        }
         if let Some(what) = meant::correction(text) {
             if let Some(reply) = self.put_it_right(session, what, progress) {
                 return reply;
@@ -1101,6 +1146,9 @@ impl Assistant {
                 }) => text.split_whitespace().count() > 7 && self.folder(folder).is_none(),
                 _ => false,
             };
+            if let Some(better) = self.second_opinion(text, &intent) {
+                return self.as_mended(session, &better, progress);
+            }
             if !misheard {
                 return self.act(session, intent, progress);
             }
@@ -1168,6 +1216,14 @@ impl Assistant {
         }
         if let Some(reply) = self.page_instead(text) {
             return reply;
+        }
+        // For a few words, asking back is quicker than talking around it.
+        if text.split_whitespace().count() <= 8 && !text.contains('?') {
+            let nothing = Reply::sorry("");
+            let reply = self.offer_the_hunch(text, nothing);
+            if reply.ok {
+                return reply;
+            }
         }
         self.chat(session, text, progress)
     }
@@ -3952,9 +4008,21 @@ impl Assistant {
         if self.learned.is_empty() {
             return Reply::say("Only what we've said in our chats. Tell me something about you and I'll remember it.");
         }
-        Reply::say("This is what I know about you. It stays on this computer. Say forget and a word to drop one.")
-            .details(self.learned.list().join("\n"))
-            .choice("Forget everything", "forget everything about me")
+        let ways = self.learned.ways().len();
+        let mut lines = self.learned.list();
+        if ways > 0 {
+            lines.push(match ways {
+                1 => "One way you say things.".to_string(),
+                some => format!("{some} ways you say things."),
+            });
+        }
+        let reply = Reply::say("This is what I know about you. It stays on this computer. Say forget and a word to drop one.")
+            .details(lines.join("\n"));
+        let reply = match ways {
+            0 => reply,
+            _ => reply.choice("How I say things", meant::SHOW_WAYS),
+        };
+        reply.choice("Forget everything", "forget everything about me")
     }
 
     fn forget(&mut self, session: &mut Session, words: &str) -> Reply {
@@ -4389,7 +4457,12 @@ impl Assistant {
 
     /// What was typed with slips in it is done as it was meant. Where a wrong
     /// guess would hurt, I say what I understood first.
-    fn as_mended(&mut self, session: &mut Session, mended: &str, progress: OnProgress) -> Reply {
+    pub(super) fn as_mended(
+        &mut self,
+        session: &mut Session,
+        mended: &str,
+        progress: OnProgress,
+    ) -> Reply {
         if self.would_hurt(mended) {
             return Reply::ask_back(format!("Did you mean \"{mended}\"?"))
                 .choice("Yes, do that", mended);
@@ -4437,7 +4510,9 @@ impl Assistant {
         let (intent, clean) = self.ask_for_an_action(text)?;
         let clean = clean.filter(|clean| !clean.eq_ignore_ascii_case(text) && self.knows(clean));
         if let Some(clean) = clean {
-            return Some(self.as_mended(session, &clean, progress));
+            let reply = self.as_mended(session, &clean, progress);
+            self.note_what_it_meant(text, &clean, &reply);
+            return Some(reply);
         }
         // "which time" is no answer to "move the time to the right".
         if matches!(&intent, Some(Intent::Command(c)) if looks_up_a_word(c, text)) {
@@ -4446,7 +4521,14 @@ impl Assistant {
         Some(match intent? {
             // The user's own words are a better goal than a retelling.
             Intent::WorkOn(_) => self.work_on(session, Job::new(text), progress),
-            intent => self.act(session, intent, progress),
+            intent => {
+                let known = intent.in_words();
+                let reply = self.act(session, intent, progress);
+                if let Some(known) = known {
+                    self.note_what_it_meant(text, &known, &reply);
+                }
+                reply
+            }
         })
     }
 
@@ -4574,6 +4656,40 @@ impl Assistant {
         let text = format!("{said} Should I do that for you?");
         session.pending = Some(Pending::Plan(plan.clone()));
         Some(ask_permission(text.trim(), &plan).details(shown))
+    }
+
+    /// Without a model there was no answer. What would bring one is offered.
+    fn offer_the_model(&mut self, session: &mut Session, reply: Reply) -> Reply {
+        let down = self
+            .brain
+            .still_down
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if reply.ok || reply.asks {
+            return reply;
+        }
+        match down {
+            Some(StillDown::NeedsPassword(trouble)) => {
+                let verb = if trouble == Trouble::Stuck {
+                    "restart"
+                } else {
+                    "start"
+                };
+                let command = format!("sudo systemctl {verb} ollama");
+                let plan = Plan::new("Start it again", vec![command]);
+                let text = format!(
+                    "{} Should I {verb} it? That needs your password.",
+                    StillDown::NeedsPassword(trouble)
+                );
+                session.pending = Some(Pending::Plan(plan.clone()));
+                ask_permission(text, &plan)
+            }
+            Some(StillDown::Missing) if reply.choices.is_empty() && !self.download.is_going() => {
+                reply.choice("Get a model", "get a model")
+            }
+            _ => reply,
+        }
     }
 
     /// Whether a sentence names a button or a menu that isn't known to be
@@ -5609,6 +5725,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
     let this_year = chrono::Datelike::year(&chrono::Local::now());
     exactly(text).is_some()
         || again::understand(text).is_some()
+        || meant::about_ways(text).is_some()
         || everyday::understand(text).is_some()
         || schedule::about_plans(text).is_some()
         || schedule::understand(text).is_some()

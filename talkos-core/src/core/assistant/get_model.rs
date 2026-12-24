@@ -22,6 +22,7 @@ use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_RANGE, LOCATION, RANGE};
 use serde::{Deserialize, Serialize};
 
+use super::brain::{StillDown, Trouble};
 use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::everyday::together;
 use super::reply::{Progress, Reply};
@@ -92,6 +93,70 @@ enum Start {
     Ours,
     /// The one that Ollama's own installer set up.
     Systems,
+}
+
+/// Get the program that runs the models going again, when that takes no
+/// password. Comes back when it answers.
+pub(super) fn wake(
+    places: &Places,
+    runner: &dyn Runner,
+    trouble: Trouble,
+) -> Result<(), StillDown> {
+    let endpoint = places.endpoint.as_str();
+    if !["127.0.0.1", "localhost", "[::1]"]
+        .iter()
+        .any(|here| endpoint.contains(here))
+    {
+        return Err(StillDown::Failed(format!(
+            "it runs on another computer, {endpoint}."
+        )));
+    }
+    let run = |command: &str| runner.run(command, Path::new("/"), Duration::from_secs(60));
+    // The one for the whole computer goes before mine, as in my service file.
+    let out = if places.system_service.exists() {
+        return Err(StillDown::NeedsPassword(trouble));
+    } else if places.program().is_file() {
+        let verb = if trouble == Trouble::Stuck {
+            "restart"
+        } else {
+            "start"
+        };
+        run(&format!("systemctl --user {verb} {SERVICE}"))
+    } else if trouble == Trouble::Stuck {
+        // Whoever started it that way knows how to stop it.
+        return Err(StillDown::Failed(
+            "it got stuck. Restart Ollama, and I'm back.".into(),
+        ));
+    } else if run("command -v ollama >/dev/null").success() {
+        run("systemd-run --user --quiet --collect --unit=talkos-ollama-by-hand ollama serve")
+    } else {
+        return Err(StillDown::Missing);
+    };
+    if !out.success() {
+        let why = out
+            .stderr
+            .trim()
+            .lines()
+            .last()
+            .unwrap_or("no reason given.");
+        return Err(StillDown::Failed(why.to_string()));
+    }
+    let http = Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .map_err(|e| StillDown::Failed(e.to_string()))?;
+    let until = Instant::now() + places.pause * 4;
+    loop {
+        if http.get(format!("{endpoint}/api/version")).send().is_ok() {
+            return Ok(());
+        }
+        if Instant::now() > until {
+            return Err(StillDown::Failed(
+                "it doesn't answer yet. Try again in a moment.".into(),
+            ));
+        }
+        std::thread::sleep(places.pause / 20);
+    }
 }
 
 /// How a download is going, for whoever wants to know.
