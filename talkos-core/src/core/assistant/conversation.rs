@@ -115,6 +115,9 @@ impl Assistant {
             }
         }
         self.index_own_code();
+        if crate::core::exec::runner::gives_way() {
+            return true;
+        }
         self.no_button_for_a_name();
         // A name takes a moment and is seen at once. The rest can take a while.
         self.name_a_chat() || self.embed_some() || self.sum_up_long_chat() || self.sum_up_old_chat()

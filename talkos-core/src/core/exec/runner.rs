@@ -76,6 +76,11 @@ pub fn quietly<T>(work: impl FnOnce() -> T) -> T {
     done
 }
 
+/// This is quiet work, and somebody came.
+pub fn gives_way() -> bool {
+    QUIETLY.get() && SOMEONE_CAME.load(Ordering::Relaxed)
+}
+
 /// Somebody is here, so quiet work gives way.
 pub fn someone_came() {
     SOMEONE_CAME.store(true, Ordering::Relaxed);

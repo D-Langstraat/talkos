@@ -631,6 +631,11 @@ impl SemanticSearchService {
                 }
             }
 
+            // In quiet work somebody may come. What was read stays, and the
+            // next quiet moment goes on from here.
+            if crate::core::exec::runner::gives_way() {
+                return Ok(summary);
+            }
             match self.process_file(&mut conn, file) {
                 Ok(file_summary) => {
                     summary.files_processed += 1;
