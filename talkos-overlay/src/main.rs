@@ -205,6 +205,10 @@ struct App {
     at: Option<i64>,
     selection: words::Shared,
     copied: Option<Piece>,
+    /// What stood in the line before the last letter.
+    typed_over: Option<(Instant, String)>,
+    /// When Ctrl and 0 were pressed, whose 0 isn't meant for the line.
+    usual_look_at: Option<Instant>,
     /// The menu of the right button, open here.
     menu: Option<Point>,
     /// What can be set, while that is open.
@@ -529,7 +533,9 @@ impl App {
                 self.matches = Matches::default();
                 Task::none()
             }
+            Message::Typed(typed) if self.is_the_zero(&typed) => Task::none(),
             Message::Typed(typed) => {
+                self.typed_over = Some((Instant::now(), self.input.clone()));
                 if let Some(answer) = self.button_of(&typed) {
                     return self.say(answer);
                 }
@@ -735,6 +741,15 @@ impl App {
             Message::ToNewest => self.show_newest(),
             Message::UsualLook => {
                 look::as_made();
+                // The key also types its 0, before this or after it.
+                if let Some((when, before)) = self.typed_over.take() {
+                    let zero = self.input.replacen('0', "", 1) == before;
+                    if zero && when.elapsed() < Duration::from_millis(200) {
+                        self.input = before;
+                        self.match_input();
+                    }
+                }
+                self.usual_look_at = Some(Instant::now());
                 Task::none()
             }
             Message::Older => Task::none(),
@@ -1888,6 +1903,13 @@ impl App {
             .align_right(Fill)
             .padding(Padding::ZERO.left(130))
             .into()
+    }
+
+    /// The 0 of Ctrl and 0, which the line gets too.
+    fn is_the_zero(&mut self, typed: &str) -> bool {
+        let just_now = |at: &Instant| at.elapsed() < Duration::from_millis(200);
+        let zero = typed.len() == self.input.len() + 1 && typed.contains('0');
+        zero && self.usual_look_at.take().as_ref().is_some_and(just_now)
     }
 
     /// Whose words follow.

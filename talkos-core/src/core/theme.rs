@@ -270,35 +270,82 @@ pub const WORDS: &[Shown] = &[
         "Say what you want",
         "The hint in the box",
         &[
-            "hint", "placeholder", "box", "input", "prompt", "input field", "typing line",
-            "empty line", "grey text", "gray text",
+            "hint",
+            "placeholder",
+            "box",
+            "input",
+            "prompt",
+            "input field",
+            "typing line",
+            "empty line",
+            "grey text",
+            "gray text",
         ],
         true,
     ),
     shown(
         "Paco",
         "The name over my answers",
-        &["paco label", "name label", "your label", "paco's label", "label paco", "name over"],
+        &[
+            "paco label",
+            "name label",
+            "your label",
+            "paco's label",
+            "label paco",
+            "name over",
+        ],
         true,
     ),
     shown(
         "greeting",
         "My greeting",
-        &["greeting", "greet", "welcome", "you open", "i open you", "hello"],
+        &[
+            "greeting",
+            "greet",
+            "welcome",
+            "you open",
+            "i open you",
+            "hello",
+        ],
         false,
     ),
-    shown("copy", "The copy button", &["copy button", "copy link"], true),
+    shown(
+        "copy",
+        "The copy button",
+        &["copy button", "copy link"],
+        true,
+    ),
     shown("Chats", "The chats button", &["chats button"], false),
-    shown("New chat", "The button for a new chat", &["new chat button"], false),
-    shown("What do you know about me?", "That button", &["about me button"], false),
+    shown(
+        "New chat",
+        "The button for a new chat",
+        &["new chat button"],
+        false,
+    ),
+    shown(
+        "What do you know about me?",
+        "That button",
+        &["about me button"],
+        false,
+    ),
     shown("Look", "That heading", &["look heading"], false),
     shown("Colors", "That label", &["colors label"], false),
     shown("This window", "That heading", &["window heading"], false),
     shown("Place", "That label", &["place label"], false),
     shown("In front of other windows", "That label", &[], false),
-    shown("The conversation", "That heading", &["conversation heading"], false),
+    shown(
+        "The conversation",
+        "That heading",
+        &["conversation heading"],
+        false,
+    ),
     shown("Newest", "That label", &["newest label"], false),
-    shown("This computer", "That heading", &["computer heading"], false),
+    shown(
+        "This computer",
+        "That heading",
+        &["computer heading"],
+        false,
+    ),
 ];
 
 /// These say what a switch really does, or where something goes. They stay
@@ -348,7 +395,8 @@ pub const TRUE_WORDS: &[&str] = &[
 pub fn fit_to_show(words: &str) -> Option<String> {
     // Marks that turn the direction of writing can make words look like others.
     let hidden = |c: char| {
-        c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
     };
     let words = words.trim();
     let fine = words.chars().count() <= 80 && !words.chars().any(hidden);

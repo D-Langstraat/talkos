@@ -37,6 +37,8 @@ pub(super) struct Named {
     said: String,
     /// `None` when a browser was named that isn't here.
     app: Option<App>,
+    /// "The browser", whichever is the usual one.
+    any: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -167,8 +169,7 @@ const ASKS: &[&str] = &[
     "remind",
     "explain",
     "can't",
-    "stop",
-    "put",
+"stop", "switch", "put",
     "move",
     "pin",
     "add",
@@ -358,6 +359,7 @@ fn app_at(words: &[Word], at: usize, installed: &[App]) -> Option<(Named, usize,
                 Named {
                     said,
                     app: Some(app),
+                    any: false,
                 },
                 many,
                 sure,
@@ -376,14 +378,21 @@ fn app_at(words: &[Word], at: usize, installed: &[App]) -> Option<(Named, usize,
         };
         if BROWSERS.contains(&said.as_str()) {
             let app = as_a_browser(&said);
-            return Some((Named { said, app }, many, Sure::ItsName));
+            return Some((Named { said, app, any: false }, many, Sure::ItsName));
         }
         let slip = |name: &str| {
             let same_start = said.chars().next() == name.chars().next();
             same_start && name.len() >= 5 && is_typo_of(&said, name)
         };
         let known = |name: &str| known_name(name).is_some();
-        if let Some((kind, _)) = apps::kind_of(&said).filter(|_| !known(&said)) {
+        if let Some((kind, what)) = apps::kind_of(&said).filter(|_| !known(&said)) {
+            // Which of them is the usual one is looked up later.
+            let browser = installed.iter().find(|a| is_browser(a));
+            if let Some(app) = browser.filter(|_| what == "WebBrowser") {
+                let sure = if kind == said { Sure::AKind } else { Sure::Slip };
+                let app = Some(app.clone());
+                return Some((Named { said, app, any: true }, many, sure));
+            }
             if let Found::One(app) = apps::find(installed, kind) {
                 let sure = if kind == said {
                     Sure::AKind
@@ -664,8 +673,9 @@ impl Assistant {
     pub(super) fn open_in_parts(&mut self, parts: &Parts) -> Option<Reply> {
         let installed = (self.parts.apps)();
         let app = match &parts.app {
+            Some(Named { any: true, .. }) => self.usual_browser(&installed),
             Some(Named { app: Some(app), .. }) => Some(app.clone()),
-            Some(Named { said, app: None }) => {
+            Some(Named { said, app: None, .. }) => {
                 return Some(self.no_such_browser(said, parts, &installed))
             }
             None => self.usual_browser(&installed),

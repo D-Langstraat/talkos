@@ -82,7 +82,11 @@ pub fn assistant() -> Result<Assistant, String> {
         memory: MemoryCache::new().map_err(|e| e.to_string())?,
         journal: Journal::default(),
         undo: UndoLog::at(stores::at("undo.json")),
-        copies: Copies::at(stores::at("copies")),
+        copies: {
+            let copies = Copies::at(stores::at("copies"));
+            copies.tidy();
+            copies
+        },
         setups: Setups::at(stores::at("setups.json")),
         shelf: Shelf::at(stores::at("media.json")),
         drives: Box::new(playing::connected_places),

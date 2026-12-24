@@ -52,6 +52,8 @@ pub enum Wish {
     TheyAreIn(String),
     /// "Don't look for music on the stick any more."
     NotIn(String),
+    /// "What song is this?"
+    WhatPlays,
     /// "What can you play?"
     WhatIsThere,
     /// "That's not the one with the kite."
@@ -197,6 +199,31 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     .contains(&low.as_str())
     {
         return Some(Wish::WhatIsThere);
+    }
+    let said = low.replace("what's", "what is").replace("whats", "what is");
+    let said = said
+        .replace("who's", "who is")
+        .replace("this is", "is this");
+    if [
+        "what is playing",
+        "what is playing now",
+        "what is playing right now",
+        "what is this song",
+        "what song is this",
+        "which song is this",
+        "what song is playing",
+        "what is the song",
+        "what is this song called",
+        "what is the name of this song",
+        "who is this by",
+        "who sings this",
+        "who is playing",
+        "who is singing",
+        "now playing",
+    ]
+    .contains(&said.as_str())
+    {
+        return Some(Wish::WhatPlays);
     }
     if let Some(wish) = about_places(text, &low) {
         return Some(wish);
@@ -496,6 +523,7 @@ impl Assistant {
         match wish {
             Wish::Play(play) => self.play(session, play, progress),
             Wish::WhatIsThere => self.what_is_there(progress),
+            Wish::WhatPlays => self.what_plays(),
             Wish::NotThat(said) => self.not_that_one(session, &said),
             Wish::TheyAreIn(place) => match self.media_place(&place) {
                 Some(folder) => self.look_there_too(&folder, progress),
@@ -1213,7 +1241,10 @@ impl Assistant {
         }
         let name = match items.len() {
             1 => in_full(&first),
-            n => format!("{} ({})", first.of, count(n, "song")),
+            n => match first.by.is_empty() {
+                true => format!("{}, {}", first.of, count(n, "song")),
+                false => format!("{} by {}, {}", first.of, first.by, count(n, "song")),
+            },
         };
         let targets: Vec<String> = items
             .iter()
@@ -1226,6 +1257,7 @@ impl Assistant {
             _ => self.launch_many(&name, &app, &targets),
         };
         // An error comes with its words. Without them it may only be slow.
+        let library = app.id.contains("Rhythmbox");
         if !opened.ok && opened.details.is_some() {
             return opened;
         }
@@ -1241,10 +1273,22 @@ impl Assistant {
                 self.log("WARN", &format!("episode not kept: {e}"));
             }
         }
+        // Its window shows a library and not what plays, so it stays behind.
+        if plays && library {
+            let open = self.windows();
+            for window in open.iter().filter(|w| w.is_showing() && w.app == app.name) {
+                self.act_on(window.id, "minimize");
+            }
+            return Reply::say(format!("Playing {name}."))
+                .choice("Pause", "pause the music")
+                .choice("Next song", "next song")
+                .choice("Show the player", format!("switch to {}", app.name));
+        }
         let text = match plays {
             true => format!("Playing {name}."),
             false => format!(
-                "{name} is open in {}. Press play there if it doesn't start.",
+                "{} is open in {}. Press play there if it doesn't start.",
+                if items.len() == 1 { &name } else { &first.of },
                 app.name
             ),
         };
@@ -1280,6 +1324,45 @@ impl Assistant {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
+    /// The song that is on, as the player tells it.
+    fn what_plays(&mut self) -> Reply {
+        let said = self.look_up(
+            "playerctl -a metadata --format '{{status}}\t{{title}}\t{{artist}}\t{{album}}' 2>/dev/null",
+        );
+        let all: Vec<Vec<&str>> = said
+            .stdout
+            .lines()
+            .map(|line| line.split('\t').map(str::trim).collect())
+            .collect();
+        let with = |status: &str| {
+            all.iter()
+                .find(|one| one.len() == 4 && one[0] == status && !one[1].is_empty())
+        };
+        let (one, paused) = match (with("Playing"), with("Paused")) {
+            (Some(one), _) => (one, false),
+            (None, Some(one)) => (one, true),
+            _ => return Reply::say("Nothing is playing right now."),
+        };
+        let known = |part: &str| !part.is_empty() && !part.eq_ignore_ascii_case("unknown");
+        let mut text = one[1].to_string();
+        if known(one[2]) {
+            text += &format!(" by {}", one[2]);
+        }
+        if known(one[3]) {
+            text += &format!(", from {}", one[3]);
+        }
+        let reply = Reply::say(format!(
+            "{text}{}.",
+            if paused { ". It's paused" } else { "" }
+        ));
+        match paused {
+            true => reply.choice("Go on", "play the music"),
+            false => reply
+                .choice("Pause", "pause the music")
+                .choice("Next song", "next song"),
         }
     }
 

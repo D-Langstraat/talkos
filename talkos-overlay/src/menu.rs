@@ -196,7 +196,9 @@ impl Open {
     }
 
     fn section<'a>(&'a self, section: &'a Section, first: usize) -> Element<'a, Message> {
-        let title = text(look::word(&section.title)).size(12).color(look::accent());
+        let title = text(look::word(&section.title))
+            .size(12)
+            .color(look::accent());
         let mut all = column![title].spacing(10);
         for (i, setting) in section.rows.iter().enumerate() {
             let number = first + i;

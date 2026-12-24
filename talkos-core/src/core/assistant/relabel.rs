@@ -107,12 +107,23 @@ fn called(said: &str) -> Option<&'static Shown> {
         let name: Vec<&str> = name.split(' ').collect();
         said.windows(name.len()).any(|w| w == name)
     };
-    WORDS.iter().find(|w| w.called.iter().any(|name| fits(name)))
+    WORDS
+        .iter()
+        .find(|w| w.called.iter().any(|name| fits(name)))
 }
 
 /// Between what it says and what it should say.
 const TURNS: &[&str] = &[
-    "to say", "to read", "should say", "should read", "to", "into", "with", "say", "says", "read",
+    "to say",
+    "to read",
+    "should say",
+    "should read",
+    "to",
+    "into",
+    "with",
+    "say",
+    "says",
+    "read",
     "as",
 ];
 const VERBS: &[&str] = &[
@@ -123,8 +134,21 @@ const AWAY: &[&str] = &["hide", "remove", "drop", "lose", "delete"];
 const BACK: &[&str] = &["back", "restore", "show", "reset", "unhide"];
 /// These are about files, names, chats and the like, and not about the window.
 const OTHER: &[&str] = &[
-    "file", "files", "folder", "folders", "document", "wallpaper", "clock", "dock", "my", "this",
-    "wifi", "called", "named", "search", "find",
+    "file",
+    "files",
+    "folder",
+    "folders",
+    "document",
+    "wallpaper",
+    "clock",
+    "dock",
+    "my",
+    "this",
+    "wifi",
+    "called",
+    "named",
+    "search",
+    "find",
 ];
 
 /// `shown` is what else can be seen: the last answer and the buttons under it.
@@ -179,8 +203,14 @@ pub(super) fn understand(text: &str, look: &Theme, shown: &[String]) -> Option<W
         // One quote is what it should say, or what it says now.
         [one] => {
             let at = bits.iter().position(|b| b.quoted)?;
-            let before = bits[..at].iter().map(|b| b.text.as_str()).collect::<String>();
-            let after = bits[at + 1..].iter().map(|b| b.text.as_str()).collect::<String>();
+            let before = bits[..at]
+                .iter()
+                .map(|b| b.text.as_str())
+                .collect::<String>();
+            let after = bits[at + 1..]
+                .iter()
+                .map(|b| b.text.as_str())
+                .collect::<String>();
             if let Some(piece) = called(&before).or_else(|| ends_in_a_piece(&before, look)) {
                 return Some(Wish::Say(piece, Some(fit_to_show(one)?)));
             }
@@ -217,7 +247,8 @@ fn known(old: &str, new: &str, look: &Theme, shown: &[String]) -> Option<Wish> {
 fn ends_in_a_piece(before: &str, look: &Theme) -> Option<&'static Shown> {
     let mut said = words(before);
     while said.last().is_some_and(|w| {
-        TURNS.iter().any(|t| t.split(' ').any(|t| t == w)) || ["button", "label"].contains(&w.as_str())
+        TURNS.iter().any(|t| t.split(' ').any(|t| t == w))
+            || ["button", "label"].contains(&w.as_str())
     }) {
         said.pop();
     }
@@ -240,8 +271,12 @@ fn split_at_turn(text: &str) -> Option<(String, String)> {
     let (at, end) = turns
         .iter()
         .filter_map(|turn| {
-            let inside = low.find(&format!(" {turn} ")).map(|at| (at, at + turn.len() + 2));
-            let start = low.starts_with(&format!("{turn} ")).then_some((0, turn.len() + 1));
+            let inside = low
+                .find(&format!(" {turn} "))
+                .map(|at| (at, at + turn.len() + 2));
+            let start = low
+                .starts_with(&format!("{turn} "))
+                .then_some((0, turn.len() + 1));
             start.or(inside)
         })
         .min_by_key(|(at, end)| (*at, std::cmp::Reverse(*end)))?;
@@ -322,15 +357,31 @@ mod tests {
     #[test]
     fn what_is_seen_can_be_said_another_way() {
         for (text, piece, new) in [
-            ("change 'say what you want' to \"start\"", "Say what you want", "start"),
-            ("change \"say what you want\" to start", "Say what you want", "start"),
+            (
+                "change 'say what you want' to \"start\"",
+                "Say what you want",
+                "start",
+            ),
+            (
+                "change \"say what you want\" to start",
+                "Say what you want",
+                "start",
+            ),
             ("rename 'Chats' to 'Talks'", "Chats", "Talks"),
-            ("make the hint say \"It's time\"", "Say what you want", "It's time"),
+            (
+                "make the hint say \"It's time\"",
+                "Say what you want",
+                "It's time",
+            ),
             ("change paco to \"Rosie\"", "Paco", "Rosie"),
             ("hide the paco label", "Paco", ""),
             ("put 'copy' back", "copy", "USUAL"),
             ("change 'Never' to 'Maybe'", "FIXED", ""),
-            ("change 'start a new chat' to 'go'", "ELSEWHERE", "start a new chat"),
+            (
+                "change 'start a new chat' to 'go'",
+                "ELSEWHERE",
+                "start a new chat",
+            ),
         ] {
             assert_eq!(u(text), Some((piece.into(), new.into())), "{text}");
         }

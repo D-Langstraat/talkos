@@ -91,11 +91,7 @@ fn a_show_that_wasnt_begun_is_asked_about() {
 fn an_album_plays_whole_and_in_its_order() {
     let mut setup = with_media(ALBUM);
     let reply = setup.say("play the album low tide");
-    assert!(
-        reply.text.starts_with("Low Tide (2 songs) is open"),
-        "{}",
-        reply.text
-    );
+    assert!(reply.text.starts_with("Low Tide is open"), "{}", reply.text);
     let command = &started(&setup)[0];
     assert!(
         command.find("Paper Boats") < command.find("Lanterns"),
