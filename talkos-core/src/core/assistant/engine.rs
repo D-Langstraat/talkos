@@ -68,6 +68,7 @@ use super::temper;
 use super::understand::{all_of_a_kind, exactly, is_a_line_of_bash, understand, EVERY_FOLDER};
 use super::voice;
 use super::whereis;
+use super::why;
 use super::windows::{self, Move};
 use super::work::{looks_up_a_word, Job};
 use crate::core::ai_router::LlmChatMessage;
@@ -312,6 +313,8 @@ pub struct Assistant {
     pub(super) brought_up: RefCell<Option<Topic>>,
     /// What was said about a log, so that "is that bad?" is still about it.
     verdict: Option<String>,
+    /// What this "why" is about, as it was asked.
+    pub(super) why_about: Option<why::About>,
     pub(super) counts_to_24: bool,
     /// This request is part of the chat, and not only about the window.
     pub(super) kept_request: bool,
@@ -439,6 +442,7 @@ impl Assistant {
             patience: launch::PATIENCE,
             no_name_for: Default::default(),
             looked_for_buttons: false,
+            why_about: None,
             data_subject: None,
             data_before: None,
             noted: settings.clone(),
@@ -770,6 +774,7 @@ impl Assistant {
             private.may_write &= session.pending.is_some();
         }
         self.first_words = self.is_new_here();
+        self.why_about = why::about(text);
         self.data_before = self.data_subject.take();
         // What is only about the window or the list of chats isn't talk.
         let about_a_chat = matches!(session.pending, Some(Pending::DeleteChats(_)))
@@ -1273,6 +1278,12 @@ impl Assistant {
         }
         if let Some(reply) = self.about_what_came_up(session, text, progress) {
             return reply;
+        }
+        if let Some(reply) = self.why_it_went_away(session) {
+            return reply;
+        }
+        if understand(text).is_none() && self.asks_why_that_failed() {
+            return self.explain_failure(session, false, progress);
         }
         if self.asks_about_what_is_shown(text) {
             return self.explain(session, What::Last, progress);
@@ -2392,11 +2403,17 @@ impl Assistant {
         progress(Progress::Doing("Looking at what happened".into()));
         let Some(record) = self.last_failure() else {
             let reply = Reply::say(voice::nothing_failed());
+            if let Some(reply) = self.why_about_something_else(None) {
+                return reply;
+            }
             return match self.may_ask_for_the_terminal() {
                 true => self.ask_for_the_terminal(session, reply),
                 false => reply,
             };
         };
+        if let Some(reply) = self.why_about_something_else(Some(&record)) {
+            return reply;
+        }
         let evidence = self.failure_evidence(&record);
         let origins: Vec<String> = evidence.iter().map(|e| e.origin.clone()).collect();
         session.results = evidence.clone();
@@ -2417,6 +2434,7 @@ impl Assistant {
                 } else if let Some(why) = self.what_may_be_why(&record) {
                     found.meaning = format!("{} {why}", found.meaning);
                 }
+                found.meaning.insert_str(0, &self.which_failure(&record));
                 return self
                     .offer_fix(session, found)
                     .details(last_lines(record.stderr_tail.trim(), 12))

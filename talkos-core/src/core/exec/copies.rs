@@ -248,7 +248,8 @@ impl Copies {
         };
         let mut let_go = Vec::new();
         list.items.retain(|item| {
-            let same = |place: &Path| item.is_as_it_was(place) && item.holds_the_same(place, &folder);
+            let same =
+                |place: &Path| item.is_as_it_was(place) && item.holds_the_same(place, &folder);
             let fine = same(&item.place) || went_along(&item.place).is_some_and(|new| same(&new));
             if let (true, Kind::File(number)) = (fine, &item.kind) {
                 let_go.push(*number);
@@ -304,9 +305,8 @@ impl Copies {
                     back.beside.push(beside);
                 }
             }
-            item.restore(&folder).map_err(|e| {
-                format!("{} didn't come back: {e}", paths::friendly(&item.place))
-            })?;
+            item.restore(&folder)
+                .map_err(|e| format!("{} didn't come back: {e}", paths::friendly(&item.place)))?;
             back.files += usize::from(item.kind != Kind::Folder);
         }
         // Last, because putting a file in a folder changes its date.
@@ -379,7 +379,11 @@ impl Copies {
         let mut total: u64 = all.iter().map(|(_, size)| size).sum();
         let oldest = now_ms().saturating_sub(self.limits.age.as_millis());
         for (name, size) in all {
-            let made: u128 = name.split('-').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            let made: u128 = name
+                .split('-')
+                .next()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
             if made >= oldest && total + bytes <= self.limits.all {
                 break;
             }
@@ -559,7 +563,10 @@ pub fn targets(commands: &[String], cwd: &Path, home: &Path) -> Targets {
         .iter()
         .filter_map(|p| {
             let folder = p.parent()?.canonicalize().ok()?;
-            Some(p.file_name().map_or(folder.clone(), |name| folder.join(name)))
+            Some(
+                p.file_name()
+                    .map_or(folder.clone(), |name| folder.join(name)),
+            )
         })
         .collect();
     found.paths.sort();
@@ -574,11 +581,46 @@ pub fn targets(commands: &[String], cwd: &Path, home: &Path) -> Targets {
 
 /// Programs that change something, but not the files someone has.
 const NOT_FILES: &[&str] = &[
-    "apt", "apt-get", "bluetoothctl", "curl", "dconf", "dpkg", "echo", "flatpak", "for", "gio",
-    "gsettings", "halt", "hostnamectl", "kill", "killall", "localectl", "loginctl", "mkdir",
-    "nmcli", "notify-send", "ollama", "pactl", "passwd", "pkill", "poweroff", "printf", "reboot",
-    "scp", "service", "shutdown", "snap", "ssh", "su", "systemctl", "tar", "timedatectl", "unzip",
-    "wget", "wpctl", "xdg-open",
+    "apt",
+    "apt-get",
+    "bluetoothctl",
+    "curl",
+    "dconf",
+    "dpkg",
+    "echo",
+    "flatpak",
+    "for",
+    "gio",
+    "gsettings",
+    "halt",
+    "hostnamectl",
+    "kill",
+    "killall",
+    "localectl",
+    "loginctl",
+    "mkdir",
+    "nmcli",
+    "notify-send",
+    "ollama",
+    "pactl",
+    "passwd",
+    "pkill",
+    "poweroff",
+    "printf",
+    "reboot",
+    "scp",
+    "service",
+    "shutdown",
+    "snap",
+    "ssh",
+    "su",
+    "systemctl",
+    "tar",
+    "timedatectl",
+    "unzip",
+    "wget",
+    "wpctl",
+    "xdg-open",
     // Whoever says this wants it gone.
     "shred",
 ];
@@ -637,7 +679,9 @@ fn read_into(script: &Script, here: &mut PathBuf, found: &mut Targets) {
                     }
                 }
             }
-            "mv" | "cp" | "ln" | "install" => found.lands(&plain().copied().collect::<Vec<_>>(), here),
+            "mv" | "cp" | "ln" | "install" => {
+                found.lands(&plain().copied().collect::<Vec<_>>(), here)
+            }
             "find" => {
                 let changes = ["-delete", "-exec", "-execdir", "-ok", "-okdir"];
                 if args.iter().any(|w| changes.contains(&w.text.as_str())) {
@@ -701,15 +745,26 @@ impl Targets {
 /// The paths a word stands for, or `None` when only Bash can tell.
 fn filled(word: &Word, here: &Path) -> Option<Vec<PathBuf>> {
     let at = here.join(paths::expand_home(&word.text));
-    if !word.expands || !at.to_string_lossy().contains(['*', '?', '[', '{', '$', '`']) {
+    if !word.expands
+        || !at
+            .to_string_lossy()
+            .contains(['*', '?', '[', '{', '$', '`'])
+    {
         return Some(vec![at]);
     }
     let folder = at.parent()?;
-    if folder.to_string_lossy().contains(['*', '?', '[', '{', '$', '`']) {
+    if folder
+        .to_string_lossy()
+        .contains(['*', '?', '[', '{', '$', '`'])
+    {
         return None;
     }
     // Nothing that fits means that nothing is touched.
-    match at.file_name()?.to_str()?.contains(['?', '[', '{', '$', '`']) {
+    match at
+        .file_name()?
+        .to_str()?
+        .contains(['?', '[', '{', '$', '`'])
+    {
         true => None,
         false => Some(starred(&at).unwrap_or_default()),
     }
@@ -775,8 +830,10 @@ mod tests {
             ] {
                 fs::write(place.home.join(name), text).unwrap();
             }
-            place.sh("chmod 640 shop/prices.csv; touch -d 2020-02-02 shop/plans/spring.txt; \
-                      ln -s plans/spring.txt shop/now; chmod 750 shop/plans");
+            place.sh(
+                "chmod 640 shop/prices.csv; touch -d 2020-02-02 shop/plans/spring.txt; \
+                      ln -s plans/spring.txt shop/now; chmod 750 shop/plans",
+            );
             place
         }
 
@@ -871,7 +928,12 @@ mod tests {
         assert_eq!(place.keep("python3 tidy.py"), Err(Without::Unknown));
         assert_eq!(place.keep("cd shop && make clean"), Err(Without::Unknown));
         // Nothing there to lose, or nothing of theirs.
-        for command in ["mkdir new", "echo hi > new.txt", "cp shop/now a.txt", "pkill vlc"] {
+        for command in [
+            "mkdir new",
+            "echo hi > new.txt",
+            "cp shop/now a.txt",
+            "pkill vlc",
+        ] {
             assert_eq!(place.keep(command), Ok(None), "{command}");
         }
     }

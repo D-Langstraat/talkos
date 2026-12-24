@@ -735,7 +735,7 @@ impl Assistant {
         said_at::beside(record.time_utc_ms / 1000, said_at::now(), self.counts_to_24)
     }
 
-    fn when_in_a_sentence(&self, record: &Record) -> String {
+    pub(super) fn when_in_a_sentence(&self, record: &Record) -> String {
         let when = self.when(record);
         match when.strip_prefix("Yesterday, ") {
             Some(clock) => format!("yesterday at {clock}"),

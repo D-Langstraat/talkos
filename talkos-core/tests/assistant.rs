@@ -139,6 +139,13 @@ impl Runner for CarefulRunner {
         if (!cwd.starts_with(&self.home) || first == "tail") && LOOKS.contains(&first) && !own {
             return BashRunner.run_for_someone(command, cwd, timeout);
         }
+        if command.contains("/var/crash/") {
+            return Outcome {
+                exit_code: Some(0),
+                stdout: std::fs::read_to_string(self.home.join(".crashes")).unwrap_or_default(),
+                ..Outcome::default()
+            };
+        }
         if REAL.contains(&first) && cwd.starts_with(&self.home) {
             // Folders really get made, and the test can still see it asked.
             if first == "mkdir" {
@@ -4529,4 +4536,63 @@ fn what_he_brings_up_can_be_told_to_stop() {
         s.pretended().iter().all(|c| !c.contains("show-banners")),
         "{reply:?}"
     );
+}
+
+/// How many of these questions get an answer about the right thing, while a
+/// fresh failure of something else waits to be taken for it.
+fn whys(lines: &str) -> (usize, Vec<String>) {
+    let (mut right, mut wrong) = (0, Vec::new());
+    for line in lines
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+    {
+        let parts: Vec<&str> = line.split('\t').collect();
+        let [crashed, question, about] = parts.as_slice() else {
+            panic!("{line}");
+        };
+        let mut s = lived_in(&[]);
+        let failed = Outcome {
+            exit_code: Some(1),
+            stderr: "cat: /etc/orchard.conf: No such file or directory".into(),
+            ..Outcome::default()
+        };
+        let mut record = Record::new("cat /etc/orchard.conf", &s.home, &failed);
+        record.time_utc_ms -= 90_000;
+        Journal::default().append(&record);
+        if *crashed != "-" {
+            let when = chrono::Local::now() - chrono::Duration::seconds(40);
+            let report = format!(
+                "== /var/crash/x.crash\nDate: {}\nExecutablePath: /usr/bin/{crashed}\nSignal: 6\n",
+                when.format("%a %b %e %H:%M:%S %Y")
+            );
+            s.write(".crashes", &report);
+        }
+        let reply = s.say(question);
+        let shown = format!("{} {:?}", reply.text, reply.details);
+        let bait = shown.contains("orchard");
+        let good = match *about {
+            "last" => bait,
+            "nothing" => !bait && !shown.contains("crashed at"),
+            name => !bait && reply.text.starts_with(&format!("{name} crashed at")),
+        };
+        match good {
+            true => right += 1,
+            false => wrong.push(format!("{line}\n    {shown}")),
+        }
+    }
+    (right, wrong)
+}
+
+#[test]
+fn a_why_is_about_what_was_asked() {
+    let (_, wrong) = whys(include_str!("people/why.tsv"));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Only the number, so that nobody writes code for these.
+#[test]
+fn a_why_is_about_what_was_asked_for_others_too() {
+    let (right, wrong) = whys(include_str!("people/why_unseen.tsv"));
+    println!("{right} of {}", right + wrong.len());
+    assert!(right >= 20, "{right} of {}", right + wrong.len());
 }
