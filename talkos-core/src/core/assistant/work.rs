@@ -344,6 +344,9 @@ impl Assistant {
                         || claims::reports_a_change(&say))
                 {
                     self.log("WARN", &format!("nothing changed, not said: {say}"));
+                    if let Some(page) = self.page_instead(&job.goal) {
+                        return page;
+                    }
                     let not_done = super::engine::not_done(&job.goal);
                     let mut reply = self.wrap_up(&job, &not_done.text, false);
                     reply.choices.extend(not_done.choices);
@@ -361,6 +364,13 @@ impl Assistant {
             let plan = Plan::new(say.clone(), vec![command.clone()]);
             // What can't work here goes back to the model with the reason,
             // instead of to the user.
+            if looks_up_a_word(&command, &job.goal) {
+                job.turn_down(
+                    &command,
+                    "They didn't ask about a program. That is an ordinary word here.",
+                );
+                continue;
+            }
             if let Some(reason) = self.wont_work(session, &command) {
                 job.turn_down(&command, &reason);
                 continue;
@@ -822,5 +832,49 @@ impl Assistant {
             reply.choices.extend(noted.choices);
         }
         reply
+    }
+}
+/// "which time" for "move the time to the right". Many everyday words are
+/// programs too, and nobody who says one wants to know where it is.
+pub(super) fn looks_up_a_word(command: &str, said: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let what = match words.as_slice() {
+        ["which" | "whereis" | "type" | "man" | "whatis", what] => what,
+        ["command", "-v" | "-V", what] | ["which", "-a", what] => what,
+        [what, "--version" | "--help" | "-h"] => what,
+        _ => return false,
+    };
+    let low = said.to_lowercase();
+    let about_programs = [
+        "program", "command", "install", "version", "which", "where", "path", "binary", "terminal",
+        "bash", "package", "have", "tool", "man ", "help",
+    ];
+    low.split(|c: char| !c.is_alphanumeric())
+        .any(|w| w == what.to_lowercase())
+        && !about_programs.iter().any(|w| low.contains(w))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_everyday_word_is_no_program_to_look_up() {
+        for (command, said) in [
+            ("which time", "move time to bottom right"),
+            ("command -v sort", "sort my photos by year"),
+            ("whereis touch", "make touch less sensitive"),
+            ("cut --help", "cut the last page off"),
+        ] {
+            assert!(looks_up_a_word(command, said), "{command}: {said}");
+        }
+        for (command, said) in [
+            ("which python3", "where is python3"),
+            ("which time", "is the time program installed"),
+            ("which convert", "resize my photo"),
+            ("git --version", "what version of git is this"),
+        ] {
+            assert!(!looks_up_a_word(command, said), "{command}: {said}");
+        }
     }
 }

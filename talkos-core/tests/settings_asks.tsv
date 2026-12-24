@@ -1,0 +1,99 @@
+# What people ask of their computer's settings, and what has to come of it with
+# no model: "page <tab> name" opens that page of GNOME's Settings, "nothing" sets
+# and opens nothing, and the rest is a setting with its value before and after.
+make icons in taskbar centered	org.gnome.shell.extensions.dash-to-dock always-center-icons	false	true
+center the taskbar icons	org.gnome.shell.extensions.dash-to-dock always-center-icons	false	true
+make teh taskbar icnos centered	org.gnome.shell.extensions.dash-to-dock always-center-icons	false	true
+put the icons back at the start of the dock	org.gnome.shell.extensions.dash-to-dock always-center-icons	true	false
+make the taskbar stretch all the way across	org.gnome.shell.extensions.dash-to-dock extend-height	false	true
+make the dock shorter	org.gnome.shell.extensions.dash-to-dock extend-height	true	false
+make the dock icons bigger	org.gnome.shell.extensions.dash-to-dock dash-max-icon-size	48	56
+make the taskbar smaller	org.gnome.shell.extensions.dash-to-dock dash-max-icon-size	48	40
+auto hide the taskbar	org.gnome.shell.extensions.dash-to-dock dock-fixed	true	false
+remove the trash from the dock	org.gnome.shell.extensions.dash-to-dock show-trash	true	false
+get rid of the cd in the taskbar	org.gnome.shell.extensions.dash-to-dock show-mounts	true	false
+show the dock on all my monitors	org.gnome.shell.extensions.dash-to-dock multi-monitor	false	true
+turn on hot corners	org.gnome.desktop.interface enable-hot-corners	false	true
+disable the hot corner	org.gnome.desktop.interface enable-hot-corners	true	false
+make the cursor stop blinking	org.gnome.desktop.interface cursor-blink	true	false
+don't show the seconds	org.gnome.desktop.interface clock-show-seconds	true	false
+move the window buttons to the left	org.gnome.desktop.wm.preferences button-layout	':minimize,maximize,close'	'close,minimize,maximize:'
+put the close button on the left	org.gnome.desktop.wm.preferences button-layout	':minimize,maximize,close'	'close,minimize,maximize:'
+turn on middle click paste	org.gnome.desktop.interface gtk-enable-primary-paste	false	true
+turn off mouse acceleration	org.gnome.desktop.peripherals.mouse accel-profile	'default'	'flat'
+turn off the touchpad	org.gnome.desktop.peripherals.touchpad send-events	'enabled'	'disabled'
+turn on sticky keys	org.gnome.desktop.a11y.keyboard stickykeys-enable	false	true
+turn off key repeat	org.gnome.desktop.peripherals.keyboard repeat	true	false
+make the screen turn when i tilt it	org.gnome.settings-daemon.peripherals.touchscreen orientation-lock	true	false
+turn off automatic brightness	org.gnome.settings-daemon.plugins.power ambient-enabled	true	false
+never go to sleep	org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type	'suspend'	'nothing'
+keep the computer awake	org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type	'suspend'	'nothing'
+set the power button to nothing	org.gnome.settings-daemon.plugins.power power-button-action	'interactive'	'nothing'
+don't lock the screen	org.gnome.desktop.screensaver lock-enabled	true	false
+turn off the screen lock	org.gnome.desktop.screensaver lock-enabled	true	false
+hide notifications on the lock screen	org.gnome.desktop.notifications show-in-lock-screen	true	false
+don't show notifications on the lock screen	org.gnome.desktop.notifications show-in-lock-screen	true	false
+turn off location	org.gnome.system.location enabled	true	false
+turn off file history	org.gnome.desktop.privacy remember-recent-files	true	false
+move time to bottom right	org.talkos.desktop clock-corner	'top-right'	'bottom-right'
+move the time to the bottom right	org.talkos.desktop clock-corner	'top-right'	'bottom-right'
+put the time in the bottom right corner	org.talkos.desktop clock-corner	'top-right'	'bottom-right'
+shift the clock to the bottom right	org.talkos.desktop clock-corner	'top-right'	'bottom-right'
+move tiem to botom right	org.talkos.desktop clock-corner	'top-right'	'bottom-right'
+can you move the date and time to the bottom right of the screen	org.talkos.desktop clock-corner	'top-right'	'bottom-right'
+move the time to the bottom	org.talkos.desktop clock-corner	'top-right'	'bottom-right'
+i want the clock in the bottom right	org.talkos.desktop clock-corner	'top-right'	'bottom-right'
+move time location to bottom right corner	org.talkos.desktop clock-corner	'top-right'	'bottom-right'
+put the clock on the taskbar	org.talkos.desktop clock-corner	'top-right'	'bottom-right'
+move the clock to the top left	org.talkos.desktop clock-corner	'top-right'	'top-left'
+put the clock back in the middle	org.talkos.desktop move-clock	true	false
+put the time back where it was	org.talkos.desktop move-clock	true	false
+hide the time in the top bar	org.talkos.desktop move-clock	false	true
+make the taskbar transparent	page	ubuntu
+change my default browser	page	applications
+make firefox my default browser	page	applications
+start spotify when i log in	page	applications
+stop slack from starting by itself	page	applications
+make my keyboard repeat faster	page	universal-access
+turn off the camera	page	privacy camera
+make my mic louder	page	sound
+mute my microphone	page	sound
+give me 6 workspaces	page	multitasking
+set the resolution to 1920x1080	page	display
+rotate the screen	page	display
+don't sleep when i close the lid	page	power
+log me in automatically	page	system users
+change my password	page	system users
+change the computer name to taco	page	system about
+turn on remote desktop	page	system remote-desktop
+share my screen with another computer	page	system remote-desktop
+use a proxy	page	network
+connect to a vpn	page	network
+turn my computer into a hotspot	page	wifi
+turn off airplane mode	page	wifi
+change the language to spanish	page	system region
+add a second keyboard layout	page	keyboard
+swap caps lock and control	page	keyboard
+change the shortcut for screenshots	page	keyboard
+turn off notifications from firefox	page	notifications
+empty the trash automatically	page	privacy usage
+turn on break reminders	page	wellbeing
+set up my drawing tablet	page	wacom
+calibrate my monitor	page	color
+make double click slower	page	mouse
+change my time zone	page	system datetime
+add a printer	page	printers
+add my google account	page	online-accounts
+pair my headphones	page	bluetooth
+make me a video about cats	nothing
+what is a vpn	nothing
+is my camera on	nothing
+move my appointment to the right day	nothing
+the time on the left was wrong	nothing
+put the milk on the bottom shelf	nothing
+write a poem about the clock in the corner	nothing
+center the title in my essay	nothing
+i moved to the bottom floor	nothing
+which time is it in the middle of the ocean	nothing
+my mother had her language course at the center	nothing
+put the baby in the middle of the bed	nothing

@@ -34,7 +34,8 @@ fn read(folder: &Path) -> Vec<Panel> {
     panels
 }
 
-fn parse(text: &str) -> Option<Panel> {
+/// A page from the file that GNOME has for it.
+pub fn parse(text: &str) -> Option<Panel> {
     let value = |key: &str| {
         text.lines()
             .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
@@ -59,18 +60,545 @@ fn parse(text: &str) -> Option<Panel> {
     })
 }
 
+/// What people call things, by page. GNOME's own words miss a lot of it. The
+/// pages within a page have a name of their own, the others take GNOME's.
+const KNOWN: &[(&str, &str, &[&str])] = &[
+    (
+        "applications",
+        "",
+        &[
+            "default browser",
+            "default app",
+            "default apps",
+            "default program",
+            "default programs",
+            "default email app",
+            "default mail app",
+            "default music player",
+            "default video player",
+            "app permissions",
+            "permissions",
+            "when i log in",
+            "when i sign in",
+            "when i start the computer",
+            "when the computer starts",
+            "starts by itself",
+            "start by itself",
+            "starting by itself",
+            "opening by itself",
+            "startup app",
+            "startup apps",
+            "startup programs",
+            "autostart",
+            "at startup",
+            "on startup",
+            "at login",
+            "at boot",
+        ],
+    ),
+    ("background", "", &["wallpaper", "background"]),
+    (
+        "bluetooth",
+        "",
+        &[
+            "bluetooth",
+            "pair",
+            "pair headphones",
+            "pair my headphones",
+            "connect my headphones",
+            "earbuds",
+        ],
+    ),
+    (
+        "color",
+        "",
+        &[
+            "color profile",
+            "color profiles",
+            "calibrate",
+            "calibration",
+        ],
+    ),
+    (
+        "system datetime",
+        "Date & Time",
+        &[
+            "time zone",
+            "timezone",
+            "the date",
+            "system time",
+            "computer's time",
+            "computer time",
+        ],
+    ),
+    (
+        "display",
+        "",
+        &[
+            "resolution",
+            "refresh rate",
+            "hertz",
+            "hz",
+            "rotate the screen",
+            "rotate my screen",
+            "flip the screen",
+            "screen orientation",
+            "second screen",
+            "second monitor",
+            "external monitor",
+            "other monitor",
+            "two monitors",
+            "primary display",
+            "primary screen",
+            "primary monitor",
+            "main screen",
+            "main monitor",
+            "mirror",
+            "hdr",
+            "fractional scaling",
+        ],
+    ),
+    (
+        "keyboard",
+        "",
+        &[
+            "shortcut",
+            "shortcuts",
+            "hotkey",
+            "hotkeys",
+            "caps lock",
+            "compose key",
+            "keyboard layout",
+            "keyboard layouts",
+            "input source",
+            "input sources",
+            "keyboard",
+        ],
+    ),
+    (
+        "mouse",
+        "",
+        &[
+            "double click",
+            "double-click",
+            "double clicking",
+            "right click",
+            "scroll speed",
+            "scrolling speed",
+            "two finger",
+            "edge scrolling",
+            "trackpad",
+            "trackball",
+            "primary button",
+            "mouse",
+        ],
+    ),
+    (
+        "multitasking",
+        "",
+        &[
+            "workspace",
+            "workspaces",
+            "virtual desktop",
+            "virtual desktops",
+            "hot corner",
+            "snap to the edges",
+            "active edges",
+            "screen edges",
+        ],
+    ),
+    (
+        "network",
+        "",
+        &[
+            "vpn",
+            "proxy",
+            "ethernet",
+            "wired",
+            "dns",
+            "ip address",
+            "static ip",
+        ],
+    ),
+    (
+        "notifications",
+        "",
+        &[
+            "notifications",
+            "notification",
+            "popups",
+            "pop-ups",
+            "banners",
+        ],
+    ),
+    (
+        "online-accounts",
+        "",
+        &[
+            "online account",
+            "online accounts",
+            "google account",
+            "microsoft account",
+            "nextcloud",
+        ],
+    ),
+    (
+        "power",
+        "",
+        &[
+            "power mode",
+            "power saver",
+            "power saving",
+            "battery saver",
+            "performance mode",
+            "power button",
+            "screen saver",
+            "screensaver",
+            "lid",
+            "suspend",
+            "hibernate",
+            "sleep",
+            "charging",
+            "charge limit",
+            "dim the screen",
+            "screen dimming",
+        ],
+    ),
+    ("printers", "", &["printer", "printers"]),
+    (
+        "privacy camera",
+        "Cameras",
+        &["camera", "cameras", "webcam"],
+    ),
+    ("privacy location", "Location", &["location", "gps"]),
+    (
+        "privacy usage",
+        "File History & Trash",
+        &[
+            "empty the trash automatically",
+            "empty trash automatically",
+            "temporary files",
+            "file history",
+            "recent files",
+        ],
+    ),
+    (
+        "privacy lock",
+        "Screen Lock",
+        &["screen lock", "lock screen"],
+    ),
+    (
+        "privacy",
+        "",
+        &[
+            "telemetry",
+            "usage data",
+            "error reports",
+            "crash reports",
+            "connectivity",
+            "microphone access",
+            "privacy",
+            "security",
+        ],
+    ),
+    ("search", "", &["search results", "search locations"]),
+    ("sharing", "", &["media sharing", "sharing"]),
+    (
+        "sound",
+        "",
+        &[
+            "microphone",
+            "mic",
+            "speakers",
+            "headphones",
+            "headset",
+            "output device",
+            "input device",
+            "sound balance",
+            "alert sound",
+            "volume levels",
+        ],
+    ),
+    (
+        "system about",
+        "About",
+        &[
+            "computer name",
+            "computer's name",
+            "computers name",
+            "device name",
+            "hostname",
+            "name of this computer",
+            "name of my computer",
+            "name of the computer",
+            "rename this computer",
+            "rename my computer",
+            "rename the computer",
+        ],
+    ),
+    (
+        "system region",
+        "Region & Language",
+        &[
+            "language",
+            "number format",
+            "date format",
+            "region",
+            "units",
+            "currency",
+        ],
+    ),
+    (
+        "system remote-desktop",
+        "Remote Desktop",
+        &[
+            "remote desktop",
+            "remote login",
+            "rdp",
+            "screen sharing",
+            "share my screen",
+            "share the screen",
+        ],
+    ),
+    (
+        "system users",
+        "Users",
+        &[
+            "password",
+            "fingerprint",
+            "another user",
+            "new user",
+            "user account",
+            "guest account",
+            "automatic login",
+            "log me in automatically",
+            "log in automatically",
+            "sign me in automatically",
+            "auto login",
+            "autologin",
+            "profile picture",
+            "avatar",
+            "administrator",
+            "parental controls",
+        ],
+    ),
+    (
+        "ubuntu",
+        "",
+        &[
+            "dock",
+            "taskbar",
+            "task bar",
+            "launcher",
+            "desktop icons",
+            "new icons",
+        ],
+    ),
+    (
+        "universal-access",
+        "",
+        &[
+            "accessibility",
+            "visual alerts",
+            "screen flash",
+            "repeat faster",
+            "repeat slower",
+            "repeat speed",
+            "repeat delay",
+            "repeat rate",
+            "color blind",
+            "captions",
+            "typing assist",
+        ],
+    ),
+    (
+        "wacom",
+        "",
+        &["drawing tablet", "graphics tablet", "stylus"],
+    ),
+    (
+        "wellbeing",
+        "",
+        &[
+            "break reminder",
+            "break reminders",
+            "screen time",
+            "take breaks",
+        ],
+    ),
+    (
+        "wifi",
+        "",
+        &["wifi", "wi-fi", "wireless", "hotspot", "airplane mode"],
+    ),
+    ("wwan", "", &["sim card", "mobile data"]),
+];
+
+/// Words of GNOME's that say too little by themselves: "make me a video" is
+/// about no setting.
+const VAGUE: &[&str] = &[
+    "name",
+    "video",
+    "videos",
+    "photo",
+    "photos",
+    "picture",
+    "pictures",
+    "movies",
+    "media",
+    "audio",
+    "music",
+    "find",
+    "search",
+    "hide",
+    "index",
+    "results",
+    "files",
+    "light",
+    "dark",
+    "number",
+    "numbers",
+    "date",
+    "mail",
+    "calendar",
+    "contact",
+    "web",
+    "online",
+    "chat",
+    "message",
+    "print",
+    "paper",
+    "private",
+    "history",
+    "error",
+    "bug",
+    "issue",
+    "usage",
+    "information",
+    "details",
+    "model",
+    "memory",
+    "software",
+    "version",
+    "application",
+    "window",
+    "windows",
+    "desktop",
+    "screen",
+    "button",
+    "click",
+    "text",
+    "size",
+    "big",
+    "high",
+    "large",
+    "high",
+    "speed",
+    "find",
+    "locate",
+    "visual",
+    "typing",
+    "face",
+    "kid",
+    "child",
+    "login",
+    "logo",
+    "customize",
+    "corner",
+    "productivity",
+    "daily",
+    "time",
+    "share",
+    "host",
+    "server",
+    "country",
+    "network",
+    "source",
+    "input",
+    "output",
+    "balance",
+    "card",
+    "power",
+    "energy",
+    "blue",
+    "color",
+    "panel",
+    "zoom",
+    "lock",
+    "access",
+    "style",
+    "document",
+    "documents",
+    "units",
+    "operating",
+    "usb",
+    "disc",
+    "breaks",
+    "limits",
+    "character",
+    "sound",
+    "bluetooth",
+    "default",
+    "preferred",
+];
+
+fn words_of(said: &str) -> Vec<String> {
+    said.to_lowercase()
+        .replace('\u{2019}', "'")
+        .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '-')
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The page for something that is a setting beyond doubt, by the names that
+/// people have for it. The longest name decides.
+pub fn sure(panels: &[Panel], said: &str) -> Option<Panel> {
+    let words = words_of(said);
+    let there = |name: &str| {
+        let name: Vec<&str> = name.split(' ').collect();
+        words
+            .windows(name.len())
+            .any(|w| w.iter().zip(&name).all(|(a, b)| a == b))
+    };
+    let (page, called, _) = KNOWN
+        .iter()
+        .filter_map(|(page, called, names)| {
+            let longest = names.iter().filter(|n| there(n)).map(|n| n.len()).max()?;
+            Some((page, called, longest))
+        })
+        .max_by_key(|(.., longest)| *longest)?;
+    let command = format!("gnome-control-center {page}");
+    if let Some(panel) = panels.iter().find(|p| p.command == command) {
+        return Some(panel.clone());
+    }
+    // A page within a page is there when the outer one is.
+    let (outer, _) = page.split_once(' ')?;
+    let outer = format!("gnome-control-center {outer}");
+    panels.iter().find(|p| p.command == outer).map(|p| Panel {
+        name: match called.is_empty() {
+            true => p.name.clone(),
+            false => called.to_string(),
+        },
+        command,
+        words: Vec::new(),
+    })
+}
+
 /// The page that fits what someone says best. A word in its name counts more
 /// than one it only mentions.
-pub fn best<'p>(panels: &'p [Panel], said: &str) -> Option<&'p Panel> {
+pub fn best(panels: &[Panel], said: &str) -> Option<Panel> {
+    if let Some(panel) = sure(panels, said) {
+        return Some(panel);
+    }
     const SMALL: &[&str] = &[
         "the", "my", "a", "to", "of", "in", "on", "for", "and", "i", "want", "change", "set",
         "settings", "setting", "make", "can", "you", "please", "it", "is", "computer", "add",
         "new", "turn", "off", "open", "how", "do", "use", "device", "system",
     ];
-    let low = said.to_lowercase();
-    let words: Vec<&str> = low
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() > 2 && !SMALL.contains(w))
+    let words: Vec<String> = words_of(said)
+        .into_iter()
+        .filter(|w| w.len() > 2 && !SMALL.contains(&w.as_str()))
         .collect();
     let same = |a: &str, b: &str| {
         let bare = |w: &str| w.trim_end_matches('s').to_string();
@@ -84,13 +612,14 @@ pub fn best<'p>(panels: &'p [Panel], said: &str) -> Option<&'p Panel> {
                 let named = name
                     .split(|c: char| !c.is_alphanumeric())
                     .any(|n| same(n, word));
-                let mentioned = panel.words.iter().any(|w| same(w, word));
-                3 * usize::from(named) + 2 * usize::from(mentioned)
+                let vague = VAGUE.iter().any(|v| same(v, word));
+                let mentioned = !vague && panel.words.iter().any(|w| same(w, word));
+                3 * usize::from(named && !vague) + 2 * usize::from(mentioned)
             })
             .sum()
     };
     let top = panels.iter().map(score).max().filter(|s| *s > 0)?;
-    panels.iter().find(|p| score(p) == top)
+    panels.iter().find(|p| score(p) == top).cloned()
 }
 
 #[cfg(test)]
@@ -125,9 +654,16 @@ mod tests {
             ("add a printer", "printers"),
             ("i want to change my password", "system users"),
             ("set up my fingerprint", "system users"),
+            // A page within one that is there, under the name people have.
+            ("let my friend use remote desktop", "system remote-desktop"),
+            ("turn down the ink use", "printers"),
         ] {
             let found = best(&panels, said).expect(said);
-            assert_eq!(found.command, format!("gnome-control-center {page}"));
+            assert_eq!(
+                found.command,
+                format!("gnome-control-center {page}"),
+                "{said}"
+            );
         }
         assert_eq!(best(&panels, "make me a sandwich"), None);
     }

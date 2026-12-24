@@ -49,6 +49,7 @@ use super::reply::{Choice, Progress, Reply};
 use super::said_at::Said;
 use super::schedule::{self, Schedules};
 use super::set_now;
+use super::settings;
 use super::setups::{self, Item, Setups, Thing, Wish};
 use super::slips;
 use super::speech::{self, Speaker};
@@ -57,7 +58,7 @@ use super::understand::{all_of_a_kind, exactly, understand};
 use super::voice;
 use super::whereis;
 use super::windows::{self, Move};
-use super::work::Job;
+use super::work::{looks_up_a_word, Job};
 use crate::core::ai_router::{LlmChatMessage, LlmRequest};
 use crate::core::canon::resolver::CanonResolver;
 use crate::core::capture::RuntimeLogCapture;
@@ -112,6 +113,8 @@ pub struct Parts {
     pub world: Box<dyn World + Send>,
     pub desktop: Arc<dyn Desktop>,
     pub apps: Box<dyn Fn() -> Vec<App> + Send>,
+    /// The pages of the desktop's own settings.
+    pub panels: Box<dyn Fn() -> Vec<panels::Panel> + Send>,
     pub memory: MemoryCache,
     pub journal: Journal,
     /// What was changed, and how to put it back.
@@ -780,6 +783,9 @@ impl Assistant {
                 return reply;
             }
         }
+        if let Some(reply) = self.settings_page_for(text) {
+            return reply;
+        }
         progress(Progress::Doing("Looking further".into()));
         let further = self.work_on(session, Job::after_a_miss(text, &reply.text), progress);
         // Its own miss says it better than a job that got nowhere.
@@ -1131,6 +1137,9 @@ impl Assistant {
         if let Some(reply) = self.settings_page_for(text) {
             return reply;
         }
+        if let Some(wish) = pieces::thing_and_place(text) {
+            return self.pieces(wish);
+        }
         // These can only mean work on files, so there is nothing to ask first.
         if is_file_work(text) || is_an_investigation(text) {
             return self.work_on(session, Job::new(text), progress);
@@ -1140,6 +1149,9 @@ impl Assistant {
             if let Some(reply) = self.as_understood_by_model(session, text, progress) {
                 return reply;
             }
+        }
+        if let Some(reply) = self.page_instead(text) {
+            return reply;
         }
         self.chat(session, text, progress)
     }
@@ -2432,62 +2444,70 @@ impl Assistant {
             return self.pieces(pieces::Wish::Change(wish));
         }
         let outcome = self.hand().change(ask);
+        if let Err(why) = &outcome {
+            // This computer keeps it elsewhere, so the page is the way.
+            let panel = panels::best(&(self.parts.panels)(), &ask.setting);
+            if let Some(panel) = panel {
+                self.log("INFO", &format!("no way to set it: {why}"));
+                return self.open_page(&panel);
+            }
+        }
         self.changed(&ask.setting, outcome)
     }
 
     /// What TalkOS has no setting for still has a page in GNOME's Settings.
+    /// This one is sure of itself, and comes before a model.
     fn settings_page_for(&mut self, text: &str) -> Option<Reply> {
-        let lower = text.to_lowercase();
-        let names = |w: &str| lower.split(|c: char| !c.is_alphanumeric()).any(|x| x == w);
-        let starts = [
-            "change ",
-            "set ",
-            "set up ",
-            "setup ",
-            "add a ",
-            "add an ",
-            "connect ",
-            "configure ",
-            "choose ",
-            "manage ",
-            "pick ",
-            "i want to change ",
-            "i need to change ",
-            "i want to set ",
-            "where do i change ",
-            "where can i change ",
-            "how do i change ",
-            "how can i change ",
-        ];
-        let asks = names("settings") || starts.iter().any(|s| lower.starts_with(s));
-        let files = [
-            "file", "files", "folder", "folders", "document", "word", "line",
-        ];
-        if !asks || files.iter().any(|w| names(w)) || !self.parts.desktop.has_preferences() {
+        if !self.parts.desktop.has_preferences() || !settings::may_be_one(text) {
             return None;
         }
-        let panels = panels::installed();
-        let panel = match panels::best(&panels, text) {
-            Some(panel) => panel,
-            None if names("settings") => {
-                let open = self.parts.desktop.settings_command(None)?;
-                return Some(self.launch("Settings", &open));
-            }
-            None => return None,
+        let panels = (self.parts.panels)();
+        let panel = match settings::asks_for_a_page(text) {
+            true => panels::best(&panels, text),
+            // What a model could still set for them goes to the model first.
+            false if preferences::mentioned(text) => None,
+            false => panels::sure(&panels, text),
         };
-        let opened = self.run_quietly(&detached(&panel.command)).success();
-        Some(if opened {
-            Reply::say(format!(
+        match panel {
+            Some(panel) => Some(self.open_page(&panel)),
+            None if settings::names_settings(text) => {
+                let open = self.parts.desktop.settings_command(None)?;
+                Some(self.launch("Settings", &open))
+            }
+            None => None,
+        }
+    }
+
+    /// The page to end at when nothing else could do it.
+    pub(super) fn page_instead(&mut self, text: &str) -> Option<Reply> {
+        if !self.parts.desktop.has_preferences() || !settings::may_be_one(text) {
+            return None;
+        }
+        let panel = panels::best(&(self.parts.panels)(), text)?;
+        Some(self.open_page(&panel))
+    }
+
+    fn open_page(&mut self, panel: &panels::Panel) -> Reply {
+        let command = detached(&panel.command);
+        match self.bring_up(&format!("the {} page", panel.name), &command) {
+            Ok(true) => Reply::say(format!(
                 "I can't change that one myself yet, but this is the page for it: {}.",
                 panel.name
             ))
-            .stepping_aside()
-        } else {
-            Reply::sorry(format!(
-                "It's under {} in Settings, but that didn't open.",
+            .stepping_aside(),
+            Ok(false) => Reply::say(format!(
+                "I can't change that one myself yet. The page for it, {}, is on its way.",
                 panel.name
             ))
-        })
+            .stepping_aside(),
+            Err(failed) => Reply {
+                text: format!(
+                    "It's under {} in Settings, but that didn't open.",
+                    panel.name
+                ),
+                ..*failed
+            },
+        }
     }
 
     fn dark(&mut self, dark: bool) -> Reply {
@@ -4347,6 +4367,10 @@ impl Assistant {
         if let Some(clean) = clean {
             return Some(self.as_mended(session, &clean, progress));
         }
+        // "which time" is no answer to "move the time to the right".
+        if matches!(&intent, Some(Intent::Command(c)) if looks_up_a_word(c, text)) {
+            return None;
+        }
         Some(match intent? {
             // The user's own words are a better goal than a retelling.
             Intent::WorkOn(_) => self.work_on(session, Job::new(text), progress),
@@ -4399,6 +4423,18 @@ impl Assistant {
         let acted = all.iter().any(|s| {
             claims::reports_an_act(s) || (might_be_an_order(text) && claims::only_offers(s))
         });
+        // "I don't know how" is no place to stop.
+        if !acted && is_told_to(text) && all.iter().any(|s| claims::gives_up(s)) {
+            self.log(
+                "INFO",
+                &format!("gave up, not said: {}", shorten(&reply.text, 200)),
+            );
+            return self.page_instead(text).unwrap_or_else(|| Reply {
+                source: reply.source,
+                took_ms: reply.took_ms,
+                ..not_done(text)
+            });
+        }
         if !acted && !all.iter().any(|s| claims::sends_away(s, text)) {
             return reply;
         }

@@ -37,10 +37,18 @@ pub enum Wish {
     Dock(bool),
     /// At a side, and in sight.
     DockAt(Side),
+    /// The icons in the middle of the dock, or at its start.
+    Centered(bool),
+    /// The dock along the whole side, or as long as its icons.
+    Long(bool),
     TopBar(bool),
     Clock(bool),
     /// "top-left" and so on, and in sight.
     ClockAt(&'static str),
+    /// Back in the middle of the top bar.
+    ClockHome,
+    /// No clock anywhere.
+    NoClock,
     Icons(bool),
     /// Nothing around the windows but a clock.
     HideAll,
@@ -60,8 +68,15 @@ enum Step {
 pub struct Now {
     /// None when there is no dock to speak of.
     pub dock: Option<(bool, Side)>,
+    /// The icons are in the middle of it.
+    pub centered: bool,
+    /// It goes along the whole side.
+    pub long: bool,
     pub top_bar: bool,
+    /// One in a corner.
     pub clock: bool,
+    /// The top bar's own clock was taken along or away.
+    pub clock_moved: bool,
     pub corner: String,
     pub icons: Option<bool>,
     pub dark: bool,
@@ -108,8 +123,11 @@ pub fn now(run: Run<'_>) -> Now {
     let ours = |key: &str| read(run, OURS, key).unwrap_or_default();
     Now {
         dock,
+        centered: read(run, DOCK, "always-center-icons").as_deref() == Some("true"),
+        long: read(run, DOCK, "extend-height").as_deref() != Some("false"),
         top_bar: ours("hide-top-bar") != "true",
         clock: ours("show-clock") == "true",
+        clock_moved: ours("move-clock") == "true",
         corner: ours("clock-corner").trim_matches('\'').replace('-', " "),
         icons: icons_are_on(run),
         dark: read(run, "org.gnome.desktop.interface", "color-scheme").as_deref()
@@ -135,11 +153,24 @@ fn steps(wish: &Wish) -> Vec<Step> {
             ),
             set(DOCK, "manualhide", "false"),
         ],
+        // One as short as its icons has them in the middle anyway.
+        Wish::Centered(on) => vec![set(DOCK, "always-center-icons", &on.to_string())],
+        Wish::Long(on) => vec![set(DOCK, "extend-height", &on.to_string())],
         Wish::TopBar(shown) => vec![set(OURS, "hide-top-bar", &(!shown).to_string())],
         Wish::Clock(shown) => vec![set(OURS, "show-clock", &shown.to_string())],
         Wish::ClockAt(corner) => vec![
             set(OURS, "clock-corner", &format!("'{corner}'")),
             set(OURS, "show-clock", "true"),
+            // One clock that moves, not a second one.
+            set(OURS, "move-clock", "true"),
+        ],
+        Wish::ClockHome => vec![
+            set(OURS, "move-clock", "false"),
+            set(OURS, "show-clock", "false"),
+        ],
+        Wish::NoClock => vec![
+            set(OURS, "move-clock", "true"),
+            set(OURS, "show-clock", "false"),
         ],
         Wish::Icons(shown) => vec![Step::Icons(*shown)],
         Wish::HideAll => vec![
@@ -155,6 +186,7 @@ fn steps(wish: &Wish) -> Vec<Step> {
         Wish::ShowAll => vec![
             set(OURS, "hide-top-bar", "false"),
             set(OURS, "show-clock", "false"),
+            set(OURS, "move-clock", "false"),
             set(OURS, "skip-overview", "false"),
             set(DOCK, "manualhide", "false"),
             Step::Icons(true),
@@ -369,6 +401,7 @@ mod tests {
                 ("org.gnome.desktop.interface color-scheme", "'default'"),
                 ("org.talkos.desktop hide-top-bar", "false"),
                 ("org.talkos.desktop show-clock", "false"),
+                ("org.talkos.desktop move-clock", "false"),
                 ("org.talkos.desktop skip-overview", "false"),
                 ("org.talkos.desktop clock-corner", "'top-right'"),
                 ("org.talkos.desktop icons-hidden", "false"),

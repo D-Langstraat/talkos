@@ -117,6 +117,27 @@ impl Assistant {
         self.say_how(name, command, &seen, started)
     }
 
+    /// Open a page of the desktop's settings. Says whether it is to be seen
+    /// yet, or what went wrong.
+    pub(super) fn bring_up(&mut self, name: &str, command: &str) -> Result<bool, Box<Reply>> {
+        let before = self.window_list();
+        let started = Instant::now();
+        let outcome = self.run_quietly(command);
+        // Settings may be open already, and then only turns to the page.
+        let settings = (self.parts.apps)()
+            .into_iter()
+            .find(|app| app.id == "org.gnome.Settings");
+        let seen = match outcome.success() {
+            true => self.wait_for(before.as_deref(), settings.as_ref(), None, FIRST_TRY),
+            false => failed(&outcome),
+        };
+        let reply = self.say_how(name, command, &seen, started);
+        match seen {
+            Seen::Failed(..) => Err(Box::new(reply)),
+            seen => Ok(!matches!(seen, Seen::NoWindow)),
+        }
+    }
+
     fn open_it(&mut self, name: &str, app: Option<&App>, target: Option<&str>) -> Reply {
         let before = self.window_list();
         let started = Instant::now();

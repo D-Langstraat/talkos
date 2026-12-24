@@ -18,7 +18,7 @@ use talkos_core::core::assistant::schedule::Schedules;
 use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::{Assistant, Parts};
 use talkos_core::core::capture::RuntimeLogCapture;
-use talkos_core::core::desktop::{self, apps};
+use talkos_core::core::desktop::{self, apps, panels};
 use talkos_core::core::exec::always::Always;
 use talkos_core::core::exec::journal::Journal;
 use talkos_core::core::exec::preflight::ThisComputer;
@@ -76,6 +76,7 @@ pub fn assistant() -> Result<Assistant, String> {
         runner: Arc::new(BashRunner),
         desktop: desktop::detect(),
         apps: Box::new(apps::installed),
+        panels: Box::new(panels::installed),
         memory: MemoryCache::new().map_err(|e| e.to_string())?,
         journal: Journal::default(),
         undo: UndoLog::at(stores::at("undo.json")),

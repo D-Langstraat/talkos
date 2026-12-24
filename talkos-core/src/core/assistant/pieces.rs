@@ -1,6 +1,7 @@
 //! "Add the task bar at the bottom", "hide the top bar", "a clean screen":
 //! the desktop, piece by piece, in anyone's own words.
 
+use super::dock;
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::core::desktop::pieces::{self, Now, Side, Wish as Change};
@@ -18,6 +19,12 @@ pub(super) enum Wish {
     DockOnTop,
     /// The one that the bare screen of version 0.2 took away.
     OldWallpaper,
+    /// The clock to a corner, of which only a part was said: "the bottom".
+    ClockTo(Option<&'static str>, Option<&'static str>),
+    /// Something that can't be moved to a place on the screen, like "wifi".
+    NotThat(String),
+    /// The icons on the dock, and how long it is.
+    OnTheDock(dock::Wish),
     Change(Change),
 }
 
@@ -37,6 +44,8 @@ pub(super) fn of_setting(ask: &Ask) -> Option<Change> {
         ("dock", _, "right") => Some(Change::DockAt(Side::Right)),
         ("dock", _, "bottom") => Some(Change::DockAt(Side::Bottom)),
         ("dock in sight", Some(shown), _) => Some(Change::Dock(shown)),
+        ("centered dock icons", Some(on), _) => Some(Change::Centered(on)),
+        ("long dock", Some(on), _) => Some(Change::Long(on)),
         ("top bar", Some(shown), _) => Some(Change::TopBar(shown)),
         ("corner clock", Some(shown), _) => Some(Change::Clock(shown)),
         ("place of the clock", _, to) => ["top-left", "top-right", "bottom-left", "bottom-right"]
@@ -80,6 +89,9 @@ const NAMES: &[(&str, &str)] = &[
     ("icons from the desktop", "icons"),
     ("icons from my desktop", "icons"),
     ("desktop icons", "icons"),
+    ("time and date", "clock"),
+    ("date and time", "clock"),
+    ("time display", "clock"),
     ("clock in the corner", "clock"),
     ("corner clock", "clock"),
     ("get rid of", "hide"),
@@ -158,22 +170,30 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         return Some(wish);
     }
 
+    let desktop = low.split(' ').any(|w| w == "desktop");
     for (many, one) in NAMES {
         low = format!(" {low} ")
             .replace(&format!(" {many} "), &format!(" {one} "))
             .trim()
             .to_string();
     }
-    let words: Vec<&str> = low.split(' ').collect();
+    let mut words: Vec<&str> = low.split(' ').collect();
     if words.len() > 16 {
         return None;
     }
+    the_time_is_the_clock(&mut words);
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
     let asks = [
         "what", "what's", "why", "who", "how", "when", "which", "does", "is",
     ];
     if asks.contains(&words[0]) {
         return None;
+    }
+    if let Some(wish) = about_the_clock(&words) {
+        return Some(wish);
+    }
+    if let Some(wish) = dock::understand(&words, desktop) {
+        return Some(Wish::OnTheDock(wish));
     }
     // Just "the bar" is the one with the apps, unless it is at the top.
     let some_bar = has(&["bar", "bars"]) && !has(&["top", "topbar", "panel", "icons", "clock"]);
@@ -353,6 +373,136 @@ fn about_all_of_it(low: &str) -> Option<Wish> {
     .then_some(Wish::Before)
 }
 
+const CORNERS: &[&str] = &["top-left", "top-right", "bottom-left", "bottom-right"];
+
+/// Beside a place on the screen, "the time" is the clock: "move time to bottom
+/// right". Without one it's a question, or a time to set.
+fn the_time_is_the_clock(words: &mut Vec<&str>) {
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    if !has(&["time", "date"]) || has(&["clock", "timer", "zone"]) {
+        return;
+    }
+    let place = has(&[
+        "left", "right", "top", "bottom", "corner", "middle", "center", "centre", "topbar", "dock",
+        "taskbar", "screen", "desktop", "side", "edge",
+    ]);
+    let moves = has(&[
+        "move", "put", "shift", "place", "bring", "drag", "stick", "hide", "remove", "take", "set",
+        "make", "want", "show", "relocate", "switch", "change", "get", "delete",
+    ]);
+    let back = has(&["put", "move", "bring"]) && has(&["back"]);
+    if place && moves || back {
+        for word in words.iter_mut() {
+            if matches!(*word, "time" | "date") {
+                *word = "clock";
+            }
+        }
+        words.dedup();
+    }
+}
+
+/// "Move the time to the bottom right", "put the clock back in the middle".
+fn about_the_clock(words: &[&str]) -> Option<Wish> {
+    const PLACES: &[&str] = &[
+        "left", "right", "top", "bottom", "upper", "lower", "middle", "center", "centre",
+    ];
+    const VERBS: &[&str] = &[
+        "move", "put", "shift", "place", "bring", "drag", "stick", "set", "make", "want",
+        "relocate", "switch", "change", "get", "go", "have", "show", "return",
+    ];
+    const SMALL: &[&str] = &[
+        "the", "a", "my", "to", "at", "on", "in", "of", "into", "please", "can", "could", "you",
+        "i", "i'd", "like", "would", "it", "its", "be", "is", "corner", "side", "edge", "hand",
+        "screen", "desktop", "ubuntu", "again", "back", "location", "position", "place", "spot",
+        "down", "up", "over", "there", "from", "and", "just", "now", "hey", "paco", "usual",
+        "normal", "original", "old", "where", "was", "belongs", "dock", "taskbar", "topbar",
+        "display", "end", "part", "all", "way", "onto", "instead", "so", "that", "system",
+        "computer", "clock",
+    ];
+    const HIDES: &[&str] = &["hide", "remove", "delete", "take", "lose", "disable"];
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    if !has(&["clock"]) || has(&["icons", "icon", "apps"]) {
+        return None;
+    }
+    let small = |w: &&&str| PLACES.contains(*w) || VERBS.contains(*w) || SMALL.contains(*w);
+    if has(HIDES) {
+        let fits = words
+            .iter()
+            .all(|w| HIDES.contains(w) || small(&w) || *w == "off");
+        return fits.then_some(Wish::Change(Change::Clock(false)));
+    }
+    let fits = words.iter().all(|w| small(&w));
+    if !fits || !(has(VERBS) || has(PLACES)) {
+        return None;
+    }
+    let down = match (
+        has(&["top", "upper", "topbar"]),
+        has(&["bottom", "lower", "dock", "taskbar"]),
+    ) {
+        (true, false) => Some("top"),
+        (false, true) => Some("bottom"),
+        // "From the top to the bottom": the last one counts.
+        (true, true) => words.iter().rev().find_map(|w| match *w {
+            "top" | "upper" | "topbar" => Some("top"),
+            "bottom" | "lower" | "dock" | "taskbar" => Some("bottom"),
+            _ => None,
+        }),
+        _ if has(&["down"]) => Some("bottom"),
+        _ => None,
+    };
+    let across = words.iter().rev().find_map(|w| match *w {
+        "left" => Some("left"),
+        "right" => Some("right"),
+        _ => None,
+    });
+    let middle = has(&["middle", "center", "centre"]);
+    match (down, across) {
+        (Some("bottom"), None) if middle => None,
+        (_, None) if middle => Some(Wish::Change(Change::ClockHome)),
+        (_, None)
+            if has(&[
+                "back", "again", "usual", "normal", "original", "belongs", "was",
+            ]) =>
+        {
+            // "Show the clock again" may be about any of them.
+            (down == Some("top") || has(&["put", "move", "place", "where", "usual", "original"]))
+                .then_some(Wish::Change(Change::ClockHome))
+        }
+        (None, None) => None,
+        (Some("top"), None) if has(&["topbar"]) => Some(Wish::Change(Change::ClockHome)),
+        (Some(down), Some(across)) => CORNERS
+            .iter()
+            .find(|corner| **corner == format!("{down}-{across}"))
+            .map(|corner| Wish::Change(Change::ClockAt(corner))),
+        (down, across) => Some(Wish::ClockTo(down, across)),
+    }
+}
+
+/// "Move wifi to the bottom right": something and a corner, which is about the
+/// screen even when I don't know the thing.
+pub(super) fn thing_and_place(text: &str) -> Option<Wish> {
+    let low = text.to_lowercase();
+    let low = low.trim_end_matches(['.', '!', '?', ' ']);
+    let low = low.strip_prefix("please ").unwrap_or(low);
+    let low = low.strip_prefix("can you ").unwrap_or(low);
+    let rest = ["move ", "put ", "shift ", "place ", "drag ", "stick "]
+        .iter()
+        .find_map(|v| low.strip_prefix(v))?;
+    let (what, place) = [" to ", " in ", " at ", " on "]
+        .iter()
+        .filter_map(|join| rest.rsplit_once(join))
+        .min_by_key(|(what, _)| what.len())?;
+    let words: Vec<&str> = place.split(' ').collect();
+    let small = [
+        "the", "of", "my", "side", "screen", "corner", "hand", "desktop", "edge",
+    ];
+    let sides = ["left", "right", "top", "bottom", "upper", "lower"];
+    let fits = words.iter().all(|w| small.contains(w) || sides.contains(w));
+    let what_words = what.split(' ').count();
+    (fits && words.iter().any(|w| sides.contains(w)) && what_words <= 4 && !what.contains('.'))
+        .then(|| Wish::NotThat(what.to_string()))
+}
+
 impl Assistant {
     /// Once after an update from 0.2, so that the screen stays as it was.
     pub fn carry_over_desktop(&self) {
@@ -368,6 +518,23 @@ impl Assistant {
         }
         match wish {
             Wish::Change(change) => self.change_piece(&change),
+            Wish::OnTheDock(wish) => self.on_the_dock(wish),
+            Wish::ClockTo(down, across) => {
+                let now = pieces::now(&|c| self.look_up(c));
+                let (row, side) = match now.corner.split_once(' ') {
+                    Some((row, side)) if now.clock => (row.to_string(), side.to_string()),
+                    _ => ("top".into(), "right".into()),
+                };
+                let corner = format!("{}-{}", down.unwrap_or(&row), across.unwrap_or(&side));
+                let corner = CORNERS.iter().find(|c| **c == corner);
+                self.change_piece(&Change::ClockAt(corner.unwrap_or(&"top-right")))
+            }
+            Wish::NotThat(what) => Reply::sorry(format!(
+                "I can't move {what} on the screen. These I can move."
+            ))
+            .choice("The clock", "move the clock to the bottom right")
+            .choice("The dock", "move the dock")
+            .choice("My window", "put yourself on the right"),
             Wish::What => self.what_can_change(),
             Wish::WhichSide => Reply::say("Where should the dock go?")
                 .choice("Left", "put the dock on the left")
@@ -412,8 +579,16 @@ impl Assistant {
 
     fn change_piece(&mut self, wish: &Change) -> Reply {
         let before = pieces::now(&|c| self.look_up(c));
+        // "The clock" is the one in the corner first, then the one on the bar.
+        let wish = &match wish {
+            Change::Clock(false) if !before.clock || before.clock_moved => Change::NoClock,
+            Change::Clock(true) if before.clock_moved && !before.clock => Change::ClockHome,
+            other => other.clone(),
+        };
         let missing = match wish {
-            Change::Dock(_) | Change::DockAt(_) if before.dock.is_none() => {
+            Change::Dock(_) | Change::DockAt(_) | Change::Centered(_) | Change::Long(_)
+                if before.dock.is_none() =>
+            {
                 Some("This desktop has no dock that I know.")
             }
             Change::Icons(_) if before.icons.is_none() => Some(
@@ -438,9 +613,19 @@ impl Assistant {
             Change::TopBar(_)
                 | Change::Clock(_)
                 | Change::ClockAt(_)
+                | Change::ClockHome
+                | Change::NoClock
                 | Change::HideAll
                 | Change::ShowAll
         );
+        let bottom = matches!(wish, Change::ClockAt(corner) if corner.starts_with("bottom"));
+        let on_the_dock = before.long && matches!(before.dock, Some((true, Side::Bottom)));
+        if bottom && !on_the_dock {
+            says.push_str(" It's behind your windows, like a clock on the wall.");
+        }
+        if *wish == Change::ClockHome && !before.top_bar {
+            says.push_str(" The top bar is hidden, so you'll see it once that's back.");
+        }
         if through_us && !self.extension_is_new() {
             says.push_str(" You'll see all of it once you've logged out and in.");
         }
@@ -459,7 +644,7 @@ impl Assistant {
     fn extension_is_new(&self) -> bool {
         self.look_up(
             "gdbus introspect --session --dest org.talkos.Desktop \
-             --object-path /org/talkos/Desktop | grep -q Pieces",
+             --object-path /org/talkos/Desktop | grep -q MovesClock",
         )
         .success()
     }
@@ -536,9 +721,9 @@ const ALL_ABOUT: &[&str] = &[
 
 fn about(wish: &Change) -> &'static str {
     match wish {
-        Change::Dock(_) | Change::DockAt(_) => ALL_ABOUT[0],
+        Change::Dock(_) | Change::DockAt(_) | Change::Centered(_) | Change::Long(_) => ALL_ABOUT[0],
         Change::TopBar(_) => ALL_ABOUT[1],
-        Change::Clock(_) | Change::ClockAt(_) => ALL_ABOUT[2],
+        Change::Clock(_) | Change::ClockAt(_) | Change::ClockHome | Change::NoClock => ALL_ABOUT[2],
         Change::Icons(_) => ALL_ABOUT[3],
         Change::HideAll | Change::ShowAll => ALL_ABOUT[4],
     }
@@ -558,12 +743,21 @@ fn says(wish: &Change, before: &Now) -> String {
         Change::Dock(true) => format!("The dock is back, {}.", at(side)),
         Change::Dock(false) => "The dock is hidden. \"Show the dock\" brings it back.".into(),
         Change::DockAt(side) => format!("The dock is {} now.", at(*side)),
+        Change::Centered(true) => "The icons are in the middle of the dock now.".into(),
+        Change::Centered(false) if side == Side::Bottom => {
+            "The icons start at the left of the dock again.".into()
+        }
+        Change::Centered(false) => "The icons start at the top of the dock again.".into(),
+        Change::Long(true) => "The dock goes all the way from edge to edge now.".into(),
+        Change::Long(false) => "The dock is only as long as its icons now.".into(),
         Change::TopBar(true) => "The top bar is back.".into(),
         Change::TopBar(false) => {
             "The top bar is hidden. \"Show the top bar\" brings it back.".into()
         }
         Change::Clock(true) => "There's a clock in the corner now.".into(),
         Change::Clock(false) => "The clock in the corner is gone.".into(),
+        Change::ClockHome => "The clock is back in the middle of the top bar.".into(),
+        Change::NoClock => "The clock is gone. \"Show the clock\" brings it back.".into(),
         Change::ClockAt(corner) => {
             format!(
                 "The clock is in the {} corner now.",
@@ -586,6 +780,10 @@ fn already(wish: &Change, now: &Now) -> String {
             format!("The dock is there already, {}.", at(side))
         }
         Change::DockAt(side) => format!("The dock is {} already.", at(*side)),
+        Change::Centered(true) if !now.long => {
+            "The dock is only as long as its icons, so they're in the middle already.".into()
+        }
+        Change::Centered(true) => "The icons are in the middle of the dock already.".into(),
         _ => "It's like that already.".into(),
     }
 }
@@ -638,6 +836,22 @@ mod tests {
             ),
             ("show my desktop icons", change(Change::Icons(true))),
             ("show the clock", change(Change::Clock(true))),
+            (
+                "move time to bottom right",
+                change(Change::ClockAt("bottom-right")),
+            ),
+            (
+                "move the time to the bottom",
+                Some(Wish::ClockTo(Some("bottom"), None)),
+            ),
+            (
+                "put the clock back in the middle",
+                change(Change::ClockHome),
+            ),
+            (
+                "remove the time from the top bar",
+                change(Change::Clock(false)),
+            ),
             ("hide the clock", change(Change::Clock(false))),
             (
                 "put the clock in the bottom left corner",
@@ -660,7 +874,6 @@ mod tests {
     #[test]
     fn what_only_mentions_a_piece_is_left_alone() {
         for text in [
-            "add firefox to the dock",
             "make the dock icons bigger",
             "what is the dock",
             "show seconds on the clock",
@@ -673,6 +886,9 @@ mod tests {
             "panel",
             "auto-hide the dock",
             "open the clock app",
+            "move the time of my meeting to the right day",
+            "what time is it",
+            "set a timer at the top of the hour",
         ] {
             assert_eq!(understand(text), None, "{text}");
         }

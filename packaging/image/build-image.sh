@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build a USB stick image that starts straight into TalkOS.
 #
-#   sudo packaging/image/build-image.sh talkos_0.4.0_amd64.deb [talkos.iso]
+#   sudo packaging/image/build-image.sh talkos_0.4.1_amd64.deb [talkos.iso]
 #
 # It is Ubuntu from Ubuntu's own archive, a small set of apps, and the TalkOS
 # package with a bare screen from the first start. Nothing is installed on the

@@ -282,6 +282,18 @@ pub(super) fn only_offers(sentence: &str) -> bool {
     }
 }
 
+/// "I don't know how to center icons yet."
+pub(super) fn gives_up(sentence: &str) -> bool {
+    let low = sentence.to_lowercase().replace('\u{2019}', "'");
+    let how = [
+        "don't know how to",
+        "do not know how to",
+        "not sure how to",
+        "don't know how yet",
+    ];
+    low.trim_start().starts_with('i') && how.iter().any(|h| low.contains(h))
+}
+
 /// The same for a whole answer after a look around, where "I found three" is
 /// what was asked for.
 pub(super) fn reports_a_change(answer: &str) -> bool {

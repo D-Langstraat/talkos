@@ -23,7 +23,7 @@ open close show hide start stop turn switch make create delete remove find searc
     brighter dimmer louder quieter quiet mute unmute dark light mode theme background \
     wallpaper color black white blue green dock bar taskbar panel clock icon icons shortcut \
     shortcuts button buttons cursor keyboard mouse touchpad magnifier zoom text font bigger \
-    smaller larger wider taller shorter size slim top bottom left right middle center corner \
+    smaller larger wider taller shorter size slim top bottom left right middle center centered corner pin unpin \
     side full half behind front always never automatically app apps application applications \
     program programs calculator calendar email editor software update updates install \
     installed uninstall firefox chrome spotify thunderbird website page computer laptop \

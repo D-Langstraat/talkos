@@ -19,6 +19,7 @@ use talkos_core::core::assistant::voice;
 use talkos_core::core::assistant::{Assistant, Parts, Reply, Session};
 use talkos_core::core::desktop::apps::App;
 use talkos_core::core::desktop::gnome::Gnome;
+use talkos_core::core::desktop::panels::{self, Panel};
 use talkos_core::core::exec::always::Always;
 use talkos_core::core::exec::journal::Journal;
 use talkos_core::core::exec::preflight::ThisComputer;
@@ -74,7 +75,8 @@ impl Runner for CarefulRunner {
         }
         self.pretended.lock().unwrap().push(command.to_string());
         // A program that starts gets a window, except the one that never does.
-        if command.contains("gio ") && !command.contains("solitaire") {
+        let opens = command.contains("gio ") || command.contains("gnome-control-center");
+        if opens && !command.contains("solitaire") {
             let mut windows = self.windows.lock().unwrap();
             if windows.starts_with("([") {
                 let app = command.contains("spotify").then_some("Spotify");
@@ -182,6 +184,84 @@ struct Setup {
     _alone: MutexGuard<'static, ()>,
 }
 
+/// The pages of GNOME's Settings on Ubuntu 26.04: name, page, some words.
+const PAGES: &[(&str, &str, &str)] = &[
+    ("About", "system about", "device;hostname;version;"),
+    (
+        "Accessibility",
+        "universal-access",
+        "Keyboard;Mouse;Contrast;Cursor;Zoom;Repeat;",
+    ),
+    ("Appearance", "background", "Background;Wallpaper;Style;"),
+    (
+        "Apps",
+        "applications",
+        "application;permission;default;autostart;startup;",
+    ),
+    ("Bluetooth", "bluetooth", "share;bluetooth;"),
+    (
+        "Color Management",
+        "color",
+        "Color;Profile;Calibrate;Printer;",
+    ),
+    ("Date & Time", "system datetime", "Clock;Timezone;Location;"),
+    (
+        "Displays",
+        "display",
+        "Projector;Resolution;Refresh;Monitor;Night;",
+    ),
+    ("Graphics Tablets", "wacom", "Tablet;Stylus;Mouse;"),
+    ("Keyboard", "keyboard", "Shortcut;Workspace;Window;Hotkey;"),
+    (
+        "Mouse & Touchpad",
+        "mouse",
+        "Trackpad;Pointer;Click;Scroll;",
+    ),
+    (
+        "Multitasking",
+        "multitasking",
+        "Multitask;Hot;Corner;Workspaces;",
+    ),
+    ("Network", "network", "Network;Proxy;vpn;DNS;"),
+    (
+        "Notifications",
+        "notifications",
+        "Notifications;Banner;Popup;",
+    ),
+    (
+        "Online Accounts",
+        "online-accounts",
+        "Google;Calendar;Mail;",
+    ),
+    ("Power", "power", "Sleep;Suspend;Battery;Brightness;"),
+    ("Printers", "printers", "Printer;Queue;Ink;"),
+    (
+        "Privacy & Security",
+        "privacy",
+        "Lock;Usage;History;Camera;",
+    ),
+    ("Region & Language", "system region", "Language;Layout;"),
+    ("Search", "search", "Search;Index;Results;"),
+    ("Sharing", "sharing", "share;host;name;media;"),
+    ("Sound", "sound", "Card;Microphone;Volume;"),
+    ("System", "system", "hostname;clock;remote;"),
+    ("Ubuntu Desktop", "ubuntu", "Dock;Launcher;Theme;"),
+    ("Users", "system users", "Login;Name;Fingerprint;Password;"),
+    ("Wellbeing", "wellbeing", "Screen Time;Breaks;"),
+    ("Wi-Fi", "wifi", "Network;Wireless;Wifi;Hotspot;"),
+];
+
+fn settings_pages() -> Vec<Panel> {
+    PAGES
+        .iter()
+        .filter_map(|(name, page, words)| {
+            panels::parse(&format!(
+                "Name={name}\nExec=gnome-control-center {page}\nKeywords={words}"
+            ))
+        })
+        .collect()
+}
+
 /// Places are found through the environment, so tests take turns.
 fn setup(answers: &[&str]) -> Setup {
     static TURN: OnceLock<Mutex<()>> = OnceLock::new();
@@ -250,6 +330,7 @@ fn start(
         runner: runner.clone(),
         desktop: Arc::new(Gnome),
         apps: Box::new(move || installed.clone()),
+        panels: Box::new(settings_pages),
         memory: MemoryCache::new().unwrap(),
         journal: Journal::default(),
         undo: UndoLog::at(home.join("undo.json")),
@@ -812,7 +893,9 @@ fn an_order_is_never_answered_with_a_promise() {
             let done = r#"{"command":"","about":"I can do that for you.","finished":true}"#;
             let mut s = setup(&[chat, promise, done, done]);
             let reply = s.say(order);
-            assert!(!reply.ok, "{order}: {reply:?}");
+            // Or it ends at the page for it, and says so.
+            let page = reply.text.contains("I can't change that one myself yet");
+            assert!(!reply.ok || page, "{order}: {reply:?}");
             assert!(
                 reply.text.contains("othing has changed") || reply.text.contains("I can't"),
                 "{order}: {reply:?}"
@@ -2631,11 +2714,21 @@ fn lived_in(answers: &[&str]) -> Setup {
         ),
         ("org.talkos.desktop hide-top-bar", "false"),
         ("org.talkos.desktop show-clock", "false"),
+        ("org.talkos.desktop move-clock", "false"),
+        ("org.talkos.desktop clock-corner", "'top-right'"),
         (
             "org.gnome.shell enabled-extensions",
             "['ubuntu-dock@ubuntu.com']",
         ),
         ("org.gnome.shell.extensions.ding show-trash", "true"),
+        (
+            "org.gnome.shell.extensions.dash-to-dock dash-max-icon-size",
+            "48",
+        ),
+        (
+            "org.gnome.shell.extensions.dash-to-dock always-center-icons",
+            "false",
+        ),
         ("org.gnome.desktop.session idle-delay", "uint32 300"),
         ("org.gnome.desktop.screensaver lock-enabled", "true"),
         ("org.gnome.desktop.background picture-options", "'zoom'"),
@@ -2719,6 +2812,89 @@ fn slips_of_the_finger_do_what_was_meant_and_nothing_else() {
     println!("the slowest took {slowest} ms");
     // Without optimization, and with other tests beside it.
     assert!(slowest < 1500, "{slowest} ms");
+}
+
+#[test]
+fn every_setting_is_set_or_ends_at_its_page() {
+    let mut wrong = Vec::new();
+    for line in include_str!("settings_asks.tsv").lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        let mut s = lived_in(&[]);
+        if let [_, setting, before, _] = parts.as_slice() {
+            s.setting(setting, before);
+        }
+        let settings = s.runner.settings.lock().unwrap().clone();
+        let reply = s.say(parts[0]);
+        let ran = s.pretended().join("\n");
+        let page = |page: &str| {
+            let command = format!("gnome-control-center {page}");
+            ran.lines()
+                .any(|l| l.contains(&format!("{command} ")) || l.ends_with(&command))
+        };
+        let right = match parts.as_slice() {
+            [_, "nothing"] => {
+                *s.runner.settings.lock().unwrap() == settings
+                    && !ran.contains("gnome-control-center")
+            }
+            [_, "page", wanted] => reply.ok && page(wanted) && reply.text.contains("page for it"),
+            [_, setting, before, after] => {
+                let set = s.now(setting) == *after;
+                s.say("undo that");
+                reply.ok && set && s.now(setting) == *before
+            }
+            _ => panic!("{line}"),
+        };
+        if !right || s.questions_to_the_model() > 0 {
+            wrong.push(format!("{}\n    {}\n    ran: {ran}", parts[0], reply.text));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn a_model_that_gives_up_is_not_the_end() {
+    // What stood on the screen: the model picks nothing, then says so.
+    let nothing = r#"{"request": "set up the stylus", "action": "chat", "target": ""}"#;
+    let gives_up = "I don't know how to juggle the monitors yet.";
+    let mut s = lived_in(&[nothing, gives_up]);
+    let reply = s.say("please juggle my cat");
+    assert!(!reply.text.contains("I don't know how to"), "{reply:?}");
+    drop(s);
+
+    let mut s = lived_in(&[nothing, gives_up]);
+    let reply = s.say("make the taskbar transparent");
+    assert!(
+        reply.text.contains("the page for it: Ubuntu Desktop"),
+        "{reply:?}"
+    );
+}
+
+#[test]
+fn apps_go_on_and_off_the_dock() {
+    const APPS: &str = "org.gnome.shell favorite-apps";
+    let mut s = lived_in(&[]);
+    s.setting(APPS, "['firefox.desktop', 'yelp.desktop']");
+    let reply = s.say("pin spotify and terminal to the taskbar");
+    assert_eq!(reply.text, "Spotify and Terminal are on the dock now.");
+    assert_eq!(
+        s.now(APPS),
+        "['firefox.desktop', 'yelp.desktop', 'spotify.desktop', 'org.gnome.Terminal.desktop']"
+    );
+    s.say("undo that");
+    assert_eq!(s.now(APPS), "['firefox.desktop', 'yelp.desktop']");
+    let reply = s.say("take firefox off the dock");
+    assert!(reply.ok, "{reply:?}");
+    assert_eq!(s.now(APPS), "['yelp.desktop']");
+    let reply = s.say("remove spotify from the dock");
+    assert!(reply.text.contains("no spotify pinned"), "{reply:?}");
 }
 
 #[test]
