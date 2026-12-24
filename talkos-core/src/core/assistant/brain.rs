@@ -148,7 +148,7 @@ pub struct Brain {
     pub(super) is_stuck: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     /// Why it couldn't, for what I offer to do about it.
     pub(super) still_down: Mutex<Option<StillDown>>,
-    share_personal: bool,
+    pub(super) share_personal: bool,
     context_tokens: u32,
     max_answer_tokens: u32,
     pub models: LocalSettings,

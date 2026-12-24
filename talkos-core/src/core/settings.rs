@@ -300,6 +300,102 @@ impl Default for SelfSettings {
     }
 }
 
+/// A setting that lets TalkOS read, keep, say or send something.
+pub struct Care {
+    /// Where it is in the settings file.
+    pub key: &'static str,
+    /// What it is about, as in "looking at the window in front: off".
+    pub about: &'static str,
+    /// The most private choice there is, as it stands in the file.
+    pub private: &'static str,
+    /// What to say to get there.
+    pub say: &'static str,
+}
+
+/// Each of these starts at its most private choice, and opening one up is
+/// something the user does on purpose. A test compares this list with the
+/// settings themselves, so a new one can't be forgotten.
+pub const CARE: &[Care] = &[
+    Care {
+        key: "ai.mode",
+        about: "sending questions to a model in the cloud",
+        private: "\"local\"",
+        say: "local only",
+    },
+    Care {
+        key: "cloud.share_personal_context",
+        about: "sending your own things along without asking",
+        private: "false",
+        say: "local only",
+    },
+    Care {
+        key: "files.indexed_folders",
+        about: "reading inside your files",
+        private: "[]",
+        say: "stop reading my files",
+    },
+    Care {
+        key: "voice.listen",
+        about: "the microphone",
+        private: "false",
+        say: "microphone off",
+    },
+    Care {
+        key: "voice.cloud",
+        about: "a voice in the cloud",
+        private: "false",
+        say: "use the local voice",
+    },
+    Care {
+        key: "voice.cloud_says_everything",
+        about: "letting the cloud voice say your own things",
+        private: "false",
+        say: "keep my things off the cloud voice",
+    },
+    Care {
+        key: "screen.look",
+        about: "reading the window in front when you ask",
+        private: "false",
+        say: "stop looking at my screen",
+    },
+    Care {
+        key: "terminal.watch",
+        about: "seeing what happens in your terminal",
+        private: "false",
+        say: "stop watching my terminal",
+    },
+    Care {
+        key: "weather.town",
+        about: "asking a weather service about your town",
+        private: "\"\"",
+        say: "forget my town",
+    },
+];
+
+/// What doesn't start at its most private choice, and why not.
+pub const OPEN_AT_FIRST: &[(&str, &str)] = &[(
+    "terminal.watch",
+    "\"what went wrong?\" needs it, and it stays in memory on this computer",
+)];
+
+impl Settings {
+    /// One setting as it stands in the file.
+    fn written(&self, key: &str) -> String {
+        let all = toml::Value::try_from(self).ok();
+        let (part, name) = key.split_once('.').unwrap_or((key, ""));
+        all.as_ref()
+            .and_then(|all| all.get(part)?.get(name))
+            .map_or(String::new(), toml::Value::to_string)
+    }
+
+    /// What isn't at its most private choice at the moment.
+    pub fn opened_up(&self) -> Vec<&'static Care> {
+        CARE.iter()
+            .filter(|care| self.written(care.key) != care.private)
+            .collect()
+    }
+}
+
 const FILE_HEADER: &str = "\
 # TalkOS settings. Every line is optional; delete one to get its default.
 # The cloud key does not belong here: say \"use the cloud voice\" and paste it
@@ -345,11 +441,65 @@ mod tests {
     use super::*;
 
     #[test]
-    fn private_by_default() {
-        let settings = Settings::default();
-        assert_eq!(settings.ai.mode, AiMode::Local);
-        assert!(!settings.cloud.share_personal_context);
-        assert!(settings.files.indexed_folders.is_empty());
+    fn whatever_reads_keeps_or_sends_starts_at_its_most_private() {
+        let open: Vec<&str> = Settings::default()
+            .opened_up()
+            .iter()
+            .map(|care| care.key)
+            .collect();
+        let known: Vec<&str> = OPEN_AT_FIRST.iter().map(|(key, _)| *key).collect();
+        assert_eq!(open, known);
+    }
+
+    /// Someone who adds a setting has to say which kind it is.
+    #[test]
+    fn every_setting_is_known_to_be_about_data_or_not() {
+        const NOT_ABOUT_DATA: &[&str] = &[
+            "ai.max_answer_tokens",
+            // Where a model is and which one. These alone send nothing.
+            "cloud.base_url",
+            "cloud.model",
+            "cloud.timeout_secs",
+            "local.endpoint",
+            "local.model",
+            "local.understand_model",
+            "local.explain_model",
+            "local.code_model",
+            "local.embedding_model",
+            "local.context_tokens",
+            "local.timeout_secs",
+            "voice.speak",
+            "voice.cloud_voice",
+            "voice.piper_voice",
+            "desktop.hotkey",
+            "commands.ask",
+            "commands.show",
+            "screen.access_was_off",
+            "weather.unit",
+            "window.newest_at_bottom",
+            "chats.delete_without_asking",
+            "self_repair.check",
+            "self_repair.build",
+        ];
+        let all = toml::Value::try_from(Settings::default()).unwrap();
+        let mut there = Vec::new();
+        for (part, inside) in all.as_table().unwrap() {
+            for name in inside.as_table().unwrap().keys() {
+                there.push(format!("{part}.{name}"));
+            }
+        }
+        for key in &there {
+            let kinds = usize::from(CARE.iter().any(|care| care.key == key))
+                + usize::from(NOT_ABOUT_DATA.contains(&key.as_str()));
+            assert_eq!(kinds, 1, "{key} has to be in one of the two lists");
+        }
+        for key in CARE
+            .iter()
+            .map(|care| care.key)
+            .chain(NOT_ABOUT_DATA.iter().copied())
+        {
+            assert!(there.iter().any(|known| known == key), "{key} is gone");
+        }
     }
 
     #[test]

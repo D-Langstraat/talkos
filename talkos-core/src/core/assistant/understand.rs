@@ -613,6 +613,21 @@ fn about_talkos(said: &Said) -> Option<Intent> {
         "stop looking in",
         "forget what's in",
     ]);
+    if let Some(what) = &stop_reading {
+        let all = [
+            "files",
+            "everything",
+            "folders",
+            "anything",
+            "documents and files",
+        ];
+        let what = what.low.join(" ");
+        let what = what.trim_start_matches("in ").trim_start_matches("inside ");
+        let what = what.trim_start_matches("all ").trim_start_matches("my ");
+        if all.contains(&what) {
+            return Some(Intent::ForgetFolder(EVERY_FOLDER.into()));
+        }
+    }
     if let Some(folder) = stop_reading.and_then(|f| f.folder_name()) {
         return Some(Intent::ForgetFolder(folder));
     }
@@ -728,6 +743,10 @@ fn learning(said: &Said) -> Option<Intent> {
         "forget everything you know about me",
     ]) {
         return Some(Intent::Forget(String::new()));
+    }
+    // The town for the weather is a setting, not something they told me.
+    if let Some(town) = weather::understand(&said.text()).filter(|ask| ask.keep) {
+        return Some(Intent::Weather(town));
     }
     let gone = said.after_any(&["forget that", "forget about", "forget"])?;
     if gone.is_empty() || gone.has_any(&["it", "conversation", "chat"]) || gone.starts("what's in")
@@ -2047,7 +2066,11 @@ fn looks_like_a_command(text: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 /// What was said, word by word: as typed, and in lower case for matching.
+/// Stands for all of them, where a folder has a name.
+pub(super) const EVERY_FOLDER: &str = "*";
+
 #[derive(Debug, Clone, PartialEq)]
+
 struct Said {
     raw: Vec<String>,
     low: Vec<String>,

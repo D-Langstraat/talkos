@@ -8,6 +8,7 @@
 //! voice here until the user says otherwise.
 
 use super::engine::{Assistant, OnProgress, Pending, Session};
+use super::everyday::together;
 use super::gate::Refused;
 use super::intent::Intent;
 use super::reply::{Progress, Reply};
@@ -15,7 +16,7 @@ use crate::core::ai_router::{LlmChatMessage, LlmError, LlmRequest};
 use crate::core::desktop::apps;
 use crate::core::keys::{self, Secret};
 use crate::core::paths;
-use crate::core::settings::{AiMode, CloudSettings, Settings};
+use crate::core::settings::{AiMode, CloudSettings, Settings, CARE};
 use crate::core::tts::openai_backend::{CloudVoice, Trouble, DEFAULT_VOICE, VOICES};
 
 /// Where someone makes a key.
@@ -381,6 +382,38 @@ impl Assistant {
                 self.start_cloud_model(session, what_for, secret, progress)
             }
         }
+    }
+
+    /// Everything that can read, keep or send something, and how it is set.
+    pub(super) fn how_private(&self) -> Reply {
+        let open = self.settings.opened_up();
+        let closed: Vec<String> = CARE
+            .iter()
+            .filter(|care| !open.iter().any(|o| o.key == care.key))
+            .map(|care| care.about.to_string())
+            .collect();
+        let mut text = match open.as_slice() {
+            [] => "As private as it gets. ".to_string(),
+            [one] => format!("One thing is on: {}. ", one.about),
+            some => {
+                let on: Vec<String> = some.iter().map(|care| care.about.to_string()).collect();
+                format!("{} things are on: {}. ", some.len(), together(&on))
+            }
+        };
+        text.push_str(&format!(
+            "Off: {}. Our chats stay on this computer until you delete them.",
+            together(&closed)
+        ));
+        let mut offered: Vec<&str> = Vec::new();
+        let mut reply = Reply::say(text).for_anyone();
+        for care in open {
+            if !offered.contains(&care.say) && offered.len() < 3 {
+                offered.push(care.say);
+                let label = care.say[..1].to_uppercase() + &care.say[1..];
+                reply = reply.choice(label, care.say);
+            }
+        }
+        reply.choice("What was sent", "what was sent")
     }
 
     /// What uses a key at the moment.

@@ -43,6 +43,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::chat_name::{self, NamedBy};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -972,49 +973,74 @@ impl MemoryCache {
         Ok(gone)
     }
 
-    /// Auto-generate conversation title from first user message
+    /// Call a chat after the first thing in it that says what it is about.
     fn maybe_set_conversation_title(&self, conversation_id: i64) -> Result<(), MemoryError> {
         let conn = self.open_conn()?;
-
-        // Check if title already set
+        let failed = |e: rusqlite::Error| MemoryError::SqlFailed(e.to_string());
         let has_title: bool = conn
             .query_row(
-                r#"SELECT title IS NOT NULL FROM conversations WHERE id = ?1"#,
+                "SELECT title IS NOT NULL FROM conversations WHERE id = ?1",
                 params![conversation_id],
                 |row| row.get(0),
             )
-            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
-
+            .map_err(failed)?;
         if has_title {
             return Ok(());
         }
-
-        // Get first user message
-        let first_message: Option<String> = conn
-            .query_row(
-                r#"
-                SELECT message FROM conversation_messages
-                WHERE conversation_id = ?1 AND role = 'user'
-                ORDER BY id ASC
-                LIMIT 1
-                "#,
-                params![conversation_id],
-                |row| row.get(0),
+        let mut statement = conn
+            .prepare(
+                "SELECT message FROM conversation_messages
+                 WHERE conversation_id = ?1 AND role = 'user'
+                 ORDER BY id ASC LIMIT 50",
             )
-            .optional()
-            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
-
-        if let Some(msg) = first_message {
-            let title = super::text::shorten(&msg, 60);
-
+            .map_err(failed)?;
+        let said = statement
+            .query_map(params![conversation_id], |row| row.get::<_, String>(0))
+            .map_err(failed)?;
+        let title = said.flatten().find_map(|text| chat_name::guess(&text));
+        if let Some(title) = title {
             conn.execute(
-                r#"UPDATE conversations SET title = ?1 WHERE id = ?2"#,
+                "UPDATE conversations SET title = ?1 WHERE id = ?2",
                 params![title, conversation_id],
             )
-            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+            .map_err(failed)?;
         }
-
         Ok(())
+    }
+
+    /// Give a chat a name. What the user called it is never replaced by what
+    /// a model would call it.
+    pub fn name_chat(&self, id: i64, name: &str, by: NamedBy) -> Result<(), MemoryError> {
+        if by == NamedBy::Model && self.chat_named(id)?.is_some_and(|(by, _)| by == "user") {
+            return Ok(());
+        }
+        let conn = self.open_conn()?;
+        let write = || -> rusqlite::Result<()> {
+            conn.execute(
+                "UPDATE conversations SET title = ?1 WHERE id = ?2",
+                params![name, id],
+            )?;
+            conn.execute(
+                "INSERT OR REPLACE INTO chat_names (conversation_id, named_by, said)
+                 SELECT id, ?1, message_count FROM conversations WHERE id = ?2",
+                params![by.as_str(), id],
+            )?;
+            Ok(())
+        };
+        write().map_err(|e| MemoryError::SqlFailed(e.to_string()))
+    }
+
+    /// Who named a chat, and how much had been said by then. `None` while it
+    /// only has the first guess.
+    pub fn chat_named(&self, id: i64) -> Result<Option<(String, i64)>, MemoryError> {
+        self.open_conn()?
+            .query_row(
+                "SELECT named_by, said FROM chat_names WHERE conversation_id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))
     }
 
     // ---------------------------------------------------------
@@ -1450,6 +1476,13 @@ impl MemoryCache {
                 message TEXT NOT NULL,
                 timestamp TEXT NOT NULL,
                 token_count INTEGER NOT NULL,
+                FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS chat_names (
+                conversation_id INTEGER PRIMARY KEY,
+                named_by TEXT NOT NULL,
+                said INTEGER NOT NULL,
                 FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
             );
 

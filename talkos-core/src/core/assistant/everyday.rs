@@ -9,6 +9,7 @@ use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
 
 use super::engine::{Assistant, OnProgress, Session, MANY_FILES};
 use super::reply::{Progress, Reply};
+use super::room;
 use super::upkeep::{self, Upkeep};
 use crate::core::desktop::apps::{self, Found};
 use crate::core::exec::plan::{quote, Plan};
@@ -48,6 +49,9 @@ pub enum Everyday {
     Tidy(String),
     Updates,
     Upkeep(Upkeep),
+    /// How many days back everything stays, if they said.
+    MakeRoom(room::Keep),
+    HowPrivate,
     /// Where the network is slow: the signal, the router or what is behind it.
     WhyIsItSlow,
     MostMemory,
@@ -249,12 +253,35 @@ pub fn reword(text: &str) -> Option<String> {
     None
 }
 
+/// "How private are you?", "what are your privacy settings". Ubuntu has a page
+/// with that name too, and opening it is another ask.
+fn asks_how_private(said: &str) -> bool {
+    let words: Vec<&str> = said.split(' ').collect();
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let about_him = has(&["you", "your", "talkos", "paco", "this", "set"]);
+    has(&["private", "privacy"])
+        && about_him
+        && words.len() <= 9
+        && has(&[
+            "how", "what", "what's", "whats", "which", "show", "are", "is",
+        ])
+        && !has(&[
+            "chat", "window", "tab", "browser", "open", "policy", "mean", "mode",
+        ])
+}
+
 pub fn understand(text: &str) -> Option<Everyday> {
     let words = words(text);
     let said = words.join(" ");
     let same = |all: &[&str]| all.contains(&said.as_str());
     if let Some(ask) = upkeep::understand(&said) {
         return Some(Everyday::Upkeep(ask));
+    }
+    if asks_how_private(&said) {
+        return Some(Everyday::HowPrivate);
+    }
+    if let Some(keep) = room::understand(&said) {
+        return Some(Everyday::MakeRoom(keep));
     }
     if same(&[
         "are you listening",
@@ -585,25 +612,6 @@ pub fn understand(text: &str) -> Option<Everyday> {
     }
     if let Some((color, code)) = plain_background(&said) {
         return Some(Everyday::PlainBackground { color, code });
-    }
-    if same(&[
-        "free up some space",
-        "free up space",
-        "make some space",
-        "make some room",
-        "my disk is full",
-        "i'm out of space",
-        "i'm running out of space",
-    ]) {
-        return Some(Everyday::Offer(
-            "Let's see what can go. Nothing leaves without you saying so.",
-            &[
-                ("What's taking up space", "what's taking up space"),
-                ("My biggest files", "show me my biggest files"),
-                ("Old downloads", "delete old downloads"),
-                ("Empty the trash", "empty the trash"),
-            ],
-        ));
     }
     if same(&[
         "what's on my calendar",
@@ -1967,6 +1975,8 @@ impl Assistant {
             Everyday::PlainBackground { color, code } => self.plain_background(&color, &code),
             Everyday::Updates => self.updates(),
             Everyday::Upkeep(ask) => self.upkeep(session, ask, progress),
+            Everyday::HowPrivate => self.how_private(),
+            Everyday::MakeRoom(keep) => self.make_room(session, keep, progress),
             Everyday::LastFile => self.last_file(),
             Everyday::WhatIDid(from, to, name) => self.what_you_did(from, to, name),
             Everyday::BackUp(folder) => self.back_up(session, &folder, progress),

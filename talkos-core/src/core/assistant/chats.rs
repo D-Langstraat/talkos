@@ -14,6 +14,7 @@ use super::everyday::day_before;
 use super::leaving;
 use super::reply::{Choice, Reply};
 use super::said_at::Said;
+use crate::core::chat_name::{self, NamedBy};
 use crate::core::memory::{Conversation, ConversationMessage};
 use crate::core::semantic_search::chat_indexer;
 use crate::core::stores;
@@ -28,6 +29,8 @@ pub(super) enum Wish {
     Show(Which),
     Open(Which),
     Delete(Which),
+    /// Call it this.
+    Rename(Which, String),
     /// The one that was just deleted, back again.
     BringBack,
     /// Whether deleting one asks first.
@@ -77,7 +80,67 @@ pub(super) struct Doomed {
 }
 
 pub(super) fn understand(text: &str) -> Option<Wish> {
-    understand_on(text, Local::now().date_naive())
+    renames(text).or_else(|| understand_on(text, Local::now().date_naive()))
+}
+
+/// "rename this chat to Garden", "call this conversation Garden", "rename the
+/// chat about taxes to Taxes 2026". The name stays as they spell it.
+fn renames(text: &str) -> Option<Wish> {
+    let text = text.trim().trim_end_matches(['.', '!']);
+    let low = text.to_lowercase();
+    if low.len() != text.len() {
+        return None;
+    }
+    let mut at = 0;
+    for polite in ["please ", "can you ", "could you ", "now ", "just "] {
+        if low[at..].starts_with(polite) {
+            at += polite.len();
+        }
+    }
+    let (start, needs_to) = [
+        ("change the name of ", true),
+        ("change the title of ", true),
+        ("rename ", true),
+        ("call ", false),
+        ("name ", false),
+        ("title ", false),
+    ]
+    .into_iter()
+    .find(|(verb, _)| low[at..].starts_with(verb))?;
+    at += start.len();
+    for article in ["this ", "the ", "our ", "my ", "current "] {
+        if low[at..].starts_with(article) {
+            at += article.len();
+        }
+    }
+    let mut which = Which::This;
+    for last in ["last ", "previous "] {
+        if low[at..].starts_with(last) {
+            at += last.len();
+            which = Which::Last;
+        }
+    }
+    let noun = ["chat ", "conversation "]
+        .iter()
+        .find(|noun| low[at..].starts_with(**noun))?;
+    at += noun.len();
+    if low[at..].starts_with("about ") {
+        let to = low[at..].find(" to ")?;
+        which = Which::About(low[at + 6..at + to].trim().to_string());
+        at += to + 1;
+    } else if let Some((number, _)) = low[at..].split_once(" to ") {
+        if let Ok(id) = number.trim().trim_start_matches('#').parse() {
+            which = Which::Id(id);
+            at += number.len() + 1;
+        }
+    }
+    if low[at..].starts_with("to ") {
+        at += 3;
+    } else if needs_to {
+        return None;
+    }
+    let name = chat_name::tidy(&text[at..])?;
+    Some(Wish::Rename(which, name))
 }
 
 fn understand_on(text: &str, today: NaiveDate) -> Option<Wish> {
@@ -283,6 +346,7 @@ impl Assistant {
                 Ok(found) => self.ask_to_delete(session, &found, which == Which::All),
                 Err(reply) => *reply,
             },
+            Wish::Rename(which, name) => self.rename_chat(&which, &name),
             Wish::BringBack => self
                 .bring_back()
                 .unwrap_or_else(|| Reply::sorry("That one is gone for good already.")),
@@ -331,7 +395,7 @@ impl Assistant {
     fn line(&self, chat: &Conversation) -> ChatLine {
         ChatLine {
             id: chat.id,
-            title: chat.title.clone().unwrap_or_else(|| "No title".into()),
+            title: chat.title.clone().unwrap_or_else(|| "No name yet".into()),
             when: day_and_time(&chat.updated_at),
             at: seconds(&chat.updated_at),
             said: chat.message_count as usize,
@@ -394,14 +458,23 @@ impl Assistant {
             Which::About(topic) => {
                 // Without this very request, which also names it.
                 let topic = topic.to_lowercase();
+                // One that is called that is what they mean.
+                let called = |c: &Conversation| {
+                    let name = c.title.as_deref().unwrap_or_default().to_lowercase();
+                    name.contains(&topic)
+                };
+                let by_name: Vec<Conversation> =
+                    all.iter().filter(|c| called(c)).cloned().collect();
+                if by_name.len() == 1 {
+                    return Ok(by_name);
+                }
                 let found = all.into_iter().filter(|c| {
                     let mut messages = self.messages(c.id);
                     if Some(c.id) == self.conversation && self.kept_request {
                         messages.pop();
                     }
-                    messages
-                        .iter()
-                        .any(|m| m.message.to_lowercase().contains(&topic))
+                    let mut said = messages.iter();
+                    called(c) || said.any(|m| m.message.to_lowercase().contains(&topic))
                 });
                 (found.collect(), format!("No chat mentions {topic}."))
             }
@@ -434,6 +507,25 @@ impl Assistant {
             messages.pop();
         }
         in_pairs(&messages)
+    }
+
+    fn rename_chat(&mut self, which: &Which, name: &str) -> Reply {
+        if self.is_private() && *which == Which::This {
+            return Reply::say("A private chat has no name, because nothing of it is kept.");
+        }
+        let chat = match self.which_chats(which) {
+            Ok(found) if found.len() == 1 => found[0].clone(),
+            Ok(found) => return self.pick_one(found, "Which of these do you mean?"),
+            Err(reply) => return *reply,
+        };
+        match self.parts.memory.name_chat(chat.id, name, NamedBy::User) {
+            Ok(()) => Reply::say(match which {
+                Which::This => format!("This chat is called \"{name}\" now."),
+                _ => format!("That one is called \"{name}\" now."),
+            })
+            .choice("All chats", "show my chats"),
+            Err(e) => Reply::sorry(format!("I couldn't keep that: {e}.")),
+        }
     }
 
     /// Everything that was said, in order.
@@ -685,6 +777,41 @@ pub(super) fn day_and_time(time: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chat_gets_the_name_they_give_it() {
+        let named = |which, name: &str| Some(Wish::Rename(which, name.into()));
+        for (said, wish) in [
+            (
+                "rename this chat to Garden Plans",
+                named(Which::This, "Garden Plans"),
+            ),
+            (
+                "please rename the chat to garden",
+                named(Which::This, "Garden"),
+            ),
+            (
+                "call this chat Taxes 2026",
+                named(Which::This, "Taxes 2026"),
+            ),
+            (
+                "change the name of this conversation to Mia's party!",
+                named(Which::This, "Mia's party"),
+            ),
+            (
+                "rename the chat about the boat to Boat",
+                named(Which::About("the boat".into()), "Boat"),
+            ),
+            ("rename chat 12 to Work", named(Which::Id(12), "Work")),
+            ("rename the last chat to Work", named(Which::Last, "Work")),
+            ("rename this to garden", None),
+            ("call me Robin", None),
+            ("rename the chat", None),
+            ("name a chat app", None),
+        ] {
+            assert_eq!(renames(said), wish, "{said}");
+        }
+    }
 
     #[test]
     fn asked_for_in_plain_words() {

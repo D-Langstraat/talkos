@@ -54,6 +54,18 @@ pub(super) fn understand(text: &str) -> Option<Ask> {
 fn understand_on(text: &str, today: NaiveDate) -> Option<Ask> {
     let text = text.trim().replace('\u{2019}', "'");
     let low = text.to_lowercase();
+    if [
+        "forget my town",
+        "forget my weather town",
+        "forget the town",
+    ]
+    .contains(&low.trim_end_matches(['.', '!']))
+    {
+        return Some(Ask {
+            keep: true,
+            ..Ask::default()
+        });
+    }
     for keep in [
         "my weather town is ",
         "my town is ",
@@ -436,6 +448,9 @@ impl Assistant {
     fn keep_town(&mut self, town: &str) -> Reply {
         self.settings.weather.town = town.to_string();
         match self.settings.save() {
+            Ok(()) if town.is_empty() => {
+                Reply::say("Forgotten. I'll ask when you want to know the weather.")
+            }
             Ok(()) => Reply::say(format!("Got it, the weather is about {town} from now on.")),
             Err(e) => Reply::sorry(format!("I couldn't keep that: {e}.")),
         }

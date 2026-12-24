@@ -44,6 +44,7 @@ pub mod playing;
 mod private_chat;
 pub mod recipes;
 pub mod reply;
+pub mod room;
 pub mod said_at;
 pub mod schedule;
 pub mod self_repair;

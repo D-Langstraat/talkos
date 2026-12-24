@@ -5,6 +5,7 @@ use super::brain::Question;
 use super::engine::{tokens, Assistant, Turn};
 use super::reply::Reply;
 use crate::core::ai_router::LlmChatMessage;
+use crate::core::chat_name::{self, NamedBy};
 use crate::core::memory::ConversationMessage;
 use crate::core::semantic_search::{database, meaning};
 use crate::core::settings::AiMode;
@@ -15,6 +16,14 @@ const KEEP_AFTER_SUMMARY: usize = 4;
 const WORTH_SUMMING_UP: usize = 6;
 /// Texts embedded per quiet moment, so a new question never waits long.
 const EMBED_AT_A_TIME: usize = 4;
+
+/// Fewer messages than this keep the first guess as their name.
+const WORTH_A_NAME: i64 = 6;
+
+const NAME_REQUEST: &str = "\
+Below is what someone asked for in one chat, in order. Give the chat a name for a list, like a \
+label on a folder: two to five words that say what most of it was about, in their own words. \
+Answer with the name only.";
 
 const SUMMARY_REQUEST: &str = "\
 Write a summary of this conversation for your own memory, so you can pick it up \
@@ -105,7 +114,7 @@ impl Assistant {
             }
         }
         self.index_own_code();
-        self.embed_some() || self.sum_up_long_chat() || self.sum_up_old_chat()
+        self.embed_some() || self.sum_up_long_chat() || self.name_a_chat() || self.sum_up_old_chat()
     }
 
     fn embed_some(&mut self) -> bool {
@@ -124,6 +133,73 @@ impl Assistant {
                 false
             }
         }
+    }
+
+    /// Let the model here call one chat after what it was about. Newest first,
+    /// because those are on top of the list.
+    fn name_a_chat(&mut self) -> bool {
+        const LISTED: usize = 40;
+        let chats = self.parts.memory.list_conversations(LISTED);
+        for chat in chats.unwrap_or_default() {
+            let named = self.parts.memory.chat_named(chat.id).unwrap_or_default();
+            let enough = match named {
+                Some((by, _)) if by == "user" => false,
+                // It may have gone somewhere else since.
+                Some((_, said)) => chat.message_count >= said * 4,
+                None => chat.message_count >= WORTH_A_NAME,
+            };
+            if !enough || self.no_name_for.contains(&chat.id) || self.waits_behind_private(chat.id)
+            {
+                continue;
+            }
+            // Once. A chat without a topic doesn't get one by asking again.
+            self.no_name_for.insert(chat.id);
+            let messages = self.parts.memory.load_conversation_messages(chat.id);
+            let said: Vec<String> = messages
+                .unwrap_or_default()
+                .iter()
+                .filter(|m| m.role == "user")
+                .filter_map(|m| chat_name::guess(&m.message))
+                .collect();
+            let Some(name) = self.name_for(&said) else {
+                return true;
+            };
+            let kept = self.parts.memory.name_chat(chat.id, &name, NamedBy::Model);
+            if let Err(e) = kept {
+                self.log("WARN", &format!("chat not named: {e}"));
+            }
+            self.no_name_for.remove(&chat.id);
+            return true;
+        }
+        false
+    }
+
+    /// Always on this computer, like a summary.
+    fn name_for(&mut self, said: &[String]) -> Option<String> {
+        let lines: Vec<&str> = said.iter().take(30).map(String::as_str).collect();
+        if lines.len() < 2 {
+            return None;
+        }
+        let question = Question {
+            messages: vec![
+                LlmChatMessage::new("system", NAME_REQUEST),
+                LlmChatMessage::new("user", lines.join("\n")),
+            ],
+            max_tokens: Some(20),
+            ..Question::default()
+        };
+        let name = chat_name::tidy(&self.brain.ask_here(&question)?)?;
+        // Only from what was said, and nothing long.
+        let all = lines.join(" ").to_lowercase();
+        let theirs = name.to_lowercase().split_whitespace().any(|word| {
+            let stem: String = word
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .take(4)
+                .collect();
+            stem.len() == 4 && all.contains(&stem)
+        });
+        (theirs && name.split_whitespace().count() <= 7).then_some(name)
     }
 
     /// Sum up the current conversation before it outgrows the model.

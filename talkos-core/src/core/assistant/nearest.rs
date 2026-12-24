@@ -86,6 +86,7 @@ const REQUESTS: &[&str] = &[
     "undo that",
     "what's taking up space?",
     "how much disk space is left",
+    "free up some disk space",
     "how is my computer doing",
     "why is the computer slow",
     "why is my internet slow",

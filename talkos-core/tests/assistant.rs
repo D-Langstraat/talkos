@@ -800,6 +800,119 @@ fn the_cloud_gets_nothing_personal_without_a_yes() {
 }
 
 #[test]
+fn room_on_the_disk_is_named_and_waits_for_a_yes() {
+    let mut s = setup(&[]);
+    let trash = s.home.join(".local/share/Trash");
+    std::fs::create_dir_all(trash.join("files")).unwrap();
+    std::fs::create_dir_all(trash.join("info")).unwrap();
+    std::fs::write(trash.join("files/film.mkv"), vec![0; 60 << 20]).unwrap();
+    std::fs::write(trash.join("info/film.mkv.trashinfo"), "").unwrap();
+    s.write("Documents/thesis.odt", "years of work");
+
+    // Thrown away today, so it isn't from longer ago.
+    let ask = "free up some disk space without touching anything from the last month";
+    let reply = s.say(ask);
+    assert!(!reply.text.contains("in the trash"), "{}", reply.text);
+
+    let reply = s.say("free up some disk space");
+    assert!(reply.asks, "{reply:?}");
+    for says in [
+        "I can free ",
+        "1 thing in the trash",
+        "None of your own files",
+        "Proceed?",
+    ] {
+        assert!(reply.text.contains(says), "{says}: {}", reply.text);
+    }
+    assert!(!reply.details.unwrap().contains("Documents"));
+    assert!(!s.pretended().join("\n").contains("-delete"));
+    let reply = s.say("yes");
+    let ran = s.pretended().join("\n");
+    assert!(
+        ran.contains("Trash/files") && ran.contains("-delete"),
+        "{ran}"
+    );
+    // Nothing really went here, and it doesn't claim so.
+    assert!(reply.text.contains("no more room than before"), "{reply:?}");
+}
+
+#[test]
+fn how_private_it_is_set_is_read_and_each_thing_can_be_closed() {
+    let mut s = setup(&[]);
+    let reply = s.say("how private are you");
+    let (on, off) = reply.text.split_once("Off: ").unwrap();
+    assert!(
+        on.contains("your terminal") && !on.contains("cloud"),
+        "{on}"
+    );
+    assert!(off.contains("the microphone") && off.contains("cloud"));
+    // With everything open, what it offers really closes each of them.
+    let mut open = Settings::load().unwrap();
+    open.ai.mode = AiMode::Cloud;
+    open.cloud.share_personal_context = true;
+    open.files.indexed_folders = vec!["~/Documents".into()];
+    open.voice.listen = true;
+    open.voice.cloud = true;
+    open.voice.cloud_says_everything = true;
+    open.screen.look = true;
+    open.weather.town = "Oslo".into();
+    open.save().unwrap();
+    s.restart();
+    let care = talkos_core::core::settings::CARE;
+    assert_eq!(Settings::load().unwrap().opened_up().len(), care.len());
+    for care in care {
+        s.say(care.say);
+        let still = Settings::load().unwrap().opened_up();
+        assert!(!still.iter().any(|c| c.key == care.key), "{}", care.say);
+    }
+    let reply = s.say("how private are you set?");
+    assert!(reply.text.starts_with("As private as it gets"), "{reply:?}");
+    s.say("use the cloud");
+    let reply = s.say("what are your privacy settings?");
+    assert!(
+        reply.text.starts_with("One thing is on: sending"),
+        "{reply:?}"
+    );
+    assert!(reply.choices.iter().any(|c| c.say == "local only"));
+}
+
+#[test]
+fn chats_are_named_after_what_they_were_about() {
+    let mut s = setup(&[
+        "A lawn needs sun.",
+        "In spring.",
+        "Clover.",
+        "\"Garden lawn\"",
+    ]);
+    let title = |s: &mut Setup| s.say("show my chats").chats[0].title.clone();
+    s.say("hi");
+    s.say("yes");
+    assert_eq!(title(&mut s), "No name yet");
+    // The first guess takes no model.
+    s.say("can you tell me what a lawn needs");
+    assert_eq!(title(&mut s), "Tell me what a lawn needs");
+    s.say("when do i sow the lawn");
+    s.say("what else can grow in the garden instead of a lawn");
+    // In a quiet moment the model here says it better.
+    while s.assistant.quiet_work() {}
+    assert_eq!(title(&mut s), "Garden lawn");
+    // Their own name wins, and stays.
+    let reply = s.say("rename this chat to Yard 2027");
+    assert!(reply.text.contains("Yard 2027"), "{reply:?}");
+    while s.assistant.quiet_work() {}
+    s.restart();
+    assert_eq!(title(&mut s), "Yard 2027");
+    s.say("new chat");
+    s.say("why is the sky blue");
+    let reply = s.say("go back to the yard 2027 chat");
+    let named = s.say("go back to the chat about yard 2027");
+    assert!(
+        reply.text.contains("Yard") || named.text.contains("Yard"),
+        "{named:?}"
+    );
+}
+
+#[test]
 fn the_cloud_never_hears_who_they_are_or_what_was_said_before() {
     let mut s = setup(&["It is all in the light.", "You feed Biscuit at six."]);
     s.say("my name is Robin");
@@ -921,7 +1034,7 @@ fn a_model_can_route_but_not_slip_a_command_through() {
         s.say("can you get me onto the world wide web").text,
         "Opening Firefox."
     );
-    let reply = s.say("make some room in here");
+    let reply = s.say("give this old thing some breath");
     assert!(reply.asks);
     assert!(s.pretended().iter().all(|c| !c.contains("rm")));
 }

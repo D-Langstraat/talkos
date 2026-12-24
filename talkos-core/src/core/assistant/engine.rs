@@ -58,7 +58,7 @@ use super::slips;
 use super::speech::{self, Speaker};
 use super::teach;
 use super::temper;
-use super::understand::{all_of_a_kind, exactly, is_a_line_of_bash, understand};
+use super::understand::{all_of_a_kind, exactly, is_a_line_of_bash, understand, EVERY_FOLDER};
 use super::voice;
 use super::whereis;
 use super::windows::{self, Move};
@@ -201,6 +201,8 @@ pub(super) enum Pending {
     Job(Box<Job>),
     /// Do this first, and then answer that.
     Then(Plan, String),
+    /// Clear this away. The number is what was free before, in bytes.
+    Room(Plan, u64),
     /// A request with its end still open: "rename this to ".
     Blank(String),
     /// A new document that has no name yet.
@@ -316,6 +318,8 @@ pub struct Assistant {
     pub(super) scopes: Option<bool>,
     /// How long a window may take to come.
     pub patience: std::time::Duration,
+    /// Chats for which the model here had no name.
+    pub(super) no_name_for: std::collections::HashSet<i64>,
     /// Someone's own words for a request are being followed.
     following: bool,
     /// The chat that is going on is a private one, and this was before it.
@@ -374,6 +378,7 @@ impl Assistant {
             cut_off: None,
             scopes: None,
             patience: launch::PATIENCE,
+            no_name_for: Default::default(),
             following: false,
             private: None,
             settings,
@@ -1523,6 +1528,10 @@ impl Assistant {
                     );
                 }
                 self.answer(session, &asked, progress)
+            }
+            Pending::Room(plan, before) => {
+                let reply = self.run_plan(session, &plan, progress);
+                self.more_room(before, reply)
             }
             Pending::GetModel(needs) => self.start_download(needs),
             Pending::Power(action) => self.do_power(action),
@@ -3923,9 +3932,13 @@ impl Assistant {
         let shown = self.folder(said).map(|p| paths::friendly(&p));
         let folders = &mut self.settings.files.indexed_folders;
         let before = folders.len();
-        folders.retain(|f| Some(f) != shown.as_ref() && !f.eq_ignore_ascii_case(said));
+        let all = said == EVERY_FOLDER;
+        folders.retain(|f| !all && Some(f) != shown.as_ref() && !f.eq_ignore_ascii_case(said));
         if folders.len() == before {
-            return Reply::say("I wasn't reading that folder.");
+            return Reply::say(match all {
+                true => "I wasn't reading any of your folders.",
+                false => "I wasn't reading that folder.",
+            });
         }
         if let Err(e) = self.settings.save() {
             return Reply::sorry(format!("I couldn't save that: {e}."));
@@ -4413,6 +4426,11 @@ impl Assistant {
     pub(super) fn now_in(&mut self, mode: AiMode) -> Reply {
         self.settings.ai.mode = mode;
         self.brain.mode = mode;
+        if mode == AiMode::Local {
+            // Turning it on again is a new choice.
+            self.settings.cloud.share_personal_context = false;
+            self.brain.share_personal = false;
+        }
         if let Err(e) = self.settings.save() {
             return Reply::sorry(format!("I couldn't save that: {e}."));
         }

@@ -244,18 +244,22 @@ fn would_go(simulated: &str) -> Vec<String> {
 }
 
 /// What nothing needs anymore.
-struct LeftOver {
-    names: Vec<String>,
-    bytes: u64,
+pub(super) struct LeftOver {
+    pub names: Vec<String>,
+    pub bytes: u64,
 }
 
 impl LeftOver {
-    /// "3 packages that nothing needs anymore (210 MB)"
+    pub fn count_in_words(&self) -> String {
+        match self.names.len() {
+            1 => "1 package".to_string(),
+            n => format!("{n} packages"),
+        }
+    }
+
+    /// "the 3 packages that nothing needs anymore (210 MB)"
     fn in_words(&self) -> String {
-        let what = match self.names.len() {
-            1 => "the 1 package".to_string(),
-            n => format!("the {n} packages"),
-        };
+        let what = format!("the {}", self.count_in_words());
         let size = match self.bytes {
             0 => String::new(),
             bytes => format!(" ({})", human_size(bytes)),
@@ -266,7 +270,7 @@ impl LeftOver {
 
 const LOG: &str = "tail -c 1000000 /var/log/apt/history.log";
 const UPDATE: &str = "sudo apt-get update && sudo apt-get upgrade -y && sudo apt-get autoremove -y";
-const CLEAN_UP: &str = "sudo apt-get autoremove -y";
+pub(super) const CLEAN_UP: &str = "sudo apt-get autoremove -y";
 
 impl Assistant {
     pub(super) fn upkeep(
@@ -291,7 +295,7 @@ impl Assistant {
     }
 
     /// `Err` says why nothing may go.
-    fn left_over(&self) -> Result<LeftOver, String> {
+    pub(super) fn left_over(&self) -> Result<LeftOver, String> {
         let list = self.look_up("apt-get -s autoremove");
         if !list.success() {
             return Err("Ubuntu can't tell me what is left over right now.".into());
