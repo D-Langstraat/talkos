@@ -77,6 +77,9 @@ struct Kept {
     /// Titles that someone gave a number for.
     #[serde(default)]
     paired: Vec<Paired>,
+    /// What was offered already, and isn't a second time.
+    #[serde(default)]
+    offered: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1080,6 +1083,16 @@ impl Assistant {
         };
         session.pending = Some(Pending::WhichNumber(pair.group, Box::new(play)));
         Reply::ask_back(t!("playing.okay_forgotten_which_number_is_it"))
+    }
+
+    /// Whether to offer this now. Only the first time.
+    pub(super) fn offers_once(&self, what: &str) -> bool {
+        let mut kept = self.parts.shelf.read();
+        if kept.offered.iter().any(|o| o == what) {
+            return false;
+        }
+        kept.offered.push(what.to_string());
+        self.parts.shelf.save(&kept).is_ok()
     }
 
     /// The folder that a virtual machine shares with the computer around it

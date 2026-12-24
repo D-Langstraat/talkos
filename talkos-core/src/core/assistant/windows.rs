@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::engine::{Assistant, Pending, Session};
 use super::intent::Zoom;
+use super::open_parts;
 use super::reply::Reply;
 use super::voice;
 use crate::core::text::shorten;
@@ -169,7 +170,7 @@ impl Assistant {
 
     /// The windows someone means by a name: a number from a list, an app, an
     /// app by its everyday name ("the browser"), or words in a title.
-    fn named<'w>(&self, open: &'w [Window], said: &str) -> Vec<&'w Window> {
+    pub(super) fn named<'w>(&self, open: &'w [Window], said: &str) -> Vec<&'w Window> {
         let lower = said.to_lowercase();
         let fits = |test: &dyn Fn(&Window) -> bool| -> Vec<&'w Window> {
             open.iter().filter(|w| test(w)).collect()
@@ -191,6 +192,16 @@ impl Assistant {
 
     pub(super) fn order_windows(&mut self, session: &mut Session, order: Order) -> Reply {
         let open = self.windows();
+        // It has to be open before it can go somewhere.
+        if let Order::Do(to @ (Move::Left | Move::Right | Move::Maximize), Which::Named(said)) =
+            &order
+        {
+            if self.named(&open, said).is_empty() {
+                if let Some(reply) = self.open_it_there(said, *to) {
+                    return reply;
+                }
+            }
+        }
         if open.is_empty() {
             return if self.look_up(&list_command()).success() {
                 Reply::say(t!("windows.no_windows_are_open"))
@@ -264,6 +275,23 @@ impl Assistant {
                 self.finish_windows(&shown, action)
             }
         }
+    }
+
+    /// An app, folder or site that isn't open yet, opened where it was asked to
+    /// be. `None` when nothing here is called that.
+    fn open_it_there(&mut self, said: &str, to: Move) -> Option<Reply> {
+        let place = match to {
+            Move::Left => "on the left",
+            Move::Right => "on the right",
+            _ => "full screen",
+        };
+        let is_app = matches!(apps::find(&(self.parts.apps)(), said), Found::One(_));
+        let is_browser = ["browser", "web browser", "internet"].contains(&said);
+        if !is_app && !is_browser && self.known_folder(said).is_none() {
+            return None;
+        }
+        let parts = open_parts::read(&format!("open {said} {place}"), &(self.parts.apps)())?;
+        self.open_in_parts(&parts)
     }
 
     pub(super) fn finish_windows(&mut self, ids: &[u64], action: Move) -> Reply {

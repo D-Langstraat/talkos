@@ -45,7 +45,7 @@ impl AtHand {
         std::mem::take(&mut self.new)
     }
 
-    fn newest(&self, is: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    pub(super) fn newest(&self, is: impl Fn(&Path) -> bool) -> Option<PathBuf> {
         self.places
             .iter()
             .rev()

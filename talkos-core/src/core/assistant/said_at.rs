@@ -12,6 +12,9 @@ pub struct Said {
     /// In seconds since 1970, when it is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
+    /// They typed a command, so it can run again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bash: bool,
 }
 
 pub fn now() -> DateTime<Local> {

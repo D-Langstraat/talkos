@@ -30,6 +30,8 @@ struct Seen {
 #[derive(Debug)]
 pub struct Witness {
     roots: Vec<PathBuf>,
+    /// TalkOS writes in its own folder all the time, and never for a command.
+    not: Option<PathBuf>,
     before: BTreeMap<PathBuf, Seen>,
 }
 
@@ -46,7 +48,12 @@ pub struct Traces {
 impl Witness {
     /// `None` when the command names nothing in the home folder, or too much.
     pub fn before(command: &str, cwd: &Path, home: &Path) -> Option<Self> {
+        Self::without(command, cwd, home, &paths::data_dir())
+    }
+
+    fn without(command: &str, cwd: &Path, home: &Path, own: &Path) -> Option<Self> {
         let home = home.canonicalize().ok()?;
+        let not = own.canonicalize().ok().filter(|own| !home.starts_with(own));
         let mut roots: Vec<PathBuf> = Vec::new();
         for folder in folders_in(command, cwd) {
             let inside = folder.starts_with(&home) && folder != home;
@@ -58,12 +65,12 @@ impl Witness {
         if roots.is_empty() {
             return None;
         }
-        let before = read(&roots)?;
-        Some(Self { roots, before })
+        let before = read(&roots, not.as_deref())?;
+        Some(Self { roots, not, before })
     }
 
     pub fn after(&self) -> Option<Traces> {
-        let after = read(&self.roots)?;
+        let after = read(&self.roots, self.not.as_deref())?;
         let places: HashMap<Id, &PathBuf> = after.iter().map(|(p, s)| (s.id, p)).collect();
         let known: HashMap<Id, &PathBuf> = self.before.iter().map(|(p, s)| (s.id, p)).collect();
         let mut traces = Traces::default();
@@ -188,12 +195,15 @@ fn folders_in(command: &str, cwd: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn read(roots: &[PathBuf]) -> Option<BTreeMap<PathBuf, Seen>> {
+fn read(roots: &[PathBuf], not: Option<&Path>) -> Option<BTreeMap<PathBuf, Seen>> {
     let mut all = BTreeMap::new();
     let mut waiting: Vec<(PathBuf, usize)> = roots.iter().map(|r| (r.clone(), 0)).collect();
     while let Some((folder, depth)) = waiting.pop() {
         for entry in std::fs::read_dir(&folder).ok()?.flatten() {
             let path = entry.path();
+            if not.is_some_and(|own| path.starts_with(own)) {
+                continue;
+            }
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
@@ -247,6 +257,19 @@ mod tests {
         run(command, &cwd);
         let traces = witness.after().unwrap();
         (home, traces)
+    }
+
+    #[test]
+    fn what_talkos_writes_meanwhile_is_not_the_command() {
+        let home = home();
+        let own = home.path().join(".local/share/talkos");
+        std::fs::create_dir_all(own.join("index")).unwrap();
+        let look = "python3 -c \"print(open('.local/share/talkos/index/x.sqlite'))\" d/1.txt";
+        let witness = Witness::without(look, home.path(), home.path(), &own).unwrap();
+        std::fs::write(own.join("index/x.sqlite-shm"), "x").unwrap();
+        assert_eq!(witness.after().unwrap(), Traces::default());
+        run("touch d/new.txt", home.path());
+        assert_eq!(witness.after().unwrap().made.len(), 1);
     }
 
     #[test]

@@ -25,6 +25,9 @@ use crate::core::todos::{Back, Todos};
 /// copy. The name of the copy follows.
 pub const COPY: &str = "put back copy ";
 
+/// Followed by whether the newest message was at the bottom.
+pub const NEWEST: &str = "newest at the bottom ";
+
 /// Another one: the Smart Terminal looks as it did. The look itself follows.
 pub const LOOK: &str = "put back look ";
 
@@ -280,6 +283,9 @@ impl Hand<'_> {
             if let Some(back) = command.strip_prefix(TODOS) {
                 let back: Back = serde_json::from_str(back).map_err(|e| e.to_string())?;
                 back.go(&Todos::default())?;
+                continue;
+            }
+            if command.starts_with(NEWEST) {
                 continue;
             }
             if let Some(name) = command.strip_prefix(COPY) {

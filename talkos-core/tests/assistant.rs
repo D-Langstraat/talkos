@@ -120,7 +120,7 @@ impl Runner for CarefulRunner {
     fn run(&self, command: &str, cwd: &Path, timeout: Duration) -> Outcome {
         const REAL: &[&str] = &[
             "cat", "ls", "gti", "git", "echo", "false", "df", "du", "cp", "mv", "ps", "grep", "[",
-            "rmdir", "touch", "mkdir", "n=0", "if", "for", "#",
+            "rmdir", "touch", "mkdir", "n=0", "if", "for", "#", "printf",
         ];
         const LOOKS: &[&str] = &[
             "ls",
@@ -172,6 +172,7 @@ impl Runner for CarefulRunner {
         let opens = command.contains("gio ")
             || command.contains("gnome-control-center")
             || command.starts_with(": > ") && self.home.join(".has-programs").exists();
+        let opens = opens && !command.contains("metadata::");
         if opens && !command.contains("solitaire") {
             let mut windows = self.windows.lock().unwrap();
             if windows.starts_with("([") {
@@ -193,6 +194,22 @@ impl Runner for CarefulRunner {
             return Outcome {
                 exit_code: Some(0),
                 stdout: "Card declined\nCheck the expiry date and try again.".into(),
+                ..Outcome::default()
+            };
+        }
+        // Like a window of ours that covers the whole left half.
+        if let Some((_, place)) = command.split_once("org.talkos.Desktop.Spot \"$key\" ") {
+            let place = place.trim_matches('\'');
+            let there = match place {
+                "" => "top right",
+                "right" => "top right",
+                "left" => "top left",
+                "bottom" => "bottom right",
+                place => place,
+            };
+            return Outcome {
+                exit_code: Some(0),
+                stdout: format!("(1702, 34, '{there}', {})\n", !there.contains("left")),
                 ..Outcome::default()
             };
         }
@@ -4443,6 +4460,25 @@ fn every_choice_in_the_menu_does_what_it_says() {
         }
     }
     assert!(missed.is_empty(), "{missed:#?}");
+    // The computer itself: the tests have no speakers and no network, so this
+    // is about the words alone, and power really is asked for once.
+    s.setting("org.gnome.desktop.notifications show-banners", "true");
+    let computer = s.assistant.menu().computer;
+    let labels: Vec<&str> = computer.iter().map(|row| row.label.as_str()).collect();
+    assert_eq!(labels, ["Network", "Notifications", "Power"]);
+    for choice in &computer[1].choices {
+        s.say(&choice.say);
+        let now = s.assistant.menu().computer[1].now.unwrap();
+        assert_eq!(computer[1].choices[now].say, choice.say);
+    }
+    for choice in &computer[2].choices {
+        let reply = s
+            .assistant
+            .picked_in_the_menu(&mut s.session, &choice.say, &mut |_| {});
+        let ends = ["Log out", "Restart", "Shut down"].contains(&choice.label.as_str());
+        assert_eq!(reply.asks, ends, "{} {reply:?}", choice.label);
+        s.say("no");
+    }
     let talk = format!("{:?}", s.assistant.so_far(100));
     assert!(
         !talk.contains("snap to") && !talk.contains("speak out loud"),
@@ -5033,6 +5069,166 @@ fn what_to_open_is_read_in_its_parts_for_others_too() {
     assert!(right >= 34, "{right} of {}", right + wrong.len());
 }
 
+/// The run button beside a command that was typed before.
+#[test]
+fn a_command_runs_again_where_it_ran_before() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("Seeds")).unwrap();
+    s.write("Seeds/list.txt", "basil");
+    s.session.cwd = Some(s.home.join("Seeds"));
+    let first = s.say("cat list.txt");
+    assert!(first.to_bash);
+    assert!(!s.say("what time is it").to_bash);
+    s.session.cwd = Some(s.home.clone());
+    let again = s
+        .assistant
+        .run_again(&mut s.session, "cat list.txt", &mut |_| {});
+    let shown = format!("{} {}", again.text, again.details.unwrap_or_default());
+    assert!(shown.contains("basil"), "{shown}");
+    assert!(shown.contains("Seeds, where it ran before"), "{shown}");
+    assert_eq!(s.session.cwd.as_ref(), Some(&s.home));
+    // One that is the same everywhere doesn't move anywhere.
+    let same = s
+        .assistant
+        .run_again(&mut s.session, "echo hello", &mut |_| {});
+    assert!(!same.text.contains("where it ran"), "{}", same.text);
+}
+
+#[test]
+fn their_own_words_do_something() {
+    let mut s = lived_in(&[]);
+    std::fs::create_dir_all(s.home.join("Music")).unwrap();
+    s.write("Music/anthem.mp3", "x");
+    s.write("Music/waltz.mp3", "x");
+    let made = s.say(
+        "if i send you the messege 1234 i want you to do something specific, i wan tyou to \
+         print all my mp3 files, can you do that when i press 1234?",
+    );
+    assert!(made.text.contains("1234") && made.ok, "{}", made.text);
+    let shown = |reply: Reply| {
+        let labels: Vec<String> = reply.choices.into_iter().map(|c| c.label).collect();
+        let details = reply.details.unwrap_or_default();
+        format!("{} {details} {}", reply.text, labels.join(" "))
+    };
+    let list = shown(s.say("1234"));
+    assert!(
+        list.contains("anthem.mp3") && list.contains("waltz.mp3"),
+        "{list}"
+    );
+
+    // A leftover "Undo" is no question, and a list to pick from is one.
+    s.say("when I press 1, what time is it");
+    s.say("turn on dark mode");
+    assert!(s.say("1").text.contains(':'), "the time");
+    s.say("remind me to water the ferns every day");
+    let answer = s.say("1");
+    assert!(!answer.text.starts_with("It's"), "{}", answer.text);
+    s.say("no");
+
+    // A command, and what needs a yes still asks.
+    s.say("when I type gone run sudo apt-get remove -y cowsay");
+    let asks = s.say("gone");
+    assert!(asks.asks, "{}", shown(asks));
+    s.say("no");
+    assert!(shown(s.say("what are my shortcuts")).contains("1234: "));
+    let covers = s.say("when I say mute, play some jazz");
+    assert!(covers.text.contains("covers up"), "{}", covers.text);
+    let undone = s.say("undo that");
+    assert!(undone.text.contains("shortcut"), "{}", undone.text);
+    s.say("remove the shortcut 1234");
+    let list = shown(s.say("what are my shortcuts"));
+    assert!(!list.contains("1234") && !list.contains("mute"), "{list}");
+    // And it asks what it should do when that wasn't said.
+    assert!(s.say("when I type zz").asks);
+    s.say("what time is it");
+    assert!(s.say("ZZ.").text.contains(':'));
+}
+
+#[test]
+fn a_hint_can_go_and_come_back() {
+    let mut s = setup(&[]);
+    s.say("change say what you want to 'Start'");
+    let gone = s.say("where it says start just leave that blank");
+    assert!(gone.ok, "{}", gone.text);
+    let hint = || {
+        talkos_core::core::theme::Theme::load()
+            .word("Say what you want")
+            .to_string()
+    };
+    assert_eq!(hint(), "");
+    s.say("undo that");
+    assert_eq!(hint(), "Start");
+    s.say("leave the box blank");
+    assert_eq!(hint(), "");
+    s.say("put the typing hint back to normal");
+    assert_eq!(hint(), "Say what you want");
+}
+
+#[test]
+fn whether_searching_by_meaning_works_is_tried_and_not_said() {
+    let mut s = setup(&[]);
+    let off = s.say("how do I know that hnsw is working?");
+    assert!(off.text.contains("only search by words"), "{}", off.text);
+    s.say("remind me that the kayak is at the lake house");
+    let found = s.say("search our chats for the kayak");
+    let shown = found.details.unwrap_or_default();
+    assert!(
+        shown.contains("found by its words"),
+        "{} {shown}",
+        found.text
+    );
+    let none = s.say("search our chats for zeppelins");
+    assert!(none.text.contains("don't find anything"), "{}", none.text);
+}
+
+/// The verb decides: "open" opens, whatever is in there, and only a question
+/// gets an answer.
+fn about_a_place(lines: &str) -> (usize, Vec<String>) {
+    let mut wrong = Vec::new();
+    let mut right = 0;
+    for line in lines.lines().filter(|l| !l.starts_with('#')) {
+        let (ask, wanted) = line.split_once('\t').unwrap();
+        let mut s = lived_in(&[]);
+        for folder in ["Desktop", "Downloads"] {
+            std::fs::create_dir_all(s.home.join(folder)).unwrap();
+        }
+        let ran = s.pretended().len();
+        let reply = s.say(ask);
+        let after = s.pretended()[ran..].join("\n");
+        let says = format!("{} {}", reply.text, reply.details.unwrap_or_default());
+        let fits = match wanted.split_once(' ') {
+            Some(("OPEN", place)) => after.contains(place),
+            Some(("SAYS", words)) => says.contains(words) && !after.contains(" open "),
+            _ => {
+                let empties = after.contains("--empty") || says.contains("trash");
+                empties && !after.contains("open trash:")
+            }
+        };
+        // The second sentence is for who lost something.
+        let extra = wanted.contains("is empty") && says.contains("only a backup");
+        if fits && !extra {
+            right += 1;
+        } else {
+            wrong.push(format!("{ask:?} wanted {wanted:?}\n{says}\n{after}"));
+        }
+    }
+    (right, wrong)
+}
+
+#[test]
+fn open_opens_a_place_whatever_is_in_it() {
+    let (_, wrong) = about_a_place(include_str!("people/places.tsv"));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// Only the number, so that nobody writes code for these.
+#[test]
+fn open_opens_a_place_for_others_too() {
+    let (right, wrong) = about_a_place(include_str!("people/places_unseen.tsv"));
+    println!("{right} of {}", right + wrong.len());
+    assert!(right >= 23, "{right} of {}", right + wrong.len());
+}
+
 /// Only the number, so that nobody writes code for these.
 #[test]
 fn a_name_from_the_wrong_folder_is_found_for_others_too() {
@@ -5278,4 +5474,136 @@ fn approval_ends_where_reading_begins() {
         let reply = s.say("get my drafts into some order");
         assert_eq!(reply.asks, asks, "{look}: {reply:?}");
     }
+}
+
+#[test]
+fn an_icon_goes_where_it_was_asked_to_be() {
+    let mut s = lived_in(&[]);
+    let home = "org.gnome.shell.extensions.ding show-home";
+    s.say("remove home shortcut from desktop");
+    assert_eq!(s.now(home), "false");
+    let reply = s.say("put a home folder on the right");
+    assert_eq!(reply.text, "Home is on the desktop, at the top right.");
+    assert_eq!(s.now(home), "true");
+    // A window is what it could have been as well.
+    let says: Vec<&str> = reply.choices.iter().map(|c| c.say.as_str()).collect();
+    assert_eq!(says, ["undo that", "open home folder on the right"]);
+    let placed = |s: &Setup, at: &str| {
+        s.pretended()
+            .iter()
+            .any(|c| c.contains("nautilus-icon-position") && c.contains(at))
+    };
+    assert!(placed(&s, "1702,34"), "{:?}", s.pretended());
+    s.say("undo that");
+    assert_eq!(s.now(home), "false");
+    // Behind the window it can't be seen, so that is said.
+    let reply = s.say("move the trash icon to the left");
+    assert!(reply.text.contains("my window is in front"), "{reply:?}");
+    assert!(reply.choices.iter().any(|c| c.say == "snap to the right"));
+    // No place was named, and still it is said where it went.
+    let reply = s.say("put a home icon on the desktop");
+    assert_eq!(reply.text, "Home is on the desktop, at the top right.");
+    assert_eq!(s.questions_to_the_model(), 0);
+}
+
+#[test]
+fn an_app_that_is_not_open_opens_where_it_should_go() {
+    let mut s = lived_in(&[]);
+    *s.runner.windows.lock().unwrap() = "([],)".into();
+    let reply = s.say("put spotify on the right");
+    assert!(reply.ok && reply.text.contains("Spotify"), "{reply:?}");
+    assert!(!reply.text.contains("No windows"), "{reply:?}");
+}
+
+#[test]
+fn its_own_parts_are_known_by_any_name() {
+    let mut s = lived_in(&[]);
+    let reply = s.say("move talkos chat bar to the bottom");
+    assert!(reply.text.contains("at the bottom now"), "{reply:?}");
+    assert!(reply.choices.iter().any(|c| c.say == "snap to the bottom"));
+    // It is there now, so the same words can only mean the window.
+    let reply = s.say("move the chat bar to the bottom");
+    assert!(!reply.text.contains("already"), "{reply:?}");
+    let reply = s.say("put the typing box at the bottom");
+    assert!(reply.text.contains("already"), "{reply:?}");
+    assert_eq!(s.questions_to_the_model(), 0);
+}
+
+#[test]
+fn a_look_is_no_answer_to_a_change() {
+    let look = r#"{"request":"","action":"command","target":"ls -la"}"#;
+    let step =
+        r#"{"about":"Lists the widgets that are here.","command":"ls -la","finished":false}"#;
+    let end = r#"{"about":"This command lists the widgets to see if one fits.","command":"","finished":true}"#;
+    let mut s = setup(&[look, step, end]);
+    let reply = s.say("move the frobnicator widget to the other side");
+    assert!(!reply.ok, "{reply:?}");
+    assert!(reply.text.contains("didn't do that"), "{reply:?}");
+}
+
+#[test]
+fn folders_go_in_the_side_of_files() {
+    let mut s = lived_in(&[]);
+    let file = s.home.join(".config/gtk-3.0/bookmarks");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(s.home.join("Old letters")).unwrap();
+    std::fs::write(&file, "sftp://box/data Box\n").unwrap();
+    let now = || std::fs::read_to_string(&file).unwrap();
+    let reply = s.say("add my old letters folder as a bookmark");
+    assert!(reply.ok && reply.text.contains("Old letters"), "{reply:?}");
+    let home = s.home.to_string_lossy().into_owned();
+    let line = format!("file://{home}/Old%20letters");
+    assert_eq!(now(), format!("sftp://box/data Box\n{line}\n"));
+    // Twice is once.
+    let reply = s.say("bookmark old letters");
+    assert!(reply.text.contains("already"), "{reply:?}");
+    s.say("rename the old letters bookmark to Post");
+    assert_eq!(now(), format!("sftp://box/data Box\n{line} Post\n"));
+    let reply = s.say("what are my bookmarks");
+    assert!(
+        reply.text.contains("Post") && reply.text.contains("Box"),
+        "{reply:?}"
+    );
+    s.say("take post out of the sidebar");
+    assert_eq!(now(), "sftp://box/data Box\n");
+    s.say("undo that");
+    assert_eq!(now(), format!("sftp://box/data Box\n{line} Post\n"));
+    let reply = s.say("remove the zebra bookmark");
+    assert!(!reply.ok, "{reply:?}");
+    assert_eq!(s.questions_to_the_model(), 0);
+}
+
+#[test]
+fn a_shared_folder_is_connected_before_it_is_bookmarked() {
+    let mut s = lived_in(&[]);
+    s.write("shares-something", "");
+    let reply = s.say("help me add the shared folder as a bookmark");
+    // Nothing is shared with this computer, and that is said.
+    assert!(
+        !reply.ok && reply.text.contains("no shared folder"),
+        "{reply:?}"
+    );
+    assert!(!s.home.join(".config/gtk-3.0/bookmarks").exists());
+}
+
+#[test]
+fn a_whole_layout_goes_on_and_off_in_one_go() {
+    let mut s = lived_in(&[]);
+    let side = "org.gnome.shell.extensions.dash-to-dock dock-position";
+    let before = s.now(side);
+    let reply = s.say("use the side layout");
+    assert!(
+        reply.ok && reply.text.starts_with("Side layout is on"),
+        "{reply:?}"
+    );
+    assert_eq!(s.now(side), "'RIGHT'");
+    assert_eq!(s.now("org.gnome.shell.extensions.ding show-home"), "true");
+    // One change, however many pieces.
+    s.say("undo that");
+    assert_eq!(s.now(side), before);
+    let reply = s.say("undo that");
+    assert!(!reply.text.contains("layout"), "{reply:?}");
+    let reply = s.say("what layouts are there");
+    assert_eq!(reply.choices.len(), 2);
+    assert_eq!(s.questions_to_the_model(), 0);
 }

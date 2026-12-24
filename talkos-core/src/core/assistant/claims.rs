@@ -430,6 +430,107 @@ pub(super) fn gives_up(sentence: &str) -> bool {
     low.trim_start().starts_with('i') && how.iter().any(|h| low.contains(h))
 }
 
+/// "Move the bar to the bottom" is only done when something is different after
+/// it. "Make a list of my files" and "add these up" ask to look.
+pub(super) fn wants_a_change(text: &str) -> bool {
+    const POLITE: &[&str] = &[
+        "please", "can", "could", "would", "will", "you", "i", "want", "need", "to", "i'd", "id",
+        "like", "just", "now", "ok", "okay", "hey", "paco", "and", "so", "let's", "lets", "go",
+        "ahead", "help", "me", "then",
+    ];
+    const CHANGES: &[&str] = &[
+        "move",
+        "put",
+        "place",
+        "set",
+        "change",
+        "add",
+        "remove",
+        "delete",
+        "rename",
+        "turn",
+        "switch",
+        "make",
+        "hide",
+        "resize",
+        "swap",
+        "enable",
+        "disable",
+        "install",
+        "uninstall",
+        "create",
+        "clean",
+        "clear",
+        "empty",
+        "pin",
+        "unpin",
+        "adjust",
+        "increase",
+        "decrease",
+        "lower",
+        "raise",
+        "reset",
+        "copy",
+        "shift",
+        "stick",
+        "drop",
+        "replace",
+        "fix",
+        "shrink",
+        "enlarge",
+        "center",
+        "rotate",
+        "sort",
+        "organize",
+        "convert",
+        "compress",
+        "extract",
+        "unzip",
+        "zip",
+        "mute",
+        "unmute",
+        "lock",
+        "stop",
+        "kill",
+        "update",
+        "upgrade",
+        "save",
+        "restore",
+        "undo",
+    ];
+    const TO_READ: &[&str] = &[
+        "list",
+        "table",
+        "count",
+        "summary",
+        "overview",
+        "report",
+        "guess",
+        "up",
+        "sense",
+        "comparison",
+        "sum",
+    ];
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    let mut words = low
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty())
+        .skip_while(|w| POLITE.contains(w));
+    words.next().is_some_and(|w| CHANGES.contains(&w))
+        && !words.take(3).any(|w| TO_READ.contains(&w))
+}
+
+/// Nothing is different, and the answer says why, or that it was so already.
+pub(super) fn admits_nothing_changed(answer: &str) -> bool {
+    let low = answer.to_lowercase().replace('\u{2019}', "'");
+    [
+        "already", "can't", "cannot", "couldn't", "isn't", "aren't", "doesn't", "don't", "didn't",
+        "not ", "no ", "nothing", "none", "unable",
+    ]
+    .iter()
+    .any(|w| low.contains(w))
+}
+
 /// The same for a whole answer after a look around, where "I found three" is
 /// what was asked for.
 pub(super) fn reports_a_change(answer: &str) -> bool {
@@ -641,6 +742,33 @@ pub(super) fn without(answer: &str, wrong: impl Fn(&str) -> bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_change_is_not_a_look() {
+        for said in [
+            "move the toolbar to the other side",
+            "can you make the letters thicker",
+            "I'd like to rename my laptop",
+            "please hide the row of icons",
+            "stop the fan from spinning so loud",
+        ] {
+            assert!(wants_a_change(said), "{said}");
+        }
+        for said in [
+            "make a list of the largest folders",
+            "add up the sizes of my videos",
+            "how do I move the toolbar",
+            "show me what changed",
+            "what does the set command do",
+            "find files I moved last week",
+        ] {
+            assert!(!wants_a_change(said), "{said}");
+        }
+        assert!(admits_nothing_changed("It is at the bottom already."));
+        assert!(!admits_nothing_changed(
+            "This command lists the packages that have to do with a bar."
+        ));
+    }
+
     #[test]
     fn what_is_kept_is_no_guess() {
         for text in [

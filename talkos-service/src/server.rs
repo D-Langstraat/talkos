@@ -301,7 +301,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 let menu = shared.assistant().menu();
                 send(&FromService::Menu(menu))?;
             }
-            ToService::Say(_) | ToService::Secret(_) | ToService::Pick(_) => {
+            ToService::Say(_) | ToService::Again(_) | ToService::Secret(_) | ToService::Pick(_) => {
                 let mut gone = false;
                 let mut assistant = shared.assistant();
                 let mut on_progress = |progress| {
@@ -312,6 +312,9 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                         assistant.handle_secret(&mut session, secret, &mut on_progress)
                     }
                     ToService::Say(text) => assistant.handle(&mut session, text, &mut on_progress),
+                    ToService::Again(text) => {
+                        assistant.run_again(&mut session, text, &mut on_progress)
+                    }
                     ToService::Pick(say) => {
                         assistant.picked_in_the_menu(&mut session, say, &mut on_progress)
                     }
@@ -325,7 +328,9 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 let text = shorten(&reply.text, 160);
                 // "Done." alone doesn't say what is done.
                 let text = match &request {
-                    ToService::Say(said) | ToService::Pick(said) if text.len() < 12 => {
+                    ToService::Say(said) | ToService::Again(said) | ToService::Pick(said)
+                        if text.len() < 12 =>
+                    {
                         format!("{text} {}", shorten(said, 100))
                     }
                     _ => text,

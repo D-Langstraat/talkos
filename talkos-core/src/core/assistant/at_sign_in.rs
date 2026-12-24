@@ -450,7 +450,15 @@ impl Assistant {
             }
             let reply = self.do_alone(&todo.text);
             let ok = reply.ok && !reply.asks;
-            self.note_run(&todo, ok, &reply.text);
+            // Kept as what happened, and the words only when it went wrong.
+            let done = Todo {
+                text: t!("at_sign_in.opened", what = capital(thing_of(&todo))),
+                ..todo.clone()
+            };
+            match ok {
+                true => self.note_run(&done, ok, ""),
+                false => self.note_run(&todo, ok, &reply.text),
+            }
             match ok {
                 true => opened += 1,
                 false => failed.push(capital(thing_of(&todo))),

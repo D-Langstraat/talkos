@@ -253,6 +253,20 @@ impl Client {
         self.wait_for_answer(ToService::Say(text.to_string()), on_progress)
     }
 
+    /// A command that was typed before, once more.
+    pub fn run_again(
+        &mut self,
+        text: &str,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> std::io::Result<(Reply, Status)> {
+        if let Client::Own(own) = self {
+            let (assistant, session) = own.as_mut();
+            let reply = assistant.run_again(session, text, on_progress);
+            return Ok((reply, assistant.status()));
+        }
+        self.wait_for_answer(ToService::Again(text.to_string()), on_progress)
+    }
+
     /// What can be set, and how it is now.
     pub fn menu(&mut self) -> std::io::Result<Menu> {
         if let Client::Own(own) = self {

@@ -35,6 +35,10 @@ pub enum When {
         from: Option<NaiveTime>,
         until: Option<NaiveTime>,
     },
+    /// Whenever the person types these words.
+    Said {
+        words: String,
+    },
 }
 
 const WORK_DAYS: [Weekday; 5] = [
@@ -60,7 +64,7 @@ impl When {
         match self {
             When::Once(at) => (*at > after).then_some(*at),
             When::Every(minutes) => Some(after + Duration::minutes(*minutes)),
-            When::SignIn { .. } => None,
+            When::SignIn { .. } | When::Said { .. } => None,
             When::Days { at, days } => (0..8).find_map(|ahead| {
                 let day = after.date_naive().checked_add_days(Days::new(ahead))?;
                 if !days.contains(&day.weekday()) {
@@ -99,6 +103,7 @@ impl When {
             When::Days { at, days } => {
                 t!("schedule.at_2", days = days_in_words(days), at = clock(*at))
             }
+            When::Said { words } => t!("shortcuts.when_you_type", words = words),
             When::SignIn { days, from, until } => {
                 let mut says = t!("at_sign_in.when_you_sign_in").to_string();
                 if !days.is_empty() && days.len() < 7 {

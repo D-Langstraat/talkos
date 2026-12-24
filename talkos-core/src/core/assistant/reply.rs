@@ -45,6 +45,9 @@ pub struct Reply {
     /// and the answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub talk: Option<Vec<Said>>,
+    /// What was typed is a command, so it can run again.
+    #[serde(default)]
+    pub to_bash: bool,
     /// For the clipboard. Only a window can put it there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<String>,

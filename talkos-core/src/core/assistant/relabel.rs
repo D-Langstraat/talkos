@@ -18,6 +18,8 @@ pub(super) enum Wish {
     /// Other words for this piece. Empty takes it away, and `None` brings back
     /// the usual ones.
     Say(&'static Shown, Option<String>),
+    /// Without its words nobody could find it again.
+    MustSaySomething(&'static Shown),
     /// It says what something really does.
     StaysTrue(&'static str),
     /// It's on the screen, in an answer or on a button under one.
@@ -152,8 +154,255 @@ const OTHER: &[&str] = &[
     "find",
 ];
 
+/// What it is about when only "that" or "there" is said, and the sentence is
+/// no longer than that.
+const EMPTY: &[&str] = &[
+    "blank", "empty", "nothing", "clear", "gone", "without", "hide", "remove", "drop", "lose",
+    "delete", "erase",
+];
+const AS_IT_WAS: &[&str] = &[
+    "back",
+    "restore",
+    "reset",
+    "unhide",
+    "original",
+    "originally",
+    "normal",
+    "default",
+    "before",
+];
+/// Around what is pointed at and what has to come of it. With any other word
+/// the sentence is about something else.
+const AROUND: &[&str] = &[
+    "a",
+    "actually",
+    "all",
+    "an",
+    "and",
+    "any",
+    "around",
+    "as",
+    "at",
+    "be",
+    "box",
+    "bring",
+    "can",
+    "change",
+    "completely",
+    "could",
+    "cursor",
+    "do",
+    "don't",
+    "dont",
+    "field",
+    "fine",
+    "for",
+    "get",
+    "give",
+    "have",
+    "hint",
+    "i",
+    "i'd",
+    "id",
+    "in",
+    "instead",
+    "is",
+    "it",
+    "it's",
+    "its",
+    "just",
+    "keep",
+    "label",
+    "leave",
+    "let",
+    "let's",
+    "like",
+    "line",
+    "make",
+    "me",
+    "my",
+    "need",
+    "no",
+    "not",
+    "now",
+    "of",
+    "ok",
+    "okay",
+    "old",
+    "on",
+    "one",
+    "only",
+    "or",
+    "out",
+    "over",
+    "part",
+    "piece",
+    "place",
+    "please",
+    "put",
+    "rather",
+    "read",
+    "reads",
+    "reading",
+    "really",
+    "rid",
+    "said",
+    "say",
+    "saying",
+    "says",
+    "screen",
+    "set",
+    "should",
+    "show",
+    "so",
+    "some",
+    "space",
+    "spot",
+    "stay",
+    "take",
+    "text",
+    "that",
+    "the",
+    "then",
+    "there",
+    "thing",
+    "this",
+    "to",
+    "top",
+    "turn",
+    "up",
+    "want",
+    "was",
+    "way",
+    "what",
+    "when",
+    "where",
+    "which",
+    "window",
+    "with",
+    "word",
+    "words",
+    "would",
+    "you",
+];
+
+/// "Where it says start just leave that blank": points at words on the screen,
+/// quoted or not, or at what was changed a moment ago, and says what has to
+/// come of them.
+fn pointed_at(
+    text: &str,
+    look: &Theme,
+    last: Option<&'static Shown>,
+    quotes: usize,
+) -> Option<Wish> {
+    let whole: Vec<&str> = text.split_whitespace().collect();
+    let low: Vec<String> = whole.iter().map(|w| plain(w)).collect();
+    if whole.len() > 24 {
+        return None;
+    }
+    let asks = ["how", "why", "who", "does", "is", "did"];
+    let first = low.first().map_or("", String::as_str);
+    if asks.contains(&first)
+        || first == "what"
+        || first == "where" && low.get(1).is_some_and(|w| asks.contains(&w.as_str()))
+    {
+        return None;
+    }
+    let points = |at: usize| {
+        let before = |back: usize| at.checked_sub(back).map_or("", |i| low[i].as_str());
+        match before(1) {
+            "says" | "said" | "saying" | "reads" => true,
+            "word" | "words" | "text" | "label" => ["the", "that"].contains(&before(2)),
+            _ => false,
+        }
+    };
+    // "The start up there": an article before it, and a place after it.
+    let up_there = |at: usize, end: usize| {
+        let before = at.checked_sub(1).map_or("", |i| low[i].as_str());
+        let after = low[end..].join(" ");
+        ["the", "that"].contains(&before)
+            && ["up there", "on top", "in the box", "at the top", "there"]
+                .iter()
+                .any(|place| after.starts_with(place))
+    };
+    let found = (0..low.len()).find_map(|at| {
+        (1..=6.min(low.len() - at)).rev().find_map(|many| {
+            let end = at + many;
+            let said = low[at..end].join(" ");
+            let piece = WORDS.iter().find(|w| {
+                let now = plain(look.says(w));
+                !said.is_empty() && (now == said || plain(w.usual()) == said)
+            })?;
+            (points(at) || up_there(at, end)).then_some((piece, at, end))
+        })
+    });
+    let (piece, at, end) = match found {
+        Some(found) => found,
+        None => {
+            let named = called(text);
+            (named.or(last)?, 0, 0)
+        }
+    };
+    let rest: Vec<usize> = (0..low.len()).filter(|i| *i < at || *i >= end).collect();
+    let known = |i: usize| {
+        let word = low[i].as_str();
+        word.is_empty()
+            || AROUND.contains(&word)
+            || EMPTY.contains(&word)
+            || AS_IT_WAS.contains(&word)
+    };
+    let has = |some: &[&str]| rest.iter().any(|i| some.contains(&low[*i].as_str()));
+    let two = |a: &str, b: &str| {
+        let pair = |w: &[usize]| low[w[0]] == a && low[w[1]] == b;
+        rest.windows(2).any(pair)
+    };
+    // Two quotes are what it says and what it should say, letter for letter.
+    if quotes < 2 && rest.iter().all(|i| known(*i)) {
+        let empty = has(EMPTY)
+            || has(&["cursor"])
+            || has(&["take"]) && has(&["out"])
+            || ["text", "words", "word", "hint", "label"]
+                .iter()
+                .any(|w| two("no", w) || two("any", w) && has(&["don't", "dont", "not"]));
+        if has(AS_IT_WAS) || !empty && has(&["old"]) && has(&["bring", "want", "put"]) {
+            return Some(Wish::Say(piece, None));
+        }
+        if empty {
+            return Some(match piece.can_go {
+                true => Wish::Say(piece, Some(String::new())),
+                false => Wish::MustSaySomething(piece),
+            });
+        }
+    }
+    // Other words for it, and only for what was pointed at.
+    found?;
+    let from = (end..low.len()).find(|i| {
+        ["to", "say", "read", "put", "write", "with", "into"].contains(&low[*i].as_str())
+    })?;
+    if !(0..at).chain(end..from).all(known) {
+        return None;
+    }
+    let mut new: Vec<&str> = whole[from + 1..].to_vec();
+    while new
+        .last()
+        .is_some_and(|w| ["there", "instead", "please", "now"].contains(&plain(w).as_str()))
+        && new.len() > 1
+    {
+        new.pop();
+    }
+    let new = new.join(" ");
+    let new = new.trim_matches(['"', '\'', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}']);
+    Some(Wish::Say(piece, Some(fit_to_show(new)?)))
+}
+
 /// `shown` is what else can be seen: the last answer and the buttons under it.
-pub(super) fn understand(text: &str, look: &Theme, shown: &[String]) -> Option<Wish> {
+/// `last` is what was changed a moment ago.
+pub(super) fn understand(
+    text: &str,
+    look: &Theme,
+    shown: &[String],
+    last: Option<&'static Shown>,
+) -> Option<Wish> {
     if text.len() > 240 || text.contains('\n') {
         return None;
     }
@@ -172,6 +421,9 @@ pub(super) fn understand(text: &str, look: &Theme, shown: &[String]) -> Option<W
         .map(|b| b.text.as_str())
         .collect();
     let first = around_words.first().map_or("", String::as_str);
+    if let Some(wish) = pointed_at(text, look, last, quotes.len()) {
+        return Some(wish);
+    }
     if let Some((piece, new)) = without_quotes(text, look).filter(|_| quotes.is_empty()) {
         return Some(Wish::Say(piece, Some(new)));
     }
@@ -354,6 +606,9 @@ impl Assistant {
     pub(super) fn relabel(&mut self, wish: Wish) -> Reply {
         let (piece, new) = match wish {
             Wish::Say(piece, new) => (piece, new),
+            Wish::MustSaySomething(piece) => {
+                return Reply::sorry(t!("relabel.must_say_something", name = piece.name()))
+            }
             Wish::StaysTrue(what) => {
                 return Reply::sorry(t!("relabel.says_what_really_happens_there_so", what = what))
             }
@@ -364,6 +619,7 @@ impl Assistant {
                 return Reply::sorry(t!("relabel.is_part_of_an_answer_and", what = what));
             }
         };
+        self.relabelled = Some((piece, self.asked_so_far));
         let before = Theme::load();
         let mut look = before.clone();
         match &new {
@@ -405,9 +661,10 @@ mod tests {
 
     fn u(text: &str) -> Option<(String, String)> {
         let shown = ["I can start a new chat for you.".to_string()];
-        Some(match understand(text, &Theme::default(), &shown)? {
+        Some(match understand(text, &Theme::default(), &shown, None)? {
             Wish::Say(piece, new) => (piece.usual().into(), new.unwrap_or("USUAL".into())),
             Wish::StaysTrue(_) => ("FIXED".into(), String::new()),
+            Wish::MustSaySomething(piece) => ("STAYS".into(), piece.id.into()),
             Wish::Elsewhere(what) => ("ELSEWHERE".into(), what),
         })
     }
@@ -491,5 +748,46 @@ mod tests {
         let (right, all) = (right.count(), all.lines().count());
         println!("{right} of {all}");
         assert!(right * 10 >= all * 8, "{right} of {all}");
+    }
+
+    /// After the hint was made to say "Start".
+    fn points(all: &str) -> (usize, Vec<String>) {
+        let mut look = Theme::default();
+        look.words.insert("hint".into(), "Start".into());
+        let last = WORDS.iter().find(|w| w.id == "hint");
+        let (mut right, mut wrong) = (0, Vec::new());
+        for line in all.lines().filter(|l| !l.starts_with('#')) {
+            let [said, piece, new] = line.split('\t').collect::<Vec<_>>()[..] else {
+                panic!("{line}");
+            };
+            let got = match understand(said, &look, &[], last) {
+                Some(Wish::Say(piece, None)) => (piece.id, "USUAL".to_string()),
+                Some(Wish::Say(piece, Some(new))) if new.is_empty() => (piece.id, "EMPTY".into()),
+                Some(Wish::Say(piece, Some(new))) => (piece.id, new),
+                Some(Wish::MustSaySomething(piece)) => (piece.id, "STAYS".into()),
+                Some(Wish::StaysTrue(_)) => ("FIXED", String::new()),
+                Some(Wish::Elsewhere(_)) => ("ELSEWHERE", String::new()),
+                None => ("NONE", String::new()),
+            };
+            match got == (piece, new.to_string()) {
+                true => right += 1,
+                false => wrong.push(format!("{said:?} -> {got:?}")),
+            }
+        }
+        (right, wrong)
+    }
+
+    #[test]
+    fn words_on_the_screen_are_pointed_at() {
+        let (_, wrong) = points(include_str!("../../../tests/people/pointing.tsv"));
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Only the number, so that nobody writes code for these.
+    #[test]
+    fn others_point_too() {
+        let (right, wrong) = points(include_str!("../../../tests/people/pointing_unseen.tsv"));
+        println!("{right} of {}", right + wrong.len());
+        assert!(right >= 21, "{right} of {}", right + wrong.len());
     }
 }

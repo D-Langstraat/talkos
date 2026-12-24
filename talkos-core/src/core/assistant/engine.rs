@@ -23,6 +23,7 @@ use super::again::{self, Acted};
 use super::around;
 use super::asks;
 use super::bash_or_talk::{self, Read};
+use super::bookmarks;
 use super::brain::{Brain, NoAnswer, Question, Source, StillDown, Task, Trouble};
 use super::browser;
 use super::chats;
@@ -37,10 +38,12 @@ use super::everyday;
 use super::explain::{self, Evidence};
 use super::gate::{CloudModel, Gate, Personal, ALOUD};
 use super::get_model::{Download, Places};
+use super::icon_sizes;
 use super::icons;
 use super::intent::Approval;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::launch;
+use super::layouts;
 use super::learned::{Care, KeptAs, Learned, Lesson};
 use super::logs;
 use super::look;
@@ -52,8 +55,10 @@ use super::old_chats;
 use super::open_key;
 use super::open_parts;
 use super::opposite;
+use super::own_parts;
 use super::pieces;
 use super::place;
+use super::places;
 use super::playing;
 use super::private_chat::{self, Later};
 use super::recipes;
@@ -64,6 +69,7 @@ use super::running;
 use super::safe::Cover;
 use super::said_at::{self, Said};
 use super::schedule;
+use super::searching;
 use super::sense;
 use super::set_now;
 use super::settings;
@@ -121,13 +127,14 @@ use crate::core::stores::{self, Part};
 use crate::core::text::shorten;
 use crate::core::theme::Theme;
 use crate::core::todos::Todos;
-use crate::core::undo::{Change, Done, Hand, Place, PutBack, Set, UndoLog};
+use crate::core::undo::{Change, Done, Hand, Place, PutBack, Set, UndoLog, NEWEST};
 use crate::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
 
 /// A fact should be quick to read; a stuck probe must not hold up the answer.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest output shown in a reply.
 const SHOWN_LINES: usize = 40;
+const EMPTY_THE_TRASH: &str = "empty the trash";
 /// More files than this going to the trash at once are shown first.
 pub(super) const MANY_FILES: usize = 10;
 
@@ -197,6 +204,8 @@ pub struct Session {
     pub(super) pending: Option<Pending>,
     /// What picking a number means.
     pub(super) choices: Vec<Choice>,
+    /// A list to pick from is a question, and an "Undo" under an answer isn't.
+    pub(super) asked_to_pick: bool,
     /// The rest of several asks, which waits for a question to be answered.
     pub(super) later: Vec<String>,
     /// The plan made just now, for "undo that".
@@ -240,6 +249,8 @@ pub(super) enum Pending {
     PutBack,
     /// What belongs to this setup?
     Setup(String),
+    /// What these words should do.
+    Shortcut(String),
     ForgetEverything,
     DeleteChats(super::chats::Doomed),
     Nuke,
@@ -249,6 +260,8 @@ pub(super) enum Pending {
     Job(Box<Job>),
     /// Do this first, and then answer that.
     Then(Plan, String),
+    /// Do this first, and then what was said.
+    First(Plan, String),
     /// Clear this away. The number is what was free before, in bytes.
     Room(Plan, u64),
     /// A request with its end still open: "rename this to ".
@@ -346,6 +359,12 @@ pub struct Assistant {
     pub(super) signed_in: bool,
     /// When someone said something last, and since when they were away before.
     pub(super) last_here: Option<chrono::DateTime<chrono::Local>>,
+    /// Words in the window that got others, and at which question that was.
+    pub(super) relabelled: Option<(&'static crate::core::theme::Shown, usize)>,
+    pub(super) asked_so_far: usize,
+    pub(super) in_a_shortcut: bool,
+    /// Why nothing could be read for its meaning, and when that was tried.
+    pub(super) no_meaning: Option<(Instant, String)>,
     pub(super) away_since: Option<chrono::DateTime<chrono::Local>>,
     pub(super) by_menu: bool,
     pub(super) speaker: Speaker,
@@ -469,6 +488,10 @@ impl Assistant {
             opens_in: String::new(),
             signed_in: false,
             last_here: None,
+            relabelled: None,
+            asked_so_far: 0,
+            in_a_shortcut: false,
+            no_meaning: None,
             away_since: None,
             meanings: super::nearest::Meanings::default(),
             told_about_add_ons: std::cell::Cell::new(false),
@@ -550,7 +573,7 @@ impl Assistant {
     }
 
     /// Who is who in a chat: the name Paco was told, and Paco.
-    fn with_names(&self, chat: &str) -> String {
+    pub(super) fn with_names(&self, chat: &str) -> String {
         let you = self.learned.name().unwrap_or("You");
         chat.lines()
             .map(|line| {
@@ -806,6 +829,7 @@ impl Assistant {
         }
         self.note_own_changes();
         self.someone_is_here();
+        self.asked_so_far += 1;
         self.parts.journal.chat = self.conversation;
         let accepted = self.what_it_meant(text);
         self.speaker.hush();
@@ -818,7 +842,8 @@ impl Assistant {
         // What is only about the window or the list of chats isn't talk.
         let about_a_chat = matches!(session.pending, Some(Pending::DeleteChats(_)))
             && (confirmation(text).is_some() || pick(text, &session.choices).is_some());
-        let is_bash = bash_or_talk::read_here(text, &(self.parts.apps)()) != Read::Talk;
+        let read = bash_or_talk::read_here(text, &(self.parts.apps)());
+        let is_bash = read != Read::Talk;
         self.kept_request = !about_a_chat && !self.by_menu && (is_bash || !is_housekeeping(text));
         if self.kept_request {
             self.remember("user", text, false);
@@ -896,11 +921,17 @@ impl Assistant {
             reply.took_ms = started.elapsed().as_millis() as u64;
         }
         session.choices = reply.choices.clone();
+        session.asked_to_pick =
+            !reply.choices.is_empty() && (reply.asks || reply.text.trim_end().ends_with('?'));
         self.note_own_changes();
         self.note_what_is_shown(&reply);
         let shown = (self.at_hand.came_up > came_up).then(|| self.at_hand.name());
         self.now_about(&about, &reply, shown.flatten());
 
+        reply.to_bash = matches!(read, Read::Bash { .. });
+        if let Some(talk) = &mut reply.talk {
+            bash_or_talk::mark(talk, &(self.parts.apps)());
+        }
         self.speak(&mut reply);
         let private = reply.details.is_some() || !reply.evidence.is_empty();
         if self.kept_request {
@@ -923,6 +954,28 @@ impl Assistant {
                 shorten(&reply.text.replace(['"', '\n'], " "), 160)
             ),
         );
+        reply
+    }
+
+    /// The same line once more, as if it was typed again, with everything that
+    /// is asked first. It runs where it ran before when it needs that folder.
+    pub fn run_again(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
+        let here = self.cwd(session);
+        let mut there = self.commands_that_ran().into_iter().rev();
+        let there = there
+            .find(|record| record.command.trim() == text.trim())
+            .map(|record| PathBuf::from(record.cwd))
+            .filter(|there| *there != here && there.is_dir() && needs_its_folder(text, there));
+        let Some(there) = there else {
+            return self.handle(session, text, progress);
+        };
+        session.cwd = Some(there.clone());
+        let mut reply = self.handle(session, text, progress);
+        if session.cwd.as_ref() == Some(&there) && session.pending.is_none() {
+            session.cwd = Some(here);
+        }
+        let folder = paths::friendly(&there);
+        reply.text = t!("engine.where_it_ran", folder = folder, says = reply.text);
         reply
     }
 
@@ -1011,6 +1064,14 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Reply {
+        if let Some(reply) = self.by_shortcut(session, text, progress) {
+            return reply;
+        }
+        if session.pending.is_none() && !self.in_a_shortcut {
+            if let Some(wish) = self.wants_a_shortcut(text) {
+                return self.do_with_shortcuts(session, wish);
+            }
+        }
         let answers_a_question = session.pending.is_some();
         let later = std::mem::take(&mut session.later);
         session.put_right = false;
@@ -1156,6 +1217,11 @@ impl Assistant {
                 None if matches!(pending, Pending::Setup(_)) => {
                     if let Pending::Setup(name) = pending {
                         return self.setup(session, &name, Wish::Is(setups::split_list(text)));
+                    }
+                }
+                None if matches!(pending, Pending::Shortcut(_)) => {
+                    if let Pending::Shortcut(words) = pending {
+                        return self.make_a_shortcut(&words, text.trim());
                     }
                 }
                 None if matches!(pending, Pending::When(_)) => {
@@ -1388,12 +1454,41 @@ impl Assistant {
             session.choices.clear();
             return self.answer(session, &picked, progress);
         }
-        if let Some(wish) = relabel::understand(text, &Theme::load(), &self.on_the_screen(session))
-        {
+        // Only right after it, and once more after that.
+        let last = self
+            .relabelled
+            .filter(|(_, at)| self.asked_so_far - at <= 2);
+        let last = last.map(|(piece, _)| piece);
+        let on_the_screen = self.on_the_screen(session);
+        if let Some(wish) = relabel::understand(text, &Theme::load(), &on_the_screen, last) {
             return self.relabel(wish);
         }
         if let Some(told) = told::read(text, self.spoken_of().as_deref()) {
             return self.be_told(session, told);
+        }
+        if let Some(wish) = layouts::understand(text) {
+            return self.layouts(wish);
+        }
+        if let Some(wish) = bookmarks::understand(text) {
+            if let Some(reply) = self.bookmarks(session, wish) {
+                return reply;
+            }
+        }
+        if let Some(always) = bookmarks::connects_the_share(text) {
+            return self.connect_the_share(session, always);
+        }
+        match places::understand(text) {
+            Some(places::Wish::Open(place)) => {
+                if let Some(reply) = self.open_place(place) {
+                    return reply;
+                }
+            }
+            Some(places::Wish::WhatIsInTheTrash) => return self.show_trash(false),
+            Some(places::Wish::LostAFile) => return self.show_trash(true),
+            Some(places::Wish::EmptyTheTrash) if text.trim() != EMPTY_THE_TRASH => {
+                return self.first_answer(session, EMPTY_THE_TRASH, progress);
+            }
+            _ => {}
         }
         if let Some(parts) = open_parts::read(text, &(self.parts.apps)()) {
             if let Some(reply) = self.open_in_parts(&parts) {
@@ -1409,6 +1504,9 @@ impl Assistant {
         }
         if let Some(wish) = temper::understand(text) {
             return self.temper(wish, self.learned.brief());
+        }
+        if searching::asks_how_it_works(text) {
+            return self.how_searching_is();
         }
         if let Some(reply) = self.about_this(session, text, progress) {
             return reply;
@@ -1479,6 +1577,9 @@ impl Assistant {
         if let Some(on_top) = copying::newest_on_top(bare.as_deref().unwrap_or(text)) {
             return self.put_newest(on_top);
         }
+        if let Some(reply) = self.put_own_part(bare.as_deref().unwrap_or(text)) {
+            return reply;
+        }
         if let Some(wish) = pieces::understand(bare.as_deref().unwrap_or(text)) {
             return match wish {
                 pieces::Wish::TimeOrClock if self.clock_is_there() => {
@@ -1495,6 +1596,9 @@ impl Assistant {
         }
         if let Some(where_to) = place::understand(bare.as_deref().unwrap_or(text)) {
             return self.place(where_to);
+        }
+        if let Some(wish) = icon_sizes::understand(text) {
+            return self.icon_size(&wish);
         }
         if let Some(wish) = icons::understand(bare.as_deref().unwrap_or(text)) {
             if let Some(reply) = self.icon(&wish) {
@@ -1767,8 +1871,9 @@ impl Assistant {
             Intent::Power(action) => self.power(session, action),
             Intent::RestartTalkos => {
                 self.run_quietly(
-                    "setsid -f sh -c 'sleep 1; systemctl --user restart talkosd.service' \
-                     >/dev/null 2>&1",
+                    "setsid -f sh -c 'sleep 1; if pgrep -x talkos-overlay >/dev/null; \
+                     then talkos-overlay --restart; \
+                     else systemctl --user restart talkosd.service; fi' >/dev/null 2>&1",
                 );
                 Reply::say(t!("engine.back_in_a_second"))
             }
@@ -1949,6 +2054,13 @@ impl Assistant {
                 }
                 self.answer(session, &asked, progress)
             }
+            Pending::First(plan, said) => {
+                let reply = self.run_plan(session, &plan, progress);
+                match reply.ok {
+                    true => self.after_connecting(session, &plan, &said, progress),
+                    false => reply,
+                }
+            }
             Pending::Room(plan, before) => {
                 let reply = self.run_plan(session, &plan, progress);
                 self.more_room(before, reply)
@@ -1981,6 +2093,11 @@ impl Assistant {
             Pending::Tree(tree) => {
                 let place = tree.place.clone().or_else(|| Some("Documents".into()));
                 self.make(session, Making::Tree(Tree { place, ..tree }))
+            }
+            Pending::Shortcut(words) => {
+                let ask = t!("shortcuts.what_should_it_do", words = words);
+                session.pending = Some(Pending::Shortcut(words));
+                Reply::ask_back(ask)
             }
             Pending::Setup(name) => {
                 session.pending = Some(Pending::Setup(name));
@@ -3839,6 +3956,13 @@ impl Assistant {
             .filter(|c| !c.undone && !c.own_code && about.is_none_or(|about| c.about == about))
             .take(how_many)
         {
+            // Where the newest message is, is a setting of my own.
+            for back in change.undo.iter().filter_map(|c| c.strip_prefix(NEWEST)) {
+                self.settings.window.newest_at_bottom = back == "true";
+                if let Err(e) = self.settings.save() {
+                    self.log("WARN", &format!("order of messages not kept: {e}"));
+                }
+            }
             match self.hand().put_back(change) {
                 Ok(Done {
                     left: others,
@@ -4977,109 +5101,6 @@ impl Assistant {
 
     // -- memory -----------------------------------------------------------
 
-    fn search_chats(&mut self, session: &mut Session, topic: &str) -> Reply {
-        if topic.is_empty() {
-            let last: Vec<String> = self
-                .turns
-                .iter()
-                .rev()
-                .skip(1)
-                .filter(|t| t.role == "user")
-                .take(5)
-                .map(|t| t!("engine.you", text = shorten(&t.text, 100)))
-                .collect();
-            return if last.is_empty() {
-                Reply::say(t!("engine.we_havent_talked_about_anything_yet"))
-            } else {
-                Reply::say(t!("engine.the_last_things_you_asked_newest")).details(last.join("\n"))
-            };
-        }
-        // Without the last message, which is this very question.
-        if let Err(e) = self.search.index_chats(&self.parts.memory) {
-            self.log("WARN", &format!("chat index update failed: {e:?}"));
-        }
-        let scope = SearchScope {
-            sources: Some(vec![SearchSource::Chat, SearchSource::ChatSummary]),
-            ..SearchScope::default()
-        };
-        let options = SearchOptions {
-            top_k: 8,
-            min_score: Some(0.12),
-        };
-        let asked = self
-            .turns
-            .last()
-            .map(|t| t.text.clone())
-            .unwrap_or_default();
-        let embedder = self.parts.embedder.as_deref();
-        let mut found = self.search.find(topic, &scope, &options, embedder);
-        // "My sister" also turns up where only her name was used.
-        for name in self.learned.also_known_as(topic) {
-            let more = self.search.find(&name, &scope, &options, embedder);
-            found.extend(
-                more.into_iter()
-                    .filter(|p| p.text.to_lowercase().contains(&name.to_lowercase())),
-            );
-        }
-        let mut seen = std::collections::HashSet::new();
-        found.retain(|p| seen.insert(p.text.clone()));
-        // The best ones, but in the order in which they were said.
-        found.truncate(5);
-        found.sort_by_key(|p| p.time_ms);
-        let hits: Vec<Evidence> = found
-            .into_iter()
-            .filter_map(|hit| {
-                let text: Vec<&str> = hit
-                    .text
-                    .lines()
-                    .filter(|line| !asked.is_empty() && !line.ends_with(&asked))
-                    .collect();
-                let mut text = self.with_names(&text.join("\n"));
-                if let Some(now) = self.learned.overtaken(&text) {
-                    text.push_str(&format!("\n(Out of date. {now})"));
-                }
-                let when = hit
-                    .time_ms
-                    .and_then(chrono::DateTime::from_timestamp_millis)
-                    .map(|t| {
-                        let t = t.with_timezone(&chrono::Local);
-                        let this_year = chrono::Local::now().format("%Y").to_string();
-                        // Long ago, the year says more than the hour.
-                        let how = if t.format("%Y").to_string() == this_year {
-                            "%B %-d, %-I:%M %p"
-                        } else {
-                            "%B %-d, %Y"
-                        };
-                        t.format(how).to_string()
-                    })
-                    .unwrap_or_else(|| "earlier".to_string());
-                (!text.is_empty()).then(|| Evidence::new(format!("our chat on {when}"), text))
-            })
-            .take(5)
-            .collect();
-        if hits.is_empty() {
-            return Reply::say(t!("engine.i_dont_find_anything_about_in", topic = topic));
-        }
-        session.results = hits.clone();
-        let shown: Vec<String> = hits
-            .iter()
-            .enumerate()
-            .map(|(i, e)| {
-                format!(
-                    "{}. {}\n{}",
-                    i + 1,
-                    e.origin,
-                    indent(&last_or_first(&e.text, 6))
-                )
-            })
-            .collect();
-        let origins = hits.iter().map(|e| e.origin.clone()).collect();
-        Reply::say(t!("engine.this_is_what_i_have_about", topic = topic))
-            .details(shown.join("\n\n"))
-            .evidence(origins)
-            .choice(t!("engine.sum_it_up"), "explain that")
-    }
-
     /// What was said before that has the words of this question in it.
     fn recall_talk(&mut self, question: &str) -> Vec<Evidence> {
         let words = telling_words(question);
@@ -5193,7 +5214,8 @@ impl Assistant {
     }
 
     fn what_you_know(&self) -> Reply {
-        if self.learned.is_empty() {
+        let shortcuts = self.shortcuts_in_words();
+        if self.learned.is_empty() && shortcuts.is_empty() {
             return Reply::say(t!("engine.only_what_weve_said_in_our"));
         }
         let ways = self.learned.ways().len() + self.titles_they_gave().len();
@@ -5203,6 +5225,9 @@ impl Assistant {
                 1 => t!("engine.one_way_you_say_things").to_string(),
                 some => t!("engine.ways_you_say_things", some = some),
             });
+        }
+        if !shortcuts.is_empty() {
+            lines.push(t!("shortcuts.yours", all = shortcuts.join("; ")));
         }
         let reply = Reply::say(t!("engine.this_is_what_i_know_about")).details(lines.join("\n"));
         let reply = match ways {
@@ -5810,6 +5835,11 @@ impl Assistant {
         Some(match intent? {
             // The user's own words are a better goal than a retelling.
             Intent::WorkOn(_) => self.work_on(session, Job::new(text), progress),
+            // Told to change something, a look is the first step and never the
+            // answer.
+            Intent::Command(c) if claims::wants_a_change(text) && only_looks(&c) => {
+                self.work_on(session, Job::new(text), progress)
+            }
             intent => {
                 let known = intent.in_words();
                 let reply = self.act(session, intent, progress);
@@ -6892,6 +6922,7 @@ pub(super) fn is_housekeeping(text: &str) -> bool {
         || place::understand(text).is_some()
         || copying::understand(text).is_some()
         || copying::newest_on_top(text).is_some()
+        || own_parts::put(text).is_some()
         || matches!(understand(text), Some(Intent::NewChat))
         || private_chat::understand(text).is_some_and(|wish| wish != private_chat::Wish::Explain)
 }
@@ -7206,9 +7237,16 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || private_chat::understand(text).is_some()
         || copying::understand(text).is_some()
         || copying::newest_on_top(text).is_some()
+        || own_parts::put(text).is_some()
+        || searching::asks_how_it_works(text)
+        || places::understand(text).is_some()
+        || bookmarks::understand(text).is_some()
+        || layouts::understand(text).is_some()
+        || bookmarks::connects_the_share(text).is_some()
         || whereis::asked(text).is_some_and(|(_, certain)| certain)
         || about::asks_which_version(text)
         || icons::understand(text).is_some()
+        || icon_sizes::understand(text).is_some()
         || setups::understand(text).is_some()
 }
 
@@ -7313,6 +7351,11 @@ fn asks_how(text: &str) -> bool {
     ]
     .iter()
     .any(|start| lower.starts_with(start))
+}
+
+fn only_looks(command: &str) -> bool {
+    let rating = Plan::new(String::new(), vec![command.to_string()]).assess();
+    rating.risk == Risk::ReadOnly && !rating.unsure
 }
 
 /// Whether to spend a model call on finding an action, rather than an answer.
@@ -7438,6 +7481,23 @@ fn done(action: &SystemAction) -> String {
         SystemAction::NextTrack => t!("engine.next_one").into(),
         SystemAction::PreviousTrack => t!("engine.going_back_one").into(),
     }
+}
+
+/// Whether a command means something else in another folder: it names something
+/// that is in there, or looks at the folder it is in.
+fn needs_its_folder(command: &str, there: &Path) -> bool {
+    const LOOKS_AROUND: &[&str] = &[
+        "ls", "pwd", "tree", "du", "find", "git", "make", "cargo", "npm", "grep", "rg", "wc",
+    ];
+    let words: Vec<&str> = command.split_whitespace().collect();
+    words
+        .first()
+        .is_some_and(|w| LOOKS_AROUND.contains(w) || w.starts_with("./"))
+        || words[1.min(words.len())..].iter().any(|word| {
+            let word = word.trim_matches(['"', '\'']);
+            !word.starts_with(['/', '~', '-', '$'])
+                && (word.contains('*') || there.join(word).exists())
+        })
 }
 
 /// Bring one file back from the trash to where it was.
@@ -7579,7 +7639,7 @@ pub(super) fn last_lines(text: &str, count: usize) -> String {
     }
 }
 
-fn last_or_first(text: &str, count: usize) -> String {
+pub(super) fn last_or_first(text: &str, count: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() <= count {
         return lines.join("\n");
@@ -7591,7 +7651,7 @@ fn last_or_first(text: &str, count: usize) -> String {
     )
 }
 
-fn indent(text: &str) -> String {
+pub(super) fn indent(text: &str) -> String {
     text.lines()
         .map(|l| format!("   {l}\n"))
         .collect::<String>()

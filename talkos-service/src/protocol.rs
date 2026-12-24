@@ -22,6 +22,9 @@ pub enum ToService {
         cwd: Option<PathBuf>,
     },
     Say(String),
+    /// The run button beside a command that was typed before. Answered like
+    /// something said.
+    Again(String),
     /// Typed into a hidden box. Answered like something said, and kept out of
     /// the chat and the logs.
     Secret(Secret),

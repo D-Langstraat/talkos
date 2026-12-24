@@ -513,7 +513,11 @@ impl Assistant {
                         || claims::sentences(&say)
                             .iter()
                             .any(|s| claims::only_offers(s))
-                        || claims::reports_a_change(&say))
+                        || claims::reports_a_change(&say)
+                        // It looked around, and what it read is no answer to
+                        // "move it".
+                        || claims::wants_a_change(&job.goal)
+                            && !claims::admits_nothing_changed(&say))
                 {
                     self.log("WARN", &format!("nothing changed, not said: {say}"));
                     if let Some(page) = self.page_instead(&job.goal) {

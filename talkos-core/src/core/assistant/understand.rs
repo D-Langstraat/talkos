@@ -389,12 +389,24 @@ fn about_talkos(said: &Said) -> Option<Intent> {
     ]) {
         return Some(Intent::NewChat);
     }
-    if said.is_any(&[
-        "restart talkos",
-        "reboot talkos",
-        "restart yourself",
-        "reboot yourself",
-    ]) {
+    // Paco, and not the computer.
+    let him = [
+        "talkos",
+        "yourself",
+        "paco",
+        "the smart terminal",
+        "smart terminal",
+        "this window",
+        "your window",
+        "you",
+    ];
+    if ["restart", "reboot", "relaunch", "reload"]
+        .iter()
+        .any(|verb| {
+            him.iter()
+                .any(|him| said.is_any(&[&format!("{verb} {him}")]))
+        })
+    {
         return Some(Intent::RestartTalkos);
     }
     let words = said.low.join(" ");
@@ -1914,7 +1926,18 @@ fn find_files(said: &Said) -> Option<Intent> {
         "do i have any",
         "get me",
         "pull up",
+        "list",
+        "list out",
+        "display",
+        "give me",
     ]);
+    // Many at once are for the screen, and one can be for paper.
+    let many = |rest: &Said| {
+        rest.names_files()
+            && (rest.has_any(&["all", "every"])
+                || rest.low.last().is_some_and(|word| word.ends_with('s')))
+    };
+    let weak = weak.or_else(|| said.after_any(&["print out", "print"]).filter(many));
     let (rest, certain) = match (strong, weak) {
         (Some(rest), _) => (rest, true),
         (None, Some(rest)) => (rest, false),

@@ -963,6 +963,8 @@ impl Assistant {
                     what = run.text,
                     outcome = outcome
                 )
+                .trim_end()
+                .to_string()
             })
             .collect();
         if lines.is_empty() {

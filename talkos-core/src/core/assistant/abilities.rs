@@ -56,6 +56,8 @@ const ABILITIES: &[Ability] = &[
     can(APPS, "starts startup autostart itself automatically login", "what starts by itself"),
     can(MYSELF, "working busy doing now list plans", "what are you working on"),
     can(MYSELF, "gone away asleep did done alone while", "what did you do while I was gone"),
+    can(EVERYDAY, "shortcut shortcuts type press send when words number macro", "when I type 1234, open my music"),
+    can(EVERYDAY, "shortcuts list mine", "what are my shortcuts"),
     can(EVERYDAY, "play music song album movie film show episode watch listen", "play my music"),
     can(EVERYDAY, "joke jokes joking serious funny humor personality character", "no jokes"),
     can(EVERYDAY, "search web google internet look up online", "search the web for pancake recipes"),
@@ -98,6 +100,7 @@ const ABILITIES: &[Ability] = &[
     can(CHATS, "delete erase remove clear forget chat chats conversation history", "delete this chat"),
     can(CHATS, "copy clipboard paste answer command chat text", "copy that"),
     can(CHATS, "said talked remember told earlier chat chats last", "what did we say about the trip"),
+    can(CHATS, "search searching find meaning index vectors hnsw working works proof", "is search by meaning working"),
     can(CHATS, "import bring chats chatgpt claude old", "import my old chats"),
     can(CHATS, "remember know fact facts about me", "remember that the printer is upstairs"),
     can(CHATS, "forget facts know about me delete memory", "forget everything about me"),
@@ -304,7 +307,9 @@ mod tests {
     fn every_ability_is_real() {
         for ability in ABILITIES {
             assert!(
-                is_built_in(ability.say),
+                is_built_in(ability.say)
+                    || crate::core::assistant::shortcuts::understand(ability.say, &is_built_in)
+                        .is_some(),
                 "\"{}\" for \"{}\" means nothing",
                 ability.say,
                 ability.what()

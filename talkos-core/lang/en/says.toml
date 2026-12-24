@@ -355,6 +355,7 @@ i_couldnt_keep_that = "I couldn't keep that: {e}."
 will_be_hard_to_read_ctrl = " {what} will be hard to read. Ctrl and 0 bring the normal look back, whatever you see."
 
 [engine]
+where_it_ran = "In {folder}, where it ran before. {says}"
 paco = "Paco: {rest}"
 im_paco_say_what_you_want = "I'm Paco. Say what you want in plain words, and I'll do it. The Windows key opens me any time, and so does {key}. The time on top opens all settings. What should I call you?"
 hey = "Hey {name}. "
@@ -620,9 +621,6 @@ i_couldnt_drop_what_i_had = "I couldn't drop what I had from it: {e}."
 you = "You: {text}"
 we_havent_talked_about_anything_yet = "We haven't talked about anything yet."
 the_last_things_you_asked_newest = "The last things you asked, newest first."
-i_dont_find_anything_about_in = "I don't find anything about {topic} in our chats."
-this_is_what_i_have_about = "This is what I have about {topic}."
-sum_it_up = "Sum it up"
 is_another = "Is {name} another {whose}?"
 yes_another = "Yes, another"
 no_the_same = "No, the same"
@@ -827,6 +825,7 @@ thats_today = "That's today."
 one_day_its_tomorrow = "One day. It's tomorrow, {date}."
 that_was_days_ago_on = "That was {count} days ago, on {date}."
 days_its_on = "{count} days. It's on {date}."
+the_trash_is_empty = "The trash is empty."
 the_trash_is_empty_if_it = "The trash is empty. If it was deleted for good, only a backup has it."
 theres_one_thing_in_the_trash = "There's one thing in the trash. Put it back?"
 things_in_the_trash_newest_first = "{all} things in the trash, newest first. Which one do you want back?"
@@ -928,8 +927,74 @@ icons_on_the_desktop_are_off = "Icons on the desktop are off, and I couldn't tur
 i_cant_find_where_starts_from = "I can't find where {name} starts from."
 is_on_the_desktop = "{name} is on the desktop."
 on_the_desktop = "{name} on the desktop"
+home = "Home"
+the_trash = "The trash"
+is_there = "{name} is on the desktop, {place}."
+is_there_behind_me = "{name} is on the desktop, {place}, and my window is in front of it there."
+is_there_but_not_where = "{name} is on the desktop, but I couldn't choose where. That needs the newest TalkOS on the desktop, which starts when you log out and in again."
+drives_go_where_they_go = "{says} Where each one goes is up to the desktop, and you can drag them."
+move_me_left = "Move you to the left"
+move_me_right = "Move you to the right"
+a_window_there = "Open it there as a window"
+an_icon_there = "Put an icon there"
+the_window_is_there = "The window \"{name}\" is {place} now."
+at_the_top_left = "at the top left"
+at_the_top = "at the top"
+at_the_top_right = "at the top right"
+on_the_left = "on the left"
+on_the_right = "on the right"
+at_the_bottom_left = "at the bottom left"
+at_the_bottom = "at the bottom"
+at_the_bottom_right = "at the bottom right"
+in_the_middle = "in the middle"
 off_the_desktop_what_it_points = "Off the desktop. What it points at stays where it is."
 i_couldnt_take_that_off = "I couldn't take that off."
+
+[layouts]
+top = "Top layout"
+side = "Side layout"
+there_are_two = "There are two. The top layout has my window across the top and a short dock below it. The side layout has it along the left, as high as the screen, with the dock and the home icon on the right. You can swap them whenever you like."
+is_on = "{name} is on."
+the_layout = "the {name}"
+
+[bookmarks]
+none_yet = "There are no bookmarks in Files yet. Say \"bookmark my projects folder\" and it's in the side of Files."
+these = "These are in the side of Files:\n{list}"
+not_there_now = "(not there right now)"
+none_called = "I see no bookmark called {name}. Which one do you mean?"
+is_in = "{name} is in the side of Files now."
+is_there_already = "{name} is in the side of Files already."
+is_out = "{name} is out of the side of Files. The folder itself is still where it was."
+is_called = "The bookmark {was} is called {name} now."
+the_bookmark = "the bookmark {name}"
+couldnt_write = "I couldn't change the bookmarks: {e}"
+no_folder_called = "I can't find a folder called {name}. What is it called, or where is it?"
+no_share_here = "I see no shared folder. Share one in the settings of your virtual machine, and I connect it."
+shared_folder = "Shared folder"
+connect_it_first = "The shared folder isn't connected, which it needs again after every restart. Connect it now, and then bookmark it? It needs your password."
+connect_it = "Connect the shared folder? It needs your password."
+connect_it_always = "Connect the shared folder at every start"
+connect_it_always_question = "Connect the shared folder at every start? That adds one line to the list of what the computer connects when it starts, and it needs your password once."
+connects_at_every_start = "The shared folder connects at every start now."
+connects_already = "The shared folder connects at every start already."
+is_connected_already = "The shared folder is connected already."
+at_every_start = "Connect it at every start"
+
+[icon_sizes]
+the_apps = "The ones in Show Apps"
+the_dock = "The ones in the dock"
+the_desktop = "The ones on the desktop"
+
+[own_parts]
+the_line_is_at_the_bottom = "The line you type in is at the bottom now, with the newest right above it."
+the_line_is_at_the_top = "The line you type in is at the top now, with the newest right below it."
+is_at_the_bottom_already = "The line you type in is at the bottom already."
+is_at_the_top_already = "The line you type in is at the top already."
+the_whole_window_went = "{says} The line you type in is as wide as my window, so I moved all of it."
+the_window_top = "I meant the whole window"
+the_window_bottom = "I meant the whole window"
+only_the_line_top = "I meant the line I type in"
+only_the_line_bottom = "I meant the line I type in"
 
 [launch]
 needs_a_whole_screen_to_draw = "{program} needs a whole screen to draw on, so it's in a terminal window."
@@ -1069,6 +1134,7 @@ which_one_then_or_say_it = "Which one, then? Or say it in other words."
 what_did_you_mean_then_say = "What did you mean, then? Say it in other words, and I'll remember it."
 
 [menu]
+layout = "Layout"
 top = "Top"
 left = "Left"
 right = "Right"
@@ -1117,15 +1183,34 @@ on_top = "On top"
 at_the_bottom = "At the bottom"
 show_the_commands_behind_it = "Show the commands behind it"
 everything = "Everything"
-network_screen_users_and_the_rest = "Network, screen, users and the rest"
-more_settings = "More settings"
+network = "Network"
+connected = "{name}"
+by_cable = "Cable"
+mobile = "Mobile"
+not_connected = "Not connected"
+no_internet = "{name}, no internet"
+sign_in_first = "{name}, sign in first"
+sound = "Computer volume"
+sound_is_off = "Computer volume, off"
+mute = "Mute"
+unmute = "Unmute"
+notifications = "Notifications"
+power = "Power"
+power_and_battery = "Power, battery at {percent}%"
+power_and_charging = "Power, charging, {percent}%"
+lock = "Lock"
+sleep = "Sleep"
+log_out = "Log out"
+restart = "Restart"
+shut_down = "Shut down"
+what_do_you_know_about_me = "What do you know about me?"
+show_it = "Show it"
 your_terminal = "Your terminal"
 look = "Look"
 without_asking_first = "Without asking first"
 paco = "Paco"
-reading = "Reading"
+what_paco_knows = "What Paco knows"
 the_conversation = "The conversation"
-this_computer = "This computer"
 
 [my_data]
 until_you_delete_them_they_stay = "Until you delete them. They stay on this computer, and nothing is removed on its own. \"Delete this chat\" removes one, and \"delete all my chats\" removes them all."
@@ -1441,6 +1526,7 @@ show_the_current_folder = "Show the current folder"
 made = "Made {packed}."
 
 [relabel]
+must_say_something = "{name} has to say something, or nobody could find it again. It can say something else."
 says_what_really_happens_there_so = "\"{what}\" says what really happens there, so I leave those words as they are."
 is_part_of_an_answer_and = "\"{what}\" is part of an answer, and I can't change those words yet. I noted that you'd like to."
 it_says_that_already = "It says that already."
@@ -1978,6 +2064,11 @@ nothing_shows_while_you_type = " (nothing shows while you type)"
 some_of_it_needs_a_gnome = "Some of it needs a GNOME desktop to be running."
 
 [window]
+run = "run"
+copied = "copied"
+something_still_runs = "This is still running: {what}. A restart ends it."
+restart_anyway = "Restart anyway"
+let_it_finish = "Let it finish"
 paste = "Paste"
 copy_selected = "Copy"
 delete = "delete"
@@ -2020,7 +2111,8 @@ new_chat = "New chat"
 chats = "Chats"
 end_private_chat = "End private chat"
 private_chat = "Private chat"
-what_do_you_know_about_me = "What do you know about me?"
+os_settings = "OS Settings"
+how_the_keys_work = "Arrows move   Enter changes   Esc closes"
 you_can_also_just_say_it = "You can also just say it, like \"keep my last 2000 commands\"."
 
 [brain]
@@ -2040,6 +2132,9 @@ the_model_took_too_long_a = "The model took too long. A smaller one may suit thi
 the_model_had_a_problem = "The model had a problem: {error}."
 
 [preferences]
+the_app_icons_are_usual = "The icons in Show Apps have their usual size."
+more_apps_on_a_page = "The icons in Show Apps are smaller now, so more of them fit on a page."
+fewer_apps_on_a_page = "The icons in Show Apps are bigger now, so fewer of them fit on a page."
 turn_it_off = "Turn it off"
 turn_it_on = "Turn it on"
 is = "{name} is {words}."
@@ -2246,6 +2341,10 @@ called = ["greeting", "greet", "welcome", "you open", "i open you", "hello"]
 name = "The copy button"
 called = ["copy button", "copy link"]
 
+[in_the_window.run]
+name = "The run button"
+called = ["run button", "run link"]
+
 [in_the_window.chats]
 name = "The chats button"
 called = ["chats button"]
@@ -2286,16 +2385,54 @@ called = ["conversation heading"]
 name = "That label"
 called = ["newest label"]
 
-[in_the_window.this_computer]
-name = "That heading"
-called = ["computer heading"]
-
 [reply]
 no = "No"
 yes = "Yes"
 
+# Finding what was said before.
+[searching]
+nothing = "I don't find anything about {topic} in our chats."
+found = "This is what I have about {topic}, best first."
+nearest = "Nothing in our chats fits {topic} well. This comes nearest."
+sum_it_up = "Sum it up"
+by_meaning = "found by its meaning"
+by_words = "found by its words"
+by_both = "found by its words and its meaning"
+on = "Yes. I search by meaning, and I just tried it."
+on_and_waiting = "Yes. I search by meaning, and I just tried it. {waiting} of {all} texts are still waiting to be read for it."
+none_yet = "It's on, and nothing has been read for it yet. That happens when you're not busy. Until then I search by words."
+off = "No, right now I only search by words."
+off_no_model = "No, right now I only search by words. The small AI that reads for the meaning isn't set up."
+off_because = "What went wrong: {why}"
+facts = """
+Texts that can be found by meaning: {texts}
+Still waiting: {waiting}
+Read by: {model}, on this computer
+Tried just now: {tried} of these texts, each asked for the {nearest} closest to it. The quick index (HNSW) and comparing with every text one by one agree on {found} of {of}."""
+
+# Words of their own that stand for something else.
+[shortcuts]
+made = "Done. When you type \"{words}\", I'll do this: {does}."
+was = " It was: {before}."
+covers = " That covers up what \"{words}\" did until now. \"Undo\" brings that back."
+what_should_it_do = "What should happen when you type \"{words}\"?"
+yours = "Your shortcuts: {all}"
+these = "{count} shortcuts. Type the words and it happens."
+line = "{words}: {does}"
+setup = "it's time for {name}: opens {what}"
+none = "You have no shortcuts yet. Make one like this: \"when I type 1234, open my music\"."
+none_like_that = "There's no shortcut called \"{name}\"."
+gone = "Gone: {names}."
+remove = "Remove {words}"
+try_it = "Try it"
+the_shortcuts = "that shortcut"
+when_you_type = "when you type \"{words}\""
+
 [can]
 # Each skill, named by an example of asking for it. Follows "You can".
+when_i_type_1234_open_my_music = "make shortcuts: words of yours that stand for anything else you can ask"
+what_are_my_shortcuts = "list your shortcuts"
+is_search_by_meaning_working = "say how the search by meaning is doing, tried at that moment"
 whats_the_weather_in_denver = "tell the weather"
 what_is_18_of_240 = "do sums and convert units"
 what_time_is_it_in_tokyo = "tell the time and date, also in other cities"
@@ -2470,6 +2607,7 @@ ill_come_back = "I'll keep it on my list: {what}"
 
 # What opens by itself when someone signs in.
 [at_sign_in]
+opened = "{what} opened when you signed in"
 when_you_sign_in = "when you sign in"
 on_days = ", {days}"
 between = ", between {from} and {until}"

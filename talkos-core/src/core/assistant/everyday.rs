@@ -1949,7 +1949,7 @@ impl Assistant {
                     .choice(t!("everyday.what_was_sent"), "what was sent")
                     .choice(t!("everyday.local_only"), "local only"),
             },
-            Everyday::WhatIsInTheTrash => self.show_trash(),
+            Everyday::WhatIsInTheTrash => self.show_trash(true),
             Everyday::FromTheTrash(name) => self.put_back_from_trash(&name),
             Everyday::NewEnding { from, to, folder } => {
                 self.new_ending(session, &from, &to, folder.as_deref(), progress)
@@ -2111,13 +2111,17 @@ impl Assistant {
         let Some(picture) = picture else {
             return Reply::missed(t!("everyday.i_cant_find_a_picture_called", name = name));
         };
+        self.use_picture(&picture)
+    }
+
+    pub(super) fn use_picture(&mut self, picture: &Path) -> Reply {
         let address: Vec<String> = picture
             .to_string_lossy()
             .split('/')
             .map(for_an_address)
             .collect();
         let address = format!("'file://{}'", address.join("/"));
-        let shown = paths::friendly(&picture);
+        let shown = paths::friendly(picture);
         self.background(
             &t!("everyday.is_your_background_now", shown = shown),
             t!("everyday.the_desktop_didnt_take_that_picture"),
@@ -2385,10 +2389,14 @@ impl Assistant {
         })
     }
 
-    fn show_trash(&mut self) -> Reply {
+    /// Only who lost something hears where else it can be.
+    pub(super) fn show_trash(&mut self, lost: bool) -> Reply {
         let all = thrown_away(&self.parts.home);
         if all.is_empty() {
-            return Reply::say(t!("everyday.the_trash_is_empty_if_it"));
+            return Reply::say(match lost {
+                true => t!("everyday.the_trash_is_empty_if_it"),
+                false => t!("everyday.the_trash_is_empty"),
+            });
         }
         let name = |t: &Thrown| {
             t.was

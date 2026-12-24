@@ -9,6 +9,7 @@
 //! variables, loops, pipes, and the programs that are on this computer or
 //! could be. Where only the words speak for a command, it is talk.
 
+use super::said_at::Said;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -88,6 +89,20 @@ pub(super) fn read_here(text: &str, apps: &[App]) -> Read {
             },
         },
     )
+}
+
+/// Which of these are commands. The programs are looked up once for all.
+pub(super) fn mark(talk: &mut [Said], apps: &[App]) {
+    let programs = diagnose::programs();
+    let words = Words {
+        programs: &programs,
+        is_a_word: &slips::in_their_language,
+        is_to_be_had: &|_| false,
+        is_said_in_talk: &|name| apps.iter().any(|app| app.program == name),
+    };
+    for said in talk {
+        said.bash = matches!(read(&said.asked, &words), Read::Bash { .. });
+    }
 }
 
 pub(super) fn read(text: &str, words: &Words) -> Read {
