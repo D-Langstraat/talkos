@@ -70,7 +70,8 @@ impl Drop for Notes {
 
 /// Its own place among the user's programs, as the desktop gives each app. So
 /// it neither goes when TalkOS restarts nor stays behind after a log out.
-fn in_its_own_scope(id: &str) -> String {
+/// `as_it_is` keeps a `${name}` in the command for Bash to read.
+fn in_its_own_scope(id: &str, as_it_is: &str) -> String {
     let id: String = id
         .chars()
         .map(|c| match c.is_ascii_alphanumeric() || "._".contains(c) {
@@ -78,7 +79,7 @@ fn in_its_own_scope(id: &str) -> String {
             false => '_',
         })
         .collect();
-    format!("systemd-run --user --scope --quiet --collect --slice=app.slice --unit=app-talkos-{id}-$$.scope --")
+    format!("systemd-run --user --scope --quiet --collect{as_it_is} --slice=app.slice --unit=app-talkos-{id}-$$.scope --")
 }
 
 /// Start a program, and note how it ends and what it said by then.
@@ -251,18 +252,24 @@ impl Assistant {
 
     /// The words that give a program a place of its own, where that works.
     fn scope(&mut self, id: &str) -> String {
+        const AS_IT_IS: &str = " --expand-environment=no";
         let works = *self.scopes.get_or_insert_with(|| {
-            let probe = "systemd-run --user --scope --quiet --collect true 2>/dev/null";
-            self.parts
-                .runner
-                .run(probe, &self.parts.home, Duration::from_secs(3))
-                .success()
+            // Before systemd 254 there is no such option, and no need for it.
+            let start = "systemd-run --user --scope --quiet --collect";
+            let probe = format!(
+                "{start}{AS_IT_IS} echo as it is 2>/dev/null || {start} true 2>/dev/null"
+            );
+            let outcome =
+                self.parts
+                    .runner
+                    .run(&probe, &self.parts.home, Duration::from_secs(3));
+            let option = match outcome.stdout.contains("as it is") {
+                true => AS_IT_IS,
+                false => "",
+            };
+            outcome.success().then_some(option)
         });
-        if works {
-            in_its_own_scope(id)
-        } else {
-            String::new()
-        }
+        works.map_or(String::new(), |option| in_its_own_scope(id, option))
     }
 
     /// The open windows, or `None` where the desktop doesn't tell.

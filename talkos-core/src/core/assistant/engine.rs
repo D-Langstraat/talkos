@@ -381,7 +381,7 @@ pub struct Assistant {
     /// What became of a command that was stopped.
     pub(super) cut_off: Option<String>,
     /// Whether a program can have a place of its own, once that was tried.
-    pub(super) scopes: Option<bool>,
+    pub(super) scopes: Option<Option<&'static str>>,
     /// How long a window may take to come.
     pub patience: std::time::Duration,
     /// Chats for which the model here had no name.
