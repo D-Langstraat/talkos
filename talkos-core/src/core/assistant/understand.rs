@@ -1701,10 +1701,12 @@ fn file_changes(said: &Said) -> Option<Intent> {
             },
         };
         return change(FileChange::MakeFolder {
-            name: name
-                .after_any(&["called", "named"])
-                .unwrap_or(name)
-                .file_name()?,
+            name: super::names::only_the_name(
+                &name
+                    .after_any(&["called", "named"])
+                    .unwrap_or(name)
+                    .file_name()?,
+            ),
             folder,
         });
     }

@@ -30,6 +30,9 @@ use crate::core::desktop::apps::{self, Found};
 use crate::core::files::find::{self, Query};
 use crate::core::paths;
 
+/// From this many words on, a sentence says more than one of its words.
+pub(super) const LONG: usize = 9;
+
 pub(super) const SHOW_WAYS: &str = "show how i say things";
 const FORGET_WAYS: &str = "forget how i say things";
 
@@ -405,14 +408,31 @@ impl Assistant {
     /// A rule caught one word of a longer sentence: "turn it down, it's loud"
     /// has a "loud" in it. All the words together know better.
     pub(super) fn second_opinion(&self, text: &str, first: &Intent) -> Option<String> {
+        let words = text.split_whitespace().count();
         let simple = matches!(first, Intent::System(_) | Intent::Change(_));
-        if self.sensing || !simple || text.split_whitespace().count() < 5 {
+        if self.sensing || !simple || words < 5 {
             return None;
         }
-        let sense = sense::of(text, &|_| Vec::new(), &|_| false).filter(|s| s.sure)?;
+        let sense = self.sense_of(text).filter(|s| s.sure)?;
         let other = exactly(&sense.request)?;
-        (other != *first && matches!(other, Intent::System(_) | Intent::Change(_)))
-            .then_some(sense.request)
+        let as_simple = matches!(other, Intent::System(_) | Intent::Change(_));
+        (other != *first && (as_simple || words >= LONG)).then_some(sense.request)
+    }
+
+    /// Whether the words of a long sentence say the same as what a rule made
+    /// of it. A short one says little else.
+    pub(super) fn agrees(&self, text: &str, first: &Intent) -> bool {
+        text.split_whitespace().count() < LONG
+            || self
+                .sense_of(text)
+                .and_then(|sense| exactly(&sense.request))
+                .is_some_and(|other| other == *first)
+    }
+
+    fn sense_of(&self, text: &str) -> Option<sense::Sense> {
+        let home = self.parts.home.clone();
+        let own = |said: &str| matches::own_things((self.parts.apps)(), &home, said);
+        sense::of(text, &own, &everyday::is_a_place)
     }
 
     /// Not the wording but the words: what they stand for is enough for many
@@ -426,9 +446,7 @@ impl Assistant {
         if self.sensing {
             return None;
         }
-        let home = self.parts.home.clone();
-        let own = |said: &str| matches::own_things((self.parts.apps)(), &home, said);
-        let sense = sense::of(text, &own, &everyday::is_a_place)?;
+        let sense = self.sense_of(text)?;
         if sense.request.eq_ignore_ascii_case(text.trim()) {
             return None;
         }
@@ -584,6 +602,16 @@ impl Assistant {
 
     fn app_called(&self, name: &str) -> Found {
         apps::find(&(self.parts.apps)(), name)
+    }
+
+    /// The only file or folder with exactly this name.
+    pub(super) fn one_called(&self, name: &str) -> Option<std::path::PathBuf> {
+        let mut hits = self
+            .hits_for(name)
+            .into_iter()
+            .filter(|hit| hit.is_called(name));
+        let one = hits.next()?;
+        hits.next().is_none().then_some(one.path)
     }
 
     fn hits_for(&self, name: &str) -> Vec<find::Hit> {

@@ -9,6 +9,47 @@ use crate::core::desktop::detached;
 use crate::core::exec::plan::quote;
 use crate::core::text::is_typo_of;
 
+/// "Repairs for me so I can sort my bills" is called Repairs. People go on
+/// talking after a name, and a name ends where that starts.
+pub(super) fn only_the_name(said: &str) -> String {
+    const ENDS: &[&str] = &[
+        "so", "because", "since", "cause", "cos", "please", "yeah", "um", "uh", "okay", "ok",
+        "thanks", "which", "where", "whenever", "as",
+    ];
+    const GOES_ON: &[&str] = &[
+        "then", "open", "put", "save", "show", "make", "also", "move", "i", "it", "tell", "let",
+        "please", "place", "add",
+    ];
+    let quoted = said.trim_start().starts_with(['"', '\u{201c}']);
+    let words: Vec<&str> = said.split_whitespace().collect();
+    let plain = |i: usize| -> String {
+        let word: Option<&&str> = words.get(i);
+        word.map_or(String::new(), |w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+    };
+    let end = (0..words.len()).find_map(|i| {
+        let (word, next) = (plain(i), plain(i + 1));
+        let stops = i > 0
+            && (ENDS.contains(&word.as_str())
+                || word == "for" && ["me", "us", "it"].contains(&next.as_str())
+                || word == "you" && next == "know"
+                || word == "and" && GOES_ON.contains(&next.as_str()));
+        if stops {
+            return Some(i);
+        }
+        words[i].ends_with([',', ';']).then_some(i + 1)
+    });
+    match end.filter(|_| !quoted) {
+        Some(end) => words[..end]
+            .join(" ")
+            .trim_end_matches([',', ';'])
+            .to_string(),
+        None => said.trim().to_string(),
+    }
+}
+
 /// What people call the usual folders.
 const FOLDERS: &[(&str, &str)] = &[
     ("home", "home"),

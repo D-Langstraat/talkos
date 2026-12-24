@@ -18,6 +18,7 @@ const SEEN: &[(&str, &str)] = &[
     ("malik", include_str!("malik.tsv")),
     ("ingrid", include_str!("ingrid.tsv")),
     ("hanna", include_str!("hanna.tsv")),
+    ("luis", include_str!("luis.tsv")),
 ];
 
 const UNSEEN: &[(&str, &str)] = &[
@@ -371,4 +372,101 @@ fn strangers_on_their_first_day() {
         all.wrong += score.wrong;
     }
     println!("People never looked at: {all}");
+}
+
+/// For the count with a real model: the address of an Ollama with
+/// qwen3.5:4b in REAL_MODEL.
+pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmError> {
+    let messages: Vec<_> = request
+        .messages
+        .unwrap_or_default()
+        .iter()
+        .map(|m| serde_json::json!({ "role": m.role, "content": m.content }))
+        .collect();
+    let mut body = serde_json::json!({
+        "model": "qwen3.5:4b", "stream": false, "think": false, "messages": messages,
+        "options": {
+            "temperature": request.temperature.unwrap_or(0.0),
+            "num_ctx": 6000,
+            "num_predict": request.max_tokens.unwrap_or(200).min(300),
+        },
+    });
+    if let Some(schema) = request.response_schema {
+        body["format"] = schema;
+    }
+    let answer: serde_json::Value = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .build()
+        .and_then(|http| http.post(format!("{place}/api/chat")).json(&body).send())
+        .and_then(|answer| answer.json())
+        .map_err(|e| LlmError::Transport(e.to_string()))?;
+    let text = answer["message"]["content"].as_str().unwrap_or_default();
+    Ok(response(text.to_string(), "qwen3.5:4b"))
+}
+
+/// What the words alone didn't do, once more with a model. Slow, so it takes
+/// every third of those. REAL_MODEL=http://127.0.0.1:11434 cargo test
+/// --test assistant with_a_model -- --ignored --nocapture
+#[test]
+#[ignore = "needs a running Ollama and half an hour"]
+fn strangers_with_a_model() {
+    let place = std::env::var("REAL_MODEL").expect("REAL_MODEL");
+    let (mut all, mut tried, mut waited) = (Score::default(), Score::default(), 0.0);
+    let only = std::env::var("ONLY").unwrap_or_default();
+    let people = SEEN
+        .iter()
+        .map(|p| (p, true))
+        .chain(UNSEEN.iter().map(|p| (p, false)));
+    for ((name, about), seen) in people.filter(|((name, _), _)| only.split(',').any(|o| o == *name))
+    {
+        let person = person(about);
+        for (i, (wish, ways)) in person.wishes.iter().enumerate() {
+            std::env::remove_var("REAL_MODEL");
+            let (before, meant) = try_out(&person, None, wish, wish);
+            for (j, said) in ways.iter().enumerate() {
+                std::env::remove_var("REAL_MODEL");
+                let (_, came) = try_out(&person, None, wish, said);
+                if came.is(&meant, &before) {
+                    all.right += 1;
+                    continue;
+                }
+                all.honest += 1;
+                if (i + j) % 3 != 0 {
+                    continue;
+                }
+                std::env::set_var("REAL_MODEL", &place);
+                let start = std::time::Instant::now();
+                let (_, came) = try_out(&person, None, wish, said);
+                waited += start.elapsed().as_secs_f32();
+                let verdict = if came.is(&meant, &before) {
+                    tried.right += 1;
+                    "right"
+                } else if came
+                    .offers
+                    .iter()
+                    .any(|say| means_the_same(&person, wish, say, &meant))
+                {
+                    tried.offered += 1;
+                    "offer"
+                } else if came.did_something(&before) && !came.asks {
+                    tried.wrong += 1;
+                    "WRONG"
+                } else {
+                    tried.honest += 1;
+                    "miss"
+                };
+                if seen {
+                    let text: String = came.text.chars().take(120).collect();
+                    println!(
+                        "{verdict} [{wish}] {said}  =>  {text} | {}",
+                        came.ran.join("; ")
+                    );
+                }
+            }
+        }
+        println!(
+            "{name}: without {all}\n  with a model, of a third of the rest: {tried}, {:.0} s each",
+            waited / tried.of().max(1) as f32
+        );
+    }
 }

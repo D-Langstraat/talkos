@@ -67,6 +67,10 @@ enum Mark {
     Size(Way),
     /// "Too", "so", "hurts": what follows, or came before, should end.
     Complaint,
+    /// In the way: a complaint about whatever is named, and about messages
+    /// when nothing is.
+    Bothers,
+    Away,
     /// "Make", "want": what follows is wished for.
     Wish,
     Not,
@@ -125,40 +129,43 @@ const WORDS: &[(Mark, &str)] = &[
     (A(Screen), "screen|display|monitor|brightness|backlight|glare"),
     (Is(Screen, More), "bright|blinding|dazzling|glaring|shining|shines|shine|glowing"),
     (Is(Screen, Less), "dim|dims|dimmed"),
-    (A(Letters), "text|texts|letter|letters|font|fonts|writing|lettering|characters|print"),
+    (A(Letters), "text|texts|words|letter|letters|font|fonts|writing|lettering|characters|print"),
     (Size(More), "big|large|huge|giant"),
     (Size(Less), "small|tiny|little|mini|minuscule"),
     (A(Look), "windows|window|everything|theme|mode|colors|colours|color|colour|look|scheme|style|background|backgrounds|appearance|interface"),
     (Go(Dark), "dark|black"),
     (Go(Light), "light|white|day mode"),
     (A(Warmth), "night light|nightlight|blue light|warm|warmer|orange|amber|yellowish|reddish|sunset|candlelight|night shift|evening colors|evening colours"),
+    (A(Bluetooth), "wireless headphones|wireless headset|wireless devices|wireless device|wireless mouse|wireless keyboard|wireless speaker|wireless speakers"),
     (A(Wifi), "wifi|wi fi|wireless|wlan|internet|online|wireless network"),
     (A(Bluetooth), "bluetooth|headphones|headphone|headset|earphones|earbuds|earbud|buds|airpods"),
-    (A(Messages), "notification|notifications|message|messages|msg|msgs|alerts|popup|popups|pop up|pop ups|pop|popping|banner|banners|disturb|disturbed|disturbance|disturbances|disturbing|interrupt|interrupted|interruptions|interruption|bother|bothered|pings|dings"),
+    (A(Messages), "notification|notifications|message|messages|msg|msgs|alerts|popup|popups|pop up|pop ups|pop|popping|banner|banners|disturb|disturbed|disturbance|disturbances|disturbing|interrupt|interrupted|interruptions|interruption|pings|dings"),
     (A(Clock), "clock"),
     (A(Dock), "dock|taskbar|task bar|launcher|app bar|icon bar|icons|program icons|row of icons|bar with the icons"),
     (A(TopBar), "top bar|menu bar|top panel"),
     (A(Trash), "trash|bin|recycle bin|wastebasket|waste basket|garbage|rubbish|trash can|trashcan|wastebin"),
     (A(Trash), "thrown away|threw away|threw out|thrown out|deleted things|deleted files|deleted stuff"),
-    (A(Downloads), "downloads|download folder|downloads folder"),
+    (A(Downloads), "downloads|download folder|downloads folder|downloaded things|downloaded files|downloaded stuff|downloaded"),
     (A(Disk), "disk|disc|drive|hard drive|hard disk|storage|space|room|memory card"),
-    (A(Computer), "computer|machine|laptop|pc|system|desktop computer|os|notebook"),
+    (A(Computer), "computer|machine|laptop|pc|system|desktop computer|os|notebook|yourself"),
     (A(Programs), "programs|program|apps|applications|software|packages"),
     (A(Weather), "weather|forecast"),
     (A(Folder), "folder|directory"),
     (A(List), "list|shopping list|grocery list|groceries list|shopping"),
-    (Go(Off), "off|disable|kill|deactivate|stop|end|mute|silence|silent|hide|hidden|vanish|disappear|disappears|gone|get rid of|drop|without|quit|cut|cease|switch off|turn off|shut off|shut up|disconnect|remove|suppress"),
+    (Go(Off), "off|disable|kill|deactivate|stop|end|mute|silence|silent|hide|hidden|vanish|disappear|disappears|gone|get rid of|drop|quit|cut|cease|switch off|turn off|shut off|shut up|disconnect|remove|suppress"),
     (Go(On), "on|enable|activate|switch on|turn on|unmute|show|start|connect|back on|bring back|reconnect|allow|visible"),
     (Go(Bottom), "bottom|below|underneath|lower edge|lower side|bottom edge|lower end"),
     (Go(Top), "top|upper edge|upper side|top edge"),
     (Go(Way::Left), "left|left side|left edge"),
     (Go(Right), "right side|right edge|right hand side"),
     (Complaint, "too|so|way too|much too|hurt|hurts|hurting|burn|burning|burns|hate|annoying|annoys|awful|unbearable|cannot stand|sick of|tired of"),
+    (Bothers, "bother|bothers|bothering|bothered|disturbs|distracts|distracting|distracted"),
+    (Away, "away|leave|leaving|step out|step away|stepping away|until i am back|until i return|come back|coming back|be right back|am gone|absence|afk"),
     (Wish, "make|want|wants|need|set|switch|turn|get|have|give|put|like|should|let|change|be|go|convert|reset|move|align|keep"),
-    (Not, "not|no|never|nothing|none|cannot|do not"),
+    (Not, "not|no|never|nothing|none|cannot|do not|without"),
     (Others, "nobody|no one|noone|anyone|anybody|others|other people|somebody|someone|strangers|people|anyone else|nobody else|no one else"),
     (Use, "use|uses|using|touch|touches|access|get in|see my|look at my|snoop|snooping|mess with|open my"),
-    (Open, "open|load|launch|run|grab|view|see|look at|look into|look in|read|edit|bring up|pull up|fire up|get me|take me to|go to|work on|check out|access|enter|visit|browse|display|continue"),
+    (Open, "open|load|launch|run|grab|view|see|look at|look into|look in|read|edit|bring up|pull up|fire up|get me|take me to|go to|work on|check out|access|enter|visit|browse|display|continue|navigate|navigate to"),
     (Find, "where|find|locate|search|search for|look for|looking for|lost|track down|whereabouts|cannot find|hunt|seek|went to|go missing|misplaced|dig up"),
     (Delete, "can go|may go|should go|is over|not needed|no longer needed|do not need|does not need|no use|is no good|useless|delete|erase|discard|bin|toss|throw away|throw out|trash|get rid of|scrap|dump|ditch|remove|destroy"),
     (Make, "create|new|make|build|set up|start"),
@@ -172,7 +179,7 @@ const WORDS: &[(Mark, &str)] = &[
     (Shut, "shut down|shutdown|power down|power off|switch off|turn off|turn itself off|shut off|goes off|go off"),
     (Finished, "done for today|finished for today|done for the day|finished for the day|end of the day|call it a day|calling it a day|done for tonight|done working|finished working|end the day|end day"),
     (Undo, "undo|revert|rewind|roll back|reverse|take that back|take it back|undid|change it back|put it back|go back|step back|restore"),
-    (Before, "as it was|how it was|like it was|like before|as before|the way it was|was before|before that|last change|last thing|last move|last action|last step|previous state|that was wrong|was a mistake"),
+    (Before, "as it was|how it was|like it was|like before|as before|the way it was|was before|were before|things were|they were|used to be|before that|last change|last thing|last move|last action|last step|previous state|that was wrong|was a mistake"),
     (Picture, "picture|photo|image|snapshot|snap|shot|photograph|pic"),
     (Catch, "capture|screenshot|screen shot|screen grab|screengrab|print screen|printscreen|screencap|snip"),
     (Newest, "newest|latest|up to date|current|new versions|newer|most recent"),
@@ -186,8 +193,8 @@ const WORDS: &[(Mark, &str)] = &[
     (Signal, "timer|alarm|remind|reminder|tell me|ring|signal|beep|let me know|warn|warn me|call me|wake|wake me|alert|alert me|buzz|ping me|notify|notify me|give me a shout|countdown|count down"),
     (Which, "what|which|what is|what is in|how much|how is|how are|whether|is it|is there"),
     (Kind, "file|files|document|documents|doc|table|sheet|spreadsheet|recipe|game|games|photos|pictures|photo|picture|pic|pics|video|movie|called|named|saved|tool|version|copy"),
-    (Lasting, "default|automatically|automatic|every|whenever|startup|start up|login|log in|always|usually|schedule|at night|at noon|tomorrow"),
-    (Filler, "a|an|the|my|your|me|i|you|it|its|that|this|these|those|is|are|am|was|and|or|but|of|to|in|for|with|at|from|as|by|can|could|would|will|please|just|now|here|there|then|some|all|bit|a bit|little bit|a little|paco|hey|hi|hello|thanks|thank|kindly|right|right now|again|also|very|really|quite|time|do|does|did|if|because|since|when|while|we|our|us|them|they|he|she|him|her|his|so that|up on|good|dear|sir|friend|maybe|perhaps|today|tonight|way|thing|things|stuff|one|any|em|got|gotta|gonna|going|been|has|had|were|able|possible|help|show me|yes|well then|well|oh|okay so|um|uh|you know|i mean|kind of|sort of|only|even|still|already|longer|anymore|any more|completely|entire|entirely|whole|instead|mine|ones|them all|eyes|eye|moment|minute|while i|out|into|over|across|along|around|about|quickly|quick|fast|asap|everywhere|say"),
+    (Lasting, "default|automatically|automatic|every|startup|start up|login|log in|always|usually|schedule|at night|at noon|tomorrow"),
+    (Filler, "at all|once more|one more time|a|an|the|my|your|me|i|you|it|its|that|this|these|those|is|are|am|was|and|or|but|of|to|in|for|with|at|from|as|by|can|could|would|will|please|just|now|here|there|then|some|all|bit|a bit|little bit|a little|paco|hey|hi|hello|thanks|thank|kindly|right|right now|again|also|very|really|quite|time|do|does|did|if|because|since|when|while|we|our|us|them|they|he|she|him|her|his|so that|up on|good|dear|sir|friend|maybe|perhaps|today|tonight|way|thing|things|stuff|one|any|em|got|gotta|gonna|going|been|has|had|were|able|possible|help|show me|yes|well then|well|oh|okay so|um|uh|you know|i mean|kind of|sort of|only|even|still|already|longer|anymore|any more|completely|entire|entirely|whole|instead|mine|ones|them all|eyes|eye|moment|minute|while i|out|into|over|across|along|around|about|quickly|quick|fast|asap|everywhere|say"),
 ];
 
 /// Better than any thing alone: the comparing form says what is wished for.
@@ -238,7 +245,20 @@ struct Said {
     breaks: Vec<usize>,
 }
 
-const LONGEST: usize = 40;
+const LONGEST: usize = 45;
+
+/// What stands before the name of something: "the program Maps".
+const NAMING: &[&str] = &[
+    "called",
+    "named",
+    "program",
+    "app",
+    "application",
+    "folder",
+    "file",
+    "document",
+    "game",
+];
 
 /// The likeliest request behind these words.
 pub(super) fn of(
@@ -253,8 +273,14 @@ pub(super) fn of(
     if said.is_no_wish() {
         return None;
     }
+    // "The folder named Letters" says that it is a name.
+    if NAMING.iter().any(|w| said.word(w)) {
+        if let Some(sense) = said.with_a_name(own, true) {
+            return Some(sense);
+        }
+    }
     said.known(cities)
-        .or_else(|| said.with_a_name(own))
+        .or_else(|| said.with_a_name(own, false))
         .or_else(|| said.a_site())
         .or_else(|| said.new_folder())
         .or_else(|| said.for_the_list())
@@ -370,8 +396,14 @@ impl Said {
                 && low.get(at + 1).is_some_and(|next| {
                     ["this", "that", "the", "my", "your", "a"].contains(&next.as_str())
                 });
+            // "Too bright" complains. "So it doesn't" goes on.
+            let next = low.get(at + 1).map(|w| meanings(w)).unwrap_or_default();
+            let leads = ["so", "too"].contains(&low[at].as_str())
+                && !next
+                    .iter()
+                    .any(|m| matches!(m, Is(..) | Size(_) | Go(Dark | Light) | Fills));
             match known {
-                Some((1, _)) if place => {
+                Some((1, _)) if place || leads => {
                     marks.push((Filler, at, at + 1));
                     at += 1;
                 }
@@ -506,6 +538,13 @@ impl Said {
     fn wishes(&self) -> Vec<(Option<Thing>, Way)> {
         let (mut wished, mut implied) = (Vec::new(), Vec::new());
         let mut from = 0;
+        let mut told: Vec<Thing> = Vec::new();
+        for (mark, _, _) in &self.marks {
+            if let Some(thing) = thing_of(mark).filter(|t| !general(*t) && !told.contains(t)) {
+                told.push(thing);
+            }
+        }
+        let only = (told.len() == 1).then(|| told[0]);
         for to in &self.breaks {
             let part: Vec<Mark> = self
                 .marks
@@ -515,11 +554,11 @@ impl Said {
                 .collect();
             let words = &self.low[from..*to];
             from = *to;
-            let thing = part.iter().find_map(|m| match m {
-                A(thing) => Some(*thing),
-                _ => None,
-            });
-            let complains = part.contains(&Complaint);
+            let named: Vec<Thing> = part.iter().filter_map(thing_of).collect();
+            // "The computer should stop using it": of the two, the wireless.
+            let telling = named.iter().copied().find(|thing| !general(*thing));
+            let thing = telling.or(only).or(named.first().copied());
+            let complains = part.contains(&Complaint) || part.contains(&Bothers);
             let wants = part.contains(&Wish) || part.contains(&Make) || part.contains(&Open);
             let states = !wants
                 && words
@@ -546,9 +585,23 @@ impl Said {
                     && words.iter().any(|w| compared(w).is_some());
                 let flipped = (complains || states || beside) && !compared;
                 let (of, way) = match mark {
+                    // "Show me a sound" turns nothing on. A clock can be shown.
+                    Go(On)
+                        if words.contains(&"show".to_string())
+                            && thing.is_some_and(|t| ![Clock, Dock, TopBar].contains(&t))
+                            && !["on", "back", "enable", "unmute"]
+                                .iter()
+                                .any(|w| words.contains(&w.to_string())) =>
+                    {
+                        continue
+                    }
                     Go(way) => (thing, *way),
                     Is(of, way) => (Some(*of), *way),
                     Size(way) => (thing, *way),
+                    // Not needed is off, for what can be switched.
+                    Delete if thing.is_some_and(can_be_off) && !part.contains(&Go(Off)) => {
+                        (thing, Off)
+                    }
                     _ => continue,
                 };
                 let is_quality = matches!(mark, Is(..) | Size(_)) || matches!(way, Dark | Light);
@@ -559,6 +612,9 @@ impl Said {
                 };
                 // "No white", "not so loud", but not in "no, louder".
                 let negated = not && part[..i].iter().rev().take(3).any(|m| *m == Not);
+                // "So it does not connect."
+                let not_on = way == On && part[..i].iter().rev().take(2).any(|m| *m == Not);
+                let way = if not_on { Off } else { way };
                 let against = is_quality && (negated || taken_away(i) || less_of(&part, i));
                 let way = if against && !flipped {
                     opposite(way)
@@ -575,7 +631,15 @@ impl Said {
                 }
             }
             // "No sound", "nothing should pop up".
-            if let Some(thing) = thing.filter(|_| not) {
+            // Near it: "no sound", "no messages". Not "the wireless, without me".
+            let near = |thing: Thing| {
+                let at = |mark: Mark| part.iter().position(|m| *m == mark);
+                match (at(Not), at(A(thing))) {
+                    (Some(not), Some(thing)) => not.abs_diff(thing) <= 4,
+                    (_, named) => named.is_none(),
+                }
+            };
+            if let Some(thing) = thing.filter(|thing| not && near(*thing)) {
                 let nothing_else = !part
                     .iter()
                     .any(|m| matches!(m, Is(..) | Size(_) | Go(Dark | Light | More | Less)));
@@ -591,6 +655,10 @@ impl Said {
 
     fn known(&self, cities: &dyn Fn(&str) -> bool) -> Option<Sense> {
         let has = |thing| self.has(A(thing));
+        let switched = self
+            .marks
+            .iter()
+            .any(|(m, _, _)| thing_of(m).is_some_and(can_be_off));
         if let Some(city) = self.city(cities) {
             return self.harmless(format!("what time is it in {city}"));
         }
@@ -606,8 +674,10 @@ impl Said {
         if self.has(LogOut) {
             return self.sense("log out");
         }
-        if self.has(Undo) && (self.has(Before) || self.low.len() <= 4 || self.mostly_known() > 0.7)
-            || self.has(Before) && !has(Trash)
+        if !switched
+            && (self.has(Undo)
+                && (self.has(Before) || self.low.len() <= 4 || self.mostly_known() > 0.7)
+                || self.has(Before) && !has(Trash))
         {
             return self.sense("undo that");
         }
@@ -623,7 +693,7 @@ impl Said {
         if has(Downloads) && self.has(Tidy) {
             return self.sense("tidy up my downloads");
         }
-        if has(Trash) && !self.has(Not) {
+        if has(Trash) && !self.has(Not) && !self.has(Lasting) {
             let empties = ["empty", "clear", "clean"].iter().any(|w| self.word(w));
             let looks =
                 self.has(Open) || self.has(Go(On)) || self.has(Which) || self.low.len() <= 3;
@@ -634,13 +704,13 @@ impl Said {
                 return self.harmless("what is in the trash");
             }
         }
-        if (has(Disk) || has(Computer)) && self.has(Fills) {
+        if (has(Disk) || has(Computer)) && self.has(Fills) && !switched {
             return self.harmless("what's taking up space?");
         }
-        if has(Computer) && self.has(Well) {
+        if has(Computer) && self.has(Well) && !switched {
             return self.harmless("how is my computer doing");
         }
-        let machine = has(Computer) || has(Screen) || self.low.len() <= 4;
+        let machine = has(Computer) || has(Screen) || self.has(Away) || self.low.len() <= 4;
         if self.has(Lock) && machine
             || self.has(Others) && (self.has(Use) || self.has(Lock)) && !has(Wifi)
         {
@@ -651,17 +721,27 @@ impl Said {
                 .marks
                 .iter()
                 .any(|(m, _, _)| matches!(m, A(t) if *t != Computer));
-        if has(Computer) || of_the_machine {
+        if (has(Computer) || of_the_machine) && !switched {
             let small = [
                 (Restart, "restart the computer"),
-                (Sleep, "put the computer to sleep"),
                 (Shut, "shut down the computer"),
+                (Sleep, "put the computer to sleep"),
             ];
             if let Some((_, request)) = small.iter().find(|(mark, _)| self.has(*mark)) {
                 return self.sense(*request);
             }
         }
-        if has(Computer) && self.has(Go(Off)) && !has(Sound) && !has(Wifi) && !has(Bluetooth) {
+        let off = ["turn", "switch", "shut", "power", "goes", "go"]
+            .iter()
+            .any(|w| self.word(w))
+            && (self.word("off") || self.word("down"));
+        if has(Computer)
+            && off
+            && self.unplaced(&[]) <= 2
+            && !has(Sound)
+            && !has(Wifi)
+            && !has(Bluetooth)
+        {
             return self.harmless("shut down the computer");
         }
         self.by_wish()
@@ -705,7 +785,8 @@ impl Said {
         }
         if has(Bluetooth) {
             // Pairing takes more than having it on.
-            if ["pair", "pairing", "link"].iter().any(|w| self.word(w)) {
+            let first = self.low.iter().find(|w| !is_filler(w));
+            if first.is_some_and(|w| ["pair", "pairing", "link"].contains(&w.as_str())) {
                 return None;
             }
             let off = ways(&[Bluetooth]).contains(&Off);
@@ -715,7 +796,8 @@ impl Said {
                 "turn bluetooth on"
             });
         }
-        if has(Messages) {
+        let nothing_named = !self.marks.iter().any(|(m, _, _)| thing_of(m).is_some());
+        if has(Messages) || self.has(Bothers) && nothing_named {
             // Those of one app only are another matter.
             if self.word("from") && self.unplaced(&[]) > 0 {
                 return None;
@@ -944,10 +1026,7 @@ impl Said {
     /// Tells about someone, or about later and always, and wants nothing now.
     fn is_no_wish(&self) -> bool {
         let first = self.low[0].as_str();
-        ["she", "he", "they", "we"].contains(&first)
-            || self.has(Lasting)
-            || self.word("why")
-            || self.word("reason")
+        ["she", "he", "they", "we"].contains(&first) || self.word("why") || self.word("reason")
     }
 
     /// "Wikipedia on the screen please."
@@ -966,8 +1045,19 @@ impl Said {
         self.harmless(format!("open {site} in the browser"))
     }
 
+    /// "Called Letters".
+    fn is_called(&self, name: &str) -> bool {
+        self.low
+            .windows(2)
+            .any(|w| ["called", "named"].contains(&w[0].as_str()) && w[1] == name)
+    }
+
     /// Something that is there was named.
-    fn with_a_name(&self, own: &dyn Fn(&str) -> Vec<Own>) -> Option<Sense> {
+    fn with_a_name(&self, own: &dyn Fn(&str) -> Vec<Own>, outright: bool) -> Option<Sense> {
+        // "When I log in", "by default": another matter than opening it now.
+        if self.has(Lasting) {
+            return None;
+        }
         let said = self.low.join(" ");
         let mut found: Vec<(usize, Own)> = own(&said)
             .into_iter()
@@ -976,14 +1066,21 @@ impl Said {
                 let words: Vec<(String, String, bool)> =
                     plain_words(&name.replace(['_', '.', '(', ')'], " "));
                 let words: Vec<&str> = words.iter().map(|w| w.0.as_str()).collect();
-                let all =
-                    !words.is_empty() && words.iter().all(|w| self.low.iter().any(|l| l == w));
+                let in_it = |w: &&str| self.low.iter().any(|l| l == w);
+                // "Solitaire" for Aisleriot Solitaire, by the word that tells.
+                if let Own::App(_) = thing {
+                    let telling = |w: &&str| w.len() > 3 && meanings(w).is_empty();
+                    let hits = words.iter().filter(|w| telling(w) && in_it(w)).count();
+                    return (hits > 0).then_some((hits, thing));
+                }
+                let all = !words.is_empty() && words.iter().all(in_it);
                 // One everyday word is hardly a name.
                 let telling = words.len() > 1
                     || words
                         .first()
                         .is_some_and(|w| w.len() > 2 && meanings(w).is_empty())
-                    || matches!(thing, Own::Folder(_)) && self.has(A(Folder));
+                    || matches!(thing, Own::Folder(_)) && self.has(A(Folder))
+                    || words.first().is_some_and(|w| self.is_called(w));
                 (all && telling).then_some((words.len(), thing))
             })
             .collect();
@@ -1024,10 +1121,23 @@ impl Said {
         if self.is_another_job() || moves {
             return None;
         }
-        let said_what = self.has(Open) || self.has(Find) || self.has(Delete) || self.has(Go(On));
+        // "The one called ..." leaves no doubt about which.
+        let by_name = self.low[..first]
+            .iter()
+            .rev()
+            .take(2)
+            .any(|w| NAMING.contains(&w.as_str()));
+        if outright && !by_name {
+            return None;
+        }
+        let said_what = by_name && !self.has(Not)
+            || self.has(Open)
+            || self.has(Find)
+            || self.has(Delete)
+            || self.has(Go(On));
         let known = Sense {
             request: String::new(),
-            sure: unplaced == 0 || said_what && unplaced <= 2,
+            sure: unplaced == 0 || said_what && unplaced <= if by_name { 8 } else { 2 },
         };
         // "Turn off notifications from firefox" is about something of it.
         let of_it = |mark: &Mark| matches!(mark, A(t) if ![Programs, Computer, Screen].contains(t));
@@ -1084,7 +1194,7 @@ impl Said {
                 .find(|b| **b > start)
                 .copied()
                 .unwrap_or(self.low.len());
-            self.typed[start..end].join(" ")
+            super::names::only_the_name(&self.typed[start..end].join(" "))
         };
         for word in ["called", "named", "titled", "name", "call"] {
             if let Some(i) = self.low.iter().position(|w| w == word) {
@@ -1201,6 +1311,28 @@ impl Said {
     }
 }
 
+fn thing_of(mark: &Mark) -> Option<Thing> {
+    match mark {
+        A(thing) => Some(*thing),
+        _ => None,
+    }
+}
+
+/// Named along with nearly everything.
+fn general(thing: Thing) -> bool {
+    matches!(
+        thing,
+        Computer | Programs | Disk | Look | Screen | Folder | List
+    )
+}
+
+fn can_be_off(thing: Thing) -> bool {
+    matches!(
+        thing,
+        Sound | Wifi | Bluetooth | Messages | Clock | Dock | TopBar | Warmth
+    )
+}
+
 /// "Shine less": the quality comes first.
 fn less_of(part: &[Mark], i: usize) -> bool {
     part[i + 1..].iter().take(3).any(|m| *m == Go(Less))
@@ -1244,5 +1376,40 @@ fn opposite(way: Way) -> Way {
         Dark => Light,
         Light => Dark,
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Option<(String, bool)> {
+        let own = |_: &str| {
+            vec![
+                Own::App("Firefox".into()),
+                Own::App("Aisleriot Solitaire".into()),
+                Own::File("/home/me/Documents/tax letter.odt".into()),
+                Own::Folder("/home/me/Pictures/Boats".into()),
+            ]
+        };
+        of(text, &own, &|name| name == "lisbon").map(|s| (s.request, s.sure))
+    }
+
+    /// To look at one sentence: SAY="..." cargo test looks_at_one -- --nocapture
+    #[test]
+    fn looks_at_one() {
+        for text in std::env::var("SAY")
+            .unwrap_or_default()
+            .split('|')
+            .filter(|t| !t.is_empty())
+        {
+            let said = Said::read(text).unwrap();
+            println!(
+                "{text}\n  {:?}\n  {:?}\n  {:?}",
+                read(text),
+                said.wishes(),
+                said.marks
+            );
+        }
     }
 }

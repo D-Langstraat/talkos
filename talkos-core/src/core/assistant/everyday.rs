@@ -2604,6 +2604,12 @@ impl Assistant {
 
     fn show_list(&mut self, list: &str) -> Reply {
         let path = self.list_path(list);
+        // A document of theirs can be called a list as well.
+        if !path.exists() {
+            if let Some(hit) = self.one_called(&format!("{list} list")) {
+                return self.launch_target(&paths::friendly(&hit), &hit.to_string_lossy());
+            }
+        }
         match std::fs::read_to_string(&path) {
             Ok(text) if text.trim().is_empty() => Reply::say(format!("Your {list} list is empty.")),
             Ok(text) => {

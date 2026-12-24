@@ -292,7 +292,12 @@ pub(super) fn own_things(apps: Vec<App>, home: &Path, said: &str) -> Vec<Own> {
     };
     let apps = apps
         .into_iter()
-        .filter(|app| named(&app.name.to_lowercase()))
+        .filter(|app| {
+            app.name
+                .to_lowercase()
+                .split(' ')
+                .any(|part| words.contains(&part))
+        })
         .map(|app| Own::App(app.name));
     let files = names_under(home)
         .into_iter()

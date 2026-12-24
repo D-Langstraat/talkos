@@ -1149,6 +1149,17 @@ impl Assistant {
             if let Some(better) = self.second_opinion(text, &intent) {
                 return self.as_mended(session, &better, progress);
             }
+            // One word of a long sentence isn't enough to switch something.
+            if matches!(intent, Intent::System(_)) && !self.sensing && !self.agrees(text, &intent) {
+                if let Some(reply) = self.as_understood_by_model(session, text, progress) {
+                    return reply;
+                }
+                self.hunch = intent.in_words();
+                return self.offer_the_hunch(
+                    text,
+                    Reply::missed("I'm not sure what you meant. Can you say it in other words?"),
+                );
+            }
             if !misheard {
                 return self.act(session, intent, progress);
             }
@@ -2580,6 +2591,8 @@ impl Assistant {
             true => panels::best(&panels, text),
             // What a model could still set for them goes to the model first.
             false if preferences::mentioned(text) => None,
+            // One word of a long sentence is little to go by.
+            false if text.split_whitespace().count() >= meant::LONG => None,
             // Only a page that has the switch comes before a model, which may
             // know something here that does it.
             false => panels::sure(&panels, text)

@@ -163,6 +163,9 @@ impl LlmClient for Model {
     fn generate(&self, request: LlmRequest) -> Result<LlmResponse, LlmError> {
         let mut answers = self.answers.lock().unwrap();
         if answers.is_empty() {
+            if let Ok(place) = std::env::var("REAL_MODEL") {
+                return people::really_ask(&place, request);
+            }
             return Err(LlmError::Transport("not running".into()));
         }
         let messages = request.messages.unwrap_or_default();

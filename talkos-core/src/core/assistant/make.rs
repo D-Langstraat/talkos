@@ -209,6 +209,10 @@ fn paper(said: &Heard) -> Option<NewPaper> {
         .find(|(words, _)| front.has(words))
         .map(|(_, paper)| *paper)
         .or(text_file.then_some(Paper::Text))?;
+    // "The tool named Writer" is there already.
+    if front.has(&["tool", "program", "app", "application"]) {
+        return None;
+    }
     let new = front.has(&["blank", "empty", "new"]) || (named.is_some() && front.has(&makes));
     if !new {
         return None;
@@ -227,7 +231,7 @@ fn paper(said: &Heard) -> Option<NewPaper> {
             (_, Some(end)) => end,
             _ => said.low.len(),
         };
-        said.text(from, to)
+        super::names::only_the_name(&said.text(from, to))
     });
     Some(NewPaper {
         paper,
