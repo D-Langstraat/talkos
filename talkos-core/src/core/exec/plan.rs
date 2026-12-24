@@ -184,7 +184,7 @@ mod tests {
 
     fn journal() -> (tempfile::TempDir, Journal) {
         let dir = tempfile::tempdir().unwrap();
-        let journal = Journal::at(dir.path().join("exec.jsonl"));
+        let journal = Journal::at(dir.path().join("memory.db"));
         (dir, journal)
     }
 

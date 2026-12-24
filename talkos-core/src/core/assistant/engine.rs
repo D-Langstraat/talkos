@@ -19,12 +19,14 @@ use serde_json::json;
 use super::abilities;
 use super::about::{self, About};
 use super::again::{self, Acted};
+use super::around;
 use super::asks;
 use super::brain::{Brain, NoAnswer, Question, Source, StillDown, Task, Trouble};
 use super::browser;
 use super::chats;
 use super::claims;
 use super::cloud_voice::{self, KeyFor};
+use super::commands::{self, See};
 use super::copying;
 use super::diagnose::{self, Diagnosis};
 use super::episodes;
@@ -75,7 +77,7 @@ use crate::core::desktop::spoken_key;
 use crate::core::desktop::{detached, Desktop, Level, PowerAction, SystemAction};
 use crate::core::exec::always::{self, Allowed, Always};
 use crate::core::exec::consent::{must_ask, Agreed, Asking};
-use crate::core::exec::journal::{Journal, Record};
+use crate::core::exec::journal::{self, Journal, Record};
 use crate::core::exec::mistakes::known_mistake;
 
 use crate::core::exec::how_far::how_far;
@@ -94,7 +96,7 @@ use crate::core::paths;
 use crate::core::prompt_builder::PromptBuilder;
 use crate::core::semantic_search::meaning::Embedder;
 use crate::core::semantic_search::{chat_indexer, SemanticSearchService};
-use crate::core::settings::{AiMode, CloudSettings, Settings, Showing, VoiceSettings};
+use crate::core::settings::{AiMode, CloudSettings, Keep, Settings, Showing, VoiceSettings};
 use crate::core::stores::{self, Part};
 use crate::core::text::shorten;
 use crate::core::undo::{Change, Hand, Place, PutBack, Set, UndoLog};
@@ -185,6 +187,10 @@ pub(super) enum Pending {
     Plan(Plan),
     GetModel(super::get_model::Needs),
     Power(PowerAction),
+    /// "Can I see your terminal?"
+    SeeTerminal,
+    /// Keep this many commands, or none of those there are.
+    Commands(Option<Keep>),
     /// The hidden box is open, for a key.
     Key(KeyFor),
     /// A question that would take the user's own material to the cloud.
@@ -293,7 +299,7 @@ pub struct Assistant {
     pub(super) ran: RefCell<Vec<String>>,
     /// Commands that just ran in the user's terminals, newest last. Never
     /// written down here.
-    seen: VecDeque<Record>,
+    pub(super) seen: VecDeque<Record>,
     pub(super) parts: Parts,
     pub settings: Settings,
     pub(super) brain: Brain,
@@ -318,6 +324,8 @@ pub struct Assistant {
     pub(super) meanings: super::nearest::Meanings,
     /// That Ubuntu runs without add-ons was said since the start.
     told_about_add_ons: std::cell::Cell<bool>,
+    /// Whether the greeting asked to see the terminal, and still waits.
+    asked_for_the_terminal: std::cell::Cell<Option<bool>>,
     /// What was just said in their own words, and what I took it for. Kept
     /// for good when the next thing they say doesn't object.
     pub(super) took_it_for: Option<(String, String)>,
@@ -331,6 +339,13 @@ pub struct Assistant {
     pub patience: std::time::Duration,
     /// Chats for which the model here had no name.
     pub(super) no_name_for: std::collections::HashSet<i64>,
+    /// Chats were looked through for names that are only buttons.
+    pub(super) looked_for_buttons: bool,
+    /// The settings as they were when they were last put on the timeline.
+    noted: Settings,
+    /// What the last answer about their data was about, for "and who can see
+    /// it?"
+    data_subject: Option<my_data::What>,
     /// Someone's own words for a request are being followed.
     following: bool,
     /// The chat that is going on is a private one, and this was before it.
@@ -385,12 +400,16 @@ impl Assistant {
             at_hand: super::at_hand::AtHand::default(),
             meanings: super::nearest::Meanings::default(),
             told_about_add_ons: std::cell::Cell::new(false),
+            asked_for_the_terminal: std::cell::Cell::new(None),
             took_it_for: None,
             offered: None,
             cut_off: None,
             scopes: None,
             patience: launch::PATIENCE,
             no_name_for: Default::default(),
+            looked_for_buttons: false,
+            data_subject: None,
+            noted: settings.clone(),
             following: false,
             private: None,
             settings,
@@ -506,10 +525,19 @@ impl Assistant {
         let hey = name.map_or(String::new(), |name| format!("Hey {name}. "));
         // Once is enough: it may be how someone wants it.
         if self.add_ons_are_off() && !self.told_about_add_ons.replace(true) {
+            self.parts
+                .journal
+                .note("Ubuntu switched all add-ons off, the TalkOS one too");
             return format!(
                 "{hey}Ubuntu switched all add-ons off after a crash, so the Windows key doesn't \
                  open me. Say \"fix the windows key\" and it does again."
             );
+        }
+        // Until there is an answer, once after each start.
+        let asked = self.asked_for_the_terminal.get();
+        if self.may_ask_for_the_terminal() && asked != Some(false) {
+            self.asked_for_the_terminal.set(Some(true));
+            return format!("{hey}{}", commands::MAY_I);
         }
         let now = chrono::Local::now();
         if let Some(news) = self.learned.coming_up(now.date_naive()) {
@@ -637,6 +665,15 @@ impl Assistant {
 
     /// A few things worth saying now, for someone who doesn't know what to say.
     pub fn suggestions(&self) -> Vec<String> {
+        if self.asked_for_the_terminal.get() == Some(true) && !self.is_new_here() {
+            return [
+                "You can always see my terminal",
+                "See my terminal just this time",
+                "Never look at my terminal",
+            ]
+            .map(str::to_string)
+            .to_vec();
+        }
         let failed = self
             .parts
             .journal
@@ -691,6 +728,8 @@ impl Assistant {
                 &format!("input_received cmd=\"{}\"", text.replace('"', "'")),
             );
         }
+        self.note_own_changes();
+        self.parts.journal.chat = self.conversation;
         let accepted = self.what_it_meant(text);
         self.speaker.hush();
         if let Some(private) = &mut self.private {
@@ -766,6 +805,7 @@ impl Assistant {
             reply.took_ms = started.elapsed().as_millis() as u64;
         }
         session.choices = reply.choices.clone();
+        self.note_own_changes();
         self.note_what_is_shown(&reply);
 
         self.speak(&mut reply);
@@ -791,6 +831,28 @@ impl Assistant {
             ),
         );
         reply
+    }
+
+    /// Put on the timeline what TalkOS changed about itself since the last
+    /// time, by asking or by hand in the file.
+    pub(super) fn note_own_changes(&mut self) {
+        let now = self.settings.changed_since(&self.noted);
+        if !self.is_private() {
+            for change in now {
+                self.parts.journal.note(&change);
+            }
+        }
+        self.noted = self.settings.clone();
+    }
+
+    /// A new version is on the timeline too: what stops working after it may
+    /// be its fault.
+    pub fn note_the_version(&self) {
+        let version = concat!("version ", env!("CARGO_PKG_VERSION"));
+        let before = self.parts.journal.last_note("version ");
+        if before.as_deref() != Some(version) {
+            self.parts.journal.note(version);
+        }
     }
 
     fn open_changes(&self) -> usize {
@@ -924,6 +986,11 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Reply {
+        let before = self.data_subject.take();
+        let asked_in_the_greeting = self.asked_for_the_terminal.get() == Some(true);
+        if asked_in_the_greeting {
+            self.asked_for_the_terminal.set(Some(false));
+        }
         if let Some(pending) = session.pending.take() {
             // The number of a button is that button.
             let picked = session
@@ -1027,6 +1094,13 @@ impl Assistant {
                         return self.answer(session, &format!("{start}{said}"), progress);
                     }
                 }
+                _ if matches!(pending, Pending::SeeTerminal) => {
+                    let picked = pick(text, &session.choices);
+                    let text = picked.as_deref().unwrap_or(text);
+                    if let Some(see) = commands::answer(text) {
+                        return self.see_the_terminal(see);
+                    }
+                }
                 Some(answer) => return self.settle(session, pending, answer, progress),
                 // While the box is open, someone may ask where keys come from.
                 None if matches!(pending, Pending::Key(_)) => {
@@ -1054,7 +1128,22 @@ impl Assistant {
             }
         }
         if is_a_hello(text) {
-            return Reply::say(self.greeting());
+            let reply = Reply::say(self.greeting());
+            return match self.asked_for_the_terminal.get() {
+                Some(true) => self.ask_for_the_terminal(session, Reply::say("Hey.")),
+                _ => reply,
+            };
+        }
+        // The greeting asked, and this is the first thing said after it.
+        if asked_in_the_greeting {
+            if let Some(see) = commands::answer(text) {
+                return self.see_the_terminal(see);
+            }
+        }
+        let bare = unwrapped(text).map(|(bare, _)| bare);
+        if let Some(wish) = commands::understand(bare.as_deref().unwrap_or(text)) {
+            self.data_subject = Some(my_data::What::Commands);
+            return self.commands(session, wish);
         }
         if let Some(wish) = again::understand(text).filter(|_| !is_plain_undo(text)) {
             if let Some(reply) = self.once_more(session, wish, progress) {
@@ -1080,6 +1169,9 @@ impl Assistant {
         }
         if let Some(name) = self.first_name(text).filter(|_| self.first_words) {
             let reply = self.learn(session, Lesson::CallMe(name));
+            if self.may_ask_for_the_terminal() {
+                return self.ask_for_the_terminal(session, reply);
+            }
             return reply
                 .choice("What can you do?", "what can you do?")
                 .choice("What do you keep?", "what do you store?")
@@ -1137,7 +1229,9 @@ impl Assistant {
                 return self.setup(session, &name, wish);
             }
         }
-        if let Some(answer) = my_data::answer(text, &self.settings) {
+        if let Some(asked) = my_data::understand(text, before) {
+            self.data_subject = Some(asked.0);
+            let answer = self.about_their_data(asked);
             return Reply::say(match self.is_private() {
                 true => format!(
                     "Nothing from this private chat is kept, and it doesn't leave this computer. \
@@ -1294,11 +1388,20 @@ impl Assistant {
             return reply;
         }
         if let Some(answer) = self.canon_answer(text) {
+            self.data_subject = my_data::is_about(text);
             return Reply::say(answer).for_anyone();
         }
         // How TalkOS works is known. A model would guess.
         match self.about(text) {
-            Some(About::Known(answer)) => return Reply::say(answer).for_anyone(),
+            Some(About::Known(answer)) => {
+                self.data_subject = my_data::is_about(text);
+                return Reply::say(answer).for_anyone();
+            }
+            // What it sees and keeps is no matter of taste: the model isn't
+            // even asked.
+            Some(About::WithCanon(_)) if my_data::asks_about_keeping(text) => {
+                return self.what_i_do_know(text)
+            }
             Some(About::WithCanon(_)) => return self.chat(session, text, progress),
             None => {}
         }
@@ -1479,7 +1582,9 @@ impl Assistant {
             Intent::ShowCommands(how) => self.set_showing(how),
             Intent::WhatYouRan => self.what_i_ran(),
             Intent::WhichSettings => which_settings(),
-            Intent::WatchTerminal(on) => self.watch_terminal(on),
+            Intent::WatchTerminal(on) => {
+                self.see_the_terminal(if on { See::Always } else { See::Never })
+            }
             Intent::Listen(on) => self.set_voice(|v| v.listen = on, voice::microphone(on)),
             Intent::WhatWasSent => self.what_was_sent(),
             Intent::ReadFolder(folder) => self.read_folder(&folder, progress),
@@ -1546,6 +1651,8 @@ impl Assistant {
             return Reply::say(voice::left_alone());
         }
         match pending {
+            Pending::SeeTerminal => self.see_the_terminal(See::Always),
+            Pending::Commands(keep) => self.keep_commands(keep),
             Pending::Key(what_for) => match answer {
                 Confirmation::No => Reply::say("Okay, then I stay with what's here."),
                 _ => cloud_voice::ask_for_key(session, what_for),
@@ -1958,13 +2065,27 @@ impl Assistant {
     ) -> Reply {
         progress(Progress::Doing("Looking at what happened".into()));
         let Some(record) = self.last_failure() else {
-            return Reply::say(voice::nothing_failed());
+            let reply = Reply::say(voice::nothing_failed());
+            return match self.may_ask_for_the_terminal() {
+                true => self.ask_for_the_terminal(session, reply),
+                false => reply,
+            };
         };
         let evidence = self.failure_evidence(&record);
         let origins: Vec<String> = evidence.iter().map(|e| e.origin.clone()).collect();
         session.results = evidence.clone();
         if !in_depth {
-            if let Some(found) = self.diagnose(&record) {
+            if let Some(mut found) = self.diagnose(&record) {
+                // What stands on the screen already is no answer to "why?".
+                let last = self.last_answer.as_ref();
+                let again = last.is_some_and(|(text, _)| text.starts_with(&found.meaning));
+                if again && found.fix.is_none() {
+                    if let Some(more) = self.more_than_that(&record) {
+                        return Reply::say(more).evidence(origins);
+                    }
+                } else if let Some(why) = self.what_may_be_why(&record) {
+                    found.meaning = format!("{} {why}", found.meaning);
+                }
                 return self
                     .offer_fix(session, found)
                     .details(last_lines(record.stderr_tail.trim(), 12))
@@ -1999,6 +2120,8 @@ impl Assistant {
             Evidence::command(record),
             Evidence::public("this computer", (self.parts.situation)().for_model()),
         ];
+        evidence.extend(self.files_as_they_are(record));
+        evidence.extend(self.what_ran_before(record.time_utc_ms, Some(record)));
         for (file, line) in diagnose::code_places(record).into_iter().take(2) {
             if let Some(text) = readable(&file) {
                 evidence.push(Evidence::new(
@@ -2138,11 +2261,15 @@ impl Assistant {
             },
             What::Terminal => match self.terminal_evidence() {
                 found if found.is_empty() => {
-                    return Reply::say(if self.settings.terminal.watch {
-                        "I haven't seen anything there yet. I see terminals opened after TalkOS was set up."
+                    if self.may_ask_for_the_terminal() {
+                        let reply = Reply::say("I'm not looking at your terminals.");
+                        return self.ask_for_the_terminal(session, reply);
+                    }
+                    return Reply::say(if self.sees_the_terminal() {
+                        "I haven't seen anything there yet. I see terminals that you open from now on."
                     } else {
                         "I'm not looking at your terminals. Say watch my terminal to change that."
-                    })
+                    });
                 }
                 found => found,
             },
@@ -2150,7 +2277,10 @@ impl Assistant {
             // well, or else the last failure.
             What::Last
                 if session.results.is_empty()
-                    && self.seen.back().is_some_and(|record| !record.failed())
+                    && self
+                        .commands_that_ran()
+                        .last()
+                        .is_some_and(|r| !r.failed() && r.place == journal::Place::Terminal)
                     && !self.terminal_evidence().is_empty() =>
             {
                 self.terminal_evidence()
@@ -2165,6 +2295,13 @@ impl Assistant {
             },
         };
         session.results = evidence.clone();
+        // What a log complains about may have been done by a command.
+        let mut evidence = evidence;
+        let went_wrong = match evidence.as_slice() {
+            [one] if !one.text.starts_with("$ ") => around::when_it_went_wrong(&one.text),
+            _ => None,
+        };
+        evidence.extend(went_wrong.and_then(|at| self.what_ran_before(at, None)));
         self.explain_evidence(session, "Explain this.", evidence, progress)
     }
 
@@ -4344,42 +4481,13 @@ impl Assistant {
         }
     }
 
-    /// A command ended in one of the user's terminals.
-    pub fn saw(&mut self, record: Record) {
-        const REMEMBERED: usize = 20;
-        if !self.settings.terminal.watch {
-            return;
-        }
-        if record.failed() {
-            self.parts.journal.append(&record);
-        }
-        self.seen.push_back(record);
-        if self.seen.len() > REMEMBERED {
-            self.seen.pop_front();
-        }
-    }
-
-    fn watch_terminal(&mut self, on: bool) -> Reply {
-        let mut settings = self.settings.clone();
-        settings.terminal.watch = on;
-        if let Err(e) = settings.save() {
-            return Reply::sorry(format!("I couldn't save that: {e}."));
-        }
-        self.settings = settings;
-        if on {
-            Reply::say("I'll see what runs in terminals you open from now on. It stays in memory, and only failures are written down.")
-        } else {
-            self.seen.clear();
-            Reply::say("I'm not looking at your terminals any more, and I forgot what I saw there.")
-        }
-    }
-
     /// What the user means by "the output": the newest command that printed
     /// something.
     fn terminal_evidence(&self) -> Vec<Evidence> {
-        self.seen
+        self.commands_that_ran()
             .iter()
             .rev()
+            .filter(|record| record.place == journal::Place::Terminal)
             .find(|record| !record.stdout_tail.trim().is_empty())
             .map(Evidence::command)
             .into_iter()
@@ -4617,6 +4725,39 @@ impl Assistant {
         self.canon
             .resolve(text, canon)
             .or_else(|| self.canon.resolve(called?, canon))
+    }
+
+    /// For a question about what TalkOS sees or keeps that has no answer of its
+    /// own: what is certain, and that the rest isn't written down.
+    fn what_i_do_know(&mut self, text: &str) -> Reply {
+        let what = my_data::is_about(text).unwrap_or(my_data::What::All);
+        self.data_subject = Some(what);
+        let known = self.about_their_data((what, my_data::Wants::Sees));
+        Reply::say(format!(
+            "I don't have exactly that written down, and I won't guess about your data. What I \
+             know for sure: {known}"
+        ))
+        .choice("What do you store?", "what do you store?")
+        .choice("How private are you?", "how private are you?")
+    }
+
+    fn about_their_data(&self, asked: (my_data::What, my_data::Wants)) -> String {
+        let chats = self.parts.memory.list_conversations(usize::MAX >> 1);
+        my_data::answer(
+            asked,
+            &my_data::Now {
+                settings: &self.settings,
+                sees_the_terminal: self.sees_the_terminal(),
+                commands: self.commands_that_ran().len(),
+                chats: chats.map_or(0, |all| {
+                    all.iter().filter(|chat| chat.message_count > 0).count()
+                }),
+                facts: self.learned.list().len(),
+                ways: self.learned.ways().len(),
+                changes: self.parts.undo.all().iter().filter(|c| !c.undone).count(),
+                plans: self.parts.schedules.all().len(),
+            },
+        )
     }
 
     /// The part of the talk with the model that stays the same.
@@ -5139,6 +5280,17 @@ impl Assistant {
                 }
                 other => progress(other),
             });
+        let said = claims::sentences(&reply.text);
+        if reply.ok && !is_writing(text) {
+            if said.iter().any(|s| claims::tells_what_ran(s)) {
+                self.log("WARN", "commands from the model, not said");
+                return self.commands(session, commands::Wish::List(Default::default()));
+            }
+            if said.iter().any(|s| claims::tells_what_is_kept(s)) {
+                self.log("WARN", "a guess about what is kept, not said");
+                return self.what_i_do_know(text);
+            }
+        }
         // Without a model, what I know by heart is still worth saying.
         if !reply.ok {
             let best = match &about {
@@ -5827,7 +5979,10 @@ fn asks_for_the_way(question: &str) -> bool {
 /// that doesn't exist.
 fn unfounded(sentence: &str, question: &str) -> bool {
     !is_writing(question)
-        && (claims::reports_an_act(sentence) || claims::sends_away(sentence, question))
+        && (claims::reports_an_act(sentence)
+            || claims::tells_what_is_kept(sentence)
+            || claims::tells_what_ran(sentence)
+            || claims::sends_away(sentence, question))
 }
 
 /// An order that nothing came of: said as it is, with what comes closest.
@@ -5858,7 +6013,7 @@ pub(super) fn not_done(order: &str) -> Reply {
 }
 
 /// Only about the window or the list of chats, so it doesn't belong in a chat.
-fn is_housekeeping(text: &str) -> bool {
+pub(super) fn is_housekeeping(text: &str) -> bool {
     let bare = unwrapped(text).map(|(bare, _)| bare);
     let text = bare.as_deref().unwrap_or(text);
     chats::understand(text).is_some()
@@ -6159,6 +6314,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
     let text = reworded.as_deref().unwrap_or(text);
     let this_year = chrono::Datelike::year(&chrono::Local::now());
     exactly(text).is_some()
+        || commands::understand(text).is_some()
         || again::understand(text).is_some()
         || temper::understand(text).is_some()
         || meant::about_ways(text).is_some()

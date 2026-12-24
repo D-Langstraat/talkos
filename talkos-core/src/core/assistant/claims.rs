@@ -179,6 +179,82 @@ fn no_act(verb: &str) -> bool {
     })
 }
 
+/// "I store everything you've told me.", "I don't keep any logs.", "I can see
+/// your files.": what TalkOS sees, keeps or passes on. A model has no idea of
+/// that, and a wrong word about someone's data is worse than none.
+pub(super) fn tells_what_is_kept(sentence: &str) -> bool {
+    let low = plain(sentence);
+    if low.contains("if you") || low.contains("remember when") {
+        return false;
+    }
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let i_do = words
+        .iter()
+        .position(|w| ["i", "talkos", "i'm", "i've", "we"].contains(w));
+    let Some(at) = i_do.filter(|_| !sentence.trim().ends_with('?')) else {
+        return false;
+    };
+    // The verb comes soon after who does it.
+    let verb = words[at..].iter().take(6).any(|w| {
+        [
+            "store", "stores", "stored", "storing", "keep", "keeps", "retain", "retains", "save",
+            "saves", "log", "logs", "record", "records", "collect", "collects", "track", "tracks",
+            "share", "shares", "send", "sell", "upload", "monitor", "access", "remember",
+        ]
+        .contains(w)
+    });
+    let sees = low.contains("can see your") || low.contains("can't see your");
+    let theirs = has(&[
+        "data",
+        "information",
+        "everything",
+        "anything",
+        "conversation",
+        "conversations",
+        "chats",
+        "messages",
+        "history",
+        "logs",
+        "commands",
+        "command",
+        "passwords",
+        "password",
+        "personal",
+        "private",
+        "nothing",
+        "files",
+        "memory",
+    ]) || low.contains("you've told")
+        || low.contains("you tell me")
+        || low.contains("you say");
+    // "I remember you said the tap drips" is a memory, and not about memory.
+    let recalls = has(&["remember"]) && has(&["said", "mentioned", "asked", "that"]);
+    (verb && theirs || sees) && !recalls
+}
+
+/// "Your last command was ls -la.", "You ran apt update an hour ago."
+pub(super) fn tells_what_ran(sentence: &str) -> bool {
+    let low = plain(sentence);
+    let says = |any: &[&str]| any.iter().any(|part| low.contains(part));
+    says(&[
+        "last command was",
+        "last commands were",
+        "recent commands",
+        "recent terminal commands",
+        "last terminal command",
+        "commands you ran",
+        "commands you've run",
+        "command you ran",
+        "you just ran",
+        "you last ran",
+        "you typed",
+    ])
+}
+
 /// "Opening your folder.", "I've moved it.", "I'll check that.", "It's been
 /// deleted."
 pub(super) fn reports_an_act(sentence: &str) -> bool {
@@ -505,6 +581,34 @@ pub(super) fn without(answer: &str, wrong: impl Fn(&str) -> bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_is_kept_is_no_guess() {
+        for text in [
+            "I store everything you've told me.",
+            "I don't keep any personal data.",
+            "I can remember a few recent commands.",
+            "TalkOS never shares your information with anyone.",
+            "I can see your files.",
+            "I only log your commands when something fails.",
+        ] {
+            assert!(super::tells_what_is_kept(text), "{text}");
+        }
+        for text in [
+            "I remember you said that the tap drips.",
+            "Banks keep records of your data for years.",
+            "I like a small garden.",
+            "Keep the lid on.",
+            "Do you want me to save it?",
+            "I can keep a shopping list for you.",
+        ] {
+            assert!(!super::tells_what_is_kept(text), "{text}");
+        }
+        assert!(super::tells_what_ran("Your last command was `ls -la`."));
+        assert!(!super::tells_what_ran(
+            "A command is a line you give to Bash."
+        ));
+    }
+
     use super::*;
 
     #[test]

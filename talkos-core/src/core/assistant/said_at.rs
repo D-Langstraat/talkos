@@ -13,32 +13,28 @@ pub struct Said {
     pub at: Option<i64>,
 }
 
-const HOUR: i64 = 3600;
-
 pub fn now() -> DateTime<Local> {
     Local::now()
 }
 
-/// "9:06" in the last twelve hours, "9:06 PM" up to a day, and after that
-/// "Dec 21, 9:06 PM". A clock that counts to 24 says "21:06" instead.
+/// "9:06 AM" today, "Yesterday, 9:06 AM", and before that "Dec 21, 9:06 PM",
+/// with the year when it is another one. It goes by the day on the calendar,
+/// so nobody has to work out which morning it was. A clock that counts to 24
+/// says "21:06" instead.
 pub fn beside(at: i64, now: DateTime<Local>, counts_to_24: bool) -> String {
     let Some(time) = Local.timestamp_opt(at, 0).single() else {
         return String::new();
     };
-    // A clock that was set back doesn't make a message come from the future.
-    let age = (now.timestamp() - at).max(0);
     let clock = match counts_to_24 {
         true => "%-H:%M",
         false => "%-I:%M %p",
     };
-    let form = if age <= 12 * HOUR {
-        if counts_to_24 { "%-H:%M" } else { "%-I:%M" }.to_string()
-    } else if age <= 24 * HOUR {
-        clock.to_string()
-    } else if time.year() == now.year() {
-        format!("%b %-d, {clock}")
-    } else {
-        format!("%b %-d, %Y, {clock}")
+    let form = match (now.date_naive() - time.date_naive()).num_days() {
+        // A clock that was set back doesn't make a message come from the future.
+        ..=0 => clock.to_string(),
+        1 => format!("Yesterday, {clock}"),
+        _ if time.year() == now.year() => format!("%b %-d, {clock}"),
+        _ => format!("%b %-d, %Y, {clock}"),
     };
     time.format(&form).to_string()
 }
@@ -48,7 +44,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_time_says_more_as_it_gets_older() {
+    fn a_time_says_which_day_it_was() {
         let now = Local.with_ymd_and_hms(2026, 12, 23, 9, 30, 0).unwrap();
         let at = |month, day, hour, minute| {
             Local
@@ -57,10 +53,18 @@ mod tests {
                 .timestamp()
         };
         for (at, twelve, twenty_four) in [
-            (at(12, 23, 9, 6), "9:06", "9:06"),
+            (at(12, 23, 0, 1), "12:01 AM", "0:01"),
+            (at(12, 23, 9, 6), "9:06 AM", "9:06"),
+            // The clock was set back.
+            (at(12, 23, 9, 40), "9:40 AM", "9:40"),
             // Last night, eleven hours ago.
-            (at(12, 22, 22, 30), "10:30", "22:30"),
-            (at(12, 22, 21, 6), "9:06 PM", "21:06"),
+            (
+                at(12, 22, 22, 30),
+                "Yesterday, 10:30 PM",
+                "Yesterday, 22:30",
+            ),
+            (at(12, 22, 0, 0), "Yesterday, 12:00 AM", "Yesterday, 0:00"),
+            (at(12, 21, 23, 59), "Dec 21, 11:59 PM", "Dec 21, 23:59"),
             (at(12, 21, 21, 6), "Dec 21, 9:06 PM", "Dec 21, 21:06"),
             (at(1, 2, 0, 5), "Jan 2, 12:05 AM", "Jan 2, 0:05"),
         ] {
@@ -72,9 +76,20 @@ mod tests {
             .unwrap()
             .timestamp();
         assert_eq!(beside(last_year, now, false), "Jun 1, 2025, 2:00 PM");
-        // The same message, looked at later.
+        // The same message, before and after midnight.
         let said = at(12, 23, 9, 6);
-        let evening = Local.with_ymd_and_hms(2026, 12, 23, 21, 30, 0).unwrap();
-        assert_eq!(beside(said, evening, false), "9:06 AM");
+        let shown = |now| beside(said, now, false);
+        let late = Local.with_ymd_and_hms(2026, 12, 23, 23, 59, 59).unwrap();
+        assert_eq!(shown(late), "9:06 AM");
+        let later = late + chrono::Duration::seconds(1);
+        assert_eq!(shown(later), "Yesterday, 9:06 AM");
+        let next_year = Local.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap();
+        assert_eq!(shown(next_year), "Dec 23, 2026, 9:06 AM");
+        let new_year = Local.with_ymd_and_hms(2025, 12, 31, 23, 0, 0).unwrap();
+        let day_after = Local.with_ymd_and_hms(2026, 1, 1, 8, 0, 0).unwrap();
+        assert_eq!(
+            beside(new_year.timestamp(), day_after, false),
+            "Yesterday, 11:00 PM"
+        );
     }
 }

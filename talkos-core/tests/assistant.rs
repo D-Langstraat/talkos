@@ -842,10 +842,8 @@ fn how_private_it_is_set_is_read_and_each_thing_can_be_closed() {
     let mut s = setup(&[]);
     let reply = s.say("how private are you");
     let (on, off) = reply.text.split_once("Off: ").unwrap();
-    assert!(
-        on.contains("your terminal") && !on.contains("cloud"),
-        "{on}"
-    );
+    assert!(on.starts_with("As private as it gets"), "{on}");
+    assert!(off.contains("your terminal"), "{off}");
     assert!(off.contains("the microphone") && off.contains("cloud"));
     // With everything open, what it offers really closes each of them.
     let mut open = Settings::load().unwrap();
@@ -857,6 +855,8 @@ fn how_private_it_is_set_is_read_and_each_thing_can_be_closed() {
     open.voice.cloud_says_everything = true;
     open.screen.look = true;
     open.weather.town = "Oslo".into();
+    open.terminal.watch = true;
+    open.terminal.asked = true;
     open.save().unwrap();
     s.restart();
     let care = talkos_core::core::settings::CARE;
@@ -1319,8 +1319,13 @@ fn the_window_and_the_dock_share_the_screen() {
     let hidden = "org.gnome.shell.extensions.dash-to-dock manualhide";
     let placed = |s: &Setup| {
         let ran = s.runner.pretended.lock().unwrap();
-        let last = ran.iter().rev().find(|c| c.contains("Desktop.Place"));
-        last.and_then(|c| c.rsplit(' ').next().map(String::from))
+        let place = |c: &String| c.rsplit(' ').next().map(String::from);
+        // A side can come with a size after it.
+        ran.iter()
+            .rev()
+            .filter(|c| c.contains("Desktop.Place"))
+            .filter_map(place)
+            .find(|place| place.parse::<u32>().is_err())
             .unwrap_or_default()
     };
     for (said, terminal, dock) in [
@@ -2912,7 +2917,7 @@ fn the_usual_chat_is_written_down() {
     }
     let traces = files_with(s._dir.path(), "quokka");
     let written = |name: &str| traces.iter().any(|p| p.to_string_lossy().contains(name));
-    for place in ["memory.db", "runtime", "exec.jsonl"] {
+    for place in ["memory.db", "runtime"] {
         assert!(written(place), "{place} isn't in {traces:?}");
     }
 }
@@ -3900,4 +3905,209 @@ fn words_from_other_computers_work_here() {
         s.say("eject the usb").text,
         "You can take \"Blue Stick\" out now."
     );
+}
+
+/// A command that ended in one of their terminals.
+fn in_their_terminal(s: &mut Setup, command: &str, code: i32, says: &str) {
+    let outcome = Outcome {
+        exit_code: Some(code),
+        stderr: says.into(),
+        ..Outcome::default()
+    };
+    let record = talkos_core::core::exec::journal::Record::new(command, &s.home.clone(), &outcome);
+    s.assistant.saw(record);
+}
+
+#[test]
+fn what_ran_comes_from_the_list_and_never_from_a_model() {
+    let mut s = setup(&["ls -la is a command that lists files."; 9]);
+    let asked = |s: &Setup| s.questions_to_the_model();
+    // Nobody allowed it, so nothing is seen, and it says so and asks.
+    in_their_terminal(&mut s, "df -h", 0, "");
+    let reply = s.say("what were my last terminal commands?");
+    assert!(reply.text.contains("no record"), "{reply:?}");
+    assert!(reply.text.contains("Can I see your terminal?") && reply.asks);
+    let reply = s.say("1");
+    assert!(reply.text.contains("From now on I see"), "{reply:?}");
+
+    in_their_terminal(&mut s, "df -h", 0, "");
+    in_their_terminal(
+        &mut s,
+        "cat notse.txt",
+        1,
+        "cat: notse.txt: No such file or directory",
+    );
+    let reply = s.say("what were my last terminal commands?");
+    let listed = reply.details.clone().unwrap();
+    assert!(
+        listed.contains("df -h") && listed.contains("cat notse.txt  (failed)"),
+        "{listed}"
+    );
+    assert!(!listed.contains("ls -la"));
+    let reply = s.say("how many do you keep?");
+    assert!(
+        reply.text.contains("last 500 commands") && reply.text.contains("2 commands"),
+        "{reply:?}"
+    );
+    let reply = s.say("and who can see them?");
+    assert!(reply.text.starts_with("Only you"), "{reply:?}");
+    let reply = s.say("did i run docker today?");
+    assert!(reply.text.contains("no record of that"), "{reply:?}");
+    let reply = s.say("when did i last run df");
+    assert!(reply.text.starts_with("Yes, today at"), "{reply:?}");
+
+    // The number is theirs, and fewer means that the rest is gone.
+    let reply = s.say("keep only my last 1 commands");
+    assert!(
+        reply.asks && reply.text.contains("1 command older"),
+        "{reply:?}"
+    );
+    s.say("yes");
+    let listed = s.say("show my command history").details.unwrap();
+    assert_eq!(listed, "cat notse.txt");
+    s.say("keep all my commands");
+    let reply = s.say("how many commands can you remember");
+    assert!(reply.text.starts_with("No limit"), "{reply:?}");
+
+    let reply = s.say("stop watching my terminal");
+    assert!(
+        reply
+            .text
+            .contains("the command I had from there is deleted"),
+        "{reply:?}"
+    );
+    s.restart();
+    let reply = s.say("what was my last command");
+    assert!(reply.text.contains("no record"), "{reply:?}");
+    assert_eq!(asked(&s), 0);
+}
+
+#[test]
+fn a_chat_called_after_a_button_gets_a_real_name() {
+    let mut s = setup(&["In March."]);
+    s.say("how do i prune a rose");
+    let memory = talkos_core::core::memory::MemoryCache::new().unwrap();
+    let id = s.say("show my chats").chats[0].id;
+    memory.guess_again(id, "window options").unwrap();
+    let title = |s: &mut Setup| s.say("show my chats").chats[0].title.clone();
+    assert_eq!(title(&mut s), "window options");
+    s.assistant.quiet_work();
+    assert!(title(&mut s).contains("prune a rose"));
+    // What someone called it themselves stays, whatever it is.
+    s.say("rename this chat to Window options");
+    s.restart();
+    s.assistant.quiet_work();
+    assert_eq!(title(&mut s), "Window options");
+}
+
+#[test]
+fn a_model_never_describes_what_is_kept() {
+    let mut s = setup(&[
+        "I store everything you've told me.",
+        "Your last command was ls -la.",
+    ]);
+    let reply = s.say("tell me something nice about elephants");
+    assert!(reply.text.contains("won't guess"), "{reply:?}");
+    let reply = s.say("tell me something nice about penguins");
+    assert!(!reply.text.contains("ls -la"), "{reply:?}");
+    let before = s.questions_to_the_model();
+    let reply = s.say("do you sell what you store to advertisers");
+    assert!(!reply.text.contains("everything"), "{reply:?}");
+    assert_eq!(s.questions_to_the_model(), before);
+}
+
+#[test]
+fn just_this_time_is_over_at_the_next_start() {
+    let mut s = setup(&[]);
+    s.say("see my terminal just this time");
+    in_their_terminal(&mut s, "uname -a", 0, "");
+    let reply = s.say("what was my last command");
+    assert_eq!(reply.details.as_deref(), Some("uname -a"), "{reply:?}");
+    let written = std::fs::read(s.home.join("../data/memory.db")).unwrap();
+    // The answer is in the chat. The command itself is on no list.
+    let journal = talkos_core::core::exec::journal::Journal::default();
+    assert!(journal.read().is_empty() && !written.is_empty());
+    talkos_core::core::assistant::commands::this_time_is_over();
+    s.restart();
+    in_their_terminal(&mut s, "uname -a", 0, "");
+    let reply = s.say("what was my last command");
+    assert!(reply.text.contains("no record"), "{reply:?}");
+}
+
+#[test]
+fn why_adds_something_and_names_what_ran_before() {
+    let mut s = setup(&[]);
+    s.say("always see my terminal");
+    let missing = "cat: /etc/no-such-taco.conf: No such file or directory";
+    in_their_terminal(&mut s, "cat /etc/no-such-taco.conf", 1, missing);
+    let first = s.say("what went wrong?");
+    assert!(!first.text.contains("in /"), "{first:?}");
+    assert!(first
+        .text
+        .contains("no /etc/no-such-taco.conf on this computer"));
+    let why = s.say("why did it fail?");
+    assert_ne!(why.text, first.text);
+    assert!(why.text.contains("The folder /etc is there"), "{why:?}");
+
+    in_their_terminal(&mut s, "rm plans.txt", 0, "");
+    in_their_terminal(
+        &mut s,
+        "cat plans.txt",
+        1,
+        "cat: plans.txt: No such file or directory",
+    );
+    let reply = s.say("what went wrong?");
+    assert!(
+        reply.text.contains("you ran \"rm plans.txt\"") && reply.text.contains("may be why"),
+        "{reply:?}"
+    );
+}
+
+#[test]
+fn talkos_writes_down_what_it_changes_about_itself() {
+    use talkos_core::core::exec::journal::{Journal, Place};
+    let mut s = setup(&[]);
+    s.assistant.note_the_version();
+    s.assistant.note_the_version();
+    s.say("always see my terminal");
+    s.say("private chat");
+    s.say("microphone on");
+    s.say("end the private chat");
+    let noted: Vec<String> = Journal::default()
+        .between(0, i64::MAX)
+        .into_iter()
+        .filter(|record| record.place == Place::Itself)
+        .map(|record| record.command)
+        .collect();
+    let version = format!("version {}", env!("CARGO_PKG_VERSION"));
+    assert_eq!(noted[0], version);
+    assert_eq!(noted.iter().filter(|n| **n == version).count(), 1);
+    assert!(
+        noted.contains(&"terminal.watch from false to true".to_string()),
+        "{noted:?}"
+    );
+    assert!(!noted.iter().any(|n| n.starts_with("voice")), "{noted:?}");
+}
+
+#[test]
+fn a_deleted_chat_takes_its_commands_along() {
+    let mut s = setup(&[]);
+    s.say("$ echo first-garden");
+    let there = || {
+        talkos_core::core::exec::journal::Journal::default()
+            .read()
+            .len()
+    };
+    assert_eq!(there(), 1);
+    s.say("new chat");
+    s.say("$ echo second-garden");
+    assert_eq!(there(), 2);
+    let list = s.say("show my chats").chats;
+    let old = list.iter().find(|chat| !chat.open).unwrap().id;
+    s.say(&format!("delete chat {old}"));
+    s.say("yes");
+    s.assistant.quiet_work();
+    s.say("nuke everything");
+    s.say("yes");
+    assert_eq!(there(), 0);
 }

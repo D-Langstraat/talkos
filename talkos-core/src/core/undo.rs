@@ -86,7 +86,7 @@ pub struct UndoLog {
 }
 
 /// Older changes than this many are let go.
-const KEPT: usize = 200;
+pub const KEPT: usize = 200;
 
 impl UndoLog {
     pub fn at(path: PathBuf) -> Self {

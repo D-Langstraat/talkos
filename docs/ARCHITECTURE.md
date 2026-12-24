@@ -73,7 +73,7 @@ When a request can mean two things, TalkOS asks one short question. When one rea
 
 Anything can be evidence: a failed command, a log, a file, a chat, a piece of code. `explain.rs` turns evidence into one grounded question: explain only from this, and say so if something is missing. `diagnose.rs` comes first and explains common errors without a model.
 
-What runs in the user's own terminal reaches TalkOS through a line in `~/.bashrc`. It stays in memory, and only failures are written down.
+What runs in the user's own terminal reaches TalkOS through a line in `~/.bashrc`. That is off until the user says yes, for good or for this time. Then it joins the commands that ran through TalkOS in the `timeline` table of `memory.db`, with secrets blanked out. The user decides how many are kept, from 1 to no limit. TalkOS notes there too what it changed about itself, so "what happened shortly before this?" is one query.
 
 `look.rs` reads the window in front, after the user has allowed it, and only for a question about it. The order is always the same: what the system knows, then the window's text through the accessibility interface. There is no screenshot yet.
 

@@ -14,7 +14,7 @@ use crate::core::memory::MemoryCache;
 
 const KEY: &str = "assistant.learned";
 /// As many of their ways of saying things are kept.
-const MOST_WAYS: usize = 300;
+pub(super) const MOST_WAYS: usize = 300;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

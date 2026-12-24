@@ -13,7 +13,7 @@ use super::engine::{last_lines, Assistant, Pending, Session};
 use super::everyday::day_before;
 use super::leaving;
 use super::reply::{Choice, Reply};
-use super::said_at::Said;
+use super::said_at::{self, Said};
 use crate::core::chat_name::{self, NamedBy};
 use crate::core::memory::{Conversation, ConversationMessage};
 use crate::core::semantic_search::chat_indexer;
@@ -396,7 +396,9 @@ impl Assistant {
         ChatLine {
             id: chat.id,
             title: chat.title.clone().unwrap_or_else(|| "No name yet".into()),
-            when: day_and_time(&chat.updated_at),
+            when: seconds(&chat.updated_at).map_or("earlier".into(), |at| {
+                said_at::beside(at, said_at::now(), self.counts_to_24)
+            }),
             at: seconds(&chat.updated_at),
             said: chat.message_count as usize,
             open: Some(chat.id) == self.conversation,

@@ -571,7 +571,7 @@ impl Assistant {
             || again::understand(text).is_some()
             || names::private_window(text).is_some()
             || names::folder_named(text).is_some()
-            || my_data::answer(text, &self.settings).is_some()
+            || my_data::understand(text, None).is_some()
             || whereis::asked(text).is_some()
             || self.would_find(text)
             || other_ways(text).iter().any(|way| self.would_find(way))

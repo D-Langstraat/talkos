@@ -1007,13 +1007,18 @@ impl OsCanon {
 
         self.add_how(
             "can you see my terminal",
-            "Seeing what runs in your own terminals is {terminal}. One line in \
-             ~/.bashrc tells me about a command and its output, so you can ask \"what \
-             went wrong\" without copying anything. It stays in memory, and only failed \
-             commands are written down. \"Stop watching my terminal\" turns it off.",
+            "Seeing what runs in your own terminals is {terminal}, and it's your choice: \
+             always, just this time, or never. When it's on, one line in ~/.bashrc tells me \
+             about each command and its output, so you can ask \"what went wrong\" without \
+             copying anything. I keep {commands}, those that ran through me too, in a table \
+             on this computer, with secrets blanked out. \"Stop watching my terminal\" turns \
+             it off and deletes what came from there.",
             "terminal terminals bash shell bashrc command commands failed copy paste \
              watch see error",
-            &[("talkos-core/src/core/settings.rs", "pub watch: bool")],
+            &[
+                ("talkos-core/src/core/settings.rs", "pub watch: bool"),
+                ("talkos-core/src/core/exec/journal.rs", "fn without_secrets"),
+            ],
         );
 
         self.add_how(

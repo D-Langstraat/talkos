@@ -705,6 +705,10 @@ fn missing_file(record: &Record, output: &str) -> Diagnosis {
                 diagnosis
             }
         }
+        // A whole path says itself where it would be.
+        None if Path::new(&name).is_absolute() => {
+            Diagnosis::new(format!("There's no {name} on this computer."))
+        }
         None => Diagnosis::new(format!("{name} doesn't exist in {}.", record.cwd)),
     }
 }

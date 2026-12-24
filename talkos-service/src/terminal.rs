@@ -14,6 +14,7 @@ use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use talkos_core::core::assistant::commands::terminal_may_be_seen;
 use talkos_core::core::exec::journal::{Journal, Record};
 use talkos_core::core::exec::runner::Outcome;
 use talkos_core::core::settings::Settings;
@@ -59,12 +60,17 @@ impl Drop for Raw {
     }
 }
 
+/// Whether the user allowed it, for good or for this time.
+fn may_be_seen() -> bool {
+    terminal_may_be_seen(Settings::load().unwrap_or_default().terminal.watch)
+}
+
 /// Run Bash inside this terminal until it ends. Returns its exit code.
 pub fn run(socket: &Path) -> i32 {
     let (stdin, stdout) = (libc::STDIN_FILENO, libc::STDOUT_FILENO);
     // SAFETY: only asks whether a descriptor is a terminal.
     let terminal = unsafe { libc::isatty(stdin) == 1 && libc::isatty(stdout) == 1 };
-    let watch = Settings::load().unwrap_or_default().terminal.watch;
+    let watch = may_be_seen();
     if !terminal || !watch || std::env::var_os("TALKOS_FEED").is_some() {
         return NOT_STARTED;
     }
@@ -226,9 +232,9 @@ fn tell(seen: Seen, socket: &Path) {
             let line = serde_json::to_string(&ToService::Saw(record.clone()))?;
             stream.write_all(format!("{line}\n").as_bytes())
         });
-        // Without the service a failure is still written down for later.
-        if sent.is_err() && record.failed() {
-            Journal::default().append(&record);
+        // Without the service it is still written down for later, when it may be.
+        if sent.is_err() && Settings::load().unwrap_or_default().terminal.watch {
+            Journal::default().append(&record.in_a_terminal());
         }
     });
 }

@@ -2,7 +2,7 @@
 //! work done between questions.
 
 use super::brain::Question;
-use super::engine::{tokens, Assistant, Turn};
+use super::engine::{is_housekeeping, tokens, Assistant, Turn};
 use super::reply::Reply;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::chat_name::{self, NamedBy};
@@ -115,6 +115,7 @@ impl Assistant {
             }
         }
         self.index_own_code();
+        self.no_button_for_a_name();
         // A name takes a moment and is seen at once. The rest can take a while.
         self.name_a_chat() || self.embed_some() || self.sum_up_long_chat() || self.sum_up_old_chat()
     }
@@ -133,6 +134,32 @@ impl Assistant {
                 self.log("INFO", &format!("search by meaning is off: {e}"));
                 self.parts.embedder = None;
                 false
+            }
+        }
+    }
+
+    /// Chats from before buttons stayed out of them are called "show my chats"
+    /// or "window options", two or three at a time. They get the first thing
+    /// that was really said, and from there the model takes over.
+    fn no_button_for_a_name(&mut self) {
+        if std::mem::replace(&mut self.looked_for_buttons, true) {
+            return;
+        }
+        let chats = self.parts.memory.list_conversations(usize::MAX >> 1);
+        for chat in chats.unwrap_or_default() {
+            let title = chat.title.as_deref().unwrap_or_default();
+            if !is_housekeeping(title) || self.waits_behind_private(chat.id) {
+                continue;
+            }
+            let messages = self.parts.memory.load_conversation_messages(chat.id);
+            let better = messages
+                .unwrap_or_default()
+                .iter()
+                .filter(|m| m.role == "user" && !is_housekeeping(&m.message))
+                .find_map(|m| chat_name::guess(&m.message));
+            let better = better.unwrap_or_else(|| "Only buttons".into());
+            if let Err(e) = self.parts.memory.guess_again(chat.id, &better) {
+                self.log("WARN", &format!("chat not named: {e}"));
             }
         }
     }
@@ -160,7 +187,7 @@ impl Assistant {
             let said: Vec<String> = messages
                 .unwrap_or_default()
                 .iter()
-                .filter(|m| m.role == "user")
+                .filter(|m| m.role == "user" && !is_housekeeping(&m.message))
                 .filter_map(|m| chat_name::guess(&m.message))
                 .collect();
             let Some(name) = self.name_for(&said) else {

@@ -71,6 +71,7 @@ pub fn fill_in(text: &str, settings: &Settings) -> String {
         ),
         ("{screen}", on(settings.screen.look)),
         ("{terminal}", on(settings.terminal.watch)),
+        ("{commands}", settings.terminal.keep.to_string()),
         (
             "{cloud_voice}",
             match (settings.voice.cloud, settings.voice.cloud_says_everything) {

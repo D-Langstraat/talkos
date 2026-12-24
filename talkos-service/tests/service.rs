@@ -122,11 +122,23 @@ fn a_failed_command_is_explained_and_fixed_in_one_conversation() {
 fn a_failure_in_a_plain_terminal_is_known_too() {
     let service = Service::start("http://127.0.0.1:9");
     let home = service.home().display().to_string();
-    let (ok, _) = service.talkos(&["--failed", "2", &home, "ls /no-such-place"]);
-    assert!(ok);
+    let fails = || {
+        service
+            .talkos(&["--failed", "2", &home, "ls /no-such-place"])
+            .0
+    };
+    // Only once it may be known.
+    assert!(fails());
+    let (_, said) = service.talkos(&["what", "went", "wrong"]);
+    assert!(said.contains("Can I see your terminal?"), "{said}");
+    service.talkos(&["always see my terminal"]);
+    assert!(fails());
     // The output wasn't seen, so the harmless command is looked at again.
     let (_, said) = service.talkos(&["what", "went", "wrong"]);
-    assert!(said.contains("/no-such-place doesn't exist"), "{said}");
+    assert!(
+        said.contains("There's no /no-such-place on this computer"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -231,6 +243,9 @@ fn ctrl_c_stops_the_command_and_not_the_service() {
 #[test]
 fn an_ordinary_terminal_needs_no_copying() {
     let service = Service::start("http://127.0.0.1:9");
+    let (_, reply) = service.talkos(&["what were my last terminal commands"]);
+    assert!(reply.contains("Can I see your terminal?"), "{reply}");
+    service.talkos(&["always see my terminal"]);
     let hook = service.talkos(&["--shell-hook"]).1;
     let rc = format!("HISTCONTROL=ignoreboth\nPS1='> '\n{hook}");
     std::fs::write(service.home().join(".bashrc"), rc).unwrap();
@@ -266,12 +281,22 @@ fn an_ordinary_terminal_needs_no_copying() {
     );
     let (_, reply) = service.talkos(&["what went wrong?"]);
     assert!(reply.contains("notes.txt"), "{reply}");
-    // Only the failure is on disk, and what was hidden is nowhere.
-    let written = std::fs::read_to_string(service.dir.path().join("data/logs/exec.jsonl")).unwrap();
-    assert!(written.contains("No such file") && !written.contains("all of it"));
-    assert!(!written.contains("your-business"));
+    // It is written down, and what was hidden is nowhere.
+    let written = || {
+        let data = service.dir.path().join("data");
+        let bytes = ["memory.db", "memory.db-wal"].map(|f| std::fs::read(data.join(f)));
+        let all: Vec<u8> = bytes.into_iter().flatten().flatten().collect();
+        String::from_utf8_lossy(&all).into_owned()
+    };
+    assert!(written().contains("No such file"));
+    assert!(!written().contains("your-business"));
 
-    service.talkos(&["stop watching my terminal"]);
+    let (_, reply) = service.talkos(&["stop watching my terminal"]);
+    assert!(reply.contains("deleted"), "{reply}");
+    assert!(!written().contains("No such file"));
+    // One that fails in a new terminal stays there too.
+    service.talkos(&["--failed", "2", "/", "cat after-that"]);
+    assert!(!written().contains("after-that"));
     let (_, reply) = service.talkos(&["what did that print"]);
     assert!(reply.contains("not looking at your terminals"), "{reply}");
 }

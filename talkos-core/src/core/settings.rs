@@ -253,18 +253,86 @@ pub struct ScreenSettings {
     pub access_was_off: bool,
 }
 
-/// What the user does in an ordinary terminal.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+/// What the user does in an ordinary terminal, and the list of commands.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(from = "TerminalAsWritten")]
 pub struct TerminalSettings {
-    /// See commands and what they print, so nothing has to be copied. This
-    /// stays in memory; only failed commands are written down.
+    /// See commands and what they print, so nothing has to be copied. Off
+    /// until the user says yes.
     pub watch: bool,
+    /// The user was asked about it and answered.
+    pub asked: bool,
+    /// How many commands stay in the list, those that ran through TalkOS too.
+    pub keep: Keep,
 }
 
-impl Default for TerminalSettings {
+/// Before it was a question, `watch` was on for everyone. That was nobody's
+/// choice, so it counts as not asked. Only turning it off was a choice.
+#[derive(Deserialize)]
+struct TerminalAsWritten {
+    watch: Option<bool>,
+    asked: Option<bool>,
+    #[serde(default)]
+    keep: Keep,
+}
+
+impl From<TerminalAsWritten> for TerminalSettings {
+    fn from(written: TerminalAsWritten) -> Self {
+        let asked = written.asked.unwrap_or(written.watch == Some(false));
+        Self {
+            watch: asked && written.watch == Some(true),
+            asked,
+            keep: written.keep,
+        }
+    }
+}
+
+/// How many commands stay in the list: from one to no limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "toml::Value", into = "toml::Value")]
+pub enum Keep {
+    Newest(u32),
+    NoLimit,
+}
+
+impl Default for Keep {
     fn default() -> Self {
-        Self { watch: true }
+        Self::Newest(500)
+    }
+}
+
+impl TryFrom<toml::Value> for Keep {
+    type Error = String;
+
+    fn try_from(written: toml::Value) -> Result<Self, String> {
+        match written {
+            toml::Value::Integer(n) if n >= 1 => {
+                Ok(u32::try_from(n).map_or(Self::NoLimit, Self::Newest))
+            }
+            toml::Value::String(word) if word == "no limit" => Ok(Self::NoLimit),
+            other => Err(format!(
+                "{other} is neither a number from 1 nor \"no limit\""
+            )),
+        }
+    }
+}
+
+impl From<Keep> for toml::Value {
+    fn from(keep: Keep) -> Self {
+        match keep {
+            Keep::Newest(n) => Self::Integer(n.into()),
+            Keep::NoLimit => Self::String("no limit".into()),
+        }
+    }
+}
+
+impl std::fmt::Display for Keep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Newest(1) => f.write_str("only the last command"),
+            Self::Newest(n) => write!(f, "the last {n} commands"),
+            Self::NoLimit => f.write_str("every command"),
+        }
     }
 }
 
@@ -372,12 +440,6 @@ pub const CARE: &[Care] = &[
     },
 ];
 
-/// What doesn't start at its most private choice, and why not.
-pub const OPEN_AT_FIRST: &[(&str, &str)] = &[(
-    "terminal.watch",
-    "\"what went wrong?\" needs it, and it stays in memory on this computer",
-)];
-
 impl Settings {
     /// One setting as it stands in the file.
     fn written(&self, key: &str) -> String {
@@ -386,6 +448,36 @@ impl Settings {
         all.as_ref()
             .and_then(|all| all.get(part)?.get(name))
             .map_or(String::new(), toml::Value::to_string)
+    }
+
+    /// What is set differently, in words for the timeline: "terminal.keep from
+    /// 500 to 2000". What is the user's own, like a town or a folder, is only
+    /// named.
+    pub fn changed_since(&self, before: &Self) -> Vec<String> {
+        const THEIRS: &[&str] = &["weather.town", "files.indexed_folders", "cloud.base_url"];
+        let flat = |settings: &Self| -> Vec<(String, String)> {
+            let all = toml::Value::try_from(settings).ok();
+            let parts = all.as_ref().and_then(toml::Value::as_table);
+            parts
+                .into_iter()
+                .flatten()
+                .flat_map(|(part, inside)| {
+                    let names = inside.as_table().into_iter().flatten();
+                    names.map(move |(name, value)| (format!("{part}.{name}"), value.to_string()))
+                })
+                .collect()
+        };
+        let old = flat(before);
+        flat(self)
+            .into_iter()
+            .filter_map(|(key, now)| {
+                let was = &old.iter().find(|(name, _)| *name == key)?.1;
+                (*was != now).then(|| match THEIRS.contains(&key.as_str()) {
+                    true => format!("{key} changed"),
+                    false => format!("{key} from {was} to {now}"),
+                })
+            })
+            .collect()
     }
 
     /// What isn't at its most private choice at the moment.
@@ -447,8 +539,7 @@ mod tests {
             .iter()
             .map(|care| care.key)
             .collect();
-        let known: Vec<&str> = OPEN_AT_FIRST.iter().map(|(key, _)| *key).collect();
-        assert_eq!(open, known);
+        assert!(open.is_empty(), "{open:?}");
     }
 
     /// Someone who adds a setting has to say which kind it is.
@@ -475,6 +566,10 @@ mod tests {
             "commands.ask",
             "commands.show",
             "screen.access_was_off",
+            // How long the list of commands gets, and whether someone was
+            // asked. What may be in it is "terminal.watch".
+            "terminal.asked",
+            "terminal.keep",
             "weather.unit",
             "window.newest_at_bottom",
             "chats.delete_without_asking",
@@ -500,6 +595,31 @@ mod tests {
         {
             assert!(there.iter().any(|known| known == key), "{key} is gone");
         }
+    }
+
+    #[test]
+    fn seeing_the_terminal_that_nobody_chose_is_a_question_again() {
+        let read = |text: &str| toml::from_str::<Settings>(text).unwrap().terminal;
+        let (was_on, was_off) = (
+            read("[terminal]\nwatch = true\n"),
+            read("[terminal]\nwatch = false\n"),
+        );
+        assert!(!was_on.watch && !was_on.asked);
+        assert!(!was_off.watch && was_off.asked);
+        assert_eq!(was_on.keep, Keep::Newest(500));
+        for keep in [Keep::Newest(1), Keep::Newest(2000), Keep::NoLimit] {
+            let settings = Settings {
+                terminal: TerminalSettings {
+                    watch: true,
+                    asked: true,
+                    keep,
+                },
+                ..Settings::default()
+            };
+            let written = toml::to_string(&settings).unwrap();
+            assert_eq!(read(&written), settings.terminal, "{written}");
+        }
+        assert!(toml::from_str::<Settings>("[terminal]\nkeep = 0\n").is_err());
     }
 
     #[test]

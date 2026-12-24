@@ -1,0 +1,868 @@
+//! The list of commands: what ran through TalkOS and, for whoever allows it,
+//! what ran in an ordinary terminal.
+//!
+//! "What were my last commands?" has a true answer on this computer, or none.
+//! A language model has neither, and makes up something that sounds likely. So
+//! every question about what ran is answered from the list or with "I have no
+//! record of that".
+
+use std::path::PathBuf;
+
+use chrono::{Local, NaiveDate, TimeZone};
+
+use super::engine::{Assistant, Pending, Session};
+use super::reply::Reply;
+use super::said_at;
+use crate::core::exec::journal::{Place, Record};
+use crate::core::paths;
+use crate::core::settings::Keep;
+use crate::core::text::shorten;
+
+/// Seeing what runs in an ordinary terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum See {
+    Always,
+    /// Until the next login. Nothing of it is written down.
+    ThisTime,
+    Never,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Wish {
+    See(See),
+    /// How long the list may get.
+    Keep(Keep),
+    List(Which),
+    /// "Did I run the update?", "when did I last use docker?"
+    Ran(String),
+    /// Empty the list.
+    Delete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct Which {
+    most: Option<usize>,
+    only_failed: bool,
+    only_in_the_terminal: bool,
+    day: Option<Day>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Day {
+    Today,
+    Yesterday,
+}
+
+/// How many are shown when nobody says how many.
+const SHOWN: usize = 10;
+const LONGEST: usize = 100;
+
+/// "20", "2,000", "2k", "fifty".
+fn number(word: &str) -> Option<u32> {
+    let digits = word.replace([',', '.'], "");
+    if let Some(thousands) = digits.strip_suffix('k') {
+        return thousands.parse::<u32>().ok()?.checked_mul(1000);
+    }
+    digits.parse().ok().or(match word {
+        "one" => Some(1),
+        "two" | "couple" => Some(2),
+        "three" => Some(3),
+        "four" => Some(4),
+        "five" => Some(5),
+        "six" => Some(6),
+        "seven" => Some(7),
+        "eight" => Some(8),
+        "nine" => Some(9),
+        "ten" => Some(10),
+        "twenty" => Some(20),
+        "fifty" => Some(50),
+        "hundred" => Some(100),
+        "thousand" => Some(1000),
+        _ => None,
+    })
+}
+
+pub(super) fn understand(text: &str) -> Option<Wish> {
+    let low = text
+        .to_lowercase()
+        .replace('\u{2019}', "'")
+        .replace("command line", "terminal");
+    if low.contains("smart terminal") || text.trim_start().starts_with('$') {
+        return None;
+    }
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && !"',.".contains(c))
+        .map(|w| w.trim_matches(['\'', ',', '.']))
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() || words.len() > 16 {
+        return None;
+    }
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let said = |any: &[&str]| any.iter().any(|part| low.contains(part));
+
+    let terminal = has(&["terminal", "terminals", "bash", "shell", "console"]);
+    let several = has(&["commands", "cmds"]);
+    let commands = several || has(&["command", "cmd"]);
+    let history = has(&["history"]) && (terminal || commands);
+    // "Did I run docker?" names the thing and no terminal.
+    if let Some(ran) = asked_if_it_ran(&words) {
+        return Some(Wish::Ran(ran));
+    }
+    if !terminal && !commands {
+        return None;
+    }
+    // About a file, somebody else's list, or a thing to explain or do.
+    if has(&[
+        "file",
+        "explain",
+        "mean",
+        "means",
+        "fix",
+        "why",
+        "wrong",
+        "rerun",
+        "repeat",
+        "redo",
+        "undo",
+        "copy",
+        "paste",
+        "teach",
+        "learn",
+        "write",
+        "open",
+        "close",
+        "font",
+        "color",
+        "background",
+    ]) || said(&[
+        "run it",
+        "run that",
+        "you ran",
+        "you run",
+        "did you",
+        "what does",
+    ]) {
+        return None;
+    }
+    let first = words[0];
+    let asks = [
+        "what", "which", "how", "can", "could", "do", "does", "did", "is", "are", "who", "where",
+        "when", "what's", "whats",
+    ]
+    .contains(&first);
+    let refuses = has(&["stop", "don't", "dont", "never", "no", "quit", "not", "off"]);
+    let mine = has(&["i", "my", "me", "we", "our", "i've", "ive"]);
+
+    if let Some(see) = sees(&words, &low, terminal, asks, refuses) {
+        return Some(Wish::See(see));
+    }
+    let endless = said(&["no limit", "without limit"])
+        || has(&[
+            "unlimited",
+            "infinite",
+            "infinity",
+            "endless",
+            "forever",
+            "every",
+            "all",
+        ]);
+    let count = words.iter().find_map(|w| number(w));
+    let sets = has(&[
+        "keep", "remember", "store", "save", "hold", "limit", "set", "change", "increase", "lower",
+        "raise", "reduce", "make",
+    ]);
+    if sets && !asks && (several || history) {
+        if refuses && !endless {
+            return Some(Wish::See(See::Never));
+        }
+        return match count {
+            Some(0) => None,
+            Some(n) => Some(Wish::Keep(Keep::Newest(n))),
+            None if endless => Some(Wish::Keep(Keep::NoLimit)),
+            None => None,
+        };
+    }
+    let deletes = has(&[
+        "delete", "clear", "wipe", "erase", "forget", "remove", "empty",
+    ]);
+    if deletes {
+        let whole = history
+            || several
+                && !has(&["last", "latest", "that", "this"])
+                && (mine || endless || has(&["the"]));
+        return (whole && !asks && !refuses && count.is_none()).then_some(Wish::Delete);
+    }
+    let lately = history
+        || has(&[
+            "last",
+            "latest",
+            "recent",
+            "recently",
+            "previous",
+            "newest",
+            "just",
+            "lately",
+            "earlier",
+            "today",
+            "yesterday",
+            "past",
+        ]);
+    let failed = has(&["failed", "fail", "failing", "broke"]);
+    let ran = has(&[
+        "ran", "run", "typed", "type", "entered", "executed", "used", "running", "typing", "done",
+        "did",
+    ]);
+    let looks = asks && !["how", "can", "could", "is", "are", "who", "where"].contains(&first)
+        || [
+            "show", "list", "tell", "give", "see", "my", "last", "recent", "latest", "all",
+        ]
+        .contains(&first)
+        || history && words.len() <= 3;
+    let about_them = lately && (several || history || commands && !has(&["a"]))
+        || ran && mine
+        || failed && several;
+    if !looks || !about_them || !(mine || lately || failed) || refuses {
+        return None;
+    }
+    let one = commands && !several && !history;
+    Some(Wish::List(Which {
+        most: count.map(|n| n as usize).or(one.then_some(1)),
+        only_failed: failed,
+        only_in_the_terminal: terminal,
+        day: if has(&["today"]) {
+            Some(Day::Today)
+        } else if has(&["yesterday"]) {
+            Some(Day::Yesterday)
+        } else {
+            None
+        },
+    }))
+}
+
+/// "Watch my terminal", "you can always see my terminal", "never look at it".
+fn sees(words: &[&str], low: &str, terminal: bool, asks: bool, refuses: bool) -> Option<See> {
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let said = |any: &[&str]| any.iter().any(|part| low.contains(part));
+    let follows = has(&[
+        "watch",
+        "watching",
+        "track",
+        "tracking",
+        "monitor",
+        "monitoring",
+        "record",
+        "recording",
+        "follow",
+        "following",
+        "spy",
+        "spying",
+        "log",
+        "logging",
+    ]);
+    let looks = has(&[
+        "see", "seeing", "look", "looking", "read", "reading", "access", "peek",
+    ]);
+    let subject = terminal || follows && has(&["commands"]);
+    if !subject || !(follows || looks) || asks {
+        return None;
+    }
+    if refuses {
+        return Some(See::Never);
+    }
+    let once = said(&[
+        "this time",
+        "this once",
+        "just once",
+        "only once",
+        "for now",
+        "just now",
+        "just today",
+        "this session",
+        "until i log out",
+    ]);
+    let allows = has(&[
+        "allow",
+        "allowed",
+        "let",
+        "always",
+        "may",
+        "yes",
+        "start",
+        "permission",
+    ]) || said(&["you can", "from now on", "it's ok", "it's fine"]);
+    if once {
+        return Some(See::ThisTime);
+    }
+    (allows
+        || follows
+            && [
+                "watch", "track", "monitor", "record", "follow", "log", "please",
+            ]
+            .contains(&words[0]))
+    .then_some(See::Always)
+}
+
+/// "Did I run apt update?", "when did I last use docker?" The answer is what
+/// was run.
+fn asked_if_it_ran(words: &[&str]) -> Option<String> {
+    let rest = words
+        .strip_prefix(&["when", "did", "i"])
+        .or_else(|| words.strip_prefix(&["did", "i"]))
+        .or_else(|| words.strip_prefix(&["have", "i"]))?;
+    let mut rest = rest
+        .iter()
+        .copied()
+        .skip_while(|w| ["last", "just", "already", "ever", "really", "even"].contains(w));
+    if !["run", "ran", "type", "typed", "execute", "executed"].contains(&rest.next()?) {
+        return None;
+    }
+    let what: Vec<&str> = rest
+        .filter(|w| {
+            ![
+                "the",
+                "a",
+                "an",
+                "any",
+                "last",
+                "before",
+                "already",
+                "today",
+                "yesterday",
+                "yet",
+                "in",
+                "my",
+                "terminal",
+                "command",
+                "commands",
+                "lately",
+                "recently",
+            ]
+            .contains(w)
+        })
+        .collect();
+    (!what.is_empty() && !["out", "into", "away"].contains(&what[0])).then(|| what.join(" "))
+}
+
+/// An answer to "Can I see your terminal?".
+pub(super) fn answer(text: &str) -> Option<See> {
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    let bare: String = low
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect();
+    match bare
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .as_str()
+    {
+        "yes" | "always" | "yes always" | "sure" | "ok" | "okay" | "yeah" | "yep"
+        | "yes please" | "yes you can" | "1" => Some(See::Always),
+        "just this time" | "this time" | "just this once" | "once" | "only this time"
+        | "yes just this time" | "only once" | "2" => Some(See::ThisTime),
+        "no" | "never" | "no never" | "nope" | "no thanks" | "no thank you" | "nah" | "3" => {
+            Some(See::Never)
+        }
+        _ => None,
+    }
+}
+
+/// While this file is there, terminals may be seen until the next login: it is
+/// in the folder that is emptied then.
+fn this_time_file() -> PathBuf {
+    paths::socket_path().with_extension("sees-terminal")
+}
+
+/// Whether terminals may be seen right now, for whoever has no assistant.
+pub fn terminal_may_be_seen(always: bool) -> bool {
+    always || this_time_file().exists()
+}
+
+/// At a new start "just this time" is over.
+pub fn this_time_is_over() {
+    let _ = std::fs::remove_file(this_time_file());
+}
+
+impl Assistant {
+    /// A command ended in one of the user's terminals.
+    pub fn saw(&mut self, record: Record) {
+        let record = record.in_a_terminal();
+        if self.settings.terminal.watch {
+            self.parts.journal.append(&record);
+            return;
+        }
+        if !terminal_may_be_seen(false) {
+            return;
+        }
+        self.seen.push_back(record);
+        if let Keep::Newest(most) = self.settings.terminal.keep {
+            let extra = self.seen.len().saturating_sub(most as usize);
+            self.seen.drain(..extra);
+        }
+    }
+
+    /// Everything on the list, oldest first.
+    pub(super) fn commands_that_ran(&self) -> Vec<Record> {
+        let mut all = self.parts.journal.read();
+        all.extend(self.seen.iter().cloned());
+        all.sort_by_key(|record| record.time_utc_ms);
+        all
+    }
+
+    pub(super) fn sees_the_terminal(&self) -> bool {
+        terminal_may_be_seen(self.settings.terminal.watch)
+    }
+
+    /// Whether to ask "Can I see your terminal?": until there is an answer.
+    pub(super) fn may_ask_for_the_terminal(&self) -> bool {
+        !self.settings.terminal.asked && !self.sees_the_terminal()
+    }
+
+    /// The question itself, after whatever was said before it.
+    pub(super) fn ask_for_the_terminal(&self, session: &mut Session, reply: Reply) -> Reply {
+        session.pending = Some(Pending::SeeTerminal);
+        let mut reply = reply;
+        if !reply.text.is_empty() {
+            reply.text.push(' ');
+        }
+        reply.text.push_str(MAY_I);
+        reply.choices.clear();
+        reply.asks = true;
+        reply
+            .choice("Yes, always", "always see my terminal")
+            .choice("Just this time", "see my terminal just this time")
+            .choice("Never", "never look at my terminal")
+    }
+
+    pub(super) fn commands(&mut self, session: &mut Session, wish: Wish) -> Reply {
+        match wish {
+            Wish::See(see) => self.see_the_terminal(see),
+            Wish::Keep(keep) => self.ask_to_keep(session, keep),
+            Wish::List(which) => self.list_commands(session, which),
+            Wish::Ran(what) => self.did_it_run(session, &what),
+            Wish::Delete => {
+                let count = self.commands_that_ran().len();
+                if count == 0 {
+                    return Reply::say("There's no command on my list.");
+                }
+                session.pending = Some(Pending::Commands(None));
+                Reply::ask(
+                    format!(
+                        "That deletes {} from my list, for good. Bash's own history stays. Should I?",
+                        commands_in_words(count)
+                    ),
+                    "yes",
+                )
+            }
+        }
+    }
+
+    pub(super) fn see_the_terminal(&mut self, see: See) -> Reply {
+        let was_on = self.sees_the_terminal();
+        let mut settings = self.settings.clone();
+        settings.terminal.watch = see == See::Always;
+        settings.terminal.asked = see != See::ThisTime || settings.terminal.asked;
+        if let Err(e) = settings.save() {
+            return Reply::sorry(format!("I couldn't save that: {e}."));
+        }
+        self.settings = settings;
+        let keep = self.settings.terminal.keep;
+        match see {
+            See::Always => {
+                this_time_is_over();
+                for record in std::mem::take(&mut self.seen) {
+                    self.parts.journal.append(&record);
+                }
+                Reply::say(format!(
+                    "From now on I see what runs in terminals you open. I keep {keep}, on this \
+                     computer only, and passwords are left out. \"Keep my last 2000 commands\" \
+                     changes how many."
+                ))
+            }
+            See::ThisTime => {
+                if let Err(e) = std::fs::write(this_time_file(), "") {
+                    return Reply::sorry(format!("I couldn't do that: {e}."));
+                }
+                Reply::say(
+                    "I see what runs in terminals you open from now on, until you log out. I \
+                     write none of it down.",
+                )
+            }
+            See::Never => {
+                this_time_is_over();
+                let seen = self.seen.len();
+                self.seen.clear();
+                let gone = match self.parts.journal.forget(Some(Place::Terminal)) {
+                    Ok(gone) => gone + seen,
+                    Err(e) => {
+                        return Reply::sorry(format!(
+                            "I'm not looking at your terminals any more, but I couldn't delete \
+                             what I have from there: {e}."
+                        ))
+                    }
+                };
+                let mut text = match was_on || gone > 0 {
+                    true => "I'm not looking at your terminals any more".to_string(),
+                    false => "Okay, I won't look at your terminals".to_string(),
+                };
+                match gone {
+                    0 => text.push('.'),
+                    1 => text.push_str(", and the command I had from there is deleted."),
+                    n => text.push_str(&format!(
+                        ", and the {n} commands I had from there are deleted."
+                    )),
+                }
+                let left = self.commands_that_ran().len();
+                if left == 0 {
+                    text.push_str(" \"Watch my terminal\" brings it back.");
+                    return Reply::say(text);
+                }
+                // Before this was a choice, failed ones from a terminal were
+                // written down like any other.
+                text.push_str(&format!(
+                    " My list still has {} that ran through me or failed earlier.",
+                    commands_in_words(left)
+                ));
+                Reply::say(text).choice("Delete those too", "delete my command history")
+            }
+        }
+    }
+
+    fn ask_to_keep(&mut self, session: &mut Session, keep: Keep) -> Reply {
+        let there = self.commands_that_ran().len();
+        let goes = match keep {
+            Keep::Newest(most) => there.saturating_sub(most as usize),
+            Keep::NoLimit => 0,
+        };
+        if goes == 0 {
+            return self.keep_commands(Some(keep));
+        }
+        session.pending = Some(Pending::Commands(Some(keep)));
+        Reply::ask(
+            format!(
+                "I'd keep {keep} then. That deletes {} older than that, for good. Should I?",
+                commands_in_words(goes)
+            ),
+            "yes",
+        )
+    }
+
+    /// After the yes: `None` empties the list.
+    pub(super) fn keep_commands(&mut self, keep: Option<Keep>) -> Reply {
+        let gone = match keep {
+            None => {
+                let seen = self.seen.len();
+                self.seen.clear();
+                self.parts.journal.forget(None).map(|gone| gone + seen)
+            }
+            Some(keep) => {
+                let mut settings = self.settings.clone();
+                settings.terminal.keep = keep;
+                if let Err(e) = settings.save() {
+                    return Reply::sorry(format!("I couldn't save that: {e}."));
+                }
+                self.settings = settings;
+                if let Keep::Newest(most) = keep {
+                    let extra = self.seen.len().saturating_sub(most as usize);
+                    self.seen.drain(..extra);
+                }
+                self.parts.journal.shorten(keep)
+            }
+        };
+        match (gone, keep) {
+            (Err(e), _) => Reply::sorry(format!("I couldn't delete them: {e}.")),
+            (Ok(gone), None) => Reply::say(format!(
+                "{} deleted. My list is empty.",
+                capital(&commands_in_words(gone))
+            )),
+            (Ok(_), Some(keep)) => {
+                let mut reply = Reply::say(format!("I keep {keep} now, on this computer only."));
+                if !self.sees_the_terminal() {
+                    reply
+                        .text
+                        .push_str(" That's what runs through me. Your terminal I don't see.");
+                    reply = reply.choice("Watch my terminal too", "watch my terminal");
+                }
+                reply
+            }
+        }
+    }
+
+    fn list_commands(&mut self, session: &mut Session, which: Which) -> Reply {
+        let today = Local::now().date_naive();
+        let all = self.commands_that_ran();
+        let mut found: Vec<&Record> = all
+            .iter()
+            .filter(|record| !which.only_failed || record.failed())
+            .filter(|record| match which.day {
+                None => true,
+                Some(Day::Today) => day_of(record) == Some(today),
+                Some(Day::Yesterday) => day_of(record) == today.pred_opt(),
+            })
+            .collect();
+        let sees = self.sees_the_terminal();
+        // Asked about the terminal, those are the answer when there are any.
+        if which.only_in_the_terminal && found.iter().any(|r| r.place == Place::Terminal) {
+            found.retain(|record| record.place == Place::Terminal);
+        }
+        let mixed = found.iter().any(|r| r.place == Place::Terminal)
+            && found.iter().any(|r| r.place == Place::Here);
+        let wanted = which.most.unwrap_or(SHOWN).clamp(1, LONGEST);
+        let more = found.len().saturating_sub(wanted);
+        let shown = &found[more..];
+        let blind = match (sees, self.may_ask_for_the_terminal()) {
+            (true, _) => "",
+            _ => " I don't see what runs in your terminal, so nothing from there is on it.",
+        };
+        let kind = if which.only_failed {
+            "failed command"
+        } else {
+            "command"
+        };
+        let day = match which.day {
+            Some(Day::Today) => " from today",
+            Some(Day::Yesterday) => " from yesterday",
+            None => "",
+        };
+        let reply = match shown {
+            [] => Reply::say(match blind {
+                "" if all.is_empty() => {
+                    "I have no command on my list yet. I see what runs in terminals that you open \
+                     from now on."
+                        .to_string()
+                }
+                _ => format!("I have no record of a {kind}{day}.{blind}"),
+            }),
+            [one] => {
+                let place = match one.place {
+                    Place::Here => ", through me",
+                    Place::Terminal | Place::Itself => "",
+                };
+                Reply::say(format!(
+                    "{}{place}. {}.{blind}",
+                    self.when(one),
+                    match one.exit_code {
+                        Some(0) => "It went well".to_string(),
+                        Some(code) => format!("It failed with exit code {code}"),
+                        None => "It was stopped".to_string(),
+                    }
+                ))
+                .details(one.command.clone())
+            }
+            some => {
+                let lines: Vec<String> = some
+                    .iter()
+                    .map(|record| {
+                        let place = match (mixed, record.place) {
+                            (true, Place::Here) => "  (through me)",
+                            _ => "",
+                        };
+                        let failed = if record.failed() { "  (failed)" } else { "" };
+                        let command = shorten(&record.command.replace('\n', " "), 100);
+                        format!("{}  {command}{failed}{place}", self.when(record))
+                    })
+                    .collect();
+                let of = match more {
+                    0 => String::new(),
+                    _ => format!(" of {}", found.len()),
+                };
+                Reply::say(format!(
+                    "The last {}{of} {kind}s{day}, newest at the bottom.{blind}",
+                    some.len()
+                ))
+                .details(lines.join("\n"))
+            }
+        };
+        let went_wrong = shown.last().is_some_and(|record| record.failed());
+        if self.may_ask_for_the_terminal() {
+            return self.ask_for_the_terminal(session, reply);
+        }
+        match (sees, went_wrong) {
+            (false, _) => reply.choice("Watch my terminal", "watch my terminal"),
+            (_, true) => reply.choice("What went wrong?", "what went wrong"),
+            _ => reply,
+        }
+    }
+
+    fn did_it_run(&mut self, session: &mut Session, what: &str) -> Reply {
+        let wanted: Vec<&str> = what.split(' ').collect();
+        let all = self.commands_that_ran();
+        let found = all.iter().rev().find(|record| {
+            let command = record.command.to_lowercase();
+            wanted.iter().all(|word| command.contains(word))
+        });
+        if let Some(record) = found {
+            let ended = match record.failed() {
+                true => ", and it failed",
+                false => "",
+            };
+            return Reply::say(format!("Yes, {}{ended}.", self.when_in_a_sentence(record)))
+                .details(record.command.clone());
+        }
+        let since = all.first().map_or(String::new(), |first| {
+            format!(" My list goes back to {}.", self.when_in_a_sentence(first))
+        });
+        let reply = Reply::say(match self.sees_the_terminal() {
+            true => format!("I have no record of that.{since}"),
+            false => "I have no record of that, and I don't see what runs in your terminal.".into(),
+        });
+        if self.may_ask_for_the_terminal() {
+            return self.ask_for_the_terminal(session, reply);
+        }
+        reply
+    }
+
+    pub(super) fn when(&self, record: &Record) -> String {
+        said_at::beside(record.time_utc_ms / 1000, said_at::now(), self.counts_to_24)
+    }
+
+    fn when_in_a_sentence(&self, record: &Record) -> String {
+        let when = self.when(record);
+        match when.strip_prefix("Yesterday, ") {
+            Some(clock) => format!("yesterday at {clock}"),
+            None if when.contains(',') => format!("on {when}"),
+            None => format!("today at {when}"),
+        }
+    }
+}
+
+pub(super) const MAY_I: &str = "Can I see your terminal? Then I know what you ran when something \
+                                goes wrong, and you don't have to copy anything. It stays on this \
+                                computer.";
+
+fn day_of(record: &Record) -> Option<NaiveDate> {
+    let at = Local.timestamp_millis_opt(record.time_utc_ms).single()?;
+    Some(at.date_naive())
+}
+
+fn commands_in_words(count: usize) -> String {
+    match count {
+        1 => "1 command".into(),
+        n => format!("{n} commands"),
+    }
+}
+
+fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or(String::new(), |first| {
+        first.to_uppercase().collect::<String>() + letters.as_str()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_ran_is_asked_for_in_many_ways() {
+        let list = |most, only_failed, only_in_the_terminal, day| {
+            Some(Wish::List(Which {
+                most,
+                only_failed,
+                only_in_the_terminal,
+                day,
+            }))
+        };
+        for (text, wish) in [
+            (
+                "what were my last terminal commands?",
+                list(None, false, true, None),
+            ),
+            (
+                "show me the last 5 commands i ran",
+                list(Some(5), false, false, None),
+            ),
+            (
+                "what was my last command",
+                list(Some(1), false, false, None),
+            ),
+            (
+                "what did i just type in the terminal",
+                list(None, false, true, None),
+            ),
+            ("command history", list(None, false, false, None)),
+            ("show my terminal history", list(None, false, true, None)),
+            (
+                "which commands failed today",
+                list(None, true, false, Some(Day::Today)),
+            ),
+            ("list yesterday's commands", None),
+            (
+                "what commands did i run yesterday",
+                list(None, false, false, Some(Day::Yesterday)),
+            ),
+            (
+                "did i run apt update today?",
+                Some(Wish::Ran("apt update".into())),
+            ),
+            (
+                "when did i last run docker",
+                Some(Wish::Ran("docker".into())),
+            ),
+            ("why did my last command fail", None),
+            ("what does the last command mean", None),
+            ("explain my last command", None),
+            ("run my last command again", None),
+            ("what commands did you run", None),
+            ("what is a command", None),
+            ("open terminal", None),
+            ("did i run out of space", None),
+            ("what were my last chats", None),
+            ("how many terminal commands can you remember", None),
+        ] {
+            assert_eq!(understand(text), wish, "{text}");
+        }
+    }
+
+    #[test]
+    fn whether_and_how_long_is_said_in_many_ways() {
+        use See::*;
+        for (text, wish) in [
+            ("watch my terminal", Some(Wish::See(Always))),
+            ("you can always see my terminal", Some(Wish::See(Always))),
+            ("always see my terminal", Some(Wish::See(Always))),
+            ("see my terminal just this time", Some(Wish::See(ThisTime))),
+            (
+                "you may look at my terminal for now",
+                Some(Wish::See(ThisTime)),
+            ),
+            ("never look at my terminal", Some(Wish::See(Never))),
+            ("stop watching my terminal", Some(Wish::See(Never))),
+            ("don't track my commands", Some(Wish::See(Never))),
+            ("can you see my terminal", None),
+            ("do you watch my terminal", None),
+            ("look at my terminal", None),
+            (
+                "keep my last 2000 commands",
+                Some(Wish::Keep(Keep::Newest(2000))),
+            ),
+            (
+                "remember the last 50 terminal commands",
+                Some(Wish::Keep(Keep::Newest(50))),
+            ),
+            ("keep all my commands", Some(Wish::Keep(Keep::NoLimit))),
+            (
+                "set my command history to no limit",
+                Some(Wish::Keep(Keep::NoLimit)),
+            ),
+            (
+                "set the command history to 1,000",
+                Some(Wish::Keep(Keep::Newest(1000))),
+            ),
+            ("don't keep my commands", Some(Wish::See(Never))),
+            ("delete my command history", Some(Wish::Delete)),
+            ("forget all my commands", Some(Wish::Delete)),
+            ("clear the terminal", None),
+            ("save the last 5 commands to a file", None),
+            ("remember this command", None),
+            ("how do i delete my command history", None),
+        ] {
+            assert_eq!(understand(text), wish, "{text}");
+        }
+        assert_eq!(answer("Yes, always!"), Some(Always));
+        assert_eq!(answer("just this time"), Some(ThisTime));
+        assert_eq!(answer("no never"), Some(Never));
+        assert_eq!(answer("open firefox"), None);
+    }
+}

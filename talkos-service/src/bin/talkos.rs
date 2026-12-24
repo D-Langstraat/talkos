@@ -570,9 +570,11 @@ fn note_failure(code: &str, folder: &str, command: &str) {
         exit_code: code.parse().ok(),
         ..Outcome::default()
     };
-    if command.split_whitespace().next() == Some("talkos") {
+    let may = Settings::load().unwrap_or_default().terminal.watch;
+    if !may || command.split_whitespace().next() == Some("talkos") {
         return;
     }
     let folder = PathBuf::from(folder);
-    Journal::default().append(&Record::new(command.trim(), &folder, &outcome));
+    let record = Record::new(command.trim(), &folder, &outcome);
+    Journal::default().append(&record.in_a_terminal());
 }

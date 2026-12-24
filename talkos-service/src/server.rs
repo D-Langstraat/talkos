@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
+use talkos_core::core::assistant::commands::this_time_is_over;
 use talkos_core::core::assistant::get_model::Download;
 use talkos_core::core::assistant::matches::Matcher;
 use talkos_core::core::assistant::schedule::notification;
@@ -110,6 +111,8 @@ pub fn listen(path: &Path) -> std::io::Result<UnixListener> {
 
 /// Serve until the process ends.
 pub fn serve(listener: UnixListener, assistant: Assistant) {
+    this_time_is_over();
+    assistant.note_the_version();
     let shared = Arc::new(Shared {
         download: assistant.download(),
         assistant: Mutex::new(assistant),

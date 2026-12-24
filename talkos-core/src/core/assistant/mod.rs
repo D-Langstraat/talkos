@@ -3,6 +3,7 @@
 mod abilities;
 mod about;
 mod again;
+mod around;
 mod asks;
 mod at_hand;
 pub mod brain;
@@ -10,6 +11,7 @@ mod browser;
 pub mod chats;
 mod claims;
 pub mod cloud_voice;
+pub mod commands;
 mod conversation;
 mod copying;
 mod cut_off;

@@ -886,6 +886,7 @@ impl MemoryCache {
                     [id],
                 )?;
                 tx.execute("DELETE FROM old_chats WHERE conversation_id = ?1", [id])?;
+                tx.execute("DELETE FROM timeline WHERE chat = ?1", [id])?;
                 tx.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
             }
             tx.commit()
@@ -1005,6 +1006,18 @@ impl MemoryCache {
             )
             .map_err(failed)?;
         }
+        Ok(())
+    }
+
+    /// A better first guess, which leaves the naming to others.
+    pub fn guess_again(&self, id: i64, title: &str) -> Result<(), MemoryError> {
+        self.open_conn()?
+            .execute(
+                "UPDATE conversations SET title = ?1 WHERE id = ?2
+                 AND id NOT IN (SELECT conversation_id FROM chat_names)",
+                params![title, id],
+            )
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
         Ok(())
     }
 
@@ -1437,6 +1450,8 @@ impl MemoryCache {
     /// deleting memory.db is safe.
     fn init_tables(&self) -> Result<(), MemoryError> {
         let conn = self.open_conn()?;
+        conn.execute_batch(super::exec::journal::TABLE)
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         conn.execute_batch(
             r#"

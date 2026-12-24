@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::exec::journal::Journal;
 use super::paths;
 
 /// What a store is about, for clearing one kind of thing at a time.
@@ -36,7 +37,7 @@ pub struct Store {
 pub const STORES: &[Store] = &[
     Store {
         name: "memory.db",
-        holds: "our chats and what you've told me",
+        holds: "our chats, what you've told me, and the commands that ran",
         part: Part::Chats,
     },
     Store {
@@ -51,7 +52,7 @@ pub const STORES: &[Store] = &[
     },
     Store {
         name: "logs",
-        holds: "commands, errors, and every word that went to the cloud",
+        holds: "errors, and every word that went to the cloud",
         part: Part::Records,
     },
     Store {
@@ -220,6 +221,10 @@ pub fn scrub_records(wording: &str) -> std::io::Result<()> {
     if wording.trim().is_empty() {
         return Ok(());
     }
+    let timeline = Journal::default();
+    timeline
+        .scrub(std::slice::from_ref(&wording), &[])
+        .map_err(std::io::Error::other)?;
     drop_lines(&|line| line.contains(&wording))
 }
 
@@ -230,6 +235,16 @@ pub fn scrub_records(wording: &str) -> std::io::Result<()> {
 /// only taken where it is all that was said.
 pub fn scrub_said(said: &[String]) -> std::io::Result<()> {
     const LONG_ENOUGH: usize = 12;
+    // A command that was typed there ran word for word.
+    let commands: Vec<String> = said
+        .iter()
+        .flat_map(|text| text.trim().trim_start_matches("$ ").lines())
+        .map(|line| line.trim().to_string())
+        .collect();
+    let timeline = Journal::default();
+    timeline
+        .scrub(&[], &commands)
+        .map_err(std::io::Error::other)?;
     let mut parts: Vec<String> = Vec::new();
     for text in said {
         let text = text.trim().trim_start_matches("$ ").to_lowercase();
