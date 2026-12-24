@@ -471,7 +471,7 @@ impl Assistant {
     }
 
     /// A folder that someone names: by its path, its name, or what it is.
-    fn media_place(&self, said: &str) -> Option<PathBuf> {
+    pub(super) fn media_place(&self, said: &str) -> Option<PathBuf> {
         if said.starts_with(['/', '~']) {
             let path = said.replacen('~', &self.parts.home.to_string_lossy(), 1);
             return Some(PathBuf::from(path)).filter(|p| p.is_dir());

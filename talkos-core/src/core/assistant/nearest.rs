@@ -1,0 +1,397 @@
+//! What someone most likely means, picked from what I can do.
+//!
+//! A small model is slow and unsure when it has to say in its own words what
+//! was asked. It is quick and good at picking one of a few. So the requests
+//! that lie closest in meaning are found first, which takes a moment, and the
+//! model only says which of them it is, or none. How this person said things
+//! before is on the list too, so it gets better with them.
+
+use std::collections::HashMap;
+
+use serde_json::json;
+
+use super::brain::{json_in, Question, Task};
+use super::engine::{is_writing, Assistant, OnProgress, Session};
+use super::reply::Reply;
+use super::Progress;
+use crate::core::ai_router::LlmChatMessage;
+use crate::core::text::is_typo_of;
+
+/// One request for each thing I can do. What stands in braces is an example,
+/// and what they said goes there. In brackets it is also the likeliest.
+const REQUESTS: &[&str] = &[
+    "make the volume quieter",
+    "make the volume louder",
+    "mute the sound",
+    "unmute the sound",
+    "make the screen darker",
+    "make the screen brighter",
+    "make the text bigger",
+    "make the text smaller",
+    "make everything on the screen bigger",
+    "make everything on the screen smaller",
+    "make everything dark",
+    "make everything light",
+    "turn on night light",
+    "turn off night light",
+    "turn wifi on",
+    "turn wifi off",
+    "turn bluetooth on",
+    "turn bluetooth off",
+    "turn on do not disturb",
+    "turn off do not disturb",
+    "lock the screen",
+    "log out",
+    "shut down the computer",
+    "restart the computer",
+    "put the computer to sleep",
+    "take a screenshot",
+    "hide the clock",
+    "show the clock",
+    "put the dock at the bottom",
+    "put the dock on the left",
+    "put the dock on the right",
+    "hide the dock",
+    "show the dock",
+    "center the dock icons",
+    "hide the top bar",
+    "show the top bar",
+    "open the wallpaper settings",
+    "hide everything",
+    "go back to the normal desktop",
+    "make the mouse faster",
+    "make the mouse slower",
+    "make the pointer bigger",
+    "turn on the screen reader",
+    "turn on the magnifier",
+    "show the on-screen keyboard",
+    "turn animations off",
+    "show the battery percentage",
+    "how much battery is left",
+    "open settings",
+    "open the terminal",
+    "open the browser",
+    "open my files",
+    "open {wikipedia} in the browser",
+    "search the web for {pancakes}",
+    "open my [downloads] folder",
+    "find my {resume}",
+    "show my newest file",
+    "tidy up my [downloads]",
+    "what's in my [documents] folder",
+    "make a folder called {Trips}",
+    "make a new text file",
+    "what is in the trash",
+    "empty the trash",
+    "undo that",
+    "what's taking up space?",
+    "how much disk space is left",
+    "how is my computer doing",
+    "why is the computer slow",
+    "why is my internet slow",
+    "what went wrong?",
+    "update everything",
+    "check for updates",
+    "install {vlc}",
+    "what apps do I have",
+    "clean up my computer",
+    "back up my files",
+    "set a timer for {20 minutes}",
+    "remind me to {call mom} at {5 pm}",
+    "show my reminders",
+    "what time is it",
+    "what time is it in {tokyo}",
+    "what's the date today",
+    "what's the weather",
+    "what's the weather in {denver}",
+    "how many days until {christmas}",
+    "add {bread} to my shopping list",
+    "show my shopping list",
+    "play {low tide}",
+    "play music",
+    "pause the music",
+    "next song",
+    "previous song",
+    "what can you play?",
+    "what windows are open",
+    "close this window",
+    "minimize everything",
+    "snap to the right",
+    "snap to the left",
+    "show all chats",
+    "start a new chat",
+    "start a private chat",
+    "delete this chat",
+    "copy that",
+    "what do you know about me?",
+    "what do you store about me?",
+    "what can you do?",
+    "speak out loud",
+    "be quiet",
+];
+
+/// Below this, talk is as likely as a request.
+const CLOSE: f32 = 0.54;
+const SHOWN: usize = 12;
+const LONGEST: usize = 45;
+
+/// What was found, and how sure that is.
+pub(super) enum Near {
+    /// The closest in meaning, and the model picked it too.
+    Sure(String),
+    /// Only one of them says so.
+    Maybe(String),
+}
+
+/// The texts that were read before, by what they say.
+#[derive(Default)]
+pub(super) struct Meanings(HashMap<String, Vec<f32>>);
+
+fn without_braces(request: &str) -> String {
+    request.replace(['{', '}', '[', ']'], "")
+}
+
+fn likeness(a: &[f32], b: &[f32]) -> f32 {
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let long = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    dot / (long(a) * long(b)).max(f32::EPSILON)
+}
+
+/// What stands open in a request: where it is, and whether the example will
+/// do when nothing better was said.
+fn open_place(request: &str) -> Option<(std::ops::RangeInclusive<usize>, bool)> {
+    let from = request.find(['{', '['])?;
+    let to = request[from..].find(['}', ']'])? + from;
+    Some((from..=to, request[from..].starts_with('[')))
+}
+
+/// Their own words for one place, without what belongs to the request itself.
+/// Only what they really said may go there.
+fn theirs(word: &str, request: &str, said: &str) -> Option<String> {
+    let there = plain_words(said);
+    let frame = plain_words(&open_place(request).map_or(String::new(), |(at, _)| {
+        format!("{} {}", &request[..*at.start()], &request[at.end() + 1..])
+    }));
+    let mut words: Vec<&str> = word.split_whitespace().collect();
+    let of_frame = |w: &&str| plain_words(w).iter().all(|w| frame.contains(w));
+    while words.first().is_some_and(of_frame) {
+        words.remove(0);
+    }
+    while words.last().is_some_and(of_frame) {
+        words.pop();
+    }
+    let said_so = words
+        .iter()
+        .flat_map(|w| plain_words(w))
+        .all(|w| there.iter().any(|t| *t == w || is_typo_of(t, &w)));
+    (said_so && !words.is_empty()).then(|| words.join(" "))
+}
+
+fn plain_words(text: &str) -> Vec<String> {
+    crate::core::files::media::plain(text)
+}
+
+impl Assistant {
+    /// The request closest to these words, if any is close.
+    pub(super) fn nearest(&mut self, text: &str, progress: OnProgress) -> Option<Near> {
+        let count = text.split_whitespace().count();
+        if count == 0 || count > LONGEST || is_writing(text) {
+            return None;
+        }
+        // What they said before, and what it stood for.
+        let mut all: Vec<(String, String)> = REQUESTS
+            .iter()
+            .map(|r| (without_braces(r), r.to_string()))
+            .collect();
+        all.extend(self.learned.said_and_meant());
+        let mut texts: Vec<String> = all.iter().map(|(said, _)| said.clone()).collect();
+        texts.push(text.to_string());
+        self.read_meanings(&texts)?;
+        let own = self.meanings.0.remove(text)?;
+        let mut order: Vec<(f32, usize)> = all
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (said, _))| Some((likeness(&own, self.meanings.0.get(said)?), i)))
+            .collect();
+        order.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let closest = order.first()?.0;
+        if closest < CLOSE {
+            return None;
+        }
+        // Each request once, however many ways lead to it.
+        let mut shown: Vec<&String> = Vec::new();
+        for (_, i) in &order {
+            let request = &all[*i].1;
+            if shown.len() < SHOWN && !shown.contains(&request) {
+                shown.push(request);
+            }
+        }
+        progress(Progress::Doing("Working out what you mean".into()));
+        let list: Vec<String> = shown
+            .iter()
+            .enumerate()
+            .map(|(i, request)| format!("{}. {}", i + 1, without_braces(request)))
+            .collect();
+        let question = Question {
+            task: Task::Understand,
+            messages: vec![
+                LlmChatMessage::new(
+                    "system",
+                    "Someone tells their computer something in their own words. Below is what the \
+                     computer can do. Pick the number of the one they mean. Pick 0 when none of \
+                     these is what they mean, or when they only chat or ask something else.",
+                ),
+                LlmChatMessage::new("user", format!("They said: {text}\n\n{}", list.join("\n"))),
+            ],
+            schema: Some(json!({
+                "type": "object",
+                "properties": {
+                    "number": { "type": "integer", "minimum": 0, "maximum": shown.len() }
+                },
+                "required": ["number"]
+            })),
+            max_tokens: Some(20),
+            ..Question::default()
+        };
+        let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
+        let choice = json_in(&answer.text);
+        let number = usize::try_from(choice["number"].as_u64()?).ok()?;
+        let request = shown.get(number.checked_sub(1)?)?;
+        let request = request.to_string();
+        let (whole, guessed) = self.in_their_words(&request, text)?;
+        Some(match number {
+            1 if !guessed => Near::Sure(whole),
+            _ => Near::Maybe(whole),
+        })
+    }
+
+    /// The request with what they said in place of the examples, and whether
+    /// an example had to stay.
+    fn in_their_words(&mut self, request: &str, text: &str) -> Option<(String, bool)> {
+        let mut request = request.to_string();
+        let mut guessed = false;
+        while let Some((at, will_do)) = open_place(&request) {
+            let example = without_braces(&request[at.clone()]);
+            let question = Question {
+                task: Task::Understand,
+                messages: vec![
+                    LlmChatMessage::new(
+                        "system",
+                        "Someone told their computer to do something. Which of their words say \
+                         what goes in the blank? Copy only those words, or nothing when they \
+                         didn't say it.",
+                    ),
+                    LlmChatMessage::new(
+                        "user",
+                        format!(
+                            "They said: {text}\nFill in: {}\nFor example: {example}",
+                            without_braces(&format!(
+                                "{}____{}",
+                                &request[..*at.start()],
+                                &request[at.end() + 1..]
+                            ))
+                        ),
+                    ),
+                ],
+                schema: Some(json!({
+                    "type": "object",
+                    "properties": { "words": { "type": "string" } },
+                    "required": ["words"]
+                })),
+                max_tokens: Some(40),
+                ..Question::default()
+            };
+            let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
+            let word = json_in(&answer.text);
+            let word = theirs(word["words"].as_str().unwrap_or_default(), &request, text);
+            let word = match word {
+                Some(word) => word,
+                None if will_do => {
+                    guessed = true;
+                    example
+                }
+                None => return None,
+            };
+            request.replace_range(at, &word);
+        }
+        Some((request, guessed))
+    }
+
+    fn read_meanings(&mut self, texts: &[String]) -> Option<()> {
+        let embedder = self.parts.embedder.clone()?;
+        let new: Vec<String> = texts
+            .iter()
+            .filter(|t| !self.meanings.0.contains_key(*t))
+            .cloned()
+            .collect();
+        for some in new.chunks(32) {
+            let read = embedder.embed(some).ok()?;
+            self.meanings.0.extend(some.iter().cloned().zip(read));
+        }
+        embedder.forget();
+        Some(())
+    }
+
+    /// Do what lies closest, or ask whether that was meant.
+    pub(super) fn as_the_nearest(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        let asks = text.contains('?');
+        // Looking something up changes nothing, so a likely guess will do.
+        let only_looks = |request: &str| {
+            let looks = ["what", "how ", "why ", "show my ", "show all ", "check "];
+            looks.iter().any(|start| request.starts_with(start))
+        };
+        let near = match self.nearest(text, progress)? {
+            Near::Maybe(request) if only_looks(&request) => Near::Sure(request),
+            near => near,
+        };
+        match near {
+            Near::Sure(request) if self.knows(&request) => {
+                let reply = self.as_mended(session, &request, progress);
+                self.note_what_it_meant(text, &request, &reply);
+                Some(reply)
+            }
+            Near::Sure(request) | Near::Maybe(request) => {
+                self.hunch = Some(request);
+                // A question may get a better answer than one of these.
+                (!asks).then(|| self.offer_the_hunch(text, Reply::sorry("")))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::assistant::engine::is_built_in;
+
+    #[test]
+    fn every_request_is_one_i_know() {
+        let all = REQUESTS.iter().map(|request| without_braces(request));
+        let unknown: Vec<String> = all.filter(|request| !is_built_in(request)).collect();
+        assert!(unknown.is_empty(), "{unknown:?}");
+    }
+
+    #[test]
+    fn only_their_own_words_go_in() {
+        let timer = "set a timer for {20 minutes}";
+        let tidy = "tidy up my [downloads]";
+        for (word, request, said, there) in [
+            (
+                "45 minutes",
+                timer,
+                "ding me in 45 minutes",
+                Some("45 minutes"),
+            ),
+            ("20 minutes", timer, "ding me later", None),
+            ("tidy up my pics", tidy, "tidy up my pics", Some("pics")),
+            ("", tidy, "tidy up", None),
+        ] {
+            assert_eq!(theirs(word, request, said).as_deref(), there, "{word}");
+        }
+    }
+}

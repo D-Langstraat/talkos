@@ -198,6 +198,8 @@ pub(super) enum Pending {
     /// Yes: in addition to what is known. No: in its place.
     AnotherOne(Lesson),
     Job(Box<Job>),
+    /// A request with its end still open: "rename this to ".
+    Blank(String),
     /// A new document that has no name yet.
     Name(NewPaper),
     /// A new document in a folder that would have to be made.
@@ -294,6 +296,10 @@ pub struct Assistant {
     pub(super) sensing: bool,
     /// What it may have meant, not sure enough to do it.
     pub(super) hunch: Option<String>,
+    /// Files and folders they have in front of them.
+    pub(super) at_hand: super::at_hand::AtHand,
+    /// How requests were read for their meaning.
+    pub(super) meanings: super::nearest::Meanings,
     /// What was just said in their own words, and what I took it for. Kept
     /// for good when the next thing they say doesn't object.
     pub(super) took_it_for: Option<(String, String)>,
@@ -354,6 +360,8 @@ impl Assistant {
             stood_for: None,
             sensing: false,
             hunch: None,
+            at_hand: super::at_hand::AtHand::default(),
+            meanings: super::nearest::Meanings::default(),
             took_it_for: None,
             offered: None,
             cut_off: None,
@@ -721,6 +729,7 @@ impl Assistant {
             reply.took_ms = started.elapsed().as_millis() as u64;
         }
         session.choices = reply.choices.clone();
+        self.note_what_is_shown(&reply);
 
         self.speak(&mut reply);
         let private = reply.details.is_some() || !reply.evidence.is_empty();
@@ -947,6 +956,15 @@ impl Assistant {
                     let said = pick(text, &session.choices).unwrap_or_else(|| text.to_string());
                     return self.make(session, answered(pending, &said));
                 }
+                None if matches!(pending, Pending::Blank(_))
+                    && !is_a_way_out(text)
+                    && text.split_whitespace().count() <= 8 =>
+                {
+                    let said = pick(text, &session.choices).unwrap_or_else(|| text.to_string());
+                    if let Pending::Blank(start) = pending {
+                        return self.answer(session, &format!("{start}{said}"), progress);
+                    }
+                }
                 Some(answer) => return self.settle(session, pending, answer, progress),
                 // While the box is open, someone may ask where keys come from.
                 None if matches!(pending, Pending::Key(_)) => {
@@ -1011,6 +1029,9 @@ impl Assistant {
         }
         if let Some(browser) = names::private_window(text) {
             return self.open_private(&browser);
+        }
+        if let Some(reply) = self.about_this(session, text, progress) {
+            return reply;
         }
         let bare = unwrapped(text).map(|(bare, _)| bare);
         if let Some(wish) = private_chat::understand(bare.as_deref().unwrap_or(text)) {
@@ -1217,6 +1238,9 @@ impl Assistant {
                 return reply;
             }
         }
+        if let Some(reply) = self.as_the_nearest(session, text, progress) {
+            return reply;
+        }
         // A question about this computer is answered by looking.
         if asks_about_this_computer(text) {
             return self.work_on(session, Job::question(text), progress);
@@ -1259,7 +1283,12 @@ impl Assistant {
 
     // -- acting -----------------------------------------------------------
 
-    fn act(&mut self, session: &mut Session, intent: Intent, progress: OnProgress) -> Reply {
+    pub(super) fn act(
+        &mut self,
+        session: &mut Session,
+        intent: Intent,
+        progress: OnProgress,
+    ) -> Reply {
         // These answers name nothing of the user's own.
         let for_anyone = matches!(
             intent,
@@ -1462,6 +1491,10 @@ impl Assistant {
             Pending::SelfChange(proposal) => self.apply_self_change(proposal, progress),
             Pending::UndoSelfChange => self.do_undo_self_change(progress),
             Pending::PutBack => self.do_put_back(1, None),
+            Pending::Blank(start) => {
+                session.pending = Some(Pending::Blank(start));
+                Reply::ask_back("Which one? Say its name.")
+            }
             Pending::PaperIn(wanted, folder) => {
                 let name = wanted.name.clone().unwrap_or_default();
                 self.put_paper(&wanted, &name, &folder)
@@ -3253,6 +3286,30 @@ impl Assistant {
         if let Some(path) = self.known_folder(&lower) {
             return Some(path);
         }
+        self.folder_called(said).or_else(|| self.shortened(&lower))
+    }
+
+    /// "dls", "docs", "vids": the first letter of a folder and some of the
+    /// others, in their order, as long as only one folder fits.
+    fn shortened(&self, said: &str) -> Option<PathBuf> {
+        if !(3..=6).contains(&said.len()) || !said.chars().all(char::is_alphabetic) {
+            return None;
+        }
+        let fits = |name: &str| {
+            let name = name.to_lowercase();
+            let mut letters = name.chars();
+            name.starts_with(&said[..1]) && said.chars().all(|c| letters.any(|l| l == c))
+        };
+        let mut fitting = std::fs::read_dir(&self.parts.home)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().is_dir() && fits(&entry.file_name().to_string_lossy()));
+        let one = fitting.next()?.path();
+        fitting.next().is_none().then_some(one)
+    }
+
+    fn folder_called(&self, said: &str) -> Option<PathBuf> {
         let direct = self.parts.home.join(paths::expand_home(said));
         if direct.is_dir() {
             return Some(direct);
@@ -3428,6 +3485,7 @@ impl Assistant {
                 // Creating an empty folder loses nothing, so no question.
                 match std::fs::create_dir(&path) {
                     Ok(()) => {
+                        self.at_hand.note(&path);
                         let shown = paths::friendly(&path);
                         // Only ever removes it while it is still empty.
                         let undo = format!("rmdir -- {}", quote(&path.to_string_lossy()));
@@ -3518,7 +3576,16 @@ impl Assistant {
                 let target = match self.folder(&to).filter(|_| !to.contains('.')) {
                     Some(folder) => folder,
                     None if to.contains('/') => self.cwd(session).join(paths::expand_home(&to)),
-                    None => source.with_file_name(&to),
+                    // It stays the kind of file it is.
+                    None => match source
+                        .extension()
+                        .filter(|_| source.is_file() && !to.contains('.'))
+                    {
+                        Some(ending) => {
+                            source.with_file_name(format!("{to}.{}", ending.to_string_lossy()))
+                        }
+                        None => source.with_file_name(&to),
+                    },
                 };
                 if target.is_file() {
                     return Reply::sorry(format!(
@@ -3548,6 +3615,7 @@ impl Assistant {
                         paths::friendly(&landed)
                     ));
                 }
+                self.at_hand.note(&landed);
                 let plan = plan.with_undo(
                     format!(
                         "Moved {} to {}.",
@@ -5354,6 +5422,7 @@ fn wants_to_look(answer: &str) -> bool {
     let word = answer.trim().trim_matches(|c: char| !c.is_alphanumeric());
     word == LOOK
         || answer.trim_start().starts_with("LOOK\n")
+        || answer.trim_end().ends_with(" LOOK")
         || answer.trim_end().ends_with("\nLOOK")
 }
 
@@ -5597,8 +5666,19 @@ fn not_to_himself(text: &str) -> String {
         while let Some(at) = text.find(said) {
             let start = text[..at].rfind(['.', '!', '?', '\n']).map_or(0, |s| s + 1);
             let before = text[start..at].to_lowercase();
-            let of_himself = ["i'm", "am", "name", "me", "friend"];
-            if before.split_whitespace().any(|w| of_himself.contains(&w)) {
+            let of_himself = ["name", "me", "friend"];
+            // "I'm your guide, Paco", but not "I'm doing fine, Paco".
+            let is_him = [
+                "i'm your ",
+                "i am your ",
+                "i'm the ",
+                "i am the ",
+                "i'm a ",
+                "i am a ",
+            ];
+            if before.split_whitespace().any(|w| of_himself.contains(&w))
+                || is_him.iter().any(|start| before.contains(start))
+            {
                 break;
             }
             text.replace_range(at..at + said.len(), meant);
@@ -5628,7 +5708,7 @@ fn is_told_to(text: &str) -> bool {
 }
 
 /// Writing and ideas are the model's own work, not the computer's.
-fn is_writing(text: &str) -> bool {
+pub(super) fn is_writing(text: &str) -> bool {
     const WORDS: &[&str] = &[
         "poem",
         "story",

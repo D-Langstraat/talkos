@@ -434,7 +434,7 @@ fn start(
         cloud_from: Box::new(|_, _| None),
         voice_endpoint: std::env::var("TALKOS_TEST_VOICE").ok(),
         files: FileIndex::open_default().ok(),
-        embedder: None,
+        embedder: people::embedder(),
         source_code: None,
         log: None,
         // The same plain Ubuntu everywhere, whoever runs the tests.
@@ -3508,4 +3508,54 @@ fn how_someone_says_things_is_picked_up_shown_and_forgotten() {
     assert!(s.say("show how i say things").details.is_some());
     s.say("forget how i say things");
     assert!(s.say("show how i say things").details.is_none());
+}
+
+#[test]
+fn this_and_there_are_what_is_in_front_of_them() {
+    let mut s = setup(&[]);
+    for folder in ["Taxes", "Scans"] {
+        std::fs::create_dir_all(s.home.join(folder)).unwrap();
+    }
+    s.write("Scans/scan0041.pdf", "");
+    // Nothing yet to point at.
+    let reply = s.say("move this file there");
+    assert!(
+        reply.text.starts_with("I'm not sure which file"),
+        "{}",
+        reply.text
+    );
+    s.say("open scan0041.pdf");
+    s.say("open the taxes folder");
+    let reply = s.say("move this there");
+    assert!(reply.text.contains("Taxes/scan0041.pdf"), "{}", reply.text);
+    assert!(s.home.join("Taxes/scan0041.pdf").exists());
+    let reply = s.say("rename it");
+    assert!(reply.text.contains("be called?"), "{}", reply.text);
+    let reply = s.say("water bill");
+    assert!(
+        s.home.join("Taxes/water bill.pdf").exists(),
+        "{}",
+        reply.text
+    );
+    assert!(s.say("undo that").ok);
+    assert!(s.home.join("Taxes/scan0041.pdf").exists());
+    let reply = s.say("copy that file to my scans folder");
+    assert!(s.home.join("Scans/scan0041.pdf").exists(), "{}", reply.text);
+    // Said of an answer it's still about words.
+    assert!(s.say("copy that").copy.is_some());
+}
+
+#[test]
+fn a_folder_can_be_said_short() {
+    let mut s = setup(&[]);
+    for folder in ["Downloads", "Documents", "Desktop", "Videos"] {
+        std::fs::create_dir_all(s.home.join(folder)).unwrap();
+    }
+    s.write("Downloads/a.txt", "");
+    let reply = s.say("what's in my dls folder");
+    assert!(
+        reply.text.contains("Downloads has 1 thing"),
+        "{}",
+        reply.text
+    );
 }

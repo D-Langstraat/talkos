@@ -101,6 +101,9 @@ impl Assistant {
 
     /// Open a file, folder or address in its usual program.
     pub(super) fn launch_target(&mut self, name: &str, target: &str) -> Reply {
+        if target.starts_with('/') {
+            self.at_hand.note(Path::new(target));
+        }
         self.open_it(name, None, Some(target))
     }
 

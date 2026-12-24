@@ -711,6 +711,18 @@ impl Learned {
         picked.map(|k| k.lesson.describe()).collect()
     }
 
+    /// The same in two parts: what they say, and what it stands for.
+    pub fn said_and_meant(&self) -> Vec<(String, String)> {
+        self.kept
+            .iter()
+            .filter(|k| k.picked_up)
+            .filter_map(|k| match &k.lesson {
+                Lesson::Wants { said, meant } => Some((said.clone(), meant.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn forget_ways(&mut self, memory: &MemoryCache) -> Result<usize, String> {
         let before = self.kept.len();
         self.kept.retain(|k| !k.picked_up);
