@@ -345,6 +345,8 @@ impl Assistant {
             };
             woken
         }));
+        let endpoint = parts.models_from.endpoint.clone();
+        brain.is_stuck = Some(Box::new(move || super::get_model::is_stuck(&endpoint)));
         let learned = Learned::load(&parts.memory);
         let conversation = parts.memory.get_or_create_active_conversation().ok();
         let mut assistant = Self {
@@ -4527,14 +4529,14 @@ impl Assistant {
         system
     }
 
-    /// Let the model read what every question starts with, so the first one
-    /// doesn't have to wait for that.
     /// How this desktop writes the time, for the times beside messages.
     pub fn look_at_the_clock(&mut self) {
         let format = self.look_up("gsettings get org.gnome.desktop.interface clock-format");
         self.counts_to_24 = format.stdout.contains("24h");
     }
 
+    /// Let the model read what every question starts with, so the first one
+    /// doesn't have to wait for that.
     pub fn get_ready(&self) {
         let Some(local) = self.brain.local.clone() else {
             return;

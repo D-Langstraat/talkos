@@ -206,6 +206,16 @@ impl OllamaClient {
         }
     }
 
+    /// Even a busy one answers this at once.
+    fn sign_of_life(&self) -> Result<(), LlmError> {
+        self.http
+            .get(format!("{}/api/version", self.endpoint))
+            .timeout(Duration::from_secs(4))
+            .send()
+            .map(|_| ())
+            .map_err(connection_error)
+    }
+
     fn post(&self, path: &str, body: &Value) -> Result<Response, LlmError> {
         let response = self
             .http
@@ -268,6 +278,9 @@ impl LlmClient for OllamaClient {
     }
 
     fn prepare(&self, request: LlmRequest) {
+        if self.sign_of_life().is_err() {
+            return;
+        }
         if let Ok(Some((beginning, body))) = self.written_out(&request) {
             self.read_ahead(&beginning, &body);
         }
@@ -401,6 +414,8 @@ impl Embedder for OllamaEmbedder {
         struct Embeddings {
             embeddings: Vec<Vec<f32>>,
         }
+        // A stuck one would keep a search by words waiting for minutes.
+        self.client.sign_of_life().map_err(|e| e.to_string())?;
         let body = json!({
             "model": self.client.default_model,
             "input": texts,

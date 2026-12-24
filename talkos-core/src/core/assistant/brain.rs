@@ -100,7 +100,7 @@ impl std::fmt::Display for StillDown {
             StillDown::NeedsPassword(Trouble::Stuck) => {
                 write!(
                     f,
-                    "My language model is stuck. It took the question and never came back."
+                    "My language model is stuck. It runs, but it doesn't answer."
                 )
             }
             StillDown::Missing => {
@@ -138,6 +138,8 @@ pub struct Brain {
     pub answered: Option<Source>,
     /// Gets the program that runs the model going again.
     pub(super) waker: Option<Waker>,
+    /// Whether that program still answers at all, asked in a moment.
+    pub(super) is_stuck: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     /// Why it couldn't, for what I offer to do about it.
     pub(super) still_down: Mutex<Option<StillDown>>,
     share_personal: bool,
@@ -158,6 +160,7 @@ impl Brain {
             private: false,
             answered: None,
             waker: None,
+            is_stuck: None,
             still_down: Mutex::default(),
             share_personal: settings.cloud.share_personal_context,
             context_tokens: settings.local.context_tokens,
@@ -344,7 +347,12 @@ impl Brain {
             return Err("There's no model on this computer yet.".to_string());
         };
         let model = request.model.clone().unwrap_or_default();
-        let mut answer = local.stream(request.clone(), on_text);
+        // Waiting for the question to run out would take minutes.
+        let stuck = self.is_stuck.as_ref().is_some_and(|is_stuck| is_stuck());
+        let mut answer = match stuck {
+            true => Err(LlmError::Timeout("no sign of life".into())),
+            false => local.stream(request.clone(), on_text),
+        };
         let trouble = match &answer {
             Err(LlmError::Transport(_)) => Some(Trouble::Gone),
             Err(LlmError::Timeout(_)) => Some(Trouble::Stuck),
@@ -353,7 +361,9 @@ impl Brain {
         if let (Some(trouble), Some(wake)) = (trouble, &self.waker) {
             match wake(trouble) {
                 // Once. What stops twice in a row has a reason to.
-                Ok(()) if trouble == Trouble::Gone => answer = local.stream(request, on_text),
+                Ok(()) if trouble == Trouble::Gone || stuck => {
+                    answer = local.stream(request, on_text)
+                }
                 Ok(()) => {
                     return Err(
                         "My language model got stuck, so I restarted it. Ask me again.".into(),
@@ -469,6 +479,22 @@ pub(crate) mod tests {
         // Down again at once: said, and not tried for ever.
         assert!(brain.ask(&Question::default(), false, &mut |_| {}).is_err());
         assert_eq!(*woken.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn a_stuck_model_is_restarted_before_the_question_waits_on_it() {
+        let (_dir, mut brain, _) = brain(AiMode::Local, FakeModel::saying(&["Here I am."]));
+        let stuck = Arc::new(Mutex::new(true));
+        let (seen, woken) = (Arc::clone(&stuck), Arc::clone(&stuck));
+        brain.is_stuck = Some(Box::new(move || *seen.lock().unwrap()));
+        brain.waker = Some(Box::new(move |trouble| {
+            assert_eq!(trouble, Trouble::Stuck);
+            *woken.lock().unwrap() = false;
+            Ok(())
+        }));
+        let answer = brain.ask(&Question::default(), false, &mut |_| {}).unwrap();
+        assert_eq!(answer.text, "Here I am.");
+        assert!(!*stuck.lock().unwrap());
     }
 
     fn brain(mode: AiMode, local: Arc<FakeModel>) -> (tempfile::TempDir, Brain, Arc<FakeCloud>) {

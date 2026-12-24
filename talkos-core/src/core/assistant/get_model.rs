@@ -149,6 +149,19 @@ pub(super) fn wake(
     }
 }
 
+/// Whether it takes a connection and then says nothing. A busy one answers
+/// this at once, and one that isn't there refuses.
+pub(super) fn is_stuck(endpoint: &str) -> bool {
+    let http = Client::builder()
+        .connect_timeout(Duration::from_secs(1))
+        .timeout(Duration::from_secs(4))
+        .no_proxy()
+        .build();
+    let answer = http.map(|http| http.get(format!("{endpoint}/api/version")).send());
+    // With too many waiting before it, not even the line comes up.
+    matches!(answer, Ok(Err(e)) if e.is_timeout())
+}
+
 /// Wait until it answers, for as long as a start may take.
 pub(super) fn comes_back(places: &Places) -> bool {
     let Ok(http) = Client::builder().timeout(Duration::from_secs(2)).build() else {
@@ -1199,6 +1212,16 @@ mod tests {
         // The packed file doesn't stay.
         let left = std::fs::read_dir(&b.getter.places.folder).unwrap().count();
         assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn a_stuck_one_is_told_from_one_that_is_gone() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        // The line is up and nobody says anything.
+        assert!(is_stuck(&endpoint));
+        drop(listener);
+        assert!(!is_stuck(&endpoint));
     }
 
     #[test]
