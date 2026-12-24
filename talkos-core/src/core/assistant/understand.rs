@@ -2000,6 +2000,19 @@ pub(super) fn is_a_line_of_bash(text: &str) -> bool {
     let signed = signs.iter().any(|s| line.contains(s))
         || has_branch && ["; do ", "; then "].iter().any(|s| line.contains(s));
     let has_option = line.split_whitespace().skip(1).any(is_option);
+    // "$answer" is a name only Bash gives; "$5" is money.
+    let has_name = line
+        .split('$')
+        .skip(1)
+        .any(|after| after.starts_with(|c: char| c.is_ascii_alphabetic() || "_{(".contains(c)));
+    let named = has_name
+        && (has_option
+            || line.contains(['"', '\''])
+            || line
+                .split_whitespace()
+                .nth(1)
+                .is_some_and(|w| w.starts_with('$')));
+    let signed = signed || named;
     let written = signed || has_option;
     // A sentence starts with a capital letter and ends like one.
     let starts = line.starts_with(|c: char| c.is_ascii_lowercase() || "./~{([$_".contains(c));
@@ -3098,6 +3111,9 @@ mod tests {
             "mountpoint -q /mnt",
             "sort -u names.txt | head -5",
             "test -e x && echo yes",
+            "read -p \"Go on? \" answer; echo \"it heard $answer\"",
+            "for f in *; do echo $f; done",
+            "echo $HOME",
         ] {
             assert_eq!(u(text), Some(Intent::Command(text.into())), "{text}");
         }
@@ -3109,6 +3125,9 @@ mod tests {
             "cut the volume in half",
             "time to go -- see you",
             "who is on -call this week?",
+            "read \"dune\" to me",
+            "set aside $5 for lunch",
+            "read the file and explain what $HOME means",
         ] {
             assert!(!matches!(u(text), Some(Intent::Command(_))), "{text}");
         }
