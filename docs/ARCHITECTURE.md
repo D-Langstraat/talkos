@@ -31,6 +31,10 @@ A command becomes a `Plan` and passes three checks before it runs:
 
 `exec/journal.rs` writes down what ran and what it printed, with secrets removed. "What went wrong?" reads from there.
 
+A command that someone asked for runs on a terminal of its own, so it can ask back. `exec/answers.rs` notices when it waits and turns that into a question that every open window shows. A password goes from the line to the program and nowhere else: it is taken out of the output and the trace, never logged, never part of a chat, and wiped from memory. Closing the window stops nothing. Esc presses Ctrl+C, and a package tool in the middle of its work gets to finish that step.
+
+`exec/how_far.rs` compares what Bash started with what was asked, so a command that ended halfway says what went through and what never began. `exec/packages.rs` reads the numbers that Ubuntu's package tools print. How an update ended comes from those and from the exit code, never from a model.
+
 For a goal that takes several steps, `work.rs` lets the model propose one command at a time and see the real result, up to a fixed number of steps.
 
 ## Things done without a model

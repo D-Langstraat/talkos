@@ -18,6 +18,7 @@ import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+const SIGTERM = 15;
 const PROGRAM = '/usr/bin/talkos-overlay';
 
 // Open windows, for "switch to the browser" and "close the calculator". There
@@ -171,6 +172,9 @@ export default class TalkosDesktop extends Extension {
                 try {
                     process.wait_check_finish(result);
                 } catch (e) {
+                    // Closed from outside, like at the end of an update.
+                    if (process.get_if_signaled() && process.get_term_sig() === SIGTERM)
+                        return;
                     logError(e, 'TalkOS did not open');
                     Main.overview.show();
                 }

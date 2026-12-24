@@ -304,6 +304,13 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 shared.touch();
                 let quiet = status.private || reply.step_aside;
                 let text = shorten(&reply.text, 160);
+                // "Done." alone doesn't say what is done.
+                let text = match &request {
+                    ToService::Say(said) if text.len() < 12 => {
+                        format!("{text} {}", shorten(said, 100))
+                    }
+                    _ => text,
+                };
                 let sent = send(&FromService::Status(status))
                     .and_then(|()| send(&FromService::Reply(Box::new(reply))));
                 // The window closed in the meantime, maybe because of what

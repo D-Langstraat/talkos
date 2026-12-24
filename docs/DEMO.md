@@ -11,6 +11,14 @@ mkdir -p ~/Documents && echo "Book the room. Bring the laptop." > ~/Documents/no
 
 `--fresh` clears chats, facts and logs. Settings and models stay. Then open one terminal and leave it on the screen.
 
+To show an update without a network, fetch it the evening before and install nothing until the show:
+
+```bash
+sudo apt-get update && sudo apt-get upgrade --download-only -y && apt list --upgradable
+```
+
+If that lists nothing, leave the update out.
+
 ## The script
 
 1. **One key.** Tap the Super key. The first time, Paco says who he is and asks what to call you, so give a name. Then type `open files`. The window steps aside and the file manager is there.
@@ -26,6 +34,8 @@ mkdir -p ~/Documents && echo "Book the room. Bring the laptop." > ~/Documents/no
    Press Super and ask `what went wrong?`. Paco names the real mistake on this machine and offers the fix. Press **Yes**.
 
 4. **It knows the computer it is on.** Ask `am i admin?`, then `install cowsay`. It shows the exact command and waits. Press **No**.
+
+   With updates downloaded beforehand: `update apps`, **Yes**, the password in Paco's own line. He counts along, cleans up after it, and says in Ubuntu's own numbers what came of it. Then ask `was the update successful?`.
 
 5. **A whole job in one sentence.** `make folders for the last 25 years, each with q1 to q4, and the months of each quarter in them`. One yes makes all of them, and `undo` takes them away.
 

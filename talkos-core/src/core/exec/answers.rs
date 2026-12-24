@@ -480,6 +480,8 @@ mod terminal {
                 }
                 _ => false,
             };
+            // It waits, but what it asks may still be on its way here.
+            let waits = waits && (hidden || !line.is_empty() || long(2500));
             // One question at a time. Another command's goes first.
             if !waits || asked().is_some() {
                 return;
