@@ -2301,6 +2301,23 @@ impl Assistant {
         plan: &Plan,
         progress: OnProgress,
     ) -> Reply {
+        // Only once it is here can be seen whether it needs a terminal.
+        if let [install, line] = plan.commands.as_slice() {
+            if plan.undo.is_none() && install.starts_with("sudo apt-get install -y ") {
+                let mut first = plan.clone();
+                first.commands.truncate(1);
+                let reply = self.run_plan(session, &first, progress);
+                if !reply.ok {
+                    return reply;
+                }
+                if let Some(reply) = self.on_a_whole_screen(session, line, progress) {
+                    return reply;
+                }
+                let mut then = plan.clone();
+                then.commands.remove(0);
+                return self.run_plan(session, &then, progress);
+            }
+        }
         progress(Progress::Doing(plan.summary.clone()));
         let mut cwd = self.cwd(session);
         self.ran.borrow_mut().extend(plan.commands.iter().cloned());
