@@ -2224,6 +2224,97 @@ fn does_what_it_was_told_to_do_while_they_are_away() {
     assert!(s.say("what's planned").details.unwrap().contains("8:42 AM"));
 }
 
+const A_FEW_APPS: &str = "Calculator=Utility\nFiles=FileManager\n";
+
+/// How many of these plan the right things on the right days.
+fn planned_for_the_sign_in(lines: &str) -> (usize, Vec<String>) {
+    use chrono::Datelike;
+    let monday = chrono::Local::now()
+        - chrono::Duration::days(i64::from(
+            chrono::Local::now().weekday().num_days_from_monday(),
+        ));
+    let monday = monday.date_naive().and_hms_opt(9, 0, 0).unwrap();
+    let (mut right, mut wrong) = (0, Vec::new());
+    for line in lines.lines().filter(|l| !l.starts_with('#')) {
+        let parts: Vec<&str> = line.split('\t').collect();
+        let [said, things, days] = parts.as_slice() else {
+            panic!("{line}");
+        };
+        let mut s = lived_in(&[]);
+        s.write(".apps.tsv", A_FEW_APPS);
+        s.restart();
+        for folder in ["Downloads", "Documents"] {
+            std::fs::create_dir_all(s.home.join(folder)).unwrap();
+        }
+        s.say("for work I need firefox and the calculator");
+        let reply = s.say(said);
+        let all = talkos_core::core::todos::Todos::default().open().unwrap();
+        let all: Vec<&str> = all
+            .iter()
+            .map(|t| t.text.trim_start_matches("open "))
+            .collect();
+        let on = (0..7)
+            .filter(|day| {
+                let at = monday + chrono::Duration::days(*day);
+                let at = at.and_local_timezone(chrono::Local).unwrap();
+                s.assistant.start_the_day(at) > 0
+            })
+            .count();
+        if all.join(", ").eq_ignore_ascii_case(things) && on.to_string() == *days {
+            right += 1;
+        } else {
+            wrong.push(format!("{said}\n    {}\n    {all:?} on {on}", reply.text));
+        }
+    }
+    (right, wrong)
+}
+
+#[test]
+fn the_days_apps_as_people_say_it() {
+    let (_, wrong) = planned_for_the_sign_in(include_str!("people/sign_in.tsv"));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Only the number, so that nobody writes code for these.
+#[test]
+fn the_days_apps_as_others_say_it() {
+    let (right, wrong) = planned_for_the_sign_in(include_str!("people/sign_in_unseen.tsv"));
+    println!("{right} of {}", right + wrong.len());
+    assert!(right >= 10, "{right} of {}", right + wrong.len());
+}
+
+#[test]
+fn the_days_apps_open_once_and_can_be_dropped() {
+    let mut s = lived_in(&[]);
+    s.write(".apps.tsv", A_FEW_APPS);
+    s.restart();
+    let now = chrono::Local::now();
+    let reply = s.say("open firefox, the calculator and zorgle when I turn on my PC");
+    assert!(reply.text.contains("Firefox and Calculator"), "{reply:?}");
+    assert!(reply.text.contains("zorgle"), "{reply:?}");
+    let from = s.pretended().len();
+    assert_eq!(s.assistant.start_the_day(now), 2);
+    let ran = s.pretended()[from..].join("\n").to_lowercase();
+    assert!(
+        ran.contains("firefox") && ran.contains("calculator"),
+        "{ran}"
+    );
+    let shown = s.say("what starts by itself?").details.unwrap();
+    assert!(shown.contains("Firefox, when you sign in"), "{shown}");
+    let reply = s.say("stop starting firefox");
+    assert!(reply.text.contains("no longer starts"), "{reply:?}");
+    assert_eq!(s.assistant.start_the_day(now), 1);
+    s.say("undo that");
+    assert_eq!(s.assistant.start_the_day(now), 2);
+    // Nothing of it is left for when they are away.
+    assert!(!s.assistant.do_one_while_away());
+    // A bunch with a name that isn't there yet gets asked for.
+    let reply = s.say("start my work apps when I sign in, only on workdays");
+    assert!(reply.asks, "{reply:?}");
+    let reply = s.say("firefox and the calculator");
+    assert!(reply.text.contains("work"), "{reply:?}");
+}
+
 /// How many of these end up on the list, or off it.
 fn on_and_off_the_list(lines: &str) -> (usize, Vec<String>) {
     let todos = talkos_core::core::todos::Todos::default;

@@ -163,6 +163,10 @@ const TABLES: &str = "
         name TEXT PRIMARY KEY,
         added_ms INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS todo_marks (
+        name TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS todo_runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         text TEXT NOT NULL,
@@ -349,6 +353,24 @@ impl Todos {
     }
 
     // -- what TalkOS did by itself ------------------------------------------
+
+    /// Remember how far I am. Returns what it was before.
+    pub fn mark(&self, name: &str, value: &str) -> Result<Option<String>, String> {
+        self.with(|db| {
+            let before = db
+                .query_row(
+                    "SELECT value FROM todo_marks WHERE name = ?1",
+                    [name],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            db.execute(
+                "INSERT OR REPLACE INTO todo_marks (name, value) VALUES (?1, ?2)",
+                [name, value],
+            )?;
+            Ok(before)
+        })
+    }
 
     pub fn note_run(&self, run: &Run) -> Result<(), String> {
         self.with(|db| {

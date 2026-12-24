@@ -6,6 +6,7 @@ mod again;
 mod around;
 mod asks;
 mod at_hand;
+mod at_sign_in;
 mod bash_or_talk;
 pub mod brain;
 mod browser;

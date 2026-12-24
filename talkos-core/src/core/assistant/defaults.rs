@@ -20,6 +20,8 @@ pub enum Wish {
     WhichOpens(String),
     /// A program that starts by itself, or no longer does.
     AtLogin(String, bool),
+    /// "What starts by itself?"
+    WhatStarts,
     Mic(bool),
 }
 
@@ -144,6 +146,13 @@ fn kind_in(words: &[&str]) -> Option<(&'static Kind, usize, usize)> {
 
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
+    if super::at_sign_in::asks_what_starts(&low) {
+        return Some(Wish::WhatStarts);
+    }
+    // A bunch of things, or only on some days, is a plan.
+    if super::schedule::understand(text).is_some_and(|draft| draft.is_more_than_one_app()) {
+        return None;
+    }
     let words: Vec<&str> = low
         .split(|c: char| c.is_whitespace() || ",?!".contains(c))
         .map(|w| w.trim_end_matches('.'))
@@ -352,6 +361,7 @@ impl Assistant {
         let kind = kind.unwrap_or(&KINDS[0]);
         match wish {
             Wish::Mic(on) => self.mute_the_mic(on),
+            Wish::WhatStarts => self.what_starts(),
             Wish::WhichOpens(_) => match self.opener(kind) {
                 Some(name) => Reply::say(t!("defaults.open_in", what = kind.shown(), name = name)),
                 None => Reply::say(t!(
@@ -460,7 +470,12 @@ impl Assistant {
         )
     }
 
-    fn start_at_login(&mut self, name: &str, on: bool) -> Reply {
+    pub(super) fn start_at_login(&mut self, name: &str, on: bool) -> Reply {
+        if !on {
+            if let Some(reply) = self.drop_from_sign_in(name) {
+                return reply;
+            }
+        }
         let app = match apps::find(&(self.parts.apps)(), name) {
             Found::One(app) => app,
             Found::Several(several) => {
@@ -633,7 +648,6 @@ mod tests {
             );
         }
         for text in [
-            "what starts when i log in",
             "why does slack start by itself",
             "the door opens by itself and my cat walks out of the kitchen",
             "tell me a story when i log in and make it a long one about bears",

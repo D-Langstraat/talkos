@@ -282,7 +282,8 @@ fn list_of(original: &str, part: &str, whole: &str) -> Vec<String> {
 pub fn split_list(text: &str) -> Vec<String> {
     let text = text
         .replace([';', '\n', '&', '+'], ",")
-        .replace(" and ", ",");
+        .replace(" and ", ",")
+        .replace(" plus ", ",");
     text.split(',')
         .map(|thing| {
             let mut thing = thing.trim().trim_matches([':', '.', '"', '\'']).trim();

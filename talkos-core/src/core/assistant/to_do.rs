@@ -6,6 +6,7 @@
 
 use chrono::{DateTime, Duration, Local};
 
+use super::at_sign_in;
 use super::engine::{confirmation, is_known_exactly, Assistant, Confirmation, OnProgress, Session};
 use super::everyday::{self, capital, together, Everyday};
 use super::private_chat::Later;
@@ -401,6 +402,9 @@ fn told_about(text: &str, open: &[Todo]) -> Option<Told> {
         "longer",
         "automatically",
         "automatic",
+        "starting",
+        "opening",
+        "launching",
         "cancel",
     ]) || low.contains("any more")
         || words
@@ -549,6 +553,9 @@ impl Assistant {
         // "Forget the Firefox thing" can be about what I know of them, too.
         let known = is_known_exactly(text) && !text.to_lowercase().starts_with("forget ");
         let told = told_about(text, &open).filter(|_| !known)?;
+        if told.which.iter().all(at_sign_in::is_at_sign_in) {
+            return Some(self.no_longer_starts(told.which));
+        }
         Some(self.close(told.which, told.to))
     }
 

@@ -340,6 +340,10 @@ pub struct Assistant {
     /// It was picked in the menu.
     /// The to-do that the hello asked about.
     pub(super) asked_about: std::cell::Cell<Option<i64>>,
+    /// " in a private Firefox window": where the next thing opens.
+    pub(super) opens_in: String,
+    /// This sign-in was looked at.
+    pub(super) signed_in: bool,
     /// When someone said something last, and since when they were away before.
     pub(super) last_here: Option<chrono::DateTime<chrono::Local>>,
     pub(super) away_since: Option<chrono::DateTime<chrono::Local>>,
@@ -462,6 +466,8 @@ impl Assistant {
             hunch: None,
             at_hand: super::at_hand::AtHand::default(),
             asked_about: std::cell::Cell::new(None),
+            opens_in: String::new(),
+            signed_in: false,
             last_here: None,
             away_since: None,
             meanings: super::nearest::Meanings::default(),
@@ -3533,7 +3539,7 @@ impl Assistant {
     }
 
     /// What someone means by a word in a list: an app, a place or a site.
-    fn find_thing(&self, said: &str) -> Option<Item> {
+    pub(super) fn find_thing(&self, said: &str) -> Option<Item> {
         if let Some(address) = browser::address(said) {
             return Some(Item {
                 name: said.to_string(),

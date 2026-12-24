@@ -11,6 +11,7 @@ use crate::t;
 use chrono::{DateTime, Datelike, Days, Duration, Local, NaiveTime, TimeZone, Timelike, Weekday};
 use serde::{Deserialize, Serialize};
 
+use super::at_sign_in;
 use super::engine::{Assistant, Pending, Session};
 use super::private_chat::Later;
 use super::reply::Reply;
@@ -28,6 +29,12 @@ pub enum When {
     },
     /// Every so many minutes.
     Every(i64),
+    /// At the start of a day at the computer. No days are all of them.
+    SignIn {
+        days: Vec<Weekday>,
+        from: Option<NaiveTime>,
+        until: Option<NaiveTime>,
+    },
 }
 
 const WORK_DAYS: [Weekday; 5] = [
@@ -53,6 +60,7 @@ impl When {
         match self {
             When::Once(at) => (*at > after).then_some(*at),
             When::Every(minutes) => Some(after + Duration::minutes(*minutes)),
+            When::SignIn { .. } => None,
             When::Days { at, days } => (0..8).find_map(|ahead| {
                 let day = after.date_naive().checked_add_days(Days::new(ahead))?;
                 if !days.contains(&day.weekday()) {
@@ -89,21 +97,39 @@ impl When {
             }
             When::Every(minutes) => t!("schedule.every_minutes", count = minutes),
             When::Days { at, days } => {
-                let days = if days.len() == 7 {
-                    t!("schedule.every_day_at").to_string()
-                } else if days.as_slice() == WORK_DAYS {
-                    t!("schedule.monday_to_friday").to_string()
-                } else {
-                    let names: Vec<String> = days.iter().map(|d| day_name(*d)).collect();
-                    t!(
-                        "schedule.every_day_of",
-                        days = names.join(t!("schedule.and"))
-                    )
+                t!("schedule.at_2", days = days_in_words(days), at = clock(*at))
+            }
+            When::SignIn { days, from, until } => {
+                let mut says = t!("at_sign_in.when_you_sign_in").to_string();
+                if !days.is_empty() && days.len() < 7 {
+                    says += &t!("at_sign_in.on_days", days = days_in_words(days));
+                }
+                says += &match (from.map(clock), until.map(clock)) {
+                    (Some(from), Some(until)) => {
+                        t!("at_sign_in.between", from = from, until = until)
+                    }
+                    (Some(from), None) => t!("at_sign_in.after", from = from),
+                    (None, Some(until)) => t!("at_sign_in.before", until = until),
+                    (None, None) => String::new(),
                 };
-                t!("schedule.at_2", days = days, at = clock(*at))
+                says
             }
         }
     }
+}
+
+fn days_in_words(days: &[Weekday]) -> String {
+    if days.len() == 7 {
+        return t!("schedule.every_day_at").to_string();
+    }
+    if days == WORK_DAYS {
+        return t!("schedule.monday_to_friday").to_string();
+    }
+    let names: Vec<String> = days.iter().map(|d| day_name(*d)).collect();
+    t!(
+        "schedule.every_day_of",
+        days = names.join(t!("schedule.and"))
+    )
 }
 
 fn clock(at: NaiveTime) -> String {
@@ -157,6 +183,10 @@ pub struct Draft {
     after: Option<i64>,
     /// "When I'm away": no time, and nobody waits for it.
     when_away: bool,
+    /// When the day at the computer starts, and between which times.
+    pub(super) signed_in: bool,
+    from: Option<NaiveTime>,
+    until: Option<NaiveTime>,
     pub unclear: Option<Unclear>,
 }
 
@@ -207,6 +237,10 @@ pub fn understand(text: &str) -> Option<Draft> {
         Some(rest) => (rest, true),
         None => (text.to_string(), false),
     };
+    let (text, signed_in) = match at_sign_in::without_the_clause(&text) {
+        Some(rest) if !when_away => (rest, true),
+        _ => (text, false),
+    };
     let typed: Vec<&str> = text.split_whitespace().collect();
     let low: Vec<String> = typed
         .iter()
@@ -238,6 +272,9 @@ pub fn understand(text: &str) -> Option<Draft> {
         every: None,
         after: None,
         when_away,
+        signed_in,
+        from: None,
+        until: None,
         unclear: None,
     };
     let mut half_unknown = false;
@@ -245,6 +282,58 @@ pub fn understand(text: &str) -> Option<Draft> {
     while i < low.len() {
         let word = |n: usize| low.get(i + n).map_or("", String::as_str);
         let took = match (word(0), word(1), word(2)) {
+            ("before" | "until", w, half) if signed_in && time_of_day(w, half).is_some() => {
+                let (at, _, took) = time_of_day(w, half)?;
+                draft.until = Some(at);
+                1 + took
+            }
+            ("after" | "from", w, half) if signed_in && time_of_day(w, half).is_some() => {
+                let (at, _, took) = time_of_day(w, half)?;
+                draft.from = Some(at);
+                1 + took
+            }
+            ("between", w, half) if signed_in && time_of_day(w, half).is_some() => {
+                let (from, _, took) = time_of_day(w, half)?;
+                let and = i + 1 + took;
+                let at = |n: usize| low.get(n).map_or("", String::as_str);
+                let to = time_of_day(at(and + 1), at(and + 2)).filter(|_| at(and) == "and");
+                let (until, _, more) = to?;
+                draft.from = Some(from);
+                // "Between 9 and 5" ends in the afternoon.
+                draft.until = match until.hour() < 12 && until <= from {
+                    true => until.with_hour(until.hour() + 12),
+                    false => Some(until),
+                };
+                2 + took + more
+            }
+            ("in", "the", "morning" | "mornings") if signed_in => {
+                draft.until = NaiveTime::from_hms_opt(12, 0, 0);
+                3
+            }
+            ("every" | "each", "morning", _) if signed_in => {
+                draft.until = NaiveTime::from_hms_opt(12, 0, 0);
+                2
+            }
+            ("only", next, _) if signed_in && ["on", "in", "before", "between"].contains(&next) => {
+                1
+            }
+            ("not" | "never" | "except", "on", "weekends" | "sundays" | "saturdays")
+                if signed_in =>
+            {
+                draft.days = match word(2) {
+                    "weekends" => WORK_DAYS.to_vec(),
+                    day => ALL_DAYS
+                        .into_iter()
+                        .filter(|d| Some(*d) != weekday(day))
+                        .collect(),
+                };
+                3
+            }
+            ("but" | "though", "not" | "only" | "never", _) if signed_in => 1,
+            ("on", "work", "day" | "days") => {
+                draft.days = WORK_DAYS.to_vec();
+                3
+            }
             ("at", w, half) if time_of_day(w, half).is_some() => {
                 let (at, sure, took) = time_of_day(w, half)?;
                 draft.at = Some(at);
@@ -303,6 +392,27 @@ pub fn understand(text: &str) -> Option<Draft> {
                 draft.every = minutes(count, unit);
                 3
             }
+            // "Monday to Friday", with or without "from" or "on" before it.
+            (from, "to" | "through" | "till" | "until", to)
+                if weekday(from).is_some() && weekday(to).is_some() =>
+            {
+                let (from, to) = (weekday(from)?, weekday(to)?);
+                let mut day = from;
+                draft.days.push(day);
+                while day != to {
+                    day = day.succ();
+                    draft.days.push(day);
+                }
+                if i > 0 && ["from", "on", "every", "only"].contains(&low[i - 1].as_str()) {
+                    used[i - 1] = true;
+                }
+                3
+            }
+            ("on" | "from" | "every", day, "to" | "through" | "till" | "until")
+                if weekday(day).is_some() && weekday(word(3)).is_some() =>
+            {
+                1
+            }
             ("every" | "each" | "on", day, _) if weekday(day).is_some() => {
                 let named = weekday(day)?;
                 let always = word(0) != "on" || day.ends_with('s');
@@ -313,7 +423,7 @@ pub fn understand(text: &str) -> Option<Draft> {
                     draft.days.push(weekday(word(took + 1))?);
                     took += 2;
                 }
-                if !always {
+                if !always && !signed_in {
                     // "on friday" is the next one, once.
                     let today = Local::now().weekday().num_days_from_monday();
                     let ahead = (7 + named.num_days_from_monday() - today) % 7;
@@ -343,7 +453,11 @@ pub fn understand(text: &str) -> Option<Draft> {
             i += took;
         }
     }
-    let timed = when_away || draft.at.is_some() || draft.after.is_some() || draft.every.is_some();
+    let timed = when_away
+        || signed_in
+        || draft.at.is_some()
+        || draft.after.is_some()
+        || draft.every.is_some();
     // A part of the day with "at 8" settles which 8 it is.
     let evening = draft.ahead == Some(100);
     if evening {
@@ -392,7 +506,8 @@ pub fn understand(text: &str) -> Option<Draft> {
         return None;
     }
     // "meet me at 8" is talk. A reminder or something to do is a plan.
-    if !draft.remind && !is_order(&draft.request) {
+    let opens = signed_in && at_sign_in::things_to_open(&draft.request).is_some();
+    if !draft.remind && !opens && !is_order(&draft.request) {
         return None;
     }
     let about_work = low
@@ -518,6 +633,29 @@ impl Draft {
             }
         }
         words
+    }
+
+    pub(super) fn sign_in(&self) -> When {
+        let mut days = self.days.clone();
+        days.sort_by_key(Weekday::num_days_from_monday);
+        days.dedup();
+        When::SignIn {
+            days,
+            from: self.from,
+            until: self.until,
+        }
+    }
+
+    /// More than one program that always starts, which is the desktop's to do.
+    pub(super) fn is_more_than_one_app(&self) -> bool {
+        self.signed_in
+            && (!self.days.is_empty()
+                || self.from.is_some()
+                || self.until.is_some()
+                || at_sign_in::things_to_open(&self.request).is_none_or(|things| {
+                    things.len() > 1
+                        || super::setups::understand(&format!("open {}", things[0])).is_some()
+                }))
     }
 
     fn when(&self, now: DateTime<Local>) -> Option<When> {
@@ -690,10 +828,15 @@ impl Assistant {
             session.pending = Some(Pending::When(draft));
             return reply;
         }
+        if draft.signed_in && !draft.remind {
+            return self.open_at_sign_in(session, &draft);
+        }
         let now = Local::now();
         let kind = if draft.remind { Kind::Remind } else { Kind::Do };
         let mut todo = Todo::new(kind, &draft.request);
-        if !draft.when_away {
+        if draft.signed_in {
+            todo.repeat = Some(draft.sign_in());
+        } else if !draft.when_away {
             let Some((when, next)) = draft
                 .when(now)
                 .and_then(|w| Some((w.clone(), w.next(now)?)))
@@ -755,14 +898,14 @@ impl Assistant {
     fn cannot_do_alone(&self, draft: &Draft) -> Option<Reply> {
         let request = draft.request.as_str();
         let reminder = format!("remind me to {request}{}", draft.time_in_words());
-        let reminder = |reply: Reply| match draft.when_away {
+        let reminder = |reply: Reply| match draft.when_away || draft.signed_in {
             true => reply,
             false => reply.choice(t!("schedule.remind_me"), reminder.clone()),
         };
         use super::intent::{FileChange, Intent};
         let known = super::setups::understand(request)
             .is_some_and(|(name, _)| self.parts.setups.all().contains_key(&name));
-        if known {
+        if known || draft.signed_in && at_sign_in::things_to_open(request).is_some() {
             return None;
         }
         match super::understand::understand(request) {
@@ -877,7 +1020,12 @@ impl Assistant {
     pub fn do_one_while_away(&mut self) -> bool {
         let next = self.parts.todos.open().ok().and_then(|all| {
             let mut all = all.into_iter();
-            all.find(|t| t.kind == Kind::Do && t.due.is_none() && t.state == State::Open)
+            all.find(|t| {
+                t.kind == Kind::Do
+                    && t.due.is_none()
+                    && t.repeat.is_none()
+                    && t.state == State::Open
+            })
         });
         let Some(todo) = next else {
             return false;
@@ -928,13 +1076,7 @@ impl Assistant {
                 (State::Waiting, missed)
             }
             Kind::Do => {
-                let mut session = Session::default();
-                // It isn't typed, so it is no part of the chat.
-                let by_menu = std::mem::replace(&mut self.by_menu, true);
-                let before = self.before.take();
-                let reply = self.handle(&mut session, &todo.text, &mut |_| {});
-                self.before = before;
-                self.by_menu = by_menu;
+                let reply = self.do_alone(&todo.text);
                 self.note_run(&todo, reply.ok && !reply.asks, &reply.text);
                 if reply.asks {
                     let says = t!("schedule.it_was_time_for_but_that", request = todo.text);
@@ -987,7 +1129,19 @@ impl Assistant {
         }
     }
 
-    fn note_run(&self, todo: &Todo, ok: bool, outcome: &str) {
+    /// With the same rules as when they ask in person.
+    pub(super) fn do_alone(&mut self, request: &str) -> Reply {
+        let mut session = Session::default();
+        // It isn't typed, so it is no part of the chat.
+        let by_menu = std::mem::replace(&mut self.by_menu, true);
+        let before = self.before.take();
+        let reply = self.handle(&mut session, request, &mut |_| {});
+        self.before = before;
+        self.by_menu = by_menu;
+        reply
+    }
+
+    pub(super) fn note_run(&self, todo: &Todo, ok: bool, outcome: &str) {
         let run = Run {
             text: todo.text.clone(),
             at: Local::now(),
@@ -1027,7 +1181,7 @@ impl Assistant {
     }
 
     /// A reminder stays until it is dismissed.
-    fn notify(&self, text: &str, stays: bool) {
+    pub(super) fn notify(&self, text: &str, stays: bool) {
         let shown = self.look_up(&notification(text, stays));
         if !shown.success() {
             self.log("WARN", &format!("no notification: {}", shown.stderr.trim()));

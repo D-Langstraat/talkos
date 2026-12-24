@@ -810,24 +810,20 @@ impl Assistant {
             ),
             Goal::Nothing => (None, None, None),
         };
-        let name = match (label, parts.manner()) {
-            (Some(label), "") => t!("open_parts.in", label = label, name = app.name),
-            (Some(label), "in a private window") => {
-                t!(
-                    "open_parts.in_a_private_window_in",
-                    label = label,
-                    name = app.name
-                )
+        // What is open comes first, then where and how.
+        let window = match parts.manner() {
+            "" => None,
+            "in a private window" => Some(t!("open_parts.a_private_window", name = app.name)),
+            _ => Some(t!("open_parts.a_new_window", name = app.name)),
+        };
+        let name = match (label, window) {
+            (Some(label), window) => {
+                let place = window.unwrap_or_else(|| app.name.clone());
+                self.opens_in = t!("open_parts.in", place = place);
+                label
             }
-            (Some(label), manner) => t!(
-                "open_parts.in_2",
-                label = label,
-                name = app.name,
-                manner = manner
-            ),
-            (None, "in a private window") => format!("a private window in {}", app.name),
-            (None, "in a new window") => format!("a new window of {}", app.name),
-            (None, _) => app.name.clone(),
+            (None, Some(window)) => window,
+            (None, None) => app.name.clone(),
         };
         let before: Vec<u64> = self.windows().iter().map(|w| w.id).collect();
         let is_terminal = app.categories.iter().any(|c| c == "TerminalEmulator");

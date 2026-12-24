@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use super::engine::Assistant;
+use super::everyday;
 use super::reply::Reply;
 use super::windows::{self, Window};
 use crate::core::desktop::apps::{self, App};
@@ -190,7 +191,12 @@ impl Assistant {
             if seen != Seen::Unknown {
                 return self.say_how(name, &command, &seen, started);
             }
-            return Reply::say(t!("launch.opening", name = name)).stepping_aside();
+            return Reply::say(t!(
+                "launch.opening",
+                name = name,
+                place = std::mem::take(&mut self.opens_in)
+            ))
+            .stepping_aside();
         }
         let usual = match (app, target) {
             (Some(app), None) => apps::launch_command(app),
@@ -370,6 +376,7 @@ impl Assistant {
 
     /// Say what really came of it, and note it down.
     fn say_how(&mut self, name: &str, command: &str, seen: &Seen, started: Instant) -> Reply {
+        let place = std::mem::take(&mut self.opens_in);
         let took = started.elapsed().as_millis();
         self.log(
             if matches!(seen, Seen::Failed(..)) {
@@ -385,9 +392,18 @@ impl Assistant {
         let capital = capital
             .strip_prefix("the ")
             .map_or(capital.clone(), |rest| t!("launch.the", rest = rest));
+        // The name of a file stays as it is written.
+        let capital = match capital.starts_with("a ") {
+            true => everyday::capital(&capital),
+            false => capital,
+        };
         match seen {
-            Seen::Unknown => Reply::say(t!("launch.opening", name = name)).stepping_aside(),
-            Seen::Window(_) => Reply::say(t!("launch.is_open", capital = capital)).stepping_aside(),
+            Seen::Unknown => {
+                Reply::say(t!("launch.opening", name = name, place = place)).stepping_aside()
+            }
+            Seen::Window(_) => {
+                Reply::say(t!("launch.is_open", capital = capital, place = place)).stepping_aside()
+            }
             Seen::NoWindow => Reply::sorry(t!("launch.is_on_its_way_but_i", capital = capital)),
             Seen::Failed(code, words) => {
                 let outcome = Outcome {

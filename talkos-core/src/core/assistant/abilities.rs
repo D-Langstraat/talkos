@@ -52,6 +52,8 @@ const ABILITIES: &[Ability] = &[
     can(EVERYDAY, "todo to-do forget remember task tasks add", "don't let me forget to buy stamps"),
     can(EVERYDAY, "todo to-do tasks have to do today left", "what do I have to do today"),
     can(EVERYDAY, "away idle later alone while gone free time", "tidy up my downloads when I'm away"),
+    can(APPS, "start open sign log in turn on computer morning automatically day work", "open my mail and firefox when I sign in"),
+    can(APPS, "starts startup autostart itself automatically login", "what starts by itself"),
     can(MYSELF, "working busy doing now list plans", "what are you working on"),
     can(MYSELF, "gone away asleep did done alone while", "what did you do while I was gone"),
     can(EVERYDAY, "play music song album movie film show episode watch listen", "play my music"),

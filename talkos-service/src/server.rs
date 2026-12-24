@@ -139,6 +139,7 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(5));
         let mut assistant = clock.assistant();
+        assistant.greet_a_sign_in();
         assistant.do_what_is_due_now();
         assistant.finish_leaving(false);
     });

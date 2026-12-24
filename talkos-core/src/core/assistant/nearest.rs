@@ -126,6 +126,8 @@ const REQUESTS: &[&str] = &[
     "what can you play?",
     "change my default browser",
     "start {spotify} when I log in",
+    "open {slack and my mail} when I sign in",
+    "what starts by itself?",
     "mute my microphone",
     "what windows are open",
     "close this window",
