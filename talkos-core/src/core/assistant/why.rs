@@ -6,6 +6,7 @@
 //! evidence about that thing. Only a bare "why did it fail?" takes the newest
 //! failure. A wrong subject is worse than no answer.
 
+use crate::t;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 
 use super::engine::{Assistant, Session};
@@ -247,7 +248,7 @@ impl About {
         }
         let does = safety::assess(&record.command).reasons.join(" ");
         let does = match record.command.contains("apt") || record.command.contains("snap") {
-            true => format!("{does} install update upgrade package software"),
+            true => t!("why.install_update_upgrade_package_software", does = does),
             false => does,
         };
         let known: Vec<String> = [&record.command, &record.stderr_tail, &does]
@@ -342,12 +343,11 @@ impl Crash {
         match self.signal {
             // It stopped itself.
             5 | 6 => {
-                "It ran into something it wasn't made for, and stopped itself. That's a mistake \
-                 in the program, not something you did."
+                t!("why.it_ran_into_something_it_wasnt")
             }
-            4 | 7 | 8 | 11 => "That's a mistake in the program, not something you did.",
-            9 => "Something else on this computer stopped it. That happens when memory runs out.",
-            _ => "I don't know why yet.",
+            4 | 7 | 8 | 11 => t!("why.thats_a_mistake_in_the_program"),
+            9 => t!("why.something_else_on_this_computer_stopped"),
+            _ => t!("why.i_dont_know_why_yet"),
         }
     }
 }
@@ -397,9 +397,9 @@ impl Assistant {
         let Some(crash) = crash else {
             // Its name was said, so nothing else may stand in for it.
             let app = named.filter(|_| about.closed)?;
-            return Some(Reply::say(format!(
-                "I don't know why. I have nothing here about {} closing by itself.",
-                app.name
+            return Some(Reply::say(t!(
+                "why.i_dont_know_why_i_have",
+                name = app.name
             )));
         };
         let app = named.or_else(|| installed.iter().find(|app| crash.is(app)).cloned());
@@ -416,13 +416,19 @@ impl Assistant {
         });
         let often = match crash.times {
             0 | 1 => String::new(),
-            n => format!(" That's {n} times by now."),
+            n => t!("why.thats_times_by_now", n = n),
         };
         session.results = vec![Evidence::new("the system's own report", &crash.notes)];
-        let reply = Reply::say(format!("{name} crashed{when}. {}{often}", crash.why()))
-            .evidence(vec!["the system's own report".to_string()]);
+        let reply = Reply::say(t!(
+            "why.crashed",
+            name = name,
+            when = when,
+            why = crash.why(),
+            often = often
+        ))
+        .evidence(vec!["the system's own report".to_string()]);
         Some(match app {
-            Some(app) => reply.choice("Open it again", format!("open {}", app.name)),
+            Some(app) => reply.choice(t!("why.open_it_again"), format!("open {}", app.name)),
             None => reply,
         })
     }
@@ -446,11 +452,8 @@ impl Assistant {
             return None;
         }
         Some(
-            Reply::say(format!(
-                "I don't know. Nothing that went wrong here is about {}, as far as I can see.",
-                about.name()
-            ))
-            .choice("What went wrong last?", "what went wrong"),
+            Reply::say(t!("why.i_dont_know_nothing_that_went", name = about.name()))
+                .choice(t!("why.what_went_wrong_last"), "what went wrong"),
         )
     }
 
@@ -460,10 +463,10 @@ impl Assistant {
         if age < LATELY_MS {
             return String::new();
         }
-        format!(
-            "The last thing that failed was \"{}\", {}. ",
-            shorten(&record.command, 60),
-            self.when_in_a_sentence(record)
+        t!(
+            "why.the_last_thing_that_failed_was",
+            command = shorten(&record.command, 60),
+            record = self.when_in_a_sentence(record)
         )
     }
 }

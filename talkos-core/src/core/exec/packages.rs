@@ -2,6 +2,7 @@
 //! how it ended, and which of their lines help nobody.
 
 use super::runner::Outcome;
+use crate::t;
 
 /// How far an install or an update is, counted from its lines.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -49,11 +50,19 @@ impl Progress {
             return None;
         }
         Some(if self.set_up > 0 {
-            format!("Setting up {} of {all}", self.set_up.min(all))
+            t!(
+                "packages.setting_up_of",
+                all = self.set_up.min(all),
+                all2 = all
+            )
         } else if self.unpacked > 0 {
-            format!("Unpacking {} of {all}", self.unpacked.min(all))
+            t!(
+                "packages.unpacking_of",
+                all = self.unpacked.min(all),
+                all2 = all
+            )
         } else if self.got > 0 {
-            format!("Getting {} of {all}", self.got.min(all))
+            t!("packages.getting_of", all = self.got.min(all), all2 = all)
         } else {
             return None;
         })
@@ -164,14 +173,14 @@ impl Updated {
     fn in_words(&self) -> String {
         let cleaned = match &self.left_over {
             None => String::new(),
-            Some((0, _)) => "Nothing was left over to clean up.".to_string(),
+            Some((0, _)) => t!("packages.nothing_was_left_over_to_clean").to_string(),
             Some((count, freed)) => {
                 let gone = match count {
                     1 => "1 package that nothing needed is gone".to_string(),
-                    n => format!("{n} packages that nothing needed are gone"),
+                    n => t!("packages.packages_that_nothing_needed_are_gone", n = n),
                 };
                 match freed {
-                    Some(size) => format!("{gone}, which freed {size}."),
+                    Some(size) => t!("packages.which_freed", gone = gone, size = size),
                     None => format!("{gone}."),
                 }
             }
@@ -195,26 +204,23 @@ impl Updated {
             ..
         } = tally;
         let mut says = match newer {
-            0 if self.old_list => {
-                return "I couldn't reach the internet to ask what's new, so nothing was updated."
-                    .into()
-            }
-            0 => "Everything that can be updated already is.".to_string(),
-            1 => "Done. 1 package has its newest version.".to_string(),
-            n => format!("Done. {n} packages have their newest version."),
+            0 if self.old_list => return t!("packages.i_couldnt_reach_the_internet_to").into(),
+            0 => t!("packages.everything_that_can_be_updated_already").to_string(),
+            1 => t!("packages.done_1_package_has_its_newest").to_string(),
+            n => t!("packages.done_packages_have_their_newest_version", n = n),
         };
         match added {
             0 => {}
-            1 => says.push_str(" 1 new one came with them."),
-            n => says.push_str(&format!(" {n} new ones came with them.")),
+            1 => says.push_str(t!("packages.1_new_one_came_with_them")),
+            n => says.push_str(&t!("packages.new_ones_came_with_them", n = n)),
         }
         match waiting {
             0 => {}
-            1 => says.push_str(" 1 more waits until it's ready for everyone."),
-            n => says.push_str(&format!(" {n} more wait until they're ready for everyone.")),
+            1 => says.push_str(t!("packages.1_more_waits_until_its_ready")),
+            n => says.push_str(&t!("packages.more_wait_until_theyre_ready_for", n = n)),
         }
         if self.old_list {
-            says.push_str(" I couldn't reach the internet to ask for anything newer.");
+            says.push_str(t!("packages.i_couldnt_reach_the_internet_to_2"));
         }
         says
     }

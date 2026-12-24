@@ -13,6 +13,7 @@
 
 use crate::core::canon::live::fill_in;
 use crate::core::settings::{AiMode, Settings};
+use crate::t;
 
 /// What it is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -793,24 +794,19 @@ pub(super) fn answer((what, wants): (What, Wants), now: &Now) -> String {
     }
     let says = match (wants, what) {
         (Wants::HowLong, What::Chats) => {
-            "Until you delete them. They stay on this computer, and nothing is removed on its \
-             own. \"Delete this chat\" removes one, and \"delete all my chats\" removes them all."
+            t!("my_data.until_you_delete_them_they_stay")
         }
         (Wants::HowLong, What::Facts | What::Ways) => {
-            "Until you tell me to forget it. When something changes, the new fact counts and \
-             the old one stays as history. \"What do you know about me\" shows it all."
+            t!("my_data.until_you_tell_me_to_forget")
         }
         (Wants::HowLong, _) => {
-            "Until you delete it. Nothing is removed on its own. \"What do you store\" shows \
-             what there is, and \"nuke everything\" removes all of it."
+            t!("my_data.until_you_delete_it_nothing_is")
         }
         (Wants::Where, _) => {
-            "On this computer, in one folder in your home: ~/.local/share/talkos. \"What do \
-             you store\" shows what is in it."
+            t!("my_data.on_this_computer_in_one_folder")
         }
         (Wants::Who, _) if local => {
-            "Only you. It stays on this computer, in a folder that other accounts here can't \
-             open, unless they are an administrator. No company gets a copy."
+            t!("my_data.only_you_it_stays_on_this")
         }
         (Wants::Who, _) => {
             "You, and a service in the cloud for the parts you let it have. {leaves} \
@@ -820,35 +816,26 @@ pub(super) fn answer((what, wants): (What, Wants), now: &Now) -> String {
         (Wants::Leaves, _) if local => "No. {leaves}",
         (Wants::Leaves, _) => "Some of it can. {leaves} {cloud_voice}",
         (Wants::Delete, What::Chats) => {
-            "Say \"delete this chat\", or press delete beside one in \"my chats\". \"Delete all \
-             my chats\" removes them all. A deleted chat is gone for good, also from search \
-             and the logs."
+            t!("my_data.say_delete_this_chat_or_press")
         }
         (Wants::Delete, What::Facts | What::Ways) => {
-            "Say \"forget\" and the thing, like \"forget my birthday\". \"What do you know about \
-             me\" shows what there is."
+            t!("my_data.say_forget_and_the_thing_like")
         }
         (Wants::Delete, _) => {
-            "Say \"nuke everything\". It deletes every chat, fact and log I keep, and I ask \
-             first, because it can't be undone. Your own files stay. For less, say \"delete \
-             this chat\", or \"forget\" and the thing."
+            t!("my_data.say_nuke_everything_it_deletes_every")
         }
         (Wants::Copy, _) => {
-            "Yes, by copying one folder: ~/.local/share/talkos has everything I keep. For the \
-             chat we're in, say \"copy this chat\" and paste it where you like."
+            t!("my_data.yes_by_copying_one_folder_local")
         }
         (Wants::WhatElse, _) => {
-            "What you've told me about yourself, the commands that ran and their errors, your \
-             plans and reminders, and what I changed so that it can be undone. \"What do you \
-             store\" lists all of it with its size."
+            t!("my_data.what_youve_told_me_about_yourself")
         }
         (Wants::Why, _) => {
-            "So we can go on where we stopped, and I can find what you said before. It's yours: \
-             delete any of it and I still work."
+            t!("my_data.so_we_can_go_on_where")
         }
         // Those have answers of their own.
         (Wants::HowMany | Wants::Sees, _) => {
-            "\"What do you store\" shows what I keep, with its size."
+            t!("my_data.what_do_you_store_shows_what")
         }
     };
     fill_in(says, settings)
@@ -861,85 +848,66 @@ fn of_its_own(what: What, wants: Wants, now: &Now) -> Option<String> {
     let keep = now.settings.terminal.keep;
     let elsewhere = match now.sees_the_terminal {
         true => "",
-        false => " That's only what runs through me: your terminal I don't see.",
+        false => t!("my_data.thats_only_what_runs_through_me"),
     };
     let on = |on: bool| {
         if on {
-            "Yes, because you turned it on"
+            t!("my_data.yes_because_you_turned_it_on")
         } else {
-            "No, that's off"
+            t!("my_data.no_thats_off")
         }
     };
     Some(match (what, wants) {
-        (What::Commands, Wants::HowMany) => format!(
-            "{}{keep}, and my list has {} right now.{elsewhere} \"Keep my last 2000 commands\" \
-             changes that, from 1 to no limit.",
-            if keep == crate::core::settings::Keep::NoLimit { "No limit: " } else { "" },
-            count(now.commands, "command", "commands")
+        (What::Commands, Wants::HowMany) => t!(
+            "my_data.and_my_list_has_right_now",
+            imit = if keep == crate::core::settings::Keep::NoLimit {
+                t!("my_data.no_limit")
+            } else {
+                ""
+            },
+            keep = keep,
+            commands = count(now.commands, "command", "commands"),
+            elsewhere = elsewhere
         ),
         (What::Commands, Wants::HowLong) => match keep {
-            crate::core::settings::Keep::Newest(n) => format!(
-                "Until {n} newer ones push them out, or until you delete them.{elsewhere} \
-                 \"Delete my command history\" does it now."
+            crate::core::settings::Keep::Newest(n) => t!(
+                "my_data.until_newer_ones_push_them_out",
+                n = n,
+                elsewhere = elsewhere
             ),
-            crate::core::settings::Keep::NoLimit => format!(
-                "Until you delete them.{elsewhere} \"Delete my command history\" does that."
+            crate::core::settings::Keep::NoLimit => t!(
+                "my_data.until_you_delete_them_delete_my",
+                elsewhere = elsewhere
             ),
         },
         (What::Commands, Wants::Sees) => match now.sees_the_terminal {
-            true => format!(
-                "Yes, because you said so. I see each command in terminals you open and what it \
-                 printed, never a password you type at a prompt, and I keep {keep} on this \
-                 computer. \"Stop watching my terminal\" ends it and deletes what I have from there."
-            ),
-            false => "No. I only know the commands that ran through me. \"Watch my terminal\" \
-                      changes that."
-                .into(),
+            true => t!("my_data.yes_because_you_said_so_i", keep = keep),
+            false => t!("my_data.no_i_only_know_the_commands").into(),
         },
-        (What::Commands, Wants::Delete) => {
-            "Say \"delete my command history\", and my list is empty. \"Stop watching my \
-             terminal\" ends it for good."
-                .into()
-        }
-        (What::Commands, Wants::Why) => {
-            "So that when something goes wrong I know what ran before it, and you don't have to \
-             copy anything."
-                .into()
-        }
-        (What::Chats, Wants::HowMany) => format!(
-            "All of them: {} so far. Nothing is removed on its own.",
-            count(now.chats, "chat", "chats")
+        (What::Commands, Wants::Delete) => t!("my_data.say_delete_my_command_history_and").into(),
+        (What::Commands, Wants::Why) => t!("my_data.so_that_when_something_goes_wrong").into(),
+        (What::Chats, Wants::HowMany) => t!(
+            "my_data.all_of_them_so_far_nothing",
+            chats = count(now.chats, "chat", "chats")
         ),
-        (What::Chats, Wants::Sees) => {
-            "Yes, every one that isn't private, so I can find what you said before. They stay \
-             until you delete them. A private chat is gone when it ends."
-                .into()
-        }
-        (What::Facts | What::Ways, Wants::HowMany) => format!(
-            "I know {} about you, and {} of yours to say things. There's no limit to the first, \
-             and of the second I keep the newest {MOST_WAYS}. \"What do you know about me\" shows \
-             them all.",
-            count(now.facts, "thing", "things"),
-            count(now.ways, "way", "ways")
+        (What::Chats, Wants::Sees) => t!("my_data.yes_every_one_that_isnt_private").into(),
+        (What::Facts | What::Ways, Wants::HowMany) => t!(
+            "my_data.i_know_about_you_and_of",
+            facts = count(now.facts, "thing", "things"),
+            ways = count(now.ways, "way", "ways"),
+            MOST_WAYS = MOST_WAYS
         ),
-        (What::Facts | What::Ways, Wants::Sees) => {
-            "Yes, what you tell me about yourself. \"What do you know about me\" shows all of it, \
-             and \"forget\" with the thing takes it out."
-                .into()
-        }
-        (What::Changes, Wants::HowMany) => format!(
-            "The last {CHANGES} changes I made for you, and I have {} right now.",
-            count(now.changes, "change", "changes")
+        (What::Facts | What::Ways, Wants::Sees) => t!("my_data.yes_what_you_tell_me_about").into(),
+        (What::Changes, Wants::HowMany) => t!(
+            "my_data.the_last_changes_i_made_for",
+            CHANGES = CHANGES,
+            changes = count(now.changes, "change", "changes")
         ),
-        (What::Changes, Wants::HowLong) => format!(
-            "Until {CHANGES} newer ones push them out. \"What did you change\" shows them, and \
-             \"undo that\" takes back the last one."
+        (What::Changes, Wants::HowLong) => t!(
+            "my_data.until_newer_ones_push_them_out_2",
+            CHANGES = CHANGES
         ),
-        (What::Changes, Wants::Sees) => {
-            "Only what I changed for you, with how it was before, so I can put it back. \"What did \
-             you change\" shows it."
-                .into()
-        }
+        (What::Changes, Wants::Sees) => t!("my_data.only_what_i_changed_for_you").into(),
         (What::Files, Wants::Sees | Wants::HowMany) => {
             "I can find any file by its name. {folders} \"Read my documents folder\" allows one."
                 .into()
@@ -949,23 +917,20 @@ fn of_its_own(what: What, wants: Wants, now: &Now) -> Option<String> {
              deletes all I have from it. Your files themselves stay as they are. {folders}"
                 .into()
         }
-        (What::Screen, Wants::Sees) => format!(
-            "{}. When you ask about it, I can read the text of the window in front, once and only \
-             then. I take no pictures.",
-            on(now.settings.screen.look)
+        (What::Screen, Wants::Sees) => t!(
+            "my_data.when_you_ask_about_it_i",
+            look = on(now.settings.screen.look)
         ),
         (What::Screen, Wants::Who | Wants::Leaves) => {
             "Nobody through me. I take no pictures of it and keep nothing of it. {leaves}".into()
         }
-        (What::Screen, _) => {
-            "I keep nothing of your screen: no pictures, and no text after I answered.".into()
-        }
+        (What::Screen, _) => t!("my_data.i_keep_nothing_of_your_screen").into(),
         (What::Sound, Wants::Sees) => format!(
             "{}. {}",
             on(now.settings.voice.listen),
             match now.settings.voice.listen {
-                true => "\"Microphone off\" ends it.",
-                false => "I hear nothing.",
+                true => t!("my_data.microphone_off_ends_it"),
+                false => t!("my_data.i_hear_nothing"),
             }
         ),
         (What::Sound, _) => {
@@ -974,38 +939,24 @@ fn of_its_own(what: What, wants: Wants, now: &Now) -> Option<String> {
              The microphone is {mic} now."
                 .into()
         }
-        (What::Passwords, _) => {
-            "I keep no password, and nobody sees one through me. What you type in the hidden box \
-             goes straight to the command that asked and is wiped. A key for the cloud is the \
-             exception: it stays in a file only you can open, until you say \"remove my key\"."
-                .into()
-        }
-        (What::Media, Wants::Sees | Wants::HowMany) => {
-            "I keep a list of where your music and films are, and which episode you saw last. The \
-             files themselves stay where they are."
-                .into()
-        }
-        (What::Plans, Wants::HowMany) => format!(
-            "You have {}. \"What's planned\" shows them.",
-            count(now.plans, "plan or reminder", "plans and reminders")
+        (What::Passwords, _) => t!("my_data.i_keep_no_password_and_nobody").into(),
+        (What::Media, Wants::Sees | Wants::HowMany) => t!("my_data.i_keep_a_list_of_where").into(),
+        (What::Plans, Wants::HowMany) => t!(
+            "my_data.you_have_whats_planned_shows_them",
+            plans = count(now.plans, "plan or reminder", "plans and reminders")
         ),
-        (What::Plans, Wants::HowLong) => {
-            "Until they're done, or until you cancel them. \"What's planned\" shows them.".into()
-        }
-        (What::Plans, Wants::Sees) => {
-            "Yes, the ones you gave me. \"What's planned\" shows them.".into()
-        }
-        (What::Plans, Wants::Delete) => {
-            "Say \"cancel all my reminders\", or \"cancel\" and which one.".into()
-        }
-        (What::All | What::Logs, Wants::HowMany) => format!(
-            "{}, {} about you, {keep} and the last {CHANGES} changes I made. \"What do you \
-             store\" lists everything with its size.",
-            match now.chats {
-                1 => "One chat".to_string(),
-                n => format!("All {n} chats"),
+        (What::Plans, Wants::HowLong) => t!("my_data.until_theyre_done_or_until_you").into(),
+        (What::Plans, Wants::Sees) => t!("my_data.yes_the_ones_you_gave_me").into(),
+        (What::Plans, Wants::Delete) => t!("my_data.say_cancel_all_my_reminders_or").into(),
+        (What::All | What::Logs, Wants::HowMany) => t!(
+            "my_data.about_you_and_the_last_changes",
+            format = match now.chats {
+                1 => t!("my_data.one_chat").to_string(),
+                n => t!("my_data.all_chats", n = n),
             },
-            count(now.facts, "thing", "things"),
+            facts = count(now.facts, "thing", "things"),
+            keep = keep,
+            CHANGES = CHANGES
         ),
         (What::All, Wants::Sees) => {
             "What you type to me, and what you allow. {folders} Reading the window in front is \

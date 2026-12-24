@@ -5,6 +5,7 @@
 //! it from every place it has reached, and nothing here only looks like it
 //! does: putting a chat away says that it is still there.
 
+use crate::t;
 use chrono::{Local, NaiveDate, TimeZone};
 use serde::{Deserialize, Serialize};
 
@@ -335,13 +336,13 @@ impl Assistant {
             Wish::Show(which) => self.show_chat(&which),
             Wish::Open(which) => match self.which_chats(&which) {
                 Ok(found) if found.len() == 1 => self.open_chat(&found[0]),
-                Ok(found) => self.pick_one(found, "Which one shall I open?"),
+                Ok(found) => self.pick_one(found, t!("chats.which_one_shall_i_open")),
                 Err(reply) => *reply,
             },
             Wish::Delete(which) => match self.which_chats(&which) {
                 // More than one fits what was said, so nothing is guessed.
                 Ok(found) if found.len() > 1 && matches!(which, Which::About(_)) => {
-                    self.pick_one(found, "More than one is about that. Which one?")
+                    self.pick_one(found, t!("chats.more_than_one_is_about_that"))
                 }
                 Ok(found) => self.ask_to_delete(session, &found, which == Which::All),
                 Err(reply) => *reply,
@@ -349,26 +350,23 @@ impl Assistant {
             Wish::Rename(which, name) => self.rename_chat(&which, &name),
             Wish::BringBack => self
                 .bring_back()
-                .unwrap_or_else(|| Reply::sorry("That one is gone for good already.")),
+                .unwrap_or_else(|| Reply::sorry(t!("chats.that_one_is_gone_for_good"))),
             Wish::AskFirst(ask) => {
                 self.settings.chats.delete_without_asking = !ask;
                 match self.settings.save() {
-                    Ok(()) if ask => Reply::say("I ask before I delete a chat."),
-                    Ok(()) => Reply::say(
-                        "One chat goes without a question now, with a few seconds to undo. All \
-                         of them at once still asks.",
-                    ),
-                    Err(e) => Reply::sorry(format!("I couldn't keep that: {e}.")),
+                    Ok(()) if ask => Reply::say(t!("chats.i_ask_before_i_delete_a")),
+                    Ok(()) => Reply::say(t!("chats.one_chat_goes_without_a_question")),
+                    Err(e) => Reply::sorry(t!("chats.i_couldnt_keep_that", e = e)),
                 }
             }
             Wish::Clear => {
                 let id = self.conversation;
                 let mut reply = self.new_chat();
-                reply.text = "A clean window. The chat before this is still saved.".into();
+                reply.text = t!("chats.a_clean_window_the_chat_before").into();
                 match id {
                     Some(id) if reply.ok => reply
-                        .choice("Delete it", format!("delete chat {id}"))
-                        .choice("All chats", "show my chats"),
+                        .choice(t!("chats.delete_it"), format!("delete chat {id}"))
+                        .choice(t!("chats.all_chats"), "show my chats"),
                     _ => reply,
                 }
             }
@@ -408,15 +406,15 @@ impl Assistant {
     fn list_chats(&self) -> Reply {
         let all = self.all_chats();
         let mut reply = Reply::say(match all.len() {
-            0 => "We haven't talked yet.".to_string(),
-            1 => "This is the only one.".to_string(),
-            n if n > LISTED => format!("We have {n} chats. These are the newest {LISTED}."),
-            n => format!("We have {n} chats, the newest first."),
+            0 => t!("chats.we_havent_talked_yet").to_string(),
+            1 => t!("chats.this_is_the_only_one").to_string(),
+            n if n > LISTED => t!("chats.we_have_chats_these_are_the", n = n, LISTED = LISTED),
+            n => t!("chats.we_have_chats_the_newest_first", n = n),
         });
         reply.chats = all.iter().take(LISTED).map(|c| self.line(c)).collect();
         reply
-            .choice("New chat", "new chat")
-            .choice("Delete all", "delete all chats")
+            .choice(t!("chats.new_chat"), "new chat")
+            .choice(t!("chats.delete_all"), "delete all chats")
     }
 
     fn pick_one(&self, found: Vec<Conversation>, question: &str) -> Reply {
@@ -433,19 +431,19 @@ impl Assistant {
                 all.into_iter()
                     .filter(|c| Some(c.id) == self.conversation)
                     .collect(),
-                "There's nothing in this chat yet.".into(),
+                t!("chats.theres_nothing_in_this_chat_yet").into(),
             ),
             Which::Last => (
                 all.into_iter()
                     .filter(|c| Some(c.id) != self.conversation)
                     .take(1)
                     .collect(),
-                "There's no chat before this one.".into(),
+                t!("chats.theres_no_chat_before_this_one").into(),
             ),
-            Which::All => (all, "There are no chats.".into()),
+            Which::All => (all, t!("chats.there_are_no_chats").into()),
             Which::Id(id) => (
                 all.into_iter().filter(|c| c.id == *id).collect(),
-                "That chat isn't here any more.".into(),
+                t!("chats.that_chat_isnt_here_any_more").into(),
             ),
             Which::Day(day) => (
                 all.into_iter()
@@ -455,7 +453,7 @@ impl Assistant {
                             .any(|m| local_day(&m.timestamp) == Some(*day))
                     })
                     .collect(),
-                format!("We didn't talk on {}.", day.format("%A, %B %-d")),
+                t!("chats.we_didnt_talk_on", format = day.format("%A, %B %-d")),
             ),
             Which::About(topic) => {
                 // Without this very request, which also names it.
@@ -478,12 +476,12 @@ impl Assistant {
                     let mut said = messages.iter();
                     called(c) || said.any(|m| m.message.to_lowercase().contains(&topic))
                 });
-                (found.collect(), format!("No chat mentions {topic}."))
+                (found.collect(), t!("chats.no_chat_mentions", topic = topic))
             }
         };
         if found.is_empty() {
             return Err(Box::new(
-                Reply::say(missing).choice("All chats", "show my chats"),
+                Reply::say(missing).choice(t!("chats.all_chats"), "show my chats"),
             ));
         }
         Ok(found)
@@ -513,33 +511,33 @@ impl Assistant {
 
     fn rename_chat(&mut self, which: &Which, name: &str) -> Reply {
         if self.is_private() && *which == Which::This {
-            return Reply::say("A private chat has no name, because nothing of it is kept.");
+            return Reply::say(t!("chats.a_private_chat_has_no_name"));
         }
         let chat = match self.which_chats(which) {
             Ok(found) if found.len() == 1 => found[0].clone(),
-            Ok(found) => return self.pick_one(found, "Which of these do you mean?"),
+            Ok(found) => return self.pick_one(found, t!("chats.which_of_these_do_you_mean")),
             Err(reply) => return *reply,
         };
         match self.parts.memory.name_chat(chat.id, name, NamedBy::User) {
             Ok(()) => Reply::say(match which {
-                Which::This => format!("This chat is called \"{name}\" now."),
-                _ => format!("That one is called \"{name}\" now."),
+                Which::This => t!("chats.this_chat_is_called_now", name = name),
+                _ => t!("chats.that_one_is_called_now", name = name),
             })
-            .choice("All chats", "show my chats"),
-            Err(e) => Reply::sorry(format!("I couldn't keep that: {e}.")),
+            .choice(t!("chats.all_chats"), "show my chats"),
+            Err(e) => Reply::sorry(t!("chats.i_couldnt_keep_that", e = e)),
         }
     }
 
     /// Everything that was said, in order.
     fn show_chat(&mut self, which: &Which) -> Reply {
         if self.is_private() && *which == Which::This {
-            let mut reply = Reply::say("This is all of it.");
+            let mut reply = Reply::say(t!("chats.this_is_all_of_it"));
             reply.talk = Some(self.this_chat());
-            return reply.choice("End it", "end the private chat");
+            return reply.choice(t!("chats.end_it"), "end the private chat");
         }
         let found = match which {
             Which::About(_) | Which::Id(_) => match self.which_chats(which) {
-                Ok(found) if found.len() > 1 => return self.pick_one(found, "Which one?"),
+                Ok(found) if found.len() > 1 => return self.pick_one(found, t!("chats.which_one")),
                 other => other,
             },
             _ => self.which_chats(which),
@@ -569,30 +567,37 @@ impl Assistant {
             .map(|m| day_and_time(&m.timestamp))
             .unwrap_or_default();
         let text = match (day, talk.len()) {
-            (_, 0) => return Reply::say("There's nothing in this chat yet."),
-            (Some(day), _) => format!("This is what we said on {}.", day.format("%A, %B %-d")),
-            (None, _) if mine => format!("This is all of it, since {since}."),
-            (None, _) => format!("This is that chat, from {since}."),
+            (_, 0) => return Reply::say(t!("chats.theres_nothing_in_this_chat_yet")),
+            (Some(day), _) => t!(
+                "chats.this_is_what_we_said_on",
+                format = day.format("%A, %B %-d")
+            ),
+            (None, _) if mine => t!("chats.this_is_all_of_it_since", since = since),
+            (None, _) => t!("chats.this_is_that_chat_from", since = since),
         };
         let mut reply = Reply::say(text);
         reply.talk = Some(talk);
         if let ([one], false) = (found.as_slice(), mine) {
-            reply = reply.choice("Go on with it", format!("open chat {}", one.id));
+            reply = reply.choice(t!("chats.go_on_with_it"), format!("open chat {}", one.id));
         }
-        reply.choice("All chats", "show my chats")
+        reply.choice(t!("chats.all_chats"), "show my chats")
     }
 
     fn open_chat(&mut self, chat: &Conversation) -> Reply {
         if Some(chat.id) == self.conversation {
-            return Reply::say("That's this one.");
+            return Reply::say(t!("chats.thats_this_one"));
         }
         if let Err(e) = self.parts.memory.switch_to_conversation(chat.id) {
-            return Reply::sorry(format!("I couldn't open it: {e}."));
+            return Reply::sorry(t!("chats.i_couldnt_open_it", e = e));
         }
         self.conversation = Some(chat.id);
         self.load_conversation();
         let line = self.line(chat);
-        let mut reply = Reply::say(format!("Back in \"{}\", from {}.", line.title, line.when));
+        let mut reply = Reply::say(t!(
+            "chats.back_in_from",
+            title = line.title,
+            when = line.when
+        ));
         reply.talk = Some(in_pairs(&self.messages(chat.id)));
         reply
     }
@@ -608,31 +613,28 @@ impl Assistant {
         }
         let facts = self.learned.from_chats(&ids);
         let what = match found {
-            [_] if all => "Delete the only chat there is".to_string(),
-            _ if all => format!("Delete all {} chats", found.len()),
-            [one] if Some(one.id) == self.conversation => "Delete this chat".to_string(),
+            [_] if all => t!("chats.delete_the_only_chat_there_is").to_string(),
+            _ if all => t!("chats.delete_all_chats", found = found.len()),
+            [one] if Some(one.id) == self.conversation => t!("chats.delete_this_chat").to_string(),
             [one] => {
                 let line = self.line(one);
-                format!("Delete \"{}\", from {}", line.title, line.when)
+                t!("chats.delete_from", title = line.title, when = line.when)
             }
-            many => format!("Delete these {} chats", many.len()),
+            many => t!("chats.delete_these_chats", many = many.len()),
         };
-        let mut reply = Reply::ask(
-            format!("{what}? It's gone for good, also from search and the logs."),
-            "yes",
-        );
+        let mut reply = Reply::ask(t!("chats.its_gone_for_good_also_from", what = what), "yes");
         let dont_ask = Choice::new(
-            "Yes, and don't ask again for chats",
+            t!("chats.yes_and_dont_ask_again_for"),
             "yes, and don't ask again",
         );
         if !facts.is_empty() {
-            reply.text.push_str(&format!(
-                " I also learned something from {}, listed below.",
-                if ids.len() == 1 { "it" } else { "them" }
+            reply.text.push_str(&t!(
+                "chats.i_also_learned_something_from_listed",
+                ids = if ids.len() == 1 { "it" } else { "them" }
             ));
             reply.choices = vec![
-                Choice::new("Yes, and keep what you learned", "yes"),
-                Choice::new("Yes, and forget that too", "yes, everything"),
+                Choice::new(t!("chats.yes_and_keep_what_you_learned"), "yes"),
+                Choice::new(t!("chats.yes_and_forget_that_too"), "yes, everything"),
                 Choice::new("No", "no"),
             ];
             if ids.len() == 1 {
@@ -661,17 +663,17 @@ impl Assistant {
         match self.really_delete(doomed, with_facts) {
             Ok(()) => {
                 let kept = if doomed.facts && !with_facts {
-                    " What I learned from it, I still know."
+                    t!("chats.what_i_learned_from_it_i")
                 } else {
                     ""
                 };
                 let gone = match doomed.ids.len() {
-                    1 => "Gone.".to_string(),
-                    n => format!("Gone, all {n}."),
+                    1 => t!("chats.gone").to_string(),
+                    n => t!("chats.gone_all", n = n),
                 };
-                Reply::say(format!("{gone}{kept}")).choice("All chats", "show my chats")
+                Reply::say(format!("{gone}{kept}")).choice(t!("chats.all_chats"), "show my chats")
             }
-            Err(e) => Reply::sorry(format!("Not all of it is gone: {e}. Ask me again.")),
+            Err(e) => Reply::sorry(t!("chats.not_all_of_it_is_gone", e = e)),
         }
     }
 

@@ -4,6 +4,7 @@
 //! there first; speech follows in the background, says the short version, and
 //! stops at once when told to.
 
+use crate::t;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -144,7 +145,7 @@ impl Speaker {
                     drop(health);
                     // Half a sentence twice is worse than half a sentence.
                     if !heard {
-                        let start = "My cloud voice isn't answering, so you get this one. ";
+                        let start = t!("speech.my_cloud_voice_isnt_answering_so");
                         let text = format!("{}{text}", if first { start } else { "" });
                         if let Some(voice) = Here::best(&settings) {
                             voice.say(&text, &volume, &stop);

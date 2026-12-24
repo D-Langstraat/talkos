@@ -5,6 +5,7 @@
 //! up, so it comes before any model. Where the remedy is clear, the diagnosis
 //! carries a plan the user can approve on the spot.
 
+use crate::t;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -100,16 +101,12 @@ pub fn diagnose(
     ];
     if command.contains("sudo") && unanswered.iter().any(|says| has(says)) {
         return Some(
-            Diagnosis::new(
-                "It was still waiting for your password, so it gave up. Nothing changed.",
-            )
-            .with_fix("Run it again", vec![command.to_string()]),
+            Diagnosis::new(t!("diagnose.it_was_still_waiting_for_your"))
+                .with_fix(t!("diagnose.run_it_again"), vec![command.to_string()]),
         );
     }
     if record.timed_out {
-        return Some(Diagnosis::new(
-            "It was still going after an hour, so I stopped it.",
-        ));
+        return Some(Diagnosis::new(t!("diagnose.it_was_still_going_after_an")));
     }
     if let Some(found) = wrong_shell(record, &output, &lower) {
         return Some(found);
@@ -118,19 +115,18 @@ pub fn diagnose(
         return Some(missing_program(record, &output, programs, runner));
     }
     if has("could not get lock") || has("unable to acquire the dpkg") {
-        return Some(Diagnosis::new(
-            "Another install or update is running, and only one can at a time. \
-             Give it a minute and try again.",
-        ));
+        return Some(Diagnosis::new(t!(
+            "diagnose.another_install_or_update_is_running"
+        )));
     }
     if let Some(package) = after(&output, "Unable to locate package ") {
         return Some(
-            Diagnosis::new(format!(
-                "The list of programs on this computer doesn't have {package}. \
-                 The list may be old, or the name may be different."
+            Diagnosis::new(t!(
+                "diagnose.the_list_of_programs_on_this",
+                package = package
             ))
             .with_fix(
-                "Refresh the package list and try again",
+                t!("diagnose.refresh_the_package_list_and_try"),
                 vec!["sudo apt-get update".into(), command.into()],
             ),
         );
@@ -140,53 +136,50 @@ pub fn diagnose(
         .filter(|_| output.trim().is_empty())
     {
         let there = there.split(" && ").next().unwrap_or(there);
-        return Some(Diagnosis::new(format!(
-            "There's already a {there}, and I don't write over things."
+        return Some(Diagnosis::new(t!(
+            "diagnose.theres_already_a_and_i_dont",
+            there = there
         )));
     }
     if has("are you root") || has("must be run as root") || has("superuser privileges") {
         return Some(needs_admin(command, situation));
     }
     if has("is not in the sudoers file") || has("may not run sudo") {
-        return Some(Diagnosis::new(
-            "This account isn't allowed to act as administrator. Someone with an \
-             administrator account on this computer has to do it, or give this one the right.",
-        ));
+        return Some(Diagnosis::new(t!(
+            "diagnose.this_account_isnt_allowed_to_act"
+        )));
     }
     if has("incorrect password attempt") || has("incorrect authentication attempt") {
-        return Some(Diagnosis::new(
-            "That password wasn't right, so it didn't run. It's the one you log in with.",
-        ));
+        return Some(Diagnosis::new(t!(
+            "diagnose.that_password_wasnt_right_so_it"
+        )));
     }
     if has("authentication required but not attempted") || has("no password was provided") {
-        return Some(Diagnosis::new(
-            "It needed your password and didn't get it, so it didn't run.",
-        ));
+        return Some(Diagnosis::new(t!(
+            "diagnose.it_needed_your_password_and_didnt"
+        )));
     }
     if has("a terminal is required to") {
-        return Some(Diagnosis::new(
-            "It needs your password and had no way to ask for it. \
-             Run it in a terminal, where you can type it.",
-        ));
+        return Some(Diagnosis::new(t!(
+            "diagnose.it_needs_your_password_and_had"
+        )));
     }
     if has("not been booted with systemd") || has("failed to connect to bus") {
         return Some(Diagnosis::new(match situation.place {
             Place::Container(_) => {
-                "This is a container, and containers don't run systemd, so there are no \
-                 services to control."
+                t!("diagnose.this_is_a_container_and_containers")
             }
             _ => {
-                "The service manager can't be reached from here. That happens in a shell \
-                 that isn't a full login, such as one opened with su."
+                t!("diagnose.the_service_manager_cant_be_reached")
             }
         }));
     }
     if let Some(unit) =
         after(&output, "Unit ").filter(|_| has("could not be found") || has("not found"))
     {
-        return Some(Diagnosis::new(format!(
-            "There's no service called {} on this computer.",
-            unit.trim_end_matches(".service")
+        return Some(Diagnosis::new(t!(
+            "diagnose.theres_no_service_called_on_this",
+            trim_end_matches = unit.trim_end_matches(".service")
         )));
     }
     if has("cannot open display")
@@ -195,31 +188,31 @@ pub fn diagnose(
     {
         return Some(Diagnosis::new(
             if situation.remote || situation.desktop.is_empty() {
-                "That program opens a window, and there's no desktop on this connection to open it on."
+                t!("diagnose.that_program_opens_a_window_and")
             } else {
-                "That program opens a window, but this account isn't the one using the desktop."
+                t!("diagnose.that_program_opens_a_window_but")
             },
         ));
     }
     if has("exec format error") {
-        return Some(Diagnosis::new(format!(
-            "That program was built for another kind of processor or system. This is {} on {}.",
-            situation.system, situation.processor
+        return Some(Diagnosis::new(t!(
+            "diagnose.that_program_was_built_for_another",
+            system = situation.system,
+            processor = situation.processor
         )));
     }
     if has("read-only file system") {
-        return Some(Diagnosis::new(
-            "That place can only be read, not changed, even by the administrator. \
-             It's usually a disc image, a snap, or a drive with errors.",
-        ));
+        return Some(Diagnosis::new(t!("diagnose.that_place_can_only_be_read")));
     }
     if let Some((wrong, right)) = mistyped::wrong_word(command, &output) {
         return Some(
-            Diagnosis::new(format!(
-                "It doesn't know {wrong}. I think you meant {right}."
+            Diagnosis::new(t!(
+                "diagnose.it_doesnt_know_i_think_you",
+                wrong = wrong,
+                right = right
             ))
             .with_fix(
-                "Run it with that word corrected",
+                t!("diagnose.run_it_with_that_word_corrected"),
                 vec![replace_word(command, &wrong, &right)],
             )
             .a_slip(),
@@ -230,22 +223,19 @@ pub fn diagnose(
     }
     if has("omitting directory") && has("cp:") {
         return Some(
-            Diagnosis::new("That's a folder, and cp only takes files unless you add -r.").with_fix(
-                "Copy the whole folder",
+            Diagnosis::new(t!("diagnose.thats_a_folder_and_cp_only")).with_fix(
+                t!("diagnose.copy_the_whole_folder"),
                 vec![replace_word(&record.command, "cp", "cp -r")],
             ),
         );
     }
     if has("is a directory") && has("rm: cannot remove") {
-        return Some(Diagnosis::new(
-            "That's a folder, and rm only removes files. Ask me to delete the folder and it goes \
-             to the trash, where you can get it back.",
-        ));
+        return Some(Diagnosis::new(t!("diagnose.thats_a_folder_and_rm_only")));
     }
     if has("no such file or directory") && has("mkdir:") {
         return Some(
-            Diagnosis::new("The folder it should go in isn't there yet.").with_fix(
-                "Make the folders above it too",
+            Diagnosis::new(t!("diagnose.the_folder_it_should_go_in")).with_fix(
+                t!("diagnose.make_the_folders_above_it_too"),
                 vec![replace_word(&record.command, "mkdir", "mkdir -p")],
             ),
         );
@@ -254,59 +244,54 @@ pub fn diagnose(
         return Some(permission(record, situation));
     }
     if has("no space left on device") {
-        return Some(Diagnosis::new(
-            "The disk is full. Ask me \"what's taking up space\" and we'll find something to clear.",
-        ));
+        return Some(Diagnosis::new(t!("diagnose.the_disk_is_full_ask_me")));
     }
     if has("address already in use") {
-        return Some(Diagnosis::new(
-            "Another program is already using that network port. \
-             Either stop that program or pick another port.",
-        ));
+        return Some(Diagnosis::new(t!(
+            "diagnose.another_program_is_already_using_that"
+        )));
     }
     if has("could not resolve host")
         || has("temporary failure in name resolution")
         || has("network is unreachable")
         || has("name or service not known")
     {
-        return Some(Diagnosis::new(
-            "It couldn't reach the internet. Check the connection, or the web address for a typo.",
-        ));
+        return Some(Diagnosis::new(t!(
+            "diagnose.it_couldnt_reach_the_internet_check"
+        )));
     }
     if has("connection refused") {
-        return Some(Diagnosis::new(
-            "Nothing is listening at that address. The service it needs probably isn't running.",
-        ));
+        return Some(Diagnosis::new(t!(
+            "diagnose.nothing_is_listening_at_that_address"
+        )));
     }
     if has("has no upstream branch") {
         let branch = after(&output, "git push --set-upstream origin ");
-        let diagnosis = Diagnosis::new(
-            "This branch isn't on the server yet, so git doesn't know where to push it.",
-        );
+        let diagnosis = Diagnosis::new(t!("diagnose.this_branch_isnt_on_the_server"));
         return Some(match branch.filter(|b| plain_name(b)) {
             Some(branch) => diagnosis.with_fix(
-                "Push the branch and remember where it goes",
+                t!("diagnose.push_the_branch_and_remember_where"),
                 vec![format!("git push --set-upstream origin {branch}")],
             ),
             None => diagnosis,
         });
     }
     if has("not a git repository") {
-        return Some(Diagnosis::new(format!(
-            "{} isn't a git project. Go to the project's folder first.",
-            record.cwd
+        return Some(Diagnosis::new(t!(
+            "diagnose.isnt_a_git_project_go_to",
+            cwd = record.cwd
         )));
     }
     if has("could not find `cargo.toml`") {
-        return Some(Diagnosis::new(format!(
-            "There's no Rust project in {}. Go to the folder that has Cargo.toml first.",
-            record.cwd
+        return Some(Diagnosis::new(t!(
+            "diagnose.theres_no_rust_project_in_go",
+            cwd = record.cwd
         )));
     }
-    if let Some(module) = between(&output, "No module named '", "'") {
-        let diagnosis = Diagnosis::new(format!(
-            "Python can't find a library called {module}. It has to be installed, \
-             ideally in a virtual environment for this project."
+    if let Some(module) = between(&output, t!("diagnose.no_module_named"), "'") {
+        let diagnosis = Diagnosis::new(t!(
+            "diagnose.python_cant_find_a_library_called",
+            module = module
         ));
         // Ubuntu has the common ones as packages, which also keeps them up to date.
         let package = format!(
@@ -323,7 +308,7 @@ pub fn diagnose(
                 .success();
         return Some(if known {
             diagnosis.with_fix(
-                &format!("Install it as {package}"),
+                &t!("diagnose.install_it_as", package = package),
                 vec![format!("sudo apt-get install -y {package}"), command.into()],
             )
         } else {
@@ -332,11 +317,8 @@ pub fn diagnose(
     }
     if has("externally-managed-environment") {
         return Some(
-            Diagnosis::new(
-                "The system protects its own Python, so pip has to install into a virtual environment.",
-            )
-            .with_fix(
-                "Create a virtual environment in this folder",
+            Diagnosis::new(t!("diagnose.the_system_protects_its_own_python")).with_fix(
+                t!("diagnose.create_a_virtual_environment_in_this"),
                 vec!["python3 -m venv .venv".into()],
             ),
         );
@@ -348,26 +330,28 @@ pub fn diagnose(
         return Some(missing_file(record, &output));
     }
     if has("is a directory") {
-        return Some(Diagnosis::new(
-            "That name is a folder, and this command wants a file.",
-        ));
+        return Some(Diagnosis::new(t!("diagnose.that_name_is_a_folder_and")));
     }
     if has("directory not empty") {
-        return Some(Diagnosis::new(
-            "The folder still has things in it, so it wasn't removed.",
-        ));
+        return Some(Diagnosis::new(t!(
+            "diagnose.the_folder_still_has_things_in"
+        )));
     }
     if has("file exists") {
-        return Some(Diagnosis::new("Something with that name is already there."));
+        return Some(Diagnosis::new(t!(
+            "diagnose.something_with_that_name_is_already"
+        )));
     }
     match record.exit_code {
-        Some(137) => Some(Diagnosis::new(
-            "It was killed from outside. Running out of memory is the usual reason.",
-        )),
-        Some(139) => Some(Diagnosis::new(
-            "The program crashed because of a bug of its own, not something you typed.",
-        )),
-        Some(130) => Some(Diagnosis::new("It was interrupted, usually with Ctrl+C.")),
+        Some(137) => Some(Diagnosis::new(t!(
+            "diagnose.it_was_killed_from_outside_running"
+        ))),
+        Some(139) => Some(Diagnosis::new(t!(
+            "diagnose.the_program_crashed_because_of_a"
+        ))),
+        Some(130) => Some(Diagnosis::new(t!(
+            "diagnose.it_was_interrupted_usually_with_ctrl"
+        ))),
         _ => None,
     }
 }
@@ -387,15 +371,16 @@ pub fn plain_facts_of(record: &Record, part: &str) -> String {
             Some(shorten(line, 200))
         });
     let ended = match record.exit_code {
-        Some(code) => format!("`{part}` stopped with exit code {code}."),
-        None => format!("`{part}` was cut short."),
+        Some(code) => t!("diagnose.stopped_with_exit_code", part = part, code = code),
+        None => t!("diagnose.was_cut_short", part = part),
     };
     match said {
-        Some(line) => format!(
-            "{ended} The last thing it said was \"{}\".",
-            line.trim_end_matches('.')
+        Some(line) => t!(
+            "diagnose.the_last_thing_it_said_was",
+            ended = ended,
+            trim_end_matches = line.trim_end_matches('.')
         ),
-        None => format!("{ended} It didn't say why."),
+        None => t!("diagnose.it_didnt_say_why", ended = ended),
     }
 }
 
@@ -410,8 +395,9 @@ pub fn nothing_to_stop(part: &str, exit_code: Option<i32>) -> Option<String> {
         return None;
     }
     let name = words[1..].last().filter(|w| !w.starts_with('-'))?;
-    Some(format!(
-        "{name} wasn't running, so there was nothing to stop."
+    Some(t!(
+        "diagnose.wasnt_running_so_there_was_nothing",
+        name = name
     ))
 }
 
@@ -426,7 +412,7 @@ pub fn code_places(record: &Record) -> Vec<(PathBuf, usize)> {
             let mut parts = rest.rsplitn(3, ':');
             let (_column, row, file) = (parts.next(), parts.next(), parts.next());
             file.zip(row).map(|(f, r)| (f.to_string(), r.to_string()))
-        } else if let Some(file) = between(line, "File \"", "\"") {
+        } else if let Some(file) = between(line, t!("diagnose.file"), "\"") {
             after(line, "\", line ").map(|row| (file, row))
         } else {
             // gcc, shellcheck and most others: "file.c:12:3: error"
@@ -465,11 +451,13 @@ fn missing_program(
     let name = named.filter(|n| !n.is_empty()).unwrap_or(first).to_string();
 
     if let Some(meant) = mistyped::meant(&name, programs) {
-        return Diagnosis::new(format!(
-            "There's no program called {name}. I think you meant {meant}."
+        return Diagnosis::new(t!(
+            "diagnose.theres_no_program_called_i_think",
+            name = name,
+            meant = meant
         ))
         .with_fix(
-            "Run it with the name corrected",
+            t!("diagnose.run_it_with_the_name_corrected"),
             vec![replace_word(&record.command, &name, &meant)],
         )
         .a_slip();
@@ -483,11 +471,13 @@ fn missing_program(
             after(&text, "apt install ")
         });
         if let Some(package) = package.filter(|p| plain_name(p)) {
-            return Diagnosis::new(format!(
-                "{name} isn't installed yet. It comes with {package}."
+            return Diagnosis::new(t!(
+                "diagnose.isnt_installed_yet_it_comes_with",
+                name = name,
+                package = package
             ))
             .with_fix(
-                &format!("Install {package}, then try again"),
+                &t!("diagnose.install_then_try_again", package = package),
                 vec![
                     format!("sudo apt-get install -y {package}"),
                     record.command.clone(),
@@ -495,19 +485,18 @@ fn missing_program(
             );
         }
     }
-    Diagnosis::new(format!(
-        "There's no program called {name} on this computer. Check the spelling, or it needs installing."
-    ))
+    Diagnosis::new(t!("diagnose.theres_no_program_called_on_this", name = name))
 }
 
 fn permission(record: &Record, situation: &Situation) -> Diagnosis {
     let first = record.command.split_whitespace().next().unwrap_or_default();
     let script = Path::new(&record.cwd).join(first);
     if first.contains('/') && script.is_file() && !is_executable(&script) {
-        return Diagnosis::new(format!("{first} isn't marked as a program yet.")).with_fix(
-            "Mark it as a program and run it",
-            vec![format!("chmod +x {}", quote(first)), record.command.clone()],
-        );
+        return Diagnosis::new(t!("diagnose.isnt_marked_as_a_program_yet", first = first))
+            .with_fix(
+                t!("diagnose.mark_it_as_a_program_and"),
+                vec![format!("chmod +x {}", quote(first)), record.command.clone()],
+            );
     }
     needs_admin(&record.command, situation)
 }
@@ -515,29 +504,25 @@ fn permission(record: &Record, situation: &Situation) -> Diagnosis {
 fn needs_admin(command: &str, situation: &Situation) -> Diagnosis {
     if command.trim_start().starts_with("sudo ") {
         return Diagnosis::new(if command.contains('>') {
-            "sudo covers the program but not the > part, which your own account still does."
+            t!("diagnose.sudo_covers_the_program_but_not")
         } else {
-            "It was refused even with administrator rights, so something protects that file."
+            t!("diagnose.it_was_refused_even_with_administrator")
         });
     }
     match situation.admin {
-        Admin::Root => Diagnosis::new(
-            "It was refused even though you're the administrator, so something protects that file.",
-        ),
+        Admin::Root => Diagnosis::new(t!("diagnose.it_was_refused_even_though_youre")),
         Admin::No | Admin::NoSudo => {
-            Diagnosis::new("That needs administrator rights, and this account doesn't have them.")
+            Diagnosis::new(t!("diagnose.that_needs_administrator_rights_and_this"))
         }
         Admin::CanAsk => {
-            let diagnosis = Diagnosis::new(
-                "That needs administrator rights. You have them, but this command didn't use them.",
-            );
+            let diagnosis = Diagnosis::new(t!("diagnose.that_needs_administrator_rights_you_have"));
             // `sudo a | b` would only raise the first part, so offer it for
             // simple commands and leave the rest to the user.
             if command.contains(['|', '&', ';', '>', '<', '`', '$', '\n']) {
                 diagnosis
             } else {
                 diagnosis.with_fix(
-                    "Run it again as administrator",
+                    t!("diagnose.run_it_again_as_administrator"),
                     vec![format!("sudo {}", command.trim())],
                 )
             }
@@ -554,9 +539,7 @@ fn wrong_shell(record: &Record, output: &str, lower: &str) -> Option<Diagnosis> 
         || lower.contains("^m: bad interpreter")
         || (lower.contains("bad interpreter") && output.contains('\r'))
     {
-        let diagnosis = Diagnosis::new(
-            "That script was saved on Windows, and the invisible line endings it adds confuse Bash.",
-        );
+        let diagnosis = Diagnosis::new(t!("diagnose.that_script_was_saved_on_windows"));
         let script = if ["bash", "sh", "."].contains(&first) {
             words.next()?
         } else {
@@ -565,7 +548,7 @@ fn wrong_shell(record: &Record, output: &str, lower: &str) -> Option<Diagnosis> 
         return Some(if Path::new(&record.cwd).join(script).is_file() {
             let name = quote(script);
             diagnosis.with_fix(
-                "Take the Windows line endings out and run it again",
+                t!("diagnose.take_the_windows_line_endings_out"),
                 vec![format!("sed -i 's/\\r$//' {name}"), record.command.clone()],
             )
         } else {
@@ -575,8 +558,10 @@ fn wrong_shell(record: &Record, output: &str, lower: &str) -> Option<Diagnosis> 
     let missing = record.exit_code == Some(127) || lower.contains("command not found");
     if missing {
         if let Some(here) = from_windows(first) {
-            let diagnosis = Diagnosis::new(format!(
-                "{first} is a Windows command, and this is Bash on Linux. Here it's {here}."
+            let diagnosis = Diagnosis::new(t!(
+                "diagnose.is_a_windows_command_and_this",
+                first = first,
+                here = here
             ));
             // Paths and options differ too, so only a bare command carries over.
             let rest: Vec<&str> = words.collect();
@@ -589,7 +574,7 @@ fn wrong_shell(record: &Record, output: &str, lower: &str) -> Option<Diagnosis> 
                         .chain(rest)
                         .collect::<Vec<_>>()
                         .join(" ");
-                    diagnosis.with_fix("Run the Linux version", vec![command])
+                    diagnosis.with_fix(t!("diagnose.run_the_linux_version"), vec![command])
                 } else {
                     diagnosis
                 },
@@ -603,11 +588,12 @@ fn wrong_shell(record: &Record, output: &str, lower: &str) -> Option<Diagnosis> 
             && !lower.contains("bash:")
             && first == "sh");
     if by_sh {
-        let diagnosis = Diagnosis::new(
-            "That script is written for Bash, but it was run with sh, which knows less.",
-        );
+        let diagnosis = Diagnosis::new(t!("diagnose.that_script_is_written_for_bash"));
         return Some(match record.command.strip_prefix("sh ") {
-            Some(rest) => diagnosis.with_fix("Run it with Bash", vec![format!("bash {rest}")]),
+            Some(rest) => diagnosis.with_fix(
+                t!("diagnose.run_it_with_bash"),
+                vec![format!("bash {rest}")],
+            ),
             None => diagnosis,
         });
     }
@@ -667,11 +653,14 @@ fn unknown_option(record: &Record, output: &str, runner: &dyn Runner) -> Option<
         record.command.split_whitespace().next()?.to_string()
     };
     let corrected = |meant: &str| {
-        Diagnosis::new(format!(
-            "{program} has no option {option}. I think you meant {meant}."
+        Diagnosis::new(t!(
+            "diagnose.has_no_option_i_think_you",
+            program = program,
+            option = option,
+            meant = meant
         ))
         .with_fix(
-            "Run it with the option corrected",
+            t!("diagnose.run_it_with_the_option_corrected"),
             vec![record.command.replacen(&option, meant, 1)],
         )
     };
@@ -680,13 +669,17 @@ fn unknown_option(record: &Record, output: &str, runner: &dyn Runner) -> Option<
             return Some(corrected(&tip));
         }
     }
-    let diagnosis = Diagnosis::new(format!("{program} has no option {option}."));
+    let diagnosis = Diagnosis::new(t!(
+        "diagnose.has_no_option",
+        program = program,
+        option = option
+    ));
     if !option.starts_with("--") || !HAS_HELP.contains(&program.as_str()) {
         return Some(diagnosis);
     }
     let help = runner
         .run(
-            &format!("{program} --help"),
+            &t!("diagnose.help", program = program),
             Path::new("/"),
             Duration::from_secs(2),
         )
@@ -739,7 +732,7 @@ fn missing_in(output: &str) -> Option<String> {
 fn missing_file(record: &Record, output: &str) -> Diagnosis {
     let named = missing_in(output);
     let Some(name) = named else {
-        return Diagnosis::new("A file or folder it needs isn't there.");
+        return Diagnosis::new(t!("diagnose.a_file_or_folder_it_needs"));
     };
     let path = Path::new(&record.cwd).join(&name);
     let wanted = path
@@ -762,12 +755,13 @@ fn missing_file(record: &Record, output: &str) -> Diagnosis {
     let at_home = home.join(&name);
     let is_elsewhere = Path::new(&record.cwd) != home && !Path::new(&name).is_absolute();
     if nearby.is_none() && is_elsewhere && at_home.exists() && record.command.contains(&name) {
-        return Diagnosis::new(format!(
-            "There's no {name} in {}, but there is one in your home folder.",
-            paths::friendly(Path::new(&record.cwd))
+        return Diagnosis::new(t!(
+            "diagnose.theres_no_in_but_there_is",
+            name = name,
+            cwd = paths::friendly(Path::new(&record.cwd))
         ))
         .with_fix(
-            "Run it with the one in your home folder",
+            t!("diagnose.run_it_with_the_one_in"),
             vec![replace_word(
                 &record.command,
                 &name,
@@ -783,8 +777,10 @@ fn missing_file(record: &Record, output: &str) -> Diagnosis {
                 }
                 _ => other.clone(),
             };
-            let diagnosis = Diagnosis::new(format!(
-                "There's no {name}, but there is a {other} right there."
+            let diagnosis = Diagnosis::new(t!(
+                "diagnose.theres_no_but_there_is_a",
+                name = name,
+                other = other
             ));
             // Letters in the wrong order are a slip. Another number may well be
             // another file.
@@ -792,7 +788,7 @@ fn missing_file(record: &Record, output: &str) -> Diagnosis {
             let same = numbers(&other) == numbers(&wanted);
             if record.command.contains(&name) {
                 let diagnosis = diagnosis.with_fix(
-                    "Run it with the name corrected",
+                    t!("diagnose.run_it_with_the_name_corrected"),
                     vec![replace_word(&record.command, &name, &quote(&meant))],
                 );
                 match same {
@@ -810,18 +806,26 @@ fn missing_file(record: &Record, output: &str) -> Diagnosis {
             let home = paths::home_dir();
             let there =
                 mistyped::path_as_it_is(&name, Path::new(&record.cwd), &home).unwrap_or_default();
-            Diagnosis::new(format!("There's no {name}, but there is {there}."))
-                .with_fix(
-                    "Run it with the name corrected",
-                    vec![replace_word(&record.command, &name, &quote(&there))],
-                )
-                .a_slip()
+            Diagnosis::new(t!(
+                "diagnose.theres_no_but_there_is",
+                name = name,
+                there = there
+            ))
+            .with_fix(
+                t!("diagnose.run_it_with_the_name_corrected"),
+                vec![replace_word(&record.command, &name, &quote(&there))],
+            )
+            .a_slip()
         }
         // A whole path says itself where it would be.
         None if Path::new(&name).is_absolute() => {
-            Diagnosis::new(format!("There's no {name} on this computer."))
+            Diagnosis::new(t!("diagnose.theres_no_on_this_computer", name = name))
         }
-        None => Diagnosis::new(format!("{name} doesn't exist in {}.", record.cwd)),
+        None => Diagnosis::new(t!(
+            "diagnose.doesnt_exist_in",
+            name = name,
+            cwd = record.cwd
+        )),
     }
 }
 

@@ -31,6 +31,7 @@ use super::whereis;
 use crate::core::desktop::apps::{self, Found};
 use crate::core::files::find::{self, Query};
 use crate::core::paths;
+use crate::t;
 
 /// From this many words on, a sentence says more than one of its words.
 pub(super) const LONG: usize = 9;
@@ -537,20 +538,18 @@ impl Assistant {
             let mut ways = self.learned.ways();
             ways.extend(self.titles_they_gave());
             if ways.is_empty() {
-                return Some(Reply::say(
-                    "I haven't picked up any of your own ways to say things yet.",
-                ));
+                return Some(Reply::say(t!("meant.i_havent_picked_up_any_of")));
             }
             return Some(
-                Reply::say("What you say, and what I do for it. It stays on this computer.")
+                Reply::say(t!("meant.what_you_say_and_what_i"))
                     .details(ways.join("\n"))
-                    .choice("Forget these", FORGET_WAYS),
+                    .choice(t!("meant.forget_these"), FORGET_WAYS),
             );
         }
         self.forget_titles_they_gave();
         Some(match self.learned.forget_ways(&self.parts.memory) {
-            Ok(_) => Reply::say("Forgotten. I'll start over with how you say things."),
-            Err(e) => Reply::sorry(format!("I couldn't forget that: {e}.")),
+            Ok(_) => Reply::say(t!("meant.forgotten_ill_start_over_with_how")),
+            Err(e) => Reply::sorry(t!("meant.i_couldnt_forget_that", e = e)),
         })
     }
 
@@ -559,8 +558,8 @@ impl Assistant {
         match self.hunch.take() {
             Some(request) if !reply.ok && !reply.asks => {
                 self.offered = Some((text.to_string(), request.clone()));
-                Reply::ask_back(format!("Did you mean \"{request}\"?"))
-                    .choice("Yes, do that", request)
+                Reply::ask_back(t!("meant.did_you_mean", request = request))
+                    .choice(t!("meant.yes_do_that"), request)
             }
             _ => reply,
         }
@@ -649,10 +648,10 @@ impl Assistant {
             Correction::DontKeep => {
                 return Some(match self.learned.forget_meaning(&self.parts.memory) {
                     Ok(Some(said)) => {
-                        Reply::say(format!("Okay. \"{said}\" means what it says again."))
+                        Reply::say(t!("meant.okay_means_what_it_says_again", said = said))
                     }
-                    Ok(None) => Reply::say("There's nothing like that to forget."),
-                    Err(e) => Reply::sorry(format!("I couldn't forget that: {e}.")),
+                    Ok(None) => Reply::say(t!("meant.theres_nothing_like_that_to_forget")),
+                    Err(e) => Reply::sorry(t!("meant.i_couldnt_forget_that", e = e)),
                 })
             }
             _ => self.before.clone()?,
@@ -664,9 +663,7 @@ impl Assistant {
             .or_else(|| self.put_right_by_model(&before.text, &meant));
         let Some(whole) = whole else {
             session.pending = Some(Pending::Meant(before.text));
-            return Some(Reply::ask_back(
-                "I'm not following yet. Can you say the whole thing in other words?",
-            ));
+            return Some(Reply::ask_back(t!("meant.im_not_following_yet_can_you")));
         };
         Some(self.do_what_was_meant(session, &before, &whole, true, progress))
     }
@@ -683,7 +680,7 @@ impl Assistant {
         let undone = before.changed && self.do_put_back(1, None).ok;
         let mut reply = self.answer(session, whole, progress);
         if undone {
-            reply.text = format!("I took the first one back. {}", reply.text);
+            reply.text = t!("meant.i_took_the_first_one_back", text = reply.text);
         }
         // Asked "what did you mean?", people also move on to something else.
         let about_it = surely
@@ -705,11 +702,11 @@ impl Assistant {
             };
             match self.learned.add(lesson, false, &self.parts.memory) {
                 Ok(_) => {
-                    reply.text.push_str(&format!(
-                        " From now on, \"{}\" means that.",
-                        before.text.trim_end_matches(['.', '!', '?'])
+                    reply.text.push_str(&t!(
+                        "meant.from_now_on_means_that",
+                        trim_end_matches = before.text.trim_end_matches(['.', '!', '?'])
                     ));
-                    reply = reply.choice("Don't remember that", "forget that meaning");
+                    reply = reply.choice(t!("meant.dont_remember_that"), "forget that meaning");
                 }
                 Err(e) => self.log("WARN", &format!("a meaning wasn't kept: {e}")),
             }
@@ -719,7 +716,7 @@ impl Assistant {
 
     /// "Not that." Offer what else has that name.
     fn which_then(&mut self, session: &mut Session, before: &Before) -> Reply {
-        let mut reply = Reply::ask_back("Which one, then? Or say it in other words.");
+        let mut reply = Reply::ask_back(t!("meant.which_one_then_or_say_it"));
         if let Some(name) = target(&before.text) {
             if let Found::Several(all) = self.app_called(&name) {
                 for app in all.into_iter().take(3) {
@@ -733,8 +730,7 @@ impl Assistant {
             }
         }
         if reply.choices.is_empty() {
-            reply.text =
-                "What did you mean, then? Say it in other words, and I'll remember it.".into();
+            reply.text = t!("meant.what_did_you_mean_then_say").into();
         }
         session.pending = Some(Pending::Meant(before.text.clone()));
         reply
@@ -749,14 +745,11 @@ impl Assistant {
             messages: vec![
                 LlmChatMessage::new(
                     "system",
-                    "Someone asked their computer for something, and it got it wrong. They say \
-                     what they meant. Write the request again as one short sentence that says \
-                     what they want, in their words. Add nothing they didn't say. Answer with \
-                     JSON only.",
+                    "Someone asked their computer for something, and it got it wrong. They say what they meant. Write the request again as one short sentence that says what they want, in their words. Add nothing they didn't say. Answer with JSON only.",
                 ),
                 LlmChatMessage::new(
                     "user",
-                    format!("They said: {last}\nThen they said: I meant {meant}"),
+                    format!("They said: {last}\nThen they said: I meant {meant}", last = last, meant = meant),
                 ),
             ],
             schema: Some(serde_json::json!({

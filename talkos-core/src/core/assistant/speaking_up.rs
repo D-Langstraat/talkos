@@ -5,6 +5,7 @@
 //! before. Keeping quiet about something changes nothing in what is kept, and
 //! asking still gets the whole answer.
 
+use crate::t;
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
@@ -80,7 +81,12 @@ impl Unfinished {
         let why = self
             .why
             .map_or(String::new(), |why| format!(", because {why}"));
-        format!("{} stopped partway {when}{why}.", self.goal)
+        t!(
+            "speaking_up.stopped_partway",
+            goal = self.goal,
+            when = when,
+            why = why
+        )
     }
 }
 
@@ -166,7 +172,7 @@ fn goal(command: &str) -> Option<String> {
             "apt" | "apt-get" | "aptitude" | "snap" | "flatpak" | "pip" | "pip3" | "npm" => {
                 match (first?, second) {
                     ("upgrade" | "full-upgrade" | "dist-upgrade" | "refresh" | "update", _) => {
-                        Some("The update".to_string())
+                        Some(t!("speaking_up.the_update").to_string())
                     }
                     ("install", Some(what)) => {
                         // "vlc_3.0_amd64.deb" is vlc.
@@ -174,31 +180,35 @@ fn goal(command: &str) -> Option<String> {
                             Some(file) => file.split('_').next().unwrap_or(file).to_string(),
                             None => what,
                         };
-                        Some(format!("Installing {what}"))
+                        Some(t!("speaking_up.installing", what = what))
                     }
                     ("remove" | "purge" | "uninstall", Some(what)) => {
-                        Some(format!("Removing {what}"))
+                        Some(t!("speaking_up.removing", what = what))
                     }
                     _ => None,
                 }
             }
-            "cp" | "rsync" | "scp" => Some(format!("Copying {}", name(first?))),
-            "mv" => Some(format!("Moving {}", name(first?))),
+            "cp" | "rsync" | "scp" => Some(t!("speaking_up.copying", first = name(first?))),
+            "mv" => Some(t!("speaking_up.moving", first = name(first?))),
             "wget" | "curl" => {
                 let keeps = *program == "wget"
                     || rest
                         .iter()
                         .any(|w| w.starts_with(['-']) && w.to_lowercase().contains('o'));
                 let from = plain.iter().find(|w| w.contains("://"))?;
-                keeps.then(|| format!("Downloading {}", name(from)))
+                keeps.then(|| t!("speaking_up.downloading", from = name(from)))
             }
-            "ollama" if first == Some("pull") => Some(format!("Getting the model {}", second?)),
-            "git" if first == Some("clone") => Some(format!("Getting {}", second?)),
+            "ollama" if first == Some("pull") => {
+                Some(t!("speaking_up.getting_the_model", second = second?))
+            }
+            "git" if first == Some("clone") => Some(t!("speaking_up.getting", second = second?)),
             "tar" | "unzip" | "7z" => {
                 let packed = plain.iter().find(|w| w.contains('.'))?;
-                Some(format!("Unpacking {}", name(packed)))
+                Some(t!("speaking_up.unpacking", packed = name(packed)))
             }
-            "do-release-upgrade" => Some("The upgrade to a new version".to_string()),
+            "do-release-upgrade" => {
+                Some(t!("speaking_up.the_upgrade_to_a_new_version").to_string())
+            }
             _ => None,
         }
     })
@@ -341,13 +351,13 @@ impl Assistant {
         let mut settings = self.settings.clone();
         settings.paco.brings_up = how;
         if let Err(e) = settings.save() {
-            return Reply::sorry(format!("I couldn't save that: {e}."));
+            return Reply::sorry(t!("speaking_up.i_couldnt_save_that", e = e));
         }
         self.settings = settings;
         Reply::say(match how {
-            BringsUp::WhenAsked => "I'll keep to what you ask. Ask about anything, any time.",
-            BringsUp::WhatMatters => "I'll only bring up what matters, like a disk that fails.",
-            BringsUp::Everything => "I'll tell you whatever I notice.",
+            BringsUp::WhenAsked => t!("speaking_up.ill_keep_to_what_you_ask"),
+            BringsUp::WhatMatters => t!("speaking_up.ill_only_bring_up_what_matters"),
+            BringsUp::Everything => t!("speaking_up.ill_tell_you_whatever_i_notice"),
         })
     }
 
@@ -382,9 +392,9 @@ impl Assistant {
         }
         self.parts.journal.note(&mark);
         self.brought_up.replace(Some(topic));
-        Some(format!(
-            "{} Want to look at it?",
-            found.in_words(now, self.counts_to_24)
+        Some(t!(
+            "speaking_up.want_to_look_at_it",
+            counts_to_24 = found.in_words(now, self.counts_to_24)
         ))
     }
 
@@ -399,7 +409,9 @@ impl Assistant {
         if let Some(topic) = &topic {
             if topic.kind == Kind::Unfinished {
                 match confirmation(text) {
-                    Some(Confirmation::No) => return Some(Reply::say("Okay, I'll leave it.")),
+                    Some(Confirmation::No) => {
+                        return Some(Reply::say(t!("speaking_up.okay_ill_leave_it")))
+                    }
                     Some(_) => return Some(self.explain_failure(session, false, progress)),
                     None => {}
                 }
@@ -410,19 +422,20 @@ impl Assistant {
                 let what = topic.in_words();
                 let lesson = Lesson::Hush(topic);
                 Some(match self.learned.add(lesson, false, &self.parts.memory) {
-                    Ok(_) => Reply::say(format!(
-                        "I won't bring up {what} any more. Ask, and I still tell you."
-                    ))
-                    .choice("Do tell me", "you can tell me about that again"),
-                    Err(e) => Reply::sorry(format!("I couldn't keep that: {e}.")),
+                    Ok(_) => Reply::say(t!("speaking_up.i_wont_bring_up_any_more", what = what))
+                        .choice(
+                            t!("speaking_up.do_tell_me"),
+                            "you can tell me about that again",
+                        ),
+                    Err(e) => Reply::sorry(t!("speaking_up.i_couldnt_keep_that", e = e)),
                 })
             }
             (Wish::Again, _) => {
                 let quiet = self.learned.hushed().last()?.clone();
                 let what = quiet.in_words();
                 Some(match self.learned.unhush(&quiet, &self.parts.memory) {
-                    Ok(()) => Reply::say(format!("I'll tell you about {what} again.")),
-                    Err(e) => Reply::sorry(format!("I couldn't change that: {e}.")),
+                    Ok(()) => Reply::say(t!("speaking_up.ill_tell_you_about_again", what = what)),
+                    Err(e) => Reply::sorry(t!("speaking_up.i_couldnt_change_that", e = e)),
                 })
             }
             (Wish::Quiet, None) => None,

@@ -5,6 +5,7 @@
 //! delete. Facts are noticed in ordinary talk as well as after "remember that",
 //! and noticing one is always said out loud. Recall needs no model.
 
+use crate::t;
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};
 
@@ -94,14 +95,19 @@ impl Lesson {
     /// How it reads back to the user.
     pub fn describe(&self) -> String {
         match self {
-            Lesson::CallMe(name) => format!("You go by {name}."),
-            Lesson::Brief(true) => "You like short answers.".to_string(),
-            Lesson::Brief(false) => "You like fuller answers.".to_string(),
-            Lesson::Means { word, app } => format!("When you say {word}, you mean {app}."),
-            Lesson::Wants { said, meant } => {
-                format!("When you say \"{said}\", you want \"{meant}\".")
+            Lesson::CallMe(name) => t!("learned.you_go_by", name = name),
+            Lesson::Brief(true) => t!("learned.you_like_short_answers").to_string(),
+            Lesson::Brief(false) => t!("learned.you_like_fuller_answers").to_string(),
+            Lesson::Means { word, app } => {
+                t!("learned.when_you_say_you_mean", word = word, app = app)
             }
-            Lesson::Hush(topic) => format!("You don't want to hear about {}.", topic.in_words()),
+            Lesson::Wants { said, meant } => {
+                t!("learned.when_you_say_you_want", said = said, meant = meant)
+            }
+            Lesson::Hush(topic) => t!(
+                "learned.you_dont_want_to_hear_about",
+                in_words = topic.in_words()
+            ),
             Lesson::Note(text) => match self.statement() {
                 Some(s) if s.fact.kind.is_empty() => sentence(&to_second_person(text)),
                 Some(s) => s.fact.in_words(s.tense).map_or_else(
@@ -448,7 +454,7 @@ impl Learned {
             .map(|k| format!("{}  ({})", k.lesson.describe(), k.since));
         let before = self
             .history()
-            .map(|k| format!("{}  (before)", k.in_the_past()));
+            .map(|k| t!("learned.before", in_the_past = k.in_the_past()));
         now.chain(before).collect()
     }
 
@@ -799,7 +805,7 @@ impl Learned {
         }
         if own && (lower.contains("my name") || lower.contains("who am i")) {
             if let Some(name) = self.name() {
-                return Some(format!("You're {name}."));
+                return Some(t!("learned.youre", name = name));
             }
         }
         let wanted = key_words(question);
@@ -858,7 +864,7 @@ impl Learned {
         if let Some(kept) = find(false) {
             let mut answer = kept.on_the_day(chrono::Local::now().date_naive());
             if let Some(age) = kept.stale() {
-                answer.push_str(&format!(" That's from {age}. Still true?"));
+                answer.push_str(&t!("learned.thats_from_still_true", age = age));
             }
             return Some(answer);
         }
@@ -870,9 +876,10 @@ impl Learned {
             .find(|k| k.fact.as_ref().is_some_and(|f| f.same_question(fact)))
             .map(|k| format!(" {}", k.lesson.describe()))
             .unwrap_or_default();
-        Some(format!(
-            "Not any more. {}{now}",
-            past.in_the_past_with_date()
+        Some(t!(
+            "learned.not_any_more",
+            in_the_past_with_date = past.in_the_past_with_date(),
+            now = now
         ))
     }
 
@@ -1021,22 +1028,22 @@ impl Learned {
             self.current().find_map(|k| {
                 let fact = k.fact.as_ref()?;
                 (k.date(today)? == day?).then(|| match fact.whose.as_str() {
-                    "you" => (format!("Your {}", fact.kind), fact),
-                    whose => (format!("Your {whose}'s {}", fact.kind), fact),
+                    "you" => (t!("learned.your", kind = fact.kind), fact),
+                    whose => (t!("learned.your_s", whose = whose, kind = fact.kind), fact),
                 })
             })
         };
         if let Some((what, _)) = on(Some(today)) {
-            return Some(format!("{what} is today."));
+            return Some(t!("learned.is_today", what = what));
         }
         if let Some((what, _)) = on(today.succ_opt()) {
-            return Some(format!("{what} is tomorrow."));
+            return Some(t!("learned.is_tomorrow", what = what));
         }
         let (what, fact) = on(today.pred_opt())?;
         ASK_AFTER
             .iter()
             .any(|kind| fact.kind.ends_with(kind))
-            .then(|| format!("{what} was yesterday. How did it go?"))
+            .then(|| t!("learned.was_yesterday_how_did_it_go", what = what))
     }
 
     /// Whether something they told me is about what this question is about.
@@ -1122,7 +1129,11 @@ impl Kept {
     fn in_the_past_with_date(&self) -> String {
         match &self.ended {
             Some(day) if !day.is_empty() => {
-                format!("{}, until {day}.", self.in_the_past().trim_end_matches('.'))
+                t!(
+                    "learned.until",
+                    trim_end_matches = self.in_the_past().trim_end_matches('.'),
+                    day = day
+                )
             }
             _ => self.in_the_past(),
         }
@@ -1214,10 +1225,10 @@ impl Kept {
         let day = date.format("%A, %B %-d");
         let subject = text.split(" is ").next().unwrap_or(&text);
         match (date - today).num_days() {
-            0 => format!("{subject} is today."),
-            1 => format!("{subject} is tomorrow, {day}."),
-            2.. => format!("{subject} is on {day}."),
-            _ => format!("{subject} was on {day}."),
+            0 => t!("learned.is_today_2", subject = subject),
+            1 => t!("learned.is_tomorrow_2", subject = subject, day = day),
+            2.. => t!("learned.is_on", subject = subject, day = day),
+            _ => t!("learned.was_on", subject = subject, day = day),
         }
     }
 

@@ -9,6 +9,7 @@
 //! What comes out is a request that I know, and it goes the same way as if it
 //! had been typed. So whatever needs a yes still asks for it.
 
+use crate::t;
 use std::path::PathBuf;
 
 use Mark::*;
@@ -506,7 +507,7 @@ impl Said {
             return self.harmless("what is in the trash");
         }
         if self.has(Fills) && (self.has(A(Disk)) || self.has(A(Computer))) {
-            return self.harmless("what's taking up space?");
+            return self.harmless(t!("sense.whats_taking_up_space"));
         }
         if self.has(A(Disk)) && self.has(Mark::Left) {
             return self.harmless("how much disk space is left");
@@ -708,7 +709,7 @@ impl Said {
             }
         }
         if (has(Disk) || has(Computer)) && self.has(Fills) && !switched {
-            return self.harmless("what's taking up space?");
+            return self.harmless(t!("sense.whats_taking_up_space"));
         }
         if has(Computer) && self.has(Well) && !switched {
             return self.harmless("how is my computer doing");

@@ -5,6 +5,7 @@
 
 use crate::core::exec::lexer;
 use crate::core::exec::safety::{self, Risk};
+use crate::t;
 
 /// (program, what it does, its common options)
 type Known = (
@@ -457,9 +458,9 @@ pub fn describe(command: &str) -> Option<String> {
         }
         for redirect in &one.redirects {
             let how = if redirect.append {
-                "Its output is added to"
+                t!("teach.its_output_is_added_to")
             } else {
-                "Its output replaces"
+                t!("teach.its_output_replaces")
             };
             line.push_str(&format!(". {how} {}", redirect.target.text));
         }
@@ -477,13 +478,11 @@ pub fn verdict(command: &str) -> String {
         .map(|r| format!(": {r}"))
         .unwrap_or_default();
     match rating.risk {
-        Risk::ReadOnly if !rating.sudo => "It only looks, so it's safe to run.".to_string(),
-        Risk::Build if !rating.sudo => {
-            "It builds or tests a project and leaves the rest of the computer alone.".to_string()
-        }
-        Risk::Destructive => format!("Careful, it can't be undone{why}."),
-        Risk::Forbidden => format!("Don't run it{why}."),
-        _ => format!("It changes something{why}."),
+        Risk::ReadOnly if !rating.sudo => t!("teach.it_only_looks_so_its_safe").to_string(),
+        Risk::Build if !rating.sudo => t!("teach.it_builds_or_tests_a_project").to_string(),
+        Risk::Destructive => t!("teach.careful_it_cant_be_undone", why = why),
+        Risk::Forbidden => t!("teach.dont_run_it", why = why),
+        _ => t!("teach.it_changes_something", why = why),
     }
 }
 

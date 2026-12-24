@@ -6,6 +6,7 @@ use super::engine::Assistant;
 use super::reply::Reply;
 use crate::core::desktop::pieces::{self, Now, Side, Wish as Change};
 use crate::core::desktop::preferences::{Ask, To};
+use crate::t;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Wish {
@@ -718,9 +719,9 @@ impl Assistant {
 
     pub(super) fn pieces(&mut self, wish: Wish) -> Reply {
         if !self.parts.desktop.has_preferences() {
-            return Reply::sorry(format!(
-                "I don't know how {} puts its desktop together yet.",
-                self.parts.desktop.name()
+            return Reply::sorry(t!(
+                "pieces.i_dont_know_how_puts_its",
+                name = self.parts.desktop.name()
             ));
         }
         match wish {
@@ -736,21 +737,21 @@ impl Assistant {
                 let corner = CORNERS.iter().find(|c| **c == corner);
                 self.change_piece(&Change::ClockAt(corner.unwrap_or(&"top-right")))
             }
-            Wish::NotThat(what) => Reply::sorry(format!(
-                "I can't move {what} on the screen. These I can move."
-            ))
-            .choice("The clock", "move the clock to the bottom right")
-            .choice("The dock", "move the dock")
-            .choice("My window", "put yourself on the right"),
+            Wish::NotThat(what) => {
+                Reply::sorry(t!("pieces.i_cant_move_on_the_screen", what = what))
+                    .choice(t!("pieces.the_clock"), "move the clock to the bottom right")
+                    .choice(t!("pieces.the_dock"), "move the dock")
+                    .choice(t!("pieces.my_window"), "put yourself on the right")
+            }
             Wish::What => self.what_can_change(),
-            Wish::WhichSide => Reply::say("Where should the dock go?")
-                .choice("Left", "put the dock on the left")
-                .choice("Bottom", "put the dock at the bottom")
-                .choice("Right", "put the dock on the right"),
-            Wish::DockOnTop => Reply::sorry("The dock can't go to the top. It can go to these.")
-                .choice("Left", "put the dock on the left")
-                .choice("Bottom", "put the dock at the bottom")
-                .choice("Right", "put the dock on the right"),
+            Wish::WhichSide => Reply::say(t!("pieces.where_should_the_dock_go"))
+                .choice(t!("pieces.left"), "put the dock on the left")
+                .choice(t!("pieces.bottom"), "put the dock at the bottom")
+                .choice(t!("pieces.right"), "put the dock on the right"),
+            Wish::DockOnTop => Reply::sorry(t!("pieces.the_dock_cant_go_to_the"))
+                .choice(t!("pieces.left"), "put the dock on the left")
+                .choice(t!("pieces.bottom"), "put the dock at the bottom")
+                .choice(t!("pieces.right"), "put the dock on the right"),
             // The engine answers with the time while a clock shows.
             Wish::TimeOrClock => self.change_piece(&Change::Clock(true)),
             Wish::NoWallpaper => self.plain_background("black", "#000000"),
@@ -765,7 +766,7 @@ impl Assistant {
                     self.run_quietly(&command);
                 }
                 self.remember_change(
-                    "Your wallpaper is back.",
+                    t!("pieces.your_wallpaper_is_back"),
                     "background".to_string(),
                     Vec::new(),
                     undo,
@@ -818,21 +819,21 @@ impl Assistant {
         );
         Some(match about {
             "the dock" => match now.dock {
-                Some((false, _)) => "The dock is hidden again.".to_string(),
-                Some((true, _)) if was_hidden => "The dock is back.".to_string(),
-                Some((true, side)) => format!("The dock is {} again.", at(side)),
+                Some((false, _)) => t!("pieces.the_dock_is_hidden_again").to_string(),
+                Some((true, _)) if was_hidden => t!("pieces.the_dock_is_back").to_string(),
+                Some((true, side)) => t!("pieces.the_dock_is_again", side = at(side)),
                 None => return None,
             },
-            "the top bar" if now.top_bar => "The top bar is back.".to_string(),
-            "the top bar" => "The top bar is hidden again.".to_string(),
+            "the top bar" if now.top_bar => t!("pieces.the_top_bar_is_back").to_string(),
+            "the top bar" => t!("pieces.the_top_bar_is_hidden_again").to_string(),
             "the clock in the corner" => match (now.clock, now.clock_moved) {
-                (_, _) if was_hidden => "The clock is back.".to_string(),
-                (true, _) => format!("The clock is in the {} corner again.", now.corner),
-                (false, true) => "The clock is gone again.".to_string(),
-                (false, false) => "The clock is back in the middle of the top bar.".to_string(),
+                (_, _) if was_hidden => t!("pieces.the_clock_is_back").to_string(),
+                (true, _) => t!("pieces.the_clock_is_in_the_corner", corner = now.corner),
+                (false, true) => t!("pieces.the_clock_is_gone_again").to_string(),
+                (false, false) => t!("pieces.the_clock_is_back_in_the").to_string(),
             },
-            _ if now.icons == Some(true) => "The icons are on the desktop again.".to_string(),
-            _ => "The icons on the desktop are hidden again.".to_string(),
+            _ if now.icons == Some(true) => t!("pieces.the_icons_are_on_the_desktop").to_string(),
+            _ => t!("pieces.the_icons_on_the_desktop_are").to_string(),
         })
     }
 
@@ -861,10 +862,10 @@ impl Assistant {
             Change::Dock(_) | Change::DockAt(_) | Change::Centered(_) | Change::Long(_)
                 if before.dock.is_none() =>
             {
-                Some("This desktop has no dock that I know.")
+                Some(t!("pieces.this_desktop_has_no_dock_that"))
             }
             Change::Icons(_) if before.icons.is_none() => {
-                Some("This desktop can't show icons yet. The add-on for that isn't installed.")
+                Some(t!("pieces.this_desktop_cant_show_icons_yet"))
             }
             _ => None,
         };
@@ -874,7 +875,7 @@ impl Assistant {
         let done = pieces::change(wish, &|c| self.run_quietly(c));
         if done.undo.is_empty() {
             return match done.failed.first() {
-                Some(why) => Reply::sorry("That didn't change.").details(why.clone()),
+                Some(why) => Reply::sorry(t!("pieces.that_didnt_change")).details(why.clone()),
                 None => Reply::say(already(wish, &before)),
             };
         }
@@ -892,17 +893,17 @@ impl Assistant {
                 | Change::Ours
         );
         if *wish == Change::ClockHome && !before.top_bar {
-            says.push_str(" The top bar is hidden, so you'll see it once that's back.");
+            says.push_str(t!("pieces.the_top_bar_is_hidden_so"));
         }
         if through_us && !self.extension_is_new() {
-            says.push_str(" You'll see all of it once you've logged out and in.");
+            says.push_str(t!("pieces.youll_see_all_of_it_once"));
         }
         let reply = self.remember_change(&says, about(wish).to_string(), Vec::new(), done.undo);
         let plain = *wish == Change::ShowAll
             && !pieces::old_wallpaper(&pieces::before(), &|c| self.look_up(c)).is_empty();
         match plain {
             true => reply.choice(
-                "Bring back the wallpaper too",
+                t!("pieces.bring_back_the_wallpaper_too"),
                 "bring back my old wallpaper",
             ),
             false => reply,
@@ -920,10 +921,7 @@ impl Assistant {
     /// Every piece, how it is now, and a press that changes it.
     fn what_can_change(&mut self) -> Reply {
         let now = pieces::now(&|c| self.look_up(c));
-        let mut reply = Reply::say(
-            "It's one desktop, and each piece is yours. This is how it is now. Press one to \
-             change it, or say it your own way.",
-        );
+        let mut reply = Reply::say(t!("pieces.its_one_desktop_and_each_piece"));
         if let Some((shown, side)) = now.dock {
             reply = if shown {
                 let next = match side {
@@ -933,44 +931,50 @@ impl Assistant {
                 };
                 reply
                     .choice(
-                        format!("The dock is in sight, at the {}. Hide it", side.name()),
+                        t!("pieces.the_dock_is_in_sight_at", name = side.name()),
                         "hide the dock",
                     )
                     .choice(
-                        format!("Move the dock to the {}", next.name()),
+                        t!("pieces.move_the_dock_to_the", name = next.name()),
                         format!("put the dock at the {}", next.name()),
                     )
             } else {
-                reply.choice("The dock is hidden. Show it", "show the dock")
+                reply.choice(t!("pieces.the_dock_is_hidden_show_it"), "show the dock")
             };
         }
         reply = match now.top_bar {
-            true => reply.choice("The top bar is in sight. Hide it", "hide the top bar"),
-            false => reply.choice("The top bar is hidden. Show it", "show the top bar"),
+            true => reply.choice(t!("pieces.the_top_bar_is_in_sight"), "hide the top bar"),
+            false => reply.choice(t!("pieces.the_top_bar_is_hidden_show"), "show the top bar"),
         };
         reply = match now.clock {
             true => reply.choice(
-                format!("A clock is in the {} corner. Hide it", now.corner),
+                t!("pieces.a_clock_is_in_the_corner", corner = now.corner),
                 "hide the clock",
             ),
-            false => reply.choice("No clock in a corner. Show one", "show the clock"),
+            false => reply.choice(t!("pieces.no_clock_in_a_corner_show"), "show the clock"),
         };
         reply = match now.icons {
             Some(true) => reply.choice(
-                "Icons are on the desktop. Hide them",
+                t!("pieces.icons_are_on_the_desktop_hide"),
                 "hide the desktop icons",
             ),
-            Some(false) => reply.choice("Icons are hidden. Show them", "show the desktop icons"),
+            Some(false) => reply.choice(
+                t!("pieces.icons_are_hidden_show_them"),
+                "show the desktop icons",
+            ),
             None => reply,
         };
         reply = match now.dark {
-            true => reply.choice("It's dark. Make it light", "make everything light"),
-            false => reply.choice("It's light. Make it dark", "make everything dark"),
+            true => reply.choice(t!("pieces.its_dark_make_it_light"), "make everything light"),
+            false => reply.choice(t!("pieces.its_light_make_it_dark"), "make everything dark"),
         };
         reply
-            .choice("Change the background", "open background settings")
-            .choice("Which key opens me", "what key opens you")
-            .choice("Hide everything at once", "hide everything")
+            .choice(
+                t!("pieces.change_the_background"),
+                "open background settings",
+            )
+            .choice(t!("pieces.which_key_opens_me"), "what key opens you")
+            .choice(t!("pieces.hide_everything_at_once"), "hide everything")
             .for_anyone()
     }
 }
@@ -1008,33 +1012,33 @@ fn at(side: Side) -> &'static str {
 fn says(wish: &Change, before: &Now) -> String {
     let side = before.dock.map_or(Side::Left, |(_, side)| side);
     match wish {
-        Change::Dock(true) => format!("The dock is back, {}.", at(side)),
-        Change::Dock(false) => "The dock is hidden.".into(),
-        Change::DockAt(side) => format!("The dock is {} now.", at(*side)),
-        Change::Centered(true) => "The icons are in the middle of the dock now.".into(),
+        Change::Dock(true) => t!("pieces.the_dock_is_back_2", side = at(side)),
+        Change::Dock(false) => t!("pieces.the_dock_is_hidden").into(),
+        Change::DockAt(side) => t!("pieces.the_dock_is_now", side = at(*side)),
+        Change::Centered(true) => t!("pieces.the_icons_are_in_the_middle").into(),
         Change::Centered(false) if side == Side::Bottom => {
-            "The icons start at the left of the dock again.".into()
+            t!("pieces.the_icons_start_at_the_left").into()
         }
-        Change::Centered(false) => "The icons start at the top of the dock again.".into(),
-        Change::Long(true) => "The dock goes all the way from edge to edge now.".into(),
-        Change::Long(false) => "The dock is only as long as its icons now.".into(),
-        Change::TopBar(true) => "The top bar is back.".into(),
-        Change::TopBar(false) => "The top bar is hidden.".into(),
-        Change::Clock(true) => "The clock is back.".into(),
-        Change::Clock(false) => "The clock is gone.".into(),
-        Change::ClockHome => "The clock is back in the middle of the top bar.".into(),
-        Change::NoClock => "The clock is gone.".into(),
+        Change::Centered(false) => t!("pieces.the_icons_start_at_the_top").into(),
+        Change::Long(true) => t!("pieces.the_dock_goes_all_the_way").into(),
+        Change::Long(false) => t!("pieces.the_dock_is_only_as_long").into(),
+        Change::TopBar(true) => t!("pieces.the_top_bar_is_back").into(),
+        Change::TopBar(false) => t!("pieces.the_top_bar_is_hidden").into(),
+        Change::Clock(true) => t!("pieces.the_clock_is_back").into(),
+        Change::Clock(false) => t!("pieces.the_clock_is_gone").into(),
+        Change::ClockHome => t!("pieces.the_clock_is_back_in_the").into(),
+        Change::NoClock => t!("pieces.the_clock_is_gone").into(),
         Change::ClockAt(corner) => {
-            format!(
-                "The clock is in the {} corner now.",
-                corner.replace('-', " ")
+            t!(
+                "pieces.the_clock_is_in_the_corner_2",
+                replace = corner.replace('-', " ")
             )
         }
-        Change::Icons(true) => "Icons are on the desktop again.".into(),
-        Change::Icons(false) => "The icons on the desktop are hidden.".into(),
-        Change::HideAll => "The bars, the dock and the icons are out of sight.".into(),
-        Change::ShowAll => "The top bar, the dock and the icons are back.".into(),
-        Change::Ours => "Me across the top, a short dock below and the time in the corner.".into(),
+        Change::Icons(true) => t!("pieces.icons_are_on_the_desktop_again").into(),
+        Change::Icons(false) => t!("pieces.the_icons_on_the_desktop_are_2").into(),
+        Change::HideAll => t!("pieces.the_bars_the_dock_and_the").into(),
+        Change::ShowAll => t!("pieces.the_top_bar_the_dock_and").into(),
+        Change::Ours => t!("pieces.me_across_the_top_a_short").into(),
     }
 }
 
@@ -1042,14 +1046,12 @@ fn already(wish: &Change, now: &Now) -> String {
     match wish {
         Change::Dock(true) => {
             let side = now.dock.map_or(Side::Left, |(_, side)| side);
-            format!("The dock is there already, {}.", at(side))
+            t!("pieces.the_dock_is_there_already", side = at(side))
         }
-        Change::DockAt(side) => format!("The dock is {} already.", at(*side)),
-        Change::Centered(true) if !now.long => {
-            "The dock is only as long as its icons, so they're in the middle already.".into()
-        }
-        Change::Centered(true) => "The icons are in the middle of the dock already.".into(),
-        _ => "It's like that already.".into(),
+        Change::DockAt(side) => t!("pieces.the_dock_is_already", side = at(*side)),
+        Change::Centered(true) if !now.long => t!("pieces.the_dock_is_only_as_long_2").into(),
+        Change::Centered(true) => t!("pieces.the_icons_are_in_the_middle_2").into(),
+        _ => t!("pieces.its_like_that_already").into(),
     }
 }
 

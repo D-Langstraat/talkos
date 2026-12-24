@@ -2,6 +2,7 @@
 //! still come back, and then it is gone from everywhere, also when TalkOS
 //! stops in between.
 
+use crate::t;
 use std::path::PathBuf;
 
 use chrono::Local;
@@ -65,15 +66,18 @@ impl Assistant {
             open,
         });
         if let Err(e) = save(&leaving) {
-            return Reply::sorry(format!("I couldn't delete it: {e}."));
+            return Reply::sorry(t!("leaving.i_couldnt_delete_it", e = e));
         }
         if open {
             self.new_chat();
         }
-        Reply::say("Deleted. You have a few seconds to change your mind.")
-            .choice("Undo", "bring that chat back")
-            .choice("All chats", "show my chats")
-            .choice("Ask me first again", "ask before deleting chats")
+        Reply::say(t!("leaving.deleted_you_have_a_few_seconds"))
+            .choice(t!("leaving.undo"), "bring that chat back")
+            .choice(t!("leaving.all_chats"), "show my chats")
+            .choice(
+                t!("leaving.ask_me_first_again"),
+                "ask before deleting chats",
+            )
     }
 
     /// "Undo", in time.
@@ -81,7 +85,7 @@ impl Assistant {
         let mut leaving = all();
         let last = leaving.pop()?;
         if let Err(e) = save(&leaving) {
-            return Some(Reply::sorry(format!("I couldn't bring it back: {e}.")));
+            return Some(Reply::sorry(t!("leaving.i_couldnt_bring_it_back", e = e)));
         }
         if last.open
             && !self.is_private()
@@ -89,11 +93,14 @@ impl Assistant {
         {
             self.conversation = Some(last.id);
             self.load_conversation();
-            let mut reply = Reply::say("Here it is again.");
+            let mut reply = Reply::say(t!("leaving.here_it_is_again"));
             reply.talk = Some(self.this_chat());
             return Some(reply);
         }
-        Some(Reply::say("It's back in the list.").choice("All chats", "show my chats"))
+        Some(
+            Reply::say(t!("leaving.its_back_in_the_list"))
+                .choice(t!("leaving.all_chats"), "show my chats"),
+        )
     }
 
     /// Delete for real what has waited long enough. `now` doesn't wait: after

@@ -6,6 +6,7 @@
 //! and forgotten the same way too, and "forget my old chats" takes out only
 //! these.
 
+use crate::t;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -269,12 +270,8 @@ impl Assistant {
                 };
                 if files.is_empty() {
                     return match named {
-                        Some(name) => Reply::missed(format!("I can't find {name}.")),
-                        None => Reply::say(
-                            "I don't see them on this computer yet. Claude and ChatGPT both let you \
-                             export your data in their settings, and mail you a zip. Put it in \
-                             Downloads and say \"import my chats\" again.",
-                        ),
+                        Some(name) => Reply::missed(t!("old_chats.i_cant_find", name = name)),
+                        None => Reply::say(t!("old_chats.i_dont_see_them_on_this")),
                     };
                 }
                 self.read_old_chats(&files, progress)
@@ -336,11 +333,16 @@ impl Assistant {
     }
 
     fn read_old_chats(&mut self, files: &[PathBuf], progress: OnProgress) -> Reply {
-        progress(Progress::Doing("Reading your old chats".into()));
+        progress(Progress::Doing(
+            t!("old_chats.reading_your_old_chats").into(),
+        ));
         let mut all = Count::default();
         for file in files {
             let mut tell = |new: usize| {
-                progress(Progress::Doing(format!("Reading your old chats: {new}")));
+                progress(Progress::Doing(t!(
+                    "old_chats.reading_your_old_chats_2",
+                    new = new
+                )));
             };
             let is_zip = file
                 .extension()
@@ -358,9 +360,9 @@ impl Assistant {
                     all.known += count.known;
                 }
                 Err(e) => {
-                    return Reply::sorry(format!(
-                        "I couldn't read {} as chats.",
-                        paths::friendly(file)
+                    return Reply::sorry(t!(
+                        "old_chats.i_couldnt_read_as_chats",
+                        file = paths::friendly(file)
                     ))
                     .details(e);
                 }
@@ -368,25 +370,29 @@ impl Assistant {
         }
         if all.new == 0 {
             return Reply::say(match all.known {
-                0 => "There are no chats in there.".to_string(),
-                1 => "I know that one already.".to_string(),
-                n => format!("I know all {n} of those already."),
+                0 => t!("old_chats.there_are_no_chats_in_there").to_string(),
+                1 => t!("old_chats.i_know_that_one_already").to_string(),
+                n => t!("old_chats.i_know_all_of_those_already", n = n),
             });
         }
-        progress(Progress::Doing("Getting ready to search them".into()));
+        progress(Progress::Doing(
+            t!("old_chats.getting_ready_to_search_them").into(),
+        ));
         if let Err(e) = self.search.index_chats(&self.parts.memory) {
             self.log("WARN", &format!("chat index update failed: {e:?}"));
         }
         let chats = if all.new == 1 { "chat" } else { "chats" };
         let known = match all.known {
             0 => String::new(),
-            n => format!(" I had {n} more already."),
+            n => t!("old_chats.i_had_more_already", n = n),
         };
-        Reply::say(format!(
-            "I've read {} old {chats}, and they stay on this computer.{known} Ask me about anything in them.",
-            all.new
+        Reply::say(t!(
+            "old_chats.ive_read_old_and_they_stay",
+            new = all.new,
+            chats = chats,
+            known = known
         ))
-        .choice("Forget them again", "forget my old chats")
+        .choice(t!("old_chats.forget_them_again"), "forget my old chats")
     }
 
     /// The chats inside a zip, unpacked into a place of its own and out again.
@@ -421,16 +427,16 @@ impl Assistant {
     fn forget_old_chats(&mut self) -> Reply {
         let gone = match self.parts.memory.forget_old_chats() {
             Ok(gone) => gone,
-            Err(e) => return Reply::sorry(format!("I couldn't: {e}.")),
+            Err(e) => return Reply::sorry(t!("old_chats.i_couldnt", e = e)),
         };
         if let Err(e) = chat_indexer::erase_chats(&gone) {
-            return Reply::sorry(format!("They're gone, but not from search yet. {e}"));
+            return Reply::sorry(t!("old_chats.theyre_gone_but_not_from_search", e = e));
         }
         self.brain.forget_answers();
         Reply::say(match gone.len() {
-            0 => "I don't have any old chats from elsewhere.".to_string(),
-            1 => "Gone. That one chat, and nothing of ours.".to_string(),
-            n => format!("Gone. All {n} of them, and nothing of ours."),
+            0 => t!("old_chats.i_dont_have_any_old_chats").to_string(),
+            1 => t!("old_chats.gone_that_one_chat_and_nothing").to_string(),
+            n => t!("old_chats.gone_all_of_them_and_nothing", n = n),
         })
     }
 }

@@ -1,6 +1,7 @@
 //! Icons on the desktop: the home folder, the trash and drives, which are
 //! settings of Ubuntu's desktop, and a shortcut to any app, file or folder.
 
+use crate::t;
 use std::path::{Path, PathBuf};
 
 use super::engine::Assistant;
@@ -105,7 +106,10 @@ impl Assistant {
         let name = target.file_name()?.to_string_lossy().into_owned();
         let place = desktop.join(&name);
         if place.symlink_metadata().is_ok() {
-            return Some(Reply::say(format!("{name} is on the desktop already.")));
+            return Some(Reply::say(t!(
+                "icons.is_on_the_desktop_already",
+                name = name
+            )));
         }
         let shown = match self.show_icons() {
             Ok(shown) => shown,
@@ -119,7 +123,7 @@ impl Assistant {
         Some(if made.success() {
             self.icon_made(&name, &place, shown)
         } else {
-            Reply::sorry(format!("I couldn't put {name} there.")).details(made.stderr)
+            Reply::sorry(t!("icons.i_couldnt_put_there", name = name)).details(made.stderr)
         })
     }
 
@@ -144,7 +148,7 @@ impl Assistant {
             Err(problem) => return Reply::sorry(problem),
         };
         self.remember_change(
-            &format!("The {setting} is on the desktop."),
+            &t!("icons.the_is_on_the_desktop", setting = setting),
             setting.to_string(),
             outcome.set,
             shown,
@@ -158,11 +162,8 @@ impl Assistant {
         let missing = "doesn't exist";
         if state.stderr.contains(missing) || state.stdout.contains(missing) {
             return Err(Box::new(
-                Reply::sorry(
-                    "This desktop can't show icons yet. The add-on for that isn't installed.",
-                )
-                .choice(
-                    "Install it",
+                Reply::sorry(t!("icons.this_desktop_cant_show_icons_yet")).choice(
+                    t!("icons.install_it"),
                     "sudo apt install gnome-shell-ubuntu-extensions",
                 ),
             ));
@@ -175,19 +176,18 @@ impl Assistant {
             Ok(vec![format!("gnome-extensions disable {SHOWS_ICONS}")])
         } else {
             Err(Box::new(
-                Reply::sorry("Icons on the desktop are off, and I couldn't turn them on.")
-                    .details(on.stderr),
+                Reply::sorry(t!("icons.icons_on_the_desktop_are_off")).details(on.stderr),
             ))
         }
     }
 
     fn app_icon(&mut self, app: &App, desktop: &Path) -> Reply {
         let Some(file) = app.file.file_name() else {
-            return Reply::sorry(format!("I can't find where {} starts from.", app.name));
+            return Reply::sorry(t!("icons.i_cant_find_where_starts_from", name = app.name));
         };
         let place = desktop.join(file);
         if place.exists() {
-            return Reply::say(format!("{} is on the desktop already.", app.name));
+            return Reply::say(t!("icons.is_on_the_desktop_already", name = app.name));
         }
         let shown = match self.show_icons() {
             Ok(shown) => shown,
@@ -203,7 +203,7 @@ impl Assistant {
         if made.success() {
             self.icon_made(&app.name, &place, shown)
         } else {
-            Reply::sorry(format!("I couldn't put {} there.", app.name)).details(made.stderr)
+            Reply::sorry(t!("icons.i_couldnt_put_there", name = app.name)).details(made.stderr)
         }
     }
 
@@ -211,8 +211,8 @@ impl Assistant {
         let mut undo = vec![format!("gio trash -- {}", quote(&place.to_string_lossy()))];
         undo.extend(shown);
         self.remember_change(
-            &format!("{name} is on the desktop."),
-            format!("{name} on the desktop"),
+            &t!("icons.is_on_the_desktop", name = name),
+            t!("icons.on_the_desktop", name = name),
             Vec::new(),
             undo,
         )
@@ -234,9 +234,9 @@ impl Assistant {
         let path = entry.path();
         let gone = self.run_quietly(&format!("gio trash -- {}", quote(&path.to_string_lossy())));
         Some(if gone.success() {
-            Reply::say("Off the desktop. What it points at stays where it is.")
+            Reply::say(t!("icons.off_the_desktop_what_it_points"))
         } else {
-            Reply::sorry("I couldn't take that off.").details(gone.stderr)
+            Reply::sorry(t!("icons.i_couldnt_take_that_off")).details(gone.stderr)
         })
     }
 

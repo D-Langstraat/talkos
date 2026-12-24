@@ -5,6 +5,7 @@
 //! TalkOS runs on the computer it talks about, so it looks. Everything here is
 //! read from the system without running anything that changes it.
 
+use crate::t;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -74,10 +75,14 @@ impl Situation {
     /// The facts as a few lines for a model. Holds no names: not the user's,
     /// not the computer's.
     pub fn for_model(&self) -> String {
-        let mut lines = vec![format!("System: {} on {}", self.system, self.processor)];
+        let mut lines = vec![format!(
+            "System: {system} on {processor}",
+            system = self.system,
+            processor = self.processor
+        )];
         lines.push(format!(
-            "Shell: Bash {} without a terminal, so nothing can answer a prompt",
-            self.bash_version
+            "Shell: Bash {bash_version} without a terminal, so nothing can answer a prompt",
+            bash_version = self.bash_version
         ));
         lines.push(match self.admin {
             Admin::Root => "Rights: already administrator, so don't use sudo".into(),
@@ -90,14 +95,16 @@ impl Situation {
         match &self.place {
             Place::Computer => {}
             Place::VirtualMachine(kind) => {
-                lines.push(format!("Runs in: a virtual machine ({kind})"))
+                lines.push(format!("Runs in: a virtual machine ({kind})", kind = kind))
             }
-            Place::Container(kind) => lines.push(format!("Runs in: a container ({kind})")),
+            Place::Container(kind) => {
+                lines.push(format!("Runs in: a container ({kind})", kind = kind))
+            }
         }
         lines.push(if self.desktop.is_empty() {
             "Desktop: none, so no windows can open".into()
         } else {
-            format!("Desktop: {}", self.desktop)
+            format!("Desktop: {desktop}", desktop = self.desktop)
         });
         if !self.systemd {
             lines.push("Services: systemd isn't running, so systemctl won't work".into());
@@ -113,23 +120,32 @@ impl Situation {
             Place::Container(kind) => format!(", in a container ({kind})"),
         };
         let rights = match self.admin {
-            Admin::Root => "You're the administrator, so everything you run has full rights.",
+            Admin::Root => t!("situation.youre_the_administrator_so_everything_you"),
             Admin::CanAsk => {
-                "You're a normal user who may act as administrator: \
-                 put sudo in front and give your password."
+                t!("situation.youre_a_normal_user_who_may")
             }
-            Admin::No => "You're a normal user, and this account isn't allowed to use sudo.",
-            Admin::NoSudo => "You're a normal user, and sudo isn't installed here.",
+            Admin::No => t!("situation.youre_a_normal_user_and_this"),
+            Admin::NoSudo => t!("situation.youre_a_normal_user_and_sudo"),
         };
         let shell = if self.login_shell == "bash" {
-            format!("Your terminal uses Bash {}.", self.bash_version)
+            t!(
+                "situation.your_terminal_uses_bash",
+                bash_version = self.bash_version
+            )
         } else {
-            format!(
-                "Your terminal uses {}. I run commands in Bash {}.",
-                self.login_shell, self.bash_version
+            t!(
+                "situation.your_terminal_uses_i_run_commands",
+                login_shell = self.login_shell,
+                bash_version = self.bash_version
             )
         };
-        format!("This is {}{place}. {rights} {shell}", self.system)
+        t!(
+            "situation.this_is",
+            system = self.system,
+            place = place,
+            rights = rights,
+            shell = shell
+        )
     }
 }
 

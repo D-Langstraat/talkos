@@ -1,0 +1,292 @@
+//! The language file and the code say the same things, and nothing new is said
+//! outside of it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+/// The Rust files of the product, without their tests.
+fn code() -> Vec<(String, String)> {
+    fn walk(folder: &Path, all: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, all);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                all.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    for part in ["talkos-core", "talkos-overlay", "talkos-service"] {
+        walk(&root().join(part).join("src"), &mut files);
+    }
+    files.sort();
+    files
+        .into_iter()
+        .map(|path| {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let end = text.find("#[cfg(test)]\nmod ").unwrap_or(text.len());
+            let name = path.strip_prefix(root()).unwrap().display().to_string();
+            (name, text[..end].to_string())
+        })
+        .collect()
+}
+
+/// Each string in the code, with where it starts and ends.
+fn strings(code: &str) -> Vec<(usize, usize)> {
+    let bytes = code.as_bytes();
+    let (mut found, mut at) = (Vec::new(), 0);
+    while at < bytes.len() {
+        match bytes[at] {
+            b'/' if bytes.get(at + 1) == Some(&b'/') => {
+                at += code[at..].find('\n').unwrap_or(code.len() - at);
+            }
+            b'r' if matches!(bytes.get(at + 1), Some(b'"' | b'#'))
+                && !bytes[at.saturating_sub(1)].is_ascii_alphanumeric() =>
+            {
+                let marks = bytes[at + 1..].iter().take_while(|b| **b == b'#').count();
+                if bytes.get(at + 1 + marks) != Some(&b'"') {
+                    at += 1;
+                    continue;
+                }
+                let end = format!("\"{}", "#".repeat(marks));
+                let from = at + 2 + marks;
+                at = from + code[from..].find(&end).unwrap() + end.len();
+            }
+            b'"' => {
+                let from = at;
+                at += 1;
+                while bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                at += 1;
+                found.push((from, at));
+            }
+            // A character, and not the name of a lifetime.
+            b'\'' if bytes.get(at + 1) == Some(&b'\\') => {
+                at += 3 + code[at + 3..].find('\'').unwrap_or(0);
+            }
+            b'\'' => {
+                let next = code[at + 1..].chars().next().map_or(1, char::len_utf8);
+                at += if bytes.get(at + 1 + next) == Some(&b'\'') {
+                    next + 2
+                } else {
+                    1
+                };
+            }
+            _ => at += 1,
+        }
+    }
+    found
+}
+
+fn slots(text: &str) -> BTreeSet<String> {
+    text.split('{')
+        .skip(1)
+        .filter_map(|rest| rest.split_once('}'))
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
+/// The keys of a language file with the texts under them.
+fn texts(file: &Path) -> BTreeMap<String, Vec<(String, String)>> {
+    fn walk(under: &str, table: &toml::Table, all: &mut BTreeMap<String, Vec<(String, String)>>) {
+        for (name, value) in table {
+            let key = if under.is_empty() {
+                name.clone()
+            } else {
+                format!("{under}.{name}")
+            };
+            match value {
+                toml::Value::String(text) => {
+                    all.insert(key, vec![(String::new(), text.clone())]);
+                }
+                toml::Value::Table(kinds) if kinds.contains_key("other") => {
+                    let texts = kinds
+                        .iter()
+                        .map(|(kind, text)| (kind.clone(), text.as_str().unwrap().to_string()));
+                    all.insert(key, texts.collect());
+                }
+                toml::Value::Table(inner) => walk(&key, inner, all),
+                other => panic!("{key} is no text: {other}"),
+            }
+        }
+    }
+    let mut all = BTreeMap::new();
+    let table = std::fs::read_to_string(file).unwrap().parse().unwrap();
+    walk("", &table, &mut all);
+    all
+}
+
+fn english() -> BTreeMap<String, Vec<(String, String)>> {
+    texts(&root().join("talkos-core/lang/en.toml"))
+}
+
+/// Every `t!` in the code: where, its key, and what it fills in.
+fn said() -> Vec<(String, String, BTreeSet<String>)> {
+    let mut all = Vec::new();
+    for (file, code) in code() {
+        let strings = strings(&code);
+        for (i, (from, to)) in strings.iter().enumerate() {
+            let before = code[..*from].trim_end();
+            let is_said = before
+                .strip_suffix("t!(")
+                .is_some_and(|b| !b.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+            if !is_said {
+                continue;
+            }
+            let (mut depth, mut at, mut next) = (0, *to, i + 1);
+            let (mut names, mut word) = (BTreeSet::new(), String::new());
+            let bytes = code.as_bytes();
+            loop {
+                if strings.get(next).is_some_and(|(from, _)| *from == at) {
+                    at = strings[next].1;
+                    next += 1;
+                    continue;
+                }
+                match bytes[at] {
+                    b')' | b']' | b'}' if depth == 0 => break,
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => depth -= 1,
+                    b',' if depth == 0 => word.clear(),
+                    b'=' if depth == 0
+                        && !word.starts_with('\0')
+                        && !matches!(bytes[at + 1], b'=' | b'>') =>
+                    {
+                        names.insert(word.trim().to_string());
+                        word.clear();
+                        // What follows is the value, up to the next comma.
+                        word.push('\0');
+                    }
+                    c if depth == 0 && !word.starts_with('\0') => word.push(c as char),
+                    _ => {}
+                }
+                at += 1;
+            }
+            all.push((file.clone(), code[from + 1..to - 1].to_string(), names));
+        }
+    }
+    all
+}
+
+#[test]
+fn everything_that_is_said_has_its_text() {
+    let texts = english();
+    let said = said();
+    assert!(said.len() > 1000, "{}", said.len());
+    let mut wrong = Vec::new();
+    for (file, key, fills) in &said {
+        let Some(all) = texts.get(key) else {
+            wrong.push(format!("{file}: no text for {key}"));
+            continue;
+        };
+        for (_, text) in all {
+            // A text for one may leave the number out.
+            let asks = slots(text);
+            if !asks.is_subset(fills) || all.len() == 1 && asks != *fills {
+                wrong.push(format!("{file}: {key} has {asks:?}, and gets {fills:?}"));
+            }
+        }
+        if all.len() > 1 && !fills.contains("count") {
+            wrong.push(format!("{file}: {key} depends on a count, and gets none"));
+        }
+    }
+    let used: BTreeSet<&String> = said.iter().map(|(_, key, _)| key).collect();
+    for key in texts.keys().filter(|key| !used.contains(key)) {
+        wrong.push(format!("nobody says {key}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Another language may lack a text, and then English is shown. What it has
+/// must fit.
+#[test]
+fn other_languages_fit_the_english_one() {
+    let english = english();
+    for entry in std::fs::read_dir(root().join("talkos-core/lang")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        for (key, all) in texts(&path) {
+            let at = format!("{}: {key}", path.display());
+            let ours = english
+                .get(&key)
+                .unwrap_or_else(|| panic!("{at} isn't in English"));
+            let known: BTreeSet<String> = ours.iter().flat_map(|(_, t)| slots(t)).collect();
+            for (_, text) in &all {
+                assert!(slots(text).is_subset(&known), "{at}: {text}");
+                // What is added to a sentence keeps its space.
+                let edge = |t: &str| (t.starts_with(' '), t.ends_with(' '));
+                assert_eq!(edge(text), edge(&ours[0].1), "{at}: {text:?}");
+            }
+        }
+    }
+}
+
+/// Reads like something for people, and not like code, a path or a query.
+fn is_a_sentence(text: &str) -> bool {
+    let words = text.split_whitespace().filter(|w| {
+        let w = w.trim_matches(|c: char| !c.is_alphabetic());
+        w.len() > 1 && w.chars().all(|c| c.is_alphabetic() || c == '\'')
+    });
+    let start = text.trim_start_matches([' ', '"']).chars().next();
+    start.is_some_and(|c| c.is_uppercase() || c == '{')
+        && words.count() >= 2
+        && ![
+            "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "$(", "&&", "=\"",
+        ]
+        .iter()
+        .any(|sign| text.contains(sign))
+}
+
+/// What is still said in the code, counted for each file. The list may only
+/// get shorter: a new sentence goes into the language file. After moving some,
+/// run this with `UPDATE_THE_LIST=1`.
+#[test]
+fn nothing_new_is_said_outside_of_the_language_file() {
+    let list = root().join("talkos-core/lang/still_in_the_code.tsv");
+    let mut now = BTreeMap::new();
+    for (file, code) in code() {
+        let count = strings(&code)
+            .into_iter()
+            .filter(|(from, to)| is_a_sentence(&code[from + 1..to - 1]))
+            .count();
+        if count > 0 {
+            now.insert(file, count);
+        }
+    }
+    if std::env::var_os("UPDATE_THE_LIST").is_some() {
+        let lines: String = now.iter().map(|(f, n)| format!("{n}\t{f}\n")).collect();
+        std::fs::write(&list, lines).unwrap();
+        return;
+    }
+    let before: BTreeMap<String, usize> = std::fs::read_to_string(&list)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let (count, file) = line.split_once('\t').unwrap();
+            (file.to_string(), count.parse().unwrap())
+        })
+        .collect();
+    let more: Vec<String> = now
+        .iter()
+        .filter(|(file, count)| before.get(*file).copied().unwrap_or(0) < **count)
+        .map(|(file, count)| {
+            let was = before.get(file).copied().unwrap_or(0);
+            format!("{file}: {count}, was {was}")
+        })
+        .collect();
+    assert!(
+        more.is_empty(),
+        "New sentences belong in talkos-core/lang/en.toml, with t!(\"part.name\"):\n{}",
+        more.join("\n")
+    );
+}

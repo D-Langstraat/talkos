@@ -4,6 +4,7 @@
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::core::characters::CharacterSettings;
+use crate::t;
 
 const MOST: u8 = 5;
 const USUAL: u8 = 3;
@@ -160,7 +161,7 @@ fn in_words(settings: &CharacterSettings) -> String {
     } else {
         "my usual self"
     };
-    format!("I'm set to {tone}, with {jokes}.")
+    t!("temper.im_set_to_with", tone = tone, jokes = jokes)
 }
 
 impl Assistant {
@@ -171,17 +172,29 @@ impl Assistant {
         let says = match wish {
             Wish::HowAreYouSet => {
                 let answers = match short {
-                    Some(true) => " You asked for short answers.",
-                    Some(false) => " You asked for fuller answers.",
+                    Some(true) => t!("temper.you_asked_for_short_answers"),
+                    Some(false) => t!("temper.you_asked_for_fuller_answers"),
                     None => "",
                 };
                 let mut reply = Reply::say(format!("{}{answers}", in_words(&now)));
                 for (label, say, fits) in [
-                    ("No jokes", "no jokes", !now.no_jokes),
-                    ("Jokes are fine", "you can joke again", now.no_jokes),
-                    ("Be serious", "be serious", !now.serious_mode),
-                    ("Be funnier", "be funnier", humor < MOST && !now.no_jokes),
-                    ("Be yourself again", "be yourself again", is_plain(&now)),
+                    (t!("temper.no_jokes"), "no jokes", !now.no_jokes),
+                    (
+                        t!("temper.jokes_are_fine"),
+                        "you can joke again",
+                        now.no_jokes,
+                    ),
+                    (t!("temper.be_serious"), "be serious", !now.serious_mode),
+                    (
+                        t!("temper.be_funnier"),
+                        "be funnier",
+                        humor < MOST && !now.no_jokes,
+                    ),
+                    (
+                        t!("temper.be_yourself_again"),
+                        "be yourself again",
+                        is_plain(&now),
+                    ),
                 ] {
                     if fits {
                         reply = reply.choice(label, say);
@@ -195,39 +208,39 @@ impl Assistant {
                     now.serious_mode = false;
                 }
                 if on {
-                    "Good. I had a few saved up."
+                    t!("temper.good_i_had_a_few_saved")
                 } else {
-                    "Okay, no jokes."
+                    t!("temper.okay_no_jokes")
                 }
             }
             Wish::Serious(on) => {
                 now.serious_mode = on;
                 if on {
-                    "Okay. Just the facts."
+                    t!("temper.okay_just_the_facts")
                 } else {
-                    "Okay, easy again."
+                    t!("temper.okay_easy_again")
                 }
             }
             Wish::Funnier => {
                 now.humor_override = Some((humor + 1).min(MOST));
                 (now.no_jokes, now.serious_mode) = (false, false);
-                "Okay, more fun it is."
+                t!("temper.okay_more_fun_it_is")
             }
             Wish::LessFunny => {
                 now.humor_override = Some(humor.saturating_sub(1));
-                "Okay, a bit less of that."
+                t!("temper.okay_a_bit_less_of_that")
             }
             Wish::Humor(n) => {
                 now.humor_override = Some(n.min(MOST));
                 now.no_jokes = n == 0;
-                "Okay."
+                t!("temper.okay")
             }
             Wish::Himself => {
                 now = CharacterSettings {
                     active_character: now.active_character,
                     ..CharacterSettings::default()
                 };
-                "Okay, I'm back to my usual self."
+                t!("temper.okay_im_back_to_my_usual")
             }
         };
         let after = in_words(&now);
@@ -241,11 +254,11 @@ impl Assistant {
                 });
                 match wish {
                     Wish::Himself | Wish::Jokes(true) | Wish::Serious(false) => reply,
-                    _ => reply.choice("Be yourself again", "be yourself again"),
+                    _ => reply.choice(t!("temper.be_yourself_again"), "be yourself again"),
                 }
                 .for_anyone()
             }
-            Err(e) => Reply::sorry(format!("I couldn't keep that: {e}.")),
+            Err(e) => Reply::sorry(t!("temper.i_couldnt_keep_that", e = e)),
         }
     }
 }

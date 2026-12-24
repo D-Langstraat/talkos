@@ -8,6 +8,7 @@
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::exec::journal::{redact, Record};
 use crate::core::text::shorten;
+use crate::t;
 
 use super::brain::{Question, Task};
 use super::gate::Personal;
@@ -145,7 +146,7 @@ pub fn without_idle_advice(answer: &str, evidence: &[Evidence]) -> String {
         })
         .collect();
     match kept.is_empty() {
-        true => "I can't tell from this what it means.".into(),
+        true => t!("explain.i_cant_tell_from_this_what").into(),
         false => kept.join(" "),
     }
 }

@@ -7,6 +7,7 @@ use super::engine::Assistant;
 use super::reply::Reply;
 use super::windows::call;
 use crate::core::desktop::pieces::{self, Side};
+use crate::t;
 
 /// What the window should do. The words are what the extension knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,7 +296,7 @@ impl Assistant {
         let which = match place {
             Place::WorkspaceNumber(number) => number.to_string(),
             Place::Workspace(which) => which.to_string(),
-            _ => return Reply::sorry("I don't know that workspace."),
+            _ => return Reply::sorry(t!("place.i_dont_know_that_workspace")),
         };
         let outcome = self.run_quietly(&call("Workspace", &format!(" {which}")));
         // "(uint32 2,)"
@@ -304,18 +305,13 @@ impl Assistant {
             .rsplit(|c: char| !c.is_ascii_digit())
             .find(|n| !n.is_empty());
         match now {
-            _ if !outcome.success() => Reply::sorry(
-                "That's up to the desktop, and it needs the newest part of me. It starts when \
-                 you log out and in once. Until then, Ctrl, Alt and the right or left arrow do it.",
-            ),
+            _ if !outcome.success() => Reply::sorry(t!("place.thats_up_to_the_desktop_and")),
             None | Some("0") => Reply::sorry(match which.as_str() {
-                "previous" => "This is the first workspace.".to_string(),
-                "next" => "This is the last workspace. There's a new one as soon as a window \
-                           is open here."
-                    .to_string(),
-                number => format!("There's no workspace {number} yet."),
+                "previous" => t!("place.this_is_the_first_workspace").to_string(),
+                "next" => t!("place.this_is_the_last_workspace_theres").to_string(),
+                number => t!("place.theres_no_workspace_yet", number = number),
             }),
-            Some(now) => Reply::say(format!("Workspace {now}.")),
+            Some(now) => Reply::say(t!("place.workspace", now = now)),
         }
     }
 
@@ -324,24 +320,25 @@ impl Assistant {
         let mut first = None;
         let how: &str = match place {
             Place::Options => {
-                return Reply::say(
-                    "Drag me by the top line, and pull an edge to resize me. Or pick a place.",
-                )
-                .choice("Top", "snap to the top")
-                .choice("Bottom", "snap to the bottom")
-                .choice("Left", "snap to the left")
-                .choice("Right", "snap to the right")
-                .choice("Loose, where I put you", "unsnap")
-                .choice("Bigger", "make this window bigger")
-                .choice("Smaller", "make this window smaller")
-                .choice("A slim line", "make this window a slim line")
-                .choice("The usual size", "make this window the usual size")
-                .choice("Always on top", "stay on top")
-                .choice("Not always on top", "don't stay on top")
+                return Reply::say(t!("place.drag_me_by_the_top_line"))
+                    .choice(t!("place.top"), "snap to the top")
+                    .choice(t!("place.bottom"), "snap to the bottom")
+                    .choice(t!("place.left"), "snap to the left")
+                    .choice(t!("place.right"), "snap to the right")
+                    .choice(t!("place.loose_where_i_put_you"), "unsnap")
+                    .choice(t!("place.bigger"), "make this window bigger")
+                    .choice(t!("place.smaller"), "make this window smaller")
+                    .choice(t!("place.a_slim_line"), "make this window a slim line")
+                    .choice(
+                        t!("place.the_usual_size"),
+                        "make this window the usual size",
+                    )
+                    .choice(t!("place.always_on_top"), "stay on top")
+                    .choice(t!("place.not_always_on_top"), "don't stay on top")
             }
             Place::Overview => {
                 return match self.run_quietly(&call("Place", " overview")).success() {
-                    true => Reply::say("All your windows.").stepping_aside(),
+                    true => Reply::say(t!("place.all_your_windows")).stepping_aside(),
                     false => self.show_windows(),
                 }
             }
@@ -362,11 +359,11 @@ impl Assistant {
                     }
                     (Some((true, _)), _) => "top",
                     _ => {
-                        return Reply::say("The dock is out of sight, so pick a side yourself.")
-                            .choice("Top", "snap to the top")
-                            .choice("Bottom", "snap to the bottom")
-                            .choice("Left", "snap to the left")
-                            .choice("Right", "snap to the right")
+                        return Reply::say(t!("place.the_dock_is_out_of_sight"))
+                            .choice(t!("place.top"), "snap to the top")
+                            .choice(t!("place.bottom"), "snap to the bottom")
+                            .choice(t!("place.left"), "snap to the left")
+                            .choice(t!("place.right"), "snap to the right")
                     }
                 }
             }
@@ -384,17 +381,10 @@ impl Assistant {
         let outcome = self.run_quietly(&call("Place", &format!(" {how}")));
         let sized = matches!(place, Place::Size(..) | Place::To("slim" | "usual"));
         if outcome.success() && sized && outcome.stdout.contains("false") {
-            return Reply::sorry(
-                "The desktop still runs an older version of me. Log out and in once, and I can \
-                 do that.",
-            );
+            return Reply::sorry(t!("place.the_desktop_still_runs_an_older"));
         }
         if !outcome.success() {
-            return Reply::sorry(
-                "That's up to the desktop, and my extension for it isn't running. It starts when \
-                 you log out and in once. Until then you can drag me by the top line and pull my \
-                 edges.",
-            );
+            return Reply::sorry(t!("place.thats_up_to_the_desktop_and_2"));
         }
         let was = was.stdout.trim().trim_matches('\'').to_string();
         let back = match how {
@@ -417,15 +407,15 @@ impl Assistant {
             ),
         };
         let says = match how {
-            "above" => "I stay on top of other windows.",
-            "not-above" => "Other windows can cover me now.",
-            "free" => "Loose again. Drag me where you like.",
-            "bigger" => "Bigger. I'll remember it.",
-            "smaller" => "Smaller. I'll remember it.",
-            "slim" => "Just a line now. I open up for an answer. Pull my lower edge for more.",
-            "usual" => "My usual size again.",
-            _ if sized => "That big, and next time too. Pull my edge to change it.",
-            _ => "Here, and next time too. \"Unsnap\" lets go.",
+            "above" => t!("place.i_stay_on_top_of_other"),
+            "not-above" => t!("place.other_windows_can_cover_me_now"),
+            "free" => t!("place.loose_again_drag_me_where_you"),
+            "bigger" => t!("place.bigger_ill_remember_it"),
+            "smaller" => t!("place.smaller_ill_remember_it"),
+            "slim" => t!("place.just_a_line_now_i_open"),
+            "usual" => t!("place.my_usual_size_again"),
+            _ if sized => t!("place.that_big_and_next_time_too"),
+            _ => t!("place.here_and_next_time_too_unsnap"),
         };
         self.remember_change(says, "where I am".into(), Vec::new(), vec![back])
     }

@@ -3,6 +3,7 @@
 //! People say file for a folder and folder for a file. What they want to know
 //! is the place, so both are looked for, and the answer is the place in words.
 
+use crate::t;
 use std::path::Path;
 
 use super::engine::{Assistant, Session};
@@ -97,25 +98,30 @@ pub fn asked(text: &str) -> Option<(String, bool)> {
 pub fn in_words(path: &Path, is_folder: bool, home: &Path) -> String {
     let what = if is_folder { "a folder" } else { "a file" };
     let Some(parent) = path.parent() else {
-        return format!("It's {what}.");
+        return t!("whereis.its", what = what);
     };
     let Ok(inside) = parent.strip_prefix(home) else {
-        return format!("It's {what}, in {}.", parent.display());
+        return t!("whereis.its_in", what = what, parent = parent.display());
     };
     let mut folders: Vec<String> = inside
         .components()
         .map(|part| part.as_os_str().to_string_lossy().into_owned())
         .collect();
     if folders.len() > 3 {
-        return format!("It's {what}, in {}.", paths::friendly(parent));
+        return t!(
+            "whereis.its_in",
+            what = what,
+            parent = paths::friendly(parent)
+        );
     }
     if folders.is_empty() {
-        return format!("It's {what}, right in your home folder.");
+        return t!("whereis.its_right_in_your_home_folder", what = what);
     }
     folders.reverse();
-    format!(
-        "It's {what}, inside {} in your home folder.",
-        folders.join(" in ")
+    t!(
+        "whereis.its_inside_in_your_home_folder",
+        what = what,
+        folders = folders.join(" in ")
     )
 }
 
@@ -168,8 +174,8 @@ impl Assistant {
         };
         let Some(one) = the_one else {
             let mut reply = Reply::say(match hits.len() {
-                9 => "Here are the closest ones.".to_string(),
-                n => format!("I found {n}."),
+                9 => t!("whereis.here_are_the_closest_ones").to_string(),
+                n => t!("whereis.i_found", n = n),
             });
             for hit in hits {
                 let path = paths::friendly(&hit.path);
@@ -179,10 +185,13 @@ impl Assistant {
         };
         let path = paths::friendly(&one.path);
         let mut reply = Reply::say(in_words(&one.path, one.is_folder, &self.parts.home))
-            .choice(format!("Open {path}"), format!("open {path}"));
+            .choice(t!("whereis.open", path = path), format!("open {path}"));
         if let Some(parent) = one.path.parent().filter(|_| !one.is_folder) {
             let parent = paths::friendly(parent);
-            reply = reply.choice("Open the folder it's in", format!("open {parent}"));
+            reply = reply.choice(
+                t!("whereis.open_the_folder_its_in"),
+                format!("open {parent}"),
+            );
         }
         for hit in hits.iter().filter(|hit| hit.path != one.path).take(4) {
             let path = paths::friendly(&hit.path);

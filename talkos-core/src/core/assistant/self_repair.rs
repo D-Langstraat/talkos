@@ -5,6 +5,7 @@
 //! keep it. One step undoes it. No change is ever applied unattended, and the
 //! parts that keep the user safe cannot be changed this way at all.
 
+use crate::t;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -183,7 +184,7 @@ impl<'a> Workshop<'a> {
             &proposal.copy,
             CHECK_TIMEOUT,
         )?;
-        let message = format!("Self-change: {}", shorten(&proposal.why, 200));
+        let message = t!("self_repair.self_change", why = shorten(&proposal.why, 200));
         self.run(
             &format!("git add -A && {} -m {}", Self::COMMIT, quote(&message)),
             &proposal.copy,
@@ -271,10 +272,7 @@ fn make(root: &Path, edit: &Edit) -> Result<(), String> {
         .map(|c| format!("/{}", c.as_os_str().to_string_lossy()))
         .collect();
     if PROTECTED.iter().any(|p| slashed.contains(p)) {
-        return Err(format!(
-            "{} keeps you safe, so I'm not able to change it myself",
-            edit.file
-        ));
+        return Err(t!("self_repair.keeps_you_safe_so_im_not", file = edit.file));
     }
     let full = root.join(path);
     let text = std::fs::read_to_string(&full).map_err(|e| e.to_string())?;
@@ -322,7 +320,12 @@ impl Assistant {
             .into_iter()
             .map(|p| {
                 Evidence::public(
-                    format!("{} lines {}-{}", p.path, p.start_line, p.end_line),
+                    t!(
+                        "self_repair.lines",
+                        path = p.path,
+                        start_line = p.start_line,
+                        end_line = p.end_line
+                    ),
                     p.text,
                 )
             })
@@ -374,7 +377,7 @@ impl Assistant {
         ]
         .iter()
         .any(|w| lower.contains(w));
-        progress(Progress::Doing("Looking at myself".into()));
+        progress(Progress::Doing(t!("self_repair.looking_at_myself").into()));
         let mut evidence = if about_trouble {
             self.own_troubles()
         } else {
@@ -385,9 +388,9 @@ impl Assistant {
         }
         if evidence.is_empty() {
             return if about_trouble {
-                Reply::say("My logs are clean. Nothing has gone wrong that I can see.")
+                Reply::say(t!("self_repair.my_logs_are_clean_nothing_has"))
             } else {
-                Reply::sorry("I couldn't find that in my own code. Which part do you mean?")
+                Reply::sorry(t!("self_repair.i_couldnt_find_that_in_my"))
             };
         }
         session.results = evidence.clone();
@@ -418,21 +421,18 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         if self.is_private() {
-            return Reply::sorry(
-                "I write down every change to my own code, so that isn't for a private chat. End \
-                 this one first.",
-            )
-            .choice("End it", "end the private chat");
+            return Reply::sorry(t!("self_repair.i_write_down_every_change_to"))
+                .choice(t!("self_repair.end_it"), "end the private chat");
         }
-        progress(Progress::Doing("Reading my own code".into()));
+        progress(Progress::Doing(
+            t!("self_repair.reading_my_own_code").into(),
+        ));
         if let Err(e) = self.workshop() {
-            return Reply::sorry(format!("I can't work on myself here: {e}."));
+            return Reply::sorry(t!("self_repair.i_cant_work_on_myself_here", e = e));
         }
         let code = self.own_code(&subject(request), 4);
         if code.is_empty() {
-            return Reply::sorry(
-                "I couldn't find the code for that. Try naming what you see, like the exact words on the screen.",
-            );
+            return Reply::sorry(t!("self_repair.i_couldnt_find_the_code_for"));
         }
         let mut evidence = code;
         evidence.extend(self.own_troubles().into_iter().take(1));
@@ -462,21 +462,25 @@ impl Assistant {
             "required": ["why", "file", "find", "replace"]
         }));
 
-        progress(Progress::Doing("Working out an edit".into()));
+        progress(Progress::Doing(
+            t!("self_repair.working_out_an_edit").into(),
+        ));
         let answer = match self.brain.ask(&question, false, &mut |_| {}) {
             Ok(answer) => answer,
             Err(NoAnswer::NeedsConsent(items)) => {
-                return Reply::sorry(format!(
-                    "I'd have to send {} to the cloud for that. Say go local, or check my logs yourself first.",
-                    items.into_iter().map(|p| p.0).collect::<Vec<_>>().join(" and ")
+                return Reply::sorry(t!(
+                    "self_repair.id_have_to_send_to_the",
+                    what = items
+                        .into_iter()
+                        .map(|p| p.0)
+                        .collect::<Vec<_>>()
+                        .join(" and ")
                 ))
             }
             Err(NoAnswer::Unavailable(why)) => {
                 session.results = evidence.clone();
-                return Reply::sorry(format!(
-                    "I found the code it's about, but I need a model to write the change. {why}"
-                ))
-                .evidence(origins);
+                return Reply::sorry(t!("self_repair.i_found_the_code_its_about", why = why))
+                    .evidence(origins);
             }
         };
         let parsed: serde_json::Value = super::brain::json_in(&answer.text);
@@ -488,27 +492,25 @@ impl Assistant {
         };
         let why = field("why");
 
-        progress(Progress::Doing("Testing it in a separate copy".into()));
+        progress(Progress::Doing(
+            t!("self_repair.testing_it_in_a_separate_copy").into(),
+        ));
         let tried = self
             .workshop()
             .and_then(|shop| shop.try_out(&why, std::slice::from_ref(&edit)));
         let mut reply = match tried {
-            Err(e) => Reply::sorry(format!("My first idea doesn't hold up: {e}.")),
+            Err(e) => Reply::sorry(t!("self_repair.my_first_idea_doesnt_hold_up", e = e)),
             Ok(proposal) => match &proposal.problem {
                 Some(problem) => {
-                    let reply = Reply::sorry(
-                        "I tried an edit in a copy and it didn't pass my tests, so I'm not offering it.",
-                    )
-                    .details(format!("{}\n{problem}", proposal.diff));
+                    let reply = Reply::sorry(t!("self_repair.i_tried_an_edit_in_a"))
+                        .details(format!("{}\n{problem}", proposal.diff));
                     proposal.discard();
                     reply
                 }
                 None => {
-                    let reply = Reply::ask(
-                        format!("{why} It passes my tests in a separate copy. Should I keep this change?"),
-                        "yes",
-                    )
-                    .details(proposal.diff.clone());
+                    let reply =
+                        Reply::ask(t!("self_repair.it_passes_my_tests_in_a", why = why), "yes")
+                            .details(proposal.diff.clone());
                     session.pending = Some(Pending::SelfChange(proposal));
                     reply
                 }
@@ -519,7 +521,9 @@ impl Assistant {
     }
 
     pub(super) fn apply_self_change(&mut self, proposal: Proposal, progress: OnProgress) -> Reply {
-        progress(Progress::Doing("Building the new version".into()));
+        progress(Progress::Doing(
+            t!("self_repair.building_the_new_version").into(),
+        ));
         match self.workshop().and_then(|shop| shop.keep(&proposal)) {
             Ok(()) => {
                 self.log("INFO", &format!("self-change kept: {}", proposal.why));
@@ -536,14 +540,12 @@ impl Assistant {
                 if let Err(e) = saved {
                     self.log("WARN", &format!("change not written down: {e}"));
                 }
-                Reply::say(
-                    "Done. I'll use it from my next start. Say undo your last change to go back.",
-                )
-                .choice("Restart TalkOS now", "restart talkos")
+                Reply::say(t!("self_repair.done_ill_use_it_from_my"))
+                    .choice(t!("self_repair.restart_talkos_now"), "restart talkos")
             }
             Err(e) => {
                 proposal.discard();
-                Reply::sorry("I couldn't put it in place, so nothing changed.").details(e)
+                Reply::sorry(t!("self_repair.i_couldnt_put_it_in_place")).details(e)
             }
         }
     }
@@ -552,16 +554,16 @@ impl Assistant {
         match self.workshop().map(|shop| shop.last_change()) {
             Ok(Some(what)) => {
                 session.pending = Some(Pending::UndoSelfChange);
-                Reply::ask(format!("Undo this one? {what}"), "yes")
+                Reply::ask(t!("self_repair.undo_this_one", what = what), "yes")
             }
             // They mean something else I changed.
             Ok(None) => self.put_back(session, &PutBack::Last),
-            Err(e) => Reply::sorry(format!("I can't tell: {e}.")),
+            Err(e) => Reply::sorry(t!("self_repair.i_cant_tell", e = e)),
         }
     }
 
     pub(super) fn do_undo_self_change(&mut self, progress: OnProgress) -> Reply {
-        progress(Progress::Doing("Putting it back".into()));
+        progress(Progress::Doing(t!("self_repair.putting_it_back").into()));
         match self.workshop().and_then(|shop| shop.undo()) {
             Ok(()) => {
                 self.log("INFO", "self-change undone");
@@ -572,10 +574,10 @@ impl Assistant {
                 if let Err(e) = self.parts.undo.save(all) {
                     self.log("WARN", &format!("undo not written down: {e}"));
                 }
-                Reply::say("It's undone. I'll be back to how I was from my next start.")
-                    .choice("Restart TalkOS now", "restart talkos")
+                Reply::say(t!("self_repair.its_undone_ill_be_back_to"))
+                    .choice(t!("self_repair.restart_talkos_now"), "restart talkos")
             }
-            Err(e) => Reply::sorry("I couldn't undo it.").details(e),
+            Err(e) => Reply::sorry(t!("self_repair.i_couldnt_undo_it")).details(e),
         }
     }
 

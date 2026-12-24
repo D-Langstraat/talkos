@@ -5,6 +5,7 @@
 //! right every time.
 
 use crate::core::exec::plan::{quote, Plan, Undo};
+use crate::t;
 
 /// A way to say something, with `{}` where the user's own words go.
 struct Recipe {
@@ -209,7 +210,7 @@ pub fn undo_for(command: &str) -> Option<Undo> {
         .split_once(" && python3 -m zipfile -c ")?
         .0;
     Some(Undo {
-        done: format!("Made {packed}."),
+        done: t!("recipes.made", packed = packed),
         commands: vec![format!("gio trash {packed}")],
     })
 }

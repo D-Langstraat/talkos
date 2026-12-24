@@ -4,6 +4,7 @@
 //! model on this computer, and to the cloud only when the user has switched it
 //! on. Every answer says who gave it.
 
+use crate::t;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -274,8 +275,7 @@ impl Brain {
 
         let Some(cloud) = self.cloud.clone() else {
             return Err(NoAnswer::Unavailable(why_not_local.unwrap_or_else(|| {
-                "The cloud isn't set up yet. It needs a model name in the settings and a key."
-                    .to_string()
+                t!("brain.the_cloud_isnt_set_up_yet").to_string()
             })));
         };
         if self.private && !agreed {
@@ -301,8 +301,9 @@ impl Brain {
                 took_ms: started.elapsed().as_millis() as u64,
             }),
             Err(Refused::NeedsConsent(items)) => Err(NoAnswer::NeedsConsent(items)),
-            Err(Refused::Failed(error)) => Err(NoAnswer::Unavailable(format!(
-                "The cloud model didn't answer: {error}."
+            Err(Refused::Failed(error)) => Err(NoAnswer::Unavailable(t!(
+                "brain.the_cloud_model_didnt_answer",
+                error = error
             ))),
         }
     }
@@ -385,7 +386,7 @@ impl Brain {
         on_text: &mut dyn FnMut(&str),
     ) -> Result<(String, String), String> {
         let Some(local) = &self.local else {
-            return Err("There's no model on this computer yet.".to_string());
+            return Err(t!("brain.theres_no_model_on_this_computer").to_string());
         };
         let model = request.model.clone().unwrap_or_default();
         // Waiting for the question to run out would take minutes.
@@ -395,7 +396,7 @@ impl Brain {
             false => local.stream(request.clone(), on_text),
         };
         if stopping() {
-            return Err("I stopped there.".to_string());
+            return Err(t!("brain.i_stopped_there").to_string());
         }
         let trouble = match &answer {
             Err(LlmError::Transport(_)) => Some(Trouble::Gone),
@@ -408,11 +409,7 @@ impl Brain {
                 Ok(()) if trouble == Trouble::Gone || stuck => {
                     answer = local.stream(request, on_text)
                 }
-                Ok(()) => {
-                    return Err(
-                        "My language model got stuck, so I restarted it. Ask me again.".into(),
-                    )
-                }
+                Ok(()) => return Err(t!("brain.my_language_model_got_stuck_so").into()),
                 Err(why) => {
                     let says = why.to_string();
                     *self.still_down.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
@@ -424,17 +421,16 @@ impl Brain {
             Ok(answer) if !answer.text.trim().is_empty() => {
                 Ok((answer.text.trim().to_string(), answer.model_used))
             }
-            Ok(_) => Err("The model came back with nothing.".to_string()),
+            Ok(_) => Err(t!("brain.the_model_came_back_with_nothing").to_string()),
             Err(LlmError::Transport(_)) => {
-                Err("My language model isn't running, so I can't talk that one through.".into())
+                Err(t!("brain.my_language_model_isnt_running_so").into())
             }
-            Err(LlmError::Model(reason)) if reason.contains("not found") => Err(format!(
-                "The model {model} isn't installed yet. Running ollama pull {model} gets it."
+            Err(LlmError::Model(reason)) if reason.contains("not found") => Err(t!(
+                "brain.the_model_isnt_installed_yet_running",
+                model = model
             )),
-            Err(LlmError::Timeout(_)) => {
-                Err("The model took too long. A smaller one may suit this computer.".to_string())
-            }
-            Err(error) => Err(format!("The model had a problem: {error}.")),
+            Err(LlmError::Timeout(_)) => Err(t!("brain.the_model_took_too_long_a").to_string()),
+            Err(error) => Err(t!("brain.the_model_had_a_problem", error = error)),
         }
     }
 }
@@ -503,7 +499,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_model_that_stopped_is_started_again_and_answers() {
-        let local = FakeModel::saying(&["Here I am."]);
+        let local = FakeModel::saying(&[t!("brain.here_i_am")]);
         local
             .answers
             .lock()
@@ -527,7 +523,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_stuck_model_is_restarted_before_the_question_waits_on_it() {
-        let (_dir, mut brain, _) = brain(AiMode::Local, FakeModel::saying(&["Here I am."]));
+        let (_dir, mut brain, _) =
+            brain(AiMode::Local, FakeModel::saying(&[t!("brain.here_i_am")]));
         let stuck = Arc::new(Mutex::new(true));
         let (seen, woken) = (Arc::clone(&stuck), Arc::clone(&stuck));
         brain.is_stuck = Some(Box::new(move || *seen.lock().unwrap()));

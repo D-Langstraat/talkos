@@ -10,6 +10,7 @@ use crate::core::exec::runner::stopping;
 use crate::core::memory::ConversationMessage;
 use crate::core::semantic_search::{database, meaning};
 use crate::core::settings::AiMode;
+use crate::t;
 
 /// Turns that stay word for word after a summary.
 const KEEP_AFTER_SUMMARY: usize = 4;
@@ -99,7 +100,7 @@ impl Assistant {
                 self.turns.clear();
                 Reply::say(super::voice::fresh_start())
             }
-            Err(e) => Reply::sorry(format!("I couldn't start a new chat: {e}.")),
+            Err(e) => Reply::sorry(t!("conversation.i_couldnt_start_a_new_chat", e = e)),
         }
     }
 

@@ -1,5 +1,6 @@
 //! What was said, and when, the way it stands beside each message.
 
+use crate::t;
 use chrono::{DateTime, Datelike, Local, TimeZone};
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +33,7 @@ pub fn beside(at: i64, now: DateTime<Local>, counts_to_24: bool) -> String {
     let form = match (now.date_naive() - time.date_naive()).num_days() {
         // A clock that was set back doesn't make a message come from the future.
         ..=0 => clock.to_string(),
-        1 => format!("Yesterday, {clock}"),
+        1 => t!("said_at.yesterday", clock = clock),
         _ if time.year() == now.year() => format!("%b %-d, {clock}"),
         _ => format!("%b %-d, %Y, {clock}"),
     };

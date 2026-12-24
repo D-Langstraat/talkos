@@ -4,6 +4,7 @@
 //! about a mistake is put in plain words, and the smallest repair that it
 //! accepts is offered.
 
+use crate::t;
 use std::process::{Command, Stdio};
 
 /// A script that Bash can't read.
@@ -55,22 +56,26 @@ fn in_words(said: &str, script: &str) -> String {
         .map_or(String::new(), |n| format!(" on line {n}"));
     if let Some(sign) = quoted("looking for matching ") {
         let what = match sign.as_str() {
-            "\"" | "" => "A quote",
-            ")" | "}" => "A bracket",
+            "\"" | "" => t!("syntax.a_quote"),
+            ")" | "}" => t!("syntax.a_bracket"),
             _ => "Something",
         };
-        return format!("{what} is opened{at} and never closed.");
+        return t!("syntax.is_opened_and_never_closed", what = what, at = at);
     }
     if first.contains("unexpected end of file") {
         return match unfinished(script) {
-            Some((start, end)) => format!("The \"{start}\" isn't finished: it needs a \"{end}\"."),
-            None => "It stops before it's finished.".to_string(),
+            Some((start, end)) => t!(
+                "syntax.the_isnt_finished_it_needs_a",
+                start = start,
+                end = end
+            ),
+            None => t!("syntax.it_stops_before_its_finished").to_string(),
         };
     }
     match quoted("unexpected token ").as_deref() {
-        Some("newline") => format!("Something is missing at the end of the line{at}."),
-        Some(token) => format!("Bash didn't expect \"{token}\"{at}."),
-        None => "Bash can't read that.".to_string(),
+        Some("newline") => t!("syntax.something_is_missing_at_the_end", at = at),
+        Some(token) => t!("syntax.bash_didnt_expect", token = token, at = at),
+        None => t!("syntax.bash_cant_read_that").to_string(),
     }
 }
 

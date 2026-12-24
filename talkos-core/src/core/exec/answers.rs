@@ -8,6 +8,7 @@
 //! [`answer`]. The answer goes to the command and nowhere else: not into its
 //! output, not into the journal, not into the chat.
 
+use crate::t;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -285,13 +286,13 @@ fn in_words(line: &str, hidden: bool, again: bool) -> Question {
     let low = line.to_lowercase();
     let password = hidden && low.starts_with("[sudo") && low.contains("password");
     let text = if password && again {
-        "That wasn't it. Try your password again".to_string()
+        t!("answers.that_wasnt_it_try_your_password").to_string()
     } else if password {
-        "Your password".to_string()
+        t!("answers.your_password").to_string()
     } else if line.is_empty() && hidden {
-        "It wants something secret, but doesn't say what".to_string()
+        t!("answers.it_wants_something_secret_but_doesnt").to_string()
     } else if line.is_empty() {
-        "It waits for you to type something".to_string()
+        t!("answers.it_waits_for_you_to_type").to_string()
     } else {
         shorten(line, 200)
     };

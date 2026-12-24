@@ -57,6 +57,7 @@ pub mod undo;
 // conversation tracking, and system skills.
 pub mod chat_name;
 pub mod keys;
+pub mod lang;
 pub mod memory;
 
 // ----------------------------------------------------------------------------

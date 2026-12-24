@@ -4,6 +4,7 @@
 //! typed it, and it gives things back. So it says what would go, and offers
 //! both.
 
+use crate::t;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -59,11 +60,16 @@ impl Contents {
         let more = if self.more { "more than " } else { "" };
         match (self.files, self.folders) {
             (0, 0 | 1) => "an empty folder".to_string(),
-            (0, n) => format!("{more}{n} empty folders"),
+            (0, n) => t!("removing.empty_folders", more = more, n = n),
             (1, _) if self.bytes == 0 => "1 empty file".to_string(),
             (1, _) => format!("1 file, {}", human_size(self.bytes)),
-            (n, _) if self.bytes == 0 => format!("{more}{n} empty files"),
-            (n, _) => format!("{more}{n} files, {}", human_size(self.bytes)),
+            (n, _) if self.bytes == 0 => t!("removing.empty_files", more = more, n = n),
+            (n, _) => t!(
+                "removing.files",
+                more = more,
+                n = n,
+                bytes = human_size(self.bytes)
+            ),
         }
     }
 }
@@ -138,8 +144,12 @@ pub(super) fn in_full(commands: &[String], cwd: &Path) -> Option<String> {
     match all.as_slice() {
         [] => None,
         [one] => Some(one.clone()),
-        [one, two] => Some(format!("{one} and {two}")),
-        many => Some(format!("{} things in {}", many.len(), paths::friendly(cwd))),
+        [one, two] => Some(t!("removing.and", one = one, two = two)),
+        many => Some(t!(
+            "removing.things_in",
+            many = many.len(),
+            cwd = paths::friendly(cwd)
+        )),
     }
 }
 
@@ -155,20 +165,20 @@ impl Assistant {
         let holds = Contents::of(&paths).in_words();
         session.pending = Some(Pending::Remove(plan.clone(), trash));
         let about = match paths.as_slice() {
-            [only] if only.is_dir() => format!("{what} holds {holds}. Should it"),
-            [_] => format!("That's {holds}. Should it"),
-            _ => format!("That's {holds} in all. Should they"),
+            [only] if only.is_dir() => t!("removing.holds_should_it", what = what, holds = holds),
+            [_] => t!("removing.thats_should_it", holds = holds),
+            _ => t!("removing.thats_in_all_should_they", holds = holds),
         };
-        let text = format!("{about} go to the trash, or for good?");
+        let text = t!("removing.go_to_the_trash_or_for", about = about);
         Some(
             Reply {
                 asks: true,
                 careful: true,
                 ..Reply::say(text)
             }
-            .choice("Move to the trash, where it can come back", "to the trash")
-            .choice("Delete for good", "delete for good")
-            .choice("No", "no")
+            .choice(t!("removing.move_to_the_trash_where_it"), "to the trash")
+            .choice(t!("removing.delete_for_good"), "delete for good")
+            .choice(t!("removing.no"), "no")
             .details(command.clone()),
         )
     }
@@ -191,10 +201,10 @@ impl Assistant {
         let paths = named(command, &self.cwd(session), &home)?;
         let what = match paths.as_slice() {
             [only] => paths::friendly(only),
-            many => format!("{} things", many.len()),
+            many => t!("removing.things", many = many.len()),
         };
         let mut trash = Plan::new(
-            format!("Move {what} to the trash"),
+            t!("removing.move_to_the_trash", what = what),
             vec![format!(
                 "gio trash -- {}",
                 paths
@@ -205,7 +215,7 @@ impl Assistant {
             )],
         );
         trash = trash.with_undo(
-            format!("Moved {what} to the trash."),
+            t!("removing.moved_to_the_trash", what = what),
             paths.iter().map(|p| out_of_the_trash(p)).collect(),
         );
         Some((trash, what, paths))

@@ -19,6 +19,7 @@ use crate::core::paths;
 use crate::core::settings::{AiMode, CloudSettings, Settings, CARE};
 use crate::core::tts::loudness::STEP;
 use crate::core::tts::openai_backend::{CloudVoice, Trouble, DEFAULT_VOICE, VOICES};
+use crate::t;
 
 /// Where someone makes a key.
 const KEY_PAGE: &str = "https://platform.openai.com/api-keys";
@@ -389,35 +390,32 @@ impl Assistant {
                         v.speak = true;
                     },
                     if was_on {
-                        "Back to the voice on this computer. What I say stays here."
+                        t!("cloud_voice.back_to_the_voice_on_this")
                     } else {
-                        "That's the voice I use: the one on this computer."
+                        t!("cloud_voice.thats_the_voice_i_use_the")
                     },
                 );
                 match was_on && keys::cloud_key().is_some() {
-                    true => reply.choice("Remove my key too", "remove my openai key"),
+                    true => {
+                        reply.choice(t!("cloud_voice.remove_my_key_too"), "remove my openai key")
+                    }
                     false => reply,
                 }
             }
             VoiceWish::Everything(all) => self.set_voice(
                 |v| v.cloud_says_everything = all,
                 if all {
-                    "Everything I say out loud goes to OpenAI now, also what comes from your \
-                     files, lists and chats. \"Keep my things off the cloud voice\" turns that back."
+                    t!("cloud_voice.everything_i_say_out_loud_goes")
                 } else {
-                    "What comes from your files, lists and chats I say with the voice on this \
-                     computer. The rest goes to OpenAI."
+                    t!("cloud_voice.what_comes_from_your_files_lists")
                 },
             ),
             VoiceWish::Loud(to) => self.how_loud_he_talks(to),
             VoiceWish::HowLoud => {
                 let at = self.settings.voice.volume;
-                Reply::say(format!(
-                    "My voice is at {at}%. 70% is about as loud as music, and the computer's own \
-                     volume goes on top."
-                ))
-                .choice("Louder", "talk louder")
-                .choice("Softer", "talk softer")
+                Reply::say(t!("cloud_voice.my_voice_is_at_70_is", at = at))
+                    .choice(t!("cloud_voice.louder"), "talk louder")
+                    .choice(t!("cloud_voice.softer"), "talk softer")
             }
             VoiceWish::Named(name) => {
                 let reply = self.set_voice(|v| v.cloud_voice.clone_from(&name), "");
@@ -425,10 +423,10 @@ impl Assistant {
                     return reply;
                 }
                 if !self.settings.voice.cloud {
-                    return Reply::say(format!("I'll use {name} when the cloud voice is on."))
-                        .choice("Turn it on", "use the cloud voice");
+                    return Reply::say(t!("cloud_voice.ill_use_when_the_cloud_voice", name = name))
+                        .choice(t!("cloud_voice.turn_it_on"), "use the cloud voice");
                 }
-                Reply::say(format!("This is {name}.")).for_anyone()
+                Reply::say(t!("cloud_voice.this_is", name = name)).for_anyone()
             }
         }
     }
@@ -442,23 +440,21 @@ impl Assistant {
             Level::Set(percent) => percent.min(100),
         };
         if was == now && to == Level::Up {
-            return Reply::say(
-                "That's as loud as my voice goes. The computer's own volume can still go up.",
-            )
-            .choice("Turn the computer up", "turn the volume up");
+            return Reply::say(t!("cloud_voice.thats_as_loud_as_my_voice"))
+                .choice(t!("cloud_voice.turn_the_computer_up"), "turn the volume up");
         }
         let said = match (to, now) {
-            (_, 0) => "My voice is at 0% now, so you won't hear it.".to_string(),
-            (Level::Up, _) => format!("Louder. My voice is at {now}% now."),
-            (Level::Down, _) => format!("Softer. My voice is at {now}% now."),
-            (Level::Set(_), _) => format!("My voice is at {now}% now."),
+            (_, 0) => t!("cloud_voice.my_voice_is_at_0_now").to_string(),
+            (Level::Up, _) => t!("cloud_voice.louder_my_voice_is_at_now", now = now),
+            (Level::Down, _) => t!("cloud_voice.softer_my_voice_is_at_now", now = now),
+            (Level::Set(_), _) => t!("cloud_voice.my_voice_is_at_now", now = now),
         };
         self.speaker.set_volume(now);
         let reply = self.set_voice(|v| v.volume = now, &said).for_anyone();
         if self.settings.voice.speak {
             return reply;
         }
-        reply.choice("Speak out loud", "speak out loud")
+        reply.choice(t!("cloud_voice.speak_out_loud"), "speak out loud")
     }
 
     pub(super) fn about_key(&mut self, session: &mut Session, wish: KeyWish) -> Reply {
@@ -469,11 +465,9 @@ impl Assistant {
                 let waiting = session.pending.is_none();
                 let opened = self.visit(KEY_PAGE);
                 let words = if opened {
-                    "That's the page where OpenAI makes keys. Sign in, press Create new secret \
-                     key, copy it, and paste it here."
+                    t!("cloud_voice.thats_the_page_where_openai_makes")
                 } else {
-                    "OpenAI makes keys at platform.openai.com, under API keys. Copy a new one \
-                     and paste it here."
+                    t!("cloud_voice.openai_makes_keys_at_platform_openai")
                 };
                 if waiting {
                     session.pending = Some(Pending::Key(self.what_the_key_is_for()));
@@ -481,20 +475,16 @@ impl Assistant {
                 key_box(words)
             }
             KeyWish::AddMoney => match self.visit(BILLING_PAGE) {
-                true => Reply::say("That's your billing page at OpenAI. Then try me again.")
-                    .choice("Try the voice", "use the cloud voice")
-                    .choice("Try the cloud model", "use the cloud"),
-                false => Reply::sorry(
-                    "I couldn't open a browser. It's under Billing at platform.openai.com.",
-                ),
+                true => Reply::say(t!("cloud_voice.thats_your_billing_page_at_openai"))
+                    .choice(t!("cloud_voice.try_the_voice"), "use the cloud voice")
+                    .choice(t!("cloud_voice.try_the_cloud_model"), "use the cloud"),
+                false => Reply::sorry(t!("cloud_voice.i_couldnt_open_a_browser_its")),
             },
             KeyWish::IsThereOne => match keys::cloud_key() {
-                Some(_) => {
-                    Reply::say("Yes, there's a key for OpenAI on this computer. I don't show it.")
-                        .choice("Replace it", "change my openai key")
-                        .choice("Remove it", "remove my openai key")
-                }
-                None => Reply::say("No, I have no key for OpenAI."),
+                Some(_) => Reply::say(t!("cloud_voice.yes_theres_a_key_for_openai"))
+                    .choice(t!("cloud_voice.replace_it"), "change my openai key")
+                    .choice(t!("cloud_voice.remove_it"), "remove my openai key"),
+                None => Reply::say(t!("cloud_voice.no_i_have_no_key_for")),
             },
             KeyWish::Remove => {
                 if let Err(e) = keys::remove() {
@@ -506,11 +496,8 @@ impl Assistant {
                 self.brain.mode = AiMode::Local;
                 self.brain.cloud = None;
                 match self.settings.save() {
-                    Ok(()) => Reply::say(
-                        "Your key is gone from this computer, and nothing goes to the cloud any \
-                         more. At OpenAI it still works until you delete it there.",
-                    ),
-                    Err(e) => Reply::sorry(format!("The key is gone. {e}.")),
+                    Ok(()) => Reply::say(t!("cloud_voice.your_key_is_gone_from_this")),
+                    Err(e) => Reply::sorry(t!("cloud_voice.the_key_is_gone", e = e)),
                 }
             }
         }
@@ -535,10 +522,7 @@ impl Assistant {
         };
         if !keys::is_a_key(secret.reveal()) {
             session.pending = Some(Pending::Key(what_for));
-            return key_box(
-                "That doesn't look like a key from OpenAI. Those start with sk- and are long. \
-                 Paste it again.",
-            );
+            return key_box(t!("cloud_voice.that_doesnt_look_like_a_key"));
         }
         match what_for {
             KeyFor::Voice => self.start_cloud_voice(session, secret, progress),
@@ -557,16 +541,20 @@ impl Assistant {
             .map(|care| care.about.to_string())
             .collect();
         let mut text = match open.as_slice() {
-            [] => "As private as it gets. ".to_string(),
-            [one] => format!("One thing is on: {}. ", one.about),
+            [] => t!("cloud_voice.as_private_as_it_gets").to_string(),
+            [one] => t!("cloud_voice.one_thing_is_on", about = one.about),
             some => {
                 let on: Vec<String> = some.iter().map(|care| care.about.to_string()).collect();
-                format!("{} things are on: {}. ", some.len(), together(&on))
+                t!(
+                    "cloud_voice.things_are_on",
+                    some = some.len(),
+                    on = together(&on)
+                )
             }
         };
-        text.push_str(&format!(
-            "Off: {}. Our chats stay on this computer until you delete them.",
-            together(&closed)
+        text.push_str(&t!(
+            "cloud_voice.off_our_chats_stay_on_this",
+            closed = together(&closed)
         ));
         let mut offered: Vec<&str> = Vec::new();
         let mut reply = Reply::say(text).for_anyone();
@@ -577,7 +565,7 @@ impl Assistant {
                 reply = reply.choice(label, care.say);
             }
         }
-        reply.choice("What was sent", "what was sent")
+        reply.choice(t!("cloud_voice.what_was_sent"), "what was sent")
     }
 
     /// What uses a key at the moment.
@@ -598,7 +586,7 @@ impl Assistant {
         key: &Secret,
         progress: OnProgress,
     ) -> Reply {
-        progress(Progress::Doing("Trying the key".into()));
+        progress(Progress::Doing(t!("cloud_voice.trying_the_key").into()));
         let mut settings = self.settings.clone();
         if settings.cloud.model.is_empty() {
             settings.cloud.model = CloudSettings::USUAL_MODEL.to_string();
@@ -606,7 +594,7 @@ impl Assistant {
         let known = key.reveal().trim().to_string();
         let had_it = keys::cloud_key().as_deref() == Some(known.as_str());
         let Some(cloud) = (self.parts.cloud_from)(&settings.cloud, Some(known)) else {
-            return Reply::sorry("The address of the cloud in the settings file isn't right.")
+            return Reply::sorry(t!("cloud_voice.the_address_of_the_cloud_in"))
                 .details(paths::friendly(&Settings::path()));
         };
         let hello = LlmRequest {
@@ -626,12 +614,9 @@ impl Assistant {
                     if let Err(e) = self.settings.save() {
                         self.log("WARN", &e);
                     }
-                    return Reply::say(
-                        "The key works, and it stays on this computer. Nothing uses it yet. \
-                         What is it for?",
-                    )
-                    .choice("Thinking", "use the cloud")
-                    .choice("Your voice", "use the cloud voice");
+                    return Reply::say(t!("cloud_voice.the_key_works_and_it_stays"))
+                        .choice(t!("cloud_voice.thinking"), "use the cloud")
+                        .choice(t!("cloud_voice.your_voice"), "use the cloud voice");
                 };
                 return self.now_in(mode);
             }
@@ -647,34 +632,34 @@ impl Assistant {
                 // The key is good, so nobody has to paste it twice.
                 let kept = keys::keep(key).is_ok();
                 Reply::sorry(if kept {
-                    "The key works, but there's no money on that OpenAI account. I kept the key. \
-                     Add some there, then try again. Until then I think on this computer."
+                    t!("cloud_voice.the_key_works_but_theres_no")
                 } else {
-                    "The key works, but there's no money on that OpenAI account."
+                    t!("cloud_voice.the_key_works_but_theres_no_2")
                 })
-                .choice("Open the billing page", "open the openai billing page")
-                .choice("Try again", "use the cloud")
+                .choice(
+                    t!("cloud_voice.open_the_billing_page"),
+                    "open the openai billing page",
+                )
+                .choice(t!("cloud_voice.try_again"), "use the cloud")
             }
             trouble @ (Trouble::Unreachable | Trouble::Other(_) | Trouble::Stopped) if had_it => {
-                Reply::sorry(format!(
-                    "The cloud didn't answer, so I stay with the model here: {trouble}."
+                Reply::sorry(t!(
+                    "cloud_voice.the_cloud_didnt_answer_so_i",
+                    trouble = trouble
                 ))
-                .choice("Try again", "use the cloud")
+                .choice(t!("cloud_voice.try_again"), "use the cloud")
             }
             trouble => {
                 session.pending = Some(Pending::Key(what_for));
                 key_box(match trouble {
-                    Trouble::WrongKey => "OpenAI doesn't accept that key, so I didn't keep it. \
-                                          Paste it again, or make a new one."
-                        .to_string(),
-                    Trouble::NotAllowed => "OpenAI knows that key, but it isn't allowed to use \
-                                            the model. Make one with all permissions and paste it."
-                        .to_string(),
-                    Trouble::Unreachable => "I can't reach OpenAI, so I couldn't check the key \
-                                             and didn't keep it. Look at your internet and paste \
-                                             it again."
-                        .to_string(),
-                    other => format!("That didn't work, and I didn't keep the key: {other}."),
+                    Trouble::WrongKey => {
+                        t!("cloud_voice.openai_doesnt_accept_that_key_so").to_string()
+                    }
+                    Trouble::NotAllowed => {
+                        t!("cloud_voice.openai_knows_that_key_but_it").to_string()
+                    }
+                    Trouble::Unreachable => t!("cloud_voice.i_cant_reach_openai_so_i").to_string(),
+                    other => t!("cloud_voice.that_didnt_work_and_i_didnt", other = other),
                 })
             }
         }
@@ -688,7 +673,7 @@ impl Assistant {
         key: &Secret,
         progress: OnProgress,
     ) -> Reply {
-        progress(Progress::Doing("Trying the key".into()));
+        progress(Progress::Doing(t!("cloud_voice.trying_the_key").into()));
         let voice = self.voice_with(key.reveal().trim().to_string());
         let gate = self.parts.gate.clone();
         let tried = self.speaker.try_out(&voice, &gate, FIRST_WORDS);
@@ -709,54 +694,50 @@ impl Assistant {
                     self.log("WARN", &e);
                 }
                 self.spoke_already = true;
-                Reply::say(
-                    "The cloud voice is on. It's an AI voice from OpenAI: they get the words I \
-                     say out loud and bill your key, usually less than a cent an answer. Should \
-                     it also say what comes from your files, lists and chats?",
-                )
-                .choice("Yes, everything", "use the cloud voice for everything")
-                .choice(
-                    "No, keep my things here",
-                    "keep my things off the cloud voice",
-                )
-                .choice("Back to the local voice", "use the local voice")
+                Reply::say(t!("cloud_voice.the_cloud_voice_is_on_its"))
+                    .choice(
+                        t!("cloud_voice.yes_everything"),
+                        "use the cloud voice for everything",
+                    )
+                    .choice(
+                        t!("cloud_voice.no_keep_my_things_here"),
+                        "keep my things off the cloud voice",
+                    )
+                    .choice(
+                        t!("cloud_voice.back_to_the_local_voice"),
+                        "use the local voice",
+                    )
             }
             Err(Trouble::NoBalance) => {
                 // The key is good, so nobody has to paste it twice.
                 let kept = keys::keep(key);
                 Reply::sorry(match kept {
                     Ok(()) => {
-                        "The key works, but there's no money on that OpenAI account. I kept the \
-                         key. Add some there, then try again. Until then I use the voice here."
+                        t!("cloud_voice.the_key_works_but_theres_no_3")
                     }
-                    Err(_) => "The key works, but there's no money on that OpenAI account.",
+                    Err(_) => t!("cloud_voice.the_key_works_but_theres_no_2"),
                 })
-                .choice("Open the billing page", "open the openai billing page")
-                .choice("Try again", "use the cloud voice")
+                .choice(
+                    t!("cloud_voice.open_the_billing_page"),
+                    "open the openai billing page",
+                )
+                .choice(t!("cloud_voice.try_again"), "use the cloud voice")
             }
             Err(Trouble::Unreachable) if had_it => {
-                Reply::sorry("I can't reach OpenAI right now, so I stay with the voice here.")
-                    .choice("Try again", "use the cloud voice")
+                Reply::sorry(t!("cloud_voice.i_cant_reach_openai_right_now"))
+                    .choice(t!("cloud_voice.try_again"), "use the cloud voice")
             }
             Err(trouble) => {
                 session.pending = Some(Pending::Key(KeyFor::Voice));
                 key_box(match trouble {
                     Trouble::WrongKey => {
-                        "OpenAI doesn't accept that key, so I didn't keep it. Paste it again, or \
-                         make a new one."
-                            .to_string()
+                        t!("cloud_voice.openai_doesnt_accept_that_key_so").to_string()
                     }
                     Trouble::NotAllowed => {
-                        "OpenAI knows that key, but it isn't allowed to use the voice. Make one \
-                         with all permissions and paste it."
-                            .to_string()
+                        t!("cloud_voice.openai_knows_that_key_but_it_2").to_string()
                     }
-                    Trouble::Unreachable => {
-                        "I can't reach OpenAI, so I couldn't check the key and didn't keep it. \
-                         Look at your internet and paste it again."
-                            .to_string()
-                    }
-                    other => format!("That didn't work, and I didn't keep the key. {other}"),
+                    Trouble::Unreachable => t!("cloud_voice.i_cant_reach_openai_so_i").to_string(),
+                    other => t!("cloud_voice.that_didnt_work_and_i_didnt_2", other = other),
                 })
             }
         }
@@ -768,18 +749,13 @@ pub(super) fn ask_for_key(session: &mut Session, what_for: KeyFor) -> Reply {
     session.pending = Some(Pending::Key(what_for));
     key_box(match what_for {
         KeyFor::Voice => {
-            "The cloud voice is made by OpenAI, and it needs a key from your account there. They \
-             bill you for what I say with it, usually less than a cent an answer. Paste the key. \
-             It stays on this computer, and never shows in our chat."
+            t!("cloud_voice.the_cloud_voice_is_made_by")
         }
         KeyFor::Model(_) => {
-            "Thinking in the cloud uses a model from OpenAI, and it needs a key from your account \
-             there. They bill you, usually less than a cent a question. Paste the key. It stays \
-             on this computer, and never shows in our chat."
+            t!("cloud_voice.thinking_in_the_cloud_uses_a")
         }
         KeyFor::Later => {
-            "Paste your key from OpenAI. It stays on this computer, never shows in our chat, and \
-             nothing uses it until you say what for."
+            t!("cloud_voice.paste_your_key_from_openai_it")
         }
     })
 }
@@ -789,8 +765,11 @@ fn key_box(text: impl Into<String>) -> Reply {
         secret: Some(KEY_BOX.to_string()),
         ..Reply::ask_back(text)
     }
-    .choice("Where do I get one?", "where do i get an openai key")
-    .choice("Not now", "no")
+    .choice(
+        t!("cloud_voice.where_do_i_get_one"),
+        "where do i get an openai key",
+    )
+    .choice(t!("cloud_voice.not_now"), "no")
 }
 
 /// The voice that says something when none was picked.

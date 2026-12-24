@@ -7,6 +7,7 @@
 //!
 //! Without the list, a number that someone gives for a title is remembered.
 
+use crate::t;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -52,12 +53,12 @@ impl Paired {
 
     pub fn describe(&self) -> String {
         let season = self.season.map(|s| format!("season {s} "));
-        format!(
-            "\"{}\" is {}episode {} of {}",
-            self.said,
-            season.unwrap_or_default(),
-            self.number,
-            self.show
+        t!(
+            "episodes.is_episode_of",
+            said = self.said,
+            season = season.unwrap_or_default(),
+            number = self.number,
+            show = self.show
         )
     }
 }

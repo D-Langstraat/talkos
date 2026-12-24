@@ -8,6 +8,7 @@ use crate::core::desktop::apps::{self, App, Found};
 use crate::core::desktop::pieces::{self, Side, Wish as Change};
 use crate::core::desktop::preferences::{Ask, To};
 use crate::core::exec::plan::quote;
+use crate::t;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Wish {
@@ -234,7 +235,7 @@ impl Assistant {
         let get = "gsettings get org.gnome.shell favorite-apps";
         let before = self.look_up(get);
         if !before.success() {
-            return Reply::sorry("This desktop has no dock that I know.");
+            return Reply::sorry(t!("dock.this_desktop_has_no_dock_that"));
         }
         let before = before.stdout.trim().to_string();
         let mut ids = read_list(&before);
@@ -252,23 +253,18 @@ impl Assistant {
                     let to = if on { "to" } else { "from" };
                     let verb = if on { "add" } else { "remove" };
                     return options.into_iter().take(4).fold(
-                        Reply::ask_back(format!("Which {name} do you mean?")),
+                        Reply::ask_back(t!("dock.which_do_you_mean", name = name)),
                         |reply, app| {
-                            let say = format!("{verb} {} {to} the dock", app.name);
+                            let say = t!("dock.the_dock", verb = verb, name = app.name, to = to);
                             reply.choice(app.name, say)
                         },
                     );
                 }
                 Found::Nothing if on => {
-                    return Reply::sorry(format!(
-                        "I can't find an app called {name}, so nothing has changed."
-                    ))
+                    return Reply::sorry(t!("dock.i_cant_find_an_app_called", name = name))
                 }
                 Found::Nothing => {
-                    return Reply::sorry(format!(
-                        "There's no {name} pinned to the dock. An app that's only running leaves \
-                         it when you close it."
-                    ))
+                    return Reply::sorry(t!("dock.theres_no_pinned_to_the_dock", name = name))
                 }
             };
             let id = file(&app);
@@ -285,7 +281,10 @@ impl Assistant {
             }
         }
         if done.is_empty() {
-            return Reply::say(format!("{} is on the dock already.", already.join(" and ")));
+            return Reply::say(t!(
+                "dock.is_on_the_dock_already",
+                already = already.join(" and ")
+            ));
         }
         let set = |value: &str| {
             format!(
@@ -295,13 +294,17 @@ impl Assistant {
         };
         let outcome = self.run_quietly(&set(&write_list(&ids)));
         if !outcome.success() {
-            return Reply::sorry("That didn't change.").details(outcome.stderr);
+            return Reply::sorry(t!("dock.that_didnt_change")).details(outcome.stderr);
         }
         let which = done.join(" and ");
         let are = if done.len() == 1 { "is" } else { "are" };
         let says = match on {
-            true => format!("{which} {are} on the dock now."),
-            false => format!("{which} {are} off the dock. What's running still shows there."),
+            true => t!("dock.on_the_dock_now", which = which, are = are),
+            false => t!(
+                "dock.off_the_dock_whats_running_still",
+                which = which,
+                are = are
+            ),
         };
         self.remember_change(&says, "the dock".into(), Vec::new(), vec![set(&before)])
     }

@@ -5,6 +5,7 @@
 //! are known are told in a sentence each, a line about a command is matched to
 //! that command, and a line that isn't known is called just that.
 
+use crate::t;
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
@@ -126,7 +127,7 @@ fn meaning(entry: &Entry, commands: &[Record]) -> Option<(bool, String)> {
             "medium not present",
         ])
     {
-        return harmless("The disc drive is empty.");
+        return harmless(t!("logs.the_disc_drive_is_empty"));
     }
     if has(&[
         "i/o error",
@@ -135,10 +136,8 @@ fn meaning(entry: &Entry, commands: &[Record]) -> Option<(bool, String)> {
         "critical target error",
     ]) {
         return matters(match device(&entry.says) {
-            Some(disk) => format!(
-                "The disk {disk} couldn't read or write something. Copy what matters to another disk first."
-            ),
-            None => "A disk couldn't read or write something. Copy what matters to another disk first.".into(),
+            Some(disk) => t!("logs.the_disk_couldnt_read_or_write", disk = disk),
+            None => t!("logs.a_disk_couldnt_read_or_write").into(),
         });
     }
     if has(&[
@@ -149,26 +148,26 @@ fn meaning(entry: &Entry, commands: &[Record]) -> Option<(bool, String)> {
         "structure needs cleaning",
     ]) && has(&["error", "corrupt", "critical", "cleaning"])
     {
-        return matters("The file system on a disk has a mistake in it and needs a check.".into());
+        return matters(t!("logs.the_file_system_on_a_disk").into());
     }
     if has(&["out of memory: killed", "oom-kill", "killed process"]) {
         return matters(match between(&entry.says, "(", ")") {
-            Some(name) => format!("Memory ran out, and {name} was closed to save the rest."),
-            None => "Memory ran out, and a program was closed to save the rest.".into(),
+            Some(name) => t!("logs.memory_ran_out_and_was_closed", name = name),
+            None => t!("logs.memory_ran_out_and_a_program").into(),
         });
     }
     if has(&["no space left on device"]) {
-        return matters("A disk is full.".into());
+        return matters(t!("logs.a_disk_is_full").into());
     }
     if has(&[
         "temperature above threshold",
         "critical temperature",
         "thermal shutdown",
     ]) {
-        return matters("The processor got too hot and slowed down.".into());
+        return matters(t!("logs.the_processor_got_too_hot_and").into());
     }
     if who.starts_with("smartd") && has(&["failed", "failure", "prefail", "uncorrectable"]) {
-        return matters("A disk says about itself that it may fail soon.".into());
+        return matters(t!("logs.a_disk_says_about_itself_that").into());
     }
     if has(&["segfault at", "dumped core", "general protection fault"]) {
         let name = match between(&entry.says, "(", ")") {
@@ -177,16 +176,16 @@ fn meaning(entry: &Entry, commands: &[Record]) -> Option<(bool, String)> {
                 .says
                 .split('[')
                 .next()
-                .unwrap_or("A program")
+                .unwrap_or(t!("logs.a_program"))
                 .trim()
                 .to_string(),
         };
-        return matters(format!("{} crashed.", shorten(&name, 40)));
+        return matters(t!("logs.crashed", name = shorten(&name, 40)));
     }
     if who.starts_with("sshd")
         && has(&["failed password", "invalid user", "authentication failure"])
     {
-        return matters("Someone tried to sign in from another computer and didn't get in.".into());
+        return matters(t!("logs.someone_tried_to_sign_in_from").into());
     }
 
     if who == "sudo" || says.contains("(sudo:auth)") {
@@ -205,18 +204,16 @@ fn meaning(entry: &Entry, commands: &[Record]) -> Option<(bool, String)> {
                 false,
                 match command {
                     Some(command) => format!("\"{}\" {what}.", shorten(command, 60)),
-                    None => format!("A command with sudo {what}."),
+                    None => t!("logs.a_command_with_sudo", what = what),
                 },
             ));
         }
     }
     if has(&["gkr-pam: unable to locate daemon control file"]) {
-        return harmless("Your saved passwords weren't open yet at the moment you signed in. They open right after.");
+        return harmless(t!("logs.your_saved_passwords_werent_open_yet"));
     }
     if who == "systemd" && has(&["failed to start app-"]) && has(&["autostart", ".scope"]) {
-        return harmless(
-            "A small helper that starts when you sign in was done before it was written down.",
-        );
+        return harmless(t!("logs.a_small_helper_that_starts_when"));
     }
     if has(&[
         "acpi bios error",
@@ -224,12 +221,10 @@ fn meaning(entry: &Entry, commands: &[Record]) -> Option<(bool, String)> {
         "ae_not_found",
         "ae_already_exists",
     ]) {
-        return harmless("The maker of this computer left a small mistake in its startup code, and the system works around it.");
+        return harmless(t!("logs.the_maker_of_this_computer_left"));
     }
     if has(&["vmwgfx", "piix4_smbus", "vmw_"]) {
-        return harmless(
-            "A part that a virtual machine only pretends to have. That's normal there.",
-        );
+        return harmless(t!("logs.a_part_that_a_virtual_machine"));
     }
     if who.starts_with("bluetoothd")
         && has(&[
@@ -239,7 +234,7 @@ fn meaning(entry: &Entry, commands: &[Record]) -> Option<(bool, String)> {
             "default system config",
         ])
     {
-        return harmless("Bluetooth looked for a phone feature that this computer doesn't have.");
+        return harmless(t!("logs.bluetooth_looked_for_a_phone_feature"));
     }
     if has(&[
         "cpu bug present",
@@ -247,12 +242,10 @@ fn meaning(entry: &Entry, commands: &[Record]) -> Option<(bool, String)> {
         "sgx disabled by bios",
         "vulnerable to",
     ]) {
-        return harmless(
-            "A known weakness of this kind of processor, which updates guard against.",
-        );
+        return harmless(t!("logs.a_known_weakness_of_this_kind"));
     }
     if has(&["-critical **", "-warning **", "assertion '"]) {
-        return harmless("An app left a note for the people who make it.");
+        return harmless(t!("logs.an_app_left_a_note_for"));
     }
     if who == "systemd" && has(&["failed to start ", "failed with result"]) {
         let name = after(&entry.says, "Failed to start ")
@@ -262,7 +255,7 @@ fn meaning(entry: &Entry, commands: &[Record]) -> Option<(bool, String)> {
             .last()
             .unwrap_or(&name)
             .trim_end_matches('.');
-        return matters(format!("{} didn't start.", shorten(name, 60)));
+        return matters(t!("logs.didnt_start", name = shorten(name, 60)));
     }
     None
 }
@@ -332,17 +325,15 @@ pub(super) fn verdict(
     let serious = found.iter().filter(|f| f.matters).count();
     let not_known = unknown.len();
     let first = match (serious, not_known) {
-        (0, 0) => "Nothing is wrong here.".to_string(),
-        (0, 1) if found.is_empty() => {
-            "I don't know this line, so I can't say if it matters.".into()
-        }
-        (0, 1) => "Nothing I know here is a problem. One line I don't know.".into(),
+        (0, 0) => t!("logs.nothing_is_wrong_here").to_string(),
+        (0, 1) if found.is_empty() => t!("logs.i_dont_know_this_line_so").into(),
+        (0, 1) => t!("logs.nothing_i_know_here_is_a").into(),
         (0, n) if found.is_empty() => {
-            format!("I don't know any of these {n} lines, so I can't say if they matter.")
+            t!("logs.i_dont_know_any_of_these", n = n)
         }
-        (0, n) => format!("Nothing I know here is a problem. {n} lines I don't know."),
-        (1, _) => "One thing here matters.".into(),
-        (n, _) => format!("{n} things here matter."),
+        (0, n) => t!("logs.nothing_i_know_here_is_a_2", n = n),
+        (1, _) => t!("logs.one_thing_here_matters").into(),
+        (n, _) => t!("logs.things_here_matter", n = n),
     };
     // What matters comes first, and otherwise the order they happened in.
     found.sort_by_key(|f| !f.matters);
@@ -351,27 +342,27 @@ pub(super) fn verdict(
     let mut said_rest = false;
     for finding in &found {
         if rest && !finding.matters && !said_rest {
-            lines.push("The rest is harmless:".into());
+            lines.push(t!("logs.the_rest_is_harmless").into());
             said_rest = true;
         }
         let times = match finding.count {
             1 => String::new(),
             2 => "twice".into(),
-            n => format!("{n} times"),
+            n => t!("logs.times", n = n),
         };
         let last = finding.last.map(clock).unwrap_or_default();
         let when = match (times.is_empty(), last.is_empty()) {
             (true, true) => String::new(),
             (true, false) => format!(" ({last})"),
             (false, true) => format!(" ({times})"),
-            (false, false) => format!(" ({times}, last {last})"),
+            (false, false) => t!("logs.last", times = times, last = last),
         };
         lines.push(format!("- {}{when}", finding.says));
     }
     if serious > 0 && not_known > 0 {
         lines.push(match not_known {
-            1 => "One line I don't know.".to_string(),
-            n => format!("{n} lines I don't know."),
+            1 => t!("logs.one_line_i_dont_know").to_string(),
+            n => t!("logs.lines_i_dont_know", n = n),
         });
     }
     Verdict {

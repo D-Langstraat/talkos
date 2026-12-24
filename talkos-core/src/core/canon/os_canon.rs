@@ -2815,8 +2815,9 @@ mod tests {
             );
             for (file, text) in how.checks {
                 let code = std::fs::read_to_string(root.join(file)).unwrap_or_default();
+                // What is said is in the language file.
                 assert!(
-                    code.contains(text),
+                    code.contains(text) || crate::core::lang::ENGLISH.contains(text),
                     "{question}: {file} no longer has {text}"
                 );
             }

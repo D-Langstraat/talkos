@@ -2,6 +2,7 @@
 //! this program itself ended while it ran. Either way the chat says what
 //! really happened to it.
 
+use crate::t;
 use serde::{Deserialize, Serialize};
 
 use super::engine::Assistant;
@@ -48,7 +49,7 @@ impl Assistant {
                     false => far.when_stopped(command),
                 };
                 if result.skipped > 0 {
-                    says.push_str(" I didn't run what comes after it either.");
+                    says.push_str(t!("cut_off.i_didnt_run_what_comes_after"));
                 }
                 says
             });
@@ -66,9 +67,9 @@ impl Assistant {
         let Ok(note) = serde_json::from_str::<Note>(&text) else {
             return;
         };
-        let says = format!(
-            "I was restarted while this ran, so I can't tell how far it got: \"{}\".",
-            shorten(&note.command, 300)
+        let says = t!(
+            "cut_off.i_was_restarted_while_this_ran",
+            command = shorten(&note.command, 300)
         );
         self.remember("assistant", &says, true);
     }

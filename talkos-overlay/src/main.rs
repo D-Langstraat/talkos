@@ -13,6 +13,7 @@ mod words;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use talkos_core::t;
 
 use iced::futures::channel::mpsc;
 use iced::keyboard::{self, key};
@@ -376,7 +377,7 @@ impl App {
         let early = std::env::var(SAY_FIRST).ok().filter(|w| !w.is_empty());
         std::env::remove_var(SAY_FIRST);
         let app = Self {
-            greeting: "One moment…".to_string(),
+            greeting: t!("window.one_moment").to_string(),
             early,
             settings_first,
             typing: Some(typing),
@@ -485,7 +486,7 @@ impl App {
                 }
             }
             Message::Connected(Err(e)) => {
-                self.reply = Some(Reply::sorry(format!("I can't start: {e}")));
+                self.reply = Some(Reply::sorry(t!("window.i_cant_start", e = e)));
                 Task::none()
             }
             Message::Tick(now) => {
@@ -636,9 +637,9 @@ impl App {
                 // Comes back only when that didn't work.
                 open_again(words);
                 self.reply = Some(Reply::sorry(match said {
-                    true => "I was just updated. Close me, open me again and say that once more.",
+                    true => t!("window.i_was_just_updated_close_me"),
                     false => {
-                        "I was just updated. Close me, open me again and hand that over once more."
+                        t!("window.i_was_just_updated_close_me_2")
                     }
                 }));
                 Task::none()
@@ -930,7 +931,7 @@ impl App {
         in_background(move |send| {
             let menu = match client.0.lock() {
                 Ok(mut client) => client.menu().map_err(|e| e.to_string()),
-                Err(_) => Err("I lost my place. Close me and open me again.".to_string()),
+                Err(_) => Err(t!("window.i_lost_my_place_close_me").to_string()),
             };
             send(Message::SettingsAre(menu));
         })
@@ -955,7 +956,7 @@ impl App {
                     std::thread::sleep(Duration::from_millis(120));
                     Ok((Box::new(reply), status, client.menu()?))
                 }),
-                Err(_) => Err(std::io::Error::other("I lost my place.")),
+                Err(_) => Err(std::io::Error::other(t!("window.i_lost_my_place"))),
             };
             send(Message::Picked(done.map_err(|e| e.to_string())));
         })
@@ -971,13 +972,13 @@ impl App {
         };
         Some(match (thinks, self.status.cloud_voice) {
             (None, false) => return None,
-            (None, true) => "He speaks from the cloud. He thinks on this computer.",
-            (Some(true), true) => "He thinks and speaks in the cloud.",
-            (Some(true), false) => "He thinks in the cloud.",
+            (None, true) => t!("window.he_speaks_from_the_cloud_he"),
+            (Some(true), true) => t!("window.he_thinks_and_speaks_in_the"),
+            (Some(true), false) => t!("window.he_thinks_in_the_cloud"),
             (Some(false), true) => {
-                "He speaks from the cloud, and thinks there when he's stuck here."
+                t!("window.he_speaks_from_the_cloud_and")
             }
-            (Some(false), false) => "He thinks here first, and in the cloud when he's stuck.",
+            (Some(false), false) => t!("window.he_thinks_here_first_and_in"),
         })
     }
 
@@ -1352,11 +1353,9 @@ impl App {
                     let reply = Reply::sorry(format!("{PrivateOver}."));
                     Message::Answered(Ok((Box::new(reply), Status::default())))
                 }
-                Err(_) => Message::Answered(Err(
-                    "I lost the connection to the rest of me. Say it once more, or close me and \
-                     open me again."
-                        .to_string(),
-                )),
+                Err(_) => {
+                    Message::Answered(Err(t!("window.i_lost_the_connection_to_the").to_string()))
+                }
             });
         });
         Task::batch([ask, self.show_newest()])
@@ -1405,17 +1404,19 @@ impl App {
         let strip = row![hold(), self.time(), hold()]
             .height(28)
             .align_y(iced::Center);
-        let mut usual = look::word("Say what you want");
+        let mut usual = look::word(t!("window.say_what_you_want"));
         if self.status.private {
             // That part is a promise, so it stays.
             let ends = usual.is_empty() || usual.ends_with(['.', '!', '?']);
             usual += if ends { "" } else { "." };
-            usual = format!("{usual} Nothing is written down.").trim().into();
+            usual = t!("window.nothing_is_written_down", usual = usual)
+                .trim()
+                .into();
         }
         let asks = self.question.as_ref().map(|(question, _)| match question {
             q if q.hidden => q.text.trim_end_matches(':'),
-            q if !q.choices.is_empty() => "Yes or no?",
-            _ => "Type your answer",
+            q if !q.choices.is_empty() => t!("window.yes_or_no"),
+            _ => t!("window.type_your_answer"),
         });
         let asks = asks.or(self.after_a_secret.then_some("")).or(self.hidden());
         let secure = match &self.question {
@@ -1518,14 +1519,14 @@ impl App {
             items = items.push(menu_item("Copy", Message::CopySelected));
         } else if let Some(piece) = under.filter(|piece| self.text_of(*piece).is_some()) {
             let what = match piece.1 {
-                ASKED => "Copy what I said",
-                ANSWER => "Copy this answer",
-                _ => "Copy this",
+                ASKED => t!("window.copy_what_i_said"),
+                ANSWER => t!("window.copy_this_answer"),
+                _ => t!("window.copy_this"),
             };
             items = items.push(menu_item(what, Message::Copy(piece)));
         }
         items = items
-            .push(menu_item("Select all", Message::SelectAll))
+            .push(menu_item(t!("window.select_all"), Message::SelectAll))
             .push(menu_item("Paste", Message::Paste));
         let menu = container(items).padding(4).style(|_| container::Style {
             background: Some(Background::Color(look::inset())),
@@ -1619,8 +1620,8 @@ impl App {
             .into()
         });
         let hint = match self.picked {
-            Some(_) => "Enter opens it. Down and up choose.",
-            None => "Enter says it as it is. Down chooses one of these.",
+            Some(_) => t!("window.enter_opens_it_down_and_up"),
+            None => t!("window.enter_says_it_as_it_is"),
         };
         column![
             column(rows)
@@ -1707,9 +1708,9 @@ impl App {
         });
         let news = self.news.then(|| {
             let where_to = if at_bottom {
-                "New answer below"
+                t!("window.new_answer_below")
             } else {
-                "New answer above"
+                t!("window.new_answer_above")
             };
             button(text(where_to).size(13))
                 .padding(Padding::from([5, 14]))
@@ -1743,17 +1744,15 @@ impl App {
                 .filter(|job| job.share.is_some() && !job.output.contains(&job.text))
                 .map(|job| job.text.as_str());
             let line: Element<'_, Message> = match counted.or(self.doing.as_deref()) {
-                Some(doing) => text(format!("{doing}… Esc stops it."))
+                Some(doing) => text(t!("window.esc_stops_it", doing = doing))
                     .size(17)
                     .color(look::faint())
                     .into(),
                 // Another window asked for it, and this one opened later.
-                None if self.client.is_none() => {
-                    text("Still busy with what you asked for… Esc stops it.")
-                        .size(17)
-                        .color(look::faint())
-                        .into()
-                }
+                None if self.client.is_none() => text(t!("window.still_busy_with_what_you_asked"))
+                    .size(17)
+                    .color(look::faint())
+                    .into(),
                 None if self.streaming.is_empty() => text("…").size(17).color(look::faint()).into(),
                 None => self
                     .piece(&self.streaming, (place, ANSWER))
@@ -1874,15 +1873,11 @@ impl App {
         question: &'a Question,
     ) -> Column<'a, Message> {
         let says = if question.password {
-            "Type your password in the line and press Enter. It's only used for this, and I don't keep it."
-                .to_string()
+            t!("window.type_your_password_in_the_line").to_string()
         } else if question.hidden {
-            format!(
-                "I'm waiting for you: \"{}\" Type it in the line and press Enter. I don't keep it.",
-                question.text
-            )
+            t!("window.im_waiting_for_you_type_it", text = question.text)
         } else {
-            format!("I'm waiting for your answer: {}", question.text)
+            t!("window.im_waiting_for_your_answer", text = question.text)
         };
         let mut buttons = row![].spacing(8);
         for (i, (label, types)) in question.choices.iter().enumerate() {
@@ -1895,7 +1890,7 @@ impl App {
         }
         let stop = Message::Key(keyboard::Key::Named(key::Named::Escape));
         buttons = buttons.push(
-            button(text("Stop it (Esc)").size(14))
+            button(text(t!("window.stop_it_esc")).size(14))
                 .padding(Padding::from([7, 14]))
                 .on_press(stop)
                 .style(|_, status| choice_style(false, status)),
@@ -2174,7 +2169,7 @@ fn edges(side: Option<&str>) -> Element<'static, Message> {
 /// Who answered, how fast, and from what.
 fn source(reply: &Reply) -> String {
     let took = match reply.took_ms {
-        ms if ms < 1000 => format!("{ms} ms"),
+        ms if ms < 1000 => t!("window.ms", ms = ms),
         ms => format!("{:.1} s", ms as f64 / 1000.0),
     };
     let line = format!("{} · {took}", reply.source.label());
@@ -2354,7 +2349,7 @@ fn ask_for_the_side() -> Task<Message> {
 }
 
 fn point_out() {
-    let words = "Something asks you a question. Press the Windows key to answer it.";
+    let words = t!("window.something_asks_you_a_question_press");
     let _ = std::process::Command::new("sh")
         .args(["-c", &notification(words, false)])
         .output();

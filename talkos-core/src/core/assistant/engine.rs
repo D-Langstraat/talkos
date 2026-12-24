@@ -8,6 +8,7 @@
 //! Nothing that changes the computer happens on a model's word. Commands are
 //! rated by their text, and whatever could lose work waits for a clear yes.
 
+use crate::t;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -540,7 +541,7 @@ impl Assistant {
                 if let Some(rest) = said("user: ") {
                     format!("{you}: {rest}")
                 } else if let Some(rest) = said("assistant: ") {
-                    format!("Paco: {rest}")
+                    t!("engine.paco", rest = rest)
                 } else {
                     line.to_string()
                 }
@@ -582,14 +583,10 @@ impl Assistant {
     pub fn greeting(&self) -> String {
         if self.is_new_here() {
             let key = spoken_key(&self.settings.desktop.hotkey);
-            return format!(
-                "I'm Paco. Say what you want in plain words, and I'll do it. The Windows key opens \
-                 me any time, and so does {key}. The time on top opens all settings. What should I \
-                 call you?"
-            );
+            return t!("engine.im_paco_say_what_you_want", key = key);
         }
         let name = self.learned.name();
-        let hey = name.map_or(String::new(), |name| format!("Hey {name}. "));
+        let hey = name.map_or(String::new(), |name| t!("engine.hey", name = name));
         // Once is enough: it may be how someone wants it.
         let add_ons = Topic::all(speaking_up::Kind::AddOns);
         if self.add_ons_are_off()
@@ -600,10 +597,7 @@ impl Assistant {
             self.parts
                 .journal
                 .note("The desktop switched all add-ons off, the TalkOS one too");
-            return format!(
-                "{hey}The desktop crashed and switched all add-ons off, so the Windows key doesn't \
-                 open me. Say \"fix the windows key\" and it does again."
-            );
+            return t!("engine.the_desktop_crashed_and_switched_all", hey = hey);
         }
         // Until there is an answer, once after each start.
         let asked = self.asked_for_the_terminal.get();
@@ -624,13 +618,13 @@ impl Assistant {
         }
         let temper = self.parts.memory.load_character_settings();
         if temper.is_ok_and(|temper| temper::is_plain(&temper)) {
-            return format!("{hey}What do you need?");
+            return t!("engine.what_do_you_need", hey = hey);
         }
         self.characters
             .get("paco")
             .and_then(|paco| paco.boot_greeting(name))
             .map(|line| voice::without_clock(&line, name))
-            .unwrap_or_else(|| format!("{hey}What do you need?"))
+            .unwrap_or_else(|| t!("engine.what_do_you_need", hey = hey))
     }
 
     /// Nobody has said anything here yet.
@@ -740,9 +734,9 @@ impl Assistant {
     pub fn suggestions(&self) -> Vec<String> {
         if self.asked_for_the_terminal.get() == Some(true) && !self.is_new_here() {
             return [
-                "You can always see my terminal",
-                "See my terminal just this time",
-                "Never look at my terminal",
+                t!("engine.you_can_always_see_my_terminal"),
+                t!("engine.see_my_terminal_just_this_time"),
+                t!("engine.never_look_at_my_terminal"),
             ]
             .map(str::to_string)
             .to_vec();
@@ -753,20 +747,20 @@ impl Assistant {
             .last()
             .is_some_and(|record| record.failed());
         let first = if failed {
-            "what went wrong?"
+            t!("engine.what_went_wrong")
         } else if self.add_ons_are_off() {
             "fix the windows key"
         } else if self.is_new_here() {
             "open files"
         } else {
-            "what's taking up space?"
+            t!("engine.whats_taking_up_space")
         };
         let third = if self.learned.is_empty() {
-            "what do you store?"
+            t!("engine.what_do_you_store")
         } else {
-            "what do you know about me?"
+            t!("engine.what_do_you_know_about_me")
         };
-        [first, "what can you do?", third]
+        [first, t!("engine.what_can_you_do"), third]
             .map(str::to_string)
             .to_vec()
     }
@@ -874,7 +868,7 @@ impl Assistant {
             session.pending = None;
             reply = Reply {
                 details: reply.details,
-                ..Reply::say(self.cut_off.take().unwrap_or("Stopped.".into()))
+                ..Reply::say(self.cut_off.take().unwrap_or(t!("engine.stopped").into()))
             };
         }
         if reply.took_ms == 0 {
@@ -962,9 +956,10 @@ impl Assistant {
     /// what the user lets it have.
     fn speak(&mut self, reply: &mut Reply) {
         if let Some(trouble) = self.speaker.trouble() {
-            reply.text = format!(
-                "{}\n\nMy cloud voice didn't work: {trouble}. I used the one here.",
-                reply.text
+            reply.text = t!(
+                "engine.my_cloud_voice_didnt_work_i",
+                text = reply.text,
+                trouble = trouble
             );
         }
         if std::mem::take(&mut self.spoke_already) || !self.settings.voice.speak {
@@ -1077,7 +1072,7 @@ impl Assistant {
                 return talk;
             }
         }
-        progress(Progress::Doing("Looking further".into()));
+        progress(Progress::Doing(t!("engine.looking_further").into()));
         let further = self.work_on(session, Job::after_a_miss(text, &reply.text), progress);
         // Its own miss says it better than a job that got nowhere.
         if further.ok || further.asks {
@@ -1153,10 +1148,7 @@ impl Assistant {
                             self.log("WARN", &format!("setting not kept: {e}"));
                         }
                         let mut reply = self.delete_chats(&doomed, false);
-                        reply.text.push_str(
-                            " From now on one chat goes without a question, with a few seconds \
-                             to undo. \"Ask before deleting chats\" brings the question back.",
-                        );
+                        reply.text.push_str(t!("engine.from_now_on_one_chat_goes"));
                         return reply;
                     }
                 }
@@ -1243,7 +1235,7 @@ impl Assistant {
                         }
                     }
                     if confirmation(text) == Some(Confirmation::No) {
-                        return Reply::say("Okay. Nothing is deleted.");
+                        return Reply::say(t!("engine.okay_nothing_is_deleted"));
                     }
                 }
                 Some(answer) => return self.settle(session, pending, answer, progress),
@@ -1264,7 +1256,7 @@ impl Assistant {
             match confirmation(text) {
                 Some(Confirmation::No) => {
                     let about = self.about_what_was_done(session, text, progress);
-                    return about.unwrap_or_else(|| Reply::say("Okay."));
+                    return about.unwrap_or_else(|| Reply::say(t!("engine.okay")));
                 }
                 // One button is an offer, and this takes it.
                 Some(_) if session.choices.len() == 1 => {
@@ -1278,7 +1270,7 @@ impl Assistant {
         if is_a_hello(text) {
             let reply = Reply::say(self.greeting());
             return match self.asked_for_the_terminal.get() {
-                Some(true) => self.ask_for_the_terminal(session, Reply::say("Hey.")),
+                Some(true) => self.ask_for_the_terminal(session, Reply::say(t!("engine.hey_2"))),
                 _ => reply,
             };
         }
@@ -1353,9 +1345,9 @@ impl Assistant {
                 return self.ask_for_the_terminal(session, reply);
             }
             return reply
-                .choice("What can you do?", "what can you do?")
-                .choice("What do you keep?", "what do you store?")
-                .choice("That's not my name", "forget my name");
+                .choice(t!("engine.what_can_you_do_2"), "what can you do?")
+                .choice(t!("engine.what_do_you_keep"), "what do you store?")
+                .choice(t!("engine.thats_not_my_name"), "forget my name");
         }
         if let Some(picked) = pick(text, &session.choices) {
             session.choices.clear();
@@ -1404,9 +1396,13 @@ impl Assistant {
                 .into_iter()
                 .find(|app| app.name.to_lowercase() == text.trim().to_lowercase());
             if let Some(app) = same {
-                return Reply::ask_back(format!("The {folder} folder, or the app {}?", app.name))
-                    .choice("The folder", format!("open my {folder} folder"))
-                    .choice("The app", format!("open {}", app.name));
+                return Reply::ask_back(t!(
+                    "engine.the_folder_or_the_app",
+                    folder = folder,
+                    name = app.name
+                ))
+                .choice(t!("engine.the_folder"), format!("open my {folder} folder"))
+                .choice(t!("engine.the_app"), format!("open {}", app.name));
             }
             if let Some(reply) = self.open_named_folder(folder) {
                 return reply;
@@ -1422,10 +1418,7 @@ impl Assistant {
             self.data_subject = Some(asked.0);
             let answer = self.about_their_data(asked);
             return Reply::say(match self.is_private() {
-                true => format!(
-                    "Nothing from this private chat is kept, and it doesn't leave this computer. \
-                     This is about everything else: {answer}"
-                ),
+                true => t!("engine.nothing_from_this_private_chat_is", answer = answer),
                 false => answer,
             })
             .for_anyone();
@@ -1553,10 +1546,8 @@ impl Assistant {
                     return reply;
                 }
                 self.hunch = intent.in_words();
-                return self.offer_the_hunch(
-                    text,
-                    Reply::missed("I'm not sure what you meant. Can you say it in other words?"),
-                );
+                return self
+                    .offer_the_hunch(text, Reply::missed(t!("engine.im_not_sure_what_you_meant")));
             }
             if !misheard {
                 return self.act(session, intent, progress);
@@ -1570,7 +1561,7 @@ impl Assistant {
         // The same request in a politer or more careful wrapping.
         if let Some((bare, only_asks)) = unwrapped(text).filter(|(bare, _)| is_built_in(bare)) {
             if only_asks {
-                return Reply::say("Yes, I can.").choice("Do it", bare);
+                return Reply::say(t!("engine.yes_i_can")).choice(t!("engine.do_it"), bare);
             }
             return self.first_answer(session, &bare, progress);
         }
@@ -1626,7 +1617,7 @@ impl Assistant {
             return self.work_on(session, Job::question(text), progress);
         }
         if asks_how(text) {
-            progress(Progress::Doing("Looking up how".into()));
+            progress(Progress::Doing(t!("engine.looking_up_how").into()));
             if let Some(reply) = self.show_how(session, text) {
                 return reply;
             }
@@ -1732,7 +1723,7 @@ impl Assistant {
                     "setsid -f sh -c 'sleep 1; systemctl --user restart talkosd.service' \
                      >/dev/null 2>&1",
                 );
-                Reply::say("Back in a second.")
+                Reply::say(t!("engine.back_in_a_second"))
             }
             Intent::Fact(fact) => self.fact(session, &fact),
             Intent::Installed => when_installed(),
@@ -1756,23 +1747,22 @@ impl Assistant {
             Intent::ShowStores => {
                 let strays = stores::strays();
                 let mut lines = stores::list();
-                lines.extend(strays.iter().map(|s| format!("{s}: not mine")));
-                Reply::say(format!(
-                    "This is all I keep, in {}. It's yours.",
-                    paths::friendly(&paths::data_dir())
+                lines.extend(strays.iter().map(|s| t!("engine.not_mine", s = s)));
+                Reply::say(t!(
+                    "engine.this_is_all_i_keep_in",
+                    data_dir = paths::friendly(&paths::data_dir())
                 ))
                 .details(lines.join("\n"))
-                .choice("What you know about me", "what do you know about me")
-                .choice("Nuke it", "nuke everything")
+                .choice(
+                    t!("engine.what_you_know_about_me"),
+                    "what do you know about me",
+                )
+                .choice(t!("engine.nuke_it"), "nuke everything")
             }
             Intent::Nuke => {
                 session.pending = Some(Pending::Nuke);
-                Reply::ask(
-                    "That deletes our chats, what I know about you, the logs, the search index \
-                     and my changes to myself. Your own files stay. It can't be undone. Shall I?",
-                    "yes",
-                )
-                .details(stores::list().join("\n"))
+                Reply::ask(t!("engine.that_deletes_our_chats_what_i"), "yes")
+                    .details(stores::list().join("\n"))
             }
             Intent::WhatYouKnow => self.what_you_know(),
             Intent::Forget(words) => self.forget(session, &words),
@@ -1858,7 +1848,12 @@ impl Assistant {
             }
             // Without the list, the number will do.
             if let Pending::GetEpisodes(groups, play) = pending {
-                return self.which_number(session, &groups, *play, "Okay, nothing was sent.");
+                return self.which_number(
+                    session,
+                    &groups,
+                    *play,
+                    t!("engine.okay_nothing_was_sent"),
+                );
             }
             return Reply::say(voice::left_alone());
         }
@@ -1866,7 +1861,7 @@ impl Assistant {
             Pending::SeeTerminal => self.see_the_terminal(See::Always),
             Pending::Commands(keep) => self.keep_commands(keep),
             Pending::Key(what_for) => match answer {
-                Confirmation::No => Reply::say("Okay, then I stay with what's here."),
+                Confirmation::No => Reply::say(t!("engine.okay_then_i_stay_with_whats")),
                 _ => cloud_voice::ask_for_key(session, what_for),
             },
             Pending::Plan(plan) => {
@@ -1885,7 +1880,7 @@ impl Assistant {
             }
             Pending::WhichNumber(group, play) => {
                 session.pending = Some(Pending::WhichNumber(group, play));
-                Reply::ask_back("Which number is it?")
+                Reply::ask_back(t!("engine.which_number_is_it"))
             }
             Pending::PlayAfter(plan, play) => {
                 let reply = self.run_plan(session, &plan, progress);
@@ -1899,11 +1894,11 @@ impl Assistant {
                 if !reply.ok {
                     return reply;
                 }
-                progress(Progress::Doing("Waiting for it to be ready".into()));
+                progress(Progress::Doing(
+                    t!("engine.waiting_for_it_to_be_ready").into(),
+                ));
                 if !super::get_model::comes_back(&self.parts.models_from) {
-                    return Reply::sorry(
-                        "It started, but it doesn't answer yet. Ask me again in a moment.",
-                    );
+                    return Reply::sorry(t!("engine.it_started_but_it_doesnt_answer"));
                 }
                 self.answer(session, &asked, progress)
             }
@@ -1914,7 +1909,7 @@ impl Assistant {
             Pending::GetModel(needs) => self.start_download(needs),
             Pending::Power(action) => self.do_power(action),
             Pending::Send { question, private } => {
-                progress(Progress::Doing("Asking the cloud".into()));
+                progress(Progress::Doing(t!("engine.asking_the_cloud").into()));
                 self.finish_answer(session, question, true, private, progress)
             }
             Pending::SelfChange(proposal) => self.apply_self_change(proposal, progress),
@@ -1922,7 +1917,7 @@ impl Assistant {
             Pending::PutBack => self.do_put_back(1, None),
             Pending::Blank(start) => {
                 session.pending = Some(Pending::Blank(start));
-                Reply::ask_back("Which one? Say its name.")
+                Reply::ask_back(t!("engine.which_one_say_its_name"))
             }
             Pending::PaperIn(wanted, folder) => {
                 let name = wanted.name.clone().unwrap_or_default();
@@ -1930,7 +1925,7 @@ impl Assistant {
             }
             Pending::Town(ask) => {
                 session.pending = Some(Pending::Town(ask));
-                Reply::ask_back("Which town?")
+                Reply::ask_back(t!("engine.which_town"))
             }
             // A yes is no name, no place and no time.
             Pending::When(draft) => self.schedule(session, draft),
@@ -1942,7 +1937,7 @@ impl Assistant {
             }
             Pending::Setup(name) => {
                 session.pending = Some(Pending::Setup(name));
-                Reply::ask_back("Which ones? Name them with commas in between.")
+                Reply::ask_back(t!("engine.which_ones_name_them_with_commas"))
             }
             Pending::ForgetEverything => self.forget_matching(""),
             Pending::DeleteChats(doomed) => self.delete_chats(&doomed, false),
@@ -1960,7 +1955,7 @@ impl Assistant {
             Pending::Write(later) => self.write_after_all(session, later),
             Pending::Meant(before) => {
                 session.pending = Some(Pending::Meant(before));
-                Reply::ask_back("Which one? Say it in other words.")
+                Reply::ask_back(t!("engine.which_one_say_it_in_other"))
             }
             Pending::Job(job) => {
                 let waiting = job.waiting().cloned();
@@ -1986,16 +1981,19 @@ impl Assistant {
             }
             return self.propose_command(session, script, progress);
         };
-        let nothing_ran = Reply::sorry(format!("{} Nothing has run.", wrong.meaning));
+        let nothing_ran = Reply::sorry(t!("engine.nothing_has_run", meaning = wrong.meaning));
         let Some(repaired) = wrong.repaired else {
             return nothing_ran;
         };
-        let mut plan = Plan::new("Run it like this", vec![repaired.clone()]);
+        let mut plan = Plan::new(t!("engine.run_it_like_this"), vec![repaired.clone()]);
         plan.typed = true;
         if plan.assess().is_forbidden() {
             return nothing_ran;
         }
-        let reply = ask_permission(format!("{} Did you mean this?", wrong.meaning), &plan);
+        let reply = ask_permission(
+            t!("engine.did_you_mean_this", meaning = wrong.meaning),
+            &plan,
+        );
         session.pending = Some(Pending::Plan(plan));
         Reply {
             ok: false,
@@ -2017,13 +2015,13 @@ impl Assistant {
         }
         let live = session.as_typed.take().is_some_and(|c| c == command);
         if let Some(once) = needs.once.filter(|_| !live) {
-            let mut plan = Plan::new("Look at what runs", vec![once]);
+            let mut plan = Plan::new(t!("engine.look_at_what_runs"), vec![once]);
             plan.instead_of = Some(command.to_string());
             let mut reply = self.run_plan(session, &plan, progress);
             if reply.ok {
                 session.as_typed = Some(command.to_string());
-                reply.text = "This is how it is right now.".into();
-                return Some(reply.choice("Watch it live", format!("$ {command}")));
+                reply.text = t!("engine.this_is_how_it_is_right").into();
+                return Some(reply.choice(t!("engine.watch_it_live"), format!("$ {command}")));
             }
         }
         let folder = self.cwd(session);
@@ -2062,7 +2060,7 @@ impl Assistant {
         if !runs {
             return None;
         }
-        let mut plan = Plan::new("Run this command", vec![command.clone()]);
+        let mut plan = Plan::new(t!("engine.run_this_command"), vec![command.clone()]);
         plan.typed = true;
         plan.instead_of = Some(typed.to_string());
         let (mut plan, _) = self.fit(session, plan).ok()?;
@@ -2091,9 +2089,9 @@ impl Assistant {
             return self.bash(session, script, progress);
         }
         let evidence = vec![Evidence::new("the script that was pasted", script)];
-        let question = format!("{ask} (This is about the script. Don't run it.)");
+        let question = t!("engine.this_is_about_the_script_dont", ask = ask);
         self.explain_evidence(session, &question, evidence, progress)
-            .choice("Run it", format!("$ {script}"))
+            .choice(t!("engine.run_it"), format!("$ {script}"))
     }
 
     /// A command the user typed. A mistake they may not see is said first.
@@ -2106,7 +2104,7 @@ impl Assistant {
         if let Some(reply) = self.look_before_a_change(session, command) {
             return reply;
         }
-        let mut plan = Plan::new("Run this command", vec![command.to_string()]);
+        let mut plan = Plan::new(t!("engine.run_this_command"), vec![command.to_string()]);
         plan.typed = true;
         // Said a second time, or picked: as it was typed.
         let again = session.as_typed.take().is_some_and(|c| c == command);
@@ -2114,13 +2112,13 @@ impl Assistant {
             session.as_typed = Some(command.to_string());
             return Reply {
                 asks: true,
-                ..Reply::say(format!("{why} Which one do you want?"))
+                ..Reply::say(t!("engine.which_one_do_you_want", why = why))
             }
             .choice(&better, format!("$ {better}"))
-            .choice("As I typed it", format!("$ {command}"));
+            .choice(t!("engine.as_i_typed_it"), format!("$ {command}"));
         }
         if let Some(mistake) = known_mistake(command) {
-            plan.summary = format!("{mistake} Run it anyway");
+            plan.summary = t!("engine.run_it_anyway", mistake = mistake);
             plan.show_first = true;
         }
         self.propose(session, plan, progress)
@@ -2140,9 +2138,9 @@ impl Assistant {
         };
         let rating = plan.assess();
         if rating.is_forbidden() {
-            return Reply::sorry(format!(
-                "I won't run that one: {}.",
-                rating
+            return Reply::sorry(t!(
+                "engine.i_wont_run_that_one",
+                r = rating
                     .reasons
                     .first()
                     .map_or("it could wreck the system", |r| r)
@@ -2192,16 +2190,16 @@ impl Assistant {
         let mut text = notes;
         text.push_str(&format!("{}?", plan.summary.trim_end_matches('.')));
         if rating.sudo {
-            text.push_str(" It needs your password.");
+            text.push_str(t!("engine.it_needs_your_password"));
         }
         // Not when the question itself says what goes.
         if rating.is_destructive() && !plan.summary.to_lowercase().contains("remove ") {
             let why = rating.reasons.first().map_or("it deletes things", |r| r);
-            text.push_str(&format!(" Careful: {why}."));
+            text.push_str(&t!("engine.careful", why = why));
         }
         if plan.typed && rating.risk >= Risk::Modify {
             if let Some(what) = removing::in_full(&plan.commands, &self.cwd(session)) {
-                text.push_str(&format!(" This is about {what}."));
+                text.push_str(&t!("engine.this_is_about", what = what));
             }
         }
         if plan.undo.is_none() {
@@ -2257,12 +2255,12 @@ impl Assistant {
             return String::new();
         }
         let Some(allowed) = always::meaning(&plan.commands, plan.author()) else {
-            return " I'll keep asking for this one, because it can't be undone.".into();
+            return t!("engine.ill_keep_asking_for_this_one").into();
         };
         let what = in_words(&allowed);
         match self.parts.always.add(allowed) {
-            Ok(()) => format!(" I won't ask again for {what}. \"Ask me again\" takes that back."),
-            Err(e) => format!(" I couldn't write down not to ask: {e}."),
+            Ok(()) => t!("engine.i_wont_ask_again_for_ask", what = what),
+            Err(e) => t!("engine.i_couldnt_write_down_not_to", e = e),
         }
     }
 
@@ -2279,23 +2277,23 @@ impl Assistant {
         .collect();
         lines.extend(self.parts.always.all().iter().map(|a| a.in_words()));
         if lines.is_empty() {
-            return Reply::say("There's nothing you told me to stop asking about.");
+            return Reply::say(t!("engine.theres_nothing_you_told_me_to"));
         }
-        Reply::say("These I run without asking, because you said so.")
+        Reply::say(t!("engine.these_i_run_without_asking_because"))
             .details(lines.join("\n"))
-            .choice("Ask me again", "ask me again")
+            .choice(t!("engine.ask_me_again"), "ask me again")
     }
 
     pub(super) fn ask_again(&mut self) -> Reply {
         let mut settings = self.settings.clone();
         settings.commands.approved = Approved::default();
         if let Err(e) = settings.save() {
-            return Reply::sorry(format!("I couldn't change that: {e}."));
+            return Reply::sorry(t!("engine.i_couldnt_change_that", e = e));
         }
         self.settings = settings;
         match self.parts.always.clear() {
-            Ok(()) => Reply::say("Good. I'll ask again, for all of it."),
-            Err(e) => Reply::sorry(format!("I couldn't change that: {e}.")),
+            Ok(()) => Reply::say(t!("engine.good_ill_ask_again_for_all")),
+            Err(e) => Reply::sorry(t!("engine.i_couldnt_change_that", e = e)),
         }
     }
 
@@ -2337,9 +2335,7 @@ impl Assistant {
         if let (Some(undo), false) = (&plan.undo, result.success()) {
             let about = mid_sentence(&plan.summary);
             self.remember_change("", about, Vec::new(), undo.commands.clone());
-            reply
-                .text
-                .push_str(" If part of it went through, undo that puts it back.");
+            reply.text.push_str(t!("engine.if_part_of_it_went_through"));
         }
         if let Some(after) = after.filter(|a| !a.lost && !a.back.is_empty()) {
             let about = format!("\"{}\"", shorten(&plan.commands.join(" && "), 60));
@@ -2359,15 +2355,15 @@ impl Assistant {
             }
             if let [command] = plan.commands.as_slice() {
                 if let Some(name) = one_word_after(command, "sudo apt-get install -y ") {
-                    let mut reply = Reply::say(format!("{name} is installed."));
+                    let mut reply = Reply::say(t!("engine.is_installed", name = name));
                     if matches!(apps::find(&(self.parts.apps)(), name), Found::One(_)) {
-                        reply = reply.choice("Open it", format!("open {name}"));
+                        reply = reply.choice(t!("engine.open_it"), format!("open {name}"));
                     }
-                    return reply.choice("Uninstall it", format!("uninstall {name}"));
+                    return reply.choice(t!("engine.uninstall_it"), format!("uninstall {name}"));
                 }
                 if let Some(name) = one_word_after(command, "sudo apt-get remove -y ") {
-                    return Reply::say(format!("{name} is off this computer."))
-                        .choice("Install it again", format!("install {name}"));
+                    return Reply::say(t!("engine.is_off_this_computer", name = name))
+                        .choice(t!("engine.install_it_again"), format!("install {name}"));
                 }
             }
             if let Some(says) = result
@@ -2382,9 +2378,9 @@ impl Assistant {
             let text = match (changed, output.is_empty()) {
                 (true, _) => voice::done(),
                 (false, true) if self.moved_to(session, plan) => {
-                    return Reply::say(format!(
-                        "You're in {} now.",
-                        paths::friendly(&self.cwd(session))
+                    return Reply::say(t!(
+                        "engine.youre_in_now",
+                        session = paths::friendly(&self.cwd(session))
                     ))
                 }
                 (false, true) => voice::nothing_to_say(),
@@ -2393,7 +2389,7 @@ impl Assistant {
             return Reply::say(text).details(output);
         }
         let Some((command, outcome)) = result.failure() else {
-            return Reply::sorry("It didn't finish.");
+            return Reply::sorry(t!("engine.it_didnt_finish"));
         };
         if let Some(says) = self.cut_off.clone() {
             return Reply::sorry(says).details(output);
@@ -2411,7 +2407,7 @@ impl Assistant {
             _ if whole_screen::wanted_one(&format!("{}{}", outcome.stdout, outcome.stderr)) => {
                 session.as_typed = Some(command.clone());
                 let folder = self.cwd(session);
-                return self.launch_in_a_terminal("That program", command, &folder);
+                return self.launch_in_a_terminal(t!("engine.that_program"), command, &folder);
             }
             _ if plan.typed => match self.find_it_and_go_on(session, &record) {
                 Some(reply) => return reply,
@@ -2421,7 +2417,7 @@ impl Assistant {
                         None => self.offer_fix(session, found),
                     },
                     None => Reply::sorry(diagnose::plain_facts_of(&record, part))
-                        .choice("Explain it", "what went wrong"),
+                        .choice(t!("engine.explain_it"), "what went wrong"),
                 },
             },
             Some(found) => match self.put_right(session, command, &found) {
@@ -2429,13 +2425,13 @@ impl Assistant {
                 None => self.offer_fix(session, found),
             },
             None => Reply::sorry(diagnose::plain_facts_of(&record, part))
-                .choice("Explain it", "what went wrong"),
+                .choice(t!("engine.explain_it"), "what went wrong"),
         };
         reply.text.push_str(&around);
         if result.skipped > 0 {
             reply
                 .text
-                .push_str(" I stopped there and didn't run the rest.");
+                .push_str(t!("engine.i_stopped_there_and_didnt_run"));
         }
         let errors = without_noise(outcome.stderr.trim());
         let errors = last_lines(errors.trim(), SHOWN_LINES);
@@ -2446,8 +2442,8 @@ impl Assistant {
     pub(super) fn after_updates(&mut self, mut reply: Reply) -> Reply {
         let note = self.run_quietly("stat -c %n /var/run/reboot-required");
         if note.success() && !note.stdout.trim().is_empty() {
-            reply.text.push_str(" Part of it waits for a restart.");
-            reply = reply.choice("Restart now", "restart the computer");
+            reply.text.push_str(t!("engine.part_of_it_waits_for_a"));
+            reply = reply.choice(t!("engine.restart_now"), "restart the computer");
         }
         reply
     }
@@ -2473,9 +2469,7 @@ impl Assistant {
         };
         let record = Record::new(line.trim(), &self.cwd(session), &outcome);
         let found = self.diagnose(&record).unwrap_or_else(|| {
-            Diagnosis::unfixed(format!(
-                "There's no program called {name} on this computer."
-            ))
+            Diagnosis::unfixed(t!("engine.theres_no_program_called_on_this", name = name))
         });
         if let Some(reply) = self.put_right(session, line, &found) {
             return reply;
@@ -2494,23 +2488,31 @@ impl Assistant {
                     // The remedy wouldn't work here either.
                     Err((_, problem)) => {
                         return Reply::sorry(format!("{} {}", found.meaning, problem.meaning))
-                            .choice("Explain more", "explain that")
+                            .choice(t!("engine.explain_more"), "explain that")
                     }
                 };
                 let shown = plan.commands.join(" && ");
                 let about = (plan.assess().risk >= Risk::Modify)
                     .then(|| removing::in_full(&plan.commands, &self.cwd(session)))
                     .flatten()
-                    .map_or(String::new(), |what| format!(" This is about {what}."));
-                let text = format!("{} {notes}Want me to run {shown}?{about}", found.meaning);
+                    .map_or(String::new(), |what| {
+                        t!("engine.this_is_about", what = what)
+                    });
+                let text = t!(
+                    "engine.want_me_to_run",
+                    meaning = found.meaning,
+                    notes = notes,
+                    shown = shown,
+                    about = about
+                );
                 session.pending = Some(Pending::Plan(plan.clone()));
                 Reply {
                     ok: false,
                     ..ask_permission(text, &plan)
                 }
-                .choice("Explain more", "explain that")
+                .choice(t!("engine.explain_more"), "explain that")
             }
-            _ => Reply::sorry(found.meaning).choice("Explain more", "explain that"),
+            _ => Reply::sorry(found.meaning).choice(t!("engine.explain_more"), "explain that"),
         }
     }
 
@@ -2543,7 +2545,9 @@ impl Assistant {
         in_depth: bool,
         progress: OnProgress,
     ) -> Reply {
-        progress(Progress::Doing("Looking at what happened".into()));
+        progress(Progress::Doing(
+            t!("engine.looking_at_what_happened").into(),
+        ));
         let Some(record) = self.last_failure() else {
             let reply = Reply::say(voice::nothing_failed());
             if let Some(reply) = self.why_about_something_else(None) {
@@ -2584,7 +2588,7 @@ impl Assistant {
                     .evidence(origins);
             }
         }
-        let ask = "This command failed. Say what went wrong and what to do about it.";
+        let ask = t!("engine.this_command_failed_say_what_went");
         let question = explain::question(ask, &evidence, &self.persona());
         match self.brain.ask_once(&question, false, &mut |t| {
             progress(Progress::Text(t.to_string()))
@@ -2595,7 +2599,7 @@ impl Assistant {
                 ..Reply::say(explain::without_idle_advice(&answer.text, &evidence))
             }
             .evidence(origins)
-            .choice("Fix it", "fix it"),
+            .choice(t!("engine.fix_it"), "fix it"),
             Err(NoAnswer::NeedsConsent(items)) => self.ask_to_send(session, question, items),
             // The evidence itself, plainly labelled as nobody's opinion.
             Err(NoAnswer::Unavailable(why)) => {
@@ -2639,7 +2643,7 @@ impl Assistant {
         // The remedy stays on the table.
         found.meaning = match more {
             Some(more) => more,
-            None => format!("{settled} There's no more to it."),
+            None => t!("engine.theres_no_more_to_it", settled = settled),
         };
         let mut reply = self.offer_fix(session, found);
         reply.choices.retain(|choice| choice.say != "explain that");
@@ -2663,7 +2667,7 @@ impl Assistant {
         for (file, line) in diagnose::code_places(record).into_iter().take(2) {
             if let Some(text) = readable(&file) {
                 evidence.push(Evidence::new(
-                    format!("{} line {line}", paths::friendly(&file)),
+                    t!("engine.line", file = paths::friendly(&file), line = line),
                     explain::lines_around(&text, line, 6),
                 ));
             }
@@ -2672,9 +2676,9 @@ impl Assistant {
     }
 
     fn fix_failure(&mut self, session: &mut Session, progress: OnProgress) -> Reply {
-        progress(Progress::Doing("Working out a fix".into()));
+        progress(Progress::Doing(t!("engine.working_out_a_fix").into()));
         let Some(record) = self.last_failure() else {
-            return Reply::say("Nothing has failed that I know of. What should I fix?");
+            return Reply::say(t!("engine.nothing_has_failed_that_i_know"));
         };
         if let Some(found) = self.diagnose(&record) {
             if found.fix.is_some() {
@@ -2710,7 +2714,10 @@ impl Assistant {
                     .push(LlmChatMessage::new("assistant", first.text.clone()));
                 question.messages.push(LlmChatMessage::new(
                     "user",
-                    format!("That won't work here: {wrong} Give the fix that does."),
+                    format!(
+                        "That won't work here: {wrong} Give the fix that does.",
+                        wrong = wrong
+                    ),
                 ));
                 answer = self.brain.ask(&question, false, &mut |_| {});
             }
@@ -2726,7 +2733,7 @@ impl Assistant {
                 let command = parsed["command"].as_str().unwrap_or_default().trim();
                 let mut reply = if command.is_empty() {
                     Reply::sorry(if why.is_empty() {
-                        "I couldn't work out a fix for that one.".to_string()
+                        t!("engine.i_couldnt_work_out_a_fix").to_string()
                     } else {
                         why
                     })
@@ -2742,11 +2749,14 @@ impl Assistant {
                     };
                     let command = plan.commands.join("\n");
                     if plan.assess().is_forbidden() {
-                        return Reply::sorry("The fix the model came up with isn't safe to run.")
+                        return Reply::sorry(t!("engine.the_fix_the_model_came_up"))
                             .details(command);
                     }
-                    let reply = Reply::ask(format!("{why} {notes}Want me to try this?"), "yes")
-                        .details(command);
+                    let reply = Reply::ask(
+                        t!("engine.want_me_to_try_this", why = why, notes = notes),
+                        "yes",
+                    )
+                    .details(command);
                     session.pending = Some(Pending::Plan(plan));
                     reply
                 };
@@ -2756,7 +2766,7 @@ impl Assistant {
             }
             Err(NoAnswer::NeedsConsent(items)) => self.ask_to_send(session, question, items),
             Err(NoAnswer::Unavailable(why)) => {
-                Reply::sorry(format!("I don't know a fix for this one by heart. {why}"))
+                Reply::sorry(t!("engine.i_dont_know_a_fix_for", why = why))
             }
         }
     }
@@ -2770,11 +2780,15 @@ impl Assistant {
         let verdict = teach::verdict(command);
         if let Some(steps) = teach::describe(command) {
             return Reply::say(format!("{steps}\n{verdict}"))
-                .choice("Run it", format!("$ {command}"));
+                .choice(t!("engine.run_it"), format!("$ {command}"));
         }
         let evidence = vec![Evidence::new("the command you typed", command)];
-        let mut reply =
-            self.explain_evidence(session, "Say what this command does.", evidence, progress);
+        let mut reply = self.explain_evidence(
+            session,
+            t!("engine.say_what_this_command_does"),
+            evidence,
+            progress,
+        );
         if !reply.asks {
             reply.text = format!("{} {verdict}", reply.text);
         }
@@ -2786,27 +2800,25 @@ impl Assistant {
             What::Result(n) => match n.checked_sub(1).and_then(|i| session.results.get(i)) {
                 Some(item) => vec![item.clone()],
                 None if session.results.is_empty() => {
-                    return Reply::sorry(
-                        "There's no list to pick from. Search for something first.",
-                    )
+                    return Reply::sorry(t!("engine.theres_no_list_to_pick_from"))
                 }
                 None => {
-                    return Reply::sorry(format!(
-                        "The list goes from 1 to {}.",
-                        session.results.len()
+                    return Reply::sorry(t!(
+                        "engine.the_list_goes_from_1_to",
+                        results = session.results.len()
                     ))
                 }
             },
             What::Terminal => match self.terminal_evidence() {
                 found if found.is_empty() => {
                     if self.may_ask_for_the_terminal() {
-                        let reply = Reply::say("I'm not looking at your terminals.");
+                        let reply = Reply::say(t!("engine.im_not_looking_at_your_terminals"));
                         return self.ask_for_the_terminal(session, reply);
                     }
                     return Reply::say(if self.sees_the_terminal() {
-                        "I haven't seen anything there yet. I see terminals that you open from now on."
+                        t!("engine.i_havent_seen_anything_there_yet")
                     } else {
-                        "I'm not looking at your terminals. Say watch my terminal to change that."
+                        t!("engine.im_not_looking_at_your_terminals_2")
                     });
                 }
                 found => found,
@@ -2819,10 +2831,10 @@ impl Assistant {
                         vec![Evidence::command(record)]
                     }
                     Some(record) if !record.failed() => {
-                        return Reply::say(format!(
-                    "\"{}\" went well and printed nothing, so there's nothing in it to explain.",
-                    shorten(&record.command, 60)
-                ))
+                        return Reply::say(t!(
+                            "engine.went_well_and_printed_nothing_so",
+                            command = shorten(&record.command, 60)
+                        ))
                     }
                     _ => return self.explain_failure(session, true, progress),
                 }
@@ -2850,7 +2862,7 @@ impl Assistant {
             _ => None,
         };
         evidence.extend(went_wrong.and_then(|at| self.what_ran_before(at, None)));
-        self.explain_evidence(session, "Explain this.", evidence, progress)
+        self.explain_evidence(session, t!("engine.explain_this"), evidence, progress)
     }
 
     /// A log with or without a question above or under it.
@@ -2945,7 +2957,7 @@ impl Assistant {
                 .collect();
             reply = reply
                 .details(verdict.unknown.join("\n"))
-                .choice("Take a guess at it", "explain 1");
+                .choice(t!("engine.take_a_guess_at_it"), "explain 1");
             debug_assert!(!first.is_empty());
         }
         Some(reply)
@@ -2977,7 +2989,7 @@ impl Assistant {
                     .iter()
                     .map(|e| format!("{}\n{}", e.origin, last_or_first(&e.text, 14)))
                     .collect();
-                Reply::sorry(format!("Here's what I found, as it is. {why}"))
+                Reply::sorry(t!("engine.heres_what_i_found_as_it", why = why))
                     .details(shown.join("\n\n"))
                     .evidence(origins)
             }
@@ -2998,14 +3010,20 @@ impl Assistant {
                 .find(|hit| !hit.is_folder)
             {
                 Some(hit) => hit.path,
-                None => return Err(Box::new(Reply::missed(format!("I can't find {name}.")))),
+                None => {
+                    return Err(Box::new(Reply::missed(t!(
+                        "engine.i_cant_find",
+                        name = name
+                    ))))
+                }
             }
         };
         let shown = paths::friendly(&path);
         match readable(&path) {
             Some(text) => Ok(Evidence::new(shown, text)),
-            None => Err(Box::new(Reply::sorry(format!(
-                "{shown} isn't something I can read: it's either not text or looks like it holds a secret."
+            None => Err(Box::new(Reply::sorry(t!(
+                "engine.isnt_something_i_can_read_its",
+                shown = shown
             )))),
         }
     }
@@ -3035,9 +3053,10 @@ impl Assistant {
             private: true,
         });
         Reply::ask(
-            format!(
-                "To answer that I'd send {} to {host}. Okay?",
-                list.join(" and ")
+            t!(
+                "engine.to_answer_that_id_send_to",
+                list = list.join(" and "),
+                host = host
             ),
             "yes",
         )
@@ -3146,7 +3165,7 @@ impl Assistant {
         match found {
             Found::One(app) => return self.launch_app(&app),
             Found::Several(options) => {
-                let mut reply = Reply::say("Which one?");
+                let mut reply = Reply::say(t!("engine.which_one"));
                 for app in options.into_iter().take(6) {
                     let say = format!("open {}", app.name);
                     reply = reply.choice(app.name, say);
@@ -3164,7 +3183,7 @@ impl Assistant {
             .trim_end_matches(" preferences");
         if page != place || crate::core::desktop::gnome::settings_page(page).is_some() {
             if let Some(command) = self.parts.desktop.settings_command(Some(page)) {
-                return self.launch(&format!("{page} settings"), &command);
+                return self.launch(&t!("engine.settings", page = page), &command);
             }
         }
 
@@ -3196,22 +3215,18 @@ impl Assistant {
                 Reply {
                     // A model may know what the rest of it means.
                     missed: true,
-                    ..Reply::ask_back(format!(
-                        "I can open {app}, but I don't know what to do with \"{extra}\"."
-                    ))
+                    ..Reply::ask_back(t!("engine.i_can_open_but_i_dont", app = app, extra = extra))
                 }
-                .choice(format!("Just open {app}"), format!("open {app}"))
+                .choice(t!("engine.just_open", app = app), format!("open {app}"))
             }
             [] => match apps::package_for(&lower) {
-                Some(package) => Reply::sorry(format!("There's no {said} here yet."))
-                    .choice("Install one", format!("install {package}")),
-                None => Reply::missed(format!(
-                    "I can't find an app or file called {said}. What would you call it?"
-                )),
+                Some(package) => Reply::sorry(t!("engine.theres_no_here_yet", said = said))
+                    .choice(t!("engine.install_one"), format!("install {package}")),
+                None => Reply::missed(t!("engine.i_cant_find_an_app_or", said = said)),
             },
             [only] => self.open_hit(only),
             several => {
-                let mut reply = Reply::say("I found a few. Which one?");
+                let mut reply = Reply::say(t!("engine.i_found_a_few_which_one"));
                 for hit in several {
                     let path = paths::friendly(&hit.path);
                     reply = reply.choice(path.clone(), format!("open {path}"));
@@ -3279,9 +3294,9 @@ impl Assistant {
             }
         }
         let Some(command) = self.parts.desktop.system_command(action) else {
-            return Reply::sorry(format!(
-                "I don't have a way to do that on {}.",
-                self.parts.desktop.name()
+            return Reply::sorry(t!(
+                "engine.i_dont_have_a_way_to",
+                name = self.parts.desktop.name()
             ));
         };
         let outcome = self.run_quietly(&command);
@@ -3297,20 +3312,20 @@ impl Assistant {
         }
         let missing = match action {
             SystemAction::Volume(_) | SystemAction::Mute(_) => {
-                "I can't find any speakers on this computer."
+                t!("engine.i_cant_find_any_speakers_on")
             }
-            SystemAction::Brightness(_) => "This screen doesn't let me change its brightness.",
-            SystemAction::Wifi(_) => "I couldn't switch the Wi-Fi. This computer may not have any.",
+            SystemAction::Brightness(_) => t!("engine.this_screen_doesnt_let_me_change"),
+            SystemAction::Wifi(_) => t!("engine.i_couldnt_switch_the_wi_fi"),
             SystemAction::Bluetooth(_) => {
-                "I couldn't switch Bluetooth. This computer may not have it."
+                t!("engine.i_couldnt_switch_bluetooth_this_computer")
             }
             SystemAction::Playing(_)
             | SystemAction::PlayPause
             | SystemAction::NextTrack
-            | SystemAction::PreviousTrack => "Nothing is playing that I can control.",
-            _ => "That didn't work.",
+            | SystemAction::PreviousTrack => t!("engine.nothing_is_playing_that_i_can"),
+            _ => t!("engine.that_didnt_work"),
         };
-        Reply::sorry(missing).choice("What went wrong?", "what went wrong")
+        Reply::sorry(missing).choice(t!("engine.what_went_wrong_2"), "what went wrong")
     }
 
     // -- setups ------------------------------------------------------------
@@ -3331,28 +3346,26 @@ impl Assistant {
                     Some(items) => self.open_setup(name, &items.clone()),
                     None => {
                         session.pending = Some(Pending::Setup(name.to_string()));
-                        Reply::ask_back(format!(
-                            "I don't know what you need for {name} yet. Which apps, files or sites should I open?"
-                        ))
+                        Reply::ask_back(t!("engine.i_dont_know_what_you_need", name = name))
                     }
                 }
             }
             Wish::Show => {
                 return match all.get(name) {
-                    Some(items) => Reply::say(format!("For {name}: {}.", names(items)))
-                        .choice("Open them", format!("open my {name} apps")),
-                    None => Reply::say(format!("I don't have a {name} setup.")),
+                    Some(items) => Reply::say(t!("engine.for", name = name, items = names(items)))
+                        .choice(t!("engine.open_them"), format!("open my {name} apps")),
+                    None => Reply::say(t!("engine.i_dont_have_a_setup", name = name)),
                 }
             }
             Wish::Forget => {
                 if all.remove(name).is_none() {
-                    return Reply::say(format!("I don't have a {name} setup."));
+                    return Reply::say(t!("engine.i_dont_have_a_setup", name = name));
                 }
-                format!("I forgot your {name} setup.")
+                t!("engine.i_forgot_your_setup", name = name)
             }
             Wish::Remove(things) => {
                 let Some(items) = all.get_mut(name) else {
-                    return Reply::say(format!("I don't have a {name} setup."));
+                    return Reply::say(t!("engine.i_dont_have_a_setup", name = name));
                 };
                 let before = items.len();
                 items.retain(|item| {
@@ -3361,12 +3374,16 @@ impl Assistant {
                         .any(|thing| item.name.to_lowercase().contains(&thing.to_lowercase()))
                 });
                 if items.len() == before {
-                    return Reply::say(format!("That isn't in it. For {name}: {}.", names(items)));
+                    return Reply::say(t!(
+                        "engine.that_isnt_in_it_for",
+                        name = name,
+                        items = names(items)
+                    ));
                 }
-                format!("Done. For {name}: {}.", names(items))
+                t!("engine.done_for", name = name, items = names(items))
             }
             Wish::Is(things) | Wish::Add(things) if things.is_empty() => {
-                return Reply::sorry("I didn't catch which ones.");
+                return Reply::sorry(t!("engine.i_didnt_catch_which_ones"));
             }
             Wish::Is(things) => {
                 let mut items = Vec::new();
@@ -3378,12 +3395,12 @@ impl Assistant {
                     }
                 }
                 if items.is_empty() {
-                    return Reply::sorry(format!(
-                        "I can't find {} on this computer, so there's nothing to keep.",
-                        missing.join(" or ")
+                    return Reply::sorry(t!(
+                        "engine.i_cant_find_on_this_computer",
+                        missing = missing.join(" or ")
                     ));
                 }
-                let said = format!("Got it. For {name}: {}.", names(&items));
+                let said = t!("engine.got_it_for", name = name, items = names(&items));
                 all.insert(name.to_string(), items);
                 said
             }
@@ -3396,7 +3413,7 @@ impl Assistant {
                         None => missing.push(thing),
                     }
                 }
-                let said = format!("For {name}: {}.", names(&items));
+                let said = t!("engine.for", name = name, items = names(&items));
                 if !items.is_empty() {
                     all.insert(name.to_string(), items);
                 }
@@ -3404,13 +3421,13 @@ impl Assistant {
             }
         };
         if let Err(e) = self.parts.setups.save(&all) {
-            return Reply::sorry(format!("I couldn't save that: {e}."));
+            return Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
         }
         let mut reply = Reply::say(said);
         if !missing.is_empty() {
-            reply.text.push_str(&format!(
-                " I can't find {} on this computer, so I left that out.",
-                missing.join(" or ")
+            reply.text.push_str(&t!(
+                "engine.i_cant_find_on_this_computer_2",
+                missing = missing.join(" or ")
             ));
         }
         if all.contains_key(name) {
@@ -3421,9 +3438,9 @@ impl Assistant {
                 };
                 reply
                     .text
-                    .push_str(&format!(" Say {example} and I'll open all of it."));
+                    .push_str(&t!("engine.say_and_ill_open_all_of", example = example));
             }
-            reply = reply.choice("Open them now", format!("open my {name} apps"));
+            reply = reply.choice(t!("engine.open_them_now"), format!("open my {name} apps"));
         }
         reply
     }
@@ -3448,28 +3465,29 @@ impl Assistant {
                 Thing::App(id) => match installed.iter().find(|app| app.id == *id) {
                     Some(app) => self.launch_app(app),
                     None => {
-                        failed.push(format!("{} isn't installed any more", item.name));
+                        failed.push(t!("engine.isnt_installed_any_more", name = item.name));
                         continue;
                     }
                 },
                 Thing::Path(path) if !path.exists() => {
-                    failed.push(format!("{} is gone", item.name));
+                    failed.push(t!("engine.is_gone", name = item.name));
                     continue;
                 }
                 Thing::Path(path) => self.launch_target(&item.name, &path.to_string_lossy()),
                 Thing::Site(address) => self.launch_target(&item.name, address),
             };
             if !reply.ok {
-                failed.push(format!("{} didn't open", item.name));
+                failed.push(t!("engine.didnt_open", name = item.name));
             }
         }
         if failed.is_empty() {
-            return Reply::say(format!("Opening {}. Have a good one.", names(items)))
+            return Reply::say(t!("engine.opening_have_a_good_one", items = names(items)))
                 .stepping_aside();
         }
-        Reply::sorry(format!(
-            "Your {name} setup is open, but {}.",
-            failed.join(", and ")
+        Reply::sorry(t!(
+            "engine.your_setup_is_open_but",
+            name = name,
+            failed = failed.join(", and ")
         ))
     }
 
@@ -3522,9 +3540,9 @@ impl Assistant {
 
     pub(super) fn change_setting(&mut self, ask: &Ask) -> Reply {
         if !self.parts.desktop.has_preferences() {
-            return Reply::sorry(format!(
-                "I don't know where {} keeps that setting yet.",
-                self.parts.desktop.name()
+            return Reply::sorry(t!(
+                "engine.i_dont_know_where_keeps_that",
+                name = self.parts.desktop.name()
             ));
         }
         // The pieces of the desktop have their own way, which also brings a
@@ -3587,15 +3605,11 @@ impl Assistant {
         let name = &panel.name;
         let says = match panels::fit(&(self.parts.panels)(), panel, asked) {
             panels::Fit::Holds => {
-                format!("I can't change that one myself yet, but this is the page for it: {name}.")
+                t!("engine.i_cant_change_that_one_myself", name = name)
             }
-            panels::Fit::MayHold => format!(
-                "I can't change that one myself yet, and I'm not sure there's a switch for it. {name} is the closest page."
-            ),
+            panels::Fit::MayHold => t!("engine.i_cant_change_that_one_myself_2", name = name),
             panels::Fit::Not => {
-                let reply = Reply::sorry(
-                    "I can't do that yet, and the settings have no switch for it.",
-                );
+                let reply = Reply::sorry(t!("engine.i_cant_do_that_yet_and"));
                 let close = abilities::about(asked);
                 return close.into_iter().fold(reply, |reply, ability| {
                     reply.choice(ability.say, ability.say)
@@ -3605,9 +3619,9 @@ impl Assistant {
         let command = detached(&panel.command);
         match self.bring_up(&format!("the {name} page"), &command) {
             Ok(true) => Reply::say(says).stepping_aside(),
-            Ok(false) => Reply::say(format!("{says} It's on its way.")).stepping_aside(),
+            Ok(false) => Reply::say(t!("engine.its_on_its_way", says = says)).stepping_aside(),
             Err(failed) => Reply {
-                text: format!("It's under {name} in Settings, but that didn't open."),
+                text: t!("engine.its_under_in_settings_but_that", name = name),
                 ..*failed
             },
         }
@@ -3668,12 +3682,10 @@ impl Assistant {
             unwritten: false,
         });
         match saved {
-            Ok(()) => Reply::say(says).choice("Undo", "undo that"),
+            Ok(()) => Reply::say(says).choice(t!("engine.undo"), "undo that"),
             Err(e) => {
                 self.log("WARN", &format!("change not written down: {e}"));
-                Reply::say(format!(
-                    "{says} I couldn't write down how it was before, so undo won't work for this one."
-                ))
+                Reply::say(t!("engine.i_couldnt_write_down_how_it", says = says))
             }
         }
     }
@@ -3690,7 +3702,7 @@ impl Assistant {
                     return reply;
                 }
                 let Some(last) = open.next() else {
-                    return Reply::say("There's nothing for me to undo.");
+                    return Reply::say(t!("engine.theres_nothing_for_me_to_undo"));
                 };
                 let when = last.when.format("%A at %H:%M");
                 let about = last.about.clone();
@@ -3703,9 +3715,9 @@ impl Assistant {
                 let old = chrono::Local::now() - last.when > chrono::Duration::minutes(30);
                 if since.is_some() || old {
                     let first = since.map_or(String::new(), |record| {
-                        format!(
-                            "I can't undo {}: a command has no way back of its own. ",
-                            shorten(&record.command, 40)
+                        t!(
+                            "engine.i_cant_undo_a_command_has",
+                            command = shorten(&record.command, 40)
                         )
                     });
                     session.pending = Some(if own_code {
@@ -3714,8 +3726,11 @@ impl Assistant {
                         Pending::PutBack
                     });
                     return Reply::ask(
-                        format!(
-                            "{first}The last thing I can undo is from {when}: {about}. Should I?"
+                        t!(
+                            "engine.the_last_thing_i_can_undo",
+                            first = first,
+                            when = when,
+                            about = about
                         ),
                         "yes",
                     );
@@ -3794,15 +3809,19 @@ impl Assistant {
                 Err(why) => {
                     let why = why.trim_end_matches('.');
                     return Reply::sorry(if change.undo.is_empty() {
-                        format!("I couldn't put the {} back: {why}.", change.about)
+                        t!(
+                            "engine.i_couldnt_put_the_back",
+                            about = change.about,
+                            why = why
+                        )
                     } else {
-                        format!("I couldn't undo that: {why}.")
+                        t!("engine.i_couldnt_undo_that", why = why)
                     });
                 }
             }
         }
         if done.is_empty() && left.is_empty() {
-            return Reply::say("There's nothing like that for me to put back.");
+            return Reply::say(t!("engine.theres_nothing_like_that_for_me"));
         }
         if let Err(e) = self.parts.undo.save(all) {
             self.log("WARN", &format!("undo not written down: {e}"));
@@ -3811,17 +3830,20 @@ impl Assistant {
         done.dedup();
         let one_step = any_step && done.len() == 1;
         let mut says = match done.len() {
-            0 => "I left it as it is.".to_string(),
+            0 => t!("engine.i_left_it_as_it_is").to_string(),
             1 if one_step => self.back_again(&done[0], &asked),
-            1..=3 if !any_step => format!("The {} is back how it was.", done.join(" and the ")),
-            n => format!("I put {n} things back how they were."),
+            1..=3 if !any_step => t!(
+                "engine.the_is_back_how_it_was",
+                done = done.join(" and the ")
+            ),
+            n => t!("engine.i_put_things_back_how_they", n = n),
         };
         if !left.is_empty() {
             left.sort();
             left.dedup();
-            says += &format!(
-                " You've changed this since, so I didn't touch it: {}.",
-                left.join(", ")
+            says += &t!(
+                "engine.youve_changed_this_since_so_i",
+                left = left.join(", ")
             );
         }
         if let [first, others @ ..] = beside.as_slice() {
@@ -3829,9 +3851,10 @@ impl Assistant {
                 0 => String::new(),
                 n => format!(" and {n} more"),
             };
-            says += &format!(
-                " You worked on it since, so your newer version is beside it: {}{also}.",
-                paths::friendly(first)
+            says += &t!(
+                "engine.you_worked_on_it_since_so",
+                first = paths::friendly(first),
+                also = also
             );
         }
         Reply::say(says)
@@ -3852,25 +3875,25 @@ impl Assistant {
         let after = |verb: &str| about.strip_prefix(verb);
         // Names of files keep their own spelling.
         if let Some(thing) = after("made ") {
-            return format!("{thing} is gone again.");
+            return t!("engine.is_gone_again", thing = thing);
         }
         if let Some((thing, _)) = after("moved ").and_then(|rest| rest.split_once(" to ")) {
-            return format!("{thing} is back where it was.");
+            return t!("engine.is_back_where_it_was", thing = thing);
         }
         if let Some((thing, _)) = after("renamed ").and_then(|rest| rest.split_once(" to ")) {
-            return format!("It's called {thing} again.");
+            return t!("engine.its_called_again", thing = thing);
         }
         if let Some((thing, _)) = after("copied ").and_then(|rest| rest.split_once(" to ")) {
-            return format!("The copy of {thing} is gone again.");
+            return t!("engine.the_copy_of_is_gone_again", thing = thing);
         }
         if let Some(thing) = after("changed ") {
-            return format!("{thing} is how it was.");
+            return t!("engine.is_how_it_was", thing = thing);
         }
         if let Some((thing, _)) = after("put ").and_then(|rest| rest.split_once(" back from")) {
-            return format!("{thing} is in the trash again.");
+            return t!("engine.is_in_the_trash_again", thing = thing);
         }
         if about == "where i am" || about == "where I am" {
-            return "I'm back where I was.".to_string();
+            return t!("engine.im_back_where_i_was").to_string();
         }
         if about.starts_with("the ") || about.starts_with("what ") {
             let many = about.starts_with("the ")
@@ -3885,9 +3908,9 @@ impl Assistant {
             return format!("{} {are}.", start(about));
         }
         if about.contains(['"', ' ']) {
-            return format!("Undone: {about}.");
+            return t!("engine.undone", about = about);
         }
-        format!("The {about} is how it was.")
+        t!("engine.the_is_how_it_was", about = about)
     }
 
     fn what_i_changed(&self) -> Reply {
@@ -3909,9 +3932,9 @@ impl Assistant {
             })
             .collect();
         match open.len() {
-            0 => Reply::say("Nothing of yours that is still changed."),
-            1 => Reply::say("One thing."),
-            n => Reply::say(format!("{n} things, newest first.")),
+            0 => Reply::say(t!("engine.nothing_of_yours_that_is_still")),
+            1 => Reply::say(t!("engine.one_thing")),
+            n => Reply::say(t!("engine.things_newest_first", n = n)),
         }
         .details(open.join("\n"))
     }
@@ -3922,13 +3945,14 @@ impl Assistant {
         }
         session.pending = Some(Pending::Power(action));
         let private = match self.is_private() {
-            true => " This private chat goes too.",
+            true => t!("engine.this_private_chat_goes_too"),
             false => "",
         };
         Reply::ask(
-            format!(
-                "Want me to {}? Anything unsaved will be lost.{private}",
-                action.describe()
+            t!(
+                "engine.want_me_to_anything_unsaved_will",
+                describe = action.describe(),
+                private = private
             ),
             "yes",
         )
@@ -3936,9 +3960,9 @@ impl Assistant {
 
     fn do_power(&mut self, action: PowerAction) -> Reply {
         let Some(command) = self.parts.desktop.power_command(action) else {
-            return Reply::sorry(format!(
-                "I don't have a way to {} from here.",
-                action.describe()
+            return Reply::sorry(t!(
+                "engine.i_dont_have_a_way_to_2",
+                describe = action.describe()
             ));
         };
         // What matters is on disk before the machine goes away.
@@ -3946,27 +3970,28 @@ impl Assistant {
         let outcome = self.run_quietly(&command);
         if outcome.success() {
             Reply::say(match action {
-                PowerAction::ShutDown => "Shutting down. See you.",
-                PowerAction::Restart => "Restarting. Back in a minute.",
-                PowerAction::RestartToFirmware => "Restarting into the setup screen.",
-                PowerAction::Sleep => "Good night.",
-                PowerAction::Lock => "Locked.",
-                PowerAction::LogOut => "Logging you out. See you.",
+                PowerAction::ShutDown => t!("engine.shutting_down_see_you"),
+                PowerAction::Restart => t!("engine.restarting_back_in_a_minute"),
+                PowerAction::RestartToFirmware => t!("engine.restarting_into_the_setup_screen"),
+                PowerAction::Sleep => t!("engine.good_night"),
+                PowerAction::Lock => t!("engine.locked"),
+                PowerAction::LogOut => t!("engine.logging_you_out_see_you"),
             })
             .stepping_aside()
         } else {
             self.parts
                 .journal
                 .append(&Record::new(&command, &self.parts.home, &outcome));
-            Reply::sorry(format!("I couldn't {}.", action.describe())).details(outcome.stderr)
+            Reply::sorry(t!("engine.i_couldnt", describe = action.describe()))
+                .details(outcome.stderr)
         }
     }
 
     fn fact(&mut self, session: &mut Session, fact: &Fact) -> Reply {
         let now = chrono::Local::now();
         match fact {
-            Fact::Time => Reply::say(now.format("It's %-I:%M %p.").to_string()),
-            Fact::Date => Reply::say(now.format("It's %A, %B %-d, %Y.").to_string()),
+            Fact::Time => Reply::say(now.format(t!("engine.its_i_m_p")).to_string()),
+            Fact::Date => Reply::say(now.format(t!("engine.its_a_b_d_y")).to_string()),
             Fact::Battery => {
                 let out = self.run_quietly(
                     "cat /sys/class/power_supply/BAT*/capacity /sys/class/power_supply/BAT*/status",
@@ -3979,9 +4004,9 @@ impl Assistant {
                             Some("Full") => " and full",
                             _ => "",
                         };
-                        Reply::say(format!("The battery is at {level}%{state}."))
+                        Reply::say(t!("engine.the_battery_is_at", level = level, state = state))
                     }
-                    None => Reply::say("This computer doesn't have a battery that I can see."),
+                    None => Reply::say(t!("engine.this_computer_doesnt_have_a_battery")),
                 }
             }
             Fact::DiskSpace => {
@@ -3993,23 +4018,29 @@ impl Assistant {
                     .collect();
                 match numbers.as_slice() {
                     [size, free] if *size > 0 => {
-                        let reply = Reply::say(format!(
-                            "{} free out of {}.",
-                            find::human_size(*free),
-                            find::human_size(*size)
+                        let reply = Reply::say(t!(
+                            "engine.free_out_of",
+                            free = find::human_size(*free),
+                            size = find::human_size(*size)
                         ));
                         if free * 10 < *size {
-                            reply.choice("What's taking up space?", "what's taking up space")
+                            reply.choice(
+                                t!("engine.whats_taking_up_space_2"),
+                                "what's taking up space",
+                            )
                         } else {
                             reply
                         }
                     }
-                    _ => Reply::sorry("I couldn't read the disk.").details(out.stderr),
+                    _ => Reply::sorry(t!("engine.i_couldnt_read_the_disk")).details(out.stderr),
                 }
             }
             Fact::FolderSize(folder) => {
                 let Some(path) = self.folder(folder) else {
-                    return Reply::missed(format!("I can't find a folder called {folder}."));
+                    return Reply::missed(t!(
+                        "engine.i_cant_find_a_folder_called",
+                        folder = folder
+                    ));
                 };
                 let command = format!(
                     "du -axb --max-depth=1 {} 2>/dev/null | sort -rn | head -9",
@@ -4026,14 +4057,14 @@ impl Assistant {
                     .filter_map(|(size, name)| Some((size.parse().ok()?, name)))
                     .collect();
                 let Some((total, _)) = sizes.first() else {
-                    return Reply::sorry("I couldn't measure that folder.");
+                    return Reply::sorry(t!("engine.i_couldnt_measure_that_folder"));
                 };
                 let biggest = sizes.get(1).map_or(String::new(), |(size, name)| {
                     let name = Path::new(name).file_name().unwrap_or_default();
-                    format!(
-                        " The biggest thing in it is {}, {}.",
-                        name.to_string_lossy(),
-                        find::human_size(*size)
+                    t!(
+                        "engine.the_biggest_thing_in_it_is",
+                        to_string_lossy = name.to_string_lossy(),
+                        size = find::human_size(*size)
                     )
                 });
                 let rest: Vec<String> = sizes
@@ -4047,10 +4078,11 @@ impl Assistant {
                         )
                     })
                     .collect();
-                Reply::say(format!(
-                    "{} holds {}.{biggest}",
-                    paths::friendly(&path),
-                    find::human_size(*total)
+                Reply::say(t!(
+                    "engine.holds",
+                    path = paths::friendly(&path),
+                    total = find::human_size(*total),
+                    biggest = biggest
                 ))
                 .details(rest.join("\n"))
             }
@@ -4063,12 +4095,12 @@ impl Assistant {
                         .and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok())
                 };
                 match (kb("MemTotal:"), kb("MemAvailable:")) {
-                    (Some(total), Some(free)) => Reply::say(format!(
-                        "{} of memory is in use, out of {}.",
-                        find::human_size((total - free) * 1024),
-                        find::human_size(total * 1024)
+                    (Some(total), Some(free)) => Reply::say(t!(
+                        "engine.of_memory_is_in_use_out",
+                        free = find::human_size((total - free) * 1024),
+                        total = find::human_size(total * 1024)
                     )),
-                    _ => Reply::sorry("I couldn't read the memory use."),
+                    _ => Reply::sorry(t!("engine.i_couldnt_read_the_memory_use")),
                 }
             }
             Fact::Hungry => self.what_takes_the_most(session, true),
@@ -4082,13 +4114,16 @@ impl Assistant {
                 let address = address.split_whitespace().next().unwrap_or_default();
                 let name = names.lines().next().and_then(|l| l.split(':').next());
                 match (name, address) {
-                    (_, "") => Reply::sorry("This computer isn't connected to a network."),
-                    (Some(name), address) if !name.is_empty() => Reply::say(format!(
-                        "You're connected through {name}. The address is {address}."
+                    (_, "") => Reply::sorry(t!("engine.this_computer_isnt_connected_to_a")),
+                    (Some(name), address) if !name.is_empty() => Reply::say(t!(
+                        "engine.youre_connected_through_the_address_is",
+                        name = name,
+                        address = address
                     )),
-                    (_, address) => {
-                        Reply::say(format!("You're connected. The address is {address}."))
-                    }
+                    (_, address) => Reply::say(t!(
+                        "engine.youre_connected_the_address_is",
+                        address = address
+                    )),
                 }
             }
             Fact::Health => self.health(),
@@ -4102,12 +4137,14 @@ impl Assistant {
                 let mut lines = out.stdout.lines();
                 let text = match (lines.next(), lines.next()) {
                     (Some(system), Some(kernel)) if !system.is_empty() => {
-                        format!(
-                            "This is TalkOS {}, on {system}. The kernel is {kernel}.",
-                            env!("CARGO_PKG_VERSION")
+                        t!(
+                            "engine.this_is_talkos_on_the_kernel",
+                            env = env!("CARGO_PKG_VERSION"),
+                            system = system,
+                            kernel = kernel
                         )
                     }
-                    _ => "This is TalkOS, based on Ubuntu.".to_string(),
+                    _ => t!("engine.this_is_talkos_based_on_ubuntu").to_string(),
                 };
                 Reply::say(text).details(out.stdout)
             }
@@ -4130,11 +4167,11 @@ impl Assistant {
             .collect();
         match services.as_slice() {
             [] => {}
-            [one] => wrong.push(format!("{one} failed to start or crashed")),
-            many => wrong.push(format!(
-                "{} services failed: {}",
-                many.len(),
-                many.join(", ")
+            [one] => wrong.push(t!("engine.failed_to_start_or_crashed", one = one)),
+            many => wrong.push(t!(
+                "engine.services_failed",
+                many = many.len(),
+                many2 = many.join(", ")
             )),
         }
         let disks =
@@ -4180,28 +4217,35 @@ impl Assistant {
         }
         let restart = self.run_quietly("cat /run/reboot-required").success();
         let looked = match looked.split_last() {
-            None => {
-                return Reply::sorry("I couldn't get an answer from the system, so I don't know.")
-            }
-            Some((only, [])) => format!("I looked at {only}."),
-            Some((last, rest)) => format!("I looked at {} and {last}.", rest.join(", ")),
+            None => return Reply::sorry(t!("engine.i_couldnt_get_an_answer_from")),
+            Some((only, [])) => t!("engine.i_looked_at", only = only),
+            Some((last, rest)) => t!(
+                "engine.i_looked_at_and",
+                rest = rest.join(", "),
+                last = last
+            ),
         };
         let mut reply = match wrong.as_slice() {
-            [] => Reply::say(format!("Nothing that I can see. {looked}")),
-            [one] => Reply::say(format!("One thing: {one}.")),
-            many => Reply::say(format!("{} things: {}.", many.len(), many.join("; "))),
+            [] => Reply::say(t!("engine.nothing_that_i_can_see", looked = looked)),
+            [one] => Reply::say(t!("engine.one_thing_2", one = one)),
+            many => Reply::say(t!(
+                "engine.things",
+                many = many.len(),
+                many2 = many.join("; ")
+            )),
         };
         if restart {
-            reply
-                .text
-                .push_str(" An update is waiting for a restart, whenever it suits you.");
+            reply.text.push_str(t!("engine.an_update_is_waiting_for_a"));
         }
         if wrong.iter().any(|w| w.contains("% full")) {
-            reply = reply.choice("What's taking up space?", "what's taking up space");
+            reply = reply.choice(
+                t!("engine.whats_taking_up_space_2"),
+                "what's taking up space",
+            );
         }
         if let [one] = services.as_slice() {
             let log = format!("$ journalctl -u {one} -b -n 30 --no-pager");
-            reply = reply.choice(format!("See {one}'s log"), log);
+            reply = reply.choice(t!("engine.see_s_log", one = one), log);
         }
         if complaints.is_empty() {
             reply
@@ -4285,7 +4329,9 @@ impl Assistant {
         let root = match &request.folder {
             Some(said) => match self.folder(said) {
                 Some(path) => path,
-                None => return Reply::missed(format!("I can't find a folder called {said}.")),
+                None => {
+                    return Reply::missed(t!("engine.i_cant_find_a_folder_called_2", said = said))
+                }
             },
             None => self.parts.home.clone(),
         };
@@ -4308,20 +4354,23 @@ impl Assistant {
                 (_, Some(kind)) => format!("any {} like that", kind.plural()),
                 _ => "anything like that".to_string(),
             };
-            let reply = Reply::missed(format!("I didn't find {what}."));
+            let reply = Reply::missed(t!("engine.i_didnt_find", what = what));
             return if request.words.is_empty() {
                 reply
             } else {
                 let words = request.words.join(" ");
-                reply.choice("Look inside files", format!("find files about {words}"))
+                reply.choice(
+                    t!("engine.look_inside_files"),
+                    format!("find files about {words}"),
+                )
             };
         }
         if !request.largest_first {
             return self.these_places(session, &hits, &request.words.join(" "));
         }
         let mut reply = Reply::say(match hits.len() {
-            1 => "This is the only one.".to_string(),
-            _ => "Here are the biggest ones.".to_string(),
+            1 => t!("engine.this_is_the_only_one").to_string(),
+            _ => t!("engine.here_are_the_biggest_ones").to_string(),
         });
         for hit in &hits {
             let path = paths::friendly(&hit.path);
@@ -4334,10 +4383,8 @@ impl Assistant {
     fn search_in_files(&mut self, session: &mut Session, topic: &str) -> Reply {
         let folders = self.settings.files.indexed_folders.clone();
         let Some(index) = self.parts.files.as_mut().filter(|_| !folders.is_empty()) else {
-            return Reply::sorry(
-                "I only read inside folders you've told me I can. Which one should I read?",
-            )
-            .choice("My documents", "read my documents folder");
+            return Reply::sorry(t!("engine.i_only_read_inside_folders_youve"))
+                .choice(t!("engine.my_documents"), "read my documents folder");
         };
         let roots: Vec<PathBuf> = folders.iter().map(|f| paths::expand_home(f)).collect();
         if let Err(e) = index.update(&roots) {
@@ -4345,13 +4392,14 @@ impl Assistant {
         }
         let hits = match self.parts.files.as_ref().map(|i| i.search(topic, 6)) {
             Some(Ok(hits)) => hits,
-            Some(Err(e)) => return Reply::sorry(format!("I couldn't search your files: {e}.")),
+            Some(Err(e)) => return Reply::sorry(t!("engine.i_couldnt_search_your_files", e = e)),
             None => Vec::new(),
         };
         if hits.is_empty() {
-            return Reply::sorry(format!(
-                "Nothing in {} mentions {topic}.",
-                folders.join(" or ")
+            return Reply::sorry(t!(
+                "engine.nothing_in_mentions",
+                folders = folders.join(" or "),
+                topic = topic
             ));
         }
         session.results = hits
@@ -4373,10 +4421,10 @@ impl Assistant {
                 )
             })
             .collect();
-        let mut reply = Reply::say(format!(
-            "{} of your files mention{} that. Say explain and a number to go into one.",
-            hits.len(),
-            if hits.len() == 1 { "s" } else { "" }
+        let mut reply = Reply::say(t!(
+            "engine.of_your_files_mention_that_say",
+            hits = hits.len(),
+            hits2 = if hits.len() == 1 { "s" } else { "" }
         ))
         .details(excerpts.join("\n"));
         for hit in &hits {
@@ -4390,7 +4438,7 @@ impl Assistant {
         match change {
             FileChange::List(said) => {
                 let Some(folder) = self.folder(&said) else {
-                    return Reply::missed(format!("I can't find a folder called {said}."));
+                    return Reply::missed(t!("engine.i_cant_find_a_folder_called_2", said = said));
                 };
                 let mut names: Vec<String> = std::fs::read_dir(&folder)
                     .into_iter()
@@ -4410,7 +4458,7 @@ impl Assistant {
                 names.sort_by_key(|n| n.to_lowercase());
                 let shown = paths::friendly(&folder);
                 if names.is_empty() {
-                    return Reply::say(format!("{shown} is empty."));
+                    return Reply::say(t!("engine.is_empty", shown = shown));
                 }
                 let more = names.len().saturating_sub(SHOWN_LINES);
                 let count = names.len();
@@ -4419,24 +4467,30 @@ impl Assistant {
                     names.push(format!("and {more} more"));
                 }
                 let things = if count == 1 { "thing" } else { "things" };
-                Reply::say(format!("{shown} has {count} {things} in it."))
-                    .details(names.join("\n"))
-                    .choice("Open it", format!("open {shown}"))
+                Reply::say(t!(
+                    "engine.has_in_it",
+                    shown = shown,
+                    count = count,
+                    things = things
+                ))
+                .details(names.join("\n"))
+                .choice(t!("engine.open_it"), format!("open {shown}"))
             }
             FileChange::MakeFolder { name, folder } => {
                 let parent = match folder {
                     Some(said) => match self.folder(&said) {
                         Some(path) => path,
                         None => {
-                            return Reply::missed(format!("I can't find a folder called {said}."))
+                            return Reply::missed(t!(
+                                "engine.i_cant_find_a_folder_called_2",
+                                said = said
+                            ))
                         }
                     },
                     None => self.cwd(session),
                 };
                 if name.contains('/') || name == ".." {
-                    return Reply::sorry(
-                        "A folder name can't have a slash in it. What should I call it?",
-                    );
+                    return Reply::sorry(t!("engine.a_folder_name_cant_have_a"));
                 }
                 let path = parent.join(&name);
                 // Creating an empty folder loses nothing, so no question.
@@ -4453,14 +4507,20 @@ impl Assistant {
                             }
                             _ => paths::friendly(&parent),
                         };
-                        let says = format!("Made it. The {name} folder is in {place}.");
+                        let says = t!(
+                            "engine.made_it_the_folder_is_in",
+                            name = name,
+                            place = place
+                        );
                         self.remember_change(&says, format!("made {shown}"), Vec::new(), vec![undo])
-                            .choice("Open it", format!("open {shown}"))
+                            .choice(t!("engine.open_it"), format!("open {shown}"))
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Reply::sorry(
-                        format!("There's already a {name} in {}.", paths::friendly(&parent)),
-                    ),
-                    Err(e) => Reply::sorry(format!("I couldn't make it: {e}.")),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Reply::sorry(t!(
+                        "engine.theres_already_a_in",
+                        name = name,
+                        parent = paths::friendly(&parent)
+                    )),
+                    Err(e) => Reply::sorry(t!("engine.i_couldnt_make_it", e = e)),
                 }
             }
             FileChange::Trash {
@@ -4479,7 +4539,7 @@ impl Assistant {
                     && source
                         .file_name()
                         .is_some_and(|name| target.join(name).exists());
-                let mut summary = format!("Copy {} to {}", shown.0, shown.1);
+                let mut summary = t!("engine.copy_to", shown = shown.0, shown2 = shown.1);
                 let command = match &except {
                     Some(name) => {
                         summary.push_str(&format!(", leaving out {name}"));
@@ -4505,7 +4565,11 @@ impl Assistant {
                 };
                 if except.is_none() && !copy.exists() {
                     plan = plan.with_undo(
-                        format!("Copied {} to {}.", shown.0, paths::friendly(&copy)),
+                        t!(
+                            "engine.copied_to",
+                            shown = shown.0,
+                            copy = paths::friendly(&copy)
+                        ),
                         vec![format!(
                             "if [ -e {0} ]; then gio trash -- {0}; fi",
                             quote(&copy.to_string_lossy())
@@ -4526,8 +4590,8 @@ impl Assistant {
                 // "rename a to b" stays in the same folder.
                 let into = to.strip_suffix('/').filter(|name| !name.contains('/'));
                 if let Some(name) = into.filter(|name| self.folder(name).is_none()) {
-                    return Reply::missed(format!("I can't find a folder called {name}."))
-                        .choice("Make it", format!("make a folder called {name}"));
+                    return Reply::missed(t!("engine.i_cant_find_a_folder_called_3", name = name))
+                        .choice(t!("engine.make_it"), format!("make a folder called {name}"));
                 }
                 let to = into.unwrap_or(&to).to_string();
                 let target = match self.folder(&to).filter(|_| !to.contains('.')) {
@@ -4545,16 +4609,16 @@ impl Assistant {
                     },
                 };
                 if target.is_file() {
-                    return Reply::sorry(format!(
-                        "There's already a {}.",
-                        paths::friendly(&target)
+                    return Reply::sorry(t!(
+                        "engine.theres_already_a",
+                        target = paths::friendly(&target)
                     ));
                 }
                 let plan = Plan::new(
-                    format!(
-                        "Move {} to {}",
-                        paths::friendly(&source),
-                        paths::friendly(&target)
+                    t!(
+                        "engine.move_to",
+                        source = paths::friendly(&source),
+                        target = paths::friendly(&target)
                     ),
                     vec![format!(
                         "mv -n -- {} {}",
@@ -4567,24 +4631,24 @@ impl Assistant {
                     _ => target.clone(),
                 };
                 if landed.exists() {
-                    return Reply::sorry(format!(
-                        "There's already a {}.",
-                        paths::friendly(&landed)
+                    return Reply::sorry(t!(
+                        "engine.theres_already_a_2",
+                        landed = paths::friendly(&landed)
                     ));
                 }
                 self.at_hand.note(&landed);
                 let same_place = source.parent() == landed.parent();
                 let plan = plan.with_undo(
                     match landed.file_name().filter(|_| same_place) {
-                        Some(name) => format!(
-                            "Renamed {} to {}.",
-                            paths::friendly(&source),
-                            name.to_string_lossy()
+                        Some(name) => t!(
+                            "engine.renamed_to",
+                            source = paths::friendly(&source),
+                            to_string_lossy = name.to_string_lossy()
                         ),
-                        None => format!(
-                            "Moved {} to {}.",
-                            paths::friendly(&source),
-                            paths::friendly(&landed)
+                        None => t!(
+                            "engine.moved_to",
+                            source = paths::friendly(&source),
+                            landed = paths::friendly(&landed)
                         ),
                     },
                     vec![back_again(&landed, &source)],
@@ -4619,14 +4683,14 @@ impl Assistant {
             && ["files", "the files", "all files", "everything", "things"]
                 .contains(&lower.as_str());
         if vague.contains(&lower.as_str()) && !loose {
-            return Reply::sorry(
-                "I need you to name what to delete, so nothing goes by accident. What is it?",
-            );
+            return Reply::sorry(t!("engine.i_need_you_to_name_what"));
         }
         let root = match folder {
             Some(said) => match self.folder(said) {
                 Some(path) => path,
-                None => return Reply::missed(format!("I can't find a folder called {said}.")),
+                None => {
+                    return Reply::missed(t!("engine.i_cant_find_a_folder_called_2", said = said))
+                }
             },
             None => self.cwd(session),
         };
@@ -4642,9 +4706,9 @@ impl Assistant {
             let what = lower.replace("older ", "").replace("old ", "");
             let place = folder.map_or(String::new(), |f| format!(" in {f}"));
             let choice = |age: &str| format!("delete {what}{place} older than {age}");
-            return Reply::say("How old is old?")
-                .choice("Over a month", choice("a month"))
-                .choice("Over a year", choice("a year"));
+            return Reply::say(t!("engine.how_old_is_old"))
+                .choice(t!("engine.over_a_month"), choice(t!("engine.a_month")))
+                .choice(t!("engine.over_a_year"), choice(t!("engine.a_year")));
         }
         let old_enough = |path: &Path| {
             older_than_days.is_none_or(|days| {
@@ -4689,20 +4753,20 @@ impl Assistant {
         };
         let files: Vec<PathBuf> = files.into_iter().filter(|p| old_enough(p)).collect();
         if files.is_empty() {
-            return Reply::say(format!(
-                "There's nothing like that in {}.",
-                paths::friendly(&root)
+            return Reply::say(t!(
+                "engine.theres_nothing_like_that_in",
+                root = paths::friendly(&root)
             ));
         }
         if files.iter().any(|p| self.parts.home.starts_with(p)) {
-            return Reply::sorry("That's your whole home folder. I won't do that.");
+            return Reply::sorry(t!("engine.thats_your_whole_home_folder_i"));
         }
         let summary = match files.as_slice() {
-            [only] => format!("Move {} to the trash", paths::friendly(only)),
-            many => format!(
-                "Move {} files from {} to the trash",
-                many.len(),
-                paths::friendly(&root)
+            [only] => t!("engine.move_to_the_trash", only = paths::friendly(only)),
+            many => t!(
+                "engine.move_files_from_to_the_trash",
+                many = many.len(),
+                root = paths::friendly(&root)
             ),
         };
         let commands = files
@@ -4716,11 +4780,11 @@ impl Assistant {
         // A few files go at once. More than that is worth a look first, even
         // though the trash gives them back.
         let done = match files.as_slice() {
-            [only] => format!("Moved {} to the trash.", paths::friendly(only)),
-            many => format!(
-                "Moved {} files from {} to the trash.",
-                many.len(),
-                paths::friendly(&root)
+            [only] => t!("engine.moved_to_the_trash", only = paths::friendly(only)),
+            many => t!(
+                "engine.moved_files_from_to_the_trash",
+                many = many.len(),
+                root = paths::friendly(&root)
             ),
         };
         plan = plan.with_undo(done, files.iter().map(|p| out_of_the_trash(p)).collect());
@@ -4772,15 +4836,16 @@ impl Assistant {
         };
         let mut hits = find::search(root.unwrap_or(&self.parts.home), &query, 4);
         match hits.len() {
-            0 => Err(Box::new(Reply::missed(format!("I can't find {said}.")))),
+            0 => Err(Box::new(Reply::missed(t!(
+                "engine.i_cant_find_2",
+                said = said
+            )))),
             1 => Ok(hits.remove(0).path),
             _ => {
                 let list: Vec<String> = hits.iter().map(|h| paths::friendly(&h.path)).collect();
                 Err(Box::new(
-                    Reply::sorry(format!(
-                        "More than one thing is called {said}. Say it again with the full name."
-                    ))
-                    .details(list.join("\n")),
+                    Reply::sorry(t!("engine.more_than_one_thing_is_called", said = said))
+                        .details(list.join("\n")),
                 ))
             }
         }
@@ -4809,26 +4874,26 @@ impl Assistant {
 
     fn read_folder(&mut self, said: &str, progress: OnProgress) -> Reply {
         let Some(path) = self.folder(said) else {
-            return Reply::missed(format!("I can't find a folder called {said}."));
+            return Reply::missed(t!("engine.i_cant_find_a_folder_called_2", said = said));
         };
         let shown = paths::friendly(&path);
         if path == self.parts.home {
-            return Reply::sorry(
-                "That's your whole home folder. Pick one inside it, like Documents.",
-            );
+            return Reply::sorry(t!("engine.thats_your_whole_home_folder_pick"));
         }
         if !self.settings.files.indexed_folders.contains(&shown) {
             self.settings.files.indexed_folders.push(shown.clone());
             if let Err(e) = self.settings.save() {
-                return Reply::sorry(format!("I couldn't save that: {e}."));
+                return Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
             }
         }
-        progress(Progress::Doing(format!("Reading {shown}")));
+        progress(Progress::Doing(t!("engine.reading", shown = shown)));
         match self.update_files() {
-            Ok(count) => Reply::say(format!(
-                "I can look inside {shown} now. That's {count} files, and they stay on this computer."
+            Ok(count) => Reply::say(t!(
+                "engine.i_can_look_inside_now_thats",
+                shown = shown,
+                count = count
             )),
-            Err(e) => Reply::sorry(format!("I couldn't read it: {e}.")),
+            Err(e) => Reply::sorry(t!("engine.i_couldnt_read_it", e = e)),
         }
     }
 
@@ -4840,16 +4905,16 @@ impl Assistant {
         folders.retain(|f| !all && Some(f) != shown.as_ref() && !f.eq_ignore_ascii_case(said));
         if folders.len() == before {
             return Reply::say(match all {
-                true => "I wasn't reading any of your folders.",
-                false => "I wasn't reading that folder.",
+                true => t!("engine.i_wasnt_reading_any_of_your"),
+                false => t!("engine.i_wasnt_reading_that_folder"),
             });
         }
         if let Err(e) = self.settings.save() {
-            return Reply::sorry(format!("I couldn't save that: {e}."));
+            return Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
         }
         match self.update_files() {
-            Ok(_) => Reply::say("Done. I've stopped reading it and dropped what I had from it."),
-            Err(e) => Reply::sorry(format!("I couldn't drop what I had from it: {e}.")),
+            Ok(_) => Reply::say(t!("engine.done_ive_stopped_reading_it_and")),
+            Err(e) => Reply::sorry(t!("engine.i_couldnt_drop_what_i_had", e = e)),
         }
     }
 
@@ -4881,12 +4946,12 @@ impl Assistant {
                 .skip(1)
                 .filter(|t| t.role == "user")
                 .take(5)
-                .map(|t| format!("You: {}", shorten(&t.text, 100)))
+                .map(|t| t!("engine.you", text = shorten(&t.text, 100)))
                 .collect();
             return if last.is_empty() {
-                Reply::say("We haven't talked about anything yet.")
+                Reply::say(t!("engine.we_havent_talked_about_anything_yet"))
             } else {
-                Reply::say("The last things you asked, newest first.").details(last.join("\n"))
+                Reply::say(t!("engine.the_last_things_you_asked_newest")).details(last.join("\n"))
             };
         }
         // Without the last message, which is this very question.
@@ -4953,7 +5018,7 @@ impl Assistant {
             .take(5)
             .collect();
         if hits.is_empty() {
-            return Reply::say(format!("I don't find anything about {topic} in our chats."));
+            return Reply::say(t!("engine.i_dont_find_anything_about_in", topic = topic));
         }
         session.results = hits.clone();
         let shown: Vec<String> = hits
@@ -4969,10 +5034,10 @@ impl Assistant {
             })
             .collect();
         let origins = hits.iter().map(|e| e.origin.clone()).collect();
-        Reply::say(format!("This is what I have about {topic}."))
+        Reply::say(t!("engine.this_is_what_i_have_about", topic = topic))
             .details(shown.join("\n\n"))
             .evidence(origins)
-            .choice("Sum it up", "explain that")
+            .choice(t!("engine.sum_it_up"), "explain that")
     }
 
     /// What was said before that has the words of this question in it.
@@ -5043,88 +5108,91 @@ impl Assistant {
                     session.pending = Some(Pending::AnotherOne(lesson));
                     return Reply {
                         asks: true,
-                        ..Reply::say(format!("Is {name} another {whose}?"))
+                        ..Reply::say(t!("engine.is_another", name = name, whose = whose))
                     }
-                    .choice("Yes, another", "yes")
-                    .choice("No, the same", "no");
+                    .choice(t!("engine.yes_another"), "yes")
+                    .choice(t!("engine.no_the_same"), "no");
                 }
                 self.keep_lesson(lesson, false)
             }
             Care::Never => {
                 // It was said, so it is in the chat already. Take it out.
                 self.erase_from_chats(&lesson);
-                Reply::sorry(
-                    "I don't keep passwords, keys or card numbers, and I've taken it out of our chat.",
-                )
+                Reply::sorry(t!("engine.i_dont_keep_passwords_keys_or"))
             }
             Care::Ask => {
                 session.pending = Some(Pending::Learn(lesson));
-                Reply::ask("That's personal. Should I remember it?", "yes")
+                Reply::ask(t!("engine.thats_personal_should_i_remember_it"), "yes")
             }
         }
     }
 
     pub(super) fn keep_lesson(&mut self, lesson: Lesson, another: bool) -> Reply {
         let said = match &lesson {
-            Lesson::CallMe(name) => format!("Nice to meet you, {name}."),
-            Lesson::Brief(true) => "Short it is.".to_string(),
-            Lesson::Brief(false) => "Okay, I'll say more.".to_string(),
-            Lesson::Means { word, app } => format!("Got it: {word} means {app}."),
-            Lesson::Hush(topic) => format!("I won't bring up {} any more.", topic.in_words()),
-            Lesson::Wants { said, .. } => format!("Got it: I know what \"{said}\" means."),
+            Lesson::CallMe(name) => t!("engine.nice_to_meet_you", name = name),
+            Lesson::Brief(true) => t!("engine.short_it_is").to_string(),
+            Lesson::Brief(false) => t!("engine.okay_ill_say_more").to_string(),
+            Lesson::Means { word, app } => t!("engine.got_it_means", word = word, app = app),
+            Lesson::Hush(topic) => t!(
+                "engine.i_wont_bring_up_any_more",
+                in_words = topic.in_words()
+            ),
+            Lesson::Wants { said, .. } => t!("engine.got_it_i_know_what_means", said = said),
             Lesson::Note(_) => format!("{} {}", lesson.describe(), voice::will_remember()),
         };
         match self.learned.add(lesson, another, &self.parts.memory) {
             Ok(KeptAs::New) => Reply::say(said),
             Ok(KeptAs::Same) => Reply::say(voice::knew_that()),
             Ok(KeptAs::Changed(old)) => Reply::say(format!("{said} {old}")),
-            Ok(KeptAs::Corrected(old)) => Reply::say(format!("{said} I had it as: {old}")),
-            Ok(KeptAs::Over(old)) => Reply::say(format!("Noted. {old}")),
-            Err(e) => Reply::sorry(format!("I couldn't keep that: {e}.")),
+            Ok(KeptAs::Corrected(old)) => {
+                Reply::say(t!("engine.i_had_it_as", said = said, old = old))
+            }
+            Ok(KeptAs::Over(old)) => Reply::say(t!("engine.noted", old = old)),
+            Err(e) => Reply::sorry(t!("engine.i_couldnt_keep_that", e = e)),
         }
     }
 
     fn what_you_know(&self) -> Reply {
         if self.learned.is_empty() {
-            return Reply::say("Only what we've said in our chats. Tell me something about you and I'll remember it.");
+            return Reply::say(t!("engine.only_what_weve_said_in_our"));
         }
         let ways = self.learned.ways().len() + self.titles_they_gave().len();
         let mut lines = self.learned.list();
         if ways > 0 {
             lines.push(match ways {
-                1 => "One way you say things.".to_string(),
-                some => format!("{some} ways you say things."),
+                1 => t!("engine.one_way_you_say_things").to_string(),
+                some => t!("engine.ways_you_say_things", some = some),
             });
         }
-        let reply = Reply::say("This is what I know about you. It stays on this computer. Say forget and a word to drop one.")
-            .details(lines.join("\n"));
+        let reply = Reply::say(t!("engine.this_is_what_i_know_about")).details(lines.join("\n"));
         let reply = match ways {
             0 => reply,
-            _ => reply.choice("How I say things", meant::SHOW_WAYS),
+            _ => reply.choice(t!("engine.how_i_say_things"), meant::SHOW_WAYS),
         };
-        reply.choice("Forget everything", "forget everything about me")
+        reply.choice(t!("engine.forget_everything"), "forget everything about me")
     }
 
     fn forget(&mut self, session: &mut Session, words: &str) -> Reply {
         if words.is_empty() {
             session.pending = Some(Pending::ForgetEverything);
-            return Reply::ask("Forget everything you've told me about yourself?", "yes");
+            return Reply::ask(t!("engine.forget_everything_youve_told_me_about"), "yes");
         }
         self.forget_matching(words)
     }
 
     fn forget_matching(&mut self, words: &str) -> Reply {
         match self.learned.forget(words, &self.parts.memory) {
-            Ok(gone) if gone.is_empty() => {
-                Reply::say(format!("You haven't told me anything about {words}."))
-            }
+            Ok(gone) if gone.is_empty() => Reply::say(t!(
+                "engine.you_havent_told_me_anything_about",
+                words = words
+            )),
             Ok(gone) => {
                 for lesson in &gone {
                     self.erase_from_chats(lesson);
                 }
                 Reply::say(voice::forgotten())
             }
-            Err(e) => Reply::sorry(format!("I couldn't do that: {e}.")),
+            Err(e) => Reply::sorry(t!("engine.i_couldnt_do_that", e = e)),
         }
     }
 
@@ -5136,7 +5204,7 @@ impl Assistant {
         let cleared = stores::clear(&parts);
         match MemoryCache::new() {
             Ok(memory) => self.parts.memory = memory,
-            Err(e) => return Reply::sorry(format!("I couldn't start over: {e}. Restart me.")),
+            Err(e) => return Reply::sorry(t!("engine.i_couldnt_start_over_restart_me", e = e)),
         }
         self.parts.files = FileIndex::open_default().ok();
         self.learned = Learned::load(&self.parts.memory);
@@ -5146,8 +5214,8 @@ impl Assistant {
         self.brain.forget_answers();
         *session = Session::in_folder(session.start.take());
         match cleared {
-            Ok(()) => Reply::say("Gone. All of it. Nice to meet you, I'm Paco."),
-            Err(e) => Reply::sorry(format!("Not all of it is gone. {e}")),
+            Ok(()) => Reply::say(t!("engine.gone_all_of_it_nice_to")),
+            Err(e) => Reply::sorry(t!("engine.not_all_of_it_is_gone", e = e)),
         }
     }
 
@@ -5179,7 +5247,11 @@ impl Assistant {
         change(&mut self.settings.voice);
         match self.settings.save() {
             Ok(()) => Reply::say(said),
-            Err(e) => Reply::sorry(format!("{said} I couldn't save that for next time: {e}.")),
+            Err(e) => Reply::sorry(t!(
+                "engine.i_couldnt_save_that_for_next",
+                said = said,
+                e = e
+            )),
         }
     }
 
@@ -5200,7 +5272,7 @@ impl Assistant {
         let mut settings = self.settings.clone();
         settings.commands.show = how;
         if let Err(e) = settings.save() {
-            return Reply::sorry(format!("I couldn't save that: {e}."));
+            return Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
         }
         self.settings = settings;
         self.ran.borrow_mut().clear();
@@ -5210,9 +5282,9 @@ impl Assistant {
     fn what_i_ran(&self) -> Reply {
         let ran = self.ran.borrow();
         if ran.is_empty() {
-            return Reply::say("Nothing. I had that one in my head.");
+            return Reply::say(t!("engine.nothing_i_had_that_one_in"));
         }
-        Reply::say("This is what did it.").details(ran.join("\n"))
+        Reply::say(t!("engine.this_is_what_did_it")).details(ran.join("\n"))
     }
 
     /// The commands behind an answer, shown or hidden the way the user likes.
@@ -5254,51 +5326,47 @@ impl Assistant {
             Approval::ForGood => approved.for_good = on,
         }
         if let Err(e) = settings.save() {
-            return Reply::sorry(format!("I couldn't save that: {e}."));
+            return Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
         }
         self.settings = settings;
         let (text, back) = match (kind, on) {
             (Approval::Changes, true) => (
-                "I'll change files and settings without asking, and say what I did.",
+                t!("engine.ill_change_files_and_settings_without"),
                 "ask before you change things",
             ),
             (Approval::Deletes, true) => (
-                "I'll delete without asking. It can come back: say \"undo that\".",
+                t!("engine.ill_delete_without_asking_it_can"),
                 "ask before you delete",
             ),
             (Approval::ForGood, true) => (
-                "I won't ask any more before something that can't come back, like deleting for \
-                 good. There's no undo for those.",
+                t!("engine.i_wont_ask_any_more_before"),
                 "ask before what can't come back",
             ),
             (Approval::Changes, false) => {
-                return Reply::say(
-                    "I'll ask before I change something that isn't easy to put back.",
-                )
+                return Reply::say(t!("engine.ill_ask_before_i_change_something"))
             }
-            (Approval::Deletes, false) => return Reply::say("I'll ask before I delete."),
+            (Approval::Deletes, false) => return Reply::say(t!("engine.ill_ask_before_i_delete")),
             (Approval::ForGood, false) => {
-                return Reply::say("I'll always ask before something that can't come back.")
+                return Reply::say(t!("engine.ill_always_ask_before_something_that"))
             }
         };
-        Reply::say(text).choice("Take that back", back)
+        Reply::say(text).choice(t!("engine.take_that_back"), back)
     }
 
     fn set_typos(&mut self, how: Typos) -> Reply {
         let mut settings = self.settings.clone();
         settings.commands.typos = how;
         if let Err(e) = settings.save() {
-            return Reply::sorry(format!("I couldn't save that: {e}."));
+            return Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
         }
         self.settings = settings;
         Reply::say(match how {
-            Typos::Ask => "I'll show you the right command first, each time you mistype one.",
+            Typos::Ask => t!("engine.ill_show_you_the_right_command"),
             Typos::Looks => {
-                "A mistyped command that only looks at something just runs, put right. One that \
-                 changes something asks first."
+                t!("engine.a_mistyped_command_that_only_looks")
             }
             Typos::Always => {
-                "I'll put a mistyped command right and run it. What can't be undone still asks."
+                t!("engine.ill_put_a_mistyped_command_right")
             }
         })
     }
@@ -5307,7 +5375,7 @@ impl Assistant {
         let mut settings = self.settings.clone();
         settings.commands.ask = how;
         if let Err(e) = settings.save() {
-            return Reply::sorry(format!("I couldn't save that: {e}."));
+            return Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
         }
         self.settings = settings;
         Reply::say(voice::asking(how))
@@ -5341,14 +5409,12 @@ impl Assistant {
             said.nth(1).map(|turn| turn.text.clone())
         };
         let Some(question) = question.or_else(before) else {
-            return Reply::ask_back("What should I ask it?");
+            return Reply::ask_back(t!("engine.what_should_i_ask_it"));
         };
         if self.brain.cloud.is_none() {
-            return Reply::ask_back(
-                "That would go to a model in the cloud, and I'm not connected to one.",
-            )
-            .choice("Connect one", "use the cloud")
-            .choice("You answer it", question);
+            return Reply::ask_back(t!("engine.that_would_go_to_a_model"))
+                .choice(t!("engine.connect_one"), "use the cloud")
+                .choice(t!("engine.you_answer_it"), question);
         }
         self.brain.cloud_this_time = true;
         let reply = self.chat(session, &question, progress);
@@ -5366,7 +5432,7 @@ impl Assistant {
             self.brain.share_personal = false;
         }
         if let Err(e) = self.settings.save() {
-            return Reply::sorry(format!("I couldn't save that: {e}."));
+            return Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
         }
         let host = self
             .brain
@@ -5374,26 +5440,29 @@ impl Assistant {
             .as_ref()
             .map(|c| c.host().to_string())
             .unwrap_or_default();
-        let stays = "What I know about you stays here, and I ask before anything from your files, \
-                     logs or chats goes along.";
+        let stays = t!("engine.what_i_know_about_you_stays");
         match mode {
-            AiMode::Local => Reply::say("Local only. Nothing you say leaves this computer."),
-            AiMode::Cloud => Reply::say(format!(
-                "I think in the cloud now. Your questions go to {host}. {stays}"
+            AiMode::Local => Reply::say(t!("engine.local_only_nothing_you_say_leaves")),
+            AiMode::Cloud => Reply::say(t!(
+                "engine.i_think_in_the_cloud_now",
+                host = host,
+                stays = stays
             ))
-            .choice("Only when you get stuck", "local first")
-            .choice("Back to local", "local only"),
-            AiMode::Auto => Reply::say(format!(
-                "I think on this computer, and ask {host} when the model here can't. {stays}"
+            .choice(t!("engine.only_when_you_get_stuck"), "local first")
+            .choice(t!("engine.back_to_local"), "local only"),
+            AiMode::Auto => Reply::say(t!(
+                "engine.i_think_on_this_computer_and",
+                host = host,
+                stays = stays
             ))
-            .choice("Back to local", "local only"),
+            .choice(t!("engine.back_to_local"), "local only"),
         }
     }
 
     fn what_was_sent(&self) -> Reply {
         let sent = self.brain.gate.history();
         if sent.is_empty() {
-            return Reply::say("Nothing. No question of yours has left this computer.");
+            return Reply::say(t!("engine.nothing_no_question_of_yours_has"));
         }
         let lines: Vec<String> = sent
             .iter()
@@ -5438,11 +5507,11 @@ impl Assistant {
             "answer that I said with the cloud voices",
             "answers that I said with the cloud voice",
         );
-        Reply::say(format!(
-            "This left the computer: {what}. The newest are below, and the full text is in the file."
-        ))
-        .details(lines.join("\n"))
-        .evidence(vec![paths::friendly(&stores::at("logs").join("cloud.jsonl"))])
+        Reply::say(t!("engine.this_left_the_computer_the_newest", what = what))
+            .details(lines.join("\n"))
+            .evidence(vec![paths::friendly(
+                &stores::at("logs").join("cloud.jsonl"),
+            )])
     }
 
     // -- talking ----------------------------------------------------------
@@ -5493,12 +5562,9 @@ impl Assistant {
         let what = my_data::is_about(text).unwrap_or(my_data::What::All);
         self.data_subject = Some(what);
         let known = self.about_their_data((what, my_data::Wants::Sees));
-        Reply::say(format!(
-            "I don't have exactly that written down, and I won't guess about your data. What I \
-             know for sure: {known}"
-        ))
-        .choice("What do you store?", "what do you store?")
-        .choice("How private are you?", "how private are you?")
+        Reply::say(t!("engine.i_dont_have_exactly_that_written", known = known))
+            .choice(t!("engine.what_do_you_store_2"), "what do you store?")
+            .choice(t!("engine.how_private_are_you"), "how private are you?")
     }
 
     pub(super) fn about_their_data(&self, asked: (my_data::What, my_data::Wants)) -> String {
@@ -5586,21 +5652,11 @@ impl Assistant {
                     .name()
                     .filter(|_| self.brain.keeps_it_here())
                     .map_or("the user".to_string(), |n| format!("the user, {n}"));
-                format!(
-                    "{}You are {name}. The person writing to you is {user}, not {name}; never \
-                     call them {name}. You are this computer speaking, through its system TalkOS: say \
-                     \"I\" and \"this computer\", and don't call the system Ubuntu unless they \
-                     ask what it is built on. You are not \
-                     a chatbot on a website: there is no browser, tab or account to look in. You \
-                     act on this computer when asked to. You can't do \
-                     that from inside this answer, so never say it is done, and never say that \
-                     you have no access. There is no support, account or website to send anyone \
-                     to: what you can't do, you say you can't. Never name a button, menu or feature that \
-                     isn't in what you were given. You can't send mail or messages, buy things or look \
-                     anything up on the internet yet; say so when they ask. If they want something done, tell them the short \
-                     sentence to say to you. When they are sad or something went wrong for \
-                     them, be kind first.\n\n",
-                    PromptBuilder::new(character.as_ref(), &settings).build()
+                t!(
+                    "engine.you_are_the_person_writing_to",
+                    build = PromptBuilder::new(character.as_ref(), &settings).build(),
+                    name = name,
+                    user = user
                 )
             }
             None => String::new(),
@@ -5638,8 +5694,8 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         if self.would_hurt(mended) {
-            return Reply::ask_back(format!("Did you mean \"{mended}\"?"))
-                .choice("Yes, do that", mended);
+            return Reply::ask_back(t!("engine.did_you_mean", mended = mended))
+                .choice(t!("engine.yes_do_that"), mended);
         }
         self.stood_for = Some(mended.to_string());
         self.answer(session, mended, progress)
@@ -5680,7 +5736,9 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Option<Reply> {
-        progress(Progress::Doing("Working out what you mean".into()));
+        progress(Progress::Doing(
+            t!("engine.working_out_what_you_mean").into(),
+        ));
         let (intent, clean) = self.ask_for_an_action(text)?;
         let clean = clean.filter(|clean| !clean.eq_ignore_ascii_case(text) && self.knows(clean));
         let changes = |request: &str| {
@@ -5696,8 +5754,8 @@ impl Assistant {
         if let Some(request) = request.filter(|r| !self.lies_near(text, r)) {
             self.offered = Some((text.to_string(), request.clone()));
             return Some(
-                Reply::ask_back(format!("Did you mean \"{request}\"?"))
-                    .choice("Yes, do that", request),
+                Reply::ask_back(t!("engine.did_you_mean_2", request = request))
+                    .choice(t!("engine.yes_do_that"), request),
             );
         }
         if let Some(clean) = clean {
@@ -5794,7 +5852,9 @@ impl Assistant {
             &format!("not true, not said: {}", shorten(&reply.text, 200)),
         );
         if acted {
-            progress(Progress::Doing("Working out what you mean".into()));
+            progress(Progress::Doing(
+                t!("engine.working_out_what_you_mean").into(),
+            ));
             // Asked before for what looks like an order.
             let order = might_be_an_order(text);
             if order {
@@ -5822,7 +5882,7 @@ impl Assistant {
                 source: reply.source,
                 took_ms: reply.took_ms,
                 ..match only_tells(text) {
-                    true => Reply::say("Good to know."),
+                    true => Reply::say(t!("engine.good_to_know")),
                     false => not_done(text),
                 }
             };
@@ -5838,13 +5898,16 @@ impl Assistant {
 
     /// Ask to do it myself, with what the answer said besides.
     fn offer_to_run(&mut self, session: &mut Session, command: &str, said: &str) -> Option<Reply> {
-        let plan = Plan::new("Should I do that for you", vec![command.to_string()]);
+        let plan = Plan::new(
+            t!("engine.should_i_do_that_for_you"),
+            vec![command.to_string()],
+        );
         let (plan, _) = self.fit(session, plan).ok()?;
         if plan.assess().is_forbidden() {
             return None;
         }
         let shown = plan.commands.join("\n");
-        let text = format!("{said} Should I do that for you?");
+        let text = t!("engine.should_i_do_that_for_you_2", said = said);
         session.pending = Some(Pending::Plan(plan.clone()));
         Some(ask_permission(text.trim(), &plan).details(shown))
     }
@@ -5868,16 +5931,17 @@ impl Assistant {
                     "start"
                 };
                 let command = format!("sudo systemctl {verb} ollama");
-                let plan = Plan::new("Start it again", vec![command]);
-                let text = format!(
-                    "{} Should I {verb} it? That needs your password.",
-                    StillDown::NeedsPassword(trouble)
+                let plan = Plan::new(t!("engine.start_it_again"), vec![command]);
+                let text = t!(
+                    "engine.should_i_it_that_needs_your",
+                    trouble = StillDown::NeedsPassword(trouble),
+                    verb = verb
                 );
                 session.pending = Some(Pending::Then(plan.clone(), asked.to_string()));
                 ask_permission(text, &plan)
             }
             Some(StillDown::Missing) if reply.choices.is_empty() && !self.download.is_going() => {
-                reply.choice("Get a model", "get a model")
+                reply.choice(t!("engine.get_a_model"), "get a model")
             }
             _ => reply,
         }
@@ -6047,10 +6111,7 @@ impl Assistant {
             });
         if reply.ok && told::wants_it_kept(text) && told::claims_to_keep(&reply.text) {
             self.log("WARN", "a promise to remember without a save, not said");
-            return Reply::ask_back(
-                "I haven't written that down, because I'm not sure what to keep. Can you say it as \
-                 one plain fact, like \"Ana is from Lima\"?",
-            );
+            return Reply::ask_back(t!("engine.i_havent_written_that_down_because"));
         }
         let said = claims::sentences(&reply.text);
         if reply.ok && !is_writing(text) {
@@ -6114,9 +6175,9 @@ impl Assistant {
                 return Reply {
                     source: reply.source,
                     took_ms: reply.took_ms,
-                    ..Reply::say(format!(
-                        "Yes, I can {}.",
-                        ability.what.replace("your", "my")
+                    ..Reply::say(t!(
+                        "engine.yes_i_can_2",
+                        replace = ability.what.replace("your", "my")
                     ))
                 }
                 .choice(ability.say, ability.say);
@@ -6172,15 +6233,15 @@ impl Assistant {
                 .evidence(evidence)
             }
             Err(NoAnswer::NeedsConsent(items)) => self.ask_to_send(session, question, items),
-            Err(NoAnswer::Unavailable(_)) if self.download.is_going() => Reply::sorry(
-                "I can talk that through once my model is here. It's still on its way.",
-            )
-            .choice("How far is it?", "how is the download?"),
-            Err(NoAnswer::Unavailable(why)) => Reply::sorry(format!(
-                "{why} I can still open things, find files, change settings, run commands and explain errors."
-            ))
-            .choice("What can you do?", "help")
-            .choice("Get a model", "get a model"),
+            Err(NoAnswer::Unavailable(_)) if self.download.is_going() => {
+                Reply::sorry(t!("engine.i_can_talk_that_through_once"))
+                    .choice(t!("engine.how_far_is_it"), "how is the download?")
+            }
+            Err(NoAnswer::Unavailable(why)) => {
+                Reply::sorry(t!("engine.i_can_still_open_things_find", why = why))
+                    .choice(t!("engine.what_can_you_do_2"), "help")
+                    .choice(t!("engine.get_a_model"), "get a model")
+            }
         }
     }
 
@@ -6211,7 +6272,10 @@ pub(super) enum Confirmation {
 pub(super) fn ask_permission(text: impl Into<String>, plan: &Plan) -> Reply {
     let mut reply = Reply::ask(text, "yes");
     if let Some(allowed) = always::meaning(&plan.commands, plan.author()) {
-        let label = format!("Yes, and don't ask again for {}", in_words(&allowed));
+        let label = t!(
+            "engine.yes_and_dont_ask_again_for",
+            allowed = in_words(&allowed)
+        );
         reply.choices.insert(1, Choice::new(label, "always"));
     }
     reply
@@ -6380,11 +6444,7 @@ fn which_settings() -> Reply {
     if !pages.is_empty() {
         details += &format!("\n\nPages I can open for the rest:\n{}", pages.join(", "));
     }
-    Reply::say(format!(
-        "{} of them, just by asking. For anything else I open the right page.",
-        mine.len()
-    ))
-    .details(details)
+    Reply::say(t!("engine.of_them_just_by_asking_for", mine = mine.len())).details(details)
 }
 
 /// Said instead of a name: something else to do.
@@ -6762,16 +6822,15 @@ fn unfounded(sentence: &str, question: &str) -> bool {
 pub(super) fn not_done(order: &str) -> Reply {
     let close = abilities::about(order);
     if !is_told_to(order) {
-        let reply = Reply::sorry("I'm not sure what you meant, so nothing has changed.");
+        let reply = Reply::sorry(t!("engine.im_not_sure_what_you_meant_2"));
         return close.into_iter().fold(reply, |reply, ability| {
             reply.choice(ability.say, ability.say)
         });
     }
     let reply = Reply::sorry(match close.is_empty() {
-        true => "I didn't do that: I don't know how yet. Nothing has changed.",
+        true => t!("engine.i_didnt_do_that_i_dont"),
         false => {
-            "I didn't do that: I'm not sure what you meant. Nothing has changed. This is the \
-             closest I know."
+            t!("engine.i_didnt_do_that_im_not")
         }
     });
     close
@@ -6780,7 +6839,7 @@ pub(super) fn not_done(order: &str) -> Reply {
             reply.choice(ability.say, ability.say)
         })
         .choice(
-            "Show me how",
+            t!("engine.show_me_how"),
             format!("how do I {}", mid_sentence(order.trim())),
         )
 }
@@ -7312,29 +7371,30 @@ pub(super) fn might_be_an_order(text: &str) -> bool {
 }
 
 fn done(action: &SystemAction) -> String {
-    let on_off = |name: &str, on: bool| format!("{name} is {}.", if on { "on" } else { "off" });
+    let on_off =
+        |name: &str, on: bool| t!("engine.is", name = name, on = if on { "on" } else { "off" });
     match action {
-        SystemAction::Volume(Level::Up) => "Louder.".into(),
-        SystemAction::Volume(Level::Down) => "Quieter.".into(),
-        SystemAction::Volume(Level::Set(n)) => format!("Volume is at {n}%."),
-        SystemAction::Mute(true) => "Muted.".into(),
-        SystemAction::Mute(false) => "Sound is back on.".into(),
-        SystemAction::Brightness(Level::Up) => "Brighter.".into(),
-        SystemAction::Brightness(Level::Down) => "Dimmer.".into(),
-        SystemAction::Brightness(Level::Set(n)) => format!("Brightness is at {n}%."),
+        SystemAction::Volume(Level::Up) => t!("engine.louder").into(),
+        SystemAction::Volume(Level::Down) => t!("engine.quieter").into(),
+        SystemAction::Volume(Level::Set(n)) => t!("engine.volume_is_at", n = n),
+        SystemAction::Mute(true) => t!("engine.muted").into(),
+        SystemAction::Mute(false) => t!("engine.sound_is_back_on").into(),
+        SystemAction::Brightness(Level::Up) => t!("engine.brighter").into(),
+        SystemAction::Brightness(Level::Down) => t!("engine.dimmer").into(),
+        SystemAction::Brightness(Level::Set(n)) => t!("engine.brightness_is_at", n = n),
         SystemAction::Wifi(on) => on_off("Wi-Fi", *on),
         SystemAction::Bluetooth(on) => on_off("Bluetooth", *on),
-        SystemAction::DarkMode(true) => "Dark mode it is.".into(),
-        SystemAction::DarkMode(false) => "Light mode it is.".into(),
-        SystemAction::NightLight(on) => on_off("Night light", *on),
-        SystemAction::DoNotDisturb(true) => "I'll keep notifications quiet.".into(),
-        SystemAction::DoNotDisturb(false) => "Notifications are back.".into(),
-        SystemAction::Screenshot => "Pick what to capture.".into(),
-        SystemAction::Playing(true) => "Playing.".into(),
-        SystemAction::Playing(false) => "Paused.".into(),
-        SystemAction::PlayPause => "Okay.".into(),
-        SystemAction::NextTrack => "Next one.".into(),
-        SystemAction::PreviousTrack => "Going back one.".into(),
+        SystemAction::DarkMode(true) => t!("engine.dark_mode_it_is").into(),
+        SystemAction::DarkMode(false) => t!("engine.light_mode_it_is").into(),
+        SystemAction::NightLight(on) => on_off(t!("engine.night_light"), *on),
+        SystemAction::DoNotDisturb(true) => t!("engine.ill_keep_notifications_quiet").into(),
+        SystemAction::DoNotDisturb(false) => t!("engine.notifications_are_back").into(),
+        SystemAction::Screenshot => t!("engine.pick_what_to_capture").into(),
+        SystemAction::Playing(true) => t!("engine.playing").into(),
+        SystemAction::Playing(false) => t!("engine.paused").into(),
+        SystemAction::PlayPause => t!("engine.okay").into(),
+        SystemAction::NextTrack => t!("engine.next_one").into(),
+        SystemAction::PreviousTrack => t!("engine.going_back_one").into(),
     }
 }
 
@@ -7375,7 +7435,9 @@ fn back_again(from: &Path, to: &Path) -> String {
 fn names(items: &[Item]) -> String {
     let names: Vec<&str> = items.iter().map(|item| item.name.as_str()).collect();
     match names.as_slice() {
-        [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        [rest @ .., last] if !rest.is_empty() => {
+            t!("engine.and", rest = rest.join(", "), last = last)
+        }
         _ => names.join(""),
     }
 }
@@ -7386,8 +7448,8 @@ fn calculate(expression: &str) -> Reply {
             let rounded = (value * 1e6).round() / 1e6;
             Reply::say(format!("{rounded}"))
         }
-        Ok(_) => Reply::sorry("That has no answer; something is divided by zero."),
-        Err(_) => Reply::sorry("I couldn't make sense of that sum."),
+        Ok(_) => Reply::sorry(t!("engine.that_has_no_answer_something_is")),
+        Err(_) => Reply::sorry(t!("engine.i_couldnt_make_sense_of_that")),
     }
 }
 
@@ -7417,9 +7479,9 @@ fn when_installed() -> Reply {
         Some(made) => {
             let made = chrono::DateTime::<chrono::Local>::from(made);
             let when = chats::on_day_and_time(made);
-            Reply::say(format!("I was set up on this computer {when}."))
+            Reply::say(t!("engine.i_was_set_up_on_this", when = when))
         }
-        None => Reply::sorry("This disk doesn't keep when it was set up."),
+        None => Reply::sorry(t!("engine.this_disk_doesnt_keep_when_it")),
     }
 }
 
@@ -7429,8 +7491,8 @@ fn which_version() -> String {
         .and_then(|list| list.modified())
         .map(|time| chrono::DateTime::<chrono::Local>::from(time).format("%B %-d"));
     match installed {
-        Ok(day) => format!("TalkOS {number}, installed on {day}."),
-        Err(_) => format!("TalkOS {number}."),
+        Ok(day) => t!("engine.talkos_installed_on", number = number, day = day),
+        Err(_) => t!("engine.talkos", number = number),
     }
 }
 
@@ -7480,10 +7542,10 @@ fn last_or_first(text: &str, count: usize) -> String {
     if lines.len() <= count {
         return lines.join("\n");
     }
-    format!(
-        "{}\n[{} more lines]",
-        lines[..count].join("\n"),
-        lines.len() - count
+    t!(
+        "engine.more_lines",
+        count = lines[..count].join("\n"),
+        count2 = lines.len() - count
     )
 }
 

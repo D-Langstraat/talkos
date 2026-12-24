@@ -4,6 +4,7 @@
 //! it, from a fixed list of actions. Closing asks the app, which can still ask
 //! about unsaved work. Stopping one by force is separate and always asks.
 
+use crate::t;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -154,7 +155,7 @@ impl Assistant {
     pub(super) fn show_windows(&mut self) -> Reply {
         let open = self.windows();
         if open.is_empty() {
-            return Reply::say("I see no open windows.");
+            return Reply::say(t!("windows.i_see_no_open_windows"));
         }
         which_one(&open, |id| format!("show window {id}"))
     }
@@ -163,7 +164,7 @@ impl Assistant {
         let open = self.windows();
         let window = self.named(&open, said).into_iter().next()?;
         self.act_on(window.id, "show")
-            .then(|| Reply::say(format!("Here's {}.", window.app)).stepping_aside())
+            .then(|| Reply::say(t!("windows.heres", app = window.app)).stepping_aside())
     }
 
     /// The windows someone means by a name: a number from a list, an app, an
@@ -192,12 +193,9 @@ impl Assistant {
         let open = self.windows();
         if open.is_empty() {
             return if self.look_up(&list_command()).success() {
-                Reply::say("No windows are open.")
+                Reply::say(t!("windows.no_windows_are_open"))
             } else {
-                Reply::sorry(
-                    "I can't reach the windows on this desktop. If TalkOS was just installed, \
-                     that works from your next login.",
-                )
+                Reply::sorry(t!("windows.i_cant_reach_the_windows_on"))
             };
         }
         let (action, which) = match order {
@@ -211,17 +209,17 @@ impl Assistant {
             Which::AllBut(said) => {
                 let keep: Vec<u64> = self.named(&open, said).iter().map(|w| w.id).collect();
                 if keep.is_empty() {
-                    return Reply::sorry(format!(
-                        "I see no window for {said}, so I left them all."
-                    ));
+                    return Reply::sorry(t!("windows.i_see_no_window_for_so", said = said));
                 }
                 open.iter().filter(|w| !keep.contains(&w.id)).collect()
             }
         };
         if chosen.is_empty() {
             return match which {
-                Which::Named(said) => Reply::sorry(format!("I see no open window for {said}.")),
-                _ => Reply::say("There's nothing else open."),
+                Which::Named(said) => {
+                    Reply::sorry(t!("windows.i_see_no_open_window_for", said = said))
+                }
+                _ => Reply::say(t!("windows.theres_nothing_else_open")),
             };
         }
         let several = chosen.len() > 1;
@@ -232,15 +230,18 @@ impl Assistant {
                 let mut reply =
                     which_one(chosen.iter().copied(), |id| format!("close window {id}"));
                 session.pending = Some(Pending::Windows { ids, action });
-                reply.text = format!("There are {} of those. Which one?", chosen.len());
-                reply.choice("All of them", "yes")
+                reply.text = t!(
+                    "windows.there_are_of_those_which_one",
+                    chosen = chosen.len()
+                );
+                reply.choice(t!("windows.all_of_them"), "yes")
             }
             Move::Close if several => {
                 let list: Vec<String> = chosen.iter().map(|w| w.label()).collect();
                 let count = chosen.len();
                 session.pending = Some(Pending::Windows { ids, action });
                 Reply::ask(
-                    format!("Close these {count}? An app with unsaved work will ask you first."),
+                    t!("windows.close_these_an_app_with_unsaved", count = count),
                     "yes",
                 )
                 .details(list.join("\n"))
@@ -249,7 +250,7 @@ impl Assistant {
                 let name = chosen[0].app.clone();
                 session.pending = Some(Pending::Windows { ids, action });
                 Reply::ask(
-                    format!("Stop {name} by force? Anything you haven't saved in it is lost."),
+                    t!("windows.stop_by_force_anything_you_havent", name = name),
                     "yes",
                 )
             }
@@ -274,8 +275,8 @@ impl Assistant {
             .collect();
         if done.is_empty() && !ids.is_empty() {
             return Reply::sorry(match action {
-                Move::Back => "I don't know where that window was before.",
-                _ => "That window didn't listen.",
+                Move::Back => t!("windows.i_dont_know_where_that_window"),
+                _ => t!("windows.that_window_didnt_listen"),
             });
         }
         if matches!(action, Move::Close | Move::Force) {
@@ -313,16 +314,13 @@ impl Assistant {
         let name = |id: u64| before.iter().find(|w| w.id == id).map(|w| w.app.clone());
         match left.as_slice() {
             [] => Reply::say(match ids {
-                [one] => format!("Closed {}.", name(*one).unwrap_or_default()),
-                many => format!("Closed {} windows.", many.len()),
+                [one] => t!("windows.closed", one = name(*one).unwrap_or_default()),
+                many => t!("windows.closed_windows", many = many.len()),
             }),
             [one, ..] => {
                 self.act_on(one.id, "show");
-                Reply::say(format!(
-                    "{} is still open. It probably wants to know about unsaved work, so have a look.",
-                    one.app
-                ))
-                .stepping_aside()
+                Reply::say(t!("windows.is_still_open_it_probably_wants", app = one.app))
+                    .stepping_aside()
             }
         }
     }
@@ -362,28 +360,28 @@ impl Assistant {
             } else {
                 "bigger"
             };
-            return Reply::say(format!(
-                "This screen is at {was}% and doesn't go any {end}. The text still can."
+            return Reply::say(t!(
+                "windows.this_screen_is_at_and_doesnt",
+                was = was,
+                end = end
             ))
-            .choice("Bigger text", "make the text bigger");
+            .choice(t!("windows.bigger_text"), "make the text bigger");
         }
         let undo = vec![call("Scale", &format!(" {was}"))];
         self.remember_change(
-            &format!(
-                "The screen is at {now}% now. Tell it to keep that, or it goes back by itself."
-            ),
+            &t!("windows.the_screen_is_at_now_tell", now = now),
             "screen size".into(),
             Vec::new(),
             undo,
         )
-        .choice("Bigger", "make the screen bigger")
-        .choice("Smaller", "make the screen smaller")
+        .choice(t!("windows.bigger"), "make the screen bigger")
+        .choice(t!("windows.smaller"), "make the screen smaller")
         .stepping_aside()
     }
 
     fn side_by_side(&mut self, open: &[Window], left: &str, right: &str) -> Reply {
         let Some(first) = self.named(open, left).first().map(|w| w.id) else {
-            return Reply::sorry(format!("I see no open window for {left}."));
+            return Reply::sorry(t!("windows.i_see_no_open_window_for_2", left = left));
         };
         let second = self
             .named(open, right)
@@ -391,10 +389,10 @@ impl Assistant {
             .map(|w| w.id)
             .find(|id| *id != first);
         let Some(second) = second else {
-            return Reply::sorry(format!("I see no open window for {right}."));
+            return Reply::sorry(t!("windows.i_see_no_open_window_for_3", right = right));
         };
         if !(self.act_on(first, "left") && self.act_on(second, "right")) {
-            return Reply::sorry("Those windows didn't listen.");
+            return Reply::sorry(t!("windows.those_windows_didnt_listen"));
         }
         let undo = vec![act_command(second, "back"), act_command(first, "back")];
         self.remember_change(voice::done(), "the windows".into(), Vec::new(), undo)
@@ -409,7 +407,7 @@ fn which_one<'w>(
     windows
         .into_iter()
         .take(9)
-        .fold(Reply::say("Which one?"), |reply, window| {
+        .fold(Reply::say(t!("windows.which_one")), |reply, window| {
             reply.choice(window.label(), say(window.id))
         })
 }

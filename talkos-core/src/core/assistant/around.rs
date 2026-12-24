@@ -6,6 +6,7 @@
 //! minutes earlier is often the reason: that is on the timeline, with the
 //! time, so nobody has to guess.
 
+use crate::t;
 use std::path::{Path, PathBuf};
 
 use super::engine::Assistant;
@@ -107,9 +108,9 @@ pub(super) fn as_it_is(path: &Path) -> Option<String> {
     if let Some((reads, writes, owner)) = may(path) {
         let what = if path.is_dir() { "folder" } else { "file" };
         let read = if reads {
-            "You can read it"
+            t!("around.you_can_read_it")
         } else {
-            "You can't read it without sudo"
+            t!("around.you_cant_read_it_without_sudo")
         };
         let write = if writes {
             "and change it"
@@ -121,33 +122,41 @@ pub(super) fn as_it_is(path: &Path) -> Option<String> {
             _ => write,
         };
         let home = match is_home_of(path, &owner) {
-            true if owner == "root" => " It's the private folder of the administrator account.",
-            true => " It's that account's own folder.",
+            true if owner == "root" => t!("around.its_the_private_folder_of_the"),
+            true => t!("around.its_that_accounts_own_folder"),
             false => "",
         };
-        return Some(format!(
-            "The {what} {shown} is there and belongs to {owner}.{home} {read}, {write}."
+        return Some(t!(
+            "around.the_is_there_and_belongs_to",
+            what = what,
+            shown = shown,
+            owner = owner,
+            home = home,
+            read = read,
+            write = write
         ));
     }
     let folder = folder_that_is_there(path)?;
     let (reads, writes, owner) = may(folder)?;
     let mut text = match path.parent() == Some(folder) {
-        true => format!(
-            "The folder {} is there, but {shown} isn't.",
-            folder.display()
+        true => t!(
+            "around.the_folder_is_there_but_isnt",
+            folder = folder.display(),
+            shown = shown
         ),
-        false => format!(
-            "Already the folder for it is missing: from {shown} only {} is there.",
-            folder.display()
+        false => t!(
+            "around.already_the_folder_for_it_is",
+            shown = shown,
+            folder = folder.display()
         ),
     };
     text.push_str(match (reads, writes) {
-        (_, true) => " You can make it yourself, without sudo.",
-        (true, false) => " Looking there needs no sudo, but making it would:",
-        (false, false) => " You need sudo there, even to look:",
+        (_, true) => t!("around.you_can_make_it_yourself_without"),
+        (true, false) => t!("around.looking_there_needs_no_sudo_but"),
+        (false, false) => t!("around.you_need_sudo_there_even_to"),
     });
     if !writes {
-        text.push_str(&format!(" the folder belongs to {owner}."));
+        text.push_str(&t!("around.the_folder_belongs_to", owner = owner));
     }
     Some(text)
 }
@@ -328,9 +337,9 @@ fn how_long_before(earlier: i64, later: i64) -> String {
     match minutes {
         ..=0 => "less than a minute before".into(),
         1 => "a minute before".into(),
-        2..=59 => format!("{minutes} minutes before"),
+        2..=59 => t!("around.minutes_before", minutes = minutes),
         60..=119 => "an hour before".into(),
-        _ => format!("{} hours before", minutes / 60),
+        _ => t!("around.hours_before", minutes = minutes / 60),
     }
 }
 
@@ -408,15 +417,16 @@ impl Assistant {
         let cause = possible_cause(&before, failed)?;
         let who = match cause.place {
             Place::Terminal => "you ran",
-            Place::Here => "I ran for you",
-            Place::Itself => "I changed",
+            Place::Here => t!("around.i_ran_for_you"),
+            Place::Itself => t!("around.i_changed"),
         };
-        Some(format!(
-            "{} {who} \"{}\", {} this at {}. That may be why.",
-            sentence_time(&self.when(cause)),
-            shorten(&cause.command, 80),
-            how_long_before(cause.time_utc_ms, at),
-            self.when(failed)
+        Some(t!(
+            "around.this_at_that_may_be_why",
+            cause = sentence_time(&self.when(cause)),
+            who = who,
+            command = shorten(&cause.command, 80),
+            at = how_long_before(cause.time_utc_ms, at),
+            failed = self.when(failed)
         ))
     }
 
@@ -431,7 +441,7 @@ impl Assistant {
             .map(|record| {
                 let ended = if record.failed() { " (failed)" } else { "" };
                 let what = match record.place {
-                    Place::Itself => "TalkOS changed: ",
+                    Place::Itself => t!("around.talkos_changed"),
                     _ => "$ ",
                 };
                 format!(
@@ -473,9 +483,12 @@ impl Assistant {
             let near = what_looks_like_it(path);
             let folder = folder_that_is_there(path)?;
             text.push_str(&match near.as_slice() {
-                [] => format!(" Nothing in {} has a name like it.", folder.display()),
-                [one] => format!(" What comes closest there is {one}."),
-                some => format!(" What comes closest there: {}.", some.join(", ")),
+                [] => t!(
+                    "around.nothing_in_has_a_name_like",
+                    folder = folder.display()
+                ),
+                [one] => t!("around.what_comes_closest_there_is", one = one),
+                some => t!("around.what_comes_closest_there", some = some.join(", ")),
             });
         }
         if let Some(why) = self.what_may_be_why(record) {
@@ -490,8 +503,8 @@ impl Assistant {
 fn sentence_time(when: &str) -> String {
     match when {
         when if when.starts_with("Yesterday") => when.replacen(", ", " at ", 1),
-        when if when.contains(',') => format!("On {when}"),
-        when => format!("At {when}"),
+        when if when.contains(',') => t!("around.on", when = when),
+        when => t!("around.at", when = when),
     }
 }
 

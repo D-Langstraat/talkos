@@ -11,6 +11,7 @@ use super::private_chat::Later;
 use super::reply::Reply;
 use super::voice;
 use crate::core::text::is_typo_of;
+use crate::t;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Told {
@@ -473,15 +474,19 @@ fn facts_in(text: &str, about: Option<&str>) -> Vec<(String, String)> {
         {
             let value = as_a_name(&who);
             all.push((
-                format!("{main}'s {kind} is {value}"),
-                format!("The {kind} is {value}"),
+                t!("told.s_is", main = main, kind = kind, value = value),
+                t!("told.the_is", kind = kind, value = value),
             ));
             continue;
         }
         // "from cedar falls", also after "a band"
         if let Some(at) = format!(" {}", low(&rest)).find(" from ") {
             if let (Some(before), Some(place)) = (rest.get(..at), rest.get(at + 5..)) {
-                rest = format!("{before}from {}", as_a_name(place.trim()));
+                rest = t!(
+                    "told.from",
+                    before = before,
+                    place = as_a_name(place.trim())
+                );
             }
         }
         if BE.contains(&verb.as_str()) && KINDS.contains(&low(&rest).as_str()) {
@@ -905,9 +910,9 @@ impl Assistant {
             .map(|at| at.with_timezone(&chrono::Local).date_naive());
         let today = chrono::Local::now().date_naive();
         let when = match day {
-            Some(day) if day == today => "You told me today".to_string(),
-            Some(day) => format!("You told me on {}", day.format("%B %-d")),
-            None => "You told me".to_string(),
+            Some(day) if day == today => t!("told.you_told_me_today").to_string(),
+            Some(day) => t!("told.you_told_me_on", format = day.format("%B %-d")),
+            None => t!("told.you_told_me").to_string(),
         };
         Some(Reply::say(format!("{when}: {answer}")))
     }
@@ -915,9 +920,7 @@ impl Assistant {
     /// Whether the small model really knows a name, or would make something
     /// up. `None` when nobody can be asked.
     fn can_place(&mut self, name: &str) -> Option<bool> {
-        let ask = format!(
-            "Encyclopedia entry in one line, at most twelve words, with a year and a place: {name}"
-        );
+        let ask = t!("told.encyclopedia_entry_in_one_line_at", name = name);
         let mut lines = Vec::new();
         for _ in 0..3 {
             lines.push(self.brain.try_out(&ask)?);
@@ -947,10 +950,10 @@ impl Assistant {
         let name = as_a_name(&name);
         self.log("INFO", "a name nobody here can place");
         Some(
-            Reply::say(format!(
-                "I don't know {name}, and I won't guess. Tell me and I'll remember it."
-            ))
-            .choice("Search the web", format!("search the web for {name}")),
+            Reply::say(t!("told.i_dont_know_and_i_wont", name = name)).choice(
+                t!("told.search_the_web"),
+                format!("search the web for {name}"),
+            ),
         )
     }
 }

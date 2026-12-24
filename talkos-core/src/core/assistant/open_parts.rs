@@ -9,6 +9,7 @@
 //! part that I don't understand never stops the ones I do, and private never
 //! turns into a normal window.
 
+use crate::t;
 use std::path::PathBuf;
 
 use super::browser::{
@@ -772,9 +773,7 @@ impl Assistant {
             None => self.usual_browser(&installed),
         };
         let Some(app) = app else {
-            return Some(Reply::sorry(
-                "There's no browser here yet, so I opened nothing.",
-            ));
+            return Some(Reply::sorry(t!("open_parts.theres_no_browser_here_yet_so")));
         };
         let goal = match &parts.to {
             None => Goal::Nothing,
@@ -796,7 +795,7 @@ impl Assistant {
         let (label, target, more) = match goal {
             Goal::There(name, target) => (Some(name), Some(target), None),
             Goal::Searched(name, target) => {
-                let more = format!("I don't know the address of {name}, so I searched the web.");
+                let more = t!("open_parts.i_dont_know_the_address_of", name = name);
                 (
                     Some(format!("a web search for {name}")),
                     Some(target),
@@ -807,16 +806,25 @@ impl Assistant {
             Goal::Unclear(what) => (
                 None,
                 None,
-                Some(format!("What should I do with \"{what}\"?")),
+                Some(t!("open_parts.what_should_i_do_with", what = what)),
             ),
             Goal::Nothing => (None, None, None),
         };
         let name = match (label, parts.manner()) {
-            (Some(label), "") => format!("{label} in {}", app.name),
+            (Some(label), "") => t!("open_parts.in", label = label, name = app.name),
             (Some(label), "in a private window") => {
-                format!("{label} in a private window in {}", app.name)
+                t!(
+                    "open_parts.in_a_private_window_in",
+                    label = label,
+                    name = app.name
+                )
             }
-            (Some(label), manner) => format!("{label} in {} {manner}", app.name),
+            (Some(label), manner) => t!(
+                "open_parts.in_2",
+                label = label,
+                name = app.name,
+                manner = manner
+            ),
             (None, "in a private window") => format!("a private window in {}", app.name),
             (None, "in a new window") => format!("a new window of {}", app.name),
             (None, _) => app.name.clone(),
@@ -877,7 +885,11 @@ impl Assistant {
         };
         reply.text = match moved {
             true => format!("{}, {place}.", reply.text.trim_end_matches('.')),
-            false => format!("{} I couldn't put it {place}.", reply.text),
+            false => t!(
+                "open_parts.i_couldnt_put_it",
+                text = reply.text,
+                place = place
+            ),
         };
     }
 
@@ -965,7 +977,7 @@ impl Assistant {
     fn which_of(&self, paths: &[PathBuf], app: &App, parts: &Parts) -> Reply {
         let manner = [parts.manner(), place_in_words(parts)].join(" ");
         paths.iter().fold(
-            Reply::ask_back("I found a few. Which one?"),
+            Reply::ask_back(t!("open_parts.i_found_a_few_which_one")),
             |reply, path| {
                 let name = paths::friendly(path);
                 let say = format!("open {name} in {} {manner}", app.name);
@@ -979,21 +991,24 @@ impl Assistant {
         let rest = parts
             .to
             .as_ref()
-            .map_or(String::new(), |to| format!("{to} in "));
-        Reply::ask_back(format!(
-            "I don't know how to get a private window in {}, so I opened nothing.",
-            app.name
-        ))
-        .choice("Open it as usual", format!("open {rest}{}", app.name))
+            .map_or(String::new(), |to| t!("open_parts.in_3", to = to));
+        Reply::ask_back(t!("open_parts.i_dont_know_how_to_get", name = app.name)).choice(
+            t!("open_parts.open_it_as_usual"),
+            format!("open {rest}{}", app.name),
+        )
     }
 
     fn no_such_browser(&self, said: &str, parts: &Parts, installed: &[App]) -> Reply {
         let name = browser::with_capitals(said);
         let Some(other) = self.usual_browser(installed) else {
-            return Reply::sorry(format!(
-                "{name} isn't installed here, and no other browser is."
+            return Reply::sorry(t!(
+                "open_parts.isnt_installed_here_and_no_other",
+                name = name
             ))
-            .choice(format!("Install {name}"), format!("install {name}"));
+            .choice(
+                t!("open_parts.install", name = name),
+                format!("install {name}"),
+            );
         };
         let to = parts
             .to
@@ -1009,9 +1024,15 @@ impl Assistant {
         ]
         .join(" ");
         let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-        Reply::sorry(format!("{name} isn't installed here."))
-            .choice(format!("Use {}", other.name), format!("{words}{to}"))
-            .choice(format!("Install {name}"), format!("install {name}"))
+        Reply::sorry(t!("open_parts.isnt_installed_here", name = name))
+            .choice(
+                t!("open_parts.use", name = other.name),
+                format!("{words}{to}"),
+            )
+            .choice(
+                t!("open_parts.install", name = name),
+                format!("install {name}"),
+            )
     }
 }
 
@@ -1035,9 +1056,17 @@ fn in_that_folder(app: &App, folder: &str) -> String {
             .contains(name)
     };
     if is("ptyxis") {
-        format!("{program} --new-window --working-directory={folder}")
+        t!(
+            "open_parts.new_window_working_directory",
+            program = program,
+            folder = folder
+        )
     } else if is("gnome-terminal") || is("org.gnome.terminal") {
-        format!("{program} --window --working-directory={folder}")
+        t!(
+            "open_parts.window_working_directory",
+            program = program,
+            folder = folder
+        )
     } else {
         format!("cd {folder} && {program}")
     }

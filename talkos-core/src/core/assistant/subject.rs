@@ -8,6 +8,7 @@
 //! request goes the way it would have gone with the name in it. So the thing
 //! decides which ability answers: moving a clock is not moving a window.
 
+use crate::t;
 use std::time::{Duration, Instant};
 
 use super::again::{CHATTER, IT};
@@ -597,9 +598,9 @@ impl Assistant {
             Some(Intent::Windows(Order::Do(_, Which::This)))
         );
         (of_a_window && matches!(subject.kind, Kind::Piece | Kind::Control)).then(|| {
-            let reply = Reply::say(format!("I can't do that with {about}."));
+            let reply = Reply::say(t!("subject.i_cant_do_that_with", about = about));
             match with_the_name(text, "this window") {
-                Some(window) => reply.choice("I mean this window", window),
+                Some(window) => reply.choice(t!("subject.i_mean_this_window"), window),
                 None => reply,
             }
         })

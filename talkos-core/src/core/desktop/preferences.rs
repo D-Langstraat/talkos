@@ -7,6 +7,7 @@
 //!
 //! Each change goes into the undo journal ([`crate::core::undo`]).
 
+use crate::t;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -998,10 +999,14 @@ pub fn now(
     let words = setting.kind.in_words(&value);
     let called = setting.said[0];
     let change = match &setting.kind {
-        Kind::Switch(..) if words == "on" => {
-            Some(("Turn it off".to_string(), format!("turn {called} off")))
-        }
-        Kind::Switch(..) => Some(("Turn it on".to_string(), format!("turn {called} on"))),
+        Kind::Switch(..) if words == "on" => Some((
+            t!("preferences.turn_it_off").to_string(),
+            format!("turn {called} off"),
+        )),
+        Kind::Switch(..) => Some((
+            t!("preferences.turn_it_on").to_string(),
+            format!("turn {called} on"),
+        )),
         Kind::Percent(..) | Kind::Sizes(_) => {
             Some(("Bigger".to_string(), format!("make the {called} bigger")))
         }
@@ -1009,7 +1014,7 @@ pub fn now(
         Kind::Choice(_) | Kind::Minutes => None,
     };
     let mut says = match &setting.kind {
-        Kind::Switch(..) => format!("{name} is {words}."),
+        Kind::Switch(..) => t!("preferences.is", name = name, words = words),
         _ => format!("the {name} is {words}."),
     };
     let first = says.remove(0).to_uppercase().to_string();
@@ -1149,13 +1154,17 @@ fn screen_off_after(words: &[String]) -> Option<u32> {
 pub fn how_long(minutes: u32) -> String {
     match (minutes / 60, minutes % 60) {
         (0, 1) => "1 minute".into(),
-        (0, minutes) => format!("{minutes} minutes"),
+        (0, minutes) => t!("preferences.minutes", minutes = minutes),
         (1, 0) => "an hour".into(),
         (1, 30) => "an hour and a half".into(),
-        (hours, 0) => format!("{hours} hours"),
-        (hours, 30) => format!("{hours} and a half hours"),
+        (hours, 0) => t!("preferences.hours", hours = hours),
+        (hours, 30) => t!("preferences.and_a_half_hours", hours = hours),
         (1, minutes) => format!("an hour and {minutes} minutes"),
-        (hours, minutes) => format!("{hours} hours and {minutes} minutes"),
+        (hours, minutes) => t!(
+            "preferences.hours_and_minutes",
+            hours = hours,
+            minutes = minutes
+        ),
     }
 }
 
@@ -1298,7 +1307,7 @@ impl Hand<'_> {
         let setting = SETTINGS
             .iter()
             .find(|s| s.name == ask.setting)
-            .ok_or("I don't know that setting.")?;
+            .ok_or(t!("preferences.i_dont_know_that_setting"))?;
         let mut done = Outcome::default();
         let mut now = None;
         for (schema, key) in setting.places {
@@ -1309,27 +1318,30 @@ impl Hand<'_> {
             let Some(Some(before)) = self.read(&place) else {
                 continue;
             };
-            let after = setting
-                .kind
-                .value(&ask.to, &before)
-                .map_err(|why| format!("I can't set the {} to that: {why}.", setting.name))?;
+            let after = setting.kind.value(&ask.to, &before).map_err(|why| {
+                t!(
+                    "preferences.i_cant_set_the_to_that",
+                    name = setting.name,
+                    why = why
+                )
+            })?;
             self.set(setting.name, place, after.clone(), &mut done);
             now = Some(after);
         }
         let Some(now) = now else {
-            return Err(format!(
-                "I can't find a {} setting on this computer.",
-                setting.name
+            return Err(t!(
+                "preferences.i_cant_find_a_setting_on",
+                name = setting.name
             ));
         };
         if done.set.is_empty() {
             if !done.failed.is_empty() {
-                return Err(format!("The {} didn't change.", setting.name));
+                return Err(t!("preferences.the_didnt_change", name = setting.name));
             }
-            done.says = format!(
-                "The {} is already {}.",
-                setting.name,
-                setting.kind.in_words(&now)
+            done.says = t!(
+                "preferences.the_is_already",
+                name = setting.name,
+                now = setting.kind.in_words(&now)
             );
         } else {
             done.says = say(setting, &now);
@@ -1348,7 +1360,7 @@ impl Hand<'_> {
         };
         let scheme = interface("color-scheme");
         let Some(Some(now)) = self.read(&scheme) else {
-            return Err("I can't find a dark setting on this desktop.".to_string());
+            return Err(t!("preferences.i_cant_find_a_dark_setting").to_string());
         };
         let was_dark = now == "'prefer-dark'";
         if was_dark != dark {
@@ -1405,11 +1417,11 @@ impl Hand<'_> {
         }
 
         let mut says = if done.set.is_empty() {
-            format!("It's already {shade}.")
+            t!("preferences.its_already", shade = shade)
         } else if was_dark == dark {
-            format!("The desktop was already {shade}.")
+            t!("preferences.the_desktop_was_already", shade = shade)
         } else {
-            format!("Done, it's {shade}.")
+            t!("preferences.done_its", shade = shade)
         };
         for names in [&mut told, &mut follow, &mut own] {
             // Two programs may have the same name.
@@ -1422,7 +1434,11 @@ impl Hand<'_> {
         }
         if !told.is_empty() {
             let verb = if told.len() == 1 { "follows" } else { "follow" };
-            says += &format!(" {} now {verb} the system too.", list(&told));
+            says += &t!(
+                "preferences.now_the_system_too",
+                told = list(&told),
+                verb = verb
+            );
         }
         if !own.is_empty() {
             let (keep, their) = if own.len() == 1 {
@@ -1430,7 +1446,12 @@ impl Hand<'_> {
             } else {
                 ("keep their own switch", "their settings")
             };
-            says += &format!(" {} {keep}, so that one is in {their}.", list(&own));
+            says += &t!(
+                "preferences.so_that_one_is_in",
+                own = list(&own),
+                keep = keep,
+                their = their
+            );
         }
         if !follow.is_empty() {
             let verb = if follow.len() == 1 {
@@ -1438,10 +1459,11 @@ impl Hand<'_> {
             } else {
                 "follow"
             };
-            says += &format!(
-                " {} {verb} along unless you told {} otherwise.",
-                list(&follow),
-                if follow.len() == 1 { "it" } else { "them" }
+            says += &t!(
+                "preferences.along_unless_you_told_otherwise",
+                follow = list(&follow),
+                verb = verb,
+                follow2 = if follow.len() == 1 { "it" } else { "them" }
             );
         }
         done.says = says;
@@ -1470,42 +1492,42 @@ impl Hand<'_> {
 fn say(setting: &Setting, value: &str) -> String {
     let value = setting.kind.in_words(value);
     match (setting.name, value.as_str()) {
-        ("do not disturb", "on") => "I'll keep notifications quiet.".into(),
-        ("do not disturb", _) => "Notifications are back.".into(),
-        ("dock hiding", "on") => {
-            "The dock hides now. Push the edge of the screen to see it.".into()
-        }
-        ("dock hiding", _) => "The dock stays in sight now.".into(),
-        ("scroll direction", _) => "Scrolling goes the other way now.".into(),
-        ("screen timeout", "never") => "The screen stays on now.".into(),
+        ("do not disturb", "on") => t!("preferences.ill_keep_notifications_quiet").into(),
+        ("do not disturb", _) => t!("preferences.notifications_are_back").into(),
+        ("dock hiding", "on") => t!("preferences.the_dock_hides_now_push_the").into(),
+        ("dock hiding", _) => t!("preferences.the_dock_stays_in_sight_now").into(),
+        ("scroll direction", _) => t!("preferences.scrolling_goes_the_other_way_now").into(),
+        ("screen timeout", "never") => t!("preferences.the_screen_stays_on_now").into(),
         ("screen timeout", time) => {
-            format!("The screen turns off after {time} now, and locks then.")
+            t!("preferences.the_screen_turns_off_after_now", time = time)
         }
-        ("clock", _) if value.starts_with("24") => "The clock counts to 24 now.".into(),
-        ("clock", _) => "The clock counts to 12 now.".into(),
+        ("clock", _) if value.starts_with("24") => {
+            t!("preferences.the_clock_counts_to_24_now").into()
+        }
+        ("clock", _) => t!("preferences.the_clock_counts_to_12_now").into(),
         ("place of the clock", corner) => {
-            format!(
-                "The clock is in the {} corner now.",
-                corner.replace('-', " ")
+            t!(
+                "preferences.the_clock_is_in_the_corner",
+                replace = corner.replace('-', " ")
             )
         }
-        ("dock", side) => format!("The dock is at the {side} now."),
-        ("window buttons", side) => format!("The window buttons are on the {side} now."),
-        ("automatic sleep", "off") => "The computer stays awake now, also when you're away.".into(),
-        ("automatic sleep", _) => "The computer goes to sleep by itself again.".into(),
+        ("dock", side) => t!("preferences.the_dock_is_at_the_now", side = side),
+        ("window buttons", side) => t!("preferences.the_window_buttons_are_on_the", side = side),
+        ("automatic sleep", "off") => t!("preferences.the_computer_stays_awake_now_also").into(),
+        ("automatic sleep", _) => t!("preferences.the_computer_goes_to_sleep_by").into(),
         ("automatic screen lock", "off") => {
-            "The screen doesn't lock by itself any more. Anyone who comes by can use it.".into()
+            t!("preferences.the_screen_doesnt_lock_by_itself").into()
         }
-        ("automatic screen lock", _) => "The screen locks by itself again.".into(),
-        ("power button", "nothing") => "The power button does nothing now.".into(),
-        ("power button", "ask") => "The power button asks what to do now.".into(),
-        ("power button", "hibernate") => "The power button hibernates the computer now.".into(),
-        ("power button", _) => "The power button puts the computer to sleep now.".into(),
-        ("screen rotation", "on") => "The screen turns along when you turn it now.".into(),
-        ("screen rotation", _) => "The screen stays the way it is now, however you hold it.".into(),
-        ("mouse acceleration", "off") => {
-            "The mouse moves the same distance however fast you go now.".into()
+        ("automatic screen lock", _) => t!("preferences.the_screen_locks_by_itself_again").into(),
+        ("power button", "nothing") => t!("preferences.the_power_button_does_nothing_now").into(),
+        ("power button", "ask") => t!("preferences.the_power_button_asks_what_to").into(),
+        ("power button", "hibernate") => {
+            t!("preferences.the_power_button_hibernates_the_computer").into()
         }
+        ("power button", _) => t!("preferences.the_power_button_puts_the_computer").into(),
+        ("screen rotation", "on") => t!("preferences.the_screen_turns_along_when_you").into(),
+        ("screen rotation", _) => t!("preferences.the_screen_stays_the_way_it").into(),
+        ("mouse acceleration", "off") => t!("preferences.the_mouse_moves_the_same_distance").into(),
         (
             name @ ("animations"
             | "event sounds"
@@ -1519,9 +1541,9 @@ fn say(setting: &Setting, value: &str) -> String {
             | "notifications on the lock screen"),
             value,
         ) => {
-            format!("{} are {value} now.", capital(name))
+            t!("preferences.are_now", name = capital(name), value = value)
         }
-        (name, value) => format!("The {name} is {value} now."),
+        (name, value) => t!("preferences.the_is_now", name = name, value = value),
     }
 }
 
@@ -1538,8 +1560,14 @@ fn list(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
-        [rest @ .., last] if names.len() <= 4 => format!("{} and {last}", rest.join(", ")),
-        _ => format!("{} and {} more", names[..3].join(", "), names.len() - 3),
+        [rest @ .., last] if names.len() <= 4 => {
+            t!("preferences.and", rest = rest.join(", "), last = last)
+        }
+        _ => t!(
+            "preferences.and_more",
+            names = names[..3].join(", "),
+            names2 = names.len() - 3
+        ),
     }
 }
 

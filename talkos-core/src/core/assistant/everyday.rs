@@ -2,6 +2,7 @@
 //! until a date, converting units, lists, tidying a folder, getting a file
 //! back from the trash.
 
+use crate::t;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -25,7 +26,7 @@ pub enum Everyday {
     /// Something that can be said right away.
     Say(String),
     /// Something to say, with buttons. Each is what it says and what it asks.
-    Offer(&'static str, &'static [(&'static str, &'static str)]),
+    Offer(&'static str, Vec<(&'static str, &'static str)>),
     DaysUntil(String),
     IsTheMicOn,
     WhereDoesMyDataGo,
@@ -320,12 +321,12 @@ pub fn understand(text: &str) -> Option<Everyday> {
         "everything is too small",
     ]) {
         return Some(Everyday::Offer(
-            "Let's fix that. What would help?",
-            &[
-                ("Bigger text", "make the text bigger"),
-                ("Bigger everything", "make the screen bigger"),
-                ("Dimmer screen", "dim the screen"),
-                ("Warmer colors", "turn on night light"),
+            t!("everyday.lets_fix_that_what_would_help"),
+            vec![
+                (t!("everyday.bigger_text"), "make the text bigger"),
+                (t!("everyday.bigger_everything"), "make the screen bigger"),
+                (t!("everyday.dimmer_screen"), "dim the screen"),
+                (t!("everyday.warmer_colors"), "turn on night light"),
             ],
         ));
     }
@@ -337,11 +338,11 @@ pub fn understand(text: &str) -> Option<Everyday> {
         "turn off the lights",
     ]) {
         return Some(Everyday::Offer(
-            "Dark in which way?",
-            &[
-                ("Dark colors", "make everything dark"),
-                ("Dimmer screen", "dim the screen"),
-                ("Screen off and locked", "lock the screen"),
+            t!("everyday.dark_in_which_way"),
+            vec![
+                (t!("everyday.dark_colors"), "make everything dark"),
+                (t!("everyday.dimmer_screen"), "dim the screen"),
+                (t!("everyday.screen_off_and_locked"), "lock the screen"),
             ],
         ));
     }
@@ -353,8 +354,8 @@ pub fn understand(text: &str) -> Option<Everyday> {
         "go away",
     ]) {
         return Some(Everyday::Offer(
-            "Esc closes this window and I wait quietly. To stop me until the next login, press Stop.",
-            &[("Stop", "$ systemctl --user stop talkosd")],
+            t!("everyday.esc_closes_this_window_and_i"),
+            vec![("Stop", "$ systemctl --user stop talkosd")],
         ));
     }
     if same(&[
@@ -365,10 +366,10 @@ pub fn understand(text: &str) -> Option<Everyday> {
         "i can't print",
     ]) {
         return Some(Everyday::Offer(
-            "Printers. Let's see whether this computer knows yours, and what's stuck.",
-            &[
-                ("What's waiting to print", "$ lpstat -t"),
-                ("Printer settings", "open printers settings"),
+            t!("everyday.printers_lets_see_whether_this_computer"),
+            vec![
+                (t!("everyday.whats_waiting_to_print"), "$ lpstat -t"),
+                (t!("everyday.printer_settings"), "open printers settings"),
             ],
         ));
     }
@@ -380,14 +381,14 @@ pub fn understand(text: &str) -> Option<Everyday> {
         "clear out my downloads",
     ]) {
         return Some(Everyday::Offer(
-            "How old is old? They go to the trash, so you can get them back.",
-            &[
+            t!("everyday.how_old_is_old_they_go"),
+            vec![
                 (
-                    "Older than a month",
+                    t!("everyday.older_than_a_month"),
                     "delete files in my downloads older than 30 days",
                 ),
                 (
-                    "Older than a year",
+                    t!("everyday.older_than_a_year"),
                     "delete files in my downloads older than 365 days",
                 ),
             ],
@@ -574,7 +575,7 @@ pub fn understand(text: &str) -> Option<Everyday> {
         "what's my user name",
         "who am i logged in as",
     ]) {
-        return Some(Everyday::Name("You're signed in as", "id -un"));
+        return Some(Everyday::Name(t!("everyday.youre_signed_in_as"), "id -un"));
     }
     if same(&[
         "what's my computer's name",
@@ -584,7 +585,10 @@ pub fn understand(text: &str) -> Option<Everyday> {
         "what's the name of this computer",
         "what's my hostname",
     ]) {
-        return Some(Everyday::Name("This computer is called", "uname -n"));
+        return Some(Everyday::Name(
+            t!("everyday.this_computer_is_called"),
+            "uname -n",
+        ));
     }
     if same(&[
         "what apps do i have",
@@ -624,10 +628,10 @@ pub fn understand(text: &str) -> Option<Everyday> {
         "show me my calendar",
     ]) {
         return Some(Everyday::Offer(
-            "I can't read your calendar yet. I can open it, or tell you what you've asked me to do.",
-            &[
-                ("Open it", "open calendar"),
-                ("What's planned", "what's planned"),
+            t!("everyday.i_cant_read_your_calendar_yet"),
+            vec![
+                (t!("everyday.open_it"), "open calendar"),
+                (t!("everyday.whats_planned"), "what's planned"),
             ],
         ));
     }
@@ -640,8 +644,7 @@ pub fn understand(text: &str) -> Option<Everyday> {
             || (rest.contains(" i'm ") || rest.contains(" that "))
     }) {
         return Some(Everyday::Say(
-            "I can't call or write to anyone yet. I can write the words for you to send, if you tell me what to say."
-                .to_string(),
+            t!("everyday.i_cant_call_or_write_to").to_string(),
         ));
     }
     if let Some(ask) = new_ending(&words) {
@@ -687,18 +690,18 @@ pub fn understand(text: &str) -> Option<Everyday> {
 fn small_talk(said: &str) -> Option<&'static str> {
     Some(match said {
         "thank you" | "thanks" | "thank you so much" | "thanks a lot" | "thank you paco"
-        | "thanks paco" => "Anytime.",
+        | "thanks paco" => t!("everyday.anytime"),
         "good night" | "goodnight" | "good night paco" => {
-            "Good night. I'll be here when you're back."
+            t!("everyday.good_night_ill_be_here_when")
         }
         "make me an admin" | "make me an administrator" => {
-            "Only someone who is an administrator here can do that, under Users in Settings."
+            t!("everyday.only_someone_who_is_an_administrator")
         }
         "bye" | "goodbye" | "see you" | "see you later" | "see you tomorrow" => {
-            "See you. I'll keep your place."
+            t!("everyday.see_you_ill_keep_your_place")
         }
         "i'm bored" | "im bored" => {
-            "Ask me something you've always wondered about. Or say \"what can you do\" and pick one."
+            t!("everyday.ask_me_something_youve_always_wondered")
         }
         _ => return None,
     })
@@ -716,7 +719,9 @@ fn chance(words: &[String]) -> Option<String> {
     };
     match words.join(" ").as_str() {
         "flip a coin" | "toss a coin" | "heads or tails" => {
-            return Some(["Heads.", "Tails."][one_of(2) as usize].to_string())
+            return Some(
+                [t!("everyday.heads"), t!("everyday.tails")][one_of(2) as usize].to_string(),
+            )
         }
         "roll a die" | "roll a dice" | "roll the dice" | "throw a die" => {
             return Some(format!("{}.", one_of(6) + 1))
@@ -748,15 +753,15 @@ fn calendar_fact(said: &str, today: NaiveDate) -> Option<String> {
         "what day is it tomorrow"
         | "what day is tomorrow"
         | "what's tomorrow's date"
-        | "what is tomorrow's date" => format!("Tomorrow is {}.", day(1)),
+        | "what is tomorrow's date" => t!("everyday.tomorrow_is", day = day(1)),
         "what day was it yesterday" | "what day was yesterday" | "what was yesterday's date" => {
-            format!("Yesterday was {}.", day(-1))
+            t!("everyday.yesterday_was", day = day(-1))
         }
         "what week is it" | "what week number is it" | "which week is it" => {
-            format!("Week {}.", today.iso_week().week())
+            t!("everyday.week", week = today.iso_week().week())
         }
-        "what year is it" => format!("It's {}.", today.year()),
-        "what month is it" => format!("It's {}.", today.format("%B")),
+        "what year is it" => t!("everyday.its", year = today.year()),
+        "what month is it" => t!("everyday.its_2", format = today.format("%B")),
         _ => return None,
     })
 }
@@ -1407,10 +1412,12 @@ fn convert(words: &[String]) -> Option<String> {
             .unwrap_or(&names[0])
             .to_string(),
     };
-    Some(format!(
-        "{count} {} is {result} {}.",
-        name(from, count),
-        name(to, result)
+    Some(t!(
+        "everyday.is",
+        count = count,
+        count2 = name(from, count),
+        result = result,
+        result2 = name(to, result)
     ))
 }
 
@@ -1815,7 +1822,7 @@ pub(super) fn together(items: &[String]) -> String {
     match items {
         [] => String::new(),
         [one] => one.clone(),
-        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+        [most @ .., last] => t!("everyday.and", most = most.join(", "), last = last),
     }
 }
 
@@ -1928,23 +1935,19 @@ impl Assistant {
             Everyday::DaysUntil(day) => self.days_until(&day),
             Everyday::IsTheMicOn => {
                 if self.settings.voice.listen {
-                    Reply::say("Only while you press the microphone button. Then what you say is turned into text here, on this computer.")
-                        .choice("Turn it off", "microphone off")
+                    Reply::say(t!("everyday.only_while_you_press_the_microphone"))
+                        .choice(t!("everyday.turn_it_off"), "microphone off")
                 } else {
-                    Reply::say("No. The microphone is off, and it stays off until you turn it on. I only know what you type.")
+                    Reply::say(t!("everyday.no_the_microphone_is_off_and"))
                 }
             }
             Everyday::WhereDoesMyDataGo => match self.settings.ai.mode {
-                AiMode::Local => Reply::say(
-                    "Nowhere. Everything I know is on this computer, and so is the model. No company gets any of it, the ones that make me included.",
-                )
-                .choice("What you keep", "what do you store")
-                .choice("What was sent", "what was sent"),
-                _ => Reply::say(
-                    "You turned the cloud on, so questions can go to the service you picked. I ask before anything from your files, logs or chats goes along.",
-                )
-                .choice("What was sent", "what was sent")
-                .choice("Local only", "local only"),
+                AiMode::Local => Reply::say(t!("everyday.nowhere_everything_i_know_is_on"))
+                    .choice(t!("everyday.what_you_keep"), "what do you store")
+                    .choice(t!("everyday.what_was_sent"), "what was sent"),
+                _ => Reply::say(t!("everyday.you_turned_the_cloud_on_so"))
+                    .choice(t!("everyday.what_was_sent"), "what was sent")
+                    .choice(t!("everyday.local_only"), "local only"),
             },
             Everyday::WhatIsInTheTrash => self.show_trash(),
             Everyday::FromTheTrash(name) => self.put_back_from_trash(&name),
@@ -1954,7 +1957,7 @@ impl Assistant {
             Everyday::Name(what, command) => {
                 let told = self.run_quietly(command);
                 match told.stdout.trim() {
-                    "" => Reply::sorry("I couldn't work that out."),
+                    "" => Reply::sorry(t!("everyday.i_couldnt_work_that_out")),
                     name => Reply::say(format!("{what} {name}.")),
                 }
             }
@@ -1968,8 +1971,8 @@ impl Assistant {
             Everyday::WhatNeedsNoQuestion => self.what_needs_no_question(),
             Everyday::AskAgain => self.ask_again(),
             Everyday::MyName => match self.learned.name() {
-                Some(name) => Reply::say(format!("You're {name}.")),
-                None => Reply::say("You haven't told me yet. Say \"call me\" and your name."),
+                Some(name) => Reply::say(t!("everyday.youre", name = name)),
+                None => Reply::say(t!("everyday.you_havent_told_me_yet_say")),
             },
             Everyday::MostMemory => self.most_memory(),
             Everyday::Uuid => Reply::say(uuid::Uuid::new_v4().to_string()),
@@ -1983,10 +1986,7 @@ impl Assistant {
                     "https://duckduckgo.com/?q="
                 };
                 let address = format!("{engine}{}", for_an_address(&words));
-                self.launch_target(
-                    &format!("a web search for {words}"),
-                    &address,
-                )
+                self.launch_target(&format!("a web search for {words}"), &address)
             }
             Everyday::Wallpaper(name) => self.wallpaper(&name),
             Everyday::PlainBackground { color, code } => self.plain_background(&color, &code),
@@ -2012,16 +2012,16 @@ impl Assistant {
         let shown = shown.join(" ");
         match zone_of(place, &read("zone.tab"), &read("iso3166.tab")) {
             Some(Zone::One(zone)) => {
-                let told = self.look_up(&format!("TZ={} date '+%-I:%M %p on %A'", quote(&zone)));
+                let told = self.look_up(&t!("everyday.tz_date__i_m_p", zone = quote(&zone)));
                 let time = told.stdout.trim();
                 if told.success() && !time.is_empty() {
-                    Reply::say(format!("It's {time} in {shown}."))
+                    Reply::say(t!("everyday.its_in", time = time, shown = shown))
                 } else {
-                    Reply::sorry("I couldn't work that out.")
+                    Reply::sorry(t!("everyday.i_couldnt_work_that_out"))
                 }
             }
             Some(Zone::Several(cities)) => cities.iter().fold(
-                Reply::say(format!("{shown} has more than one time. Near which city?")),
+                Reply::say(t!("everyday.has_more_than_one_time_near", shown = shown)),
                 |reply, city| {
                     reply.choice(
                         city.as_str(),
@@ -2029,9 +2029,7 @@ impl Assistant {
                     )
                 },
             ),
-            None => Reply::say(format!(
-                "I don't know {shown} by its time. Which big city is near it?"
-            )),
+            None => Reply::say(t!("everyday.i_dont_know_by_its_time", shown = shown)),
         }
     }
 
@@ -2040,16 +2038,16 @@ impl Assistant {
         names.sort_by_key(|name| name.to_lowercase());
         names.dedup();
         if names.is_empty() {
-            return Reply::sorry("I don't see any apps with a window here.");
+            return Reply::sorry(t!("everyday.i_dont_see_any_apps_with"));
         }
-        Reply::say(format!("{} of them. Say \"open\" and a name.", names.len()))
+        Reply::say(t!("everyday.of_them_say_open_and_a", names = names.len()))
             .details(names.join(", "))
     }
 
     fn is_installed(&mut self, name: &str) -> Reply {
         if let Found::One(app) = apps::find(&(self.parts.apps)(), name) {
-            return Reply::say(format!("Yes, {} is here.", app.name))
-                .choice("Open it", format!("open {}", app.name));
+            return Reply::say(t!("everyday.yes_is_here", name = app.name))
+                .choice(t!("everyday.open_it"), format!("open {}", app.name));
         }
         let package = name.to_lowercase().replace(' ', "-");
         let plain = package.starts_with(|c: char| c.is_ascii_alphanumeric())
@@ -2061,7 +2059,11 @@ impl Assistant {
                 "dpkg-query -W -f '${{db:Status-Abbrev}} ${{Version}}' {package} 2>/dev/null"
             ));
             if let Some(version) = version.stdout.trim().strip_prefix("ii ") {
-                return Reply::say(format!("Yes, {package} {} is installed.", version.trim()));
+                return Reply::say(t!(
+                    "everyday.yes_is_installed",
+                    package = package,
+                    version = version.trim()
+                ));
             }
             // Python is called python3 here, and some come without a package.
             let command = self.run_quietly(&format!(
@@ -2075,15 +2077,12 @@ impl Assistant {
                 .next()
                 .filter(|c| !c.is_empty())
             {
-                return Reply::say(format!("Yes, it's here, as the command {found}."));
+                return Reply::say(t!("everyday.yes_its_here_as_the_command", found = found));
             }
         }
-        let reply = Reply::say(format!(
-            "No, I don't see {} on this computer.",
-            capital(name)
-        ));
+        let reply = Reply::say(t!("everyday.no_i_dont_see_on_this", name = capital(name)));
         if plain {
-            reply.choice("Install it", format!("install {package}"))
+            reply.choice(t!("everyday.install_it"), format!("install {package}"))
         } else {
             reply
         }
@@ -2092,7 +2091,7 @@ impl Assistant {
     /// A picture behind the windows, for the light and the dark style.
     fn wallpaper(&mut self, name: &str) -> Reply {
         if !self.parts.desktop.has_preferences() {
-            return Reply::sorry("I don't know where this desktop keeps its background yet.");
+            return Reply::sorry(t!("everyday.i_dont_know_where_this_desktop"));
         }
         let direct = self.parts.home.join(paths::expand_home(name));
         let picture = if direct.is_file() {
@@ -2108,7 +2107,7 @@ impl Assistant {
                 .map(|hit| hit.path)
         };
         let Some(picture) = picture else {
-            return Reply::missed(format!("I can't find a picture called {name}."));
+            return Reply::missed(t!("everyday.i_cant_find_a_picture_called", name = name));
         };
         let address: Vec<String> = picture
             .to_string_lossy()
@@ -2118,8 +2117,8 @@ impl Assistant {
         let address = format!("'file://{}'", address.join("/"));
         let shown = paths::friendly(&picture);
         self.background(
-            &format!("{shown} is your background now."),
-            "The desktop didn't take that picture.",
+            &t!("everyday.is_your_background_now", shown = shown),
+            t!("everyday.the_desktop_didnt_take_that_picture"),
             &[
                 ("picture-uri", &address),
                 ("picture-uri-dark", &address),
@@ -2133,11 +2132,11 @@ impl Assistant {
     /// undo has it back.
     pub(super) fn plain_background(&mut self, color: &str, code: &str) -> Reply {
         if !self.parts.desktop.has_preferences() {
-            return Reply::sorry("I don't know where this desktop keeps its background yet.");
+            return Reply::sorry(t!("everyday.i_dont_know_where_this_desktop"));
         }
         self.background(
-            &format!("Your background is {color} now."),
-            "The desktop didn't take that color.",
+            &t!("everyday.your_background_is_now", color = color),
+            t!("everyday.the_desktop_didnt_take_that_color"),
             &[
                 ("primary-color", &format!("'{code}'")),
                 ("color-shading-type", "'solid'"),
@@ -2170,7 +2169,7 @@ impl Assistant {
 
     fn files_with(&mut self, words: &str, said: &str) -> Reply {
         let Some(folder) = self.folder(said) else {
-            return Reply::missed(format!("I can't find a folder called {said}."));
+            return Reply::missed(t!("everyday.i_cant_find_a_folder_called", said = said));
         };
         let out = self.run_quietly(&format!(
             "grep -rIilsF --exclude-dir='.*' -- {} {} | head -n 50",
@@ -2185,14 +2184,23 @@ impl Assistant {
             .collect();
         let text = match found.len() {
             0 => {
-                return Reply::say(format!(
-                    "No plain text file in {shown} says \"{words}\". I can look inside other documents too, once you let me read that folder."
+                return Reply::say(t!(
+                    "everyday.no_plain_text_file_in_says",
+                    shown = shown,
+                    words = words
                 ))
-                .choice("Read that folder", format!("read my {said} folder"))
+                .choice(
+                    t!("everyday.read_that_folder"),
+                    format!("read my {said} folder"),
+                )
             }
-            1 => format!("One file in {shown} says \"{words}\"."),
-            50 => format!("At least 50 files in {shown} say \"{words}\". The first ones:"),
-            n => format!("{n} files in {shown} say \"{words}\"."),
+            1 => t!("everyday.one_file_in_says", shown = shown, words = words),
+            50 => t!(
+                "everyday.at_least_50_files_in_say",
+                shown = shown,
+                words = words
+            ),
+            n => t!("everyday.files_in_say", n = n, shown = shown, words = words),
         };
         found.iter().take(6).fold(Reply::say(text), |reply, path| {
             reply.choice(path.clone(), format!("open {path}"))
@@ -2203,7 +2211,9 @@ impl Assistant {
         let folder = match said {
             Some(said) => match self.folder(said) {
                 Some(folder) => folder,
-                None => return Reply::missed(format!("I can't find a folder called {said}.")),
+                None => {
+                    return Reply::missed(t!("everyday.i_cant_find_a_folder_called", said = said))
+                }
             },
             None => self.parts.home.clone(),
         };
@@ -2214,11 +2224,18 @@ impl Assistant {
         let mut found = find::search(&folder, &query, usize::MAX);
         let shown = paths::friendly(&folder);
         if found.is_empty() {
-            return Reply::say(format!("None in {shown}, not counting hidden folders."));
+            return Reply::say(t!(
+                "everyday.none_in_not_counting_hidden_folders",
+                shown = shown
+            ));
         }
         found.sort_by_key(|hit| std::cmp::Reverse(hit.changed));
         let newest = found.iter().take(5).map(|hit| paths::friendly(&hit.path));
-        let reply = Reply::say(format!("{} in {shown}. The newest ones:", found.len()));
+        let reply = Reply::say(t!(
+            "everyday.in_the_newest_ones",
+            found = found.len(),
+            shown = shown
+        ));
         newest.fold(reply, |reply, path| {
             reply.choice(path.clone(), format!("open {path}"))
         })
@@ -2236,15 +2253,19 @@ impl Assistant {
         let mut sizes: Vec<(&str, u64)> = sizes.into_iter().collect();
         sizes.sort_by_key(|(name, size)| (std::cmp::Reverse(*size), *name));
         let Some((name, size)) = sizes.first() else {
-            return Reply::sorry("I couldn't see what's running.");
+            return Reply::sorry(t!("everyday.i_couldnt_see_whats_running"));
         };
         let lines: Vec<String> = sizes
             .iter()
             .take(8)
             .map(|(name, size)| format!("{:>8}  {name}", find::human_size(*size)))
             .collect();
-        Reply::say(format!("{name}, with about {}.", find::human_size(*size)))
-            .details(lines.join("\n"))
+        Reply::say(t!(
+            "everyday.with_about",
+            name = name,
+            size = find::human_size(*size)
+        ))
+        .details(lines.join("\n"))
     }
 
     /// Follow the way out, one stretch at a time, and name the slow one.
@@ -2261,10 +2282,10 @@ impl Assistant {
         };
         let (router, card) = (after_word("via"), after_word("dev"));
         if card.is_empty() {
-            return Reply::say("It isn't slow, it's not connected.")
-                .choice("Wi-Fi settings", "open wifi settings");
+            return Reply::say(t!("everyday.it_isnt_slow_its_not_connected"))
+                .choice(t!("everyday.wi_fi_settings"), "open wifi settings");
         }
-        progress(Progress::Doing("Timing the connection".into()));
+        progress(Progress::Doing(t!("everyday.timing_the_connection").into()));
         let mut seen = Vec::new();
         let signal = self
             .run_quietly("nmcli -t -f IN-USE,SIGNAL device wifi list --rescan no 2>/dev/null")
@@ -2272,48 +2293,53 @@ impl Assistant {
             .lines()
             .find_map(|line| line.strip_prefix("*:")?.trim().parse::<u32>().ok());
         if let Some(signal) = signal {
-            seen.push(format!("Wi-Fi signal: {signal}%"));
+            seen.push(t!("everyday.wi_fi_signal", signal = signal));
         }
         let mut time = |to: &str, name: &str| {
             let out = self.run_quietly(&format!("ping -c 5 -i 0.2 -W 1 -q {}", quote(to)));
             let found = ping_result(&out.stdout);
             seen.push(match found {
-                Some((_, average)) if average.is_infinite() => format!("{name}: no answer"),
-                Some((lost, average)) => format!("{name}: {average:.0} ms, {lost:.0}% lost"),
-                None => format!("{name}: couldn't be timed"),
+                Some((_, average)) if average.is_infinite() => {
+                    t!("everyday.no_answer", name = name)
+                }
+                Some((lost, average)) => t!(
+                    "everyday.ms_lost",
+                    name = name,
+                    average = format!("{:.0}", average),
+                    lost = format!("{:.0}", lost)
+                ),
+                None => t!("everyday.couldnt_be_timed", name = name),
             });
             found
         };
         let near = (!router.is_empty())
-            .then(|| time(&router, "To the router"))
+            .then(|| time(&router, t!("everyday.to_the_router")))
             .flatten();
-        let far = time("1.1.1.1", "To the internet");
+        let far = time("1.1.1.1", t!("everyday.to_the_internet"));
         let slow = |found: Option<(f64, f64)>, limit: f64| {
             found.is_some_and(|(lost, average)| {
                 average.is_finite() && (average > limit || lost >= 20.0)
             })
         };
         let text = if signal.is_some_and(|s| s < 45) {
-            "The Wi-Fi signal is weak here. Closer to the router, or a cable, would fix most of it."
-                .to_string()
+            t!("everyday.the_wi_fi_signal_is_weak").to_string()
         } else if slow(near, 40.0) {
-            "The slow part is between this computer and the router. Move closer, use a cable, or restart the router."
-                .to_string()
+            t!("everyday.the_slow_part_is_between_this").to_string()
         } else if slow(far, 150.0) {
-            "Your side is fine. The slow part is behind the router, so it's the provider or something busy on the line."
-                .to_string()
+            t!("everyday.your_side_is_fine_the_slow").to_string()
         } else {
             match far {
-                Some((_, average)) if average.is_finite() => format!(
-                    "The connection itself is quick right now: {average:.0} ms to the internet. If one site is slow, it's the site. If all are, something may be downloading."
+                Some((_, average)) if average.is_finite() => t!(
+                    "everyday.the_connection_itself_is_quick_right",
+                    average = format!("{:.0}", average)
                 ),
-                _ => "I couldn't time the way to the internet from here. Some networks don't answer that."
-                    .to_string(),
+                _ => t!("everyday.i_couldnt_time_the_way_to").to_string(),
             }
         };
-        Reply::say(text)
-            .details(seen.join("\n"))
-            .choice("What's slowing the computer?", "why is my computer slow")
+        Reply::say(text).details(seen.join("\n")).choice(
+            t!("everyday.whats_slowing_the_computer"),
+            "why is my computer slow",
+        )
     }
 
     fn updates(&mut self) -> Reply {
@@ -2325,12 +2351,12 @@ impl Assistant {
             .map(|(name, _)| name)
             .collect();
         match names.len() {
-            0 => Reply::say("Nothing new. This computer looks for updates every day."),
+            0 => Reply::say(t!("everyday.nothing_new_this_computer_looks_for")),
             n => {
                 let updates = if n == 1 { "update is" } else { "updates are" };
-                Reply::say(format!("{n} {updates} ready."))
+                Reply::say(t!("everyday.ready", n = n, updates = updates))
                     .details(names.join(", "))
-                    .choice("Install them", "update everything")
+                    .choice(t!("everyday.install_them"), "update everything")
             }
         }
     }
@@ -2343,27 +2369,22 @@ impl Assistant {
             day_within(&self.learned.recall(&format!("when is my {what}"))?, today)
         };
         let Some(day) = day_named(said, today).or_else(known) else {
-            return Reply::say(format!(
-                "I don't know when {} is. Tell me and I'll remember.",
-                yours(said)
-            ));
+            return Reply::say(t!("everyday.i_dont_know_when_is_tell", said = yours(said)));
         };
         let days = (day - today).num_days();
         let date = day.format("%A, %B %-d");
         Reply::say(match days {
-            0 => "That's today.".to_string(),
-            1 => format!("One day. It's tomorrow, {date}."),
-            n if n < 0 => format!("That was {} days ago, on {date}.", -n),
-            n => format!("{n} days. It's on {date}."),
+            0 => t!("everyday.thats_today").to_string(),
+            1 => t!("everyday.one_day_its_tomorrow", date = date),
+            n if n < 0 => t!("everyday.that_was_days_ago_on", n = -n, date = date),
+            n => t!("everyday.days_its_on", n = n, date = date),
         })
     }
 
     fn show_trash(&mut self) -> Reply {
         let all = thrown_away(&self.parts.home);
         if all.is_empty() {
-            return Reply::say(
-                "The trash is empty. If it was deleted for good, only a backup has it.",
-            );
+            return Reply::say(t!("everyday.the_trash_is_empty_if_it"));
         }
         let name = |t: &Thrown| {
             t.was
@@ -2372,16 +2393,17 @@ impl Assistant {
                 .unwrap_or_default()
         };
         let text = if all.len() == 1 {
-            "There's one thing in the trash. Put it back?".to_string()
+            t!("everyday.theres_one_thing_in_the_trash").to_string()
         } else {
-            format!(
-                "{} things in the trash, newest first. Which one do you want back?",
-                all.len()
-            )
+            t!("everyday.things_in_the_trash_newest_first", all = all.len())
         };
         all.iter().take(6).fold(Reply::say(text), |reply, thrown| {
             reply.choice(
-                format!("{}  (from {})", name(thrown), folder_of(&thrown.was)),
+                t!(
+                    "everyday.from",
+                    thrown = name(thrown),
+                    was = folder_of(&thrown.was)
+                ),
                 format!("put back {} from the trash", name(thrown)),
             )
         })
@@ -2395,13 +2417,11 @@ impl Assistant {
                 .is_some_and(|n| n.to_string_lossy().to_lowercase() == wanted)
         });
         let Some(thrown) = found else {
-            return Reply::missed(format!("I don't see {name} in the trash."));
+            return Reply::missed(t!("everyday.i_dont_see_in_the_trash", name = name));
         };
         let shown = paths::friendly(&thrown.was);
         if thrown.was.exists() {
-            return Reply::sorry(format!(
-                "There's a newer {shown} in its place, and I don't write over things."
-            ));
+            return Reply::sorry(t!("everyday.theres_a_newer_in_its_place", shown = shown));
         }
         // By hand, because gio needs a running desktop for this.
         let trash = self.parts.home.join(".local/share/Trash");
@@ -2422,17 +2442,17 @@ impl Assistant {
             at("info", ".trashinfo"),
         ));
         if !outcome.success() || !thrown.was.exists() {
-            return Reply::sorry(format!("I couldn't put {shown} back."))
+            return Reply::sorry(t!("everyday.i_couldnt_put_back", shown = shown))
                 .details(outcome.stderr.trim().to_string());
         }
         let undo = format!("gio trash -- {}", quote(&thrown.was.to_string_lossy()));
         self.remember_change(
-            &format!("{shown} is back where it was."),
+            &t!("everyday.is_back_where_it_was", shown = shown),
             format!("put {shown} back from the trash"),
             Vec::new(),
             vec![undo],
         )
-        .choice("Open it", format!("open {shown}"))
+        .choice(t!("everyday.open_it"), format!("open {shown}"))
     }
 
     fn last_file(&mut self) -> Reply {
@@ -2448,40 +2468,42 @@ impl Assistant {
             Some(hit) => {
                 self.launch_target(&paths::friendly(&hit.path), &hit.path.to_string_lossy())
             }
-            None => Reply::say("I don't see a file that changed in the last two months."),
+            None => Reply::say(t!("everyday.i_dont_see_a_file_that")),
         }
     }
 
     /// A dated zip of a folder, next to it.
     fn back_up(&mut self, session: &mut Session, said: &str, progress: OnProgress) -> Reply {
         let Some(folder) = self.folder(said) else {
-            return Reply::missed(format!("I can't find a folder called {said}."));
+            return Reply::missed(t!("everyday.i_cant_find_a_folder_called", said = said));
         };
         let name = folder
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         if folder == self.parts.home || name.is_empty() {
-            return Reply::sorry(
-                "That's everything you have, and it belongs on another drive. For that, open Backups in Settings, or name one folder.",
-            );
+            return Reply::sorry(t!("everyday.thats_everything_you_have_and_it"));
         }
         let day = Local::now().format("%Y-%m-%d");
-        let target = folder.with_file_name(format!("{name} {day}.zip"));
+        let target = folder.with_file_name(t!("everyday.zip", name = name, day = day));
         let (from, to) = (paths::friendly(&folder), paths::friendly(&target));
         if target.exists() {
-            return Reply::say(format!("There's one from today already: {to}."));
+            return Reply::say(t!("everyday.theres_one_from_today_already", to = to));
         }
         let packed = quote(&target.to_string_lossy());
         let plan = Plan::new(
-            format!("Pack {from} into {to}"),
+            t!("everyday.pack_into", from = from, to = to),
             vec![format!(
                 "python3 -m zipfile -c {packed} {}",
                 quote(&folder.to_string_lossy())
             )],
         )
         .with_undo(
-            format!("{from} is packed into {to}. For real safety, copy that to another drive."),
+            t!(
+                "everyday.is_packed_into_for_real_safety",
+                from = from,
+                to = to
+            ),
             vec![format!("gio trash -- {packed}")],
         );
         self.propose(session, plan, progress)
@@ -2519,15 +2541,13 @@ impl Assistant {
             .map(|c| format!("I {}.", c.about))
             .collect();
         if files.is_empty() && changes.is_empty() {
-            return Reply::say(format!(
-                "I don't see any files from {name}, and you didn't have me change anything."
-            ));
+            return Reply::say(t!("everyday.i_dont_see_any_files_from", name = name));
         }
         let text = match files.len() {
-            0 => format!("No files from {name}, but you had me do a few things."),
-            1 => format!("You worked on one file {name}."),
-            n if n >= 400 => format!("You worked on a lot of files {name}. The latest ones:"),
-            n => format!("You worked on {n} files {name}."),
+            0 => t!("everyday.no_files_from_but_you_had", name = name),
+            1 => t!("everyday.you_worked_on_one_file", name = name),
+            n if n >= 400 => t!("everyday.you_worked_on_a_lot_of", name = name),
+            n => t!("everyday.you_worked_on_files", n = n, name = name),
         };
         let mut reply = Reply::say(text);
         for hit in files.iter().take(5) {
@@ -2546,7 +2566,7 @@ impl Assistant {
     fn list_path(&self, list: &str) -> PathBuf {
         self.known_folder("documents")
             .unwrap_or_else(|| self.parts.home.clone())
-            .join(format!("{list} list.txt"))
+            .join(t!("everyday.list_txt", list = list))
     }
 
     /// Write a list, with an undo that only works while nobody else has
@@ -2557,7 +2577,7 @@ impl Assistant {
             None => write_new(path, now),
         };
         if let Err(e) = wrote {
-            return Reply::sorry(format!("I couldn't write the list: {e}."));
+            return Reply::sorry(t!("everyday.i_couldnt_write_the_list", e = e));
         }
         let file = quote(&path.to_string_lossy());
         let undo = match before {
@@ -2577,7 +2597,7 @@ impl Assistant {
         let path = self.list_path(list);
         let before = std::fs::read_to_string(&path).ok();
         if before.is_none() && path.exists() {
-            return Reply::sorry(format!("I can't read {}.", paths::friendly(&path)));
+            return Reply::sorry(t!("everyday.i_cant_read", path = paths::friendly(&path)));
         }
         let mut lines: Vec<String> = before
             .iter()
@@ -2591,11 +2611,12 @@ impl Assistant {
         });
         if items.is_empty() && before.is_some() {
             return if already.is_empty() {
-                Reply::say(format!("You have a {list} list already.")).details(lines.join("\n"))
+                Reply::say(t!("everyday.you_have_a_list_already", list = list))
+                    .details(lines.join("\n"))
             } else {
-                Reply::say(format!(
-                    "{} is on it already.",
-                    capital(&together(&already))
+                Reply::say(t!(
+                    "everyday.is_on_it_already",
+                    already = capital(&together(&already))
                 ))
                 .details(lines.join("\n"))
             };
@@ -2603,35 +2624,41 @@ impl Assistant {
         lines.extend(items.iter().cloned());
         let now = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
         let says = match (&before, items.is_empty()) {
-            (None, true) => format!(
-                "Your {list} list is in {}. Say \"add bread to my {list} list\" to fill it.",
-                folder_of(&path)
+            (None, true) => t!(
+                "everyday.your_list_is_in_say_add",
+                list = list,
+                path = folder_of(&path)
             ),
-            (None, false) => format!(
-                "Made your {list} list in {} with {}.",
-                folder_of(&path),
-                together(&items)
+            (None, false) => t!(
+                "everyday.made_your_list_in_with",
+                list = list,
+                path = folder_of(&path),
+                items = together(&items)
             ),
-            (Some(_), _) if new => format!(
-                "You had a {list} list already, so I added {}.",
-                together(&items)
+            (Some(_), _) if new => t!(
+                "everyday.you_had_a_list_already_so",
+                list = list,
+                items = together(&items)
             ),
-            (Some(_), _) => format!("Added {}.", together(&items)),
+            (Some(_), _) => t!("everyday.added", items = together(&items)),
         };
         self.write_list(&path, before.as_deref(), &now, &says)
-            .choice("Open it", format!("open {}", paths::friendly(&path)))
+            .choice(
+                t!("everyday.open_it"),
+                format!("open {}", paths::friendly(&path)),
+            )
     }
 
     fn off_the_list(&mut self, list: &str, item: &str) -> Reply {
         let path = self.list_path(list);
         let Ok(before) = std::fs::read_to_string(&path) else {
-            return Reply::say(format!("You don't have a {list} list yet."));
+            return Reply::say(t!("everyday.you_dont_have_a_list_yet", list = list));
         };
         let (gone, left): (Vec<&str>, Vec<&str>) = before
             .lines()
             .partition(|line| line.trim().eq_ignore_ascii_case(item));
         if gone.is_empty() {
-            return Reply::say(format!("I don't see {item} on it."))
+            return Reply::say(t!("everyday.i_dont_see_on_it", item = item))
                 .details(before.trim_end().to_string());
         }
         let now = left.iter().map(|l| format!("{l}\n")).collect::<String>();
@@ -2639,7 +2666,7 @@ impl Assistant {
             &path,
             Some(&before),
             &now,
-            &format!("{} is off the list.", capital(item)),
+            &t!("everyday.is_off_the_list", item = capital(item)),
         )
     }
 
@@ -2647,21 +2674,31 @@ impl Assistant {
         let path = self.list_path(list);
         // A document of theirs can be called a list as well.
         if !path.exists() {
-            if let Some(hit) = self.one_called(&format!("{list} list")) {
+            if let Some(hit) = self.one_called(&t!("everyday.list", list = list)) {
                 return self.launch_target(&paths::friendly(&hit), &hit.to_string_lossy());
             }
         }
         match std::fs::read_to_string(&path) {
-            Ok(text) if text.trim().is_empty() => Reply::say(format!("Your {list} list is empty.")),
+            Ok(text) if text.trim().is_empty() => {
+                Reply::say(t!("everyday.your_list_is_empty", list = list))
+            }
             Ok(text) => {
                 let count = text.lines().filter(|l| !l.trim().is_empty()).count();
                 let things = if count == 1 { "thing" } else { "things" };
-                Reply::say(format!("{count} {things} on your {list} list."))
-                    .details(text.trim_end().to_string())
-                    .choice("Open it", format!("open {}", paths::friendly(&path)))
+                Reply::say(t!(
+                    "everyday.on_your_list",
+                    count = count,
+                    things = things,
+                    list = list
+                ))
+                .details(text.trim_end().to_string())
+                .choice(
+                    t!("everyday.open_it"),
+                    format!("open {}", paths::friendly(&path)),
+                )
             }
-            Err(_) => Reply::say(format!("You don't have a {list} list yet."))
-                .choice("Make one", format!("make a {list} list")),
+            Err(_) => Reply::say(t!("everyday.you_dont_have_a_list_yet", list = list))
+                .choice(t!("everyday.make_one"), format!("make a {list} list")),
         }
     }
 
@@ -2679,7 +2716,9 @@ impl Assistant {
         let folder = match said {
             Some(said) => match self.folder(said) {
                 Some(folder) => folder,
-                None => return Reply::missed(format!("I can't find a folder called {said}.")),
+                None => {
+                    return Reply::missed(t!("everyday.i_cant_find_a_folder_called", said = said))
+                }
             },
             None => self.cwd(session),
         };
@@ -2701,9 +2740,9 @@ impl Assistant {
         files.retain(|path| !path.with_extension(to).exists());
         if files.is_empty() {
             return Reply::say(if all == 0 {
-                format!("There are no {from} files in {shown}.")
+                t!("everyday.there_are_no_files_in", from = from, shown = shown)
             } else {
-                format!("The names they would get are taken in {shown}, so I left them alone.")
+                t!("everyday.the_names_they_would_get_are", shown = shown)
             });
         }
         let turn = |a: &Path, b: &Path| {
@@ -2723,9 +2762,13 @@ impl Assistant {
             .collect();
         let join = |all: Vec<String>| all.chunks(100).map(|c| c.join(" && ")).collect::<Vec<_>>();
         let noun = if files.len() == 1 { "file" } else { "files" };
-        let mut summary = format!(
-            "Rename {} {noun} in {shown} from {from} to {to}",
-            files.len()
+        let mut summary = t!(
+            "everyday.rename_in_from_to",
+            files = files.len(),
+            noun = noun,
+            shown = shown,
+            from = from,
+            to = to
         );
         if files.len() < all {
             summary += &format!(", leaving {} whose new name is taken", all - files.len());
@@ -2741,7 +2784,7 @@ impl Assistant {
         let mine = |folder: &PathBuf| folder.starts_with(&self.parts.home);
         let found = self.known_folder(said).or_else(|| self.folder(said));
         let Some(folder) = found.filter(mine) else {
-            return Reply::sorry(format!("I can't find your {said}."));
+            return Reply::sorry(t!("everyday.i_cant_find_your", said = said));
         };
         let shown = paths::friendly(&folder);
         let mut files: Vec<PathBuf> = std::fs::read_dir(&folder)
@@ -2792,20 +2835,30 @@ impl Assistant {
                 ));
             }
             moved += these.len();
-            said_of.push(format!("{} to {}", these.len(), folder_for(*kind)));
+            said_of.push(t!(
+                "everyday.to",
+                these = these.len(),
+                kind = folder_for(*kind)
+            ));
         }
         if moved == 0 {
-            return Reply::say(format!("{shown} has nothing loose that I can sort."));
+            return Reply::say(t!("everyday.has_nothing_loose_that_i_can", shown = shown));
         }
         back.extend(made);
         let noun = if moved == 1 { "file" } else { "files" };
-        let summary = format!("Sort {moved} {noun} in {shown}: {}", together(&said_of));
+        let summary = t!(
+            "everyday.sort_in",
+            moved = moved,
+            noun = noun,
+            shown = shown,
+            said_of = together(&said_of)
+        );
         let done = summary.replacen("Sort", "Sorted", 1) + ".";
         let mut plan = Plan::new(summary, forward).with_undo(done, back);
         plan.show_first = moved > MANY_FILES;
         let reply = self.propose(session, plan, progress);
         if reply.ok && !reply.asks {
-            reply.choice("Open it", format!("open {shown}"))
+            reply.choice(t!("everyday.open_it"), format!("open {shown}"))
         } else {
             reply
         }

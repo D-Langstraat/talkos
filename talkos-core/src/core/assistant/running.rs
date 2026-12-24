@@ -6,6 +6,7 @@
 use super::engine::{Assistant, Session};
 use super::reply::Reply;
 use crate::core::desktop::apps::App;
+use crate::t;
 
 /// Size, work, the group it belongs to and its name. Then all there is.
 const ALL: &str = "ps -eo rss=,pcpu=,cgroup:300=,comm=; echo ==; grep MemTotal /proc/meminfo";
@@ -128,8 +129,8 @@ fn whose(group: &str, program: &str, apps: &[App]) -> (String, bool) {
 
 fn size(kb: u64) -> String {
     match kb as f64 / 1_048_576.0 {
-        gb if gb >= 0.95 => format!("{gb:.1} GB"),
-        gb => format!("{:.0} MB", gb * 1024.0),
+        gb if gb >= 0.95 => t!("running.gb", gb = format!("{:.1}", gb)),
+        gb => t!("running.mb", gb = format!("{:.0}", gb * 1024.0)),
     }
 }
 
@@ -150,32 +151,34 @@ impl Assistant {
             false => b.work.total_cmp(&a.work),
         });
         let [first, rest @ ..] = all.as_slice() else {
-            return Reply::sorry("I couldn't see what's running.");
+            return Reply::sorry(t!("running.i_couldnt_see_whats_running"));
         };
         let next = rest.first();
         let text = match (memory, first.me) {
-            (true, true) => format!(
-                "That's me, with {} of the {} there are. Nearly all of it is the language model \
-                 I think with.",
-                size(first.kb),
-                size(total)
+            (true, true) => t!(
+                "running.thats_me_with_of_the_there",
+                kb = size(first.kb),
+                total = size(total)
             ),
-            (true, false) => format!(
-                "{} uses the most memory: {} of the {} there are.",
-                first_up(&first.name),
-                size(first.kb),
-                size(total)
+            (true, false) => t!(
+                "running.uses_the_most_memory_of_the",
+                name = first_up(&first.name),
+                kb = size(first.kb),
+                total = size(total)
             ),
-            (false, true) => "That's me. Thinking is the hardest work here.".to_string(),
-            (false, false) => format!("{} works the hardest right now.", first_up(&first.name)),
+            (false, true) => t!("running.thats_me_thinking_is_the_hardest").to_string(),
+            (false, false) => t!(
+                "running.works_the_hardest_right_now",
+                name = first_up(&first.name)
+            ),
         };
         let then = next.map_or(String::new(), |next| {
             let name = match next.me {
-                true => "I come next".to_string(),
-                false => format!("{} comes next", first_up(&next.name)),
+                true => t!("running.i_come_next").to_string(),
+                false => t!("running.comes_next", name = first_up(&next.name)),
             };
             match memory {
-                true => format!(" {name}, with {}.", size(next.kb)),
+                true => t!("running.with", name = name, kb = size(next.kb)),
                 false => format!(" {name}."),
             }
         });
@@ -188,7 +191,7 @@ impl Assistant {
             })
             .collect();
         session.behind = Some(table.join("\n"));
-        Reply::say(format!("{text}{then}")).choice("Show me", SHOW)
+        Reply::say(format!("{text}{then}")).choice(t!("running.show_me"), SHOW)
     }
 }
 

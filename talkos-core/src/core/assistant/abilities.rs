@@ -6,6 +6,7 @@
 //! code has to leave here too.
 
 use super::reply::Reply;
+use crate::t;
 
 pub(super) struct Ability {
     group: &'static str,
@@ -122,7 +123,7 @@ const ABILITIES: &[Ability] = &[
 /// "What skills do you have?" One line for each group, to press.
 pub(super) fn skills() -> Reply {
     GROUPS.iter().fold(
-        Reply::say("These are my skills. Press one to see more, or just say what you want."),
+        Reply::say(t!("abilities.these_are_my_skills_press_one")),
         |reply, (group, some)| {
             reply.choice(
                 format!("{group}: {some}"),
@@ -137,7 +138,7 @@ pub(super) fn in_group(group: &str) -> Reply {
     let these = ABILITIES.iter().filter(|a| a.group == group);
     these
         .fold(
-            Reply::say(format!("{group}. Press one to try it.")),
+            Reply::say(t!("abilities.press_one_to_try_it", group = group)),
             |reply, ability| {
                 let mut what = ability.what.to_string();
                 if let Some(first) = what.get_mut(0..1) {
@@ -146,7 +147,7 @@ pub(super) fn in_group(group: &str) -> Reply {
                 reply.choice(format!("{what}: \"{}\"", ability.say), ability.say)
             },
         )
-        .choice("All groups", "what skills do you have")
+        .choice(t!("abilities.all_groups"), "what skills do you have")
 }
 
 /// All of them, to read.

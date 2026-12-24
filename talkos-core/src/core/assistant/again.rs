@@ -5,6 +5,7 @@
 //! people say around it, like "lol" or "I regret everything", isn't part of
 //! the order.
 
+use crate::t;
 use std::time::Instant;
 
 use super::engine::{Assistant, OnProgress, Session};
@@ -286,9 +287,8 @@ impl Assistant {
                 _ => return None,
             },
             // Undo by itself keeps going further back, step by step.
-            Order::Back if acted.undone => {
-                Reply::say("It's back already.").choice("Do it again", "do that again")
-            }
+            Order::Back if acted.undone => Reply::say(t!("again.its_back_already"))
+                .choice(t!("again.do_it_again"), "do that again"),
             Order::Back => self.turn_round(session, &acted, progress)?,
             // "Move the clock to the left", "turn it off": the clock goes.
             Order::Do(way) if pieces::moved(&acted.text).is_some() => {
@@ -308,8 +308,8 @@ impl Assistant {
                     (true, false) if made => return None,
                     (true, _) => again(self, session, progress),
                     (false, false) => self.turn_round(session, &acted, progress)?,
-                    (false, true) => Reply::say("That's how it is already.")
-                        .choice("Do it again", "do that again"),
+                    (false, true) => Reply::say(t!("again.thats_how_it_is_already"))
+                        .choice(t!("again.do_it_again"), "do that again"),
                 }
             }
         };

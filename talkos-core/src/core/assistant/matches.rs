@@ -5,6 +5,7 @@
 //! instant, so it only looks through lists held in memory. It asks no model
 //! and doesn't wait for the assistant, which may be busy.
 
+use crate::t;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -136,7 +137,7 @@ impl Matcher {
             }
         }
         for (page, _) in gnome::PAGES {
-            let name = format!("{page} settings");
+            let name = t!("matches.settings", page = page);
             if let Some(score) = phrase_score(&name, &words) {
                 scored.push((
                     score - 10,

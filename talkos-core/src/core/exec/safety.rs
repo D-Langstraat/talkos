@@ -20,6 +20,7 @@
 // ============================================================================
 
 use super::lexer::{parse, Command, Redirect, Word};
+use crate::t;
 
 /// How risky a command is. Ordered from harmless to never.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -132,7 +133,7 @@ fn assess_into(command: &str, depth: usize, out: &mut Findings) {
     let script = match parse(command) {
         Ok(script) => script,
         Err(problem) => {
-            out.unsure(format!("I couldn't fully read it ({problem})"));
+            out.unsure(t!("safety.i_couldnt_fully_read_it", problem = problem));
             // Still worth warning loudly when the unreadable text has a
             // dangerous word in it.
             if mentions_destructive_word(command) {
@@ -578,7 +579,7 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
         n if READ_ONLY.contains(&n) => {}
         // Asking any program for its version or help is harmless.
         _ if texts.len() == 1 && matches!(texts[0], "--version" | "--help") => {}
-        other => out.unsure(format!("I don't know what {other} does")),
+        other => out.unsure(t!("safety.i_dont_know_what_does", other = other)),
     }
 }
 

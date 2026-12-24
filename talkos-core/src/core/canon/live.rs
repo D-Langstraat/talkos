@@ -12,6 +12,7 @@
 use crate::core::desktop::preferences;
 use crate::core::settings::{AiMode, Settings};
 use crate::core::stores;
+use crate::t;
 
 /// How things are set up here, for the names in braces.
 pub fn fill_in(text: &str, settings: &Settings) -> String {
@@ -22,9 +23,10 @@ pub fn fill_in(text: &str, settings: &Settings) -> String {
     let folders = &settings.files.indexed_folders;
     let model = match (settings.ai.mode, settings.cloud.model.as_str()) {
         (AiMode::Cloud, "") => "a cloud model".to_string(),
-        (AiMode::Cloud, model) => format!(
-            "{model} in the cloud, or without it with {}",
-            settings.local.model
+        (AiMode::Cloud, model) => t!(
+            "live.in_the_cloud_or_without_it",
+            model = model,
+            model2 = settings.local.model
         ),
         _ => settings.local.model.clone(),
     };
@@ -42,12 +44,8 @@ pub fn fill_in(text: &str, settings: &Settings) -> String {
         (
             "{leaves}",
             match settings.ai.mode {
-                AiMode::Local => "What you tell me stays on this computer, and the model that \
-                                  thinks for me runs here too."
-                    .into(),
-                _ => "You turned the cloud on, so questions can go to the service you picked, \
-                      and \"what was sent\" shows every word. Everything I keep stays here."
-                    .into(),
+                AiMode::Local => t!("live.what_you_tell_me_stays_on").into(),
+                _ => t!("live.you_turned_the_cloud_on_so").into(),
             },
         ),
         (
@@ -64,9 +62,12 @@ pub fn fill_in(text: &str, settings: &Settings) -> String {
         (
             "{folders}",
             if folders.is_empty() {
-                "I read inside files only in folders you allow, and so far that's none.".into()
+                t!("live.i_read_inside_files_only_in").into()
             } else {
-                format!("I read inside files only in {}.", folders.join(", "))
+                t!(
+                    "live.i_read_inside_files_only_in_2",
+                    folders = folders.join(", ")
+                )
             },
         ),
         ("{screen}", on(settings.screen.look)),
@@ -75,12 +76,11 @@ pub fn fill_in(text: &str, settings: &Settings) -> String {
         (
             "{cloud_voice}",
             match (settings.voice.cloud, settings.voice.cloud_says_everything) {
-                (false, _) => "The cloud voice is off, so what I say out loud stays here too.",
+                (false, _) => t!("live.the_cloud_voice_is_off_so"),
                 (true, false) => {
-                    "The cloud voice is on: OpenAI gets what I say out loud, but not what comes \
-                     from your files, lists and chats."
+                    t!("live.the_cloud_voice_is_on_openai")
                 }
-                (true, true) => "The cloud voice is on: OpenAI gets everything I say out loud.",
+                (true, true) => t!("live.the_cloud_voice_is_on_openai_2"),
             }
             .into(),
         ),

@@ -5,6 +5,7 @@
 //! works, so whoever wrote the command can put it right.
 
 use super::lexer::{self, Command, Script};
+use crate::t;
 
 /// Programs that wait for someone at the keyboard.
 const NEEDS_KEYS: &[(&str, &str)] = &[
@@ -35,17 +36,17 @@ pub fn better_form(command: &str) -> Option<(String, String)> {
                 .any(|w| w.starts_with("-c") || w.starts_with("-w") || *w == "-h" || *w == "-V");
             (!counts && !rest.is_empty()).then(|| {
                 (
-                    "Ping goes on until you stop it.".to_string(),
+                    t!("mistakes.ping_goes_on_until_you_stop").to_string(),
                     command.replacen("ping ", "ping -c 4 ", 1),
                 )
             })
         }
         "top" | "htop" if rest.is_empty() => Some((
-            format!("{name} draws a whole screen of its own, which belongs in a terminal."),
+            t!("mistakes.draws_a_whole_screen_of_its", name = name),
             "ps aux --sort=-%cpu | head".to_string(),
         )),
         "less" | "more" if !rest.is_empty() => Some((
-            format!("{name} waits for keys to turn the page. Here you can scroll."),
+            t!("mistakes.waits_for_keys_to_turn_the", name = name),
             command.replacen(name, "cat", 1),
         )),
         _ => None,
@@ -77,8 +78,10 @@ pub fn known_mistake_unattended(command: &str) -> Option<String> {
         script.commands.iter().find_map(|one| {
             let name = plain(one).first().copied()?;
             let (_, instead) = NEEDS_KEYS.iter().find(|(known, _)| *known == name)?;
-            Some(format!(
-                "{name} waits for someone at the keyboard. Use {instead}."
+            Some(t!(
+                "mistakes.waits_for_someone_at_the_keyboard",
+                name = name,
+                instead = instead
             ))
         })
     })
@@ -106,12 +109,7 @@ fn opens_to_everyone(one: &Command) -> Option<String> {
             })
         })
     };
-    open.then(|| {
-        format!(
-            "chmod {mode} lets everyone on this computer change it. Read only is chmod a-w, \
-             and a program you may start is chmod u+x."
-        )
-    })
+    open.then(|| t!("mistakes.chmod_lets_everyone_on_this_computer", mode = mode))
 }
 
 /// Everything in the home folder belongs to the user already, and with sudo
@@ -143,13 +141,7 @@ fn renames_with_a_star(one: &Command) -> Option<String> {
     let last = one.words.last()?;
     let files = words.iter().skip(1).filter(|w| !w.starts_with('-')).count();
     let starred = last.expands && without_expansions(&last.text).contains('*');
-    (files > 1 && starred).then(|| {
-        format!(
-            "{name} can't give many files new names at once: the star in the new name \
-             stands for files that are already there. It takes a loop, like \
-             for f in *.txt; do {name} -n -- \"$f\" \"new-$f\"; done"
-        )
-    })
+    (files > 1 && starred).then(|| t!("mistakes.cant_give_many_files_new_names", name = name))
 }
 
 /// `find … -exec mv {} new-{} \;`: `{}` is a whole path, not just a name.
@@ -189,9 +181,9 @@ fn eats_its_own_file(one: &Command, script: &Script, command: &str) -> Option<St
     };
     let eats = reads(one) || (same_pipe && script.commands.iter().any(reads));
     eats.then(|| {
-        format!(
-            "Bash empties {target} before the command reads it, so everything in it would \
-             be lost. Write to another file first and then move that over it."
+        t!(
+            "mistakes.bash_empties_before_the_command_reads",
+            target = target
         )
     })
 }

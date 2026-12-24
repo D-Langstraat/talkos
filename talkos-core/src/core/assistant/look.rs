@@ -10,6 +10,7 @@ use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::explain::Evidence;
 use super::reply::Reply;
 use crate::core::exec::plan::quote;
+use crate::t;
 
 const LOOK: &str = include_str!("look.js");
 const ACCESS: &str = "org.gnome.desktop.interface toolkit-accessibility";
@@ -107,14 +108,11 @@ impl Assistant {
                 session.pending = Some(Pending::Look(ask));
                 Reply {
                     asks: true,
-                    ..Reply::say(
-                        "I can't see your screen unless you let me. If you do, I read the text of \
-                         the window you're in, only when you ask, and I don't keep it.",
-                    )
+                    ..Reply::say(t!("look.i_cant_see_your_screen_unless"))
                 }
-                .choice("Let you look when I ask", "yes")
-                .choice("Just this once", "just this once")
-                .choice("No", "no")
+                .choice(t!("look.let_you_look_when_i_ask"), "yes")
+                .choice(t!("look.just_this_once"), "just this once")
+                .choice(t!("look.no"), "no")
             }
         }
     }
@@ -140,14 +138,13 @@ impl Assistant {
         }
         settings.screen.look = on;
         if let Err(e) = settings.save() {
-            return Reply::sorry(format!("I couldn't save that: {e}."));
+            return Reply::sorry(t!("look.i_couldnt_save_that", e = e));
         }
         self.settings = settings;
         Reply::say(if on {
-            "I'll look when you ask, and only then. Apps that are open now may need a restart \
-             before I can read them."
+            t!("look.ill_look_when_you_ask_and")
         } else {
-            "I'm not looking. My eyes stay shut until you say so."
+            t!("look.im_not_looking_my_eyes_stay")
         })
     }
 
@@ -166,10 +163,12 @@ impl Assistant {
     }
 
     pub(super) fn look(&mut self, session: &mut Session, ask: &str, progress: OnProgress) -> Reply {
-        progress(super::Progress::Doing("Looking at your screen".into()));
+        progress(super::Progress::Doing(
+            t!("look.looking_at_your_screen").into(),
+        ));
         let open = self.windows();
         let Some(front) = open.iter().find(|w| w.is_showing()) else {
-            return Reply::say("I see no open windows. It's just the two of us.");
+            return Reply::say(t!("look.i_see_no_open_windows_its"));
         };
         let read = self
             .look_up(&format!("gjs -c {} {}", quote(LOOK), quote(&front.title)))
@@ -177,10 +176,9 @@ impl Assistant {
             .trim()
             .to_string();
         if read.is_empty() {
-            return Reply::sorry(format!(
-                "You're in {}, but it doesn't share its text with me. Closing and opening it \
-                 again can help.",
-                front.label()
+            return Reply::sorry(t!(
+                "look.youre_in_but_it_doesnt_share",
+                label = front.label()
             ));
         }
         let others: Vec<String> = open

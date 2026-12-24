@@ -4,6 +4,7 @@
 //! belongs to the weather, what names a day, and what is left is the town.
 //! The numbers come from the weather skill, which knows sixteen days ahead.
 
+use crate::t;
 use chrono::{Datelike, Days, Local, NaiveDate, Weekday};
 
 use serde::{Deserialize, Serialize};
@@ -411,14 +412,14 @@ impl Assistant {
         let town = if named { ask.town.clone() } else { own.clone() };
         if town.is_empty() {
             session.pending = Some(Pending::Town(ask));
-            return Reply::ask_back("For which town? I'll remember it.");
+            return Reply::ask_back(t!("weather.for_which_town_ill_remember_it"));
         }
         let nothing_kept = own.is_empty();
         let mut reply = self.look_outside(&town, &ask);
         // Once is enough to say where you are.
         if reply.ok && named && nothing_kept {
             reply = reply.choice(
-                format!("Remember {town} for the weather"),
+                t!("weather.remember_for_the_weather", town = town),
                 format!("my weather town is {town}"),
             );
         }
@@ -448,11 +449,9 @@ impl Assistant {
     fn keep_town(&mut self, town: &str) -> Reply {
         self.settings.weather.town = town.to_string();
         match self.settings.save() {
-            Ok(()) if town.is_empty() => {
-                Reply::say("Forgotten. I'll ask when you want to know the weather.")
-            }
-            Ok(()) => Reply::say(format!("Got it, the weather is about {town} from now on.")),
-            Err(e) => Reply::sorry(format!("I couldn't keep that: {e}.")),
+            Ok(()) if town.is_empty() => Reply::say(t!("weather.forgotten_ill_ask_when_you_want")),
+            Ok(()) => Reply::say(t!("weather.got_it_the_weather_is_about", town = town)),
+            Err(e) => Reply::sorry(t!("weather.i_couldnt_keep_that", e = e)),
         }
     }
 
@@ -500,27 +499,39 @@ fn in_words(seen: &Outlook, ask: &Ask) -> String {
     let last = seen.days.len().saturating_sub(1) as u64;
     let too_far = || {
         let end = seen.days.last().map_or(String::new(), |day| {
-            format!(" It reaches {}.", day.date.format("%A, %B %-d"))
+            t!("weather.it_reaches", format = day.date.format("%A, %B %-d"))
         });
-        format!("The forecast doesn't go that far.{end}")
+        t!("weather.the_forecast_doesnt_go_that_far", end = end)
     };
     let mut text = match (ask.when, ask.wet) {
         (When::Now, wet) => {
             let now = &seen.now;
             let sky = sky(&now.conditions);
             let mut text = match wet {
-                Some(wet) if is_wet(&now.conditions, wet) => format!("Yes, it's {sky} in {place}."),
-                Some(wet) => format!("It isn't {}ing in {place} right now.", wet.name()),
-                None => format!("It's {}{unit} and {sky} in {place}.", whole(now.degrees)),
+                Some(wet) if is_wet(&now.conditions, wet) => {
+                    t!("weather.yes_its_in", sky = sky, place = place)
+                }
+                Some(wet) => t!(
+                    "weather.it_isnt_ing_in_right_now",
+                    name = wet.name(),
+                    place = place
+                ),
+                None => t!(
+                    "weather.its_and_in",
+                    degrees = whole(now.degrees),
+                    unit = unit,
+                    sky = sky,
+                    place = place
+                ),
             };
             if ask.damp {
-                text.push_str(&format!(" Humidity is {}%.", whole(now.humidity)));
+                text.push_str(&t!("weather.humidity_is", humidity = whole(now.humidity)));
             }
             if ask.wind || now.wind >= seen.strong_wind() {
-                text.push_str(&format!(
-                    " The wind is at {} {}.",
-                    whole(now.wind),
-                    seen.speed()
+                text.push_str(&t!(
+                    "weather.the_wind_is_at",
+                    wind = whole(now.wind),
+                    speed = seen.speed()
                 ));
             }
             return text;
@@ -530,9 +541,11 @@ fn in_words(seen: &Outlook, ask: &Ask) -> String {
             let Some(day) = seen.days.first() else {
                 return too_far();
             };
-            format!(
-                "Tonight it goes down to {}{unit} in {place}.",
-                whole(day.low)
+            t!(
+                "weather.tonight_it_goes_down_to_in",
+                low = whole(day.low),
+                unit = unit,
+                place = place
             ) + &chance(day, seen.metric)
         }
         (When::Day(_) | When::Tonight | When::Days(..), Some(wet)) => {
@@ -547,19 +560,13 @@ fn in_words(seen: &Outlook, ask: &Ask) -> String {
             let Some(day) = seen.days.get(n as usize) else {
                 return too_far();
             };
-            let mut text = format!(
-                "{} it's {} in {place}, between {} and {}{unit}.",
-                name_of(day, n as usize, true),
-                sky(&day.conditions),
-                whole(day.low),
-                whole(day.high)
-            );
+            let mut text = t!("weather.its_in_between_and", as = name_of(day, n as usize, true), conditions = sky(&day.conditions), place = place, low = whole(day.low), high = whole(day.high), unit = unit);
             text.push_str(&chance(day, seen.metric));
             if ask.wind || day.wind >= seen.strong_wind() {
-                text.push_str(&format!(
-                    " The wind reaches {} {}.",
-                    whole(day.wind),
-                    seen.speed()
+                text.push_str(&t!(
+                    "weather.the_wind_reaches",
+                    wind = whole(day.wind),
+                    speed = seen.speed()
                 ));
             }
             text
@@ -575,16 +582,22 @@ fn in_words(seen: &Outlook, ask: &Ask) -> String {
                 .map(|(n, day)| {
                     let wet = day.chance.filter(|c| *c >= WORTH_SAYING);
                     let wet = wet.map_or(String::new(), |c| format!(", {c}%"));
-                    format!(
-                        "{}: {}{wet}, {} to {}",
-                        name_of(day, n, false),
-                        sky_name(&day.conditions),
-                        whole(day.low),
-                        whole(day.high)
+                    t!(
+                        "weather.to",
+                        n = name_of(day, n, false),
+                        conditions = sky_name(&day.conditions),
+                        wet = wet,
+                        low = whole(day.low),
+                        high = whole(day.high)
                     )
                 })
                 .collect();
-            let mut text = format!("{place}, in {unit}:\n{}", lines.join("\n"));
+            let mut text = t!(
+                "weather.in",
+                place = place,
+                unit = unit,
+                lines = lines.join("\n")
+            );
             if to > last {
                 text.push_str(&format!("\n{}", too_far()));
             }
@@ -592,7 +605,7 @@ fn in_words(seen: &Outlook, ask: &Ask) -> String {
         }
     };
     if ask.damp && matches!(ask.when, When::Day(_)) {
-        text.push_str(" The forecast has no humidity for later days.");
+        text.push_str(t!("weather.the_forecast_has_no_humidity_for"));
     }
     text
 }
@@ -627,11 +640,18 @@ fn wet_days(seen: &Outlook, wet: Wet, from: usize, to: usize, place: &str) -> St
         if likely(day) {
             let sure = day.chance.is_none_or(|c| c >= LIKELY);
             let how = if sure {
-                "Yes, it looks like"
+                t!("weather.yes_it_looks_like")
             } else {
-                "Maybe. There's a chance of"
+                t!("weather.maybe_theres_a_chance_of")
             };
-            return format!("{how} {what} {}in {place}{}.", on(&when), percent(day));
+            return t!(
+                "weather.in_2",
+                how = how,
+                what = what,
+                when = on(&when),
+                place = place,
+                day = percent(day)
+            );
         }
         let next = seen
             .days
@@ -640,20 +660,27 @@ fn wet_days(seen: &Outlook, wet: Wet, from: usize, to: usize, place: &str) -> St
             .skip(from + 1)
             .find(|(_, d)| likely(d));
         let next = next.map_or(String::new(), |(n, day)| {
-            format!(
-                " The next {what} may come {}{}.",
-                on(&name_of(day, n, false).to_lowercase_first()).trim_end(),
-                percent(day)
+            t!(
+                "weather.the_next_may_come",
+                what = what,
+                trim_end = on(&name_of(day, n, false).to_lowercase_first()).trim_end(),
+                day = percent(day)
             )
         });
-        return format!("No {what} {}in {place}.{next}", on(&when));
+        return t!(
+            "weather.no_in",
+            what = what,
+            when = on(&when),
+            place = place,
+            next = next
+        );
     }
     if hits.is_empty() {
         let until = seen.days.get(to.min(seen.days.len().saturating_sub(1)));
         let until = until.map_or(String::new(), |day| {
             format!(" up to {}", day.date.format("%A, %B %-d"))
         });
-        return format!("No {what} in {place}{until}.");
+        return t!("weather.no_in_2", what = what, place = place, until = until);
     }
     let named: Vec<String> = hits
         .iter()
@@ -662,14 +689,19 @@ fn wet_days(seen: &Outlook, wet: Wet, from: usize, to: usize, place: &str) -> St
         .collect();
     let list = match named.as_slice() {
         [one] => one.clone(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+        [first @ .., last] => t!("weather.and", first = first.join(", "), last = last),
         [] => String::new(),
     };
     let mut what = what.to_string();
     if let Some(first) = what.get_mut(0..1) {
         first.make_ascii_uppercase();
     }
-    format!("{what} looks likely in {place} {}.", on(&list).trim_end())
+    t!(
+        "weather.looks_likely_in",
+        what = what,
+        place = place,
+        trim_end = on(&list).trim_end()
+    )
 }
 
 /// "on Friday ", but "today " and "tomorrow ".
@@ -701,9 +733,9 @@ fn name_of(day: &Day, ahead: usize, starts: bool) -> String {
     match ahead {
         0 => "Today".into(),
         1 => "Tomorrow".into(),
-        2..=6 if starts => format!("On {}", day.date.format("%A")),
+        2..=6 if starts => t!("weather.on", format = day.date.format("%A")),
         2..=6 => day.date.format("%A").to_string(),
-        _ if starts => format!("On {}", day.date.format("%A, %B %-d,")),
+        _ if starts => t!("weather.on", format = day.date.format("%A, %B %-d,")),
         _ => day.date.format("%a, %b %-d").to_string(),
     }
 }
@@ -721,7 +753,7 @@ fn chance(day: &Day, metric: bool) -> String {
     } else {
         "rain or snow"
     };
-    format!(" The chance of {what} is {chance}%.")
+    t!("weather.the_chance_of_is", what = what, chance = chance)
 }
 
 fn is_wet(conditions: &str, wet: Wet) -> bool {
@@ -758,7 +790,7 @@ fn sky_name(conditions: &str) -> String {
         "depositing rime fog" => "fog".into(),
         "unknown conditions" => "unclear".into(),
         _ if low.contains("thunderstorm") => "thunderstorms".into(),
-        _ if low.contains("freezing") => format!("{much}freezing rain"),
+        _ if low.contains("freezing") => t!("weather.freezing_rain", much = much),
         _ if low.contains("snow") => format!("{much}snow"),
         _ if low.contains("drizzle") => "drizzle".into(),
         _ if low.contains("rain") => format!("{much}rain"),

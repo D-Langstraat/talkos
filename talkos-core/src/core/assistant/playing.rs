@@ -5,6 +5,7 @@
 //! the program this computer uses for it, and "playing" is only said when
 //! that program says so too.
 
+use crate::t;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -527,23 +528,22 @@ impl Assistant {
             Wish::NotThat(said) => self.not_that_one(session, &said),
             Wish::TheyAreIn(place) => match self.media_place(&place) {
                 Some(folder) => self.look_there_too(&folder, progress),
-                None => Reply::sorry(format!(
-                    "I can't find a folder or drive called \"{place}\". If it's a drive, is it connected?"
-                )),
+                None => Reply::sorry(t!("playing.i_cant_find_a_folder_or", place = place)),
             },
             Wish::NotIn(place) => {
                 let mut kept = self.parts.shelf.read();
                 let folder = self.media_place(&place);
                 let low = place.to_lowercase();
                 let before = kept.places.len();
-                kept.places
-                    .retain(|p| Some(p) != folder.as_ref() && !called(p).to_lowercase().contains(&low));
+                kept.places.retain(|p| {
+                    Some(p) != folder.as_ref() && !called(p).to_lowercase().contains(&low)
+                });
                 if kept.places.len() == before {
-                    return Reply::say("I wasn't looking there.");
+                    return Reply::say(t!("playing.i_wasnt_looking_there"));
                 }
                 match self.parts.shelf.save(&kept) {
-                    Ok(()) => Reply::say("Okay, I don't look there any more."),
-                    Err(e) => Reply::sorry(format!("I couldn't save that: {e}.")),
+                    Ok(()) => Reply::say(t!("playing.okay_i_dont_look_there_any")),
+                    Err(e) => Reply::sorry(t!("playing.i_couldnt_save_that", e = e)),
                 }
             }
         }
@@ -576,30 +576,28 @@ impl Assistant {
     }
 
     fn look_there_too(&mut self, folder: &Path, progress: OnProgress) -> Reply {
-        progress(Progress::Doing("Looking what's there".into()));
+        progress(Progress::Doing(t!("playing.looking_whats_there").into()));
         let name = called(folder);
         let found = match media::look_in(folder) {
             Look::Found(items) => items,
             Look::NoAnswer => {
-                return Reply::sorry(format!("{} doesn't answer right now.", capital(&name)))
+                return Reply::sorry(t!("playing.doesnt_answer_right_now", name = capital(&name)))
             }
             Look::NotThere => {
-                return Reply::sorry(format!("{} isn't there right now.", capital(&name)))
+                return Reply::sorry(t!("playing.isnt_there_right_now", name = capital(&name)))
             }
         };
         let mut kept = self.parts.shelf.read();
         if !kept.places.contains(&folder.to_path_buf()) && !folder.starts_with(&self.parts.home) {
             kept.places.push(folder.to_path_buf());
             if let Err(e) = self.parts.shelf.save(&kept) {
-                return Reply::sorry(format!("I couldn't save that: {e}."));
+                return Reply::sorry(t!("playing.i_couldnt_save_that", e = e));
             }
         }
         let there = summary(&found);
         match there.is_empty() {
-            true => Reply::say(format!(
-                "Okay, I look in {name} too. There's no music and no film in it yet."
-            )),
-            false => Reply::say(format!("Okay, I look in {name} too. {there}.")),
+            true => Reply::say(t!("playing.okay_i_look_in_too_theres", name = name)),
+            false => Reply::say(t!("playing.okay_i_look_in_too", name = name, there = there)),
         }
     }
 
@@ -629,24 +627,24 @@ impl Assistant {
     }
 
     fn what_is_there(&mut self, progress: OnProgress) -> Reply {
-        progress(Progress::Doing("Looking what's there".into()));
+        progress(Progress::Doing(t!("playing.looking_whats_there").into()));
         let (items, away) = self.media();
         let there = summary(&items);
         let mut reply = match there.is_empty() {
-            true => Reply::say("I don't see any music or films in your folders."),
+            true => Reply::say(t!("playing.i_dont_see_any_music_or")),
             false => Reply::say(format!("{there}.")).details(names(&items).join("\n")),
         };
         if !away.is_empty() {
-            reply.text.push_str(&format!(
-                " I can't reach {} right now.",
-                everyday::together(&away)
+            reply.text.push_str(&t!(
+                "playing.i_cant_reach_right_now",
+                away = everyday::together(&away)
             ));
         }
         let more = self.places_not_asked_about();
         if let Some(place) = more.first() {
             let name = called(place);
             reply = reply.choice(
-                format!("Look in {name} too"),
+                t!("playing.look_in_too", name = name),
                 format!("look for music in {}", place.display()),
             );
         }
@@ -671,7 +669,7 @@ impl Assistant {
         mut play: Play,
         progress: OnProgress,
     ) -> Reply {
-        progress(Progress::Doing("Looking for it".into()));
+        progress(Progress::Doing(t!("playing.looking_for_it").into()));
         let kept = self.parts.shelf.read();
         // One that was picked from a list.
         if play.name.starts_with('/') {
@@ -679,12 +677,12 @@ impl Assistant {
             let item = path.parent().and_then(|folder| media::one(folder, &path));
             return match item.filter(|_| path.exists()) {
                 Some(item) => self.start_playing(session, vec![item], &play),
-                None => Reply::sorry("That file isn't there any more."),
+                None => Reply::sorry(t!("playing.that_file_isnt_there_any_more")),
             };
         }
         if play.name.is_empty() {
             if kept.last_show.is_empty() {
-                return Reply::ask_back("Of which show?");
+                return Reply::ask_back(t!("playing.of_which_show"));
             }
             play.name = kept.last_show.clone();
         }
@@ -732,8 +730,8 @@ impl Assistant {
             Match::Show(all) => self.next_of(session, all, &play),
             Match::Several(some) => {
                 let mut reply = Reply::ask_back(match some.len() {
-                    n if n > 6 => format!("{n} things fit that. Which one?"),
-                    _ => "Which one?".to_string(),
+                    n if n > 6 => t!("playing.things_fit_that_which_one", n = n),
+                    _ => t!("playing.which_one").to_string(),
                 });
                 for item in some.iter().take(6) {
                     reply = reply.choice(in_full(item), say_for(item));
@@ -772,15 +770,14 @@ impl Assistant {
             }
         }
         if !play.sure {
-            return Reply::missed(format!("I don't see \"{name}\" in your music and films."));
+            return Reply::missed(t!("playing.i_dont_see_in_your_music", name = name));
         }
         let places = self.places_not_asked_about();
         if !places.is_empty() {
-            let text = format!(
-                "\"{name}\" isn't in your own folders. Should I look in {} too? Your files stay \
-                 where they are. I only read what the music and films there are called, and that \
-                 stays on this computer.",
-                called_all(&places)
+            let text = t!(
+                "playing.isnt_in_your_own_folders_should",
+                name = name,
+                places = called_all(&places)
             );
             session.pending = Some(Pending::LookThere(places, Box::new(play)));
             return Reply::ask(text, "yes");
@@ -788,11 +785,11 @@ impl Assistant {
         if let Some(reply) = self.a_share_to_connect(session, &play) {
             return reply;
         }
-        let mut lead = format!("I don't see \"{name}\" in your music and films.");
+        let mut lead = t!("playing.i_dont_see_in_your_music", name = name);
         if !away.is_empty() {
-            lead.push_str(&format!(
-                " I can't reach {} right now.",
-                everyday::together(away)
+            lead.push_str(&t!(
+                "playing.i_cant_reach_right_now",
+                away = everyday::together(away)
             ));
         }
         // It may be there, under a number.
@@ -808,9 +805,11 @@ impl Assistant {
             Some((list.show.clone(), list.named(name)?.clone()))
         });
         if let Some((show, listed)) = elsewhere {
-            return Reply::sorry(format!(
-                "That's season {} episode {} of {show}, and I don't see that one here.",
-                listed.season, listed.number
+            return Reply::sorry(t!(
+                "playing.thats_season_episode_of_and_i",
+                season = listed.season,
+                number = listed.number,
+                show = show
             ));
         }
         let numbered: Vec<String> = shows
@@ -832,22 +831,26 @@ impl Assistant {
                 .map(|group| shows[group.as_str()][0].of.clone())
                 .collect();
             let here = match to_get.as_slice() {
-                [one] => format!(
-                    "{} of {} {} here",
-                    capital(&count(shows[one.as_str()].len(), "episode")),
-                    names[0],
-                    if shows[one.as_str()].len() == 1 {
+                [one] => t!(
+                    "playing.of_here",
+                    one = capital(&count(shows[one.as_str()].len(), "episode")),
+                    names = names[0],
+                    one2 = if shows[one.as_str()].len() == 1 {
                         "is"
                     } else {
                         "are"
                     }
                 ),
-                _ => format!("Episodes of {} are here", everyday::together(&names)),
+                _ => t!(
+                    "playing.episodes_of_are_here",
+                    names = everyday::together(&names)
+                ),
             };
-            let text = format!(
-                "{lead} {here}, but their files only have numbers. Should I get the titles from \
-                 {SOURCE}? It only gets to see the name of the show. The list stays on this \
-                 computer, and next time I know."
+            let text = t!(
+                "playing.but_their_files_only_have_numbers",
+                lead = lead,
+                here = here,
+                SOURCE = SOURCE
             );
             session.pending = Some(Pending::GetEpisodes(to_get, Box::new(play)));
             return Reply::ask(text, "yes");
@@ -884,13 +887,13 @@ impl Assistant {
         } else {
             "song"
         };
-        let text = format!(
-            "{lead} {} of {} {} here, by number. Which number is it? Say it once, and I know \"{}\" \
-             from then on.",
-            capital(&count(all.len(), what)),
-            first.of,
-            if all.len() == 1 { "is" } else { "are" },
-            play.name
+        let text = t!(
+            "playing.of_here_by_number_which_number",
+            lead = lead,
+            what = capital(&count(all.len(), what)),
+            of = first.of,
+            all = if all.len() == 1 { "is" } else { "are" },
+            name = play.name
         );
         session.pending = Some(Pending::WhichNumber(first.group.clone(), Box::new(play)));
         Reply::ask_back(text)
@@ -905,7 +908,7 @@ impl Assistant {
         (season, number): (Option<u32>, u32),
         progress: OnProgress,
     ) -> Reply {
-        progress(Progress::Doing("Looking for it".into()));
+        progress(Progress::Doing(t!("playing.looking_for_it").into()));
         let (items, _) = self.media();
         let fitting: Vec<&Item> = items
             .iter()
@@ -915,8 +918,9 @@ impl Assistant {
         let item = match fitting.as_slice() {
             [] => {
                 session.pending = Some(Pending::WhichNumber(group.to_string(), Box::new(play)));
-                return Reply::ask_back(format!(
-                    "There's no number {number} here. Which one is it?"
+                return Reply::ask_back(t!(
+                    "playing.theres_no_number_here_which_one",
+                    number = number
                 ));
             }
             [one] => (*one).clone(),
@@ -927,10 +931,11 @@ impl Assistant {
                     .map(|s| s.to_string())
                     .collect();
                 session.pending = Some(Pending::WhichNumber(group.to_string(), Box::new(play)));
-                return Reply::ask_back(format!(
-                    "Of which season, {}? Say it like \"season {} episode {number}\".",
-                    everyday::together(&seasons),
-                    seasons.first().map_or("1", String::as_str)
+                return Reply::ask_back(t!(
+                    "playing.of_which_season_say_it_like",
+                    seasons = everyday::together(&seasons),
+                    tring = seasons.first().map_or("1", String::as_str),
+                    number = number
                 ));
             }
         };
@@ -947,9 +952,10 @@ impl Assistant {
                 number,
             });
             if self.parts.shelf.save(&kept).is_ok() {
-                reply.text.push_str(&format!(
-                    " I know \"{}\" now. If this isn't it, say \"that's not {}\".",
-                    play.name, play.name
+                reply.text.push_str(&t!(
+                    "playing.i_know_now_if_this_isnt",
+                    name = play.name,
+                    name2 = play.name
                 ));
             }
         }
@@ -963,7 +969,7 @@ impl Assistant {
         play: Play,
         progress: OnProgress,
     ) -> Reply {
-        progress(Progress::Doing("Getting the titles".into()));
+        progress(Progress::Doing(t!("playing.getting_the_titles").into()));
         let (items, _) = self.media();
         let mut got = BTreeMap::new();
         let mut otherwise = false;
@@ -986,8 +992,12 @@ impl Assistant {
         }
         if got.is_empty() {
             let lead = match trouble {
-                Some(_) => format!("I can't reach {SOURCE} right now."),
-                None => format!("{SOURCE} doesn't know {}.", everyday::together(&unknown)),
+                Some(_) => t!("playing.i_cant_reach_right_now_2", SOURCE = SOURCE),
+                None => t!(
+                    "playing.doesnt_know",
+                    SOURCE = SOURCE,
+                    unknown = everyday::together(&unknown)
+                ),
             };
             return self.which_number(session, groups, play, &lead);
         }
@@ -1009,10 +1019,11 @@ impl Assistant {
         let named = got.values().any(|list| list.named(&play.name).is_some());
         if !named {
             let shows: Vec<String> = got.values().map(|list| list.show.clone()).collect();
-            let lead = format!(
-                "I have the titles from {SOURCE} now, and no episode of {} is called \"{}\".",
-                everyday::together(&shows),
-                play.name
+            let lead = t!(
+                "playing.i_have_the_titles_from_now",
+                SOURCE = SOURCE,
+                shows = everyday::together(&shows),
+                name = play.name
             );
             return self.which_number(session, groups, play, &lead);
         }
@@ -1020,12 +1031,11 @@ impl Assistant {
         if reply.ok && !reply.asks {
             reply
                 .text
-                .push_str(&format!(" The titles are from {SOURCE}."));
+                .push_str(&t!("playing.the_titles_are_from", SOURCE = SOURCE));
             if otherwise {
-                reply.text.push_str(
-                    " Your files may be counted another way. If this is the wrong one, tell me the \
-                     right number.",
-                );
+                reply
+                    .text
+                    .push_str(t!("playing.your_files_may_be_counted_another"));
             }
         }
         reply
@@ -1061,11 +1071,11 @@ impl Assistant {
             .iter()
             .position(|p| media::plain(&p.said) == name)
         else {
-            return Reply::missed(format!("I have no number for \"{said}\"."));
+            return Reply::missed(t!("playing.i_have_no_number_for", said = said));
         };
         let pair = kept.paired.remove(at);
         if let Err(e) = self.parts.shelf.save(&kept) {
-            return Reply::sorry(format!("I couldn't save that: {e}."));
+            return Reply::sorry(t!("playing.i_couldnt_save_that", e = e));
         }
         let play = Play {
             name: pair.said.clone(),
@@ -1073,7 +1083,7 @@ impl Assistant {
             ..Play::default()
         };
         session.pending = Some(Pending::WhichNumber(pair.group, Box::new(play)));
-        Reply::ask_back("Okay, forgotten. Which number is it?")
+        Reply::ask_back(t!("playing.okay_forgotten_which_number_is_it"))
     }
 
     /// The folder that a virtual machine shares with the computer around it
@@ -1088,12 +1098,8 @@ impl Assistant {
             "sudo mkdir -p /mnt/hgfs".to_string(),
             "sudo vmhgfs-fuse .host:/ /mnt/hgfs -o allow_other".to_string(),
         ];
-        let plan = Plan::new("Connect the shared folder", commands);
-        let text = format!(
-            "I don't see \"{}\" in your folders. The shared folder of this virtual machine isn't \
-             connected. Should I connect it and look there? That needs your password.",
-            play.name
-        );
+        let plan = Plan::new(t!("playing.connect_the_shared_folder"), commands);
+        let text = t!("playing.i_dont_see_in_your_folders", name = play.name);
         Some(self.first_this(session, text, plan, play))
     }
 
@@ -1132,7 +1138,7 @@ impl Assistant {
             false => looked
                 .into_iter()
                 .next()
-                .unwrap_or_else(|| Reply::sorry("There is nowhere else to look.")),
+                .unwrap_or_else(|| Reply::sorry(t!("playing.there_is_nowhere_else_to_look"))),
         }
     }
 
@@ -1167,29 +1173,26 @@ impl Assistant {
             (Step::Before, Some(last)) => last.saturating_sub(1),
             (_, Some(last)) if last + 1 < all.len() => last + 1,
             (_, Some(_)) => {
-                return Reply::ask_back(format!(
-                    "That was the last one of {} here. Start over?",
-                    all[0].of
-                ))
-                .choice(
-                    "From the beginning",
-                    format!("play the first episode of {}", all[0].of),
-                )
+                return Reply::ask_back(t!("playing.that_was_the_last_one_of", of = all[0].of))
+                    .choice(
+                        t!("playing.from_the_beginning"),
+                        format!("play the first episode of {}", all[0].of),
+                    )
             }
             (Step::Next, None) => 0,
             // Nobody knows how far they are.
             (_, None) => {
-                let mut reply = Reply::ask_back(format!(
-                    "{} of {} are here. Which one?",
-                    capital(&count(all.len(), "episode")),
-                    all[0].of
+                let mut reply = Reply::ask_back(t!(
+                    "playing.of_are_here_which_one",
+                    all = capital(&count(all.len(), "episode")),
+                    of = all[0].of
                 ));
                 for item in all.iter().take(4) {
                     reply = reply.choice(capital(&item.in_words()), say_for(item));
                 }
                 if all.len() > 4 {
                     reply = reply.choice(
-                        "The newest",
+                        t!("playing.the_newest"),
                         format!("play the last episode of {}", all[0].of),
                     );
                 }
@@ -1203,16 +1206,14 @@ impl Assistant {
         let (empty, items): (Vec<Item>, Vec<Item>) =
             items.into_iter().partition(|i| i.empty_marker);
         let Some(first) = items.first().cloned() else {
-            return Reply::sorry(format!(
-                "There's no music in {}. {} {} only a pointer to the songs on the CD, which is all that a \
-                 copy of an audio CD made by dragging holds. With the CD in the drive, a music program can \
-                 copy the songs themselves.",
-                match empty[0].of.is_empty() {
+            return Reply::sorry(t!(
+                "playing.theres_no_music_in_only_a",
+                of = match empty[0].of.is_empty() {
                     true => "those files".to_string(),
                     false => format!("\"{}\"", empty[0].of),
                 },
-                count(empty.len(), "file"),
-                if empty.len() == 1 { "is" } else { "are" },
+                empty = count(empty.len(), "file"),
+                empty2 = if empty.len() == 1 { "is" } else { "are" }
             ));
         };
         let target = first.path.to_string_lossy().into_owned();
@@ -1226,16 +1227,18 @@ impl Assistant {
             && self.lacks_codecs(&app)
         {
             let plan = Plan::new(
-                "Install what plays these files",
+                t!("playing.install_what_plays_these_files"),
                 vec![format!("sudo apt-get install -y {CODECS}")],
             );
             let (what, are, them) = match items.len() {
-                1 => ("This file", "is", "it"),
-                _ => ("These files", "are", "them"),
+                1 => (t!("playing.this_file"), "is", "it"),
+                _ => (t!("playing.these_files"), "are", "them"),
             };
-            let text = format!(
-                "{what} {are} packed in a way that this computer can't open yet. Should I install what \
-                 plays {them}? It's free, and it needs your password once."
+            let text = t!(
+                "playing.packed_in_a_way_that_this",
+                what = what,
+                are = are,
+                them = them
             );
             return self.first_this(session, text, plan, play);
         }
@@ -1243,7 +1246,12 @@ impl Assistant {
             1 => in_full(&first),
             n => match first.by.is_empty() {
                 true => format!("{}, {}", first.of, count(n, "song")),
-                false => format!("{} by {}, {}", first.of, first.by, count(n, "song")),
+                false => t!(
+                    "playing.by",
+                    of = first.of,
+                    by = first.by,
+                    n = count(n, "song")
+                ),
             },
         };
         let targets: Vec<String> = items
@@ -1279,17 +1287,20 @@ impl Assistant {
             for window in open.iter().filter(|w| w.is_showing() && w.app == app.name) {
                 self.act_on(window.id, "minimize");
             }
-            return Reply::say(format!("Playing {name}."))
-                .choice("Pause", "pause the music")
-                .choice("Next song", "next song")
-                .choice("Show the player", format!("switch to {}", app.name));
+            return Reply::say(t!("playing.playing", name = name))
+                .choice(t!("playing.pause"), "pause the music")
+                .choice(t!("playing.next_song"), "next song")
+                .choice(
+                    t!("playing.show_the_player"),
+                    format!("switch to {}", app.name),
+                );
         }
         let text = match plays {
-            true => format!("Playing {name}."),
-            false => format!(
-                "{} is open in {}. Press play there if it doesn't start.",
-                if items.len() == 1 { &name } else { &first.of },
-                app.name
+            true => t!("playing.playing", name = name),
+            false => t!(
+                "playing.is_open_in_press_play_there",
+                of = if items.len() == 1 { &name } else { &first.of },
+                name = app.name
             ),
         };
         Reply {
@@ -1338,7 +1349,7 @@ impl Assistant {
         let name = plain(&asked);
         let (items, _) = self.media();
         let theirs: Vec<&Item> = items.iter().filter(|i| plain(&i.by) == name).collect();
-        let more = "That's all I know about them.";
+        let more = t!("playing.thats_all_i_know_about_them");
         let reply = if let Some(first) = theirs.first() {
             let mut albums: Vec<&str> = theirs.iter().map(|i| i.of.as_str()).collect();
             albums.retain(|album| !album.is_empty());
@@ -1347,10 +1358,19 @@ impl Assistant {
             let has = match albums.as_slice() {
                 [] => count(theirs.len(), "song"),
                 [one] => format!("the album {one}, {}", count(theirs.len(), "song")),
-                many => format!("{} albums, {}", many.len(), count(theirs.len(), "song")),
+                many => t!(
+                    "playing.albums",
+                    many = many.len(),
+                    theirs = count(theirs.len(), "song")
+                ),
             };
-            Reply::say(format!("{} is in your music: {has}. {more}", first.by))
-                .choice("Play it", format!("play {}", first.by))
+            Reply::say(t!(
+                "playing.is_in_your_music",
+                by = first.by,
+                has = has,
+                more = more
+            ))
+            .choice(t!("playing.play_it"), format!("play {}", first.by))
         } else {
             let of: Vec<&Item> = items.iter().filter(|i| plain(&i.of) == name).collect();
             let first = of.first()?;
@@ -1359,13 +1379,17 @@ impl Assistant {
                 Kind::Audio => format!("an album by {} in your music", first.by),
                 Kind::Video => "in your videos".to_string(),
             };
-            Reply::say(format!(
-                "{} is {what}. That's all I know about it.",
-                first.of
+            Reply::say(t!(
+                "playing.is_thats_all_i_know_about",
+                of = first.of,
+                what = what
             ))
-            .choice("Play it", format!("play {}", first.of))
+            .choice(t!("playing.play_it"), format!("play {}", first.of))
         };
-        Some(reply.choice("Search the web", format!("search the web for {asked}")))
+        Some(reply.choice(
+            t!("playing.search_the_web"),
+            format!("search the web for {asked}"),
+        ))
     }
 
     /// The song that is on, as the player tells it.
@@ -1385,7 +1409,7 @@ impl Assistant {
         let (one, paused) = match (with("Playing"), with("Paused")) {
             (Some(one), _) => (one, false),
             (None, Some(one)) => (one, true),
-            _ => return Reply::say("Nothing is playing right now."),
+            _ => return Reply::say(t!("playing.nothing_is_playing_right_now")),
         };
         let known = |part: &str| !part.is_empty() && !part.eq_ignore_ascii_case("unknown");
         let mut text = one[1].to_string();
@@ -1400,10 +1424,10 @@ impl Assistant {
             if paused { ". It's paused" } else { "" }
         ));
         match paused {
-            true => reply.choice("Go on", "play the music"),
+            true => reply.choice(t!("playing.go_on"), "play the music"),
             false => reply
-                .choice("Pause", "pause the music")
-                .choice("Next song", "next song"),
+                .choice(t!("playing.pause"), "pause the music")
+                .choice(t!("playing.next_song"), "next song"),
         }
     }
 
@@ -1425,13 +1449,10 @@ impl Assistant {
             Kind::Video => ("films", "showtime"),
         };
         let plan = Plan::new(
-            format!("Install a player for {what}"),
+            t!("playing.install_a_player_for", what = what),
             vec![format!("sudo apt-get install -y {package} {CODECS}")],
         );
-        let text = format!(
-            "I found it, but this computer has no program that plays {what} yet. Should I install one? \
-             It's free, and it needs your password once."
-        );
+        let text = t!("playing.i_found_it_but_this_computer", what = what);
         self.first_this(session, text, plan, play)
     }
 
@@ -1456,7 +1477,7 @@ impl Assistant {
             .join("talkos-playing.m3u");
         match std::fs::write(&list, targets.join("\n")) {
             Ok(()) => self.launch_target(name, &list.to_string_lossy()),
-            Err(e) => Reply::sorry(format!("I couldn't make a list of the songs: {e}.")),
+            Err(e) => Reply::sorry(t!("playing.i_couldnt_make_a_list_of", e = e)),
         }
     }
 }
@@ -1549,7 +1570,9 @@ fn summary(items: &[Item]) -> String {
     .collect();
     match () {
         _ if parts.is_empty() => String::new(),
-        _ if parts[0].starts_with("1 ") => format!("There is {}", everyday::together(&parts)),
-        _ => format!("There are {}", everyday::together(&parts)),
+        _ if parts[0].starts_with("1 ") => {
+            t!("playing.there_is", parts = everyday::together(&parts))
+        }
+        _ => t!("playing.there_are", parts = everyday::together(&parts)),
     }
 }

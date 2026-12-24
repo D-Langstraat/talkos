@@ -9,6 +9,7 @@ use super::reply::Reply;
 use crate::core::desktop::preferences;
 use crate::core::paths;
 use crate::core::undo::Place;
+use crate::t;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Thing {
@@ -188,7 +189,10 @@ impl Assistant {
             (read.success() && !value.is_empty()).then_some(value)
         };
         let page = |reply: Reply, name: &str| {
-            reply.choice("Open its settings", format!("open {name} settings"))
+            reply.choice(
+                t!("set_now.open_its_settings"),
+                format!("open {name} settings"),
+            )
         };
         match thing {
             Thing::Volume => {
@@ -198,16 +202,16 @@ impl Assistant {
                     .split_whitespace()
                     .find_map(|word| word.parse::<f64>().ok());
                 let Some(share) = share.filter(|_| read.success()) else {
-                    return Reply::sorry("I can't find any speakers on this computer.");
+                    return Reply::sorry(t!("set_now.i_cant_find_any_speakers_on"));
                 };
                 let percent = (share * 100.0).round();
                 match read.stdout.contains("MUTED") {
-                    true => Reply::say(format!("The sound is off. It would be at {percent}%."))
-                        .choice("Turn it on", "unmute"),
-                    false => Reply::say(format!("The volume is at {percent}%."))
-                        .choice("Louder", "louder")
-                        .choice("Quieter", "quieter")
-                        .choice("Sound off", "mute"),
+                    true => Reply::say(t!("set_now.the_sound_is_off_it_would", percent = percent))
+                        .choice(t!("set_now.turn_it_on"), "unmute"),
+                    false => Reply::say(t!("set_now.the_volume_is_at", percent = percent))
+                        .choice(t!("set_now.louder"), "louder")
+                        .choice(t!("set_now.quieter"), "quieter")
+                        .choice(t!("set_now.sound_off"), "mute"),
                 }
             }
             Thing::Brightness => {
@@ -224,11 +228,11 @@ impl Assistant {
                     .collect();
                 match digits.parse::<i32>() {
                     Ok(percent) if read.success() && percent >= 0 => {
-                        Reply::say(format!("The screen is at {percent}% brightness."))
-                            .choice("Brighter", "make the screen brighter")
-                            .choice("Dimmer", "dim the screen")
+                        Reply::say(t!("set_now.the_screen_is_at_brightness", percent = percent))
+                            .choice(t!("set_now.brighter"), "make the screen brighter")
+                            .choice(t!("set_now.dimmer"), "dim the screen")
                     }
-                    _ => Reply::sorry("This screen doesn't tell me how bright it is."),
+                    _ => Reply::sorry(t!("set_now.this_screen_doesnt_tell_me_how")),
                 }
             }
             Thing::Background => {
@@ -244,19 +248,23 @@ impl Assistant {
                 let reply = if plain {
                     match get(SCHEMA, "primary-color") {
                         Some(color) => Reply::say(match super::everyday::name_of_color(&color) {
-                            Some(name) => format!("Your background is plain {name}."),
-                            None => format!("Your background is one plain color, {color}."),
+                            Some(name) => t!("set_now.your_background_is_plain", name = name),
+                            None => t!("set_now.your_background_is_one_plain_color", color = color),
                         }),
-                        None => return Reply::sorry("I can't read your background here."),
+                        None => {
+                            return Reply::sorry(t!("set_now.i_cant_read_your_background_here"))
+                        }
                     }
                 } else {
                     match get(SCHEMA, key) {
                         Some(uri) => {
                             let file = from_address(uri.trim_start_matches("file://"));
                             let shown = paths::friendly(std::path::Path::new(&file));
-                            Reply::say(format!("Your background is the picture {shown}."))
+                            Reply::say(t!("set_now.your_background_is_the_picture", shown = shown))
                         }
-                        None => return Reply::sorry("I can't read your background here."),
+                        None => {
+                            return Reply::sorry(t!("set_now.i_cant_read_your_background_here"))
+                        }
                     }
                 };
                 page(reply, "background")
@@ -266,52 +274,54 @@ impl Assistant {
                     value.and_then(|v| v.trim_start_matches("uint32 ").parse::<u32>().ok())
                 };
                 let Some(idle) = seconds(get("org.gnome.desktop.session", "idle-delay")) else {
-                    return Reply::sorry("I can't read the screen lock settings here.");
+                    return Reply::sorry(t!("set_now.i_cant_read_the_screen_lock"));
                 };
                 const LOCK: &str = "org.gnome.desktop.screensaver";
                 let locks = get(LOCK, "lock-enabled").as_deref() == Some("true");
                 let wait = seconds(get(LOCK, "lock-delay")).unwrap_or(0);
                 let after = preferences::how_long(idle / 60);
                 let text = match (idle, locks, wait / 60) {
-                    (0, _, _) => "The screen stays on, so it never locks by itself.".to_string(),
+                    (0, _, _) => t!("set_now.the_screen_stays_on_so_it").to_string(),
                     (_, false, _) => {
-                        format!("The screen goes off after {after} without you, and doesn't lock.")
+                        t!("set_now.the_screen_goes_off_after_without", after = after)
                     }
                     (_, true, 0) => {
-                        format!("The screen goes off after {after} without you, and locks then.")
+                        t!("set_now.the_screen_goes_off_after_without_2", after = after)
                     }
-                    (_, true, wait) => format!(
-                        "The screen goes off after {after} without you, and locks {} later.",
-                        preferences::how_long(wait)
+                    (_, true, wait) => t!(
+                        "set_now.the_screen_goes_off_after_without_3",
+                        after = after,
+                        wait = preferences::how_long(wait)
                     ),
                 };
                 let reply = Reply::say(text);
                 match idle {
-                    0 => reply.choice("After 10 minutes", "set the screen lock to 10 minutes"),
+                    0 => reply.choice(
+                        t!("set_now.after_10_minutes"),
+                        "set the screen lock to 10 minutes",
+                    ),
                     _ => reply
-                        .choice("2 hours", "set the screen lock to 2 hours")
-                        .choice("Never", "keep the screen on"),
+                        .choice(t!("set_now.2_hours"), "set the screen lock to 2 hours")
+                        .choice(t!("set_now.never"), "keep the screen on"),
                 }
             }
             Thing::DarkOrLight => match get("org.gnome.desktop.interface", "color-scheme") {
                 Some(scheme) if scheme == "prefer-dark" => {
-                    Reply::say("Everything is dark now.").choice("Light", "make everything light")
+                    Reply::say(t!("set_now.everything_is_dark_now"))
+                        .choice(t!("set_now.light"), "make everything light")
                 }
-                Some(_) => {
-                    Reply::say("Everything is light now.").choice("Dark", "make everything dark")
-                }
-                None => Reply::sorry("I can't read that setting here."),
+                Some(_) => Reply::say(t!("set_now.everything_is_light_now"))
+                    .choice(t!("set_now.dark"), "make everything dark"),
+                None => Reply::sorry(t!("set_now.i_cant_read_that_setting_here")),
             },
             Thing::Bluetooth => {
                 let read = self.look_up("bluetoothctl show");
                 match (read.success(), read.stdout.contains("Powered: yes")) {
-                    (true, true) => {
-                        Reply::say("Bluetooth is on.").choice("Turn it off", "turn off bluetooth")
-                    }
-                    (true, false) => {
-                        Reply::say("Bluetooth is off.").choice("Turn it on", "turn on bluetooth")
-                    }
-                    _ => Reply::sorry("I can't find Bluetooth on this computer."),
+                    (true, true) => Reply::say(t!("set_now.bluetooth_is_on"))
+                        .choice(t!("set_now.turn_it_off"), "turn off bluetooth"),
+                    (true, false) => Reply::say(t!("set_now.bluetooth_is_off"))
+                        .choice(t!("set_now.turn_it_on"), "turn on bluetooth"),
+                    _ => Reply::sorry(t!("set_now.i_cant_find_bluetooth_on_this")),
                 }
             }
             Thing::Setting(name) => {
@@ -324,9 +334,7 @@ impl Assistant {
                             None => reply,
                         }
                     }
-                    None => {
-                        Reply::sorry(format!("I can't find a {name} setting on this computer."))
-                    }
+                    None => Reply::sorry(t!("set_now.i_cant_find_a_setting_on", name = name)),
                 }
             }
         }

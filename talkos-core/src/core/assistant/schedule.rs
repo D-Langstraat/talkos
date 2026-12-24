@@ -5,6 +5,7 @@
 //! same rules, except that nobody is there to say yes: what needs a yes isn't
 //! done, and the user is told so.
 
+use crate::t;
 use std::path::PathBuf;
 
 use chrono::{DateTime, Datelike, Days, Duration, Local, NaiveTime, TimeZone, Timelike, Weekday};
@@ -80,7 +81,7 @@ impl When {
                     1 => "tomorrow".to_string(),
                     _ => at.format("on %A, %B %-d").to_string(),
                 };
-                format!("{day} at {}", clock(at.time()))
+                t!("schedule.at", day = day, time = clock(at.time()))
             }
             When::Every(60) => "every hour".to_string(),
             When::Every(minutes) if minutes % 60 == 0 => format!("every {} hours", minutes / 60),
@@ -89,12 +90,12 @@ impl When {
                 let days = if days.len() == 7 {
                     "every day".to_string()
                 } else if days.as_slice() == WORK_DAYS {
-                    "Monday to Friday".to_string()
+                    t!("schedule.monday_to_friday").to_string()
                 } else {
                     let names: Vec<String> = days.iter().map(|d| day_name(*d)).collect();
                     format!("every {}", names.join(" and "))
                 };
-                format!("{days} at {}", clock(*at))
+                t!("schedule.at_2", days = days, at = clock(*at))
             }
         }
     }
@@ -605,7 +606,7 @@ impl Assistant {
                 .map(|t| t.text.clone());
             match before {
                 Some(before) => draft.request = before,
-                None => return Reply::say("Do what? Say it with the time and I'll plan it."),
+                None => return Reply::say(t!("schedule.do_what_say_it_with_the")),
             }
         }
         if !draft.remind {
@@ -628,14 +629,14 @@ impl Assistant {
                 .map_or(String::new(), |t| t.format("%-I").to_string());
             let reply = match unclear {
                 Unclear::HalfOfDay => asked(
-                    &format!("{hour} in the morning or in the evening?"),
+                    &t!("schedule.in_the_morning_or_in_the", hour = hour),
                     &["Morning", "Evening"],
                 ),
                 Unclear::Weekend => asked(
-                    "Weekends too, or Monday to Friday?",
-                    &["Monday to Friday", "Every day"],
+                    t!("schedule.weekends_too_or_monday_to_friday"),
+                    &[t!("schedule.monday_to_friday"), t!("schedule.every_day")],
                 ),
-                Unclear::NoTime => asked("At what time?", &["8 AM", "Noon", "6 PM"]),
+                Unclear::NoTime => asked(t!("schedule.at_what_time"), &["8 AM", "Noon", "6 PM"]),
             };
             session.pending = Some(Pending::When(draft));
             return reply;
@@ -645,7 +646,7 @@ impl Assistant {
             .when(now)
             .and_then(|w| Some((w.clone(), w.next(now)?)))
         else {
-            return Reply::sorry("I couldn't work out when that is.");
+            return Reply::sorry(t!("schedule.i_couldnt_work_out_when_that"));
         };
         let mut all = self.parts.schedules.all();
         let id = all.iter().map(|p| p.id).max().unwrap_or(0) + 1;
@@ -657,25 +658,29 @@ impl Assistant {
             next,
         };
         let says = if plan.remind {
-            format!(
-                "I'll remind you {}: {}.",
-                plan.when.in_words(),
-                plan.request
+            t!(
+                "schedule.ill_remind_you",
+                in_words = plan.when.in_words(),
+                request = plan.request
             )
         } else {
-            format!("I'll do that {}: {}.", plan.when.in_words(), plan.request)
+            t!(
+                "schedule.ill_do_that",
+                in_words = plan.when.in_words(),
+                request = plan.request
+            )
         };
         let once = matches!(plan.when, When::Once(_));
         all.push(plan);
         if let Err(e) = self.parts.schedules.save(&all) {
-            return Reply::sorry(format!("I couldn't write that down: {e}."));
+            return Reply::sorry(t!("schedule.i_couldnt_write_that_down", e = e));
         }
         session.just_planned = Some(id);
-        let reply = Reply::say(says).choice("Cancel it", format!("cancel plan {id}"));
+        let reply = Reply::say(says).choice(t!("schedule.cancel_it"), format!("cancel plan {id}"));
         if once {
             reply
         } else {
-            reply.choice("What's planned", "what's planned")
+            reply.choice(t!("schedule.whats_planned"), "what's planned")
         }
     }
 
@@ -713,43 +718,43 @@ impl Assistant {
         }
         match super::understand::understand(request) {
             Some(
-                Intent::Power(_) | Intent::Nuke | Intent::Forget(_) | Intent::ImproveSelf(_)
+                Intent::Power(_)
+                | Intent::Nuke
+                | Intent::Forget(_)
+                | Intent::ImproveSelf(_)
                 | Intent::Files(FileChange::Trash { .. }),
-            ) => Some(Reply::sorry(
-                "I'd need your yes for that when the time comes, and you may not be there. \
-                 I can remind you instead.",
-            )
-            .choice("Remind me", reminder)),
+            ) => Some(
+                Reply::sorry(t!("schedule.id_need_your_yes_for_that"))
+                    .choice(t!("schedule.remind_me"), reminder),
+            ),
             Some(Intent::Command(command)) => {
                 let rating = crate::core::exec::safety::assess(&command);
-                (rating.needs_confirmation() || rating.sudo).then(|| {
-                    Reply::sorry(
-                        "I only run commands by myself when all they do is look, and this one \
-                         changes something.",
-                    )
-                })
+                (rating.needs_confirmation() || rating.sudo)
+                    .then(|| Reply::sorry(t!("schedule.i_only_run_commands_by_myself")))
             }
             Some(_) => None,
-            None => Some(Reply::sorry(format!(
-                "I can plan apps, settings, your work setup and reminders. I don't know \"{request}\" \
-                 well enough to do it when you're not there."
-            ))
-            .choice("Remind me", reminder)),
+            None => Some(
+                Reply::sorry(t!(
+                    "schedule.i_can_plan_apps_settings_your",
+                    request = request
+                ))
+                .choice(t!("schedule.remind_me"), reminder),
+            ),
         }
     }
 
     pub(super) fn show_plans(&self) -> Reply {
         let all = self.parts.schedules.all();
         if all.is_empty() {
-            return Reply::say("Nothing is planned. Try: open my work apps every weekday at 8 am.");
+            return Reply::say(t!("schedule.nothing_is_planned_try_open_my"));
         }
         let list: Vec<String> = all.iter().map(Plan::in_words).collect();
         all.iter().take(6).fold(
-            Reply::say("This is what's planned.").details(list.join("\n")),
+            Reply::say(t!("schedule.this_is_whats_planned")).details(list.join("\n")),
             |reply, plan| {
                 let what = crate::core::text::shorten(&plan.request, 30);
                 reply.choice(
-                    format!("Cancel: {what}"),
+                    t!("schedule.cancel", what = what),
                     format!("cancel plan {}", plan.id),
                 )
             },
@@ -776,12 +781,12 @@ impl Assistant {
             !out
         });
         if all.len() == before {
-            return Reply::say("I have no plan like that.")
-                .choice("What's planned", "what's planned");
+            return Reply::say(t!("schedule.i_have_no_plan_like_that"))
+                .choice(t!("schedule.whats_planned"), "what's planned");
         }
         match self.parts.schedules.save(&all) {
-            Ok(()) => Reply::say(format!("Cancelled: {}.", gone.join("; "))),
-            Err(e) => Reply::sorry(format!("I couldn't cancel it: {e}.")),
+            Ok(()) => Reply::say(t!("schedule.cancelled", gone = gone.join("; "))),
+            Err(e) => Reply::sorry(t!("schedule.i_couldnt_cancel_it", e = e)),
         }
     }
 
@@ -821,14 +826,17 @@ impl Assistant {
                 self.notify(&plan.request, true);
             } else if late {
                 self.notify(
-                    &format!("I missed this while the computer was off: {}", plan.request),
+                    &t!(
+                        "schedule.i_missed_this_while_the_computer",
+                        request = plan.request
+                    ),
                     true,
                 );
             } else {
                 let mut session = Session::default();
                 let reply = self.handle(&mut session, &plan.request, &mut |_| {});
                 let text = if reply.asks {
-                    format!("It was time for \"{}\", but that needs your yes. Say it when you're there.", plan.request)
+                    t!("schedule.it_was_time_for_but_that", request = plan.request)
                 } else {
                     reply.text
                 };

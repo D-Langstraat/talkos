@@ -5,6 +5,7 @@
 //! again with each new one. What was just done is what a few words after it
 //! are about, so they are never taken for something else that sounds alike.
 
+use crate::t;
 use std::time::Duration;
 
 use super::again::{self, Acted};
@@ -372,7 +373,7 @@ impl Assistant {
             .to_lowercase()
             .split(|c: char| !c.is_alphanumeric())
             .any(|word| word == stem);
-        (named || same(stem.clone()) || same(format!("{stem} it")))
+        (named || same(stem.clone()) || same(t!("opposite.it", stem = stem)))
             .then(|| self.turn_round(session, &acted, progress))?
     }
 }

@@ -6,6 +6,7 @@
 use super::lexer;
 use super::safety::{self, Risk};
 use crate::core::text::shorten;
+use crate::t;
 
 /// The parts of a command line, by when they came.
 #[derive(Debug, Default, PartialEq)]
@@ -53,13 +54,13 @@ impl HowFar {
     pub fn around(&self) -> String {
         let mut says = String::new();
         if !self.before.is_empty() {
-            says.push_str(&format!(
-                " Before that, {} went through.",
-                list(&self.before)
+            says.push_str(&t!(
+                "how_far.before_that_went_through",
+                before = list(&self.before)
             ));
         }
         if !self.after.is_empty() {
-            says.push_str(&format!(" {} didn't run.", list(&self.after)));
+            says.push_str(&t!("how_far.didnt_run", after = list(&self.after)));
         }
         says
     }
@@ -67,18 +68,20 @@ impl HowFar {
     /// For something that was stopped while `sudo` still asked.
     pub fn when_never_begun(&self, command: &str) -> String {
         let at = self.at.clone().unwrap_or_else(|| shorten(command, 70));
-        format!(
-            "Stopped. \"{at}\" was still waiting for your password, so it never began.{}",
-            self.around()
+        t!(
+            "how_far.stopped_was_still_waiting_for_your",
+            at = at,
+            around = self.around()
         )
     }
 
     /// For something that the user stopped.
     pub fn when_stopped(&self, command: &str) -> String {
         let at = self.at.clone().unwrap_or_else(|| shorten(command, 70));
-        format!(
-            "Stopped. \"{at}\" was cut off, so it may be half done.{}",
-            self.around()
+        t!(
+            "how_far.stopped_was_cut_off_so_it",
+            at = at,
+            around = self.around()
         )
     }
 }
@@ -88,7 +91,7 @@ fn list(all: &[String]) -> String {
     match quoted.as_slice() {
         [] => String::new(),
         [one] => one.clone(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+        [first @ .., last] => t!("how_far.and", first = first.join(", "), last = last),
     }
 }
 

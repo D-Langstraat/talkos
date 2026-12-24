@@ -6,6 +6,7 @@
 //! every question about what ran is answered from the list or with "I have no
 //! record of that".
 
+use crate::t;
 use std::path::PathBuf;
 
 use chrono::{Local, NaiveDate, TimeZone};
@@ -448,9 +449,12 @@ impl Assistant {
         reply.choices.clear();
         reply.asks = true;
         reply
-            .choice("Yes, always", "always see my terminal")
-            .choice("Just this time", "see my terminal just this time")
-            .choice("Never", "never look at my terminal")
+            .choice(t!("commands.yes_always"), "always see my terminal")
+            .choice(
+                t!("commands.just_this_time"),
+                "see my terminal just this time",
+            )
+            .choice(t!("commands.never"), "never look at my terminal")
     }
 
     pub(super) fn commands(&mut self, session: &mut Session, wish: Wish) -> Reply {
@@ -462,13 +466,13 @@ impl Assistant {
             Wish::Delete => {
                 let count = self.commands_that_ran().len();
                 if count == 0 {
-                    return Reply::say("There's no command on my list.");
+                    return Reply::say(t!("commands.theres_no_command_on_my_list"));
                 }
                 session.pending = Some(Pending::Commands(None));
                 Reply::ask(
-                    format!(
-                        "That deletes {} from my list, for good. Bash's own history stays. Should I?",
-                        commands_in_words(count)
+                    t!(
+                        "commands.that_deletes_from_my_list_for",
+                        count = commands_in_words(count)
                     ),
                     "yes",
                 )
@@ -482,7 +486,7 @@ impl Assistant {
         settings.terminal.watch = see == See::Always;
         settings.terminal.asked = see != See::ThisTime || settings.terminal.asked;
         if let Err(e) = settings.save() {
-            return Reply::sorry(format!("I couldn't save that: {e}."));
+            return Reply::sorry(t!("commands.i_couldnt_save_that", e = e));
         }
         self.settings = settings;
         let keep = self.settings.terminal.keep;
@@ -492,20 +496,13 @@ impl Assistant {
                 for record in std::mem::take(&mut self.seen) {
                     self.parts.journal.append(&record);
                 }
-                Reply::say(format!(
-                    "From now on I see what runs in terminals you open. I keep {keep}, on this \
-                     computer only, and passwords are left out. \"Keep my last 2000 commands\" \
-                     changes how many."
-                ))
+                Reply::say(t!("commands.from_now_on_i_see_what", keep = keep))
             }
             See::ThisTime => {
                 if let Err(e) = std::fs::write(this_time_file(), "") {
-                    return Reply::sorry(format!("I couldn't do that: {e}."));
+                    return Reply::sorry(t!("commands.i_couldnt_do_that", e = e));
                 }
-                Reply::say(
-                    "I see what runs in terminals you open from now on, until you log out. I \
-                     write none of it down.",
-                )
+                Reply::say(t!("commands.i_see_what_runs_in_terminals"))
             }
             See::Never => {
                 this_time_is_over();
@@ -514,35 +511,31 @@ impl Assistant {
                 let gone = match self.parts.journal.forget(Some(Place::Terminal)) {
                     Ok(gone) => gone + seen,
                     Err(e) => {
-                        return Reply::sorry(format!(
-                            "I'm not looking at your terminals any more, but I couldn't delete \
-                             what I have from there: {e}."
-                        ))
+                        return Reply::sorry(t!("commands.im_not_looking_at_your_terminals", e = e))
                     }
                 };
                 let mut text = match was_on || gone > 0 {
-                    true => "I'm not looking at your terminals any more".to_string(),
-                    false => "Okay, I won't look at your terminals".to_string(),
+                    true => t!("commands.im_not_looking_at_your_terminals_2").to_string(),
+                    false => t!("commands.okay_i_wont_look_at_your").to_string(),
                 };
                 match gone {
                     0 => text.push('.'),
-                    1 => text.push_str(", and the command I had from there is deleted."),
-                    n => text.push_str(&format!(
-                        ", and the {n} commands I had from there are deleted."
-                    )),
+                    1 => text.push_str(t!("commands.and_the_command_i_had_from")),
+                    n => text.push_str(&t!("commands.and_the_commands_i_had_from", n = n)),
                 }
                 let left = self.commands_that_ran().len();
                 if left == 0 {
-                    text.push_str(" \"Watch my terminal\" brings it back.");
+                    text.push_str(t!("commands.watch_my_terminal_brings_it_back"));
                     return Reply::say(text);
                 }
                 // Before this was a choice, failed ones from a terminal were
                 // written down like any other.
-                text.push_str(&format!(
-                    " My list still has {} that ran through me or failed earlier.",
-                    commands_in_words(left)
+                text.push_str(&t!(
+                    "commands.my_list_still_has_that_ran",
+                    left = commands_in_words(left)
                 ));
-                Reply::say(text).choice("Delete those too", "delete my command history")
+                Reply::say(text)
+                    .choice(t!("commands.delete_those_too"), "delete my command history")
             }
         }
     }
@@ -558,9 +551,10 @@ impl Assistant {
         }
         session.pending = Some(Pending::Commands(Some(keep)));
         Reply::ask(
-            format!(
-                "I'd keep {keep} then. That deletes {} older than that, for good. Should I?",
-                commands_in_words(goes)
+            t!(
+                "commands.id_keep_then_that_deletes_older",
+                keep = keep,
+                goes = commands_in_words(goes)
             ),
             "yes",
         )
@@ -578,7 +572,7 @@ impl Assistant {
                 let mut settings = self.settings.clone();
                 settings.terminal.keep = keep;
                 if let Err(e) = settings.save() {
-                    return Reply::sorry(format!("I couldn't save that: {e}."));
+                    return Reply::sorry(t!("commands.i_couldnt_save_that", e = e));
                 }
                 self.settings = settings;
                 if let Keep::Newest(most) = keep {
@@ -589,18 +583,18 @@ impl Assistant {
             }
         };
         match (gone, keep) {
-            (Err(e), _) => Reply::sorry(format!("I couldn't delete them: {e}.")),
-            (Ok(gone), None) => Reply::say(format!(
-                "{} deleted. My list is empty.",
-                capital(&commands_in_words(gone))
+            (Err(e), _) => Reply::sorry(t!("commands.i_couldnt_delete_them", e = e)),
+            (Ok(gone), None) => Reply::say(t!(
+                "commands.deleted_my_list_is_empty",
+                gone = capital(&commands_in_words(gone))
             )),
             (Ok(_), Some(keep)) => {
-                let mut reply = Reply::say(format!("I keep {keep} now, on this computer only."));
+                let mut reply = Reply::say(t!("commands.i_keep_now_on_this_computer", keep = keep));
                 if !self.sees_the_terminal() {
                     reply
                         .text
-                        .push_str(" That's what runs through me. Your terminal I don't see.");
-                    reply = reply.choice("Watch my terminal too", "watch my terminal");
+                        .push_str(t!("commands.thats_what_runs_through_me_your"));
+                    reply = reply.choice(t!("commands.watch_my_terminal_too"), "watch my terminal");
                 }
                 reply
             }
@@ -631,7 +625,7 @@ impl Assistant {
         let shown = &found[more..];
         let blind = match (sees, self.may_ask_for_the_terminal()) {
             (true, _) => "",
-            _ => " I don't see what runs in your terminal, so nothing from there is on it.",
+            _ => t!("commands.i_dont_see_what_runs_in"),
         };
         let kind = if which.only_failed {
             "failed command"
@@ -645,12 +639,13 @@ impl Assistant {
         };
         let reply = match shown {
             [] => Reply::say(match blind {
-                "" if all.is_empty() => {
-                    "I have no command on my list yet. I see what runs in terminals that you open \
-                     from now on."
-                        .to_string()
-                }
-                _ => format!("I have no record of a {kind}{day}.{blind}"),
+                "" if all.is_empty() => t!("commands.i_have_no_command_on_my").to_string(),
+                _ => t!(
+                    "commands.i_have_no_record_of_a",
+                    kind = kind,
+                    day = day,
+                    blind = blind
+                ),
             }),
             [one] => {
                 let place = match one.place {
@@ -661,9 +656,9 @@ impl Assistant {
                     "{}{place}. {}.{blind}",
                     self.when(one),
                     match one.exit_code {
-                        Some(0) => "It went well".to_string(),
-                        Some(code) => format!("It failed with exit code {code}"),
-                        None => "It was stopped".to_string(),
+                        Some(0) => t!("commands.it_went_well").to_string(),
+                        Some(code) => t!("commands.it_failed_with_exit_code", code = code),
+                        None => t!("commands.it_was_stopped").to_string(),
                     }
                 ))
                 .details(one.command.clone())
@@ -685,9 +680,13 @@ impl Assistant {
                     0 => String::new(),
                     _ => format!(" of {}", found.len()),
                 };
-                Reply::say(format!(
-                    "The last {}{of} {kind}s{day}, newest at the bottom.{blind}",
-                    some.len()
+                Reply::say(t!(
+                    "commands.the_last_s_newest_at_the",
+                    some = some.len(),
+                    of = of,
+                    kind = kind,
+                    day = day,
+                    blind = blind
                 ))
                 .details(lines.join("\n"))
             }
@@ -697,8 +696,8 @@ impl Assistant {
             return self.ask_for_the_terminal(session, reply);
         }
         match (sees, went_wrong) {
-            (false, _) => reply.choice("Watch my terminal", "watch my terminal"),
-            (_, true) => reply.choice("What went wrong?", "what went wrong"),
+            (false, _) => reply.choice(t!("commands.watch_my_terminal"), "watch my terminal"),
+            (_, true) => reply.choice(t!("commands.what_went_wrong"), "what went wrong"),
             _ => reply,
         }
     }
@@ -715,15 +714,22 @@ impl Assistant {
                 true => ", and it failed",
                 false => "",
             };
-            return Reply::say(format!("Yes, {}{ended}.", self.when_in_a_sentence(record)))
-                .details(record.command.clone());
+            return Reply::say(t!(
+                "commands.yes",
+                record = self.when_in_a_sentence(record),
+                ended = ended
+            ))
+            .details(record.command.clone());
         }
         let since = all.first().map_or(String::new(), |first| {
-            format!(" My list goes back to {}.", self.when_in_a_sentence(first))
+            t!(
+                "commands.my_list_goes_back_to",
+                first = self.when_in_a_sentence(first)
+            )
         });
         let reply = Reply::say(match self.sees_the_terminal() {
-            true => format!("I have no record of that.{since}"),
-            false => "I have no record of that, and I don't see what runs in your terminal.".into(),
+            true => t!("commands.i_have_no_record_of_that", since = since),
+            false => t!("commands.i_have_no_record_of_that_2").into(),
         });
         if self.may_ask_for_the_terminal() {
             return self.ask_for_the_terminal(session, reply);
@@ -757,7 +763,7 @@ fn day_of(record: &Record) -> Option<NaiveDate> {
 fn commands_in_words(count: usize) -> String {
     match count {
         1 => "1 command".into(),
-        n => format!("{n} commands"),
+        n => t!("commands.commands", n = n),
     }
 }
 

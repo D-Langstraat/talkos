@@ -3,6 +3,7 @@
 //! Each check is about something that would certainly go wrong, and where the
 //! right command follows from the facts, it is worked out here.
 
+use crate::t;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -172,24 +173,22 @@ fn sudo(command: &str, script: &Script, situation: &Situation) -> Option<Problem
         && safety::assess(&without).risk == safety::Risk::ReadOnly;
     if only_looks {
         return Some(Problem::fixed(
-            "Looking at that needs no administrator rights, so I left sudo out.",
+            t!("preflight.looking_at_that_needs_no_administrator"),
             without,
         ));
     }
     match situation.admin {
         Admin::Root if plain => Some(Problem::fixed(
-            "You're already the administrator here, so I left sudo out.",
+            t!("preflight.youre_already_the_administrator_here_so"),
             without,
         )),
         Admin::Root | Admin::CanAsk => None,
-        Admin::No => Some(Problem::stuck(
-            "That needs administrator rights, and this account isn't allowed to use them. \
-             Someone with an administrator account on this computer has to do it.",
-        )),
-        Admin::NoSudo => Some(Problem::stuck(
-            "That needs sudo, which isn't installed here. \
-             It has to be run from the administrator's own account.",
-        )),
+        Admin::No => Some(Problem::stuck(t!(
+            "preflight.that_needs_administrator_rights_and_this"
+        ))),
+        Admin::NoSudo => Some(Problem::stuck(t!(
+            "preflight.that_needs_sudo_which_isnt_installed"
+        ))),
     }
 }
 
@@ -246,15 +245,14 @@ fn service(
         return None;
     }
     if !situation.systemd {
-        return Some(Problem::stuck(
-            "Services can't be controlled here, because systemd isn't running. \
-             That's normal inside a container.",
-        ));
+        return Some(Problem::stuck(t!(
+            "preflight.services_cant_be_controlled_here_because"
+        )));
     }
     let user = words.contains(&"--user");
     if user && uses_sudo(one) {
         return Some(Problem::fixed(
-            "Your own services don't need administrator rights, and with sudo it would look at the wrong ones.",
+            t!("preflight.your_own_services_dont_need_administrator"),
             command.replacen("sudo ", "", 1),
         ));
     }
@@ -280,12 +278,12 @@ fn service(
     if world.services(!user).contains(&unit) {
         return Some(if user {
             Problem::fixed(
-                format!("{name} belongs to the system, not to your account."),
+                t!("preflight.belongs_to_the_system_not_to", name = name),
                 command.replacen("--user ", "", 1),
             )
         } else {
             Problem::fixed(
-                format!("{name} is one of your own services, not the system's."),
+                t!("preflight.is_one_of_your_own_services", name = name),
                 command
                     .replacen("sudo ", "", 1)
                     .replacen("systemctl ", "systemctl --user ", 1),
@@ -299,11 +297,16 @@ fn service(
         .min_by_key(|k| (edit_distance(name, k), k.to_string()));
     Some(match close {
         Some(meant) => Problem::fixed(
-            format!("There's no service called {name}. I think you meant {meant}."),
+            t!(
+                "preflight.theres_no_service_called_i_think",
+                name = name,
+                meant = meant
+            ),
             command.replacen(name, meant, 1),
         ),
-        None => Problem::stuck(format!(
-            "There's no service called {name} on this computer."
+        None => Problem::stuck(t!(
+            "preflight.theres_no_service_called_on_this",
+            name = name
         )),
     })
 }
@@ -333,9 +336,12 @@ fn rights(
         }) {
             let target = &to.target.text;
             let meaning = if uses_sudo(one) {
-                format!("sudo covers the program but not the > part, so {target} would still be refused.")
+                t!("preflight.sudo_covers_the_program_but_not", target = target)
             } else {
-                format!("Changing {target} needs administrator rights.")
+                t!(
+                    "preflight.changing_needs_administrator_rights",
+                    target = target
+                )
             };
             return Some(match with_tee(command, script, target, to.append) {
                 Some(better) if situation.admin == Admin::CanAsk => Problem::fixed(meaning, better),
@@ -371,9 +377,12 @@ fn rights(
             None
         };
         let meaning = if let Some(file) = blocked {
-            format!("Changing {file} needs administrator rights.")
+            t!(
+                "preflight.changing_needs_administrator_rights_2",
+                file = file
+            )
         } else if changes_the_system(name, rest) {
-            "That changes the whole system, so it needs administrator rights.".to_string()
+            t!("preflight.that_changes_the_whole_system_so").to_string()
         } else {
             continue;
         };
@@ -385,7 +394,10 @@ fn rights(
                 || Problem::stuck(meaning.clone()),
                 |c| Problem::fixed(meaning.clone(), c),
             ),
-            _ => Problem::stuck(format!("{meaning} This account isn't allowed to use them.")),
+            _ => Problem::stuck(t!(
+                "preflight.this_account_isnt_allowed_to_use",
+                meaning = meaning
+            )),
         });
     }
     None
@@ -448,7 +460,7 @@ fn with_sudo(command: &str, name: &str) -> Option<String> {
     found
         .next()
         .is_none()
-        .then(|| format!("{}sudo {}", &command[..at], &command[at..]))
+        .then(|| t!("preflight.sudo", at = &command[..at], at2 = &command[at..]))
 }
 
 /// "echo x > /etc/y" as "echo x | sudo tee /etc/y", for a single command
@@ -463,10 +475,11 @@ fn with_tee(command: &str, script: &Script, target: &str, append: bool) -> Optio
     let before = before.trim().trim_start_matches("sudo ").trim();
     // "2>" sends errors, not output.
     (says_target && !before.is_empty() && !before.ends_with(['2', '&', '1'])).then(|| {
-        format!(
-            "{before} | sudo tee {}{} > /dev/null",
-            if append { "-a " } else { "" },
-            quote(target)
+        t!(
+            "preflight.sudo_tee_dev_null",
+            before = before,
+            append = if append { "-a " } else { "" },
+            target = quote(target)
         )
     })
 }
@@ -478,20 +491,18 @@ fn packages(one: &Command, world: &dyn World) -> Option<Problem> {
         return None;
     }
     if world.packages_locked() {
-        return Some(Problem::stuck(
-            "Another install or update is running right now, and only one can at a time. \
-             That often happens by itself just after starting. Give it a few minutes.",
-        ));
+        return Some(Problem::stuck(t!(
+            "preflight.another_install_or_update_is_running"
+        )));
     }
     let installs = rest
         .iter()
         .any(|w| w.contains("install") || w.contains("upgrade") || *w == "-i");
     let room = world.free_bytes(Path::new("/usr"))?;
     (installs && room < ROOM_TO_INSTALL).then(|| {
-        Problem::stuck(format!(
-            "There's only {} MB left on the disk, which isn't enough to install things safely. \
-             Ask me \"what's taking up space\" first.",
-            room / (1024 * 1024)
+        Problem::stuck(t!(
+            "preflight.theres_only_mb_left_on_the",
+            room = room / (1024 * 1024)
         ))
     })
 }
@@ -531,7 +542,7 @@ fn online(one: &Command, world: &dyn World) -> Option<Problem> {
         _ => false,
     };
     (needs_it && !world.has_network())
-        .then(|| Problem::stuck("This computer isn't connected to a network, and that needs one."))
+        .then(|| Problem::stuck(t!("preflight.this_computer_isnt_connected_to_a")))
 }
 
 #[cfg(test)]

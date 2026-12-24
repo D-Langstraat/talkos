@@ -10,6 +10,7 @@ use super::reply::Reply;
 use super::understand::understand;
 use super::{browser, everyday, make, schedule, setups};
 use crate::core::desktop::apps::App;
+use crate::t;
 
 /// The asks in it, when there are more than one and each is one by itself.
 pub(super) fn split(text: &str, apps: &[App]) -> Option<Vec<String>> {
@@ -145,7 +146,7 @@ impl Assistant {
                 break;
             }
             if !all.ok {
-                said.push(format!("So I left the rest: {}.", rest.join(", then ")));
+                said.push(t!("asks.so_i_left_the_rest", rest = rest.join(", then ")));
                 break;
             }
         }
@@ -169,10 +170,10 @@ impl Assistant {
             return reply;
         }
         if no || !reply.ok {
-            reply.text = format!(
-                "{}\nI left the rest too: {}.",
-                reply.text,
-                later.join(", then ")
+            reply.text = t!(
+                "asks.i_left_the_rest_too",
+                text = reply.text,
+                later = later.join(", then ")
             );
             return reply;
         }

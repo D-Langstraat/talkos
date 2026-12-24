@@ -1,5 +1,6 @@
 //! Sticks and drives, taken out safely: "eject the usb".
 
+use crate::t;
 use std::path::PathBuf;
 
 use super::engine::Assistant;
@@ -57,22 +58,20 @@ impl Assistant {
             .filter(|place| name(place).to_lowercase().contains(said))
             .collect();
         match fitting.as_slice() {
-            [] if there.is_empty() => Reply::say("There's no stick or drive connected."),
-            [] => Reply::sorry(format!("I see no drive called {said}.")),
+            [] if there.is_empty() => Reply::say(t!("sticks.theres_no_stick_or_drive_connected")),
+            [] => Reply::sorry(t!("sticks.i_see_no_drive_called", said = said)),
             [one] => {
                 let name = name(one);
                 let done =
                     self.run_quietly(&format!("gio mount -e {}", quote(&one.to_string_lossy())));
                 match done.success() {
-                    true => Reply::say(format!("You can take \"{name}\" out now.")),
-                    false => Reply::sorry(format!(
-                        "\"{name}\" is still in use. Close what you opened from it, and ask me again."
-                    ))
-                    .details(done.stderr),
+                    true => Reply::say(t!("sticks.you_can_take_out_now", name = name)),
+                    false => Reply::sorry(t!("sticks.is_still_in_use_close_what", name = name))
+                        .details(done.stderr),
                 }
             }
             several => {
-                let mut reply = Reply::ask_back("Which one?");
+                let mut reply = Reply::ask_back(t!("sticks.which_one"));
                 for place in several {
                     reply = reply.choice(name(place), format!("eject {}", name(place)));
                 }

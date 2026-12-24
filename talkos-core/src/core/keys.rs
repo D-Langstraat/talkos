@@ -4,6 +4,7 @@
 //! user can read. It is not a setting, so sharing the settings never shares
 //! it, and nothing shows it, logs it or remembers it. Nuke removes it.
 
+use crate::t;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -84,7 +85,7 @@ pub fn keep(key: &Secret) -> Result<(), String> {
         let _ = std::fs::remove_file(old_place());
         Ok(())
     };
-    save().map_err(|e| format!("I couldn't keep the key: {e}"))
+    save().map_err(|e| t!("keys.i_couldnt_keep_the_key", e = e))
 }
 
 /// Remove the key, wherever it is.
@@ -92,7 +93,7 @@ pub fn remove() -> Result<(), String> {
     for path in [stores::at(FILE), old_place()] {
         match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("I couldn't remove {}: {e}", path.display()));
+                return Err(t!("keys.i_couldnt_remove", path = path.display(), e = e));
             }
             _ => {}
         }
@@ -127,11 +128,11 @@ pub fn how_it_looks(typed: &str) -> Option<String> {
     // The keys that OpenAI makes today have about 160 characters.
     let short = typed.starts_with("sk-proj-") && long < 120;
     Some(match (is_a_key(typed), short) {
-        (true, false) => format!("{long} characters. Enter hands it over."),
+        (true, false) => t!("keys.characters_enter_hands_it_over", long = long),
         (true, true) => {
-            format!("{long} characters. That's short for a key, so a piece may be missing.")
+            t!("keys.characters_thats_short_for_a_key", long = long)
         }
-        _ => format!("{long} characters. A key from OpenAI starts with sk-."),
+        _ => t!("keys.characters_a_key_from_openai_starts", long = long),
     })
 }
 

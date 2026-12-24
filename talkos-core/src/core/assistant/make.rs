@@ -5,6 +5,7 @@
 //! that into commands, so four hundred folders come out as right as one. What
 //! could mean two things is asked, and big jobs are shown before they run.
 
+use crate::t;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -369,14 +370,18 @@ impl Tree {
             .layers
             .iter()
             .map(|layer| match layer {
-                Layer::Years(first, last) => format!("{first} to {last}"),
-                Layer::Quarters => "Q1 to Q4".to_string(),
+                Layer::Years(first, last) => t!("make.to", first = first, last = last),
+                Layer::Quarters => t!("make.q1_to_q4").to_string(),
                 Layer::Months if self.layers.contains(&Layer::Quarters) => {
                     "its three months".to_string()
                 }
                 Layer::Months => "the twelve months".to_string(),
                 Layer::Names(names) if names.len() > 4 => {
-                    format!("{} and {} more", names[..3].join(", "), names.len() - 3)
+                    t!(
+                        "make.and_more",
+                        names = names[..3].join(", "),
+                        names2 = names.len() - 3
+                    )
                 }
                 Layer::Names(names) => names.join(", "),
             })
@@ -502,11 +507,11 @@ impl Assistant {
             session.pending = Some(Pending::Name(wanted));
             return Reply {
                 asks: true,
-                ..Reply::say(format!("What should I call the {kind}?"))
+                ..Reply::say(t!("make.what_should_i_call_the", kind = kind))
             };
         };
         if name.contains('/') || name.starts_with('.') {
-            return Reply::sorry("A file name can't have a slash in it or start with a dot.");
+            return Reply::sorry(t!("make.a_file_name_cant_have_a"));
         }
         let place = &wanted
             .place
@@ -516,7 +521,7 @@ impl Assistant {
             Spot::Here(folder) => (folder, false),
             Spot::Missing(folder) if folder.parent().is_some_and(Path::is_dir) => (folder, true),
             Spot::Missing(_) => {
-                return Reply::missed(format!("I can't find a folder called {place}."))
+                return Reply::missed(t!("make.i_cant_find_a_folder_called", place = place))
             }
             Spot::Several(folders) => {
                 return which_folder(&folders, |folder| {
@@ -527,9 +532,10 @@ impl Assistant {
         if new_folder {
             session.pending = Some(Pending::PaperIn(wanted, folder.clone()));
             return Reply::ask(
-                format!(
-                    "There's no folder called {place} yet. Should I make one in {}?",
-                    folder.parent().map(paths::friendly).unwrap_or_default()
+                t!(
+                    "make.theres_no_folder_called_yet_should",
+                    place = place,
+                    friendly = folder.parent().map(paths::friendly).unwrap_or_default()
                 ),
                 "yes",
             );
@@ -541,7 +547,7 @@ impl Assistant {
         let mut undo = Vec::new();
         if !folder.exists() {
             if let Err(e) = std::fs::create_dir(folder) {
-                return Reply::sorry(format!("I couldn't make the folder: {e}."));
+                return Reply::sorry(t!("make.i_couldnt_make_the_folder", e = e));
             }
             undo.push(format!(
                 "rmdir -- {} 2>/dev/null; true",
@@ -575,8 +581,8 @@ impl Assistant {
         });
         let (path, renamed) = match made {
             Some(Ok(made)) => made,
-            Some(Err(e)) => return Reply::sorry(format!("I couldn't make it: {e}.")),
-            None => return Reply::sorry("There are a hundred of those already."),
+            Some(Err(e)) => return Reply::sorry(t!("make.i_couldnt_make_it", e = e)),
+            None => return Reply::sorry(t!("make.there_are_a_hundred_of_those")),
         };
         let shown = paths::friendly(&path);
         undo.insert(
@@ -586,19 +592,20 @@ impl Assistant {
         // Made is one thing, open another. Say which of the two is true.
         let opened = self.launch_target(&shown, &path.to_string_lossy()).ok;
         let mut says = if opened {
-            format!("Made {shown}, and it's opening now.")
+            t!("make.made_and_its_opening_now", shown = shown)
         } else {
-            format!(
-                "Made {shown}. There's no app here that opens a {} yet.",
-                wanted.paper.in_words()
+            t!(
+                "make.made_theres_no_app_here_that",
+                shown = shown,
+                in_words = wanted.paper.in_words()
             )
         };
         if renamed {
-            says += &format!(" There was already a {stem}, so this one has a number.");
+            says += &t!("make.there_was_already_a_so_this", stem = stem);
         }
         let mut reply = self.remember_change(&says, format!("made {shown}"), Vec::new(), undo);
         if !opened && wanted.paper != Paper::Text {
-            reply = reply.choice("Install LibreOffice", "install libreoffice");
+            reply = reply.choice(t!("make.install_libreoffice"), "install libreoffice");
         }
         reply.step_aside = opened;
         reply
@@ -607,21 +614,22 @@ impl Assistant {
     fn make_tree(&mut self, session: &mut Session, tree: Tree) -> Reply {
         let folders = tree.folders();
         if folders.is_empty() {
-            return Reply::sorry(format!(
-                "That comes to more than {MOST_FOLDERS} folders. I'd rather not."
+            return Reply::sorry(t!(
+                "make.that_comes_to_more_than_folders",
+                MOST_FOLDERS = MOST_FOLDERS
             ));
         }
         let Some(place) = tree.place.clone() else {
             session.pending = Some(Pending::Tree(tree));
             return Reply {
                 asks: true,
-                ..Reply::say(format!(
-                    "{} folders, sure. Where should they go?",
-                    folders.len()
+                ..Reply::say(t!(
+                    "make.folders_sure_where_should_they_go",
+                    folders = folders.len()
                 ))
             }
-            .choice("Documents", "documents")
-            .choice("Desktop", "desktop");
+            .choice(t!("make.documents"), "documents")
+            .choice(t!("make.desktop"), "desktop");
         };
         let (root, new_root) = match self.spot(&place) {
             Spot::Here(root) => (root, false),
@@ -637,9 +645,9 @@ impl Assistant {
         let mut paths: Vec<PathBuf> = folders.iter().map(|f| root.join(f)).collect();
         paths.retain(|p| !p.exists());
         if paths.is_empty() {
-            return Reply::say(format!(
-                "They're all in {} already.",
-                paths::friendly(&root)
+            return Reply::say(t!(
+                "make.theyre_all_in_already",
+                root = paths::friendly(&root)
             ));
         }
         if new_root {
@@ -647,13 +655,18 @@ impl Assistant {
         }
         let shown = paths::friendly(&root);
         let already = folders.len() + usize::from(new_root) - paths.len();
-        let mut says = format!("{} folders in {shown}: {}.", paths.len(), tree.in_words());
+        let mut says = t!(
+            "make.folders_in",
+            paths = paths.len(),
+            shown = shown,
+            in_words = tree.in_words()
+        );
         if already > 0 {
-            says += &format!(" {already} are there already and stay as they are.");
+            says += &t!("make.are_there_already_and_stay_as", already = already);
         }
-        let done = format!("Made {} folders in {shown}.", paths.len());
+        let done = t!("make.made_folders_in", paths = paths.len(), shown = shown);
         let plan = mkdir_plan(says.clone(), done, &paths);
-        let mut reply = Reply::ask(format!("{says} Make them?"), "yes").details(tree.sample());
+        let mut reply = Reply::ask(t!("make.make_them", says = says), "yes").details(tree.sample());
         if let (true, Some(Layer::Years(first, last))) = (tree.maybe_last_year, tree.layers.first())
         {
             // The other way to count. It goes straight to a new preview.
@@ -672,7 +685,7 @@ impl Assistant {
                 some => format!(" with {} in each", some.join(" and ")),
             };
             reply = reply.choice(
-                format!("{first} to {last}"),
+                t!("make.to", first = first, last = last),
                 format!("make folders for {first} to {last}{inside} in {shown}"),
             );
         }
@@ -687,7 +700,7 @@ impl Assistant {
         text: &str,
         progress: &mut dyn FnMut(Progress),
     ) -> Option<Tree> {
-        progress(Progress::Doing("Working out the folders".into()));
+        progress(Progress::Doing(t!("make.working_out_the_folders").into()));
         let question = Question {
             task: Task::Understand,
             messages: vec![
@@ -765,7 +778,7 @@ fn which_folder(folders: &[PathBuf], say: impl Fn(&str) -> String) -> Reply {
     folders
         .iter()
         .take(6)
-        .fold(Reply::say("Which one?"), |reply, folder| {
+        .fold(Reply::say(t!("make.which_one")), |reply, folder| {
             let shown = paths::friendly(folder);
             reply.choice(shown.clone(), say(&shown))
         })

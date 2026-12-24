@@ -6,6 +6,7 @@
 //! model only says which of them it is, or none. How this person said things
 //! before is on the list too, so it gets better with them.
 
+use crate::t;
 use std::collections::HashMap;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
@@ -321,7 +322,9 @@ impl Assistant {
                 shown.push(request);
             }
         }
-        progress(Progress::Doing("Working out what you mean".into()));
+        progress(Progress::Doing(
+            t!("nearest.working_out_what_you_mean").into(),
+        ));
         let list: Vec<String> = shown
             .iter()
             .enumerate()
@@ -332,11 +335,9 @@ impl Assistant {
             messages: vec![
                 LlmChatMessage::new(
                     "system",
-                    "Someone tells their computer something in their own words. Below is what the \
-                     computer can do. Pick the number of the one they mean. Pick 0 when none of \
-                     these is what they mean, or when they only chat or ask something else.",
+                    "Someone tells their computer something in their own words. Below is what the computer can do. Pick the number of the one they mean. Pick 0 when none of these is what they mean, or when they only chat or ask something else.",
                 ),
-                LlmChatMessage::new("user", format!("They said: {text}\n\n{}", list.join("\n"))),
+                LlmChatMessage::new("user", format!("They said: {text}\n\n{list}", text = text, list = list.join("\n"))),
             ],
             schema: Some(json!({
                 "type": "object",
@@ -404,20 +405,15 @@ impl Assistant {
                 messages: vec![
                     LlmChatMessage::new(
                         "system",
-                        "Someone told their computer to do something. Which of their words say \
-                         what goes in the blank? Copy only those words, or nothing when they \
-                         didn't say it.",
+                        "Someone told their computer to do something. Which of their words say what goes in the blank? Copy only those words, or nothing when they didn't say it.",
                     ),
                     LlmChatMessage::new(
                         "user",
-                        format!(
-                            "They said: {text}\nFill in: {}\nFor example: {example}",
-                            without_braces(&format!(
+                        format!("They said: {text}\nFill in: {end}\nFor example: {example}", text = text, end = without_braces(&format!(
                                 "{}____{}",
                                 &request[..*at.start()],
                                 &request[at.end() + 1..]
-                            ))
-                        ),
+                            )), example = example),
                     ),
                 ],
                 schema: Some(json!({

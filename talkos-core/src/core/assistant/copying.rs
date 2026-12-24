@@ -5,6 +5,7 @@
 
 use super::engine::Assistant;
 use super::reply::Reply;
+use crate::t;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Wish {
@@ -132,14 +133,14 @@ impl Assistant {
                     Some(details) => format!("{text}\n\n{details}"),
                     None => text.clone(),
                 }),
-                "Copied.",
+                t!("copying.copied"),
             ),
             Wish::Command => (
                 last.and_then(|(_, details)| {
                     let details = details.as_deref()?;
                     Some(commands_in(details).unwrap_or_else(|| details.to_string()))
                 }),
-                "Copied, only the command.",
+                t!("copying.copied_only_the_command"),
             ),
             Wish::Chat => {
                 let name = self.learned.name().unwrap_or("Me").to_string();
@@ -147,13 +148,18 @@ impl Assistant {
                     .this_chat()
                     .into_iter()
                     .map(|said| match said.asked.is_empty() {
-                        true => format!("Paco: {}", said.answer),
-                        false => format!("{name}: {}\nPaco: {}", said.asked, said.answer),
+                        true => t!("copying.paco", answer = said.answer),
+                        false => t!(
+                            "copying.paco_2",
+                            name = name,
+                            asked = said.asked,
+                            answer = said.answer
+                        ),
                     })
                     .collect();
                 (
                     (!all.is_empty()).then(|| all.join("\n\n")),
-                    "Copied, all of this chat.",
+                    t!("copying.copied_all_of_this_chat"),
                 )
             }
         };
@@ -162,24 +168,24 @@ impl Assistant {
                 copy: Some(text),
                 ..Reply::say(says).for_anyone()
             },
-            None => Reply::sorry("There's nothing to copy yet."),
+            None => Reply::sorry(t!("copying.theres_nothing_to_copy_yet")),
         }
     }
 
     pub(super) fn put_newest(&mut self, on_top: bool) -> Reply {
         self.settings.window.newest_at_bottom = !on_top;
         if let Err(e) = self.settings.save() {
-            return Reply::sorry(format!("I couldn't keep that: {e}."));
+            return Reply::sorry(t!("copying.i_couldnt_keep_that", e = e));
         }
         let (says, label, other) = match on_top {
             true => (
-                "The newest is at the top now, right under where you type.",
-                "Newest at the bottom",
+                t!("copying.the_newest_is_at_the_top"),
+                t!("copying.newest_at_the_bottom"),
                 "put the newest messages at the bottom",
             ),
             false => (
-                "The newest is at the bottom now, right above where you type.",
-                "Newest at the top",
+                t!("copying.the_newest_is_at_the_bottom"),
+                t!("copying.newest_at_the_top"),
                 "put the newest messages at the top",
             ),
         };

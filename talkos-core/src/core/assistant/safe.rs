@@ -4,6 +4,7 @@
 //! (see `exec::copies`). Afterwards, what really happened is written down as
 //! one change, so "undo that" takes the whole job back.
 
+use crate::t;
 use std::path::Path;
 
 use super::engine::{Assistant, Session};
@@ -38,16 +39,15 @@ impl Cover {
     /// Said before it is done.
     pub fn in_words(&self) -> &'static str {
         match self {
-            Cover::Copy => " I'll keep a copy first, so it can come back.",
+            Cover::Copy => t!("safe.ill_keep_a_copy_first_so"),
             Cover::None(Without::TooBig) => {
-                " It's too much to keep a copy of first, so I can't undo this one."
+                t!("safe.its_too_much_to_keep_a")
             }
             Cover::NothingToLose => "",
             Cover::None(Without::Unnamed) => {
-                " I can't tell which files it changes, so there's no copy first and I can't undo \
-                 this one."
+                t!("safe.i_cant_tell_which_files_it")
             }
-            _ => " I can't undo this one.",
+            _ => t!("safe.i_cant_undo_this_one"),
         }
     }
 }

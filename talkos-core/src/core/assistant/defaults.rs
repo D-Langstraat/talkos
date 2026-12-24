@@ -3,6 +3,7 @@
 //! "Make Firefox my default browser", "start Spotify when I log in", "mute my
 //! mic". These are the settings that people send each other screenshots for.
 
+use crate::t;
 use serde::{Deserialize, Serialize};
 
 use super::engine::Assistant;
@@ -345,14 +346,17 @@ impl Assistant {
         match wish {
             Wish::Mic(on) => self.mute_the_mic(on),
             Wish::WhichOpens(_) => match self.opener(kind) {
-                Some(name) => Reply::say(format!("{} open in {name}.", kind.what)),
-                None => Reply::say(format!("Nothing is set to open {}.", lower(kind.what))),
+                Some(name) => Reply::say(t!("defaults.open_in", what = kind.what, name = name)),
+                None => Reply::say(t!(
+                    "defaults.nothing_is_set_to_open",
+                    what = lower(kind.what)
+                )),
             },
             Wish::Opens(_, None) => self.which_opener(kind),
             Wish::Opens(_, Some(name)) => match apps::find(&(self.parts.apps)(), &name) {
                 Found::One(app) => self.opens_with(kind, &app),
                 Found::Several(several) => {
-                    let mut reply = Reply::ask_back("Which one?");
+                    let mut reply = Reply::ask_back(t!("defaults.which_one"));
                     for app in several.iter().take(4) {
                         reply = reply.choice(
                             app.name.clone(),
@@ -361,8 +365,10 @@ impl Assistant {
                     }
                     reply
                 }
-                Found::Nothing => Reply::sorry(format!("I don't see {name} on this computer."))
-                    .choice("Install it", format!("install {name}")),
+                Found::Nothing => {
+                    Reply::sorry(t!("defaults.i_dont_see_on_this_computer", name = name))
+                        .choice(t!("defaults.install_it"), format!("install {name}"))
+                }
             },
             Wish::AtLogin(name, on) => self.start_at_login(&name, on),
         }
@@ -386,19 +392,19 @@ impl Assistant {
             .collect();
         fitting.dedup_by(|a, b| a.name == b.name);
         if fitting.is_empty() {
-            return Reply::sorry(format!(
-                "I see no program here that opens {}.",
-                lower(kind.what)
+            return Reply::sorry(t!(
+                "defaults.i_see_no_program_here_that",
+                what = lower(kind.what)
             ));
         }
         if let [only] = fitting.as_slice() {
-            return Reply::say(format!(
-                "{} is the only program here that opens {}. Once you have another, I can switch.",
-                only.name,
-                lower(kind.what)
+            return Reply::say(t!(
+                "defaults.is_the_only_program_here_that",
+                name = only.name,
+                what = lower(kind.what)
             ));
         }
-        let mut reply = Reply::ask_back("Which one?");
+        let mut reply = Reply::ask_back(t!("defaults.which_one"));
         for app in fitting.iter().take(5) {
             reply = reply.choice(
                 app.name.clone(),
@@ -420,13 +426,22 @@ impl Assistant {
             .trim_end_matches(".desktop")
             .to_string();
         if before == app.id {
-            return Reply::say(format!("{} already open in {}.", kind.what, app.name));
+            return Reply::say(t!(
+                "defaults.already_open_in",
+                what = kind.what,
+                name = app.name
+            ));
         }
         let outcome = self.run_quietly(&set(&app.id)[0]);
         if !outcome.success() {
-            return Reply::sorry(format!("{} didn't take that.", app.name)).details(outcome.stderr);
+            return Reply::sorry(t!("defaults.didnt_take_that", name = app.name))
+                .details(outcome.stderr);
         }
-        let says = format!("{} open in {} from now on.", kind.what, app.name);
+        let says = t!(
+            "defaults.open_in_from_now_on",
+            what = kind.what,
+            name = app.name
+        );
         if before.is_empty() {
             return Reply::say(says);
         }
@@ -442,7 +457,7 @@ impl Assistant {
         let app = match apps::find(&(self.parts.apps)(), name) {
             Found::One(app) => app,
             Found::Several(several) => {
-                let mut reply = Reply::ask_back("Which one?");
+                let mut reply = Reply::ask_back(t!("defaults.which_one"));
                 for app in several.iter().take(4) {
                     let say = match on {
                         true => format!("start {} when i log in", app.name),
@@ -453,8 +468,8 @@ impl Assistant {
                 return reply;
             }
             Found::Nothing => {
-                return Reply::sorry(format!("I don't see {name} on this computer."))
-                    .choice("Install it", format!("install {name}"))
+                return Reply::sorry(t!("defaults.i_dont_see_on_this_computer", name = name))
+                    .choice(t!("defaults.install_it"), format!("install {name}"))
             }
         };
         // GNOME starts what lies in here. The same name in the system's folder
@@ -485,8 +500,8 @@ impl Assistant {
         let already = starts || of_the_system && !hidden;
         if already == on {
             return Reply::say(match on {
-                true => format!("{} already starts when you log in.", app.name),
-                false => format!("{} doesn't start by itself.", app.name),
+                true => t!("defaults.already_starts_when_you_log_in", name = app.name),
+                false => t!("defaults.doesnt_start_by_itself", name = app.name),
             });
         }
         let (now, back) = match (on, of_the_system) {
@@ -497,11 +512,11 @@ impl Assistant {
         };
         let outcome = self.run_quietly(&now);
         if !outcome.success() {
-            return Reply::sorry("That didn't work.").details(outcome.stderr);
+            return Reply::sorry(t!("defaults.that_didnt_work")).details(outcome.stderr);
         }
         let says = match on {
-            true => format!("{} starts when you log in from now on.", app.name),
-            false => format!("{} no longer starts by itself.", app.name),
+            true => t!("defaults.starts_when_you_log_in_from", name = app.name),
+            false => t!("defaults.no_longer_starts_by_itself", name = app.name),
         };
         self.remember_change(
             &says,
@@ -521,12 +536,11 @@ impl Assistant {
         };
         let outcome = self.run_quietly(&set(on));
         if !outcome.success() {
-            return Reply::sorry("I don't see a microphone on this computer.")
-                .details(outcome.stderr);
+            return Reply::sorry(t!("defaults.i_dont_see_a_microphone_on")).details(outcome.stderr);
         }
         let says = match on {
-            true => "Your microphone is on again for calls and recordings.",
-            false => "Your microphone is muted for every program.",
+            true => t!("defaults.your_microphone_is_on_again_for"),
+            false => t!("defaults.your_microphone_is_muted_for_every"),
         };
         self.remember_change(says, "the microphone".into(), Vec::new(), vec![set(!on)])
     }

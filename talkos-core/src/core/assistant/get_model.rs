@@ -11,6 +11,7 @@
 //! while and TalkOS has to stay usable meanwhile. Whatever has come in stays
 //! on the disk, so starting again goes on where it stopped.
 
+use crate::t;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -107,8 +108,9 @@ pub(super) fn wake(
         .iter()
         .any(|here| endpoint.contains(here))
     {
-        return Err(StillDown::Failed(format!(
-            "it runs on another computer, {endpoint}."
+        return Err(StillDown::Failed(t!(
+            "get_model.it_runs_on_another_computer",
+            endpoint = endpoint
         )));
     }
     let run = |command: &str| runner.run(command, Path::new("/"), Duration::from_secs(60));
@@ -125,7 +127,7 @@ pub(super) fn wake(
     } else if trouble == Trouble::Stuck {
         // Whoever started it that way knows how to stop it.
         return Err(StillDown::Failed(
-            "it got stuck. Restart Ollama, and I'm back.".into(),
+            t!("get_model.it_got_stuck_restart_ollama_and").into(),
         ));
     } else if run("command -v ollama >/dev/null").success() {
         run("systemd-run --user --quiet --collect --unit=talkos-ollama-by-hand ollama serve")
@@ -138,13 +140,13 @@ pub(super) fn wake(
             .trim()
             .lines()
             .last()
-            .unwrap_or("no reason given.");
+            .unwrap_or(t!("get_model.no_reason_given"));
         return Err(StillDown::Failed(why.to_string()));
     }
     match comes_back(places) {
         true => Ok(()),
         false => Err(StillDown::Failed(
-            "it doesn't answer yet. Try again in a moment.".into(),
+            t!("get_model.it_doesnt_answer_yet_try_again").into(),
         )),
     }
 }
@@ -248,12 +250,12 @@ impl Download {
         let done = state.done.min(state.total);
         let share = done as f64 / state.total as f64;
         Some(Going {
-            text: format!(
-                "{}: {} of {}, {:.0}%",
-                state.what,
-                human_size(done),
-                human_size(state.total),
-                (share * 100.0).floor()
+            text: t!(
+                "get_model.of",
+                what = state.what,
+                done = human_size(done),
+                total = human_size(state.total),
+                floor = format!("{:.0}", (share * 100.0).floor())
             ),
             share: Some(share as f32),
             over: false,
@@ -361,7 +363,7 @@ impl Getter {
             if status.is_redirection() {
                 let next = header(LOCATION)
                     .and_then(|to| answer.url().join(to).ok())
-                    .ok_or("ollama.com sent me nowhere.")?;
+                    .ok_or(t!("get_model.ollama_com_sent_me_nowhere"))?;
                 url = next.to_string();
                 if url.contains("/releases/download/v") && url.ends_with(&file) {
                     version = Some(url.clone());
@@ -371,12 +373,12 @@ impl Getter {
             let size = match status.as_u16() {
                 206 => header(CONTENT_RANGE).and_then(|range| range.rsplit('/').next()),
                 200 => header(CONTENT_LENGTH),
-                code => return Err(format!("ollama.com answered with error {code}.")),
+                code => return Err(t!("get_model.ollama_com_answered_with_error", code = code)),
             };
             let size = size
                 .and_then(|size| size.parse().ok())
                 .filter(|size| *size > 0)
-                .ok_or("ollama.com didn't say how big Ollama is.")?;
+                .ok_or(t!("get_model.ollama_com_didnt_say_how_big"))?;
             let sha256 = version.as_ref().and_then(|url| self.checksum(url, &file));
             return Ok(Offer {
                 url: version.unwrap_or(format!("{}/download/{file}", self.places.site)),
@@ -384,7 +386,7 @@ impl Getter {
                 sha256,
             });
         }
-        Err("ollama.com sent me in circles.".into())
+        Err(t!("get_model.ollama_com_sent_me_in_circles").into())
     }
 
     /// The fingerprint published next to a version.
@@ -428,9 +430,9 @@ impl Getter {
             )
             .timeout(Duration::from_secs(20))
             .send()
-            .map_err(|_| offline("Ollama's models"))?;
+            .map_err(|_| offline(t!("get_model.ollamas_models")))?;
         if answer.status().as_u16() == 404 {
-            return Err(format!("There is no model called {model}."));
+            return Err(t!("get_model.there_is_no_model_called", model = model));
         }
         let size = answer
             .json::<Manifest>()
@@ -440,7 +442,7 @@ impl Getter {
     }
 
     fn fetch(&self, offer: &Offer, to: &Path, download: &Download) -> Result<(), String> {
-        download.now("Getting Ollama", offer.size);
+        download.now(t!("get_model.getting_ollama"), offer.size);
         let mut tries = 0;
         loop {
             let have = std::fs::metadata(to).map_or(0, |m| m.len());
@@ -490,9 +492,9 @@ impl Getter {
             // From the beginning, whatever was asked.
             200 => file.truncate(true),
             400..=499 => {
-                return Err(Broken::ForGood(format!(
-                    "ollama.com answered with error {}.",
-                    answer.status().as_u16()
+                return Err(Broken::ForGood(t!(
+                    "get_model.ollama_com_answered_with_error_2",
+                    as_u16 = answer.status().as_u16()
                 )))
             }
             _ => return Err(Broken::ForNow),
@@ -525,18 +527,14 @@ impl Getter {
         };
         let name = quoted(packed);
         if let Some(expected) = &offer.sha256 {
-            download.now("Checking Ollama", 0);
+            download.now(t!("get_model.checking_ollama"), 0);
             let sum = bash(&format!("sha256sum {name}")).stdout;
             if sum.split_whitespace().next() != Some(expected) {
                 let _ = std::fs::remove_file(packed);
-                return Err(
-                    "What came in isn't what Ollama published, so I threw it away. \
-                            Say \"get a model\" to try again."
-                        .into(),
-                );
+                return Err(t!("get_model.what_came_in_isnt_what_ollama").into());
             }
         }
-        download.now("Unpacking Ollama", 0);
+        download.now(t!("get_model.unpacking_ollama"), 0);
         let (new, place) = (folder.join("new"), folder.join("program"));
         let _ = std::fs::remove_dir_all(&new);
         std::fs::create_dir_all(&new).map_err(|e| e.to_string())?;
@@ -545,7 +543,7 @@ impl Getter {
             let _ = std::fs::remove_dir_all(&new);
             let _ = std::fs::remove_file(packed);
             let why = out.stderr.trim().lines().last().unwrap_or("it was damaged");
-            return Err(format!("I couldn't unpack Ollama: {why}."));
+            return Err(t!("get_model.i_couldnt_unpack_ollama", why = why));
         }
         let _ = std::fs::remove_dir_all(&place);
         std::fs::rename(&new, &place).map_err(|e| e.to_string())?;
@@ -554,7 +552,7 @@ impl Getter {
     }
 
     fn start(&self, which: Start, download: &Download) -> Result<(), String> {
-        download.now("Starting Ollama", 0);
+        download.now(t!("get_model.starting_ollama"), 0);
         let command = match which {
             Start::Ours => format!(
                 "systemctl --user daemon-reload && systemctl --user enable {SERVICE} \
@@ -572,7 +570,7 @@ impl Getter {
                 .lines()
                 .last()
                 .unwrap_or("no reason given");
-            return Err(format!("Ollama is here, but it didn't start: {why}"));
+            return Err(t!("get_model.ollama_is_here_but_it_didnt", why = why));
         }
         let until = Instant::now() + self.places.pause * 12;
         while self.models().is_none() {
@@ -580,9 +578,7 @@ impl Getter {
                 return Err(STOPPED.into());
             }
             if Instant::now() > until {
-                return Err("Ollama is here, but it doesn't answer. Its log says why: \
-                            \"what went wrong with ollama\"."
-                    .into());
+                return Err(t!("get_model.ollama_is_here_but_it_doesnt").into());
             }
             download.pause(self.places.pause / 10);
         }
@@ -590,7 +586,7 @@ impl Getter {
     }
 
     fn pull(&self, model: &str, size: Option<u64>, download: &Download) -> Result<(), String> {
-        download.now(format!("Getting {model}"), size.unwrap_or(0));
+        download.now(t!("get_model.getting", model = model), size.unwrap_or(0));
         let mut tries = 0;
         let mut most = 0;
         loop {
@@ -650,9 +646,9 @@ impl Getter {
                 pieces.insert(line.digest, (line.completed, line.total));
                 state.done = pieces.values().map(|p| p.0).sum();
                 state.total = size.unwrap_or_else(|| pieces.values().map(|p| p.1).sum());
-                state.what = format!("Getting {model}");
+                state.what = t!("get_model.getting", model = model);
             } else if line.status.starts_with("verifying") {
-                state.what = format!("Checking {model}");
+                state.what = t!("get_model.checking", model = model);
                 state.total = 0;
             }
         }
@@ -699,19 +695,19 @@ enum Broken {
 
 fn disk(e: std::io::Error) -> Broken {
     Broken::ForGood(match e.raw_os_error() {
-        Some(libc::ENOSPC) => "The disk is full.".to_string(),
-        _ => format!("I couldn't write it down: {e}."),
+        Some(libc::ENOSPC) => t!("get_model.the_disk_is_full").to_string(),
+        _ => t!("get_model.i_couldnt_write_it_down", e = e),
     })
 }
 
 fn what_ollama_means(model: &str, error: &str) -> Broken {
     let low = error.to_lowercase();
     if low.contains("file does not exist") || low.contains("not found") {
-        Broken::ForGood(format!("There is no model called {model}."))
+        Broken::ForGood(t!("get_model.there_is_no_model_called", model = model))
     } else if low.contains("no space left") {
-        Broken::ForGood("The disk is full.".into())
+        Broken::ForGood(t!("get_model.the_disk_is_full").into())
     } else if low.contains("newer version") {
-        Broken::ForGood(format!("{model} needs a newer Ollama than the one here."))
+        Broken::ForGood(t!("get_model.needs_a_newer_ollama_than_the", model = model))
     } else {
         log::warn!("pulling {model}: {error}");
         Broken::ForNow
@@ -719,24 +715,21 @@ fn what_ollama_means(model: &str, error: &str) -> Broken {
 }
 
 fn offline(place: &str) -> String {
-    format!(
-        "I can't reach {place}, so I can't get a model right now. Check the connection, \
-         then say \"get a model\" again."
-    )
+    t!("get_model.i_cant_reach_so_i_cant", place = place)
 }
 
 fn cut_off(what: &str) -> String {
-    format!(
-        "The connection dropped while I was getting {what}. What came in is kept, so \
-         \"get a model\" goes on from there."
-    )
+    t!("get_model.the_connection_dropped_while_i_was", what = what)
 }
 
 fn machine() -> Result<&'static str, String> {
     match std::env::consts::ARCH {
         "x86_64" => Ok("amd64"),
         "aarch64" => Ok("arm64"),
-        other => Err(format!("Ollama doesn't come for this processor ({other}).")),
+        other => Err(t!(
+            "get_model.ollama_doesnt_come_for_this_processor",
+            other = other
+        )),
     }
 }
 
@@ -759,7 +752,9 @@ impl Assistant {
         if self.download.is_going() {
             return self.how_is_the_download();
         }
-        progress(Progress::Doing("Looking what it takes".into()));
+        progress(Progress::Doing(
+            t!("get_model.looking_what_it_takes").into(),
+        ));
         let getter = match Getter::new(self.parts.models_from.clone(), self.parts.runner.clone()) {
             Ok(getter) => getter,
             Err(e) => return Reply::sorry(e),
@@ -779,9 +774,9 @@ impl Assistant {
             .filter(|model| !there.as_ref().is_some_and(|list| is_there(list, model)))
             .collect();
         if missing.is_empty() {
-            return Reply::say(format!(
-                "{} is here and Ollama is running. Ask me something open.",
-                wanted[0]
+            return Reply::say(t!(
+                "get_model.is_here_and_ollama_is_running",
+                wanted = wanted[0]
             ));
         }
         let mut needs = Needs {
@@ -795,10 +790,7 @@ impl Assistant {
             } else if self.parts.models_from.system_service.exists() {
                 needs.start = Some(Start::Systems);
             } else if self.look_up("command -v ollama").success() {
-                return Reply::sorry(
-                    "Ollama is on this computer, but it isn't running, and I don't know how it \
-                     was set up. Start it, then say \"get a model\" again.",
-                );
+                return Reply::sorry(t!("get_model.ollama_is_on_this_computer_but"));
             } else {
                 match getter.look_up_program() {
                     Ok(offer) => needs.program = Some(offer),
@@ -819,37 +811,37 @@ impl Assistant {
         if let Some(free) = free_space(&self.parts.home) {
             let room = program * 4 + models + 1_000_000_000;
             if free < room {
-                return Reply::sorry(format!(
-                    "That needs about {} of room, and there is {} left. \"What's taking up \
-                     space?\" shows where it went.",
-                    human_size(room),
-                    human_size(free)
+                return Reply::sorry(t!(
+                    "get_model.that_needs_about_of_room_and",
+                    room = human_size(room),
+                    free = human_size(free)
                 ))
-                .choice("What's taking up space?", "what's taking up space?");
+                .choice(
+                    t!("get_model.whats_taking_up_space"),
+                    "what's taking up space?",
+                );
             }
         }
         let names: Vec<String> = needs.models.iter().map(|m| m.0.clone()).collect();
         let mut text = String::new();
         if needs.program.is_some() {
-            text.push_str(
-                "I think with Ollama, a free program that runs models on this computer. ",
-            );
+            text.push_str(t!("get_model.i_think_with_ollama_a_free"));
         }
-        text.push_str(&format!(
-            "Shall I download {}{}? That's {} in all.",
-            if needs.program.is_some() {
+        text.push_str(&t!(
+            "get_model.shall_i_download_thats_in_all",
+            is_some = if needs.program.is_some() {
                 "it and "
             } else {
                 ""
             },
-            together(&names),
-            match program + models {
+            names = together(&names),
+            all = match program + models {
                 0 => "a few gigabytes".to_string(),
                 all => format!("about {}", human_size(all)),
             }
         ));
         if needs.start == Some(Start::Systems) {
-            text.push_str(" Ollama has to be started first, which needs your password.");
+            text.push_str(t!("get_model.ollama_has_to_be_started_first"));
         }
         let mut list: Vec<(&str, Option<u64>)> = Vec::new();
         if let Some(offer) = &needs.program {
@@ -888,8 +880,11 @@ impl Assistant {
             // Stopping another job must not stop this one.
             runner::on_my_own();
             let end = getter.everything(&needs, &download).map(|()| {
-                let model = needs.models.first().map_or("My model", |m| &m.0);
-                format!("{model} is here. Ask me anything.")
+                let model = needs
+                    .models
+                    .first()
+                    .map_or(t!("get_model.my_model"), |m| &m.0);
+                t!("get_model.is_here_ask_me_anything", model = model)
             });
             let (Ok(text) | Err(text)) = &end;
             if text != STOPPED {
@@ -901,29 +896,25 @@ impl Assistant {
             }
             download.state().end = Some(end);
         });
-        Reply::say(
-            "On it. You can close this and carry on. I'll tell you when it's done, or when \
-             something gets in the way.",
-        )
-        .choice("Stop", "stop the download")
+        Reply::say(t!("get_model.on_it_you_can_close_this"))
+            .choice(t!("get_model.stop"), "stop the download")
     }
 
     pub(super) fn how_is_the_download(&self) -> Reply {
         match self.download.going() {
-            None => Reply::say("Nothing is coming in right now."),
+            None => Reply::say(t!("get_model.nothing_is_coming_in_right_now")),
             Some(going) if going.over => Reply::say(going.text),
-            Some(going) => {
-                Reply::say(format!("{}.", going.text)).choice("Stop", "stop the download")
-            }
+            Some(going) => Reply::say(format!("{}.", going.text))
+                .choice(t!("get_model.stop"), "stop the download"),
         }
     }
 
     pub(super) fn stop_the_download(&self) -> Reply {
         if !self.download.is_going() {
-            return Reply::say("Nothing is coming in right now.");
+            return Reply::say(t!("get_model.nothing_is_coming_in_right_now"));
         }
         self.download.stop();
-        Reply::say(STOPPED).choice("Go on", "get a model")
+        Reply::say(STOPPED).choice(t!("get_model.go_on"), "get a model")
     }
 
     /// The usual model needs about 6 GB for itself while it thinks.
@@ -942,7 +933,7 @@ impl Assistant {
         settings.local.model = small.to_string();
         settings
             .save()
-            .map_err(|e| format!("I couldn't save that: {e}."))?;
+            .map_err(|e| t!("get_model.i_couldnt_save_that", e = e))?;
         self.settings = settings;
         self.brain.models.model = small.to_string();
         Ok(())
@@ -956,7 +947,7 @@ impl Assistant {
         let folder = self.parts.models_from.folder.clone();
         let plan = if folder.exists() {
             Plan::new(
-                "Take Ollama and its models off this computer",
+                t!("get_model.take_ollama_and_its_models_off"),
                 vec![
                     format!("systemctl --user disable --now {SERVICE}"),
                     format!("rm -r {}", quoted(&folder)),
@@ -965,7 +956,7 @@ impl Assistant {
         } else {
             let local = &self.settings.local;
             Plan::new(
-                "Take my models off this computer, and leave Ollama",
+                t!("get_model.take_my_models_off_this_computer"),
                 [&local.model, &local.embedding_model]
                     .into_iter()
                     .filter(|model| !model.is_empty())

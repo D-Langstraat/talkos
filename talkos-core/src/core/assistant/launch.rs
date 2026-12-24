@@ -5,6 +5,7 @@
 //! I wait for the new one and bring it to the front. When none comes, I start
 //! the app's own command, and when that fails too, I say so and why.
 
+use crate::t;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -160,10 +161,8 @@ impl Assistant {
         }
         match &seen {
             Seen::Failed(..) | Seen::NoWindow => self.say_how(program, command, &seen, started),
-            _ => Reply::say(format!(
-                "{program} needs a whole screen to draw on, so it's in a terminal window."
-            ))
-            .stepping_aside(),
+            _ => Reply::say(t!("launch.needs_a_whole_screen_to_draw", program = program))
+                .stepping_aside(),
         }
     }
 
@@ -191,7 +190,7 @@ impl Assistant {
             if seen != Seen::Unknown {
                 return self.say_how(name, &command, &seen, started);
             }
-            return Reply::say(format!("Opening {name}.")).stepping_aside();
+            return Reply::say(t!("launch.opening", name = name)).stepping_aside();
         }
         let usual = match (app, target) {
             (Some(app), None) => apps::launch_command(app),
@@ -382,16 +381,14 @@ impl Assistant {
         );
         let capital = name
             .strip_prefix("your ")
-            .map_or(name.to_string(), |rest| format!("Your {rest}"));
+            .map_or(name.to_string(), |rest| t!("launch.your", rest = rest));
         let capital = capital
             .strip_prefix("the ")
-            .map_or(capital.clone(), |rest| format!("The {rest}"));
+            .map_or(capital.clone(), |rest| t!("launch.the", rest = rest));
         match seen {
-            Seen::Unknown => Reply::say(format!("Opening {name}.")).stepping_aside(),
-            Seen::Window(_) => Reply::say(format!("{capital} is open.")).stepping_aside(),
-            Seen::NoWindow => Reply::sorry(format!(
-                "{capital} is on its way, but I don't see its window yet."
-            )),
+            Seen::Unknown => Reply::say(t!("launch.opening", name = name)).stepping_aside(),
+            Seen::Window(_) => Reply::say(t!("launch.is_open", capital = capital)).stepping_aside(),
+            Seen::NoWindow => Reply::sorry(t!("launch.is_on_its_way_but_i", capital = capital)),
             Seen::Failed(code, words) => {
                 let outcome = Outcome {
                     exit_code: Some(*code),
@@ -401,10 +398,10 @@ impl Assistant {
                 let record = Record::new(command, &self.parts.home, &outcome);
                 self.parts.journal.append(&record);
                 let why = words.lines().rev().find(|line| !line.trim().is_empty());
-                let why = why.map_or(String::new(), |why| format!(" It says: {}", why.trim()));
-                Reply::sorry(format!("{capital} didn't open.{why}"))
+                let why = why.map_or(String::new(), |why| t!("launch.it_says", why = why.trim()));
+                Reply::sorry(t!("launch.didnt_open", capital = capital, why = why))
                     .details(format!("$ {command}\nexit code {code}\n{words}"))
-                    .choice("What went wrong?", "what went wrong")
+                    .choice(t!("launch.what_went_wrong"), "what went wrong")
             }
         }
     }

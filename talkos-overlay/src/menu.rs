@@ -5,6 +5,7 @@ use iced::widget::{
     button, column, container, mouse_area, row, scrollable, slider, space, stack, Column, Row,
 };
 use iced::{border, Background, Color, Element, Fill, Padding, Shrink};
+use talkos_core::t;
 
 use talkos_core::core::assistant::menu::{Kind, Menu, Row as Setting, Section};
 
@@ -101,11 +102,11 @@ impl Open {
                 .style(|_, status| super::choice_style(false, status))
         };
         let private = match private {
-            true => chip("End private chat", "end the private chat"),
-            false => chip("Private chat", "private chat"),
+            true => chip(t!("window_menu.end_private_chat"), "end the private chat"),
+            false => chip(t!("window_menu.private_chat"), "private chat"),
         };
         let about = quiet(
-            look::word("What do you know about me?"),
+            look::word(t!("window_menu.what_do_you_know_about_me")),
             Message::FromMenu("what do you know about me".to_string()),
         );
         let top = row![
@@ -142,7 +143,7 @@ impl Open {
         let hint = self
             .says
             .as_deref()
-            .unwrap_or("You can also just say it, like \"keep my last 2000 commands\".");
+            .unwrap_or(t!("window_menu.you_can_also_just_say_it"));
         let bottom = row![
             text(hint)
                 .size(12)

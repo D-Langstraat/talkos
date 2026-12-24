@@ -7,6 +7,7 @@
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::core::desktop::spoken_key;
+use crate::t;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Wish {
@@ -134,17 +135,22 @@ impl Assistant {
             Wish::Which => {
                 let reply = Reply::say(self.keys_in_words()).for_anyone();
                 let reply = match self.key_is_ours("super-key") {
-                    true => reply.choice("Give the Super key back", "give the super key back"),
-                    false => {
-                        reply.choice("Let Super open you too", "use the super key to open you")
-                    }
+                    true => reply.choice(
+                        t!("open_key.give_the_super_key_back"),
+                        "give the super key back",
+                    ),
+                    false => reply.choice(
+                        t!("open_key.let_super_open_you_too"),
+                        "use the super key to open you",
+                    ),
                 };
                 match self.key_is_ours("super-tab") {
-                    true => {
-                        reply.choice("Let Super and Tab switch apps", "let super tab switch apps")
-                    }
+                    true => reply.choice(
+                        t!("open_key.let_super_and_tab_switch_apps"),
+                        "let super tab switch apps",
+                    ),
                     false => reply.choice(
-                        "Let Super and Tab show all windows",
+                        t!("open_key.let_super_and_tab_show_all"),
                         "super tab shows all windows",
                     ),
                 }
@@ -159,7 +165,8 @@ impl Assistant {
                 let before = self.key_is_ours(key);
                 let outcome = self.run_quietly(&command(on));
                 if !outcome.success() {
-                    return Reply::sorry("The key didn't change.").details(outcome.stderr);
+                    return Reply::sorry(t!("open_key.the_key_didnt_change"))
+                        .details(outcome.stderr);
                 }
                 let says = self.keys_in_words();
                 let about = "the keys".to_string();
@@ -183,11 +190,10 @@ impl Assistant {
         if self.add_ons_are_off() {
             let outcome = self.run_quietly(&format!("gsettings set {ADD_ONS} false"));
             if !outcome.success() {
-                return Reply::sorry("I couldn't switch the add-ons back on.")
+                return Reply::sorry(t!("open_key.i_couldnt_switch_the_add_ons"))
                     .details(outcome.stderr);
             }
-            let says = "The desktop had crashed and switched all add-ons off, mine too. They're \
-                        back on, so a tap of the Windows key opens me again.";
+            let says = t!("open_key.the_desktop_had_crashed_and_switched");
             return self.remember_change(
                 says,
                 "the add-ons of the desktop".into(),
@@ -196,15 +202,12 @@ impl Assistant {
             );
         }
         if !self.key_is_ours("super-key") {
-            return Reply::say(format!(
-                "{key} opens me. The Windows key alone shows all windows now."
-            ))
-            .choice("Let it open you too", "use the super key to open you");
+            return Reply::say(t!("open_key.opens_me_the_windows_key_alone", key = key)).choice(
+                t!("open_key.let_it_open_you_too"),
+                "use the super key to open you",
+            );
         }
-        Reply::say(format!(
-            "It should open me. If it doesn't, log out and in once, which starts my part of the \
-             desktop again. {key} opens me either way."
-        ))
+        Reply::say(t!("open_key.it_should_open_me_if_it", key = key))
     }
 
     fn key_is_ours(&self, key: &str) -> bool {
@@ -216,21 +219,25 @@ impl Assistant {
     pub(super) fn keys_in_words(&self) -> String {
         let key = spoken_key(&self.settings.desktop.hotkey);
         let opens = match self.key_is_ours("super-key") {
-            true if self.add_ons_are_off() => format!(
-                "{key} opens me. The Windows key alone would too, but the desktop crashed and switched all add-ons off. Say \"fix the windows key\" and it's back."
-            ),
+            true if self.add_ons_are_off() => {
+                t!("open_key.opens_me_the_windows_key_alone_2", key = key)
+            }
             true => {
-                format!("A tap of Super, the Windows key, opens me, and so does {key}.")
+                t!("open_key.a_tap_of_super_the_windows", key = key)
             }
             false => {
-                format!("{key} opens me. Super is the Windows key, and alone it shows all windows.")
+                t!("open_key.opens_me_super_is_the_windows", key = key)
             }
         };
         let tab = match self.key_is_ours("super-tab") {
-            true => "Super and Tab show all your windows, with the search for apps.",
-            false => "Super and Tab switch between apps.",
+            true => t!("open_key.super_and_tab_show_all_your"),
+            false => t!("open_key.super_and_tab_switch_between_apps"),
         };
-        format!("{opens} {tab} Alt and Tab switch between windows.")
+        t!(
+            "open_key.alt_and_tab_switch_between_windows",
+            opens = opens,
+            tab = tab
+        )
     }
 }
 

@@ -9,6 +9,7 @@ use super::engine::Assistant;
 use super::reply::Reply;
 use crate::core::theme::{names, ready, Rgb, Theme, BIGGEST, SMALLEST};
 use crate::core::undo::LOOK;
+use crate::t;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Wish {
@@ -182,10 +183,8 @@ impl Assistant {
         let mut look = before.clone();
         let says = match wish {
             Wish::Which => {
-                let mut reply = Reply::say(format!(
-                    "This is {}. You can pick another, or tell me a color, a font or a size.",
-                    before.name
-                ));
+                let mut reply =
+                    Reply::say(t!("dress.this_is_you_can_pick_another", name = before.name));
                 for name in names().into_iter().filter(|n| *n != before.name) {
                     reply = reply.choice(name, format!("use the {} look", name.to_lowercase()));
                 }
@@ -193,20 +192,26 @@ impl Assistant {
             }
             Wish::Normal => {
                 look = Theme::default();
-                "It looks as it was made again.".to_string()
+                t!("dress.it_looks_as_it_was_made").to_string()
             }
             Wish::Ready(name) => {
                 look.name = name.to_string();
                 look.colors = ready(name).unwrap_or(look.colors);
-                format!("This is {name}.")
+                t!("dress.this_is", name = name)
             }
             Wish::Bigger(times) => {
                 look.size = (look.size * times).clamp(SMALLEST, BIGGEST);
-                format!("The size is {:.0}% now.", look.size * 100.0)
+                t!(
+                    "dress.the_size_is_now",
+                    size = format!("{:.0}", look.size * 100.0)
+                )
             }
             Wish::Size(size) => {
                 look.size = size.clamp(SMALLEST, BIGGEST);
-                format!("The size is {:.0}% now.", look.size * 100.0)
+                t!(
+                    "dress.the_size_is_now",
+                    size = format!("{:.0}", look.size * 100.0)
+                )
             }
             Wish::Font(name) => {
                 let there = self
@@ -216,10 +221,10 @@ impl Assistant {
                     ))
                     .success();
                 if !there {
-                    return Reply::sorry(format!("There's no font called {name} here."));
+                    return Reply::sorry(t!("dress.theres_no_font_called_here", name = name));
                 }
                 look.font.clone_from(&name);
-                format!("The font is {name} now.")
+                t!("dress.the_font_is_now", name = name)
             }
             Wish::Color(part, color) => {
                 let all = &mut look.colors;
@@ -250,25 +255,22 @@ impl Assistant {
                     }
                 };
                 look.name = "Mine".into();
-                format!("The {what} has that color now.")
+                t!("dress.the_has_that_color_now", what = what)
             }
         };
         if look == before {
-            return Reply::say("It already looks like that.");
+            return Reply::say(t!("dress.it_already_looks_like_that"));
         }
         let warns = look
             .hard_to_read()
             .filter(|_| before.hard_to_read().is_none());
         if let Err(e) = look.save() {
-            return Reply::sorry(format!("I couldn't keep that: {e}."));
+            return Reply::sorry(t!("dress.i_couldnt_keep_that", e = e));
         }
         let back = toml::to_string(&before).unwrap_or_default();
         let mut says = says;
         if let Some(what) = warns {
-            says += &format!(
-                " {what} will be hard to read. Ctrl and 0 bring the normal look back, whatever \
-                 you see."
-            );
+            says += &t!("dress.will_be_hard_to_read_ctrl", what = what);
         }
         self.remember_change(
             &says,

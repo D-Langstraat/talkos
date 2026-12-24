@@ -15,6 +15,7 @@ use super::schedule;
 use super::setups;
 use super::understand::understand as built_in;
 use crate::core::settings::AiMode;
+use crate::t;
 
 /// What was going on before, to go back to.
 pub(super) struct Private {
@@ -230,30 +231,29 @@ impl Assistant {
         match (wish, self.is_private()) {
             (Wish::Start, false) => self.go_private(),
             (Wish::Start | Wish::IsIt | Wish::MakeThisPrivate, true) => {
-                Reply::say("This one is private. Nothing we say here is written down.")
-                    .choice("End it", "end the private chat")
-                    .choice("What does that mean?", "what is a private chat?")
+                Reply::say(t!("private_chat.this_one_is_private_nothing_we"))
+                    .choice(t!("private_chat.end_it"), "end the private chat")
+                    .choice(
+                        t!("private_chat.what_does_that_mean"),
+                        "what is a private chat?",
+                    )
             }
-            (Wish::MakeThisPrivate, false) => Reply::say(
-                "This chat has been written down as we went, so it can't turn private. You can \
-                 delete it, or go on in a private one.",
-            )
-            .choice("Start a private chat", "private chat")
-            .choice("Delete this chat", "delete this chat"),
-            (Wish::IsIt, false) => Reply::say(
-                "No. This chat is saved on this computer, so you can come back to it. A private \
-                 one isn't written down at all.",
-            )
-            .choice("Start a private chat", "private chat"),
+            (Wish::MakeThisPrivate, false) => {
+                Reply::say(t!("private_chat.this_chat_has_been_written_down"))
+                    .choice(t!("private_chat.start_a_private_chat"), "private chat")
+                    .choice(t!("private_chat.delete_this_chat"), "delete this chat")
+            }
+            (Wish::IsIt, false) => Reply::say(t!("private_chat.no_this_chat_is_saved_on"))
+                .choice(t!("private_chat.start_a_private_chat"), "private chat"),
             (Wish::End, true) => self.end_private(),
-            (Wish::End, false) => Reply::say("There's no private chat open."),
+            (Wish::End, false) => Reply::say(t!("private_chat.theres_no_private_chat_open")),
             (Wish::Explain, on) => {
                 let reply = Reply::say(EXPLAINED)
                     .details(self.what_stays())
                     .for_anyone();
                 match on {
-                    true => reply.choice("End it", "end the private chat"),
-                    false => reply.choice("Start one", "private chat"),
+                    true => reply.choice(t!("private_chat.end_it"), "end the private chat"),
+                    false => reply.choice(t!("private_chat.start_one"), "private chat"),
                 }
             }
         }
@@ -276,30 +276,31 @@ impl Assistant {
         self.subject_before = None;
         self.before = None;
         self.brain.forget_answers();
-        let mut said = "This chat is private. I write nothing down, and it's gone when you end \
-                        it, log out or restart. Putting the window away keeps it."
-            .to_string();
+        let mut said = t!("private_chat.this_chat_is_private_i_write").to_string();
         if self.brain.mode != AiMode::Local {
-            said.push_str(
-                " The model on this computer answers, and I ask before anything goes to the cloud.",
-            );
+            said.push_str(t!("private_chat.the_model_on_this_computer_answers"));
         }
         Reply::say(said)
-            .choice("End it", "end the private chat")
-            .choice("What does that mean?", "what is a private chat?")
+            .choice(t!("private_chat.end_it"), "end the private chat")
+            .choice(
+                t!("private_chat.what_does_that_mean"),
+                "what is a private chat?",
+            )
     }
 
     /// Gone, and back to the chat before it.
     pub(super) fn end_private(&mut self) -> Reply {
         let changes = self.forget_private();
-        let mut said = "That chat is gone.".to_string();
+        let mut said = t!("private_chat.that_chat_is_gone").to_string();
         if changes {
-            said.push_str(" What I changed for you in it stays, and I can't undo it any more.");
+            said.push_str(t!("private_chat.what_i_changed_for_you_in"));
         }
         let mut reply = Reply::say(said);
         let before = self.this_chat();
         if !before.is_empty() {
-            reply.text.push_str(" We're back in the one from before.");
+            reply
+                .text
+                .push_str(t!("private_chat.were_back_in_the_one_from"));
             reply.talk = Some(before);
         }
         reply
@@ -364,7 +365,7 @@ impl Assistant {
         }
         session.pending = Some(Pending::LeavePrivate(text.to_string()));
         Some(Reply::ask(
-            "This private chat will be gone then. Go on?",
+            t!("private_chat.this_private_chat_will_be_gone"),
             "yes",
         ))
     }
@@ -381,14 +382,13 @@ impl Assistant {
         let later = later();
         let question = match &later {
             Later::Learn(_) | Later::LearnAll(..) => {
-                "This chat is private. Should I write that down and remember it anyway?"
+                t!("private_chat.this_chat_is_private_should_i")
             }
             Later::Plan(_) => {
-                "This chat is private, and a plan for later has to be written down, with your \
-                 words for it. Should I?"
+                t!("private_chat.this_chat_is_private_and_a")
             }
             Later::Setup(..) => {
-                "This chat is private, and I'd have to write down what belongs together. Should I?"
+                t!("private_chat.this_chat_is_private_and_id")
             }
         };
         session.pending = Some(Pending::Write(later));
@@ -410,12 +410,7 @@ impl Assistant {
     /// What a private chat can't keep clean. Said plainly, or it's a promise
     /// that breaks.
     fn what_stays(&self) -> String {
-        "Not written down: what you say, what I answer, commands I run, anything I learn.\n\
-         Still there afterward: files I make and settings I change.\n\
-         Other programs keep their own notes. A browser has its history, Files has its recent \
-         files, and the system notes every command that runs with your password.\n\
-         The model runs in a program of its own. I make it let go when the chat ends."
-            .to_string()
+        t!("private_chat.not_written_down_what_you_say").to_string()
     }
 }
 

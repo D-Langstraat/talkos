@@ -4,6 +4,7 @@
 //! what a computer collects by itself, and what is in the trash already.
 //! People's own files are never on the list.
 
+use crate::t;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -184,7 +185,7 @@ fn from_the_trash(home: &Path, keep: Keep) -> Option<Goes> {
     }
     let things = match names.len() {
         1 => "1 thing in the trash".to_string(),
-        n => format!("{n} things in the trash"),
+        n => t!("room.things_in_the_trash", n = n),
     };
     let command = if everything {
         // Ubuntu's own command would empty the trash of every drive as well.
@@ -293,7 +294,7 @@ impl Assistant {
         keep: Keep,
         progress: OnProgress,
     ) -> Reply {
-        progress(Progress::Doing("Looking what can go".into()));
+        progress(Progress::Doing(t!("room.looking_what_can_go").into()));
         let home = self.parts.home.clone();
         let root = Path::new("/");
         let mut all: Vec<Goes> = from_the_trash(&home, keep).into_iter().collect();
@@ -305,7 +306,10 @@ impl Assistant {
         if let (None, Ok(left)) = (keep, self.left_over()) {
             if !left.names.is_empty() {
                 all.push(Goes {
-                    what: format!("{} that nothing needs anymore", left.count_in_words()),
+                    what: t!(
+                        "room.that_nothing_needs_anymore",
+                        count_in_words = left.count_in_words()
+                    ),
                     bytes: left.bytes,
                     command: CLEAN_UP.to_string(),
                 });
@@ -319,16 +323,18 @@ impl Assistant {
         });
         let more = |reply: Reply| {
             reply
-                .choice("My biggest files", "show me my biggest files")
-                .choice("Old downloads", "delete old downloads")
+                .choice(t!("room.my_biggest_files"), "show me my biggest files")
+                .choice(t!("room.old_downloads"), "delete old downloads")
         };
         if bytes < WORTH_IT {
             let what = match bytes {
-                0 => "There's nothing to clear away".to_string(),
-                _ => format!("There's only {} to clear away", human_size(bytes)),
+                0 => t!("room.theres_nothing_to_clear_away").to_string(),
+                _ => t!("room.theres_only_to_clear_away", bytes = human_size(bytes)),
             };
-            return more(Reply::say(format!(
-                "{what}{within}. The room is in your own files, and those are yours to pick."
+            return more(Reply::say(t!(
+                "room.the_room_is_in_your_own",
+                what = what,
+                within = within
             )));
         }
         let lines: Vec<String> = all
@@ -338,21 +344,19 @@ impl Assistant {
         let mut commands: Vec<String> = all.iter().map(|goes| goes.command.clone()).collect();
         // A wrong password stops the rest, so what needs none goes first.
         commands.sort_by_key(|command| command.starts_with("sudo "));
-        let plan = Plan::new(format!("Free {}", human_size(bytes)), commands.clone());
+        let plan = Plan::new(t!("room.free", bytes = human_size(bytes)), commands.clone());
         let promise = match keep {
-            Some(days) => format!(
-                "Nothing from the {} goes, and none of your own files.",
-                in_days(days)
-            ),
-            None => "None of your own files go.".into(),
+            Some(days) => t!("room.nothing_from_the_goes_and_none", days = in_days(days)),
+            None => t!("room.none_of_your_own_files_go").into(),
         };
         session.pending = Some(Pending::Room(plan.clone(), self.room_left()));
         more(
             ask_permission(
-                format!(
-                    "I can free {}:\n{}\n{promise} It can't be undone. Proceed?",
-                    human_size(bytes),
-                    lines.join("\n")
+                t!(
+                    "room.i_can_free_it_cant_be",
+                    bytes = human_size(bytes),
+                    lines = lines.join("\n"),
+                    promise = promise
                 ),
                 &plan,
             )
@@ -379,15 +383,12 @@ impl Assistant {
             return reply;
         }
         let text = if won < A_LITTLE {
-            format!(
-                "It went through, but the disk shows no more room than before: {} free.",
-                human_size(now)
-            )
+            t!("room.it_went_through_but_the_disk", now = human_size(now))
         } else {
-            format!(
-                "Done. That gave {} more, and now {} is free.",
-                human_size(won),
-                human_size(now)
+            t!(
+                "room.done_that_gave_more_and_now",
+                won = human_size(won),
+                now = human_size(now)
             )
         };
         Reply { text, ..reply }

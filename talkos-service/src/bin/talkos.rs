@@ -5,6 +5,7 @@
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use talkos_core::t;
 
 use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::{Progress, Reply};
@@ -34,8 +35,8 @@ talkos --shell-hook     print the Bash code that starts one in every terminal";
 /// Why there is no answer, without the parts only a programmer can read.
 fn lost(error: &std::io::Error) -> String {
     match Updated::is(error) {
-        true => format!("{Updated}. Type exit, start talkos again and say that once more."),
-        false => format!("I lost the connection to TalkOS: {error}"),
+        true => t!("talkos.type_exit_start_talkos_again_and", Updated = Updated),
+        false => t!("talkos.i_lost_the_connection_to_talkos", error = error),
     }
 }
 
@@ -77,7 +78,7 @@ fn main() {
             note_failure(code, folder, command);
             Ok(())
         }
-        [flag, ..] if flag.starts_with("--") => Err(format!("I don't know {flag}.\n{USAGE}")),
+        [flag, ..] if flag.starts_with("--") => Err(t!("talkos.i_dont_know", flag = flag, USAGE = USAGE)),
         _ => {
             stop_on_ctrl_c();
             bring_questions();
@@ -283,7 +284,7 @@ fn ask(question: &Question, now: &mut dyn FnMut() -> Now) {
     }
     let what = question.text.trim_end_matches(':');
     let hint = match question.hidden {
-        true => " (nothing shows while you type)",
+        true => t!("talkos.nothing_shows_while_you_type"),
         false => "",
     };
     print!("{clear}{what}{hint}: ");
@@ -449,7 +450,7 @@ fn setup(minimal: bool) -> Result<(), String> {
     if failed.is_empty() {
         Ok(())
     } else {
-        Err("Some of it needs a GNOME desktop to be running.".to_string())
+        Err(t!("talkos.some_of_it_needs_a_gnome").to_string())
     }
 }
 

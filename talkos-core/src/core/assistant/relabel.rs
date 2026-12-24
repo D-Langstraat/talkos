@@ -11,6 +11,7 @@ use super::reply::Reply;
 use crate::core::text::is_typo_of;
 use crate::core::theme::{fit_to_show, Shown, Theme, TRUE_WORDS, WORDS};
 use crate::core::undo::LOOK;
+use crate::t;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Wish {
@@ -354,18 +355,13 @@ impl Assistant {
         let (piece, new) = match wish {
             Wish::Say(piece, new) => (piece, new),
             Wish::StaysTrue(what) => {
-                return Reply::sorry(format!(
-                    "\"{what}\" says what really happens there, so I leave those words as they are."
-                ))
+                return Reply::sorry(t!("relabel.says_what_really_happens_there_so", what = what))
             }
             Wish::Elsewhere(what) => {
                 self.parts
                     .journal
                     .note("Someone wanted to change words that can't be changed yet");
-                return Reply::sorry(format!(
-                    "\"{what}\" is part of an answer, and I can't change those words yet. I noted that \
-                     you'd like to."
-                ));
+                return Reply::sorry(t!("relabel.is_part_of_an_answer_and", what = what));
             }
         };
         let before = Theme::load();
@@ -379,15 +375,15 @@ impl Assistant {
             }
         }
         if look == before {
-            return Reply::say("It says that already.");
+            return Reply::say(t!("relabel.it_says_that_already"));
         }
         if let Err(e) = look.save() {
-            return Reply::sorry(format!("I couldn't keep that: {e}."));
+            return Reply::sorry(t!("relabel.i_couldnt_keep_that", e = e));
         }
         let says = match new.as_deref() {
-            Some("") => format!("{} is gone.", piece.name),
-            Some(new) => format!("{} says \"{new}\" now.", piece.name),
-            None => format!("{} says \"{}\" again.", piece.name, piece.usual),
+            Some("") => t!("relabel.is_gone", name = piece.name),
+            Some(new) => t!("relabel.says_now", name = piece.name, new = new),
+            None => t!("relabel.says_again", name = piece.name, usual = piece.usual),
         };
         let back = toml::to_string(&before).unwrap_or_default();
         self.remember_change(

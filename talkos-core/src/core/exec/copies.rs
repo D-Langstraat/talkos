@@ -10,6 +10,7 @@
 //! remove a copy. They are as private as the files are: the folder can only be
 //! opened by its owner, and "nuke" takes it along.
 
+use crate::t;
 use std::collections::BTreeSet;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
@@ -342,8 +343,13 @@ impl Copies {
                     back.beside.push(beside);
                 }
             }
-            item.restore(&folder)
-                .map_err(|e| format!("{} didn't come back: {e}", paths::friendly(&item.place)))?;
+            item.restore(&folder).map_err(|e| {
+                t!(
+                    "copies.didnt_come_back",
+                    place = paths::friendly(&item.place),
+                    e = e
+                )
+            })?;
             back.files += usize::from(item.kind != Kind::Folder);
         }
         // Last, because putting a file in a folder changes its date.
@@ -520,8 +526,8 @@ fn beside(place: &Path) -> PathBuf {
         .map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
     (1..)
         .map(|n| match n {
-            1 => format!("{stem} (newer){ending}"),
-            n => format!("{stem} (newer {n}){ending}"),
+            1 => t!("copies.newer", stem = stem, ending = ending),
+            n => t!("copies.newer_2", stem = stem, n = n, ending = ending),
         })
         .map(|name| place.with_file_name(name))
         .find(|p| p.symlink_metadata().is_err())

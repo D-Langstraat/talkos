@@ -4,6 +4,7 @@
 //! What may go is only what Ubuntu itself lists as no longer needed. Settings
 //! and files of people stay, and so does the running kernel.
 
+use crate::t;
 use chrono::{Local, NaiveDateTime, TimeZone};
 
 use super::chats;
@@ -253,7 +254,7 @@ impl LeftOver {
     pub fn count_in_words(&self) -> String {
         match self.names.len() {
             1 => "1 package".to_string(),
-            n => format!("{n} packages"),
+            n => t!("upkeep.packages", n = n),
         }
     }
 
@@ -264,7 +265,11 @@ impl LeftOver {
             0 => String::new(),
             bytes => format!(" ({})", human_size(bytes)),
         };
-        format!("{what} that nothing needs anymore{size}")
+        t!(
+            "upkeep.that_nothing_needs_anymore",
+            what = what,
+            size = size
+        )
     }
 }
 
@@ -281,8 +286,10 @@ impl Assistant {
     ) -> Reply {
         progress(Progress::Doing(
             match ask {
-                Upkeep::Update | Upkeep::CleanUp => "Looking what nothing needs anymore",
-                Upkeep::DidItUpdate | Upkeep::DidItCleanUp => "Looking in the log of updates",
+                Upkeep::Update | Upkeep::CleanUp => t!("upkeep.looking_what_nothing_needs_anymore"),
+                Upkeep::DidItUpdate | Upkeep::DidItCleanUp => {
+                    t!("upkeep.looking_in_the_log_of_updates")
+                }
             }
             .into(),
         ));
@@ -298,16 +305,14 @@ impl Assistant {
     pub(super) fn left_over(&self) -> Result<LeftOver, String> {
         let list = self.look_up("apt-get -s autoremove");
         if !list.success() {
-            return Err("I can't tell what is left over right now.".into());
+            return Err(t!("upkeep.i_cant_tell_what_is_left").into());
         }
         let names = would_go(&list.stdout);
         // Ubuntu never lists the running kernel. If it did one day, better
         // keep everything.
         let kernel = self.look_up("uname -r").stdout.trim().to_string();
         if !kernel.is_empty() && names.iter().any(|name| name.contains(&kernel)) {
-            return Err(
-                "The list of what could go has the running kernel on it, so I leave it all.".into(),
-            );
+            return Err(t!("upkeep.the_list_of_what_could_go").into());
         }
         let mut bytes = 0;
         if !names.is_empty() {
@@ -344,7 +349,7 @@ impl Assistant {
                 Vec::new(),
             ),
         };
-        let mut summary = "Get the newest version of everything installed".to_string();
+        let mut summary = t!("upkeep.get_the_newest_version_of_everything").to_string();
         if !then.is_empty() {
             summary.push_str(&format!(", {then}"));
         }
@@ -360,14 +365,14 @@ impl Assistant {
         match self.left_over() {
             Err(why) => Reply::sorry(why),
             Ok(left) if left.names.is_empty() => {
-                Reply::say("Nothing is left over: every package here is still needed.")
-                    .choice("My biggest files", "show me my biggest files")
-                    .choice("Old downloads", "delete old downloads")
-                    .choice("Empty the trash", "empty the trash")
+                Reply::say(t!("upkeep.nothing_is_left_over_every_package"))
+                    .choice(t!("upkeep.my_biggest_files"), "show me my biggest files")
+                    .choice(t!("upkeep.old_downloads"), "delete old downloads")
+                    .choice(t!("upkeep.empty_the_trash"), "empty the trash")
             }
             Ok(left) => {
                 let plan = Plan::new(
-                    format!("Remove {}", left.in_words()),
+                    t!("upkeep.remove", in_words = left.in_words()),
                     vec![CLEAN_UP.to_string()],
                 );
                 with_names(self.propose(session, plan, progress), &left.names)
@@ -386,8 +391,8 @@ impl Assistant {
 
     fn did_it_update(&mut self) -> Reply {
         let Some((run, _)) = self.last_update() else {
-            return Reply::say("There was no update this month.")
-                .choice("Update now", "update everything");
+            return Reply::say(t!("upkeep.there_was_no_update_this_month"))
+                .choice(t!("upkeep.update_now"), "update everything");
         };
         let when = when_in_words(&run);
         let half = self.look_up("dpkg --audit");
@@ -395,28 +400,30 @@ impl Assistant {
         let fix = "$ sudo dpkg --configure -a";
         if !run.ended {
             if !self.look_up("pgrep -a 'apt|dpkg'").stdout.trim().is_empty() {
-                return Reply::say("It's still running.");
+                return Reply::say(t!("upkeep.its_still_running"));
             }
-            return Reply::sorry(format!("No. The update {when} was cut off before its end."))
-                .choice("Finish it", fix);
+            return Reply::sorry(t!("upkeep.no_the_update_was_cut_off", when = when))
+                .choice(t!("upkeep.finish_it"), fix);
         }
         if let Some(error) = &run.error {
-            return Reply::sorry(format!("No. The update {when} ended with an error."))
+            return Reply::sorry(t!("upkeep.no_the_update_ended_with_an", when = when))
                 .details(error.clone())
-                .choice("Finish it", fix);
+                .choice(t!("upkeep.finish_it"), fix);
         }
         if half_done {
-            return Reply::sorry(format!(
-                "Not all of it. The update {when} left something half done."
-            ))
-            .details(half.stdout.trim().to_string())
-            .choice("Finish it", fix);
+            return Reply::sorry(t!("upkeep.not_all_of_it_the_update", when = when))
+                .details(half.stdout.trim().to_string())
+                .choice(t!("upkeep.finish_it"), fix);
         }
         let got = match run.newer {
             1 => "1 package got its newest version".to_string(),
-            n => format!("{n} packages got their newest version"),
+            n => t!("upkeep.packages_got_their_newest_version", n = n),
         };
-        let mut text = format!("Yes. {got} {when}, and nothing is half done.");
+        let mut text = t!(
+            "upkeep.yes_and_nothing_is_half_done",
+            got = got,
+            when = when
+        );
         let waiting = self
             .look_up("apt list --upgradable 2>/dev/null")
             .stdout
@@ -433,11 +440,11 @@ impl Assistant {
                 1 => more.to_string(),
                 n => format!("{n} {more}"),
             };
-            text.push_str(&format!(" {more} ready since."));
+            text.push_str(&t!("upkeep.ready_since", more = more));
         }
         let mut reply = Reply::say(text);
         if waiting > 0 {
-            reply = reply.choice("Install them", "update everything");
+            reply = reply.choice(t!("upkeep.install_them"), "update everything");
         }
         self.after_updates(reply)
     }
@@ -452,18 +459,22 @@ impl Assistant {
         if let Some(run) = cleaned {
             let gone = match run.removed {
                 1 => "1 package that nothing needed is gone".to_string(),
-                n => format!("{n} packages that nothing needed are gone"),
+                n => t!("upkeep.packages_that_nothing_needed_are_gone", n = n),
             };
-            return Reply::say(format!("Yes. {gone}, since {}.", when_in_words(&run)));
+            return Reply::say(t!(
+                "upkeep.yes_since",
+                gone = gone,
+                run = when_in_words(&run)
+            ));
         }
         match self.left_over() {
             Ok(left) if left.names.is_empty() => {
-                Reply::say("There was nothing to clean up: every package here is still needed.")
+                Reply::say(t!("upkeep.there_was_nothing_to_clean_up"))
             }
             _ => {
                 let mut reply = self.clean_up(session, progress);
                 if reply.asks {
-                    reply.text.insert_str(0, "No, not yet. ");
+                    reply.text.insert_str(0, t!("upkeep.no_not_yet"));
                 }
                 reply
             }
@@ -475,7 +486,11 @@ impl Assistant {
 fn with_names(mut reply: Reply, names: &[String]) -> Reply {
     if reply.asks && !names.is_empty() {
         let command = reply.details.take().unwrap_or_default();
-        reply.details = Some(format!("{command}\n\nTo remove: {}", names.join(", ")));
+        reply.details = Some(t!(
+            "upkeep.to_remove",
+            command = command,
+            names = names.join(", ")
+        ));
     }
     reply
 }

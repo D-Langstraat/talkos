@@ -9,6 +9,7 @@
 //! Only for one command as it was typed. A script runs as it is written:
 //! guessing inside it could hit the wrong files.
 
+use crate::t;
 use std::path::{Path, PathBuf};
 
 use super::diagnose;
@@ -212,17 +213,19 @@ impl Assistant {
         match choice.as_slice() {
             // A slip in the name comes first.
             [] if self.diagnose(record).is_some_and(|d| d.fix.is_some()) => None,
-            [] if here == home => Some(Reply::sorry(format!(
-                "There's no {name} here, and I didn't find one anywhere else in your home folder."
+            [] if here == home => Some(Reply::sorry(t!(
+                "whereabouts.theres_no_here_and_i_didnt",
+                name = name
             ))),
-            [] => Some(Reply::sorry(format!(
-                "There's no {name} in {}, and I didn't find one anywhere in your home folder.",
-                paths::friendly(&here)
+            [] => Some(Reply::sorry(t!(
+                "whereabouts.theres_no_in_and_i_didnt",
+                name = name,
+                here = paths::friendly(&here)
             ))),
             [one] => {
                 let line = there(one);
                 let place = place_in_words(one, &home);
-                let mut plan = Plan::new("Run this command", vec![line.clone()]);
+                let mut plan = Plan::new(t!("whereabouts.run_this_command"), vec![line.clone()]);
                 plan.typed = true;
                 if looks {
                     plan.instead_of = Some(command.to_string());
@@ -230,17 +233,18 @@ impl Assistant {
                     if reply.ok && !line.trim_start().starts_with("cd ") {
                         let what = one.file_name().unwrap_or_default().to_string_lossy();
                         reply.text = match reply.details.as_deref().unwrap_or_default() {
-                            "" => format!("{what}, {place}, is empty."),
-                            _ => format!("Here's {what}, {place}."),
+                            "" => t!("whereabouts.is_empty", what = what, place = place),
+                            _ => t!("whereabouts.heres", what = what, place = place),
                         };
                     }
                     reply.ran = Some(line);
                     return Some(reply);
                 }
-                let found = format!(
-                    "There's no {name} {}, but I found one: {}.",
-                    where_they_are(&here, &home),
-                    paths::friendly(one)
+                let found = t!(
+                    "whereabouts.theres_no_but_i_found_one",
+                    name = name,
+                    home = where_they_are(&here, &home),
+                    one = paths::friendly(one)
                 );
                 if rating.is_destructive() {
                     let mut reply = self.propose(session, plan, &mut |_| {});
@@ -248,14 +252,18 @@ impl Assistant {
                     return Some(reply);
                 }
                 session.pending = Some(Pending::Plan(plan));
-                Some(Reply::ask(format!("{found} Is that the one?"), "yes").details(line))
+                Some(
+                    Reply::ask(t!("whereabouts.is_that_the_one", found = found), "yes")
+                        .details(line),
+                )
             }
             several => {
                 let more = several.len() > MOST;
-                let mut reply = Reply::ask_back(format!(
-                    "There's no {name} {}, but there {} elsewhere. Which one?",
-                    where_they_are(&here, &home),
-                    match more {
+                let mut reply = Reply::ask_back(t!(
+                    "whereabouts.theres_no_but_there_elsewhere_which",
+                    name = name,
+                    home = where_they_are(&here, &home),
+                    several = match more {
                         true => "are many".to_string(),
                         false => format!("are {}", several.len()),
                     }

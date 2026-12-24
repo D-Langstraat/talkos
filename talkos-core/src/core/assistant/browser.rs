@@ -11,6 +11,7 @@ use super::everyday::for_an_address;
 use super::reply::Reply;
 use crate::core::desktop::apps::App;
 use crate::core::text::is_typo_of;
+use crate::t;
 
 /// Names and the addresses that go with them.
 const SITES: &[(&str, &str)] = &[
@@ -464,9 +465,7 @@ impl Assistant {
                         let mut reply =
                             self.launch_target(&format!("a web search for {site}"), &address);
                         if reply.ok {
-                            reply.text = format!(
-                                "I don't know the address of {site}, so I searched the web for it."
-                            );
+                            reply.text = t!("browser.i_dont_know_the_address_of", site = site);
                         }
                         return reply;
                     }

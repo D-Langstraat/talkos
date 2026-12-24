@@ -4,6 +4,7 @@
 //! menu and asking are one thing and can't drift apart, and a test says every
 //! one of these sentences and looks whether the menu shows it.
 
+use crate::t;
 use serde::{Deserialize, Serialize};
 
 use super::commands::{keep_in_words, See};
@@ -72,7 +73,7 @@ fn row(label: &str, kind: Kind, choices: &[(&str, &str)], now: Option<usize>) ->
 }
 
 fn switch(label: &str, off: &str, on: &str, now: bool) -> Row {
-    let choices = [("Off", off), ("On", on)];
+    let choices = [(t!("menu.off"), off), (t!("menu.on"), on)];
     row(label, Kind::Switch, &choices, Some(usize::from(now)))
 }
 
@@ -92,7 +93,7 @@ fn commands_to_keep(keep: Keep) -> Row {
         });
     }
     Row {
-        label: "Commands to keep".to_string(),
+        label: t!("menu.commands_to_keep").to_string(),
         kind: Kind::Slide,
         now: amounts.iter().position(|one| *one == keep),
         choices: amounts
@@ -115,7 +116,7 @@ fn his_volume(now: u8) -> Row {
         steps.sort_unstable();
     }
     Row {
-        label: "Volume of his voice".to_string(),
+        label: t!("menu.volume_of_his_voice").to_string(),
         kind: Kind::Slide,
         now: steps.iter().position(|one| *one == now),
         choices: steps
@@ -181,18 +182,18 @@ impl Window {
 
     fn section(&self) -> Section {
         let sides: Vec<(&str, &str)> = SIDES.iter().map(|(_, name, say)| (*name, *say)).collect();
-        let mut rows = vec![pick("Place", &sides, self.side)];
+        let mut rows = vec![pick(t!("menu.place"), &sides, self.side)];
         // A loose one is as big as it was pulled.
         if self.side.is_some_and(|side| SIDES[side].0 != "free") {
-            rows.push(pick("Size", SIZES, self.size()));
+            rows.push(pick(t!("menu.size"), SIZES, self.size()));
         }
         rows.push(switch(
-            "In front of other windows",
+            t!("menu.in_front_of_other_windows"),
             "don't stay on top",
             "stay on top",
             self.above,
         ));
-        section("This window", rows)
+        section(t!("menu.this_window"), rows)
     }
 }
 
@@ -214,21 +215,24 @@ impl Assistant {
         };
         let terminal = vec![
             pick(
-                "Paco can see it",
+                t!("menu.paco_can_see_it"),
                 &[
-                    ("Always", "always watch my terminal"),
-                    ("Just this time", "see my terminal just this time"),
-                    ("Never", "never look at my terminal"),
+                    (t!("menu.always"), "always watch my terminal"),
+                    (t!("menu.just_this_time"), "see my terminal just this time"),
+                    (t!("menu.never"), "never look at my terminal"),
                 ],
                 sees,
             ),
             commands_to_keep(set.terminal.keep),
             pick(
-                "Typos in commands",
+                t!("menu.typos_in_commands"),
                 &[
-                    ("Ask first", "always ask before you fix a typo"),
-                    ("Ask before changes", "ask about a typo only before changes"),
-                    ("Just fix", "fix my typos without asking"),
+                    (t!("menu.ask_first"), "always ask before you fix a typo"),
+                    (
+                        t!("menu.ask_before_changes"),
+                        "ask about a typo only before changes",
+                    ),
+                    (t!("menu.just_fix"), "fix my typos without asking"),
                 ],
                 Some(match set.commands.typos {
                     Typos::Ask => 0,
@@ -239,19 +243,19 @@ impl Assistant {
         ];
         let free = vec![
             switch(
-                "Change files and settings",
+                t!("menu.change_files_and_settings"),
                 "ask before you change things",
                 "always approve changes",
                 set.commands.approved.changes,
             ),
             switch(
-                "Delete, with a way back",
+                t!("menu.delete_with_a_way_back"),
                 "ask before you delete",
                 "always approve deletes",
                 set.commands.approved.deletes,
             ),
             switch(
-                "What can't come back",
+                t!("menu.what_cant_come_back"),
                 "ask before what can't come back",
                 "always approve what can't come back",
                 set.commands.approved.for_good,
@@ -261,11 +265,11 @@ impl Assistant {
         // so they stand together and say it in the same words.
         let paco = vec![
             pick(
-                "He thinks",
+                t!("menu.he_thinks"),
                 &[
-                    ("On this computer", "local only"),
-                    ("Here first", "local first"),
-                    ("In the cloud", "use the cloud"),
+                    (t!("menu.on_this_computer"), "local only"),
+                    (t!("menu.here_first"), "local first"),
+                    (t!("menu.in_the_cloud"), "use the cloud"),
                 ],
                 Some(match self.status().mode {
                     AiMode::Local => 0,
@@ -274,22 +278,22 @@ impl Assistant {
                 }),
             ),
             pick(
-                "He speaks",
+                t!("menu.he_speaks"),
                 &[
-                    ("On this computer", "use the local voice"),
-                    ("In the cloud", "use the cloud voice"),
+                    (t!("menu.on_this_computer"), "use the local voice"),
+                    (t!("menu.in_the_cloud"), "use the cloud voice"),
                 ],
                 Some(usize::from(set.voice.cloud)),
             ),
             his_volume(set.voice.volume),
             switch(
-                "Paco speaks out loud",
+                t!("menu.paco_speaks_out_loud"),
                 "be quiet",
                 "speak out loud",
                 set.voice.speak,
             ),
             switch(
-                "Microphone",
+                t!("menu.microphone"),
                 "microphone off",
                 "microphone on",
                 set.voice.listen,
@@ -302,9 +306,9 @@ impl Assistant {
             _ => ("the folders you chose", "which folders do you read"),
         };
         let reading = vec![
-            row("Inside your files", Kind::Link, &[inside], None),
+            row(t!("menu.inside_your_files"), Kind::Link, &[inside], None),
             switch(
-                "The window in front, when you ask",
+                t!("menu.the_window_in_front_when_you"),
                 "don't look at my screen",
                 "look at my screen when I ask",
                 set.screen.look,
@@ -334,22 +338,25 @@ impl Assistant {
         let size = SIZES
             .iter()
             .position(|(s, _, _)| (s - look.size).abs() < 0.01);
-        let looks = vec![pick("Colors", &looks, at), pick("Size", &sizes, size)];
+        let looks = vec![
+            pick(t!("menu.colors"), &looks, at),
+            pick(t!("menu.size"), &sizes, size),
+        ];
         let mut talk = vec![
             pick(
-                "Newest",
+                t!("menu.newest"),
                 &[
-                    ("On top", "newest at the top"),
-                    ("At the bottom", "newest at the bottom"),
+                    (t!("menu.on_top"), "newest at the top"),
+                    (t!("menu.at_the_bottom"), "newest at the bottom"),
                 ],
                 Some(usize::from(set.window.newest_at_bottom)),
             ),
             pick(
-                "Show the commands behind it",
+                t!("menu.show_the_commands_behind_it"),
                 &[
-                    ("When I ask", "show the commands when i ask"),
-                    ("Always", "always show the commands"),
-                    ("Never", "never show the commands"),
+                    (t!("menu.when_i_ask"), "show the commands when i ask"),
+                    (t!("menu.always"), "always show the commands"),
+                    (t!("menu.never"), "never show the commands"),
                 ],
                 Some(match set.commands.show {
                     Showing::Asked => 0,
@@ -359,11 +366,11 @@ impl Assistant {
             ),
         ];
         talk.push(pick(
-            "Paco brings things up",
+            t!("menu.paco_brings_things_up"),
             &[
-                ("When I ask", "only bring things up when I ask"),
-                ("What matters", "only bring up what matters"),
-                ("Everything", "bring up everything you notice"),
+                (t!("menu.when_i_ask"), "only bring things up when I ask"),
+                (t!("menu.what_matters"), "only bring up what matters"),
+                (t!("menu.everything"), "bring up everything you notice"),
             ],
             Some(match set.paco.brings_up {
                 BringsUp::WhenAsked => 0,
@@ -373,21 +380,21 @@ impl Assistant {
         ));
         let kept = self.look_up("gsettings list-recursively org.talkos.desktop 2>/dev/null");
         let ubuntu = vec![row(
-            "Network, screen, users and the rest",
+            t!("menu.network_screen_users_and_the_rest"),
             Kind::Link,
-            &[("More settings", "open settings")],
+            &[(t!("menu.more_settings"), "open settings")],
             None,
         )];
         Menu {
             sections: vec![
-                section("Your terminal", terminal),
-                section("Look", looks),
-                section("Without asking first", free),
-                section("Paco", paco),
-                section("Reading", reading),
+                section(t!("menu.your_terminal"), terminal),
+                section(t!("menu.look"), looks),
+                section(t!("menu.without_asking_first"), free),
+                section(t!("menu.paco"), paco),
+                section(t!("menu.reading"), reading),
                 Window::read(&kept.stdout).section(),
-                section("The conversation", talk),
-                section("This computer", ubuntu),
+                section(t!("menu.the_conversation"), talk),
+                section(t!("menu.this_computer"), ubuntu),
             ],
         }
     }

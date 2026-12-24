@@ -4,6 +4,7 @@
 //! were just opened, found, made or moved are kept in mind, the newest last,
 //! for as long as TalkOS runs. Nothing of it is written down.
 
+use crate::t;
 use std::path::{Path, PathBuf};
 
 use super::engine::{Assistant, OnProgress, Pending, Session};
@@ -204,11 +205,7 @@ impl Assistant {
             // "Copy that" is about words as well.
             let about_files =
                 what != What::Either || to_a_folder || matches!(deed, Deed::Rename(None));
-            return about_files.then(|| {
-                Reply::sorry(
-                    "I'm not sure which file you mean. Open it or find it first, or say its name.",
-                )
-            });
+            return about_files.then(|| Reply::sorry(t!("at_hand.im_not_sure_which_file_you")));
         };
         let from = thing.to_string_lossy().into_owned();
         let shown = paths::friendly(&thing);
@@ -237,8 +234,9 @@ impl Assistant {
                     // Words, and no place at all.
                     None if what == What::Either => return None,
                     None => {
-                        return Some(Reply::missed(format!(
-                            "I can't find a folder called {name}."
+                        return Some(Reply::missed(t!(
+                            "at_hand.i_cant_find_a_folder_called",
+                            name = name
                         )));
                     }
                 }
@@ -254,15 +252,16 @@ impl Assistant {
             (Deed::Rename(Some(name)), _) => {
                 let name = name.trim_matches(['"', '\'']).to_string();
                 if name.contains('/') {
-                    return Some(Reply::sorry(
-                        "A name can't have a slash in it. What should I call it?",
-                    ));
+                    return Some(Reply::sorry(t!("at_hand.a_name_cant_have_a_slash")));
                 }
                 FileChange::Move { from, to: name }
             }
             (Deed::Rename(None), _) => {
                 session.pending = Some(Pending::Blank(format!("rename {shown} to ")));
-                return Some(Reply::ask_back(format!("What should {shown} be called?")));
+                return Some(Reply::ask_back(t!(
+                    "at_hand.what_should_be_called",
+                    shown = shown
+                )));
             }
             (Deed::Move(_), Some(folder)) => FileChange::Move {
                 from,
@@ -279,12 +278,13 @@ impl Assistant {
                 } else {
                     "copy"
                 };
-                session.pending = Some(Pending::Blank(format!(
-                    "{verb} that {} to ",
-                    kind_of(&thing)
+                session.pending = Some(Pending::Blank(t!(
+                    "at_hand.that_to",
+                    verb = verb,
+                    thing = kind_of(&thing)
                 )));
                 self.at_hand.note(&thing);
-                let mut reply = Reply::ask_back(format!("Where should {shown} go?"));
+                let mut reply = Reply::ask_back(t!("at_hand.where_should_go", shown = shown));
                 for name in ["Documents", "Desktop"] {
                     reply = reply.choice(name, name);
                 }
