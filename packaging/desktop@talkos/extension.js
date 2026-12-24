@@ -212,7 +212,10 @@ export default class TalkosDesktop extends Extension {
         // The dock is made anew when it moves, and the places come a bit later.
         const soon = () => this._clocksSoon();
         Main.layoutManager.connectObject('monitors-changed', soon, 'startup-complete', soon, this);
-        global.display.connectObject('workareas-changed', () => this._placeClock(), this);
+        global.display.connectObject('workareas-changed', () => {
+            this._placeClock();
+            this._placeStrip();
+        }, this);
         Main.sessionMode.connectObject('updated', soon, this);
         Main.layoutManager.uiGroup.connectObject('child-added', (_, child) => {
             if (child.get_name() === DOCK_NAME)
@@ -222,6 +225,7 @@ export default class TalkosDesktop extends Extension {
             this._dock = new Gio.Settings({schema_id: DOCK_SCHEMA});
             this._dock.connectObject('changed', soon, this);
         }
+        soon();
         apply();
     }
 
@@ -237,12 +241,14 @@ export default class TalkosDesktop extends Extension {
         this._placeClock();
     }
 
+    // The dock slides in and settles, so it is looked at a few times.
     _clocksSoon() {
-        if (this._soon)
-            return;
-        this._soon = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
-            this._soon = 0;
+        this._looks = 5;
+        this._soon ||= GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
             this._clocks();
+            if (--this._looks > 0)
+                return GLib.SOURCE_CONTINUE;
+            this._soon = 0;
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -377,7 +383,6 @@ export default class TalkosDesktop extends Extension {
         this._clock.set_position(
             area.x + (corner.endsWith('left') ? 0 : area.width - width),
             area.y + (corner.startsWith('top') ? 0 : area.height - height));
-        this._placeStrip();
     }
 
     // -- open windows -----------------------------------------------------
