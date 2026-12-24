@@ -307,6 +307,8 @@ pub struct Assistant {
     pub(super) at_hand: super::at_hand::AtHand,
     /// How requests were read for their meaning.
     pub(super) meanings: super::nearest::Meanings,
+    /// That Ubuntu runs without add-ons was said since the start.
+    told_about_add_ons: std::cell::Cell<bool>,
     /// What was just said in their own words, and what I took it for. Kept
     /// for good when the next thing they say doesn't object.
     pub(super) took_it_for: Option<(String, String)>,
@@ -373,6 +375,7 @@ impl Assistant {
             hunch: None,
             at_hand: super::at_hand::AtHand::default(),
             meanings: super::nearest::Meanings::default(),
+            told_about_add_ons: std::cell::Cell::new(false),
             took_it_for: None,
             offered: None,
             cut_off: None,
@@ -492,6 +495,13 @@ impl Assistant {
         }
         let name = self.learned.name();
         let hey = name.map_or(String::new(), |name| format!("Hey {name}. "));
+        // Once is enough: it may be how someone wants it.
+        if self.add_ons_are_off() && !self.told_about_add_ons.replace(true) {
+            return format!(
+                "{hey}Ubuntu switched all add-ons off after a crash, so the Windows key doesn't \
+                 open me. Say \"fix the windows key\" and it does again."
+            );
+        }
         let now = chrono::Local::now();
         if let Some(news) = self.learned.coming_up(now.date_naive()) {
             return format!("{hey}{news}");
@@ -625,6 +635,8 @@ impl Assistant {
             .is_some_and(|record| record.failed());
         let first = if failed {
             "what went wrong?"
+        } else if self.add_ons_are_off() {
+            "fix the windows key"
         } else if self.is_new_here() {
             "open files"
         } else {
@@ -1459,6 +1471,7 @@ impl Assistant {
             Intent::Weather(place) => self.weather(session, place),
             Intent::Play(wish) => self.playing(session, wish, progress),
             Intent::TakeOut(name) => self.take_out(&name),
+            Intent::Default(wish) => self.set_default(wish),
             Intent::NewChat => self.new_chat(),
             Intent::Help => abilities::skills(),
             Intent::SkillsIn(group) => abilities::in_group(&group),

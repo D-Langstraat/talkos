@@ -83,6 +83,7 @@ const ABILITIES: &[Ability] = &[
     can(LOOKS, "undo what I changed", "undo revert back mistake", "undo that"),
     can(LOOKS, "hide the clock, bring it back or move it", "clock time hide show off on away corner move", "hide the clock"),
     can(LOOKS, "show, hide or move each piece of the desktop: the dock, the top bar, the clock, the icons", "desktop bare empty clean usual dock taskbar bar clock icons hide show move pieces", "what can I change on the desktop?"),
+    can(LOOKS, "choose the program that opens something, and what starts when you log in", "default browser mail pdf player opens start startup login program", "change my default browser"),
     can(MACHINE, "say how this computer is doing", "computer doing health wrong slow memory battery busy", "how is my computer doing"),
     can(MACHINE, "say what fills the disk", "disk space full storage big", "what's taking up space?"),
     can(MACHINE, "free up room on the disk, with one yes for the whole list", "free space room disk full storage clean clear", "free up some disk space"),
@@ -346,6 +347,7 @@ mod tests {
                 I::Weather(_) => "tell the weather",
                 I::Play(_) => "play music",
                 I::TakeOut(_) => "take out a stick",
+                I::Default(_) => "choose the program that opens",
                 I::NewChat => "start a new chat",
                 I::WatchTerminal(_) => "explain errors",
                 // About the talking itself, or made of the others.

@@ -87,6 +87,7 @@ fn one(said: &Said) -> Option<Intent> {
         .or_else(|| chats(said))
         .or_else(|| windows(said))
         .or_else(|| power(said))
+        .or_else(|| super::defaults::understand(&said.text()).map(Intent::Default))
         .or_else(|| switches(said))
         .or_else(|| preference(said))
         .or_else(|| facts(said))

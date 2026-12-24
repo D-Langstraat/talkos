@@ -16,7 +16,13 @@ pub(super) enum Wish {
     Super(bool),
     /// Whether Super and Tab show all windows. Otherwise they switch apps.
     SuperTab(bool),
+    /// The key does nothing, or not what it should.
+    Broken,
 }
+
+/// After its desktop crashed once, Ubuntu starts without any add-on until
+/// someone says otherwise. Super is Ubuntu's again then.
+const ADD_ONS: &str = "org.gnome.shell disable-user-extensions";
 
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text
@@ -58,6 +64,26 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     // "What do the keys do?"
     if asks && (low.ends_with("keys do") || (has(&["keys", "shortcuts"]) && words.len() <= 5)) {
         return Some(Wish::Which);
+    }
+    let broken = has(&["fix", "broken", "dead", "stopped", "broke", "nothing"])
+        || [
+            "doesn't work",
+            "does not work",
+            "doesnt work",
+            "not working",
+            "isn't working",
+            "doesn't open",
+            "does not open",
+            "doesnt open",
+            "won't open",
+            "wont open",
+            "no longer opens",
+            "quit working",
+        ]
+        .iter()
+        .any(|p| low.contains(p));
+    if broken && (the_super || low.contains("super key") || key && ours) {
+        return Some(Wish::Broken);
     }
     let opens = has(&[
         "open", "opens", "start", "starts", "bring", "brings", "show", "shows", "get", "call",
@@ -121,6 +147,7 @@ impl Assistant {
                     ),
                 }
             }
+            Wish::Broken => self.mend_the_key(),
             Wish::Super(on) | Wish::SuperTab(on) => {
                 let key = match wish {
                     Wish::Super(_) => "super-key",
@@ -139,6 +166,46 @@ impl Assistant {
         }
     }
 
+    /// Whether Ubuntu runs without the add-ons that someone has switched on.
+    pub(super) fn add_ons_are_off(&self) -> bool {
+        self.parts.desktop.has_preferences()
+            && self
+                .look_up(&format!("gsettings get {ADD_ONS}"))
+                .stdout
+                .trim()
+                == "true"
+    }
+
+    fn mend_the_key(&mut self) -> Reply {
+        let key = spoken_key(&self.settings.desktop.hotkey);
+        if self.add_ons_are_off() {
+            let outcome = self.run_quietly(&format!("gsettings set {ADD_ONS} false"));
+            if !outcome.success() {
+                return Reply::sorry("I couldn't switch the add-ons back on.")
+                    .details(outcome.stderr);
+            }
+            let says =
+                "Ubuntu's desktop had crashed and switched all add-ons off, mine too. They're \
+                        back on, so a tap of the Windows key opens me again.";
+            return self.remember_change(
+                says,
+                "the add-ons of the desktop".into(),
+                Vec::new(),
+                vec![format!("gsettings set {ADD_ONS} true")],
+            );
+        }
+        if !self.key_is_ours("super-key") {
+            return Reply::say(format!(
+                "{key} opens me. The Windows key alone is Ubuntu's now."
+            ))
+            .choice("Let it open you too", "use the super key to open you");
+        }
+        Reply::say(format!(
+            "It should open me. If it doesn't, log out and in once, which starts my part of the \
+             desktop again. {key} opens me either way."
+        ))
+    }
+
     fn key_is_ours(&self, key: &str) -> bool {
         let now = self.look_up(&format!("gsettings get org.talkos.desktop {key}"));
         now.stdout.trim() == "true"
@@ -148,6 +215,10 @@ impl Assistant {
     pub(super) fn keys_in_words(&self) -> String {
         let key = spoken_key(&self.settings.desktop.hotkey);
         let opens = match self.key_is_ours("super-key") {
+            true if self.add_ons_are_off() => format!(
+                "{key} opens me. The Windows key alone would too, but Ubuntu switched all add-ons \
+                 off after a crash. Say \"fix the windows key\" and it's back."
+            ),
             true => {
                 format!("A tap of Super, the Windows key, opens me, and so does {key}.")
             }
@@ -166,6 +237,20 @@ impl Assistant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dead_key_is_noticed() {
+        for text in [
+            "the windows key doesn't open you anymore",
+            "fix the windows key",
+            "my super key is dead",
+            "the key to open you is not working",
+        ] {
+            assert_eq!(understand(text), Some(Wish::Broken), "{text}");
+        }
+        assert_eq!(understand("my car key is broken"), None);
+        assert_eq!(understand("fix the page about keys"), None);
+    }
 
     #[test]
     fn the_key_is_asked_for_in_many_ways() {

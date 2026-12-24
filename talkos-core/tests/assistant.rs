@@ -922,6 +922,40 @@ fn what_the_computer_says_about_itself_needs_no_model() {
 }
 
 #[test]
+fn defaults_starts_and_the_mic_change_with_a_way_back() {
+    let mut s = setup(&[]);
+    let ran = |s: &Setup| s.runner.pretended.lock().unwrap().join("\n");
+    let reply = s.say("make firefox my default browser");
+    assert!(reply.text.contains("open in Firefox"), "{reply:?}");
+    assert!(
+        ran(&s).contains("xdg-mime default 'firefox.desktop'")
+            || ran(&s).contains("xdg-mime default firefox"),
+        "{}",
+        ran(&s)
+    );
+    let reply = s.say("start spotify when i log in");
+    assert!(
+        reply.text.contains("already starts") || reply.text.contains("Spotify starts"),
+        "{reply:?}"
+    );
+    let reply = s.say("mute my microphone");
+    assert!(reply.text.contains("muted"), "{reply:?}");
+    assert!(
+        ran(&s).contains("set-mute @DEFAULT_AUDIO_SOURCE@ 1"),
+        "{}",
+        ran(&s)
+    );
+    s.say("undo that");
+    assert!(
+        ran(&s).contains("set-mute @DEFAULT_AUDIO_SOURCE@ 0"),
+        "{}",
+        ran(&s)
+    );
+    let reply = s.say("make netscape my default browser");
+    assert!(!reply.ok && reply.text.contains("netscape"), "{reply:?}");
+}
+
+#[test]
 fn chats_are_named_after_what_they_were_about() {
     let mut s = setup(&[
         "A lawn needs sun.",

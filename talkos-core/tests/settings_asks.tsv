@@ -50,14 +50,9 @@ put the clock back in the middle	org.talkos.desktop move-clock	true	false
 put the time back where it was	org.talkos.desktop move-clock	true	false
 hide the time in the top bar	org.talkos.desktop move-clock	false	true
 make the taskbar transparent	nothing
-change my default browser	page	applications
-make firefox my default browser	page	applications
-start spotify when i log in	page	applications
-stop slack from starting by itself	page	applications
 make my keyboard repeat faster	page	universal-access
 turn off the camera	page	privacy camera
 make my mic louder	page	sound
-mute my microphone	page	sound
 give me 6 workspaces	page	multitasking
 set the resolution to 1920x1080	page	display
 rotate the screen	page	display

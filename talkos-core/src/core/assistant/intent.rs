@@ -28,6 +28,8 @@ pub enum Intent {
     System(SystemAction),
     /// A stick or a drive, by its name, before it is pulled out.
     TakeOut(String),
+    /// What opens a kind of file, starts by itself, or hears.
+    Default(super::defaults::Wish),
     /// Music, a film or a show by its name.
     Play(super::playing::Wish),
     /// A setting, changed by asking: "make the text bigger".
