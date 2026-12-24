@@ -4603,6 +4603,95 @@ fn a_few_words_after_an_act_are_about_it_for_others_too() {
     assert!(right >= 20, "{right} of {}", right + wrong.len());
 }
 
+/// Short asks in a row about one thing. Each has to do or say what stands
+/// under the same number.
+fn chains(lines: &str) -> (usize, Vec<String>) {
+    let (mut right, mut wrong) = (0, Vec::new());
+    for line in lines.lines() {
+        let (asks, wanted) = line.split_once('\t').expect(line);
+        let mut s = lived_in(&[]);
+        s.write("Documents/budget.ods", "x");
+        std::fs::create_dir_all(s.home.join("Music/The Tin Cups/Low Tide")).unwrap();
+        s.write("Music/The Tin Cups/Low Tide/01 - Lanterns.mp3", "x");
+        s.setting(
+            "org.gnome.settings-daemon.plugins.color night-light-enabled",
+            "false",
+        );
+        s.setting("org.gnome.desktop.notifications show-banners", "true");
+        s.setting(
+            "org.gnome.shell.extensions.dash-to-dock manualhide",
+            "false",
+        );
+        std::fs::create_dir_all(s.home.join(".apps")).unwrap();
+        for (id, name) in [
+            ("firefox", "Firefox"),
+            ("spotify", "Spotify"),
+            ("player", "Player"),
+        ] {
+            let entry = format!("[Desktop Entry]\nName={name}\nExec={id} %U\n");
+            s.write(&format!(".apps/{id}.desktop"), &entry);
+        }
+        s.write(
+            ".apps.tsv",
+            "Firefox=WebBrowser\nSpotify=Audio\nPlayer=AudioVideo\n",
+        );
+        s.write(".player", "player");
+        s.write(".codecs", "installed");
+        s.restart();
+        s.assistant.patience = Duration::from_millis(20);
+        *s.runner.windows.lock().unwrap() =
+            "([(uint64 7, 'Firefox', 'News', ''), (uint64 8, 'Spotify', 'Spotify', '')],)".into();
+        let mut told = Vec::new();
+        let mut good = true;
+        for (ask, wanted) in asks.split(" | ").zip(wanted.split(" | ")) {
+            let ran = s.pretended().len();
+            let reply = s.say(ask);
+            let after: Vec<String> = s.pretended()[ran..].to_vec();
+            let looks = |c: &String| {
+                ["gsettings get", "test ", "gdbus intro"]
+                    .iter()
+                    .any(|l| c.starts_with(l))
+            };
+            let after: Vec<String> = after.into_iter().filter(|c| !looks(c)).collect();
+            let after = after.join("\n");
+            let all = format!("{} {after}", reply.text)
+                .replace(['\'', '\\'], "")
+                .to_lowercase();
+            let fits = wanted == "*"
+                || wanted
+                    .split('&')
+                    .all(|part| all.contains(&part.to_lowercase()));
+            good &= fits;
+            let mark = if fits { "  " } else { "* " };
+            told.push(format!("{mark}{ask}: {} [{after}]", reply.text));
+        }
+        match good {
+            true => right += 1,
+            false if told[0].starts_with('*') => wrong.push(format!("FIRST {}", told[0])),
+            false => wrong.push(told.join("\n")),
+        }
+    }
+    (right, wrong)
+}
+
+#[test]
+fn it_is_what_we_were_talking_about() {
+    let (_, wrong) = chains(include_str!("people/chains.tsv"));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// Only the number, so that nobody writes code for these.
+#[test]
+fn it_is_what_others_were_talking_about_too() {
+    let (right, wrong) = chains(include_str!("people/chains_unseen.tsv"));
+    // Where the first ask goes wrong, it isn't about "it".
+    for first in wrong.iter().filter(|w| w.starts_with("FIRST")) {
+        println!("{first}");
+    }
+    println!("{right} of {}", right + wrong.len());
+    assert!(right >= 16, "{right} of {}", right + wrong.len());
+}
+
 /// A sentence, then what has to be in the command that ran: the program first,
 /// and LEFT, RIGHT or FULL for where the window went.
 fn opened_in_parts(lines: &str) -> (usize, Vec<String>) {

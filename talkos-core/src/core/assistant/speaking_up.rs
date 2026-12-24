@@ -308,7 +308,15 @@ pub(super) fn how_much(text: &str) -> Option<BringsUp> {
         " bring something up",
         " bring everything up",
     ]);
-    if !speaks || low.split_whitespace().count() > 14 {
+    // "Bring up the page about frogs" is about a page.
+    let shows = has(&[
+        " bring up the ",
+        " bring up a ",
+        " bring up my ",
+        " page",
+        " site",
+    ]);
+    if !speaks || shows || low.split_whitespace().count() > 14 {
         return None;
     }
     if has(&[

@@ -318,6 +318,9 @@ impl Intent {
                 _ => return None,
             },
             Intent::Power(PowerAction::Lock) => "lock the screen".into(),
+            Intent::Voice(VoiceWish::Loud(Level::Up)) => "talk louder".into(),
+            Intent::Voice(VoiceWish::Loud(Level::Down)) => "talk softer".into(),
+            Intent::Voice(VoiceWish::Loud(Level::Set(to))) => format!("set your voice to {to}%"),
             Intent::Change(ask) => preferences::in_words(ask)?,
             _ => return None,
         })

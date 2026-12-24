@@ -18,6 +18,8 @@ pub(super) struct AtHand {
     places: Vec<PathBuf>,
     /// Something was added since the last request.
     new: bool,
+    /// How many times something came up.
+    pub(super) came_up: usize,
 }
 
 impl AtHand {
@@ -28,6 +30,13 @@ impl AtHand {
             self.places.remove(0);
         }
         self.new = true;
+        self.came_up += 1;
+    }
+
+    /// The name of what came up last.
+    pub(super) fn name(&self) -> Option<String> {
+        let name = self.places.last()?.file_name()?;
+        Some(name.to_string_lossy().into_owned())
     }
 
     /// Whether something came up since this was last asked.
@@ -88,10 +97,12 @@ fn understand(text: &str) -> Option<(Deed, What)> {
         (&"rename", rest) => ("rename", rest),
         (&"call", rest) | (&"name", rest) => ("rename", rest),
         (&"delete", rest) | (&"trash", rest) => ("trash", rest),
-        (&"throw", [what @ .., "away"]) => ("trash", what),
+        (&"throw" | &"toss" | &"chuck", [what @ .., "away"]) => ("trash", what),
+        (&"throw" | &"toss" | &"chuck", rest) => ("move", rest),
         _ => return None,
     };
-    let from = words.len() - rest.len() - if low[0] == "throw" { 1 } else { 0 };
+    let away = low.last() == Some(&"away") && deed == "trash";
+    let from = words.len() - rest.len() - usize::from(away);
     const FILES: &[&str] = &[
         "file", "document", "photo", "picture", "song", "video", "paper", "movie", "sheet", "one",
     ];
@@ -102,9 +113,21 @@ fn understand(text: &str) -> Option<(Deed, What)> {
         ["this" | "that" | "it", ..] => (What::Either, 1),
         _ => return None,
     };
-    let after = &rest[used..];
-    let said = |skip: usize| words[from + used + skip..].join(" ");
+    let mut after = &rest[used..];
+    // "Call it Holiday instead" isn't a name of two words.
+    while let [name @ .., "instead" | "please" | "now" | "then"] = after {
+        if name.is_empty() {
+            break;
+        }
+        after = name;
+    }
+    let said = |skip: usize| words[from + used + skip..from + used + after.len()].join(" ");
+    const TRASH: &[&str] = &["trash", "bin", "garbage", "rubbish"];
+    let to_the_trash = after.last().is_some_and(|w| TRASH.contains(w))
+        && after.len() <= 4
+        && ["to", "in", "into"].contains(&after[0]);
     let deed = match (deed, after) {
+        ("move", _) if to_the_trash => Deed::Trash,
         ("trash", []) if what != What::Either || rest[0] != "it" => Deed::Trash,
         ("rename", []) => Deed::Rename(None),
         ("rename", ["to" | "as" | "into", _, ..]) => Deed::Rename(Some(said(1))),

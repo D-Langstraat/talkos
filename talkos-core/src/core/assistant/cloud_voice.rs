@@ -13,10 +13,11 @@ use super::gate::Refused;
 use super::intent::Intent;
 use super::reply::{Progress, Reply};
 use crate::core::ai_router::{LlmChatMessage, LlmError, LlmRequest};
-use crate::core::desktop::apps;
+use crate::core::desktop::{apps, Level};
 use crate::core::keys::{self, Secret};
 use crate::core::paths;
 use crate::core::settings::{AiMode, CloudSettings, Settings, CARE};
+use crate::core::tts::loudness::STEP;
 use crate::core::tts::openai_backend::{CloudVoice, Trouble, DEFAULT_VOICE, VOICES};
 
 /// Where someone makes a key.
@@ -34,6 +35,9 @@ pub enum VoiceWish {
     Everything(bool),
     /// One of the voices by name.
     Named(String),
+    /// How loud he talks, apart from the computer's own volume.
+    Loud(Level),
+    HowLoud,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -54,6 +58,125 @@ pub enum KeyFor {
     Later,
 }
 
+/// "Louder", and nothing else. Right after he spoke it is about his voice.
+pub(super) fn only_louder(text: &str) -> Option<Level> {
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let around = &[
+        "a", "bit", "little", "much", "please", "ok", "okay", "it's", "that's", "that", "was",
+        "it", "is", "still", "too", "way", "make", "even", "again", "paco", "hey",
+    ];
+    let up = &["louder"];
+    let down = &["quieter", "softer"];
+    let level = &["loud", "quiet", "soft"];
+    let fits = words.iter().all(|w| {
+        [&around[..], up, down, level]
+            .iter()
+            .any(|list| list.contains(w))
+    });
+    if !fits || words.len() > 6 {
+        return None;
+    }
+    if has(up) || has(&["too"]) && has(&["quiet", "soft"]) {
+        return Some(Level::Up);
+    }
+    (has(down) || has(&["too"]) && has(&["loud"])).then_some(Level::Down)
+}
+
+/// "Talk louder", "speak a bit softer", "voice at 70", "I can't hear you".
+/// It has to be about his voice: the computer's volume is something else.
+fn loudness_wish(words: &[&str]) -> Option<VoiceWish> {
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let next = |first: &[&str], second: &[&str]| {
+        words
+            .windows(2)
+            .any(|two| first.contains(&two[0]) && second.contains(&two[1]))
+    };
+    let not_his = &[
+        "microphone",
+        "mic",
+        "about",
+        "out",
+        "music",
+        "song",
+        "system",
+        "cloud",
+        "call",
+        "she",
+        "he",
+        "they",
+    ];
+    if words.len() > 12 || has(not_his) {
+        return None;
+    }
+    let voice = has(&["voice"]) || (has(&["paco", "paco's"]) && has(&["volume"]));
+    let talks = has(&["talk", "speak", "talking", "speaking", "whisper", "shout"]);
+    let you = has(&["you", "you're", "your", "youre", "ur"]);
+    let hears = has(&["hear", "understand"])
+        && next(&["hear", "understand"], &["you", "your"])
+        && has(&[
+            "can't", "cant", "cannot", "barely", "hardly", "not", "don't",
+        ]);
+    let low_words = &[
+        "softer", "quieter", "softly", "quietly", "lower", "down", "less", "whisper",
+    ];
+    let up_words = &["louder", "loudly", "up", "raise", "higher", "more", "shout"];
+    let loud = has(&["loud"]);
+    let soft = has(&["quiet", "soft", "low"]);
+    if !(voice
+        || talks
+        || hears
+        || (you && (loud || soft || has(&["louder", "quieter", "softer"]))))
+    {
+        return None;
+    }
+    let of_volume = loud || has(&["volume", "level"]);
+    if matches!(words.first(), Some(&("how" | "what" | "what's" | "whats"))) {
+        return ((voice || you) && of_volume && !has(&["set", "change", "turn", "make"]))
+            .then_some(VoiceWish::HowLoud);
+    }
+    let number = words
+        .iter()
+        .find_map(|w| w.trim_end_matches('%').parse::<u8>().ok())
+        .filter(|n| *n <= 100);
+    let set = |to| Some(VoiceWish::Loud(to));
+    if let Some(number) = number {
+        return (voice || talks).then_some(VoiceWish::Loud(Level::Set(number)));
+    }
+    let level_words = voice || talks || you;
+    if voice && has(&["max", "maximum", "full", "loudest"]) {
+        return set(Level::Set(100));
+    }
+    if voice && has(&["normal", "usual", "default"]) && of_volume {
+        return set(Level::Set(crate::core::tts::loudness::USUAL));
+    }
+    let opposite = has(&["not", "don't", "dont", "less"]);
+    // "You're too quiet" is a wish for more, "too loud" for less.
+    if (loud || soft) && has(&["too", "so", "very", "really", "bit"]) && level_words {
+        return set(if loud { Level::Down } else { Level::Up });
+    }
+    if hears {
+        return set(Level::Up);
+    }
+    if loud && !opposite {
+        return set(Level::Up);
+    }
+    if soft && (voice || talks) && !opposite {
+        return set(Level::Down);
+    }
+    // "Speak up" is for the voice, "up" alone could be anything.
+    let up = has(up_words) || (loud && opposite && !talks);
+    match (up, has(low_words)) {
+        (true, false) => set(Level::Up),
+        (false, true) => set(Level::Down),
+        _ => None,
+    }
+}
+
 /// "I want to change to cloud for voice", in whatever words.
 pub fn voice_wish(text: &str) -> Option<VoiceWish> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
@@ -61,6 +184,9 @@ pub fn voice_wish(text: &str) -> Option<VoiceWish> {
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
         .filter(|w| !w.is_empty())
         .collect();
+    if let Some(wish) = loudness_wish(&words) {
+        return Some(wish);
+    }
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
     let voice = &[
         "voice", "voices", "speech", "talking", "speaking", "tts", "speak", "talk",
@@ -283,6 +409,16 @@ impl Assistant {
                      computer. The rest goes to OpenAI."
                 },
             ),
+            VoiceWish::Loud(to) => self.how_loud_he_talks(to),
+            VoiceWish::HowLoud => {
+                let at = self.settings.voice.volume;
+                Reply::say(format!(
+                    "My voice is at {at}%. 70% is about as loud as music, and the computer's own \
+                     volume goes on top."
+                ))
+                .choice("Louder", "talk louder")
+                .choice("Softer", "talk softer")
+            }
             VoiceWish::Named(name) => {
                 let reply = self.set_voice(|v| v.cloud_voice.clone_from(&name), "");
                 if !reply.ok {
@@ -295,6 +431,34 @@ impl Assistant {
                 Reply::say(format!("This is {name}.")).for_anyone()
             }
         }
+    }
+
+    /// His own volume. While he talks the change is heard at once.
+    fn how_loud_he_talks(&mut self, to: Level) -> Reply {
+        let was = self.settings.voice.volume;
+        let now = match to {
+            Level::Up => was.saturating_add(STEP).min(100),
+            Level::Down => was.saturating_sub(STEP),
+            Level::Set(percent) => percent.min(100),
+        };
+        if was == now && to == Level::Up {
+            return Reply::say(
+                "That's as loud as my voice goes. The computer's own volume can still go up.",
+            )
+            .choice("Turn the computer up", "turn the volume up");
+        }
+        let said = match (to, now) {
+            (_, 0) => "My voice is at 0% now, so you won't hear it.".to_string(),
+            (Level::Up, _) => format!("Louder. My voice is at {now}% now."),
+            (Level::Down, _) => format!("Softer. My voice is at {now}% now."),
+            (Level::Set(_), _) => format!("My voice is at {now}% now."),
+        };
+        self.speaker.set_volume(now);
+        let reply = self.set_voice(|v| v.volume = now, &said).for_anyone();
+        if self.settings.voice.speak {
+            return reply;
+        }
+        reply.choice("Speak out loud", "speak out loud")
     }
 
     pub(super) fn about_key(&mut self, session: &mut Session, wish: KeyWish) -> Reply {
@@ -637,6 +801,47 @@ pub fn usual_voice() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn his_volume_is_his_own() {
+        use Level::{Down, Set, Up};
+        for (text, wanted) in [
+            ("talk louder", Some(Up)),
+            ("can you speak up please", Some(Up)),
+            ("i can't hear you", Some(Up)),
+            ("you're too quiet", Some(Up)),
+            ("raise your voice a bit", Some(Up)),
+            ("turn your voice up", Some(Up)),
+            ("make paco's voice louder", Some(Up)),
+            ("speak softer", Some(Down)),
+            ("don't talk so loud", Some(Down)),
+            ("you are too loud", Some(Down)),
+            ("lower your voice", Some(Down)),
+            ("voice volume down", Some(Down)),
+            ("voice at 70", Some(Set(70))),
+            ("set your voice to 40%", Some(Set(40))),
+            ("voice to max", Some(Set(100))),
+            // About something else.
+            ("louder", None),
+            ("turn it up", None),
+            ("turn the volume up", None),
+            ("make the music louder", None),
+            ("be quiet", None),
+            ("talk to me about loud frogs", None),
+            ("turn up the microphone", None),
+            ("speak out loud", None),
+        ] {
+            let got = match voice_wish(text) {
+                Some(VoiceWish::Loud(level)) => Some(level),
+                _ => None,
+            };
+            assert_eq!(got, wanted, "{text}");
+        }
+        assert_eq!(
+            voice_wish("how loud is your voice"),
+            Some(VoiceWish::HowLoud)
+        );
+    }
 
     #[test]
     fn the_cloud_voice_can_be_asked_for_in_many_ways() {

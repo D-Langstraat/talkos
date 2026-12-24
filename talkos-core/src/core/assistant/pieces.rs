@@ -785,6 +785,57 @@ impl Assistant {
         }
     }
 
+    /// "The other side", from where a piece is now.
+    pub(super) fn other_side_of(&self, piece: &str) -> Option<String> {
+        let now = pieces::now(&|c| self.look_up(c));
+        match piece {
+            "the dock" => match now.dock? {
+                (_, Side::Left) => Some("put the dock on the right".to_string()),
+                (_, Side::Right) => Some("put the dock on the left".to_string()),
+                (_, Side::Bottom) => Some("move the dock".to_string()),
+            },
+            "the clock" => {
+                let (row, side) = now.corner.split_once(' ').filter(|_| now.clock)?;
+                let other = if side == "left" { "right" } else { "left" };
+                Some(format!("move the clock to the {row} {other}"))
+            }
+            _ => None,
+        }
+    }
+
+    /// How a piece is, now that the last change to it was taken back.
+    pub(super) fn piece_again(&self, about: &str, asked: &str) -> Option<String> {
+        if !ALL_ABOUT[..4].contains(&about) {
+            return None;
+        }
+        let now = pieces::now(&|c| self.look_up(c));
+        // Gone and here again is news in itself. Only moved is a place.
+        let was_hidden = matches!(
+            understand(asked),
+            Some(Wish::Change(
+                Change::Clock(false) | Change::Dock(false) | Change::TopBar(false)
+            ))
+        );
+        Some(match about {
+            "the dock" => match now.dock {
+                Some((false, _)) => "The dock is hidden again.".to_string(),
+                Some((true, _)) if was_hidden => "The dock is back.".to_string(),
+                Some((true, side)) => format!("The dock is {} again.", at(side)),
+                None => return None,
+            },
+            "the top bar" if now.top_bar => "The top bar is back.".to_string(),
+            "the top bar" => "The top bar is hidden again.".to_string(),
+            "the clock in the corner" => match (now.clock, now.clock_moved) {
+                (_, _) if was_hidden => "The clock is back.".to_string(),
+                (true, _) => format!("The clock is in the {} corner again.", now.corner),
+                (false, true) => "The clock is gone again.".to_string(),
+                (false, false) => "The clock is back in the middle of the top bar.".to_string(),
+            },
+            _ if now.icons == Some(true) => "The icons are on the desktop again.".to_string(),
+            _ => "The icons on the desktop are hidden again.".to_string(),
+        })
+    }
+
     /// Whether a clock is to be seen anywhere.
     pub(super) fn clock_is_there(&self) -> bool {
         let now = pieces::now(&|c| self.look_up(c));

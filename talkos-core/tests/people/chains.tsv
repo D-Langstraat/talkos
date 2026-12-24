@@ -1,0 +1,36 @@
+remove the clock | bring it back | move it to the right	clock is gone | clock is back | clock&right
+move the clock to the bottom left | make it go away | actually put it back | now the top right	bottom-left | clock is gone | clock | top-right
+put the dock on the left | hide it | show it again	LEFT | dock | dock
+open firefox | make it full screen | close it	firefox | maximize | close
+turn on dark mode | turn it off again	prefer-dark | dark
+make a folder called Recipes | rename it to Cooking | move it to the trash	Recipes | Cooking | trash
+set the brightness to 40 | higher | turn it down	40 | stepup | stepdown
+turn off wifi | turn it back on	wifi off | wifi on
+play low tide | pause it | louder | keep going	low tide | playerctl | volume | playerctl play
+hide the dock | what's the time | bring it back	dock | : | dock
+turn on night light | move it to the right	night-light | night light
+talk louder | a bit more | lower it	80% | 90% | 80%
+get rid of the dock | give it back | stick it on the right | other side	dock | dock | right | left
+make a folder named Bills | throw it in the bin	Bills | trash
+open spotify | half the screen on the right | full size now | shut it	spotify | right | maximize | close
+night light on please | kill it | back on	night light | night light | night light
+turn the brightness down | bit more | that's too much	stepdown | stepdown | stepup
+set the volume to 50 | drop it to 20 | mute it | unmute	50 | 20 | mute | mute
+where is my budget file | rename it to money	documents | money
+hide the clock | what day is it | show it again | put it top left	clock is gone | 20 | clock | top-left
+play low tide | skip | stop | go on	low tide | next | pause | playerctl play
+open firefox | hide the dock | show it | make firefox full screen	firefox | dock | dock | maximize
+turn on dark mode | hide the top bar | bring it back | turn dark mode off	dark | top bar | top bar | light
+hide the icons on my desktop | wait show them again	icons | icons
+make the text bigger | too big, smaller | back to normal	text | text | text
+hide the top bar | actually show it again | put it at the bottom	top bar | top bar | top bar
+put the clock bottom left | the other side please | take it off the screen	bottom-left | bottom-right | clock is gone
+move the dock to the left | now to the bottom | hide that thing	left | bottom | dock
+open spotify | minimize that | show it again	spotify | minimize | show
+do not disturb on | ok turn that off now	banners | banners
+make a folder called Taxes 2026 | name it Paperwork instead | get rid of it	taxes 2026 | paperwork | trash
+turn off bluetooth | hmm turn it on again	power off | power on
+set brightness to 70 | a little darker | ok back up a bit	70 | step | step
+talk softer | a bit more | louder now | set it to 50	60% | 50% | 60% | 50%
+turn the sound off | ok sound back on | put it at 40	mute | mute | 40
+play low tide | pause | unpause | previous song	low tide | pause | playerctl play | previous

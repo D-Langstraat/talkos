@@ -108,6 +108,26 @@ fn commands_to_keep(keep: Keep) -> Row {
     }
 }
 
+fn his_volume(now: u8) -> Row {
+    let mut steps: Vec<u8> = (0..=20).map(|step| step * 5).collect();
+    if !steps.contains(&now) {
+        steps.push(now);
+        steps.sort_unstable();
+    }
+    Row {
+        label: "Volume of his voice".to_string(),
+        kind: Kind::Slide,
+        now: steps.iter().position(|one| *one == now),
+        choices: steps
+            .into_iter()
+            .map(|percent| Choice {
+                label: format!("{percent}%"),
+                say: format!("set your voice to {percent}%"),
+            })
+            .collect(),
+    }
+}
+
 /// Where the window is, from what the desktop part keeps.
 struct Window {
     side: Option<usize>,
@@ -237,7 +257,31 @@ impl Assistant {
                 set.commands.approved.for_good,
             ),
         ];
-        let voice = vec![
+        // Where he thinks and where he speaks are two things that look alike,
+        // so they stand together and say it in the same words.
+        let paco = vec![
+            pick(
+                "He thinks",
+                &[
+                    ("On this computer", "local only"),
+                    ("Here first", "local first"),
+                    ("In the cloud", "use the cloud"),
+                ],
+                Some(match self.status().mode {
+                    AiMode::Local => 0,
+                    AiMode::Auto => 1,
+                    AiMode::Cloud => 2,
+                }),
+            ),
+            pick(
+                "He speaks",
+                &[
+                    ("On this computer", "use the local voice"),
+                    ("In the cloud", "use the cloud voice"),
+                ],
+                Some(usize::from(set.voice.cloud)),
+            ),
+            his_volume(set.voice.volume),
             switch(
                 "Paco speaks out loud",
                 "be quiet",
@@ -249,14 +293,6 @@ impl Assistant {
                 "microphone off",
                 "microphone on",
                 set.voice.listen,
-            ),
-            pick(
-                "Voice from",
-                &[
-                    ("This computer", "use the local voice"),
-                    ("Cloud", "use the cloud voice"),
-                ],
-                Some(usize::from(set.voice.cloud)),
             ),
         ];
         let folders = &set.files.indexed_folders;
@@ -274,19 +310,6 @@ impl Assistant {
                 set.screen.look,
             ),
         ];
-        let thinking = vec![pick(
-            "AI runs",
-            &[
-                ("Only here", "local only"),
-                ("Here first", "local first"),
-                ("Cloud", "use the cloud"),
-            ],
-            Some(match self.status().mode {
-                AiMode::Local => 0,
-                AiMode::Auto => 1,
-                AiMode::Cloud => 2,
-            }),
-        )];
         let look = Theme::load();
         let looks: Vec<(String, String)> = theme::names()
             .iter()
@@ -360,9 +383,8 @@ impl Assistant {
                 section("Your terminal", terminal),
                 section("Look", looks),
                 section("Without asking first", free),
-                section("Voice", voice),
+                section("Paco", paco),
                 section("Reading", reading),
-                section("Thinking", thinking),
                 Window::read(&kept.stdout).section(),
                 section("The conversation", talk),
                 section("This computer", ubuntu),

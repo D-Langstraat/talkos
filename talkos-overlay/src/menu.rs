@@ -23,8 +23,8 @@ pub struct Open {
     pub at: Option<(usize, usize)>,
     /// What came back when it wasn't just done.
     pub says: Option<String>,
-    /// The slider while it is held.
-    pub held: Option<usize>,
+    /// The slider while it is held: which row, and where.
+    pub held: Option<(usize, usize)>,
 }
 
 impl Open {
@@ -82,8 +82,8 @@ impl Open {
 
     /// What the slider was let go at.
     pub fn slid(&self) -> Option<String> {
-        let held = self.held?;
-        let row = self.rows().find(|row| row.kind == Kind::Slide)?;
+        let (row, held) = self.held?;
+        let row = self.row(row)?;
         (row.now != Some(held)).then(|| row.choices.get(held).map(|c| c.say.clone()))?
     }
 
@@ -203,17 +203,22 @@ impl Open {
         for (i, setting) in section.rows.iter().enumerate() {
             let number = first + i;
             let at = self.at.filter(|(row, _)| *row == number).map(|(_, c)| c);
-            all = all.push(self.setting(setting, at));
+            all = all.push(self.setting(setting, number, at));
         }
         all.into()
     }
 
-    fn setting<'a>(&'a self, setting: &'a Setting, at: Option<usize>) -> Element<'a, Message> {
+    fn setting<'a>(
+        &'a self,
+        setting: &'a Setting,
+        number: usize,
+        at: Option<usize>,
+    ) -> Element<'a, Message> {
         let label = text(look::word(&setting.label)).size(14).width(Fill);
         let control: Element<'a, Message> = match setting.kind {
             Kind::Switch => switch(setting, at.is_some()),
             Kind::Pick => pick(setting, at),
-            Kind::Slide => self.slide(setting, at),
+            Kind::Slide => self.slide(setting, number, at),
             Kind::Link => link(setting, at.is_some()),
         };
         row![label, control]
@@ -223,32 +228,41 @@ impl Open {
             .into()
     }
 
-    fn slide<'a>(&self, setting: &'a Setting, at: Option<usize>) -> Element<'a, Message> {
+    fn slide<'a>(
+        &self,
+        setting: &'a Setting,
+        number: usize,
+        at: Option<usize>,
+    ) -> Element<'a, Message> {
         let last = u32::try_from(setting.choices.len() - 1).unwrap_or(0);
-        let shown = self.held.or(at).or(setting.now).unwrap_or(0);
+        let held = self.held.filter(|(row, _)| *row == number);
+        let shown = held.map(|(_, to)| to).or(at).or(setting.now).unwrap_or(0);
         let value = u32::try_from(shown).unwrap_or(0);
         let label = setting.choices.get(shown).map_or("", |c| &c.label);
         let lit = at.is_some();
         row![
-            slider(0..=last, value, |to| Message::Slide(to as usize))
-                .on_release(Message::SlideDone)
-                .width(150)
-                .style(|_, _| slider::Style {
-                    rail: slider::Rail {
-                        backgrounds: (
-                            Background::Color(look::accent()),
-                            Background::Color(look::line())
-                        ),
-                        width: 4.0,
-                        border: border::rounded(2),
-                    },
-                    handle: slider::Handle {
-                        shape: slider::HandleShape::Circle { radius: 7.0 },
-                        background: Background::Color(look::ink()),
-                        border_width: 0.0,
-                        border_color: look::line(),
-                    },
-                }),
+            slider(0..=last, value, move |to| Message::Slide(
+                number,
+                to as usize
+            ))
+            .on_release(Message::SlideDone)
+            .width(150)
+            .style(|_, _| slider::Style {
+                rail: slider::Rail {
+                    backgrounds: (
+                        Background::Color(look::accent()),
+                        Background::Color(look::line())
+                    ),
+                    width: 4.0,
+                    border: border::rounded(2),
+                },
+                handle: slider::Handle {
+                    shape: slider::HandleShape::Circle { radius: 7.0 },
+                    background: Background::Color(look::ink()),
+                    border_width: 0.0,
+                    border_color: look::line(),
+                },
+            }),
             container(text(label).size(13))
                 .width(72)
                 .padding(Padding::from([4, 0]))

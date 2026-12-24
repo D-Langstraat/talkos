@@ -14,7 +14,7 @@
 use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::{Message, WebSocket};
 
+use super::loudness::{Leveler, Volume};
 use super::{TtsBackend, TtsError};
 use crate::core::assistant::gate::{Gate, Permit};
 
@@ -321,21 +322,26 @@ fn to_read(text: &str) -> Value {
 /// Plays sound as it is given to it.
 pub struct Speakers {
     child: Child,
+    leveler: Leveler,
+    volume: Arc<Volume>,
 }
 
 impl Speakers {
-    pub fn open() -> Option<Self> {
+    /// Speakers for `rate` samples a second, at the volume of Paco's voice.
+    pub fn open(rate: u32, volume: Arc<Volume>) -> Option<Self> {
+        let speed = rate.to_string();
+        let raw_rate = format!("--rate={rate}");
         let programs: [(&str, &[&str], bool); 3] = [
             ("pw-play", &["-"], true),
             (
                 "paplay",
-                &["--raw", "--rate=24000", "--format=s16le", "--channels=1"],
+                &["--raw", &raw_rate, "--format=s16le", "--channels=1"],
                 false,
             ),
             (
                 "aplay",
                 &[
-                    "-q", "-t", "raw", "-f", "S16_LE", "-r", "24000", "-c", "1", "-",
+                    "-q", "-t", "raw", "-f", "S16_LE", "-r", &speed, "-c", "1", "-",
                 ],
                 false,
             ),
@@ -349,13 +355,22 @@ impl Speakers {
                 .spawn()
                 .ok()?;
             if *header {
-                child.stdin.as_mut()?.write_all(&wav_header()).ok()?;
+                child.stdin.as_mut()?.write_all(&wav_header(rate)).ok()?;
             }
-            Some(Self { child })
+            Some(Self {
+                child,
+                leveler: Leveler::new(rate),
+                volume: Arc::clone(&volume),
+            })
         })
     }
 
     pub fn play(&mut self, sound: &[u8]) -> bool {
+        let sound = self.leveler.take(sound, self.volume.get());
+        self.write(&sound)
+    }
+
+    fn write(&mut self, sound: &[u8]) -> bool {
         self.child
             .stdin
             .as_mut()
@@ -364,6 +379,8 @@ impl Speakers {
 
     /// Wait until the last word has been heard, or `go_on` says no.
     pub fn finish(mut self, go_on: impl Fn() -> bool) {
+        let end = self.leveler.end(self.volume.get());
+        self.write(&end);
         drop(self.child.stdin.take());
         while matches!(self.child.try_wait(), Ok(None)) {
             if !go_on() {
@@ -382,7 +399,7 @@ impl Drop for Speakers {
 }
 
 /// The start of a sound file whose length isn't known yet.
-fn wav_header() -> Vec<u8> {
+fn wav_header(rate: u32) -> Vec<u8> {
     const LONG: u32 = 0x7fff_f000;
     let mut header = Vec::with_capacity(44);
     header.extend(b"RIFF");
@@ -391,8 +408,8 @@ fn wav_header() -> Vec<u8> {
     header.extend(16u32.to_le_bytes());
     header.extend(1u16.to_le_bytes());
     header.extend(1u16.to_le_bytes());
-    header.extend(RATE.to_le_bytes());
-    header.extend((RATE * 2).to_le_bytes());
+    header.extend(rate.to_le_bytes());
+    header.extend((rate * 2).to_le_bytes());
     header.extend(2u16.to_le_bytes());
     header.extend(16u16.to_le_bytes());
     header.extend(b"data");
@@ -438,8 +455,8 @@ impl TtsBackend for OpenAiTtsBackend {
         }
         let failed = |what: String| TtsError::SynthesisFailed(what);
         let (text, permit) = Gate::default().aloud(HOST, MODEL, text).map_err(failed)?;
-        let mut speakers =
-            Speakers::open().ok_or_else(|| failed("no program that plays sound".to_string()))?;
+        let mut speakers = Speakers::open(RATE, Arc::default())
+            .ok_or_else(|| failed("no program that plays sound".to_string()))?;
         self.voice
             .read_aloud(&permit, &text, &mut |sound| speakers.play(sound))
             .map_err(|trouble| failed(trouble.to_string()))?;

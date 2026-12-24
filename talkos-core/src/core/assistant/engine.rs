@@ -26,7 +26,7 @@ use super::brain::{Brain, NoAnswer, Question, Source, StillDown, Task, Trouble};
 use super::browser;
 use super::chats;
 use super::claims;
-use super::cloud_voice::{self, KeyFor};
+use super::cloud_voice::{self, KeyFor, VoiceWish};
 use super::commands::{self, See};
 use super::copying;
 use super::diagnose::{self, Diagnosis};
@@ -70,6 +70,7 @@ use super::setups::{self, Item, Setups, Thing, Wish};
 use super::slips;
 use super::speaking_up::{self, Topic};
 use super::speech::{self, Speaker};
+use super::subject::Subject;
 use super::teach;
 use super::temper;
 use super::told;
@@ -357,6 +358,9 @@ pub struct Assistant {
     pub(super) acted: Option<Acted>,
     /// What "it" stood for in the request that is being answered.
     pub(super) stood_for: Option<String>,
+    /// What we are talking about, and what we were before that.
+    pub(super) subject: Option<Subject>,
+    pub(super) subject_before: Option<Subject>,
     /// A request is being tried by what its words stand for.
     pub(super) sensing: bool,
     /// What it may have meant, not sure enough to do it.
@@ -443,6 +447,8 @@ impl Assistant {
             before: None,
             acted: None,
             stood_for: None,
+            subject: None,
+            subject_before: None,
             sensing: false,
             hunch: None,
             at_hand: super::at_hand::AtHand::default(),
@@ -814,6 +820,7 @@ impl Assistant {
             && meant::correction(text).is_none()
             && !matches!(session.pending, Some(Pending::Meant(_)));
         let changes = self.open_changes();
+        let came_up = self.at_hand.came_up;
         self.stood_for = None;
         self.hunch = None;
         self.cut_off = None;
@@ -834,13 +841,18 @@ impl Assistant {
             reply.source = self.brain.answered.take().unwrap_or_default();
         }
         let whole = self.stood_for.take().unwrap_or_else(|| text.to_string());
+        let about = whole.clone();
         let now = self.open_changes();
         if now < changes {
             if let Some(acted) = &mut self.acted {
                 acted.undone = true;
             }
         } else if now > changes
-            || reply.ok && !reply.asks && (reply.step_aside || !self.ran.borrow().is_empty())
+            || reply.ok
+                && !reply.asks
+                && (reply.step_aside
+                    || !self.ran.borrow().is_empty()
+                    || !self.settings.changed_since(&self.noted).is_empty())
         {
             self.acted = Some(Acted {
                 text: whole.clone(),
@@ -871,6 +883,8 @@ impl Assistant {
         session.choices = reply.choices.clone();
         self.note_own_changes();
         self.note_what_is_shown(&reply);
+        let shown = (self.at_hand.came_up > came_up).then(|| self.at_hand.name());
+        self.now_about(&about, &reply, shown.flatten());
 
         self.speak(&mut reply);
         let private = reply.details.is_some() || !reply.evidence.is_empty();
@@ -1282,6 +1296,17 @@ impl Assistant {
         }
         if let Some(reply) = self.about_what_was_done(session, text, progress) {
             return reply;
+        }
+        if self.settings.voice.speak && self.speaker.was_just_heard() {
+            if let Some(to) = cloud_voice::only_louder(text) {
+                return self.act(session, Intent::Voice(VoiceWish::Loud(to)), progress);
+            }
+        }
+        // Undo goes back through everything, one step at a time.
+        if !is_plain_undo(text) {
+            if let Some(reply) = self.about_the_subject(session, text, progress) {
+                return reply;
+            }
         }
         if let Some(reply) = self.about_their_ways(text) {
             return reply;
@@ -3724,6 +3749,7 @@ impl Assistant {
         let mut all = self.parts.undo.all();
         let (mut done, mut left, mut beside) = (Vec::new(), Vec::new(), Vec::new());
         let mut any_step = false;
+        let mut asked = String::new();
         for change in all
             .iter_mut()
             .rev()
@@ -3739,6 +3765,7 @@ impl Assistant {
                     change.undone = true;
                     any_step |= !change.undo.is_empty();
                     if others.len() < change.set.len() || !change.undo.is_empty() {
+                        asked.clone_from(&change.asked);
                         done.push(change.about.clone());
                     }
                     left.extend(others);
@@ -3764,7 +3791,7 @@ impl Assistant {
         let one_step = any_step && done.len() == 1;
         let mut says = match done.len() {
             0 => "I left it as it is.".to_string(),
-            1 if one_step => format!("Undone: {}.", done[0]),
+            1 if one_step => self.back_again(&done[0], &asked),
             1..=3 if !any_step => format!("The {} is back how it was.", done.join(" and the ")),
             n => format!("I put {n} things back how they were."),
         };
@@ -3787,6 +3814,59 @@ impl Assistant {
             );
         }
         Reply::say(says)
+    }
+
+    /// What someone sees now that a change was taken back, and not what the
+    /// change was called.
+    fn back_again(&self, about: &str, asked: &str) -> String {
+        if let Some(says) = self.piece_again(about, asked) {
+            return says;
+        }
+        let start = |thing: &str| {
+            let mut letters = thing.chars();
+            letters.next().map_or(String::new(), |first| {
+                first.to_uppercase().collect::<String>() + letters.as_str()
+            })
+        };
+        let after = |verb: &str| about.strip_prefix(verb);
+        // Names of files keep their own spelling.
+        if let Some(thing) = after("made ") {
+            return format!("{thing} is gone again.");
+        }
+        if let Some((thing, _)) = after("moved ").and_then(|rest| rest.split_once(" to ")) {
+            return format!("{thing} is back where it was.");
+        }
+        if let Some((thing, _)) = after("renamed ").and_then(|rest| rest.split_once(" to ")) {
+            return format!("It's called {thing} again.");
+        }
+        if let Some((thing, _)) = after("copied ").and_then(|rest| rest.split_once(" to ")) {
+            return format!("The copy of {thing} is gone again.");
+        }
+        if let Some(thing) = after("changed ") {
+            return format!("{thing} is how it was.");
+        }
+        if let Some((thing, _)) = after("put ").and_then(|rest| rest.split_once(" back from")) {
+            return format!("{thing} is in the trash again.");
+        }
+        if about == "where i am" || about == "where I am" {
+            return "I'm back where I was.".to_string();
+        }
+        if about.starts_with("the ") || about.starts_with("what ") {
+            let many = about.starts_with("the ")
+                && ["windows", "add-ons", "words"]
+                    .iter()
+                    .any(|w| about.contains(w));
+            let are = if many {
+                "are how they were"
+            } else {
+                "is how it was"
+            };
+            return format!("{} {are}.", start(about));
+        }
+        if about.contains(['"', ' ']) {
+            return format!("Undone: {about}.");
+        }
+        format!("The {about} is how it was.")
     }
 
     fn what_i_changed(&self) -> Reply {

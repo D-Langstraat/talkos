@@ -113,6 +113,7 @@ pub trait TtsBackend: Send + Sync {
 // ----------------------------------------------------------------------------
 
 pub mod espeak_backend;
+pub mod loudness;
 pub mod openai_backend;
 pub mod piper_backend;
 pub mod router;

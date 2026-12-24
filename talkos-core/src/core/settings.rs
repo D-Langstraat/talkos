@@ -196,7 +196,7 @@ pub struct FileSettings {
 
 /// Paco talking and TalkOS listening are two switches, both off at first.
 /// Nothing depends on either.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoiceSettings {
     /// Say answers out loud as well.
@@ -213,6 +213,22 @@ pub struct VoiceSettings {
     pub cloud_voice: String,
     /// A Piper voice file, for a better sound than Ubuntu's own.
     pub piper_voice: String,
+    /// How loud he talks, 0 to 100, apart from the computer's own volume.
+    pub volume: u8,
+}
+
+impl Default for VoiceSettings {
+    fn default() -> Self {
+        Self {
+            speak: false,
+            listen: false,
+            cloud: false,
+            cloud_says_everything: false,
+            cloud_voice: String::new(),
+            piper_voice: String::new(),
+            volume: crate::core::tts::loudness::USUAL,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -600,6 +616,7 @@ mod tests {
             "local.timeout_secs",
             "voice.speak",
             "voice.cloud_voice",
+            "voice.volume",
             "voice.piper_voice",
             "desktop.hotkey",
             "commands.ask",

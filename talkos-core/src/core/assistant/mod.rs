@@ -71,6 +71,7 @@ mod slips;
 pub mod speaking_up;
 mod speech;
 mod sticks;
+mod subject;
 pub mod teach;
 pub mod temper;
 mod told;

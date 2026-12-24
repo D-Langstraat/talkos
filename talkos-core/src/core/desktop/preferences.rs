@@ -1063,6 +1063,12 @@ pub fn in_words(ask: &Ask) -> Option<String> {
     setting.said.iter().filter_map(way).find(understood)
 }
 
+/// What a setting is called in the middle of a sentence.
+pub fn called(ask: &Ask) -> Option<String> {
+    let setting = SETTINGS.iter().find(|s| s.name == ask.setting)?;
+    setting.said.first().map(|said| format!("the {said}"))
+}
+
 /// The names a model may use.
 pub fn names() -> String {
     let names: Vec<&str> = SETTINGS.iter().map(|s| s.name).collect();

@@ -166,7 +166,7 @@ enum Message {
     /// One that leads out of the menu, to an answer.
     FromMenu(String),
     /// The slider is held here.
-    Slide(usize),
+    Slide(usize, usize),
     SlideDone,
     Nothing,
     /// The next minute began.
@@ -802,9 +802,9 @@ impl App {
                 self.settings = None;
                 Task::batch([operation::focus(INPUT), self.say(say)])
             }
-            Message::Slide(to) => {
+            Message::Slide(row, to) => {
                 if let Some(open) = &mut self.settings {
-                    open.held = Some(to);
+                    open.held = Some((row, to));
                 }
                 Task::none()
             }
@@ -961,6 +961,26 @@ impl App {
         })
     }
 
+    /// What goes to the cloud, for a mouse on the orange time. `None` when
+    /// everything stays here.
+    fn in_the_cloud(&self) -> Option<&'static str> {
+        let thinks = match self.status.mode {
+            AiMode::Local => None,
+            AiMode::Auto => Some(false),
+            AiMode::Cloud => Some(true),
+        };
+        Some(match (thinks, self.status.cloud_voice) {
+            (None, false) => return None,
+            (None, true) => "He speaks from the cloud. He thinks on this computer.",
+            (Some(true), true) => "He thinks and speaks in the cloud.",
+            (Some(true), false) => "He thinks in the cloud.",
+            (Some(false), true) => {
+                "He speaks from the cloud, and thinks there when he's stuck here."
+            }
+            (Some(false), false) => "He thinks here first, and in the cloud when he's stuck.",
+        })
+    }
+
     /// The time, which is also the button for everything that can be set. Its
     /// color says where questions may go.
     fn time(&self) -> Element<'_, Message> {
@@ -970,13 +990,14 @@ impl App {
             "%-I:%M %p"
         };
         let time = said_at::now().format(clock).to_string();
-        let color = match (self.status.private, self.status.mode) {
+        let away = self.in_the_cloud();
+        let color = match (self.status.private, &away) {
             (true, _) => look::private(),
-            (false, AiMode::Local) => look::ink(),
-            (false, AiMode::Cloud | AiMode::Auto) => look::cloud(),
+            (false, None) => look::ink(),
+            (false, Some(_)) => look::cloud(),
         };
         let (open, here) = (self.settings.is_some(), self.on_the_time);
-        button(text(time).size(14))
+        let time = button(text(time).size(14))
             .padding(Padding::from([2, 14]))
             .on_press(Message::Settings)
             .style(move |_, status| {
@@ -991,8 +1012,22 @@ impl App {
                     }),
                     ..button::Style::default()
                 }
-            })
-            .into()
+            });
+        match away.filter(|_| !self.status.private && !open) {
+            Some(says) => iced::widget::tooltip(
+                time,
+                container(text(says).size(12).color(look::ink()))
+                    .padding(Padding::from([4, 10]))
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(look::inset())),
+                        border: border::rounded(8).width(1).color(look::line()),
+                        ..container::Style::default()
+                    }),
+                iced::widget::tooltip::Position::Bottom,
+            )
+            .into(),
+            None => time.into(),
+        }
     }
 
     fn height(&self) -> f32 {

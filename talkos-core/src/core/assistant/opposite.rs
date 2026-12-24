@@ -8,6 +8,7 @@
 use std::time::Duration;
 
 use super::again::{self, Acted};
+use super::cloud_voice::VoiceWish;
 use super::engine::{Assistant, OnProgress, Session};
 use super::intent::{Intent, Zoom};
 use super::reply::Reply;
@@ -187,20 +188,52 @@ fn only_turns(text: &str) -> Option<String> {
 
 /// "A bit less", "the one before": about the same thing as the last request.
 fn same_subject(done: &Intent, said: &str) -> Option<Intent> {
-    let said = ["a bit ", "a little ", "a lot ", "even ", "much "]
-        .iter()
-        .find_map(|start| said.strip_prefix(start))
-        .unwrap_or(said);
+    let said = [
+        "a bit ",
+        "bit ",
+        "a little ",
+        "little ",
+        "a lot ",
+        "even ",
+        "much ",
+    ]
+    .iter()
+    .find_map(|start| said.strip_prefix(start))
+    .unwrap_or(said);
+    if let Intent::Voice(VoiceWish::Loud(last)) = done {
+        let level = match said {
+            "more" | "further" if *last == Level::Down => Level::Down,
+            "more" | "higher" | "louder" | "less soft" => Level::Up,
+            "less" | "lower" | "softer" | "quieter" => Level::Down,
+            "too much" | "s too much" | "too far" if *last == Level::Down => Level::Up,
+            "too much" | "s too much" | "too far" => Level::Down,
+            _ => return None,
+        };
+        return Some(Intent::Voice(VoiceWish::Loud(level)));
+    }
     let Intent::System(action) = done else {
         let music = matches!(done, Intent::Play(_));
         return music.then(|| track(said)).flatten();
     };
+    // "More" after "turn it down" is further down.
+    let last = match action {
+        SystemAction::Volume(level) | SystemAction::Brightness(level) => Some(*level),
+        _ => None,
+    };
     let level = match said {
+        "more" | "further" if last == Some(Level::Down) => Some(Level::Down),
         "more" | "higher" => Some(Level::Up),
         "less" | "lower" | "less again" => Some(Level::Down),
         _ => None,
     };
-    let too_far = ["too much", "too far", "thats too much"].contains(&said);
+    let too_far = [
+        "too much",
+        "too far",
+        "thats too much",
+        "s too much",
+        "s too far",
+    ]
+    .contains(&said);
     match action {
         SystemAction::Volume(_) if level.is_some() => level.map(SystemAction::Volume),
         SystemAction::Brightness(_) if level.is_some() => level.map(SystemAction::Brightness),
@@ -279,6 +312,14 @@ impl Assistant {
             // Closing what was opened could cost work, so that takes "close it".
             let quietly = matches!(done, Intent::Open(_) | Intent::Play(_));
             let stops = low.starts_with("stop") && !matches!(done, Intent::Open(_));
+            // After "skip", stop is for the music and not for the skipping.
+            let skipped = [SystemAction::NextTrack, SystemAction::PreviousTrack]
+                .map(system)
+                .contains(&done);
+            if skipped && stops {
+                self.stood_for = Some("pause the music".to_string());
+                return Some(self.act(session, system(SystemAction::Playing(false)), progress));
+            }
             let already = done == system(SystemAction::Playing(false));
             if !last || quietly && !stops || already && low.starts_with("stop") {
                 return None;

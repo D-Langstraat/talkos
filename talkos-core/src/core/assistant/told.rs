@@ -268,7 +268,8 @@ fn without_the_ask(text: &str) -> (String, bool) {
             .unwrap_or("")
             .to_string();
         let mine = [
-            "i", "you", "we", "don't", "can't", "cannot", "do", "didn't", "they", "never",
+            "i", "you", "we", "don't", "can't", "cannot", "do", "didn't", "they", "never", "to",
+            "me", "i'll", "i'd", "always", "hardly",
         ];
         let polite = [
             "can you",
@@ -277,6 +278,10 @@ fn without_the_ask(text: &str) -> (String, bool) {
             "will you",
             "should",
             "want you to",
+            "need you to",
+            "like you to",
+            "ask you to",
+            "sure to",
         ]
         .iter()
         .any(|p| lead.ends_with(p));
@@ -975,6 +980,8 @@ mod tests {
             assert_eq!(told.notes, notes, "{text}");
         }
         for text in [
+            "take a snapshot so i don't have to remember it",
+            "a record of it without me having to try to remember it",
             "do you remember slow harvey?",
             "i can't remember the name",
             "remember to buy milk",
