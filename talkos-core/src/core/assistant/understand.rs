@@ -1959,15 +1959,18 @@ const BUILT_IN: &[&str] = &[
 /// path or a sign that only Bash uses, and every program has to be there.
 pub(super) fn is_a_line_of_bash(text: &str) -> bool {
     let line = text.trim();
-    let signs = [
-        "&&", "||", " | ", "$(", " > ", " >> ", "2>", "; do ", "; then ",
-    ];
+    let signs = ["&&", "||", " | ", "$(", " > ", " >> ", "2>"];
     let is_option = |w: &str| {
         w.len() > 1
             && w.starts_with('-')
             && w[1..].starts_with(|c: char| c == '-' || c.is_ascii_alphanumeric())
     };
-    let signed = signs.iter().any(|s| line.contains(s));
+    // "Sort them; then open them" is a sentence, unless it began with an "if".
+    let has_branch = ["if ", "for ", "while ", "until "]
+        .iter()
+        .any(|word| line.starts_with(word));
+    let signed = signs.iter().any(|s| line.contains(s))
+        || has_branch && ["; do ", "; then "].iter().any(|s| line.contains(s));
     let has_option = line.split_whitespace().skip(1).any(is_option);
     let written = signed || has_option;
     // A sentence starts with a capital letter and ends like one.
