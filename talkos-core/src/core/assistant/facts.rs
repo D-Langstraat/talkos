@@ -231,6 +231,44 @@ pub fn read(text: &str) -> Option<Statement> {
     })
 }
 
+/// The same for something they asked me to keep, where a name may have more
+/// words: "Slow Harvey is from Cedar Falls".
+pub fn read_kept(text: &str) -> Option<Statement> {
+    read(text).or_else(|| {
+        let text = text.trim().trim_end_matches(['.', '!']);
+        let lower = text.to_ascii_lowercase();
+        let (at, verb) = [" is ", " are "]
+            .iter()
+            .filter_map(|verb| lower.find(verb).map(|at| (at, *verb)))
+            .min()?;
+        let (who, rest) = (&text[..at], text[at + verb.len()..].trim());
+        let first = who.split(' ').next()?;
+        let named = who.starts_with(char::is_uppercase) && who.split(' ').count() <= 6;
+        if !named || ["My", "Our", "I", "It", "This", "That"].contains(&first) {
+            return None;
+        }
+        let low_rest = rest.to_ascii_lowercase();
+        let (whose, kind, value) = match who.split_once("'s ") {
+            Some((whose, kind)) => (whose, kind.to_string(), rest),
+            None if low_rest.starts_with("from ") => (who, "from".to_string(), &rest[5..]),
+            None if ["a ", "an "].iter().any(|a| low_rest.starts_with(a)) => {
+                (who, "what it is".to_string(), rest)
+            }
+            None => return None,
+        };
+        Some(Statement {
+            fact: Fact {
+                whose: whose.to_lowercase(),
+                kind: kind.to_lowercase(),
+                value: value.to_string(),
+            },
+            tense: Tense::Now,
+            // Nobody comes from somewhere else than before.
+            correction: true,
+        })
+    })
+}
+
 /// Wishes, guesses, jokes and stories.
 fn not_meant(lower: &str) -> bool {
     const SIGNS: &[&str] = &[

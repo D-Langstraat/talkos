@@ -724,6 +724,27 @@ impl MemoryCache {
         Ok(messages)
     }
 
+    /// What the person said with this word in it, oldest first, and when.
+    pub fn said_with(&self, word: &str) -> Result<Vec<(i64, String)>, MemoryError> {
+        let conn = self.open_conn()?;
+        let read = || -> rusqlite::Result<Vec<(i64, String)>> {
+            conn.prepare(
+                "SELECT timestamp, message FROM conversation_messages
+                 WHERE role = 'user' AND instr(lower(message), lower(?1)) > 0
+                 ORDER BY id DESC LIMIT 200",
+            )?
+            .query_map([word], |row| {
+                let when: String = row.get(0)?;
+                let when = chrono::DateTime::parse_from_rfc3339(&when);
+                Ok((when.map_or(0, |at| at.timestamp_millis()), row.get(1)?))
+            })?
+            .collect()
+        };
+        let mut said = read().map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        said.reverse();
+        Ok(said)
+    }
+
     /// Remove a wording from every stored message and title. The messages stay,
     /// so the rest of each conversation still reads in order.
     pub fn erase_text(&self, text: &str) -> Result<(), MemoryError> {

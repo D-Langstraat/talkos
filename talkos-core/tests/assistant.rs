@@ -4471,6 +4471,94 @@ fn a_name_from_the_wrong_folder_is_found() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Told in one chat and asked in another, with and without "remember".
+#[test]
+fn what_was_told_is_known_in_a_new_chat() {
+    let mut s = setup(&[]);
+    s.say("i'm sam");
+    let reply = s.say(
+        "thats not correct pleaes remember slow harvey is band the rain barrel is the album name, \
+         they are from cedar falls",
+    );
+    assert!(
+        reply.text.contains("Slow Harvey is a band") && reply.text.contains("from Cedar Falls"),
+        "{reply:?}"
+    );
+    s.say("new chat");
+    s.restart();
+    assert_eq!(
+        s.say("where is slow harvey from?").text,
+        "Slow Harvey is from Cedar Falls."
+    );
+    let reply = s.say("who is slow harvey");
+    assert!(
+        reply.text.contains("a band") && reply.text.contains("The Rain Barrel"),
+        "{reply:?}"
+    );
+    // A later word takes the place of the first.
+    s.say("no, remember slow harvey is from des moines");
+    let reply = s.say("where is slow harvey from");
+    assert_eq!(reply.text, "Slow Harvey is from Des Moines.");
+}
+
+/// Only the number, so that nobody writes code for these.
+#[test]
+fn what_others_told_is_known_in_a_new_chat_too() {
+    let (mut right, mut wrong) = (0, Vec::new());
+    for line in include_str!("people/told_unseen.tsv").lines() {
+        let [told, asked, wanted] = line.split('\t').collect::<Vec<_>>()[..] else {
+            panic!("{line}");
+        };
+        let mut s = setup(&[]);
+        s.say("i'm sam");
+        let first = s.say(told).text;
+        s.say("new chat");
+        s.restart();
+        let reply = s.say(asked);
+        match reply.text.to_lowercase().contains(wanted) {
+            true => right += 1,
+            false => wrong.push(format!("{told}: {first}\n   {asked}: {}", reply.text)),
+        }
+    }
+    println!("{right} of {}", right + wrong.len());
+    if std::env::var_os("SHOW").is_some() {
+        println!("{}", wrong.join("\n"));
+    }
+    assert!(right >= 12, "{right} of {}", right + wrong.len());
+}
+
+/// A model that says something else each time doesn't know the name.
+#[test]
+fn a_name_nobody_can_place_gets_no_story() {
+    let mut s = setup(&[
+        "Orrin Fask was a preacher who died in 1834 in Athens, Georgia.",
+        "Orrin Fask, born 1947 in Missouri, was a banker.",
+        "Orrin Fask, 2001, a railroad in Texas.",
+    ]);
+    let reply = s.say("who is orrin fask?");
+    assert!(
+        reply.text.starts_with("I don't know Orrin Fask"),
+        "{reply:?}"
+    );
+    assert_eq!(reply.choices[0].say, "search the web for Orrin Fask");
+    drop(s);
+    let mut s = setup(&[
+        "Marie Curie, Polish-French physicist, born 1867 in Warsaw.",
+        "Physicist born 1867 in Warsaw: Marie Curie.",
+        "She was a physicist who found radium.",
+    ]);
+    let reply = s.say("who was marie curie?");
+    assert!(reply.text.contains("radium"), "{reply:?}");
+}
+
+/// A model can't promise to remember what nobody wrote down.
+#[test]
+fn okay_is_only_said_when_it_was_kept() {
+    let mut s = setup(&["Okay. I'll remember that from now on."]);
+    let reply = s.say("that's not right, it was the other way");
+    assert!(!reply.text.starts_with("Okay"), "{reply:?}");
+}
+
 /// What was just done, a few words after it, and what those have to do.
 fn said_after(lines: &str) -> (usize, Vec<String>) {
     let (mut right, mut wrong) = (0, Vec::new());

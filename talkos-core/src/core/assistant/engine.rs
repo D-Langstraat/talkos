@@ -72,6 +72,7 @@ use super::speaking_up::{self, Topic};
 use super::speech::{self, Speaker};
 use super::teach;
 use super::temper;
+use super::told;
 use super::understand::{all_of_a_kind, exactly, is_a_line_of_bash, understand, EVERY_FOLDER};
 use super::voice;
 use super::whereis;
@@ -1335,6 +1336,9 @@ impl Assistant {
         {
             return self.relabel(wish);
         }
+        if let Some(told) = told::read(text, self.spoken_of().as_deref()) {
+            return self.be_told(session, told);
+        }
         if let Some(parts) = open_parts::read(text, &(self.parts.apps)()) {
             if let Some(reply) = self.open_in_parts(&parts) {
                 return reply;
@@ -1553,6 +1557,14 @@ impl Assistant {
         }
         if let Some(reply) = self.as_other_words(session, text, progress) {
             return reply;
+        }
+        if let Some(reply) = self.told_before(text) {
+            return reply;
+        }
+        if !is_about_the_computer(text) {
+            if let Some(reply) = self.known_from_media(text) {
+                return reply;
+            }
         }
         if let Some(answer) = self.canon_answer(text) {
             self.data_subject = my_data::is_about(text);
@@ -4916,7 +4928,7 @@ impl Assistant {
             .collect()
     }
 
-    fn learn(&mut self, session: &mut Session, lesson: Lesson) -> Reply {
+    pub(super) fn learn(&mut self, session: &mut Session, lesson: Lesson) -> Reply {
         let care = lesson.care();
         if !matches!(care, Care::Never) {
             let ask = self.ask_to_write(session, || Later::Learn(lesson.clone()));
@@ -5836,6 +5848,9 @@ impl Assistant {
 
     fn chat(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
         progress(Progress::Doing("Thinking".into()));
+        if let Some(reply) = self.does_not_know(text) {
+            return reply;
+        }
         // What never changes comes first, because the model reads that once.
         // What is only for this question goes in front of the question.
         let system = self.how_to_talk();
@@ -5929,6 +5944,13 @@ impl Assistant {
                 }
                 other => progress(other),
             });
+        if reply.ok && told::wants_it_kept(text) && told::claims_to_keep(&reply.text) {
+            self.log("WARN", "a promise to remember without a save, not said");
+            return Reply::ask_back(
+                "I haven't written that down, because I'm not sure what to keep. Can you say it as \
+                 one plain fact, like \"Ana is from Lima\"?",
+            );
+        }
         let said = claims::sentences(&reply.text);
         if reply.ok && !is_writing(text) {
             if said.iter().any(|s| claims::tells_what_ran(s)) {

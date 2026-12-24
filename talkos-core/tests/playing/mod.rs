@@ -102,6 +102,21 @@ fn an_album_plays_whole_and_in_its_order() {
 }
 
 #[test]
+fn a_name_on_an_album_is_known_and_no_more_than_that() {
+    let mut s = with_media(ALBUM);
+    let reply = s.say("where are the tin cups from?");
+    assert!(
+        reply
+            .text
+            .starts_with("The Tin Cups is in your music: the album Low Tide")
+            && reply.text.contains("all I know"),
+        "{reply:?}"
+    );
+    let reply = s.say("what song is this?");
+    assert!(!reply.text.is_empty(), "{reply:?}");
+}
+
+#[test]
 fn a_drive_is_only_looked_at_after_a_yes() {
     let mut setup = with_media(&["../drives/Blue Stick/Harbor Lights/S01E01 Fog.mkv"]);
     let reply = setup.say("play fog");

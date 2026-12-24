@@ -39,6 +39,8 @@ impl Private {
 /// Something that can only be done by writing it down.
 pub(super) enum Later {
     Learn(Lesson),
+    /// Several at once, and how they read back.
+    LearnAll(Vec<Lesson>, String),
     Plan(schedule::Draft),
     Setup(String, setups::Wish),
 }
@@ -374,7 +376,7 @@ impl Assistant {
         }
         let later = later();
         let question = match &later {
-            Later::Learn(_) => {
+            Later::Learn(_) | Later::LearnAll(..) => {
                 "This chat is private. Should I write that down and remember it anyway?"
             }
             Later::Plan(_) => {
@@ -395,6 +397,7 @@ impl Assistant {
         }
         match later {
             Later::Learn(lesson) => self.keep_lesson(lesson, false),
+            Later::LearnAll(lessons, says) => self.keep_all(lessons, &says),
             Later::Plan(draft) => self.schedule(session, draft),
             Later::Setup(name, wish) => self.setup(session, &name, wish),
         }

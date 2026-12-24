@@ -360,6 +360,25 @@ impl Brain {
             .map(|(text, _)| text)
     }
 
+    /// One line from the model here, freely, to see whether it says the same
+    /// twice.
+    pub fn try_out(&self, ask: &str) -> Option<String> {
+        let request = LlmRequest {
+            model: Some(self.model_for(Task::Chat).to_string()),
+            messages: Some(vec![LlmChatMessage {
+                role: "user".into(),
+                content: ask.into(),
+            }]),
+            max_tokens: Some(26),
+            temperature: Some(1.0),
+            context_tokens: Some(self.context_tokens),
+            ..LlmRequest::default()
+        };
+        self.ask_local(request, &mut |_| {})
+            .ok()
+            .map(|(text, _)| text)
+    }
+
     fn ask_local(
         &self,
         request: LlmRequest,

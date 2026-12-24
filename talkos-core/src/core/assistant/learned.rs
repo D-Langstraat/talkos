@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::facts::{self, Fact, Statement, Tense};
 use super::manner;
 use super::speaking_up::Topic;
+use super::told;
 use crate::core::memory::MemoryCache;
 
 const KEY: &str = "assistant.learned";
@@ -114,7 +115,7 @@ impl Lesson {
 
     fn statement(&self) -> Option<Statement> {
         match self {
-            Lesson::Note(text) => facts::read(text),
+            Lesson::Note(text) => facts::read_kept(text),
             _ => None,
         }
     }
@@ -769,6 +770,9 @@ impl Learned {
     /// Answer a question from what the user has told, word for word. Only for
     /// questions about the user's own life, so general ones go elsewhere.
     pub fn recall(&self, question: &str) -> Option<String> {
+        if let Some(answer) = self.about_name(question) {
+            return Some(answer);
+        }
         let lower = question.to_lowercase();
         let words: Vec<&str> = lower.split_whitespace().collect();
         let first = words.first()?.trim_end_matches("'s");
@@ -787,7 +791,10 @@ impl Learned {
                 .map(|w| w.trim_end_matches(['?', ',']).trim_end_matches("'s"))
                 .any(|w| f.whose == w || (f.kind == "name" && f.value.eq_ignore_ascii_case(w)))
         });
-        if !asks || !(own || known || first.starts_with("who")) {
+        // "When does the choir meet?" shares enough words with what was told.
+        let shares =
+            ["when", "where", "who", "which"].contains(&first) && key_words(question).len() >= 2;
+        if !asks || !(own || known || shares || first.starts_with("who")) {
             return None;
         }
         if own && (lower.contains("my name") || lower.contains("who am i")) {
@@ -867,6 +874,100 @@ impl Learned {
             "Not any more. {}{now}",
             past.in_the_past_with_date()
         ))
+    }
+
+    /// What was told in other chats, as if it had been kept then. What was said
+    /// later wins.
+    pub fn from_talk(said: Vec<(i64, String)>) -> Self {
+        let mut kept: Vec<Kept> = Vec::new();
+        for (learned_ms, note) in said {
+            let lesson = Lesson::Note(note);
+            let fact = lesson.statement().map(|s| s.fact);
+            kept.retain(|old| {
+                old.lesson != lesson
+                    && match (&old.fact, &fact) {
+                        (Some(old), Some(new)) => !old.same_question(new),
+                        _ => true,
+                    }
+            });
+            kept.push(Kept {
+                lesson,
+                since: String::new(),
+                learned_ms,
+                fact,
+                ended: None,
+                chat: None,
+                picked_up: false,
+                before: Vec::new(),
+            });
+        }
+        Self { kept }
+    }
+
+    /// When the newest of them was told.
+    pub fn last_told(&self) -> Option<i64> {
+        self.kept.iter().map(|k| k.learned_ms).max()
+    }
+
+    /// Everything kept about someone or something with a name, or the part of
+    /// it that was asked for.
+    fn about_name(&self, question: &str) -> Option<String> {
+        let name = told::name_asked(question)?.to_lowercase();
+        let name = name.trim_start_matches("the ").to_string();
+        let whole = |text: &str| {
+            let text: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).collect();
+            let name: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).collect();
+            text.windows(name.len()).any(|w| w == name)
+        };
+        let notes: Vec<(&Kept, String)> = self
+            .current()
+            .filter_map(|k| match &k.lesson {
+                Lesson::Note(text) => Some((k, text.to_lowercase())),
+                _ => None,
+            })
+            .filter(|(_, text)| whole(text))
+            .collect();
+        if notes.is_empty() {
+            return None;
+        }
+        let low = question.to_lowercase();
+        let first = low.split_whitespace().next()?.to_string();
+        let has = |text: &str, any: &[&str]| any.iter().any(|w| text.contains(w));
+        let digits = |text: &str| text.contains(|c: char| c.is_ascii_digit());
+        // "Tin Sparrow's album" asks for one thing about them.
+        let wanted: Vec<String> = key_words(&low)
+            .into_iter()
+            .filter(|w| !whole(w) && !name.contains(w.as_str()))
+            .collect();
+        let mut fitting: Vec<&(&Kept, String)> = notes
+            .iter()
+            .filter(|(_, text)| match first.trim_end_matches("'s") {
+                "where" | "wheres" => has(
+                    text,
+                    &[" from ", " in ", " at ", " on ", " near ", " behind "],
+                ),
+                "when" => digits(text) || has(text, &["day", "week"]) || has(text, DAYS_AND_MONTHS),
+                _ => true,
+            })
+            .filter(|(kept, _)| fits(&wanted, &kept.words()))
+            .collect();
+        if fitting.is_empty() {
+            return None;
+        }
+        // Those about it come before those that only name it.
+        fitting
+            .sort_by_key(|(_, text)| !text.trim_start_matches("the ").starts_with(name.as_str()));
+        let most = if ["where", "when"].contains(&first.as_str()) {
+            1
+        } else {
+            3
+        };
+        let said: Vec<String> = fitting
+            .iter()
+            .take(most)
+            .map(|(kept, _)| kept.on_the_day(chrono::Local::now().date_naive()))
+            .collect();
+        Some(said.join(" "))
     }
 
     /// Whether something said earlier has been overtaken by what is known now.

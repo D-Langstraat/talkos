@@ -73,6 +73,7 @@ mod speech;
 mod sticks;
 pub mod teach;
 pub mod temper;
+mod told;
 pub mod understand;
 mod upkeep;
 pub mod voice;

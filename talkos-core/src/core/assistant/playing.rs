@@ -1327,6 +1327,47 @@ impl Assistant {
         }
     }
 
+    /// A name that stands on the person's own albums, films or shows. That is
+    /// all it says, and it says so.
+    pub(super) fn known_from_media(&self, question: &str) -> Option<Reply> {
+        let asked = super::told::name_asked(question)?;
+        let plain = |text: &str| {
+            let low = text.to_lowercase();
+            low.trim_start_matches("the ").trim().to_string()
+        };
+        let name = plain(&asked);
+        let (items, _) = self.media();
+        let theirs: Vec<&Item> = items.iter().filter(|i| plain(&i.by) == name).collect();
+        let more = "That's all I know about them.";
+        let reply = if let Some(first) = theirs.first() {
+            let mut albums: Vec<&str> = theirs.iter().map(|i| i.of.as_str()).collect();
+            albums.retain(|album| !album.is_empty());
+            albums.sort_unstable();
+            albums.dedup();
+            let has = match albums.as_slice() {
+                [] => count(theirs.len(), "song"),
+                [one] => format!("the album {one}, {}", count(theirs.len(), "song")),
+                many => format!("{} albums, {}", many.len(), count(theirs.len(), "song")),
+            };
+            Reply::say(format!("{} is in your music: {has}. {more}", first.by))
+                .choice("Play it", format!("play {}", first.by))
+        } else {
+            let of: Vec<&Item> = items.iter().filter(|i| plain(&i.of) == name).collect();
+            let first = of.first()?;
+            let what = match first.kind {
+                Kind::Audio if first.by.is_empty() => "an album in your music".to_string(),
+                Kind::Audio => format!("an album by {} in your music", first.by),
+                Kind::Video => "in your videos".to_string(),
+            };
+            Reply::say(format!(
+                "{} is {what}. That's all I know about it.",
+                first.of
+            ))
+            .choice("Play it", format!("play {}", first.of))
+        };
+        Some(reply.choice("Search the web", format!("search the web for {asked}")))
+    }
+
     /// The song that is on, as the player tells it.
     fn what_plays(&mut self) -> Reply {
         let said = self.look_up(
