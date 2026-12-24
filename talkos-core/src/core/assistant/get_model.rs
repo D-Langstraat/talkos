@@ -900,6 +900,12 @@ impl Assistant {
             .choice(t!("get_model.stop"), "stop the download")
     }
 
+    /// How far it is, while one is coming in.
+    pub(super) fn download_in_words(&self) -> Option<String> {
+        let going = self.download.going().filter(|going| !going.over)?;
+        Some(format!("{}.", going.text))
+    }
+
     pub(super) fn how_is_the_download(&self) -> Reply {
         match self.download.going() {
             None => Reply::say(t!("get_model.nothing_is_coming_in_right_now")),

@@ -44,6 +44,8 @@ pub(super) enum Later {
     LearnAll(Vec<Lesson>, String),
     Plan(schedule::Draft),
     Setup(String, setups::Wish),
+    /// The whole sentence again.
+    Say(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -384,6 +386,7 @@ impl Assistant {
             Later::Learn(_) | Later::LearnAll(..) => {
                 t!("private_chat.this_chat_is_private_should_i")
             }
+            Later::Say(_) => t!("private_chat.this_chat_is_private_and_a_list"),
             Later::Plan(_) => {
                 t!("private_chat.this_chat_is_private_and_a")
             }
@@ -404,6 +407,7 @@ impl Assistant {
             Later::LearnAll(lessons, says) => self.keep_all(lessons, &says),
             Later::Plan(draft) => self.schedule(session, draft),
             Later::Setup(name, wish) => self.setup(session, &name, wish),
+            Later::Say(text) => self.first_answer(session, &text, &mut |_| {}),
         }
     }
 

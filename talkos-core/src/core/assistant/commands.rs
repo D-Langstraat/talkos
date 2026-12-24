@@ -445,7 +445,7 @@ impl Assistant {
         if !reply.text.is_empty() {
             reply.text.push(' ');
         }
-        reply.text.push_str(MAY_I);
+        reply.text.push_str(t!("commands.may_i_see_it"));
         reply.choices.clear();
         reply.asks = true;
         reply
@@ -750,10 +750,6 @@ impl Assistant {
         }
     }
 }
-
-pub(super) const MAY_I: &str = "Can I see your terminal? Then I know what you ran when something \
-                                goes wrong, and you don't have to copy anything. It stays on this \
-                                computer.";
 
 fn day_of(record: &Record) -> Option<NaiveDate> {
     let at = Local.timestamp_millis_opt(record.time_utc_ms).single()?;

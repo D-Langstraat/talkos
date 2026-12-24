@@ -28,6 +28,8 @@ use crate::protocol::{FromService, ToService};
 
 /// Quiet work starts after this long without a request.
 const QUIET_AFTER: Duration = Duration::from_secs(60);
+/// And so long, that nobody is there.
+const AWAY_AFTER: Duration = Duration::from_secs(5 * 60);
 /// How long the names of apps and files count as fresh.
 const FRESH: Duration = Duration::from_secs(20);
 /// How much of the conversation someone sees who comes back to it.
@@ -128,6 +130,7 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
         assistant.carry_over_desktop();
         assistant.finish_leaving(true);
         assistant.own_up_to_what_was_cut_off();
+        assistant.pick_up_to_dos();
     }
     shared.look_around();
     let quiet = Arc::clone(&shared);
@@ -163,6 +166,9 @@ fn quiet_work(shared: &Shared) {
             more = true;
         } else if more {
             more = runner::quietly(|| shared.assistant().quiet_work());
+        } else if shared.quiet_for() > AWAY_AFTER {
+            // One at a time, so that whoever comes back doesn't wait.
+            runner::quietly(|| shared.assistant().do_one_while_away());
         }
     }
 }

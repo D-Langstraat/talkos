@@ -46,6 +46,7 @@ pub mod tasks;
 // ----------------------------------------------------------------------------
 // Defines simple structs and enums used across Core (e.g., request/response
 // types, inference metadata, router output).
+pub mod todos;
 pub mod types;
 pub mod undo;
 

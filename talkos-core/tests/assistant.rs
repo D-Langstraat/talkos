@@ -17,7 +17,6 @@ use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::gate::{CloudModel, Gate, Permit};
 use talkos_core::core::assistant::get_model::Places;
 use talkos_core::core::assistant::playing::Shelf;
-use talkos_core::core::assistant::schedule::Schedules;
 use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::voice;
 use talkos_core::core::assistant::{Assistant, Parts, Reply, Session};
@@ -457,7 +456,7 @@ fn start(
                 there.map(|entry| entry.path()).collect()
             })
         },
-        schedules: Schedules::at(home.join("schedules.json")),
+        todos: talkos_core::core::todos::Todos::default(),
         always: Always::at(home.join("always.json")),
         episodes_from: "http://127.0.0.1:9".into(),
         // Nothing listens there, as without a network.
@@ -2117,20 +2116,190 @@ fn a_model_cannot_claim_to_have_done_something() {
 }
 
 #[test]
+fn a_list_from_a_file_comes_over_and_can_be_a_file_again() {
+    let mut s = setup(&[]);
+    let documents = s.home.join("Documents");
+    std::fs::create_dir_all(&documents).unwrap();
+    let file = documents.join("packing list.txt");
+    std::fs::write(&file, "socks\n\nmap\n").unwrap();
+    let reply = s.say("add a torch to my packing list");
+    assert_eq!(reply.details.as_deref(), Some("socks\nmap\na torch"));
+    // The file is theirs, and stays as it is until they say so.
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "socks\n\nmap\n");
+    s.say("save my packing list as a file");
+    let now = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(now, "socks\nmap\na torch\n");
+    s.say("clear my packing list");
+    assert!(s.say("show my lists").text.starts_with("You have no lists"));
+    s.say("undo that");
+    assert!(s.say("show my lists").text.starts_with("You have 1 list"));
+}
+
+#[test]
+fn to_dos_are_theirs_to_add_and_finish() {
+    let mut s = setup(&[]);
+    let reply = s.say("don't let me forget to buy stamps");
+    assert!(reply.text.starts_with("Buy stamps"), "{reply:?}");
+    // Pressing "Tomorrow at 9 AM" gives it a time.
+    let reply = s.say("2");
+    assert!(reply.text.contains("tomorrow at 9:00 AM"), "{reply:?}");
+    s.say("remind me to call Ann");
+    let reply = s.say("what do I have to do today?");
+    let all = reply.details.unwrap();
+    assert!(
+        all.contains("buy stamps, tomorrow") && all.contains("call Ann"),
+        "{all}"
+    );
+    let reply = s.say("i'm done with calling ann");
+    assert_eq!(reply.text, "Call Ann is done.");
+    let left = s.say("show my to-dos").details.unwrap();
+    assert!(!left.contains("Ann"), "{left}");
+    // When it is time it is said, and it stays until it is done.
+    let later = chrono::Local::now() + chrono::Duration::days(2);
+    assert_eq!(s.assistant.do_what_is_due(later), 1);
+    assert_eq!(s.assistant.do_what_is_due(later), 0);
+    assert_eq!(
+        s.say("show my to-dos").details.as_deref(),
+        Some("buy stamps")
+    );
+}
+
+#[test]
+fn later_is_kept_and_asked_again_once() {
+    let mut s = setup(&[]);
+    s.say("never look at my terminal");
+    let ask = s.say("restart the computer");
+    assert!(ask.asks, "{ask:?}");
+    let reply = s.say("later");
+    assert!(
+        reply.text.starts_with("I'll keep it on my list"),
+        "{reply:?}"
+    );
+    let reply = s.say("what are you working on?");
+    assert!(reply.details.unwrap().contains("restart the computer"));
+    let soon = chrono::Local::now() + chrono::Duration::hours(4);
+    s.assistant.do_what_is_due(soon);
+    let hello = s.assistant.greeting();
+    assert!(
+        hello.contains("restart the computer") && hello.contains("Should I"),
+        "{hello}"
+    );
+    assert!(!s.assistant.greeting().contains("restart"), "only once");
+    // A yes to coming back to it is no yes to the thing itself.
+    let reply = s.say("yes");
+    assert!(reply.asks, "{reply:?}");
+    assert!(s
+        .say("what are you working on?")
+        .text
+        .starts_with("Nothing"));
+}
+
+#[test]
+fn does_what_it_was_told_to_do_while_they_are_away() {
+    let mut s = setup(&[]);
+    let downloads = s.home.join("Downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    assert!(!s.assistant.do_one_while_away());
+    let reply = s.say("make a folder called Trips when I'm away");
+    assert!(reply.text.contains("when you're away"), "{reply:?}");
+    assert!(!s.home.join("Trips").exists());
+    assert!(s
+        .say("what are you working on?")
+        .details
+        .unwrap()
+        .contains("Trips"));
+    assert!(s.assistant.do_one_while_away());
+    assert!(s.home.join("Trips").exists());
+    assert!(!s.assistant.do_one_while_away());
+    let reply = s.say("what did you do while I was gone?");
+    assert!(reply.details.unwrap().contains("Trips"));
+    // A plan is dropped by what it is about.
+    s.say("open firefox every weekday at 8:42am");
+    let reply = s.say("cancel the firefox plan");
+    assert!(
+        reply.text.starts_with("Cancelled: open firefox"),
+        "{reply:?}"
+    );
+    s.say("undo that");
+    assert!(s.say("what's planned").details.unwrap().contains("8:42 AM"));
+}
+
+/// How many of these end up on the list, or off it.
+fn on_and_off_the_list(lines: &str) -> (usize, Vec<String>) {
+    let todos = talkos_core::core::todos::Todos::default;
+    let (mut right, mut wrong) = (0, Vec::new());
+    for line in lines.lines().filter(|l| !l.starts_with('#')) {
+        let parts: Vec<&str> = line.split('\t').collect();
+        let [said, there, gone] = parts.as_slice() else {
+            panic!("{line}");
+        };
+        let mut s = setup(&[]);
+        s.say("make a shopping list with milk and rope");
+        s.say("don't let me forget to buy stamps");
+        s.say("open firefox every weekday at 8:42am");
+        s.say("what time is it");
+        assert_eq!(todos().open().unwrap().len(), 4);
+        let reply = s.say(said);
+        let open = todos().open().unwrap();
+        let has = |what: &str| {
+            open.iter().any(|t| {
+                t.text.to_lowercase().trim_start_matches("the ") == what.trim_start_matches("the ")
+            })
+        };
+        let others = open.len() + usize::from(*gone != "-");
+        if (*there == "-" || has(there)) && !has(gone) && others >= 3 {
+            right += 1;
+        } else {
+            let all: Vec<&str> = open.iter().map(|t| t.text.as_str()).collect();
+            wrong.push(format!("{said}\n    {}\n    {all:?}", reply.text));
+        }
+    }
+    (right, wrong)
+}
+
+#[test]
+fn to_dos_as_people_say_them() {
+    let (_, wrong) = on_and_off_the_list(include_str!("people/to_dos.tsv"));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Only the number, so that nobody writes code for these.
+#[test]
+fn to_dos_as_others_say_them() {
+    let (right, wrong) = on_and_off_the_list(include_str!("people/to_dos_unseen.tsv"));
+    println!("{right} of {}", right + wrong.len());
+    assert!(right >= 20, "{right} of {}", right + wrong.len());
+}
+
+#[test]
+fn a_private_chat_leaves_no_to_dos() {
+    let mut s = setup(&[]);
+    s.say("private chat");
+    let reply = s.say("add a surprise to my shopping list");
+    assert!(reply.asks && reply.text.contains("private"), "{reply:?}");
+    s.say("no");
+    let reply = s.say("don't let me forget to buy a ring");
+    assert!(reply.asks, "{reply:?}");
+    s.say("no");
+    s.say("end private chat");
+    assert!(s.say("show my lists").text.starts_with("You have no lists"));
+}
+
+#[test]
 fn small_everyday_things_need_no_model() {
     let mut s = setup(&[]);
     std::fs::create_dir_all(s.home.join("Documents")).unwrap();
-    let list = s.home.join("Documents/shopping list.txt");
-    let read = || std::fs::read_to_string(&list).unwrap_or_default();
+    let on_it = |reply: Reply| reply.details.unwrap_or_default();
 
-    s.say("make a shopping list with milk and eggs");
-    assert_eq!(read(), "milk\neggs\n");
-    s.say("add bread and milk to my shopping list");
-    assert_eq!(read(), "milk\neggs\nbread\n");
-    s.say("take eggs off my shopping list");
-    assert_eq!(read(), "milk\nbread\n");
+    let made = s.say("make a shopping list with milk and eggs");
+    assert_eq!(on_it(made), "milk\neggs");
+    let more = s.say("add bread and milk to my shopping list");
+    assert_eq!(on_it(more), "milk\neggs\nbread");
+    let less = s.say("take eggs off my shopping list");
+    assert_eq!(on_it(less), "milk\nbread");
+    s.say("undo that");
     let reply = s.say("what's on my shopping list");
-    assert!(reply.details.unwrap().contains("bread"));
+    assert_eq!(on_it(reply), "milk\neggs\nbread");
 
     // The timer and the alarm are plans like any other.
     let reply = s.say("set a timer for 5 minutes");

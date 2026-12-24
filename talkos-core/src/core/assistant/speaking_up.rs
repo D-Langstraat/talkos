@@ -5,6 +5,7 @@
 //! before. Keeping quiet about something changes nothing in what is kept, and
 //! asking still gets the whole answer.
 
+use crate::core::todos::{self, State, Todo};
 use crate::t;
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
@@ -392,6 +393,17 @@ impl Assistant {
         }
         self.parts.journal.note(&mark);
         self.brought_up.replace(Some(topic));
+        // Asked now, so that much is done. It stays on the list until there
+        // is an answer.
+        let row = Todo {
+            state: State::Waiting,
+            tries: 1,
+            origin: mark,
+            ..Todo::new(todos::Kind::Unfinished, &found.goal)
+        };
+        if let Ok(row) = self.parts.todos.add(row) {
+            self.asked_about.set(Some(row.id));
+        }
         Some(t!(
             "speaking_up.want_to_look_at_it",
             news = found.in_words(now, self.counts_to_24)

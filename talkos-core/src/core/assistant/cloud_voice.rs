@@ -24,8 +24,6 @@ use crate::t;
 /// Where someone makes a key.
 const KEY_PAGE: &str = "https://platform.openai.com/api-keys";
 const BILLING_PAGE: &str = "https://platform.openai.com/settings/organization/billing";
-const KEY_BOX: &str = "Paste your OpenAI key here";
-const FIRST_WORDS: &str = "There. This is me with the cloud voice.";
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VoiceWish {
@@ -676,7 +674,9 @@ impl Assistant {
         progress(Progress::Doing(t!("cloud_voice.trying_the_key").into()));
         let voice = self.voice_with(key.reveal().trim().to_string());
         let gate = self.parts.gate.clone();
-        let tried = self.speaker.try_out(&voice, &gate, FIRST_WORDS);
+        let tried = self
+            .speaker
+            .try_out(&voice, &gate, t!("cloud_voice.first_words"));
         let had_it = keys::cloud_key().as_deref() == Some(key.reveal().trim());
         match tried {
             Ok(()) => {
@@ -762,7 +762,7 @@ pub(super) fn ask_for_key(session: &mut Session, what_for: KeyFor) -> Reply {
 
 fn key_box(text: impl Into<String>) -> Reply {
     Reply {
-        secret: Some(KEY_BOX.to_string()),
+        secret: Some(t!("cloud_voice.paste_your_key").to_string()),
         ..Reply::ask_back(text)
     }
     .choice(

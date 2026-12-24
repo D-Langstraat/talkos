@@ -61,9 +61,9 @@ use super::relabel;
 use super::removing;
 use super::reply::{Choice, Progress, Reply};
 use super::running;
-use super::safe::{Cover, NOT_THE_COPIES};
+use super::safe::Cover;
 use super::said_at::{self, Said};
-use super::schedule::{self, Schedules};
+use super::schedule;
 use super::sense;
 use super::set_now;
 use super::settings;
@@ -75,6 +75,7 @@ use super::speech::{self, Speaker};
 use super::subject::Subject;
 use super::teach;
 use super::temper;
+use super::to_do;
 use super::told;
 use super::understand::{all_of_a_kind, exactly, is_a_line_of_bash, understand, EVERY_FOLDER};
 use super::voice;
@@ -119,6 +120,7 @@ use crate::core::settings::{AiMode, CloudSettings, Keep, Settings, Showing, Typo
 use crate::core::stores::{self, Part};
 use crate::core::text::shorten;
 use crate::core::theme::Theme;
+use crate::core::todos::Todos;
 use crate::core::undo::{Change, Done, Hand, Place, PutBack, Set, UndoLog};
 use crate::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
 
@@ -157,7 +159,7 @@ pub struct Parts {
     /// Drives and shared folders that are connected.
     pub drives: Box<dyn Fn() -> Vec<PathBuf> + Send>,
     /// What happens at a set time.
-    pub schedules: Schedules,
+    pub todos: Todos,
     /// What needs no question any more.
     pub always: Always,
     /// Where models come from.
@@ -198,7 +200,7 @@ pub struct Session {
     /// The rest of several asks, which waits for a question to be answered.
     pub(super) later: Vec<String>,
     /// The plan made just now, for "undo that".
-    pub(super) just_planned: Option<u32>,
+    pub(super) just_planned: Option<i64>,
     /// What "explain 2" refers to.
     pub(super) results: Vec<Evidence>,
     /// Lists of episodes from a private chat, which are never written down.
@@ -336,6 +338,11 @@ pub struct Assistant {
     /// This request is part of the chat, and not only about the window.
     pub(super) kept_request: bool,
     /// It was picked in the menu.
+    /// The to-do that the hello asked about.
+    pub(super) asked_about: std::cell::Cell<Option<i64>>,
+    /// When someone said something last, and since when they were away before.
+    pub(super) last_here: Option<chrono::DateTime<chrono::Local>>,
+    pub(super) away_since: Option<chrono::DateTime<chrono::Local>>,
     pub(super) by_menu: bool,
     pub(super) speaker: Speaker,
     /// This answer was said out loud on the way.
@@ -454,6 +461,9 @@ impl Assistant {
             sensing: false,
             hunch: None,
             at_hand: super::at_hand::AtHand::default(),
+            asked_about: std::cell::Cell::new(None),
+            last_here: None,
+            away_since: None,
             meanings: super::nearest::Meanings::default(),
             told_about_add_ons: std::cell::Cell::new(false),
             asked_for_the_terminal: std::cell::Cell::new(None),
@@ -604,11 +614,14 @@ impl Assistant {
         let asked = self.asked_for_the_terminal.get();
         if self.may_ask_for_the_terminal() && asked != Some(false) {
             self.asked_for_the_terminal.set(Some(true));
-            return format!("{hey}{}", commands::MAY_I);
+            return format!("{hey}{}", t!("commands.may_i_see_it"));
         }
         let now = chrono::Local::now();
         if let Some(news) = self.learned.coming_up(now.date_naive()) {
             return format!("{hey}{news}");
+        }
+        if let Some(open) = self.what_waits_on_my_list() {
+            return format!("{hey}{open}");
         }
         if let Some(unfinished) = self.something_unfinished() {
             return format!("{hey}{unfinished}");
@@ -786,6 +799,7 @@ impl Assistant {
             );
         }
         self.note_own_changes();
+        self.someone_is_here();
         self.parts.journal.chat = self.conversation;
         let accepted = self.what_it_meant(text);
         self.speaker.hush();
@@ -1108,6 +1122,20 @@ impl Assistant {
         let asked_in_the_greeting = self.asked_for_the_terminal.get() == Some(true);
         if asked_in_the_greeting {
             self.asked_for_the_terminal.set(Some(false));
+        }
+        if let Some(reply) = self.about_my_list(session, text, progress) {
+            return reply;
+        }
+        if session.pending.is_none() {
+            if let Some(reply) = self.heard_about_a_to_do(session, text) {
+                return reply;
+            }
+        }
+        if session.pending.is_some() {
+            if let Some(reply) = self.answer_later(text) {
+                session.pending = None;
+                return reply;
+            }
         }
         if let Some(pending) = session.pending.take() {
             // The number of a button is that button.
@@ -1480,13 +1508,22 @@ impl Assistant {
         if let Some(ask) = everyday::understand(text) {
             return self.everyday(session, ask, progress);
         }
+        let planned = session.just_planned.take();
         match schedule::about_plans(text) {
             Some(schedule::Asks::Show) => return self.show_plans(),
             Some(schedule::Asks::Cancel(which)) => return self.cancel_plans(&which),
             None => {}
         }
-        let planned = session.just_planned.take();
-        if let Some(draft) = schedule::understand(text) {
+        // "Remind me to call Ann at 5" has a time, so it is a plan.
+        let draft = schedule::understand(text);
+        let to_do = to_do::understand(text)
+            .filter(|ask| draft.is_none() || matches!(ask, to_do::Ask::RemindOf(..)));
+        if let Some(ask) = to_do {
+            if let Some(reply) = self.do_with_to_dos(session, ask, text) {
+                return reply;
+            }
+        }
+        if let Some(draft) = draft {
             return self.schedule(session, draft);
         }
         let this_year = chrono::Datelike::year(&chrono::Local::now());
@@ -2154,7 +2191,7 @@ impl Assistant {
         // A command changed to fit this computer is no longer what was typed.
         plan.typed &= plan.commands == typed;
         if self.reaches_the_copies(session, &plan) {
-            return Reply::sorry(NOT_THE_COPIES).details(plan.commands.join("\n"));
+            return Reply::sorry(t!("safe.never_the_copies")).details(plan.commands.join("\n"));
         }
         let author = plan.author();
         let asking = self.settings.commands.ask;
@@ -5578,7 +5615,7 @@ impl Assistant {
                 facts: self.learned.list().len(),
                 ways: self.learned.ways().len(),
                 changes: self.parts.undo.all().iter().filter(|c| !c.undone).count(),
-                plans: self.parts.schedules.all().len(),
+                plans: self.plans().len(),
             },
         )
     }
@@ -7151,6 +7188,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || everyday::understand(text).is_some()
         || schedule::about_plans(text).is_some()
         || schedule::understand(text).is_some()
+        || to_do::understand(text).is_some()
         || make::understand(text, this_year).is_some()
         || look::understand(text).is_some()
         || old_chats::understand(text).is_some()

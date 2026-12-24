@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use talkos_core::core::assistant::gate::{CloudModel, Gate};
 use talkos_core::core::assistant::get_model::Places;
-use talkos_core::core::assistant::schedule::Schedules;
+use talkos_core::core::todos::Todos;
 
 use talkos_core::core::assistant::playing::{self, Shelf};
 use talkos_core::core::assistant::setups::Setups;
@@ -91,7 +91,13 @@ pub fn assistant() -> Result<Assistant, String> {
         setups: Setups::at(stores::at("setups.json")),
         shelf: Shelf::at(stores::at("media.json")),
         drives: Box::new(playing::connected_places),
-        schedules: Schedules::at(stores::at("schedules.json")),
+        todos: {
+            let todos = Todos::default();
+            if let Err(e) = todos.bring_in(&stores::at("schedules.json")) {
+                eprintln!("the plans from before stay in their file: {e}");
+            }
+            todos
+        },
         always: Always::at(stores::at("always.json")),
         episodes_from: talkos_core::core::assistant::episodes::SITE.to_string(),
         models_from: Places::usual(&paths::home_dir(), &settings.local),

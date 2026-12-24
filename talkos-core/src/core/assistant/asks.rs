@@ -7,6 +7,7 @@ use super::engine::{
 };
 use super::intent::Intent;
 use super::reply::Reply;
+use super::to_do;
 use super::understand::understand;
 use super::{browser, everyday, make, schedule, setups};
 use crate::core::desktop::apps::App;
@@ -106,7 +107,9 @@ fn parts(text: &str, only_then: bool) -> Option<Vec<String>> {
         let words = part.split_whitespace().count();
         !about_it && words >= 2 && is_built_in(part)
     };
-    (several && parts.iter().all(own)).then_some(parts)
+    // "I need batteries, add them to my list" is one request.
+    let together = to_do::put_together(text, Some("")).is_some();
+    (several && !together && parts.iter().all(own)).then_some(parts)
 }
 
 impl Assistant {

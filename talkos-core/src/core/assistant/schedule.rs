@@ -5,8 +5,8 @@
 //! same rules, except that nobody is there to say yes: what needs a yes isn't
 //! done, and the user is told so.
 
+use crate::core::lang;
 use crate::t;
-use std::path::PathBuf;
 
 use chrono::{DateTime, Datelike, Days, Duration, Local, NaiveTime, TimeZone, Timelike, Weekday};
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ use super::engine::{Assistant, Pending, Session};
 use super::private_chat::Later;
 use super::reply::Reply;
 use crate::core::exec::plan::quote;
-use crate::core::paths;
+use crate::core::todos::{Back, Kind, Run, State, Todo};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,7 +49,7 @@ const ALL_DAYS: [Weekday; 7] = [
 
 impl When {
     /// The first time after a moment.
-    fn next(&self, after: DateTime<Local>) -> Option<DateTime<Local>> {
+    pub(super) fn next(&self, after: DateTime<Local>) -> Option<DateTime<Local>> {
         match self {
             When::Once(at) => (*at > after).then_some(*at),
             When::Every(minutes) => Some(after + Duration::minutes(*minutes)),
@@ -77,23 +77,28 @@ impl When {
             When::Once(at) => {
                 let today = Local::now().date_naive();
                 let day = match (at.date_naive() - today).num_days() {
-                    0 => "today".to_string(),
-                    1 => "tomorrow".to_string(),
+                    0 => t!("schedule.today").to_string(),
+                    1 => t!("schedule.tomorrow").to_string(),
                     _ => at.format("on %A, %B %-d").to_string(),
                 };
                 t!("schedule.at", day = day, time = clock(at.time()))
             }
-            When::Every(60) => "every hour".to_string(),
-            When::Every(minutes) if minutes % 60 == 0 => format!("every {} hours", minutes / 60),
-            When::Every(minutes) => format!("every {minutes} minutes"),
+            When::Every(60) => t!("schedule.every_hour").to_string(),
+            When::Every(minutes) if minutes % 60 == 0 => {
+                t!("schedule.every_hours", count = minutes / 60)
+            }
+            When::Every(minutes) => t!("schedule.every_minutes", count = minutes),
             When::Days { at, days } => {
                 let days = if days.len() == 7 {
-                    "every day".to_string()
+                    t!("schedule.every_day_at").to_string()
                 } else if days.as_slice() == WORK_DAYS {
                     t!("schedule.monday_to_friday").to_string()
                 } else {
                     let names: Vec<String> = days.iter().map(|d| day_name(*d)).collect();
-                    format!("every {}", names.join(" and "))
+                    t!(
+                        "schedule.every_day_of",
+                        days = names.join(t!("schedule.and"))
+                    )
                 };
                 t!("schedule.at_2", days = days, at = clock(*at))
             }
@@ -106,66 +111,22 @@ fn clock(at: NaiveTime) -> String {
 }
 
 fn day_name(day: Weekday) -> String {
-    const NAMES: [&str; 7] = [
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-        "Sunday",
-    ];
-    NAMES[day.num_days_from_monday() as usize].to_string()
+    let names = lang::list("schedule.days");
+    let name = names.get(day.num_days_from_monday() as usize);
+    name.cloned().unwrap_or_else(|| day.to_string())
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Plan {
-    pub id: u32,
-    /// What to do, in the user's words.
-    pub request: String,
-    /// Only say it, don't do anything.
-    pub remind: bool,
-    pub when: When,
-    /// When it is due next.
-    pub next: DateTime<Local>,
-}
-
-impl Plan {
-    fn in_words(&self) -> String {
-        let what = if self.remind {
-            format!("remind you: {}", self.request)
-        } else {
-            self.request.clone()
-        };
-        format!("{what}, {}", self.when.in_words())
-    }
-}
-
-/// All of them, in one file the user can read.
-#[derive(Debug, Clone)]
-pub struct Schedules {
-    path: PathBuf,
-}
-
-impl Schedules {
-    pub fn at(path: PathBuf) -> Self {
-        Self { path }
-    }
-
-    pub fn all(&self) -> Vec<Plan> {
-        std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
-    }
-
-    fn save(&self, all: &[Plan]) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(all).map_err(|e| e.to_string())?;
-        if let Some(folder) = self.path.parent() {
-            paths::create_private_dir(folder).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&self.path, text).map_err(|e| e.to_string())
-    }
+/// As [`understand`] reads it.
+fn day_in_english(day: Weekday) -> &'static str {
+    [
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+    ][day.num_days_from_monday() as usize]
 }
 
 // ---------------------------------------------------------------------------
@@ -194,12 +155,58 @@ pub struct Draft {
     ahead: Option<u64>,
     every: Option<i64>,
     after: Option<i64>,
+    /// "When I'm away": no time, and nobody waits for it.
+    when_away: bool,
     pub unclear: Option<Unclear>,
+}
+
+/// "Tidy up my downloads when I'm away": the request without that.
+fn for_when_away(text: &str) -> Option<String> {
+    const AWAY: &[&str] = &[
+        "when i'm away",
+        "when im away",
+        "when i am away",
+        "while i'm away",
+        "while im away",
+        "while i am away",
+        "when i'm gone",
+        "while i'm gone",
+        "when i'm not here",
+        "while i'm not here",
+        "when i'm not using the computer",
+        "when you have time",
+        "when you have a moment",
+        "when you get a chance",
+        "whenever you have time",
+        "in your free time",
+        "when nobody is here",
+    ];
+    let text = text
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .replace('\u{2019}', "'");
+    let low = text.to_lowercase();
+    if low.len() != text.len() || text.ends_with('?') {
+        return None;
+    }
+    AWAY.iter().find_map(|away| {
+        let rest = match (low.strip_suffix(away), low.strip_prefix(away)) {
+            (Some(rest), _) => &text[..rest.len()],
+            (_, Some(rest)) => &text[text.len() - rest.len()..],
+            _ => return None,
+        };
+        let rest = rest.trim_matches([' ', ',']);
+        (!rest.is_empty()).then(|| rest.to_string())
+    })
 }
 
 /// Read "do this at that time". `None` when no time is set, or it is a
 /// question.
 pub fn understand(text: &str) -> Option<Draft> {
+    let (text, when_away) = match for_when_away(text) {
+        Some(rest) => (rest, true),
+        None => (text.to_string(), false),
+    };
     let typed: Vec<&str> = text.split_whitespace().collect();
     let low: Vec<String> = typed
         .iter()
@@ -230,6 +237,7 @@ pub fn understand(text: &str) -> Option<Draft> {
         ahead: None,
         every: None,
         after: None,
+        when_away,
         unclear: None,
     };
     let mut half_unknown = false;
@@ -335,7 +343,7 @@ pub fn understand(text: &str) -> Option<Draft> {
             i += took;
         }
     }
-    let timed = draft.at.is_some() || draft.after.is_some() || draft.every.is_some();
+    let timed = when_away || draft.at.is_some() || draft.after.is_some() || draft.every.is_some();
     // A part of the day with "at 8" settles which 8 it is.
     let evening = draft.ahead == Some(100);
     if evening {
@@ -403,7 +411,7 @@ pub fn understand(text: &str) -> Option<Draft> {
 }
 
 fn is_order(request: &str) -> bool {
-    if super::understand::understand(request).is_some() {
+    if super::engine::is_known_exactly(request) {
         return true;
     }
     const VERBS: &[&str] = &[
@@ -504,7 +512,7 @@ impl Draft {
         } else if self.days == WORK_DAYS {
             words += " every weekday";
         } else {
-            let names: Vec<String> = self.days.iter().map(|d| day_name(*d)).collect();
+            let names: Vec<&str> = self.days.iter().map(|d| day_in_english(*d)).collect();
             if !names.is_empty() {
                 words += &format!(" every {}", names.join(" and "));
             }
@@ -537,6 +545,14 @@ impl Draft {
             moment
         };
         Some(When::Once(moment))
+    }
+
+    /// The moment, for something that happens once.
+    pub(super) fn once(&self, now: DateTime<Local>) -> Option<DateTime<Local>> {
+        match self.when(now)? {
+            When::Once(at) => Some(at),
+            _ => None,
+        }
     }
 
     /// Fill in what was asked. `false` when the answer says nothing about it.
@@ -581,6 +597,26 @@ impl Draft {
 // Doing it
 // ---------------------------------------------------------------------------
 
+/// What is planned, in words: "open my mail, Monday to Friday at 8:30 AM".
+pub(super) fn in_words(todo: &Todo) -> String {
+    let what = match todo.kind {
+        Kind::Remind => t!("schedule.remind_you", what = todo.text),
+        _ => todo.text.clone(),
+    };
+    let when = match (&todo.repeat, todo.due) {
+        (Some(repeat), _) => repeat.in_words(),
+        (None, Some(due)) => When::Once(due).in_words(),
+        (None, None) if todo.kind == Kind::Do => t!("schedule.when_youre_away").to_string(),
+        (None, None) => return what,
+    };
+    t!("schedule.what_and_when", what = what, when = when)
+}
+
+/// How often something is tried before it is put to the person.
+const TRIES: u32 = 3;
+/// Asleep at eight and awake at nine: still worth it. A day later not.
+const LATE: Duration = Duration::hours(2);
+
 impl Assistant {
     pub(super) fn schedule(&mut self, session: &mut Session, mut draft: Draft) -> Reply {
         if let Some(ask) = self.ask_to_write(session, || Later::Plan(draft.clone())) {
@@ -614,13 +650,13 @@ impl Assistant {
                 return no;
             }
         }
-        let asked = |text: &str, choices: &[&str]| {
+        let asked = |text: &str, choices: &[(&str, &str)]| {
             choices.iter().fold(
                 Reply {
                     asks: true,
                     ..Reply::say(text)
                 },
-                |reply, choice| reply.choice(*choice, choice.to_lowercase()),
+                |reply, (label, say)| reply.choice(*label, *say),
             )
         };
         if let Some(unclear) = draft.unclear {
@@ -630,57 +666,66 @@ impl Assistant {
             let reply = match unclear {
                 Unclear::HalfOfDay => asked(
                     &t!("schedule.in_the_morning_or_in_the", hour = hour),
-                    &["Morning", "Evening"],
+                    &[
+                        (t!("schedule.morning"), "morning"),
+                        (t!("schedule.evening"), "evening"),
+                    ],
                 ),
                 Unclear::Weekend => asked(
                     t!("schedule.weekends_too_or_monday_to_friday"),
-                    &[t!("schedule.monday_to_friday"), t!("schedule.every_day")],
+                    &[
+                        (t!("schedule.monday_to_friday"), "monday to friday"),
+                        (t!("schedule.every_day"), "every day"),
+                    ],
                 ),
-                Unclear::NoTime => asked(t!("schedule.at_what_time"), &["8 AM", "Noon", "6 PM"]),
+                Unclear::NoTime => asked(
+                    t!("schedule.at_what_time"),
+                    &[
+                        (t!("schedule.8_am"), "8 am"),
+                        (t!("schedule.noon"), "noon"),
+                        (t!("schedule.6_pm"), "6 pm"),
+                    ],
+                ),
             };
             session.pending = Some(Pending::When(draft));
             return reply;
         }
         let now = Local::now();
-        let Some((when, next)) = draft
-            .when(now)
-            .and_then(|w| Some((w.clone(), w.next(now)?)))
-        else {
-            return Reply::sorry(t!("schedule.i_couldnt_work_out_when_that"));
-        };
-        let mut all = self.parts.schedules.all();
-        let id = all.iter().map(|p| p.id).max().unwrap_or(0) + 1;
-        let plan = Plan {
-            id,
-            request: draft.request,
-            remind: draft.remind,
-            when,
-            next,
-        };
-        let says = if plan.remind {
-            t!(
-                "schedule.ill_remind_you",
-                in_words = plan.when.in_words(),
-                request = plan.request
-            )
-        } else {
-            t!(
-                "schedule.ill_do_that",
-                in_words = plan.when.in_words(),
-                request = plan.request
-            )
-        };
-        let once = matches!(plan.when, When::Once(_));
-        all.push(plan);
-        if let Err(e) = self.parts.schedules.save(&all) {
-            return Reply::sorry(t!("schedule.i_couldnt_write_that_down", e = e));
+        let kind = if draft.remind { Kind::Remind } else { Kind::Do };
+        let mut todo = Todo::new(kind, &draft.request);
+        if !draft.when_away {
+            let Some((when, next)) = draft
+                .when(now)
+                .and_then(|w| Some((w.clone(), w.next(now)?)))
+            else {
+                return Reply::sorry(t!("schedule.i_couldnt_work_out_when_that"));
+            };
+            todo.due = Some(next);
+            todo.repeat = Some(when).filter(|when| !matches!(when, When::Once(_)));
         }
-        session.just_planned = Some(id);
-        let reply = Reply::say(says).choice(t!("schedule.cancel_it"), format!("cancel plan {id}"));
-        if once {
-            reply
-        } else {
-            reply.choice(t!("schedule.whats_planned"), "what's planned")
+        let when = match (&todo.repeat, todo.due) {
+            (Some(repeat), _) => repeat.in_words(),
+            (None, Some(due)) => When::Once(due).in_words(),
+            (None, None) => t!("schedule.when_youre_away").to_string(),
+        };
+        let says = match kind {
+            Kind::Remind => t!(
+                "schedule.ill_remind_you",
+                in_words = when,
+                request = todo.text
+            ),
+            _ => t!("schedule.ill_do_that", in_words = when, request = todo.text),
+        };
+        let todo = match self.parts.todos.add(todo) {
+            Ok(todo) => todo,
+            Err(e) => return Reply::sorry(t!("schedule.i_couldnt_write_that_down", e = e)),
+        };
+        session.just_planned = Some(todo.id);
+        let cancel = format!("cancel plan {}", todo.id);
+        let reply = Reply::say(says).choice(t!("schedule.cancel_it"), cancel);
+        match todo.repeat {
+            None => reply,
+            Some(_) => reply.choice(t!("schedule.whats_planned"), "what's planned"),
         }
     }
 
@@ -710,6 +755,10 @@ impl Assistant {
     fn cannot_do_alone(&self, draft: &Draft) -> Option<Reply> {
         let request = draft.request.as_str();
         let reminder = format!("remind me to {request}{}", draft.time_in_words());
+        let reminder = |reply: Reply| match draft.when_away {
+            true => reply,
+            false => reply.choice(t!("schedule.remind_me"), reminder.clone()),
+        };
         use super::intent::{FileChange, Intent};
         let known = super::setups::understand(request)
             .is_some_and(|(name, _)| self.parts.setups.all().contains_key(&name));
@@ -723,39 +772,46 @@ impl Assistant {
                 | Intent::Forget(_)
                 | Intent::ImproveSelf(_)
                 | Intent::Files(FileChange::Trash { .. }),
-            ) => Some(
-                Reply::sorry(t!("schedule.id_need_your_yes_for_that"))
-                    .choice(t!("schedule.remind_me"), reminder),
-            ),
+            ) => Some(reminder(Reply::sorry(t!(
+                "schedule.id_need_your_yes_for_that"
+            )))),
             Some(Intent::Command(command)) => {
                 let rating = crate::core::exec::safety::assess(&command);
                 (rating.needs_confirmation() || rating.sudo)
                     .then(|| Reply::sorry(t!("schedule.i_only_run_commands_by_myself")))
             }
             Some(_) => None,
-            None => Some(
-                Reply::sorry(t!(
-                    "schedule.i_can_plan_apps_settings_your",
-                    request = request
-                ))
-                .choice(t!("schedule.remind_me"), reminder),
-            ),
+            None if super::everyday::understand(request).is_some() => None,
+            None => Some(reminder(Reply::sorry(t!(
+                "schedule.i_can_plan_apps_settings_your",
+                request = request
+            )))),
         }
     }
 
+    /// What I do at a set time or when nobody is there.
+    pub(super) fn plans(&self) -> Vec<Todo> {
+        let all = self.parts.todos.open().unwrap_or_default();
+        let planned = |todo: &Todo| {
+            todo.state == State::Open
+                && (matches!(todo.kind, Kind::Do | Kind::Remind) || todo.due.is_some())
+        };
+        all.into_iter().filter(planned).collect()
+    }
+
     pub(super) fn show_plans(&self) -> Reply {
-        let all = self.parts.schedules.all();
+        let all = self.plans();
         if all.is_empty() {
             return Reply::say(t!("schedule.nothing_is_planned_try_open_my"));
         }
-        let list: Vec<String> = all.iter().map(Plan::in_words).collect();
+        let list: Vec<String> = all.iter().map(in_words).collect();
         all.iter().take(6).fold(
             Reply::say(t!("schedule.this_is_whats_planned")).details(list.join("\n")),
-            |reply, plan| {
-                let what = crate::core::text::shorten(&plan.request, 30);
+            |reply, todo| {
+                let what = crate::core::text::shorten(&todo.text, 30);
                 reply.choice(
                     t!("schedule.cancel", what = what),
-                    format!("cancel plan {}", plan.id),
+                    format!("cancel plan {}", todo.id),
                 )
             },
         )
@@ -763,31 +819,37 @@ impl Assistant {
 
     /// Drop one by number, the ones with these words, or all of them.
     pub(super) fn cancel_plans(&mut self, which: &Which) -> Reply {
-        let mut all = self.parts.schedules.all();
-        let before = all.len();
-        let mut gone = Vec::new();
-        all.retain(|plan| {
-            let out = match which {
-                Which::All => true,
-                Which::Number(id) => plan.id == *id,
-                Which::About(words) => {
-                    let request = plan.request.to_lowercase();
-                    words.split_whitespace().all(|w| request.contains(w))
-                }
-            };
-            if out {
-                gone.push(plan.in_words());
+        let gone: Vec<Todo> = match which {
+            Which::All => self.plans(),
+            Which::Number(id) => {
+                let one = self.parts.todos.get(*id);
+                one.into_iter().filter(|t| t.state.is_open()).collect()
             }
-            !out
-        });
-        if all.len() == before {
+            Which::About(words) => {
+                let words = content_words(words);
+                let fits = |todo: &Todo| {
+                    let text = content_words(&todo.text);
+                    !words.is_empty() && words.iter().all(|w| text.iter().any(|t| same(t, w)))
+                };
+                self.plans().into_iter().filter(fits).collect()
+            }
+        };
+        if gone.is_empty() {
             return Reply::say(t!("schedule.i_have_no_plan_like_that"))
                 .choice(t!("schedule.whats_planned"), "what's planned");
         }
-        match self.parts.schedules.save(&all) {
-            Ok(()) => Reply::say(t!("schedule.cancelled", gone = gone.join("; "))),
-            Err(e) => Reply::sorry(t!("schedule.i_couldnt_cancel_it", e = e)),
+        for todo in &gone {
+            if let Err(e) = self.parts.todos.change(todo.clone(), State::Dropped, "") {
+                return Reply::sorry(t!("schedule.i_couldnt_cancel_it", e = e));
+            }
         }
+        let says: Vec<String> = gone.iter().map(in_words).collect();
+        let says = t!("schedule.cancelled", gone = says.join("; "));
+        let back = Back {
+            rows: gone,
+            ..Back::default()
+        };
+        self.with_a_way_back(&says, t!("schedule.the_plans"), &back)
     }
 
     /// Called every few seconds by the service.
@@ -796,55 +858,172 @@ impl Assistant {
     }
 
     pub fn do_what_is_due(&mut self, now: DateTime<Local>) -> usize {
-        // Asleep at eight and awake at nine: still worth it. A day later not.
-        const LATE: Duration = Duration::hours(2);
-        let mut all = self.parts.schedules.all();
-        let due: Vec<Plan> = all.iter().filter(|p| p.next <= now).cloned().collect();
-        if due.is_empty() {
+        let Ok(all) = self.parts.todos.open() else {
             return 0;
+        };
+        let due = |todo: &Todo| {
+            matches!(todo.state, State::Open) && todo.due.is_some_and(|due| due <= now)
+        };
+        let due: Vec<Todo> = all.into_iter().filter(due).collect();
+        let many = due.len();
+        for todo in due {
+            self.do_one(todo, now);
         }
+        many
+    }
+
+    /// One thing for when nobody is there, that can wait. Returns whether
+    /// there was one.
+    pub fn do_one_while_away(&mut self) -> bool {
+        let next = self.parts.todos.open().ok().and_then(|all| {
+            let mut all = all.into_iter();
+            all.find(|t| t.kind == Kind::Do && t.due.is_none() && t.state == State::Open)
+        });
+        let Some(todo) = next else {
+            return false;
+        };
+        self.do_one(todo, Local::now());
+        true
+    }
+
+    fn do_one(&mut self, mut todo: Todo, now: DateTime<Local>) {
+        let was_due = todo.due;
+        let after = todo.repeat.as_ref().and_then(|when| when.next(now));
         // Written down first, so a crash can't make it happen twice.
-        for plan in &mut all {
-            if plan.next <= now {
-                if let Some(next) = plan.when.next(now) {
-                    plan.next = next;
+        todo.due = after;
+        let begun = self.parts.todos.change(todo, State::Doing, "");
+        let mut todo = match begun {
+            Ok(todo) => todo,
+            Err(e) => {
+                self.log(
+                    "WARN",
+                    &format!("a to-do can't be written, so it isn't done: {e}"),
+                );
+                return;
+            }
+        };
+        let (to, outcome) = match todo.kind {
+            Kind::Remind => {
+                self.notify(&todo.text, true);
+                (State::Done, String::new())
+            }
+            // On their list, it stays there until they did it.
+            Kind::Item => {
+                self.notify(&todo.text, true);
+                (State::Open, String::new())
+            }
+            Kind::Later | Kind::Unfinished => {
+                if todo.weight > 0 {
+                    self.notify(&t!("to_do.you_said_later_to", what = todo.text), true);
+                }
+                (State::Waiting, String::new())
+            }
+            Kind::Do if was_due.is_some_and(|due| now - due > LATE) => {
+                let missed = t!(
+                    "schedule.i_missed_this_while_the_computer",
+                    request = todo.text
+                );
+                self.notify(&missed, true);
+                self.note_run(&todo, false, t!("to_do.the_computer_was_off"));
+                (State::Waiting, missed)
+            }
+            Kind::Do => {
+                let mut session = Session::default();
+                // It isn't typed, so it is no part of the chat.
+                let by_menu = std::mem::replace(&mut self.by_menu, true);
+                let before = self.before.take();
+                let reply = self.handle(&mut session, &todo.text, &mut |_| {});
+                self.before = before;
+                self.by_menu = by_menu;
+                self.note_run(&todo, reply.ok && !reply.asks, &reply.text);
+                if reply.asks {
+                    let says = t!("schedule.it_was_time_for_but_that", request = todo.text);
+                    self.notify(&says, false);
+                    (State::Waiting, says)
+                } else if reply.ok {
+                    todo.tries = 0;
+                    if was_due.is_some() {
+                        self.notify(&reply.text, false);
+                    }
+                    (State::Done, reply.text)
+                } else {
+                    todo.tries += 1;
+                    match todo.tries < TRIES {
+                        true => {
+                            let soon = now + Duration::minutes(10 * i64::from(todo.tries));
+                            todo.due = Some(after.map_or(soon, |after| after.min(soon)));
+                            (State::Open, reply.text)
+                        }
+                        false => {
+                            todo.tries = 0;
+                            self.notify(&reply.text, false);
+                            let says = t!("to_do.didnt_work", what = todo.text, why = reply.text);
+                            (State::Waiting, says)
+                        }
+                    }
                 }
             }
-        }
-        all.retain(|p| p.next > now);
-        if let Err(e) = self.parts.schedules.save(&all) {
-            self.log(
-                "WARN",
-                &format!("plans not saved, so nothing was done: {e}"),
-            );
-            return 0;
-        }
-        let mut done = 0;
-        for plan in due {
-            let late = now - plan.next > LATE;
-            if plan.remind {
-                self.notify(&plan.request, true);
-            } else if late {
-                self.notify(
-                    &t!(
-                        "schedule.i_missed_this_while_the_computer",
-                        request = plan.request
-                    ),
-                    true,
-                );
-            } else {
-                let mut session = Session::default();
-                let reply = self.handle(&mut session, &plan.request, &mut |_| {});
-                let text = if reply.asks {
-                    t!("schedule.it_was_time_for_but_that", request = plan.request)
-                } else {
-                    reply.text
+        };
+        // What comes back goes on, and what is open about this time is a
+        // question of its own.
+        let to = match (to, after) {
+            (State::Waiting, Some(_)) if todo.kind == Kind::Do => {
+                let asks = Todo {
+                    state: State::Waiting,
+                    outcome: outcome.clone(),
+                    origin: format!("time {} of {}", now.timestamp_millis(), todo.id),
+                    ..Todo::new(Kind::Later, &todo.text)
                 };
-                self.notify(&text, false);
+                if let Err(e) = self.parts.todos.add(asks) {
+                    self.log("WARN", &format!("a question wasn't kept: {e}"));
+                }
+                State::Open
             }
-            done += 1;
+            (State::Done, Some(_)) => State::Open,
+            (to, _) => to,
+        };
+        if let Err(e) = self.parts.todos.change(todo, to, &outcome) {
+            self.log("WARN", &format!("what came of a to-do wasn't kept: {e}"));
         }
-        done
+    }
+
+    fn note_run(&self, todo: &Todo, ok: bool, outcome: &str) {
+        let run = Run {
+            text: todo.text.clone(),
+            at: Local::now(),
+            ok,
+            outcome: crate::core::text::shorten(outcome, 300),
+        };
+        if let Err(e) = self.parts.todos.note_run(&run) {
+            self.log("WARN", &format!("what was done isn't noted: {e}"));
+        }
+    }
+
+    /// After a start: what was cut off in the middle. A reminder comes again.
+    /// Whether anything else got done can't be known, so the person decides.
+    pub fn pick_up_to_dos(&mut self) {
+        let Ok(all) = self.parts.todos.open() else {
+            return;
+        };
+        for mut todo in all.into_iter().filter(|t| t.state == State::Doing) {
+            let again = todo.repeat.is_some();
+            if todo.kind == Kind::Do {
+                self.note_run(&todo, false, t!("to_do.the_computer_stopped"));
+            }
+            let to = match todo.kind {
+                Kind::Do if !again => State::Waiting,
+                Kind::Remind if !again => {
+                    todo.due = Some(Local::now());
+                    State::Open
+                }
+                Kind::Later | Kind::Unfinished => State::Waiting,
+                _ => State::Open,
+            };
+            let says = t!("to_do.was_cut_off", what = todo.text);
+            if let Err(e) = self.parts.todos.change(todo, to, &says) {
+                self.log("WARN", &format!("a to-do that was cut off stays so: {e}"));
+            }
+        }
     }
 
     /// A reminder stays until it is dismissed.
@@ -854,6 +1033,31 @@ impl Assistant {
             self.log("WARN", &format!("no notification: {}", shown.stderr.trim()));
         }
     }
+}
+
+/// The words that say what something is about.
+pub(super) fn content_words(text: &str) -> Vec<String> {
+    const SMALL: &[&str] = &[
+        "the", "a", "an", "my", "me", "to", "of", "on", "in", "at", "for", "and", "about", "that",
+        "this", "it", "with", "every", "each", "day", "please", "up",
+    ];
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !SMALL.contains(w))
+        .map(str::to_string)
+        .collect()
+}
+
+/// "opening" is "open", and "timers" is "timer".
+pub(super) fn same(a: &str, b: &str) -> bool {
+    let stem = |word: &str| -> String {
+        let word = ["ing", "ed", "s"]
+            .iter()
+            .find_map(|end| word.strip_suffix(end).filter(|rest| rest.len() > 2))
+            .unwrap_or(word);
+        word.trim_end_matches('e').to_string()
+    };
+    a == b || stem(a) == stem(b)
 }
 
 /// The command that shows a message from Paco.
@@ -879,7 +1083,7 @@ fn with_capital(text: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Which {
     All,
-    Number(u32),
+    Number(i64),
     About(String),
 }
 
@@ -944,8 +1148,28 @@ pub fn about_plans(text: &str) -> Option<Asks> {
         "reminding me to ",
         "reminding me about ",
     ];
-    let words = about.iter().find_map(|a| rest.strip_prefix(a))?;
-    Some(Asks::Cancel(Which::About(words.to_string())))
+    if let Some(words) = about.iter().find_map(|a| rest.strip_prefix(a)) {
+        return Some(Asks::Cancel(Which::About(words.to_string())));
+    }
+    // "Cancel the firefox plan", "delete the oven reminder"
+    const NAMES: &[&str] = &[
+        "plan",
+        "plans",
+        "reminder",
+        "reminders",
+        "schedule",
+        "timer",
+        "alarm",
+    ];
+    let words: Vec<&str> = rest.split_whitespace().collect();
+    let (last, others) = words.split_last()?;
+    let others: Vec<&str> = others
+        .iter()
+        .filter(|w| !["the", "my", "that", "this", "scheduled"].contains(w))
+        .copied()
+        .collect();
+    let named = NAMES.contains(last) && (1..=6).contains(&others.len());
+    named.then(|| Asks::Cancel(Which::About(others.join(" "))))
 }
 
 #[cfg(test)]

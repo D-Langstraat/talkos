@@ -4,8 +4,8 @@
 4	talkos-core/src/core/assistant/brain.rs
 13	talkos-core/src/core/assistant/browser.rs
 1	talkos-core/src/core/assistant/chats.rs
-3	talkos-core/src/core/assistant/cloud_voice.rs
-2	talkos-core/src/core/assistant/commands.rs
+1	talkos-core/src/core/assistant/cloud_voice.rs
+1	talkos-core/src/core/assistant/commands.rs
 1	talkos-core/src/core/assistant/conversation.rs
 3	talkos-core/src/core/assistant/defaults.rs
 1	talkos-core/src/core/assistant/diagnose.rs
@@ -29,7 +29,6 @@
 1	talkos-core/src/core/assistant/playing.rs
 1	talkos-core/src/core/assistant/private_chat.rs
 1	talkos-core/src/core/assistant/relabel.rs
-1	talkos-core/src/core/assistant/safe.rs
 2	talkos-core/src/core/assistant/self_repair.rs
 2	talkos-core/src/core/assistant/set_now.rs
 1	talkos-core/src/core/assistant/slips.rs
@@ -37,6 +36,7 @@
 1	talkos-core/src/core/assistant/subject.rs
 1	talkos-core/src/core/assistant/teach.rs
 5	talkos-core/src/core/assistant/temper.rs
+1	talkos-core/src/core/assistant/to_do.rs
 4	talkos-core/src/core/assistant/told.rs
 1	talkos-core/src/core/assistant/windows.rs
 28	talkos-core/src/core/assistant/work.rs
@@ -84,6 +84,7 @@
 2	talkos-core/src/core/stores.rs
 21	talkos-core/src/core/stt/whisper_backend.rs
 3	talkos-core/src/core/theme.rs
+5	talkos-core/src/core/todos.rs
 1	talkos-core/src/core/tts/espeak_backend.rs
 4	talkos-core/src/core/tts/mod.rs
 7	talkos-core/src/core/tts/openai_backend.rs

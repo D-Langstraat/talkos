@@ -1373,10 +1373,11 @@ checks = [
 
 [can_you_do_things_at_a_set_time]
 asks = ["can you do things at a set time"]
-says = "I can remind you, or do something at a time: \"remind me at 5 to call home\". \"What's planned\" shows the list. When the time comes, the same rules hold as when you ask in person, so nothing risky happens by itself."
-words = "schedule scheduled time remind reminder reminders timer every day morning plan plans later"
+says = "I can remind you, or do something at a time: \"remind me at 5 to call home\". \"What's planned\" shows the list. Say \"tidy up my downloads when I'm away\" and I do it while nobody is here, one thing at a time. If the computer was off, I pick it up afterwards. The same rules hold as when you ask in person, so nothing risky happens by itself."
+words = "schedule scheduled time remind reminder reminders timer every day morning plan plans later away idle todo list"
 checks = [
-    ["talkos-core/src/core/stores.rs", "\"schedules.json\""],
+    ["talkos-core/src/core/todos.rs", "CREATE TABLE IF NOT EXISTS todos"],
+    ["talkos-service/src/server.rs", "do_one_while_away"],
 ]
 
 [how_do_you_explain_errors]

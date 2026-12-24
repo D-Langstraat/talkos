@@ -14,9 +14,6 @@ use crate::core::exec::safety::{Assessment, Risk};
 use crate::core::exec::witness::{Traces, Witness};
 use crate::core::undo::COPY;
 
-pub(super) const NOT_THE_COPIES: &str =
-    "That would reach the copies I keep to put your files back. I never touch those.";
-
 /// How well a command is covered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Cover {

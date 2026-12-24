@@ -19,6 +19,7 @@ use crate::core::exec::copies::Copies;
 use crate::core::exec::plan::quote;
 use crate::core::exec::runner::Runner;
 use crate::core::theme::Theme;
+use crate::core::todos::{Back, Todos};
 
 /// A step of the way back that isn't a command: files come back from their
 /// copy. The name of the copy follows.
@@ -26,6 +27,9 @@ pub const COPY: &str = "put back copy ";
 
 /// Another one: the Smart Terminal looks as it did. The look itself follows.
 pub const LOOK: &str = "put back look ";
+
+/// And another one: rows of to-dos. What to do with them follows.
+pub const TODOS: &str = "put back to-dos ";
 
 /// What came of putting something back.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -271,6 +275,11 @@ impl Hand<'_> {
         for command in &change.undo {
             if let Some(look) = command.strip_prefix(LOOK) {
                 Theme::read(look).save()?;
+                continue;
+            }
+            if let Some(back) = command.strip_prefix(TODOS) {
+                let back: Back = serde_json::from_str(back).map_err(|e| e.to_string())?;
+                back.go(&Todos::default())?;
                 continue;
             }
             if let Some(name) = command.strip_prefix(COPY) {

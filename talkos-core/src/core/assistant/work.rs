@@ -19,7 +19,7 @@ use super::explain::Evidence;
 use super::gate::Personal;
 use super::machine;
 use super::reply::{Progress, Reply};
-use super::safe::{After, NOT_THE_COPIES};
+use super::safe::After;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::exec::always::{self, Allowed};
 use crate::core::exec::consent::{must_ask, Agreed, Asking, Author};
@@ -586,7 +586,7 @@ impl Assistant {
                 continue;
             }
             if self.reaches_the_copies(session, &plan) {
-                return Reply::sorry(NOT_THE_COPIES).details(command);
+                return Reply::sorry(t!("safe.never_the_copies")).details(command);
             }
             // It was misunderstood once already, so a change is shown first.
             let asking = if job.miss.is_some() {

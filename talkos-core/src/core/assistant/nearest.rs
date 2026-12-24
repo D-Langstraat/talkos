@@ -113,6 +113,11 @@ const REQUESTS: &[&str] = &[
     "how many days until {christmas}",
     "add {bread} to my shopping list",
     "show my shopping list",
+    "show my lists",
+    "don't let me forget to {buy stamps}",
+    "what do I have to do today",
+    "what are you working on?",
+    "what did you do while I was gone?",
     "play {low tide}",
     "play music",
     "pause the music",
@@ -602,7 +607,16 @@ mod tests {
     #[ignore = "makes a file, with a real Ollama"]
     fn write_what_was_read() {
         let place = std::env::var("TALKOS_OLLAMA").unwrap();
-        let texts = every_text();
+        // Only what is new, the rest was read already.
+        let before: HashMap<&str, &str> = include_str!("near_meanings.txt")
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .collect();
+        let every = every_text();
+        let texts: Vec<&String> = every
+            .iter()
+            .filter(|t| !before.contains_key(t.as_str()))
+            .collect();
         let ask = json!({ "model": READ_BY, "input": texts }).to_string();
         let answer = std::process::Command::new("curl")
             .args(["-s", "--noproxy", "*", "-d", &ask])
@@ -610,7 +624,10 @@ mod tests {
             .output()
             .unwrap();
         let answer: serde_json::Value = serde_json::from_slice(&answer.stdout).unwrap();
-        let mut file = String::new();
+        let mut lines: HashMap<&str, String> = before
+            .iter()
+            .map(|(text, numbers)| (*text, numbers.to_string()))
+            .collect();
         for (text, numbers) in texts.iter().zip(answer["embeddings"].as_array().unwrap()) {
             let numbers: Vec<f64> = numbers
                 .as_array()
@@ -623,8 +640,12 @@ mod tests {
                 .iter()
                 .map(|n| (n / most * 127.0).round() as i8 as u8)
                 .collect();
-            file.push_str(&format!("{text}\t{}\n", BASE64.encode(small)));
+            lines.insert(text, BASE64.encode(small));
         }
+        let file: String = every
+            .iter()
+            .map(|text| format!("{text}\t{}\n", lines[text.as_str()]))
+            .collect();
         let to = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/src/core/assistant/near_meanings.txt"

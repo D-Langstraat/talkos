@@ -12,6 +12,7 @@
 
 use super::*;
 use std::collections::BTreeMap;
+use talkos_core::core::todos::Todos;
 
 /// Whose misses may be looked at.
 const SEEN: &[(&str, &str)] = &[
@@ -82,6 +83,11 @@ impl Person {
         std::fs::write(s.home.join(".apps.tsv"), self.apps.join("\n")).unwrap();
         if let Some(learned) = learned {
             copy_files(learned, &s.home.join("../data"));
+            // What they learned about each other stays, last week's list doesn't.
+            let todos = Todos::default();
+            for old in todos.open().unwrap() {
+                todos.remove(old.id).unwrap();
+            }
         }
         for part in ["info", "files"] {
             std::fs::create_dir_all(s.home.join(".local/share/Trash").join(part)).unwrap();
@@ -163,6 +169,10 @@ fn look_around(s: &Setup, from: usize, reply: Option<&Reply>) -> Came {
                 folders.push(path);
             }
         }
+    }
+    // What went on a list counts like a file.
+    for new in Todos::default().open().unwrap() {
+        files.push(format!("on {:?}: {}", new.list, new.text));
     }
     files.sort();
     Came {

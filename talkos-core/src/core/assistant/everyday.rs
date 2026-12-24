@@ -1997,7 +1997,9 @@ impl Assistant {
             Everyday::LastFile => self.last_file(),
             Everyday::WhatIDid(from, to, name) => self.what_you_did(from, to, name),
             Everyday::BackUp(folder) => self.back_up(session, &folder, progress),
-            Everyday::AddToList { list, items, new } => self.add_to_list(&list, items, new),
+            Everyday::AddToList { list, items, new } => {
+                self.add_to_list(session, &list, items, new)
+            }
             Everyday::OffTheList { list, item } => self.off_the_list(&list, &item),
             Everyday::ShowList(list) => self.show_list(&list),
             Everyday::Tidy(folder) => self.tidy(session, &folder, progress),
@@ -2565,7 +2567,7 @@ impl Assistant {
 
     // -- lists ------------------------------------------------------------
 
-    fn list_path(&self, list: &str) -> PathBuf {
+    pub(super) fn list_path(&self, list: &str) -> PathBuf {
         self.known_folder("documents")
             .unwrap_or_else(|| self.parts.home.clone())
             .join(t!("everyday.list_txt", list = list))
@@ -2573,7 +2575,13 @@ impl Assistant {
 
     /// Write a list, with an undo that only works while nobody else has
     /// changed it.
-    fn write_list(&mut self, path: &Path, before: Option<&str>, now: &str, says: &str) -> Reply {
+    pub(super) fn write_list(
+        &mut self,
+        path: &Path,
+        before: Option<&str>,
+        now: &str,
+        says: &str,
+    ) -> Reply {
         let wrote = match before {
             Some(_) => std::fs::write(path, now),
             None => write_new(path, now),
@@ -2593,109 +2601,6 @@ impl Assistant {
         let shown = paths::friendly(path);
         self.remember_change(says, format!("changed {shown}"), Vec::new(), vec![undo])
             .details(now.trim_end().to_string())
-    }
-
-    fn add_to_list(&mut self, list: &str, items: Vec<String>, new: bool) -> Reply {
-        let path = self.list_path(list);
-        let before = std::fs::read_to_string(&path).ok();
-        if before.is_none() && path.exists() {
-            return Reply::sorry(t!("everyday.i_cant_read", path = paths::friendly(&path)));
-        }
-        let mut lines: Vec<String> = before
-            .iter()
-            .flat_map(|text| text.lines())
-            .map(str::to_string)
-            .collect();
-        let (already, items): (Vec<String>, Vec<String>) = items.into_iter().partition(|item| {
-            lines
-                .iter()
-                .any(|line| line.trim().eq_ignore_ascii_case(item))
-        });
-        if items.is_empty() && before.is_some() {
-            return if already.is_empty() {
-                Reply::say(t!("everyday.you_have_a_list_already", list = list))
-                    .details(lines.join("\n"))
-            } else {
-                Reply::say(t!(
-                    "everyday.is_on_it_already",
-                    already = capital(&together(&already))
-                ))
-                .details(lines.join("\n"))
-            };
-        }
-        lines.extend(items.iter().cloned());
-        let now = lines.iter().map(|l| format!("{l}\n")).collect::<String>();
-        let says = match (&before, items.is_empty()) {
-            (None, true) => t!(
-                "everyday.your_list_is_in_say_add",
-                list = list,
-                path = folder_of(&path)
-            ),
-            (None, false) => t!(
-                "everyday.made_your_list_in_with",
-                list = list,
-                path = folder_of(&path),
-                items = together(&items)
-            ),
-            (Some(_), _) if new => t!(
-                "everyday.you_had_a_list_already_so",
-                list = list,
-                items = together(&items)
-            ),
-            (Some(_), _) => t!("everyday.added", items = together(&items)),
-        };
-        self.write_list(&path, before.as_deref(), &now, &says)
-            .choice(
-                t!("everyday.open_it"),
-                format!("open {}", paths::friendly(&path)),
-            )
-    }
-
-    fn off_the_list(&mut self, list: &str, item: &str) -> Reply {
-        let path = self.list_path(list);
-        let Ok(before) = std::fs::read_to_string(&path) else {
-            return Reply::say(t!("everyday.you_dont_have_a_list_yet", list = list));
-        };
-        let (gone, left): (Vec<&str>, Vec<&str>) = before
-            .lines()
-            .partition(|line| line.trim().eq_ignore_ascii_case(item));
-        if gone.is_empty() {
-            return Reply::say(t!("everyday.i_dont_see_on_it", item = item))
-                .details(before.trim_end().to_string());
-        }
-        let now = left.iter().map(|l| format!("{l}\n")).collect::<String>();
-        self.write_list(
-            &path,
-            Some(&before),
-            &now,
-            &t!("everyday.is_off_the_list", item = capital(item)),
-        )
-    }
-
-    fn show_list(&mut self, list: &str) -> Reply {
-        let path = self.list_path(list);
-        // A document of theirs can be called a list as well.
-        if !path.exists() {
-            if let Some(hit) = self.one_called(&t!("everyday.list", list = list)) {
-                return self.launch_target(&paths::friendly(&hit), &hit.to_string_lossy());
-            }
-        }
-        match std::fs::read_to_string(&path) {
-            Ok(text) if text.trim().is_empty() => {
-                Reply::say(t!("everyday.your_list_is_empty", list = list))
-            }
-            Ok(text) => {
-                let count = text.lines().filter(|l| !l.trim().is_empty()).count();
-                Reply::say(t!("everyday.on_your_list", count = count, list = list))
-                    .details(text.trim_end().to_string())
-                    .choice(
-                        t!("everyday.open_it"),
-                        format!("open {}", paths::friendly(&path)),
-                    )
-            }
-            Err(_) => Reply::say(t!("everyday.you_dont_have_a_list_yet", list = list))
-                .choice(t!("everyday.make_one"), format!("make a {list} list")),
-        }
     }
 
     // -- tidying ----------------------------------------------------------
@@ -2881,7 +2786,7 @@ fn folder_of(path: &Path) -> String {
     path.parent().map(paths::friendly).unwrap_or_default()
 }
 
-fn capital(text: &str) -> String {
+pub(super) fn capital(text: &str) -> String {
     let mut letters = text.chars();
     letters
         .next()
