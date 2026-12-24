@@ -188,7 +188,13 @@ fn a_changed_version_that_cannot_start_never_locks_the_user_out() {
     service.stop();
     let bin = service.dir.path().join("data/self/bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::copy("/bin/false", bin.join("talkosd")).unwrap();
+    // By another process: a test beside this one that starts a program at the
+    // same moment would hold the file open, and an open file can't be started.
+    let copied = Command::new("cp")
+        .arg("/bin/false")
+        .arg(bin.join("talkosd"))
+        .status();
+    assert!(copied.unwrap().success());
     // The first start tries the changed version, which dies.
     let first = service
         .command(env!("CARGO_BIN_EXE_talkosd"))

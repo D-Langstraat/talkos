@@ -47,6 +47,8 @@ For a goal that takes several steps, `work.rs` lets the model propose one comman
 | Things at a set time. The words are kept, and go through the same rules when the time comes. What would need a yes is turned down when it is planned | `schedule.rs` |
 | Documents and folder trees. A model may name the folders, but never the paths | `make.rs` |
 | Matches while someone types | `matches.rs` |
+| What lies on the dock, and where the icons are | `dock.rs` |
+| Whether an order is about a setting, so that it ends at its page | `settings.rs` |
 | The desktop in pieces: dock, bars, clock, icons, each its own setting | `desktop/pieces.rs`, asked for in `pieces.rs` |
 | Where the TalkOS window is, beside the dock or opposite it | `place.rs` and the desktop extension |
 | The keys: Super and Super+Tab | `open_key.rs` and the desktop extension |
