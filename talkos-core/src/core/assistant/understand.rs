@@ -60,8 +60,12 @@ fn recognise(said: &Said) -> Option<Intent> {
     if let Some(rule) = how_much_to_ask(&said) {
         return Some(rule);
     }
-    if said.is_empty() || (forbids && !about_commands && !said.starts("do not disturb")) {
+    if said.is_empty() {
         return None;
+    }
+    if forbids && !about_commands && !said.starts("do not disturb") {
+        // "Don't show the seconds" is a setting all the same.
+        return preferences::forbidden(&said.low).map(Intent::Change);
     }
     if let Some(all) = several(&said) {
         return Some(all);
@@ -921,7 +925,7 @@ fn windows(said: &Said) -> Option<Intent> {
         if let Some(what) = split.filter(|w| {
             // Parts of the desktop are settings, not windows.
             let part = [
-                "dock", "taskbar", "clock", "panel", "bar", "buttons", "icons",
+                "dock", "taskbar", "clock", "panel", "bar", "buttons", "button", "icons",
             ];
             !w.is_empty() && !w.names_files() && !w.has_any(&part)
         }) {
@@ -1217,6 +1221,10 @@ fn switches(said: &Said) -> Option<Intent> {
     if said.asks_for_an_explanation() {
         return None;
     }
+    // What follows is about the speakers, and about the whole computer.
+    if said.has_any(&["mic", "microphone", "mics"]) {
+        return None;
+    }
     let system = |action| Some(Intent::System(action));
     let direction = said.direction();
 
@@ -1284,7 +1292,9 @@ fn switches(said: &Said) -> Option<Intent> {
             .or(names_mode.then_some(true))
             .and_then(|on| system(SystemAction::DoNotDisturb(on)));
     }
-    if said.has("notifications") && !said.has("settings") {
+    // Those of one app, or in one place, are a smaller wish than all of them.
+    let only_some = said.has("from") || said.has_phrase("lock screen");
+    if said.has("notifications") && !said.has("settings") && !only_some {
         return on.and_then(|on| system(SystemAction::DoNotDisturb(!on)));
     }
     if let Some(on) = on {

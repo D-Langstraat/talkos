@@ -335,6 +335,254 @@ const SETTINGS: &[Setting] = &[
         places: &[(HELPERS, "screen-keyboard-enabled")],
         kind: Kind::Switch("true", "false"),
     },
+    Setting {
+        name: "centered dock icons",
+        said: &["centered dock icons", "dock icons in the middle"],
+        places: &[(DOCK, "always-center-icons")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "dock icon size",
+        said: &[
+            "dock icons",
+            "icons in the dock",
+            "icons on the dock",
+            "dock size",
+            "dock",
+        ],
+        places: &[(DOCK, "dash-max-icon-size")],
+        kind: Kind::Sizes(&[48, 24, 32, 40, 56, 64]),
+    },
+    Setting {
+        name: "long dock",
+        said: &["long dock", "full-width dock", "full width dock"],
+        places: &[(DOCK, "extend-height")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "dock on every screen",
+        said: &[
+            "dock on every screen",
+            "dock on every monitor",
+            "dock on all screens",
+            "dock on all my screens",
+            "dock on all monitors",
+            "dock on all my monitors",
+            "dock on both screens",
+            "dock on both monitors",
+        ],
+        places: &[(DOCK, "multi-monitor")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "trash in the dock",
+        said: &[
+            "trash in the dock",
+            "trash on the dock",
+            "trash can in the dock",
+        ],
+        places: &[(DOCK, "show-trash")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "drives in the dock",
+        said: &[
+            "drives in the dock",
+            "drives on the dock",
+            "disks in the dock",
+        ],
+        places: &[(DOCK, "show-mounts")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "apps button in the dock",
+        said: &["apps button in the dock", "apps button", "show apps button"],
+        places: &[(DOCK, "show-show-apps-button")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "hot corner",
+        said: &["hot corner", "hot corners"],
+        places: &[(INTERFACE, "enable-hot-corners")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "window buttons",
+        said: &[
+            "window buttons",
+            "close button",
+            "close buttons",
+            "minimize button",
+            "title bar buttons",
+        ],
+        places: &[("org.gnome.desktop.wm.preferences", "button-layout")],
+        kind: Kind::Choice(&[
+            ("left", "'close,minimize,maximize:'"),
+            ("right", "':minimize,maximize,close'"),
+        ]),
+    },
+    Setting {
+        name: "cursor blinking",
+        said: &["cursor blinking", "blinking cursor"],
+        places: &[(INTERFACE, "cursor-blink")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "middle-click paste",
+        said: &[
+            "middle-click paste",
+            "middle click paste",
+            "middle-click pasting",
+            "middle click pasting",
+        ],
+        places: &[(INTERFACE, "gtk-enable-primary-paste")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "mouse acceleration",
+        said: &["mouse acceleration", "pointer acceleration"],
+        places: &[(MOUSE, "accel-profile")],
+        kind: Kind::Switch("'default'", "'flat'"),
+    },
+    Setting {
+        name: "touchpad",
+        said: &["touchpad", "trackpad"],
+        places: &[(TOUCHPAD, "send-events")],
+        kind: Kind::Switch("'enabled'", "'disabled'"),
+    },
+    Setting {
+        name: "key repeat",
+        said: &[
+            "key repeat",
+            "keyboard repeat",
+            "repeat keys",
+            "repeating keys",
+        ],
+        places: &[("org.gnome.desktop.peripherals.keyboard", "repeat")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "sticky keys",
+        said: &["sticky keys"],
+        places: &[("org.gnome.desktop.a11y.keyboard", "stickykeys-enable")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "slow keys",
+        said: &["slow keys"],
+        places: &[("org.gnome.desktop.a11y.keyboard", "slowkeys-enable")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "bounce keys",
+        said: &["bounce keys"],
+        places: &[("org.gnome.desktop.a11y.keyboard", "bouncekeys-enable")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "mouse keys",
+        said: &["mouse keys"],
+        places: &[("org.gnome.desktop.a11y.keyboard", "mousekeys-enable")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "screen rotation",
+        said: &[
+            "automatic screen rotation",
+            "screen rotation",
+            "auto-rotate",
+            "auto rotate",
+            "auto-rotation",
+            "auto rotation",
+            "automatic rotation",
+        ],
+        places: &[(
+            "org.gnome.settings-daemon.peripherals.touchscreen",
+            "orientation-lock",
+        )],
+        kind: Kind::Switch("false", "true"),
+    },
+    Setting {
+        name: "automatic brightness",
+        said: &[
+            "automatic brightness",
+            "auto brightness",
+            "auto-brightness",
+            "adaptive brightness",
+        ],
+        places: &[("org.gnome.settings-daemon.plugins.power", "ambient-enabled")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "automatic sleep",
+        said: &[
+            "automatic sleep",
+            "auto sleep",
+            "auto-sleep",
+            "automatic suspend",
+            "auto suspend",
+        ],
+        places: &[
+            (
+                "org.gnome.settings-daemon.plugins.power",
+                "sleep-inactive-ac-type",
+            ),
+            (
+                "org.gnome.settings-daemon.plugins.power",
+                "sleep-inactive-battery-type",
+            ),
+        ],
+        kind: Kind::Switch("'suspend'", "'nothing'"),
+    },
+    Setting {
+        name: "power button",
+        said: &["power button"],
+        places: &[(
+            "org.gnome.settings-daemon.plugins.power",
+            "power-button-action",
+        )],
+        kind: Kind::Choice(&[
+            ("ask", "'interactive'"),
+            ("sleep", "'suspend'"),
+            ("suspend", "'suspend'"),
+            ("hibernate", "'hibernate'"),
+            ("nothing", "'nothing'"),
+        ]),
+    },
+    Setting {
+        name: "automatic screen lock",
+        said: &[
+            "automatic screen lock",
+            "automatic lock",
+            "auto lock",
+            "auto-lock",
+            "screen lock",
+        ],
+        places: &[("org.gnome.desktop.screensaver", "lock-enabled")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "notifications on the lock screen",
+        said: &[
+            "notifications on the lock screen",
+            "notifications on my lock screen",
+            "lock screen notifications",
+        ],
+        places: &[("org.gnome.desktop.notifications", "show-in-lock-screen")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "location services",
+        said: &["location services", "location service", "location"],
+        places: &[("org.gnome.system.location", "enabled")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "list of recent files",
+        said: &["list of recent files", "recent files list", "file history"],
+        places: &[("org.gnome.desktop.privacy", "remember-recent-files")],
+        kind: Kind::Switch("true", "false"),
+    },
 ];
 
 /// Whole sentences that don't name a setting the way the list does.
@@ -351,6 +599,40 @@ const SAYINGS: &[(&str, &str, To)] = &[
     ("i'm left-handed", "left-handed mouse", To::On),
     ("i'm left handed", "left-handed mouse", To::On),
     ("always show the dock", "dock hiding", To::Off),
+    ("make the cursor stop blinking", "cursor blinking", To::Off),
+    ("make the cursor blink", "cursor blinking", To::On),
+    ("lock the screen by itself", "automatic screen lock", To::On),
+    ("never lock the screen", "automatic screen lock", To::Off),
+    ("never lock my screen", "automatic screen lock", To::Off),
+    ("stop locking the screen", "automatic screen lock", To::Off),
+    ("stop locking my screen", "automatic screen lock", To::Off),
+    (
+        "stop asking for my password when i come back",
+        "automatic screen lock",
+        To::Off,
+    ),
+    ("never sleep", "automatic sleep", To::Off),
+    ("never go to sleep", "automatic sleep", To::Off),
+    ("stop going to sleep", "automatic sleep", To::Off),
+    ("stop falling asleep", "automatic sleep", To::Off),
+    ("keep the computer awake", "automatic sleep", To::Off),
+    ("keep my computer awake", "automatic sleep", To::Off),
+    ("keep this computer awake", "automatic sleep", To::Off),
+    ("stay awake", "automatic sleep", To::Off),
+    (
+        "rotate the screen when i turn it",
+        "screen rotation",
+        To::On,
+    ),
+    ("turn the screen when i tilt it", "screen rotation", To::On),
+    (
+        "make the screen turn when i tilt it",
+        "screen rotation",
+        To::On,
+    ),
+    ("stop rotating the screen", "screen rotation", To::Off),
+    ("stop the screen from rotating", "screen rotation", To::Off),
+    ("lock the screen rotation", "screen rotation", To::Off),
 ];
 
 /// Ways to say that the screen should stay on.
@@ -436,6 +718,7 @@ const FLIP: &[&str] = &["reverse", "flip", "invert"];
 /// Read a request for a setting. Every word has to make sense for it, so
 /// "make the text bigger in my essay" is left to others.
 pub fn understand(words: &[String]) -> Option<Ask> {
+    let words = &with_the_dock(words)[..];
     let text = words.join(" ");
     let ask = |setting: &str, to: To| {
         Some(Ask {
@@ -456,12 +739,71 @@ pub fn understand(words: &[String]) -> Option<Ask> {
         return ask("screen timeout", To::Exactly(minutes.to_string()));
     }
 
-    // The longest name wins: "pointer speed" is not about the "pointer".
-    let (setting, name) = SETTINGS
-        .iter()
-        .flat_map(|s| s.said.iter().map(move |name| (s, *name)))
-        .filter(|(_, name)| find(words, name).is_some())
-        .max_by_key(|(_, name)| name.len())?;
+    // The longest name wins: "pointer speed" is not about the "pointer". One
+    // name can stand for two settings: the dock has a place and a size.
+    let named = |s: &'static Setting| {
+        let names = s.said.iter().filter(|name| find(words, name).is_some());
+        names.max_by_key(|name| name.len()).map(|name| (s, *name))
+    };
+    let all: Vec<_> = SETTINGS.iter().filter_map(named).collect();
+    let longest = all.iter().map(|(_, name)| name.len()).max()?;
+    all.into_iter()
+        .filter(|(_, name)| name.len() == longest)
+        .find_map(|(setting, name)| read_for(setting, name, words))
+}
+
+/// "The taskbar" and "the task bar" are the dock.
+fn with_the_dock(words: &[String]) -> Vec<String> {
+    let mut all: Vec<String> = Vec::with_capacity(words.len());
+    for word in words {
+        match word.as_str() {
+            "taskbar" => all.push("dock".into()),
+            "bar" if all.last().is_some_and(|last| last == "task") => {
+                all.pop();
+                all.push("dock".into());
+            }
+            _ => all.push(word.clone()),
+        }
+    }
+    all
+}
+
+/// "Don't show the seconds": the other way around, for what is on or off.
+pub fn forbidden(words: &[String]) -> Option<Ask> {
+    if let Some(ask) = understand(words) {
+        return Some(ask);
+    }
+    let rest = match words {
+        [first, rest @ ..] if ["don't", "dont", "never"].contains(&first.as_str()) => rest,
+        [first, second, rest @ ..] if first == "do" && second == "not" => rest,
+        _ => return None,
+    };
+    let never: Vec<String> = std::iter::once("never".to_string())
+        .chain(rest.iter().cloned())
+        .collect();
+    if let Some((_, setting, to)) = SAYINGS.iter().find(|(s, ..)| *s == never.join(" ")) {
+        return Some(Ask {
+            setting: setting.to_string(),
+            to: to.clone(),
+        });
+    }
+    let ask = understand(rest)?;
+    let to = match ask.to {
+        To::On => To::Off,
+        To::Off => To::On,
+        _ => return None,
+    };
+    Some(Ask { to, ..ask })
+}
+
+/// What someone wants a setting to be, when every other word makes sense.
+fn read_for(setting: &Setting, name: &str, words: &[String]) -> Option<Ask> {
+    let ask = |setting: &str, to: To| {
+        Some(Ask {
+            setting: setting.to_string(),
+            to,
+        })
+    };
     let at = find(words, name)?;
     let rest: Vec<&str> = words[..at]
         .iter()
@@ -552,6 +894,21 @@ pub fn understand_dark(words: &[String]) -> Option<bool> {
             )
     });
     (fits && words.iter().any(|w| SCOPE.contains(&w.as_str()))).then_some(dark)
+}
+
+/// Whether a sentence has the name of something in the list in it.
+pub fn mentioned(text: &str) -> bool {
+    let words: Vec<String> = text
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && !"'-".contains(c))
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    let words = with_the_dock(&words);
+    SETTINGS
+        .iter()
+        .flat_map(|s| s.said)
+        .any(|name| find(&words, name).is_some())
 }
 
 /// The change that "undo the dark mode" is about.
@@ -780,8 +1137,16 @@ impl Kind {
             (Kind::Sizes(sizes), to) => {
                 let now = number() as u32;
                 let size = match to {
-                    To::More => sizes.iter().find(|s| **s > now).or(sizes.last()),
-                    To::Less => sizes.iter().rev().find(|s| **s < now).or(sizes.first()),
+                    To::More => sizes
+                        .iter()
+                        .filter(|s| **s > now)
+                        .min()
+                        .or(sizes.iter().max()),
+                    To::Less => sizes
+                        .iter()
+                        .filter(|s| **s < now)
+                        .max()
+                        .or(sizes.iter().min()),
                     To::Usual => sizes.first(),
                     _ => return no(),
                 };
@@ -1042,7 +1407,35 @@ fn say(setting: &Setting, value: &str) -> String {
             )
         }
         ("dock", side) => format!("The dock is at the {side} now."),
-        (name @ ("animations" | "event sounds" | "seconds on the clock"), value) => {
+        ("window buttons", side) => format!("The window buttons are on the {side} now."),
+        ("automatic sleep", "off") => "The computer stays awake now, also when you're away.".into(),
+        ("automatic sleep", _) => "The computer goes to sleep by itself again.".into(),
+        ("automatic screen lock", "off") => {
+            "The screen doesn't lock by itself any more. Anyone who comes by can use it.".into()
+        }
+        ("automatic screen lock", _) => "The screen locks by itself again.".into(),
+        ("power button", "nothing") => "The power button does nothing now.".into(),
+        ("power button", "ask") => "The power button asks what to do now.".into(),
+        ("power button", "hibernate") => "The power button hibernates the computer now.".into(),
+        ("power button", _) => "The power button puts the computer to sleep now.".into(),
+        ("screen rotation", "on") => "The screen turns along when you turn it now.".into(),
+        ("screen rotation", _) => "The screen stays the way it is now, however you hold it.".into(),
+        ("mouse acceleration", "off") => {
+            "The mouse moves the same distance however fast you go now.".into()
+        }
+        (
+            name @ ("animations"
+            | "event sounds"
+            | "seconds on the clock"
+            | "location services"
+            | "sticky keys"
+            | "slow keys"
+            | "bounce keys"
+            | "mouse keys"
+            | "drives in the dock"
+            | "notifications on the lock screen"),
+            value,
+        ) => {
             format!("{} are {value} now.", capital(name))
         }
         (name, value) => format!("The {name} is {value} now."),
