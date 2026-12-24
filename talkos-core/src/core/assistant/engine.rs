@@ -4553,17 +4553,21 @@ impl Assistant {
             _ if about::asks_who_made_it(text) => "who invented talkos",
             _ => text,
         };
+        // "Paco, who are you?", "so you're Paco, right?"
+        let name = character.name().to_lowercase();
+        let bare = asked.replace(',', " ");
+        let bare = bare.trim_end_matches(['?', '!', '.', ' ']);
+        let called = bare
+            .strip_prefix(&format!("{name} "))
+            .or_else(|| bare.strip_suffix(&format!(" {name}")))
+            .map(str::trim);
+        if called == Some("who are you") {
+            return self.canon_answer("who are you");
+        }
         let canon = character.character_canon();
-        self.canon.resolve(text, canon).or_else(|| {
-            // "Paco, who are you?", "so you're Paco, right?"
-            let name = character.name().to_lowercase();
-            let bare = asked.replace(',', " ");
-            let bare = bare.trim_end_matches(['?', '!', '.', ' ']);
-            let bare = bare
-                .strip_prefix(&format!("{name} "))
-                .or_else(|| bare.strip_suffix(&format!(" {name}")))?;
-            self.canon.resolve(bare, canon)
-        })
+        self.canon
+            .resolve(text, canon)
+            .or_else(|| self.canon.resolve(called?, canon))
     }
 
     /// The part of the talk with the model that stays the same.

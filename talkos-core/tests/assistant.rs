@@ -889,6 +889,25 @@ fn a_question_in_the_middle_of_a_talk_is_part_of_it() {
 }
 
 #[test]
+fn paco_knows_himself_without_a_model() {
+    let mut s = setup(&[]);
+    for (asked, says) in [
+        ("paco who are you?", "voice of TalkOS"),
+        ("who are you paco", "voice of TalkOS"),
+        ("are you chatgpt?", "No, I'm Paco"),
+        ("are you siri", "No, I'm Paco"),
+        ("what model are you using", "qwen3.5:4b"),
+        ("can i trust you", "check me"),
+        ("why are you called paco", "maker gave me"),
+        ("what can you do without a model", "Most things"),
+        ("where are you", "the Core"),
+    ] {
+        let reply = s.say(asked);
+        assert!(reply.text.contains(says), "{asked}: {}", reply.text);
+    }
+}
+
+#[test]
 fn chats_are_named_after_what_they_were_about() {
     let mut s = setup(&[
         "A lawn needs sun.",

@@ -145,6 +145,31 @@ impl OsCanon {
             "No. I treat trust as earned, and I prioritize transparency, user control, and predictable behavior."
         );
 
+        // To Paco it is a question about him, and words prove nothing.
+        self.add_fact(
+            "can i trust you",
+            "Don't take my word for it, check me. {leaves} \"What was sent\" shows every word \
+             that left this computer, \"show me what you ran\" shows what I did, and what can't be \
+             undone waits for your yes.",
+        );
+        self.add_fact(
+            "are you chatgpt",
+            "No, I'm Paco, the voice of TalkOS. For open questions I think with {model}.",
+        );
+        for other in [
+            "claude", "gemini", "siri", "alexa", "copilot", "cortana", "gpt", "qwen",
+        ] {
+            self.add_alias(&format!("are you {other}"), "are you chatgpt");
+        }
+        self.add_fact(
+            "why are you called paco",
+            "It's the name my maker gave me. Short, and easy to call across a room.",
+        );
+        self.add_alias("why is your name paco", "why are you called paco");
+        self.add_alias("what model are you using", "what model do you use");
+        self.add_alias("which model are you using", "what model do you use");
+        self.add_alias("what ai model are you", "what model do you use");
+
         self.add_fact(
             "does talkos have a single identity",
             "Yes. TalkOS has one identity; characters change voice, not truth.",
@@ -929,6 +954,26 @@ impl OsCanon {
         );
 
         self.add_how(
+            "what can you do without a model",
+            "Most things. Opening and finding, settings, windows, files with undo, \
+             lists, timers, music, updates, explaining an error, and everything I \
+             remember. Those are built in and take a blink. What needs a model is \
+             open talk, writing, and working out words that I don't know yet.",
+            "without model offline internet need needs llm ollama works work able \
+             ability built",
+            &[
+                (
+                    "talkos-core/src/core/assistant/understand.rs",
+                    "pub fn understand",
+                ),
+                (
+                    "talkos-core/src/core/assistant/explain.rs",
+                    "pub fn question",
+                ),
+            ],
+        );
+
+        self.add_how(
             "how do i turn off cloud",
             "I'm set to {mode}. With the cloud on, questions can go to a model at a \
              service you pick, with your own key. What I know about you stays here, I \
@@ -1352,7 +1397,7 @@ impl OsCanon {
         self.add_alias("can i trust talkos", "is talkos trusted by default");
         self.add_alias("is talkos trustworthy", "is talkos trusted by default");
         self.add_alias("should i trust talkos", "is talkos trusted by default");
-        self.add_alias("can i trust you", "is talkos trusted by default");
+        self.add_alias("should i trust you", "can i trust you");
         self.add_alias("is this safe", "is talkos trusted by default");
         self.add_alias("is talkos safe", "is talkos trusted by default");
 

@@ -2331,7 +2331,7 @@ pub fn initialize_paco_canon() -> CharacterCanon {
         "do you like me",
         "You talk to me in whole sentences and I get to be useful. Yes.",
     );
-    canon.add_alias("where are you", "where do you live");
+    canon.add_alias("where are you", "paco where did you grow up really");
 
     canon
 }

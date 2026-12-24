@@ -6,9 +6,10 @@
 //! written to the local ledger first.
 
 use std::io::{BufRead, BufReader};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-use reqwest::blocking::Client;
+use reqwest::blocking::{Client, Response};
 use serde_json::{json, Value};
 
 use talkos_core::core::ai_router::{LlmError, LlmRequest, LlmResponse};
@@ -26,6 +27,7 @@ const ROOM_TO_THINK: u32 = 25_000;
 /// For a model I don't know, which may refuse more than it can write.
 const SOME_ROOM: u32 = 8_000;
 
+#[derive(Clone)]
 pub struct CloudClient {
     base_url: String,
     host: String,
@@ -61,6 +63,59 @@ impl CloudClient {
             key,
             http,
         })
+    }
+
+    /// The lines of the answer as they come. Who stops listening ends it.
+    fn lines(&self, body: Value) -> Receiver<Result<String, LlmError>> {
+        let (tell, lines) = channel();
+        let asker = self.clone();
+        std::thread::spawn(move || match asker.send(&body) {
+            Err(e) => drop(tell.send(Err(e))),
+            Ok(response) => {
+                for line in BufReader::new(response).lines() {
+                    let line =
+                        line.map_err(|e| LlmError::Transport(format!("answer cut off: {e}")));
+                    if tell.send(line).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        lines
+    }
+
+    fn send(&self, body: &Value) -> Result<Response, LlmError> {
+        let response = self
+            .http
+            .post(format!("{}/chat/completions", self.base_url))
+            .bearer_auth(&self.key)
+            .json(body)
+            .send()
+            .map_err(|e| {
+                if e.is_timeout() {
+                    LlmError::Timeout(format!("{} took too long", self.host))
+                } else {
+                    LlmError::Transport(format!("can't reach {}", self.host))
+                }
+            })?;
+        let status = response.status();
+        if !status.is_success() {
+            let body: Value = response.json().unwrap_or_default();
+            let detail = body["error"]["message"].as_str().unwrap_or("no details");
+            let code = body["error"]["code"].as_str().unwrap_or_default();
+            return Err(LlmError::Service(match status.as_u16() {
+                401 => Trouble::WrongKey,
+                403 => Trouble::NotAllowed,
+                429 if !matches!(Trouble::from_code(code, ""), Trouble::NoBalance) => {
+                    Trouble::Other(format!("{} says that's too much at once", self.host))
+                }
+                _ => match Trouble::from_code(code, detail) {
+                    Trouble::Other(_) => Trouble::Other(format!("{} said: {detail}", self.host)),
+                    known => known,
+                },
+            }));
+        }
+        Ok(response)
     }
 
     fn body(&self, request: &LlmRequest) -> Value {
@@ -109,45 +164,21 @@ impl CloudModel for CloudClient {
         request: LlmRequest,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<LlmResponse, LlmError> {
-        let response = self
-            .http
-            .post(format!("{}/chat/completions", self.base_url))
-            .bearer_auth(&self.key)
-            .json(&self.body(&request))
-            .send()
-            .map_err(|e| {
-                if e.is_timeout() {
-                    LlmError::Timeout(format!("{} took too long", self.host))
-                } else {
-                    LlmError::Transport(format!("can't reach {}", self.host))
-                }
-            })?;
-        let status = response.status();
-        if !status.is_success() {
-            let body: Value = response.json().unwrap_or_default();
-            let detail = body["error"]["message"].as_str().unwrap_or("no details");
-            let code = body["error"]["code"].as_str().unwrap_or_default();
-            return Err(LlmError::Service(match status.as_u16() {
-                401 => Trouble::WrongKey,
-                403 => Trouble::NotAllowed,
-                429 if !matches!(Trouble::from_code(code, ""), Trouble::NoBalance) => {
-                    Trouble::Other(format!("{} says that's too much at once", self.host))
-                }
-                _ => match Trouble::from_code(code, detail) {
-                    Trouble::Other(_) => Trouble::Other(format!("{} said: {detail}", self.host)),
-                    known => known,
-                },
-            }));
-        }
-
         let mut text = String::new();
         let mut model_used = self.model.clone();
         let mut finished = false;
-        for line in BufReader::new(response).lines() {
-            let line = line.map_err(|e| LlmError::Transport(format!("answer cut off: {e}")))?;
+        let lines = self.lines(self.body(&request));
+        loop {
+            // A model that thinks first says nothing for a while, and Esc
+            // counts then too.
             if stopping() {
                 return Err(LlmError::Transport("stopped".into()));
             }
+            let line = match lines.recv_timeout(Duration::from_millis(50)) {
+                Ok(line) => line?,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
             let Some(data) = line.strip_prefix("data:").map(str::trim) else {
                 continue;
             };
