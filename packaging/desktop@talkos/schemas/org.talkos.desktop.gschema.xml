@@ -47,7 +47,7 @@
       <summary>Where the TalkOS window was last, and its size. Counts when it is free</summary>
     </key>
     <key name="window-above" type="b">
-      <default>true</default>
+      <default>false</default>
       <summary>The TalkOS window stays on top of others</summary>
     </key>
     <key name="skip-overview" type="b">

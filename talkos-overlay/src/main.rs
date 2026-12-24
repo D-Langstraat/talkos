@@ -10,7 +10,7 @@ mod words;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc;
 use iced::keyboard::{self, key};
@@ -25,14 +25,15 @@ use iced::{
 
 use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::chats::ChatLine;
-use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::{Match, Matches};
 use talkos_core::core::assistant::said_at::{self, Said};
-use talkos_core::core::assistant::{Progress, Reply, Status};
+use talkos_core::core::assistant::schedule::notification;
+use talkos_core::core::assistant::{windows, Progress, Reply, Status};
+use talkos_core::core::exec::answers::Question;
 use talkos_core::core::keys::{self, Secret};
 use talkos_core::core::paths;
 use talkos_core::core::settings::AiMode;
-use talkos_service::client::{Client, PrivateOver, Updated, Welcome};
+use talkos_service::client::{Client, Now, PrivateOver, Updated, Welcome};
 use talkos_service::off_disk::no_crash_report;
 use words::{words, Piece, Words};
 
@@ -84,7 +85,6 @@ fn main() -> iced::Result {
         position: window::Position::Centered,
         resizable: true,
         decorations: false,
-        level: window::Level::AlwaysOnTop,
         platform_specific: window::settings::PlatformSpecific {
             application_id: "talkos-overlay".to_string(),
             ..Default::default()
@@ -108,7 +108,11 @@ enum Message {
     Outdated(Option<String>),
     Key(keyboard::Key),
     /// Time has passed, and this is how far things are.
-    Tick(Option<Going>, Option<Going>),
+    Tick(Now),
+    /// To what a running command asked.
+    Answer(String),
+    /// Whether this window has the keys.
+    Focused(bool),
     Stray(String),
     /// Pressed on the top line: the window comes along.
     Drag,
@@ -190,9 +194,18 @@ struct App {
     busy: bool,
     /// The same, for the thread that asks how far things are.
     waiting: Arc<AtomicBool>,
-    job: Option<Going>,
-    download: Option<Going>,
+    now: Now,
     ticks: usize,
+    /// The question on the screen, and since when.
+    question: Option<(Question, Instant)>,
+    /// The last one that has its answer.
+    answered: u64,
+    /// A password was asked for, so whatever is typed until the command goes
+    /// on may belong to it.
+    after_a_secret: bool,
+    /// What was in the line when the question came.
+    kept: String,
+    focused: bool,
     said: Vec<String>,
     /// Said while the window was still opening. It goes first.
     early: Option<String>,
@@ -298,7 +311,8 @@ impl App {
                 }
             }
         });
-        let waiting = Arc::new(AtomicBool::new(false));
+        // Something may still run from before, and then the hello waits for it.
+        let waiting = Arc::new(AtomicBool::new(true));
         let watching = in_background({
             let waiting = Arc::clone(&waiting);
             move |send| watch(&waiting, send)
@@ -346,6 +360,8 @@ impl App {
     fn subscription(&self) -> Subscription<Message> {
         let events = iced::event::listen_with(|event, status, _| match event {
             Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
+            Event::Window(window::Event::Focused) => Some(Message::Focused(true)),
+            Event::Window(window::Event::Unfocused) => Some(Message::Focused(false)),
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 // Only noted, for a menu that may open here.
                 if let Ok(mut at) = POINTER.lock() {
@@ -395,6 +411,10 @@ impl App {
             Message::Connected(Ok((client, welcome))) => {
                 no_crash_report(welcome.status.private);
                 self.client = Some(client);
+                if !self.busy {
+                    self.waiting.store(false, Ordering::Relaxed);
+                }
+                self.no_more_questions();
                 self.greeting = welcome.greeting.clone();
                 self.suggestions = welcome.suggestions.clone();
                 self.status = welcome.status;
@@ -408,12 +428,17 @@ impl App {
                 self.reply = Some(Reply::sorry(format!("I can't start: {e}")));
                 Task::none()
             }
-            Message::Tick(job, download) => {
+            Message::Tick(now) => {
                 self.ticks += 1;
-                self.job = job;
-                self.download = download;
+                let question = now.question.clone();
+                self.now = now;
+                self.ask(question)
+            }
+            Message::Focused(is) => {
+                self.focused = is;
                 Task::none()
             }
+            Message::Answer(words) => self.answer(words),
             Message::Drag => window::latest().and_then(window::drag),
             Message::Pull(direction) => {
                 window::latest().and_then(move |id| window::drag_resize(id, direction))
@@ -421,6 +446,16 @@ impl App {
             Message::Resized(size) => {
                 self.size.0 = Some(size);
                 Task::none()
+            }
+            // It belongs to the command that waits, and to nothing else.
+            Message::Typed(typed) if self.question.is_some() || self.after_a_secret => {
+                match self.choice_of(&typed) {
+                    Some(answer) => self.answer(answer),
+                    None => {
+                        self.input = typed;
+                        Task::none()
+                    }
+                }
             }
             // What goes into the hidden box is matched with nothing.
             Message::Typed(typed) if self.is_secret(&typed) => {
@@ -449,6 +484,11 @@ impl App {
                 }
                 Task::none()
             }
+            Message::Send if self.question.is_some() => {
+                let words = std::mem::take(&mut self.input);
+                self.answer(words)
+            }
+            Message::Send if self.after_a_secret => Task::none(),
             Message::Send if self.is_secret(&self.input) => self.say_hidden(),
             Message::Send => {
                 let picked = self.picked.and_then(|i| self.shown_matches().get(i));
@@ -475,7 +515,8 @@ impl App {
             }
             Message::Answered(answer) => {
                 self.busy = false;
-                self.job = None;
+                self.no_more_questions();
+                self.now.job = None;
                 self.waiting.store(false, Ordering::Relaxed);
                 self.doing = None;
                 let mut reply = match answer {
@@ -512,6 +553,7 @@ impl App {
             }
             Message::Outdated(words) => {
                 self.busy = false;
+                self.no_more_questions();
                 self.waiting.store(false, Ordering::Relaxed);
                 self.doing = None;
                 let said = words.is_some();
@@ -588,6 +630,11 @@ impl App {
             Message::Clip(clip, line) => {
                 let clip = clip.unwrap_or_default();
                 let clip = clip.trim_matches(['\n', '\r']);
+                if self.question.is_some() || self.after_a_secret {
+                    let clip = clip.lines().next().unwrap_or_default();
+                    self.input = line.unwrap_or_else(|| format!("{}{clip}", self.input));
+                    return operation::focus(INPUT).chain(operation::move_cursor_to_end(INPUT));
+                }
                 // Several lines never go in as one, and never run by themselves.
                 if clip.contains('\n') && self.hidden().is_none() && !keys::is_a_key(clip) {
                     self.block = Some(clip.replace('\r', ""));
@@ -631,7 +678,10 @@ impl App {
                 Task::none()
             }
             // One key to stop: first what is running, then the window.
-            Message::Key(keyboard::Key::Named(key::Named::Escape)) if self.busy => {
+            Message::Key(keyboard::Key::Named(key::Named::Escape))
+                if self.busy || self.question.is_some() =>
+            {
+                self.no_more_questions();
                 self.doing = Some("Stopping".to_string());
                 in_background(|_| Client::stop(&paths::socket_path()))
             }
@@ -648,6 +698,12 @@ impl App {
                 };
                 Task::none()
             }
+            // Not into a box that is there for something else.
+            Message::Key(keyboard::Key::Named(key::Named::ArrowUp | key::Named::ArrowDown))
+                if self.question.is_some() || self.after_a_secret =>
+            {
+                Task::none()
+            }
             Message::Key(keyboard::Key::Named(key::Named::ArrowUp)) => self.recall(1),
             Message::Key(keyboard::Key::Named(key::Named::ArrowDown)) => self.recall(-1),
             Message::Key(keyboard::Key::Named(
@@ -661,6 +717,15 @@ impl App {
                 operation::scroll_by(TALK, scrollable::AbsoluteOffset { x: 0.0, y: step })
             }
             Message::Key(_) => Task::none(),
+            Message::Stray(text) if self.question.is_some() || self.after_a_secret => {
+                if let Some(answer) = self.choice_of(&text) {
+                    return self.answer(answer);
+                }
+                if text.chars().all(|c| !c.is_control()) {
+                    self.input.push_str(&text);
+                }
+                operation::focus(INPUT).chain(operation::move_cursor_to_end(INPUT))
+            }
             Message::Stray(text) => {
                 if let Some(answer) = self.button_of(&text) {
                     return self.say(answer);
@@ -673,6 +738,85 @@ impl App {
                 operation::focus(INPUT).chain(operation::move_cursor_to_end(INPUT))
             }
         }
+    }
+
+    /// Show what a command asks, or take it away when it went on.
+    fn ask(&mut self, question: Option<Question>) -> Task<Message> {
+        let open = self.question.as_ref().map(|(q, _)| q.id);
+        let question = question.filter(|q| q.id != self.answered);
+        if question.as_ref().map(|q| q.id) == open {
+            return Task::none();
+        }
+        let Some(question) = question else {
+            // Someone else answered, or it gave up waiting.
+            let hidden = self.question.take().is_some_and(|(q, _)| q.hidden);
+            self.after_a_secret |= hidden && self.busy;
+            return Task::none();
+        };
+        // What was on its way into the line has nothing to do with it.
+        let typed = std::mem::take(&mut self.input);
+        if !self.after_a_secret && !typed.trim().is_empty() {
+            self.kept = typed;
+        }
+        // A password that is typed again while the program still thinks.
+        self.matches = Matches::default();
+        self.menu = None;
+        self.after_a_secret = question.hidden;
+        let password = question.password;
+        self.question = Some((question, Instant::now()));
+        let front = match self.focused {
+            true => Task::none(),
+            // The keys would go to whatever is in front. For a yes or no the
+            // window stays where it is: a stray key could be the answer.
+            false if password => in_background(|_| to_front()),
+            false => in_background(|_| point_out()),
+        };
+        Task::batch([operation::focus(INPUT), self.show_newest(), front])
+    }
+
+    /// Bring the answer to the command. It isn't kept here either.
+    fn answer(&mut self, words: String) -> Task<Message> {
+        let Some((question, _)) = &self.question else {
+            return Task::none();
+        };
+        if question.hidden && words.is_empty() {
+            return Task::none();
+        }
+        let id = question.id;
+        self.answered = id;
+        self.after_a_secret = question.hidden;
+        self.question = None;
+        self.input.clear();
+        let words = Secret::new(words);
+        in_background(move |_| Client::answer(&paths::socket_path(), id, &words))
+    }
+
+    /// The command is over. What is still in the line may be half a password,
+    /// so it goes, and what was there before comes back.
+    fn no_more_questions(&mut self) {
+        if self.question.take().is_some() || std::mem::take(&mut self.after_a_secret) {
+            self.input.clear();
+        }
+        self.after_a_secret = false;
+        if self.input.is_empty() {
+            self.input = std::mem::take(&mut self.kept);
+        }
+    }
+
+    /// The number of a button under a question. Not in the first moment: that
+    /// key was meant for something else.
+    fn choice_of(&self, typed: &str) -> Option<String> {
+        let (question, since) = self.question.as_ref()?;
+        if !self.input.is_empty() || since.elapsed() < Duration::from_millis(700) {
+            return None;
+        }
+        let number = typed.parse::<usize>().ok()?.checked_sub(1)?;
+        question.choices.get(number).map(|(_, types)| types.clone())
+    }
+
+    /// A command runs, whether this window asked for it or one before it.
+    fn is_working(&self) -> bool {
+        self.busy || self.client.is_none() && self.now.job.is_some() || self.question.is_some()
     }
 
     /// While Paco waits for a yes or a no, the number of a button is enough.
@@ -960,13 +1104,22 @@ impl App {
         .height(26)
         .spacing(16)
         .align_y(iced::Center);
-        let hidden = self.hidden();
         let usual = match self.status.private {
             true => "Say what you want. Nothing is written down.",
             false => "Say what you want",
         };
-        let field = text_input(hidden.unwrap_or(usual), &self.input)
-            .secure(self.is_secret(&self.input))
+        let asks = self.question.as_ref().map(|(question, _)| match question {
+            q if q.hidden => q.text.trim_end_matches(':'),
+            q if !q.choices.is_empty() => "Yes or no?",
+            _ => "Type your answer",
+        });
+        let asks = asks.or(self.after_a_secret.then_some("")).or(self.hidden());
+        let secure = match &self.question {
+            Some((question, _)) => question.hidden,
+            None => self.after_a_secret || self.is_secret(&self.input),
+        };
+        let field = text_input(asks.unwrap_or(usual), &self.input)
+            .secure(secure)
             .id(INPUT)
             .on_input(Message::Typed)
             .on_paste(Message::PastedInto)
@@ -1040,6 +1193,9 @@ impl App {
 
     /// Several lines that were pasted, to look over first.
     fn pasted(&self) -> Element<'_, Message> {
+        if self.question.is_some() || self.after_a_secret {
+            return space().into();
+        }
         if self.is_secret(&self.input) {
             let Some(looks) = keys::how_it_looks(&self.input) else {
                 return space().into();
@@ -1148,7 +1304,7 @@ impl App {
 
     /// A model that is coming in, whatever else is on the screen.
     fn on_its_way(&self) -> Element<'_, Message> {
-        let Some(going) = &self.download else {
+        let Some(going) = &self.now.download else {
             return space().into();
         };
         let line = text(&going.text).size(13).color(INK);
@@ -1166,10 +1322,10 @@ impl App {
         for exchange in &self.past {
             parts.push(self.earlier(exchange));
         }
-        let newest = if self.asked.is_empty() && self.reply.is_none() {
-            self.hello().into()
-        } else {
+        let newest = if self.is_working() || !self.asked.is_empty() || self.reply.is_some() {
             self.newest()
+        } else {
+            self.hello().into()
         };
         parts.push(column![newest, self.on_its_way()].spacing(8).into());
         let at_bottom = self.status.newest_at_bottom;
@@ -1223,13 +1379,25 @@ impl App {
         let place = self.place(self.number);
         let mut body = column![].spacing(12).width(Fill);
         let asked = self.header(&self.asked, place, self.at);
-        let Some(reply) = &self.reply else {
-            body = body.push(asked);
+        let Some(reply) = self.reply.as_ref().filter(|_| !self.is_working()) else {
+            if !self.asked.is_empty() {
+                body = body.push(asked);
+            }
+            if let Some((question, _)) = &self.question {
+                return self.asking(body, question).into();
+            }
             let line: Element<'_, Message> = match &self.doing {
                 Some(doing) => text(format!("{doing}… Esc stops it."))
                     .size(17)
                     .color(FAINT)
                     .into(),
+                // Another window asked for it, and this one opened later.
+                None if self.client.is_none() => {
+                    text("Still busy with what you asked for… Esc stops it.")
+                        .size(17)
+                        .color(FAINT)
+                        .into()
+                }
                 None if self.streaming.is_empty() => text("…").size(17).color(FAINT).into(),
                 None => self
                     .piece(&self.streaming, (place, ANSWER))
@@ -1238,11 +1406,8 @@ impl App {
             };
             body = body.push(line);
             if self.streaming.is_empty() {
-                let share = self.job.as_ref().and_then(|job| job.share);
-                body = body.push(bar(share, self.ticks));
-                if let Some(job) = self.job.as_ref().filter(|job| !job.text.is_empty()) {
-                    body = body.push(text(&job.text).size(12).font(Font::MONOSPACE).color(FAINT));
-                }
+                let share = self.now.job.as_ref().and_then(|job| job.share);
+                body = body.push(bar(share, self.ticks)).push(self.output());
             }
             return body.into();
         };
@@ -1322,6 +1487,58 @@ impl App {
             body = body.push(later);
         }
         body.push(source_line(reply)).into()
+    }
+
+    /// What the running command has printed.
+    fn output(&self) -> Element<'_, Message> {
+        let job = self.now.job.as_ref();
+        let Some(job) = job.filter(|job| !job.output.trim().is_empty()) else {
+            return space().into();
+        };
+        container(text(&job.output).size(13).font(Font::MONOSPACE))
+            .padding(12)
+            .width(Fill)
+            .style(inset)
+            .into()
+    }
+
+    /// The command waits, and says for what.
+    fn asking<'a>(
+        &'a self,
+        body: Column<'a, Message>,
+        question: &'a Question,
+    ) -> Column<'a, Message> {
+        let says = if question.password {
+            "I'm waiting for your password. Type it in the line and press Enter. It goes to \
+             Ubuntu, and I don't keep it."
+                .to_string()
+        } else if question.hidden {
+            format!(
+                "I'm waiting for you: \"{}\" Type it in the line and press Enter. I don't keep it.",
+                question.text
+            )
+        } else {
+            format!("I'm waiting for your answer: {}", question.text)
+        };
+        let mut buttons = row![].spacing(8);
+        for (i, (label, types)) in question.choices.iter().enumerate() {
+            buttons = buttons.push(
+                button(text(format!("{}  {label}", i + 1)).size(14))
+                    .padding(Padding::from([7, 14]))
+                    .on_press(Message::Answer(types.clone()))
+                    .style(move |_, status| choice_style(i == 0, status)),
+            );
+        }
+        let stop = Message::Key(keyboard::Key::Named(key::Named::Escape));
+        buttons = buttons.push(
+            button(text("Stop it (Esc)").size(14))
+                .padding(Padding::from([7, 14]))
+                .on_press(stop)
+                .style(|_, status| choice_style(false, status)),
+        );
+        body.push(text(says).size(17).color(CLOUD))
+            .push(buttons)
+            .push(self.output())
     }
 
     fn with_chats_and_source<'a>(
@@ -1609,38 +1826,56 @@ fn bar(share: Option<f32>, ticks: usize) -> Element<'static, Message> {
 /// nothing the rest of the time.
 fn watch(waiting: &AtomicBool, send: &dyn Fn(Message)) {
     let mut client = None;
-    let (mut job, mut download) = (None, None);
+    let mut now = Now::default();
     let mut round = 0usize;
     loop {
         std::thread::sleep(Duration::from_millis(120));
         round = round.wrapping_add(1);
         let someone_waits = waiting.load(Ordering::Relaxed);
-        let coming = download.as_ref().is_some_and(|d: &Going| !d.over);
-        // Every half second, or every two when nothing is known to go on.
-        let every = if someone_waits || coming { 4 } else { 16 };
+        let is_coming = |now: &Now| now.download.as_ref().is_some_and(|d| !d.over);
+        let coming = is_coming(&now);
+        // Four times a second, or every two seconds when nothing goes on.
+        let every = if someone_waits || coming { 2 } else { 16 };
         if round.is_multiple_of(every) {
             if client.is_none() {
                 client = Client::for_typing(&paths::socket_path()).ok();
             }
-            match client.as_mut().map(Client::going) {
-                Some(Ok(now)) => {
-                    // How the last download ended is only news once.
-                    let news = coming || now.1.as_ref().is_some_and(|d| !d.over);
-                    let changed = now.1 != download;
-                    job = now.0;
-                    download = now.1;
-                    if news && changed && !someone_waits {
-                        send(Message::Tick(None, download.clone()));
-                    }
+            let newer = match client.as_mut().map(Client::going) {
+                Some(Ok(newer)) => newer,
+                // Without a service this window does the work itself.
+                _ => {
+                    client = None;
+                    Now::here()
                 }
-                _ => client = None,
+            };
+            // How the last download ended is only news once.
+            let news = (coming || is_coming(&newer)) && newer.download != now.download
+                || newer.question != now.question;
+            now = newer;
+            if news && !someone_waits {
+                send(Message::Tick(now.clone()));
             }
         }
-        if someone_waits || download.as_ref().is_some_and(|d| !d.over) {
-            let shown = download.clone().filter(|d| !d.over);
-            send(Message::Tick(job.clone(), shown));
+        if someone_waits || is_coming(&now) {
+            let mut shown = now.clone();
+            shown.download = shown.download.filter(|d| !d.over);
+            send(Message::Tick(shown));
         }
     }
+}
+
+/// The desktop lets no window come forward by itself, so the extension helps.
+fn to_front() {
+    let _ = std::process::Command::new("sh")
+        .args(["-c", &windows::front_command()])
+        .output();
+}
+
+fn point_out() {
+    let words = "Something asks you a question. Press the Windows key to answer it.";
+    let _ = std::process::Command::new("sh")
+        .args(["-c", &notification(words, false)])
+        .output();
 }
 
 fn choice_style(main: bool, status: button::Status) -> button::Style {

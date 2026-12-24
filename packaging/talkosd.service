@@ -12,8 +12,6 @@ Restart=on-failure
 RestartSec=2
 # Applications TalkOS opens are the user's; a restart must not close them.
 KillMode=process
-# sudo asks for the password in a window, because there is no terminal.
-Environment=SUDO_ASKPASS=/usr/lib/talkos/askpass
 
 [Install]
 WantedBy=graphical-session.target
