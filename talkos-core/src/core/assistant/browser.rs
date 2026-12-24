@@ -621,7 +621,8 @@ impl Assistant {
         let Some(other) = other else {
             return Reply::sorry(format!(
                 "{name} isn't installed here, and no other browser is."
-            ));
+            ))
+            .choice(format!("Install {name}"), format!("install {name}"));
         };
         let words = match &wish.to {
             To::Site(site) => format!("open {site} in {}", other.name),
@@ -632,6 +633,7 @@ impl Assistant {
         };
         Reply::sorry(format!("{name} isn't installed here."))
             .choice(format!("Use {}", other.name), words)
+            .choice(format!("Install {name}"), format!("install {name}"))
     }
 }
 

@@ -1247,9 +1247,26 @@ fn tidy(words: &[String]) -> Option<String> {
     let folder = folder
         .trim_end_matches(" by type")
         .trim_end_matches(" by kind")
-        .trim_end_matches(" folder")
         .trim_start_matches("my ")
         .trim_start_matches("the ");
+    // Whatever is called a folder is one.
+    if let Some(name) = folder.strip_suffix(" folder") {
+        return (!["a", "this", "that", ""].contains(&name)).then(|| name.to_string());
+    }
+    // "dls": what is short for one of them.
+    let short = |name: &str| {
+        let mut letters = name.chars();
+        (3..=6).contains(&folder.len())
+            && folder.chars().next() == name.chars().next()
+            && name.ends_with('s') == folder.ends_with('s')
+            && folder.chars().all(|c| letters.any(|l| l == c))
+    };
+    if ["downloads", "documents", "pictures"]
+        .into_iter()
+        .any(short)
+    {
+        return Some(folder.to_string());
+    }
     [
         "downloads",
         "download",
@@ -2721,7 +2738,9 @@ impl Assistant {
 
     /// Loose files into folders by what they are. Folders stay where they are.
     fn tidy(&mut self, session: &mut Session, said: &str, progress: OnProgress) -> Reply {
-        let Some(folder) = self.known_folder(said) else {
+        let mine = |folder: &PathBuf| folder.starts_with(&self.parts.home);
+        let found = self.known_folder(said).or_else(|| self.folder(said));
+        let Some(folder) = found.filter(mine) else {
             return Reply::sorry(format!("I can't find your {said}."));
         };
         let shown = paths::friendly(&folder);

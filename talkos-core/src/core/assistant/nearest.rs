@@ -432,11 +432,6 @@ impl Assistant {
         progress: OnProgress,
     ) -> Option<Reply> {
         let asks = text.contains('?') || asks_how_it_is(text);
-        // Looking something up changes nothing, so a likely guess will do.
-        let only_looks = |request: &str| {
-            let looks = ["what", "how ", "why ", "show my ", "show all ", "check "];
-            looks.iter().any(|start| request.starts_with(start))
-        };
         let near = match self.nearest(text, progress)? {
             Near::Maybe(request) if only_looks(&request) => Near::Sure(request),
             near => near,
@@ -460,6 +455,12 @@ impl Assistant {
             }
         }
     }
+}
+
+/// Looking something up changes nothing, so a likely guess will do.
+pub(super) fn only_looks(request: &str) -> bool {
+    let looks = ["what", "how ", "why ", "show my ", "show all ", "check "];
+    looks.iter().any(|start| request.starts_with(start))
 }
 
 #[cfg(test)]

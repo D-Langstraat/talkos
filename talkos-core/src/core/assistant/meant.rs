@@ -19,6 +19,7 @@ use super::manner;
 use super::matches;
 use super::my_data;
 use super::names;
+use super::nearest::only_looks;
 use super::pieces;
 use super::place;
 use super::reply::Reply;
@@ -455,7 +456,15 @@ impl Assistant {
         if sense.request.eq_ignore_ascii_case(text.trim()) {
             return None;
         }
-        if !sense.sure {
+        let wants_to_see = ["show", "see", "tell", "list", "look", "check"]
+            .iter()
+            .any(|w| {
+                text.to_lowercase()
+                    .split_whitespace()
+                    .take(5)
+                    .any(|said| said == *w)
+            });
+        if !sense.sure && !(wants_to_see && only_looks(&sense.request)) {
             // Good for a question, when nobody has a better idea.
             self.hunch = Some(sense.request);
             return None;

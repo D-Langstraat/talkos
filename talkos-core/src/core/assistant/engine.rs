@@ -3388,7 +3388,8 @@ impl Assistant {
         let fits = |name: &str| {
             let name = name.to_lowercase();
             let mut letters = name.chars();
-            name.starts_with(&said[..1]) && said.chars().all(|c| letters.any(|l| l == c))
+            name.chars().next() == said.chars().next()
+                && said.chars().all(|c| letters.any(|l| l == c))
         };
         let mut fitting = std::fs::read_dir(&self.parts.home)
             .into_iter()

@@ -25,6 +25,7 @@ Made from the code by a test. TalkOS changes these by itself, and "undo" puts th
 | dock on every screen | turn dock on every screen on |
 | drive icons | turn drive icons on |
 | drives in the dock | turn drives in the dock on |
+| emptying the trash after 30 days | turn automatic trash emptying on |
 | event sounds | turn event sounds on |
 | high contrast | turn high contrast mode on |
 | home icon | turn home icon on |

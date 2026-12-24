@@ -70,6 +70,8 @@ const ICONS: &str = "org.gnome.shell.extensions.ding";
 /// Settings of our own, from the extension in packaging/.
 const OURS: &str = "org.talkos.desktop";
 const HELPERS: &str = "org.gnome.desktop.a11y.applications";
+/// Ubuntu throws away what lay in the trash for 30 days, if you want it to.
+const BY_ITSELF: &str = "emptying the trash after 30 days";
 
 const SETTINGS: &[Setting] = &[
     Setting {
@@ -401,6 +403,16 @@ const SETTINGS: &[Setting] = &[
         kind: Kind::Switch("true", "false"),
     },
     Setting {
+        name: BY_ITSELF,
+        said: &[
+            "automatic trash emptying",
+            BY_ITSELF,
+            "emptying the trash automatically",
+        ],
+        places: &[("org.gnome.desktop.privacy", "remove-old-trash-files")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
         name: "hot corner",
         said: &["hot corner", "hot corners"],
         places: &[(INTERFACE, "enable-hot-corners")],
@@ -726,6 +738,9 @@ pub fn understand(words: &[String]) -> Option<Ask> {
             to,
         })
     };
+    if let Some(on) = empties_by_itself(words) {
+        return ask(BY_ITSELF, if on { To::On } else { To::Off });
+    }
     if let Some(corner) = clock_corner(words) {
         return ask("place of the clock", To::Exactly(corner));
     }
@@ -750,6 +765,35 @@ pub fn understand(words: &[String]) -> Option<Ask> {
     all.into_iter()
         .filter(|(_, name)| name.len() == longest)
         .find_map(|(setting, name)| read_for(setting, name, words))
+}
+
+/// "Empty the trash automatically", "stop deleting my old trash by itself".
+/// Any other number of days than Ubuntu's own is a matter for its page.
+fn empties_by_itself(words: &[String]) -> Option<bool> {
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(&w.as_str()));
+    let text = words.join(" ");
+    let by_itself = has(&["automatically", "automatic", "auto"])
+        || [
+            "by itself",
+            "on its own",
+            "every month",
+            "after 30 days",
+            "after a month",
+        ]
+        .iter()
+        .any(|way| text.contains(way));
+    let other = words.iter().any(|w| w != "30" && w.parse::<u32>().is_ok());
+    let gone = has(&[
+        "empty", "emptying", "empties", "clean", "clear", "delete", "deleting", "remove", "purge",
+    ]);
+    let question = has(&["does", "do", "is", "will", "how", "why", "when", "did"])
+        && !text.starts_with("do not");
+    if !by_itself || !gone || other || question || !has(&["trash", "bin"]) || words.len() > 14 {
+        return None;
+    }
+    Some(!has(&[
+        "stop", "don't", "dont", "never", "not", "off", "disable",
+    ]))
 }
 
 /// "The taskbar" and "the task bar" are the dock.

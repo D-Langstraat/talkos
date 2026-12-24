@@ -2146,6 +2146,18 @@ fn loose_files_are_sorted_and_go_back() {
     s.say("undo");
     assert!(s.home.join("Downloads/cat.JPG").exists());
     assert!(s.home.join("Downloads/Pictures/old.jpg").exists());
+
+    s.say("clean up my dls");
+    assert!(s.home.join("Downloads/Pictures/cat.JPG").exists());
+    // Any folder of theirs will do, and none that isn't.
+    std::fs::create_dir_all(s.home.join("Scans/PDFs")).unwrap();
+    s.write("Scans/été.pdf", "x");
+    let reply = s.say("sort my scans folder");
+    assert!(s.home.join("Scans/PDFs/été.pdf").exists(), "{reply:?}");
+    for text in ["tidy up my /etc folder", "tidy up my nowhere folder"] {
+        let reply = s.say(text);
+        assert!(reply.text.contains("can't find"), "{reply:?}");
+    }
 }
 
 #[test]
