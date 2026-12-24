@@ -159,10 +159,10 @@ fn steps(wish: &Wish) -> Vec<Step> {
         Wish::TopBar(shown) => vec![set(OURS, "hide-top-bar", &(!shown).to_string())],
         Wish::Clock(shown) => vec![set(OURS, "show-clock", &shown.to_string())],
         Wish::ClockAt(corner) => vec![
-            set(OURS, "clock-corner", &format!("'{corner}'")),
-            set(OURS, "show-clock", "true"),
             // One clock that moves, not a second one.
             set(OURS, "move-clock", "true"),
+            set(OURS, "clock-corner", &format!("'{corner}'")),
+            set(OURS, "show-clock", "true"),
         ],
         Wish::ClockHome => vec![
             set(OURS, "move-clock", "false"),
