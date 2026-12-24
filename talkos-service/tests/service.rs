@@ -383,3 +383,130 @@ fn an_updated_service_is_noticed_and_said_in_words() {
         assert!(!error.to_string().contains("line 1"), "{error}");
     }
 }
+
+/// Everything the service has written, in one text.
+fn all_that_is_written(folder: &Path) -> String {
+    let mut all = String::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            all.push_str(&all_that_is_written(&path));
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            all.push_str(&String::from_utf8_lossy(&bytes));
+        }
+    }
+    all
+}
+
+/// Runs a command that asks, and answers each question in turn.
+fn with_answers(service: &Service, command: &str, given: &[&str]) -> (String, Vec<String>) {
+    use talkos_core::core::keys::Secret;
+    use talkos_service::client::Client;
+    let socket = service.socket();
+    let (mut client, _) = Client::connect(&socket, None).unwrap();
+    let command = command.to_string();
+    let work = std::thread::spawn(move || {
+        let (mut reply, _) = client.say(&command, &mut |_| {}).unwrap();
+        if reply.asks {
+            reply = client.say("yes", &mut |_| {}).unwrap().0;
+        }
+        format!("{}\n{}", reply.text, reply.details.unwrap_or_default())
+    });
+    let mut line = Client::for_typing(&socket).unwrap();
+    let (mut asked, mut last) = (Vec::new(), 0);
+    let mut given = given.iter();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !work.is_finished() {
+        assert!(Instant::now() < deadline, "asked so far: {asked:?}");
+        if let Some(question) = line.going().unwrap().question.filter(|q| q.id != last) {
+            last = question.id;
+            asked.push(question.text);
+            match given.next() {
+                Some(answer) => Client::answer(&socket, last, &Secret::new(*answer)),
+                None => Client::stop(&socket),
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    (work.join().unwrap(), asked)
+}
+
+/// Asks the way sudo does, and is as careless with it as a program can be.
+const ASKS_LIKE_SUDO: &str = "$ read -rsp '[sudo] password for me: ' p < /dev/tty 2> /dev/tty; \
+                              echo; echo \"careless: $p\"; test \"$p\" = 'xyzzy plugh'";
+
+#[test]
+fn a_password_reaches_the_command_and_is_written_nowhere() {
+    let service = Service::start("http://127.0.0.1:9");
+    let (said, asked) = with_answers(&service, ASKS_LIKE_SUDO, &["xyzzy plugh"]);
+    assert_eq!(asked, ["Your password"], "{said}");
+    assert!(said.contains("careless: ••••••"), "{said}");
+    // A wrong one too: it is often the right one for something else.
+    let (said, _) = with_answers(&service, ASKS_LIKE_SUDO, &["frobozz grue"]);
+    assert!(!said.contains("frobozz"), "{said}");
+    std::thread::sleep(Duration::from_millis(300));
+    let written = all_that_is_written(service.dir.path());
+    assert!(
+        written.contains("careless"),
+        "the command itself is on record"
+    );
+    for word in ["xyzzy", "plugh", "frobozz", "grue"] {
+        // The first two also stand in the command that was typed.
+        let typed = ASKS_LIKE_SUDO.matches(word).count();
+        let lines = written
+            .lines()
+            .filter(|line| line.matches(word).count() > typed && !line.contains("read -rsp"));
+        assert_eq!(lines.count(), 0, "{word}");
+    }
+    assert!(!written.contains("frobozz"));
+}
+
+#[test]
+fn stopping_at_a_question_says_what_ran() {
+    let service = Service::start("http://127.0.0.1:9");
+    std::fs::write(service.home().join("a"), "x").unwrap();
+    let command = "$ cp -v a b && read -r -p 'Go on? [y/N] ' x && touch c";
+    let (said, asked) = with_answers(&service, command, &[]);
+    assert_eq!(asked, ["Go on? [y/N]"], "{said}");
+    assert!(said.starts_with("Stopped."), "{said}");
+    assert!(said.contains("\"cp -v a b\" went through"), "{said}");
+    assert!(said.contains("\"touch c\" didn't run"), "{said}");
+    let (said, _) = with_answers(&service, command, &["y"]);
+    assert!(!said.starts_with("Stopped."), "{said}");
+    assert!(service.home().join("c").exists());
+}
+
+/// The window went away while a command waited. The next one still gets to
+/// see the question, and the chat has what came of it.
+#[test]
+fn a_question_outlives_the_window_that_asked() {
+    use talkos_core::core::keys::Secret;
+    use talkos_service::client::Client;
+    let service = Service::start("http://127.0.0.1:9");
+    let socket = service.socket();
+    let (mut window, _) = Client::connect(&socket, None).unwrap();
+    let ask = "$ read -r -p 'Go on? [y/N] ' x; echo \"it was $x\" > answer";
+    std::thread::spawn(move || window.say(ask, &mut |_| {}));
+    let mut other = Client::for_typing(&socket).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let question = loop {
+        assert!(Instant::now() < deadline);
+        let now = other.going().unwrap();
+        if let Some(question) = now.question {
+            // The command shows a moment after its question may come.
+            if let Some(job) = now.job {
+                assert!(job.command.contains("Go on?"));
+                break question;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    Client::answer(&socket, question.id, &Secret::new("y"));
+    // The hello waits until the command is done, and brings the result.
+    let (_, welcome) = Client::connect(&socket, None).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(service.home().join("answer")).unwrap(),
+        "it was y\n"
+    );
+    assert_eq!(welcome.so_far.last().unwrap().asked, ask);
+}

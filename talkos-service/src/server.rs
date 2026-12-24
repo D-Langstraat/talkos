@@ -8,14 +8,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
-use talkos_core::core::assistant::get_model::{Download, Going};
+use talkos_core::core::assistant::get_model::Download;
 use talkos_core::core::assistant::matches::Matcher;
+use talkos_core::core::assistant::schedule::notification;
 use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::{Assistant, Session};
 use talkos_core::core::desktop::apps;
-use talkos_core::core::exec::runner;
+use talkos_core::core::exec::answers;
+use talkos_core::core::exec::runner::{self, BashRunner, Runner};
+use talkos_core::core::keys::wipe;
+use talkos_core::core::text::shorten;
 use talkos_core::core::{paths, stores};
 
+use crate::client::Now;
 use crate::off_disk::{who_is, OffDisk};
 use crate::protocol::{FromService, ToService};
 
@@ -117,6 +122,7 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
         let mut assistant = shared.assistant();
         assistant.carry_over_desktop();
         assistant.finish_leaving(true);
+        assistant.own_up_to_what_was_cut_off();
     }
     shared.look_around();
     let quiet = Arc::clone(&shared);
@@ -128,6 +134,10 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
         assistant.do_what_is_due_now();
         assistant.finish_leaving(false);
     });
+    // Neither of these may wait for the assistant, which may be what waits.
+    std::thread::spawn(point_out_questions);
+    let update = Arc::clone(&shared);
+    std::thread::spawn(move || become_the_new_version(&update));
     for stream in listener.incoming().flatten() {
         let shared = Arc::clone(&shared);
         std::thread::spawn(move || {
@@ -150,6 +160,74 @@ fn quiet_work(shared: &Shared) {
             more = shared.assistant().quiet_work();
         }
     }
+}
+
+fn notify(text: &str) {
+    // The key that opens the window is how to get there.
+    let command = notification(text, false);
+    BashRunner.run(&command, Path::new("/"), Duration::from_secs(10));
+}
+
+/// A command may wait for an answer while no window is open that shows it.
+fn point_out_questions() {
+    runner::on_my_own();
+    let mut pointed_out = 0;
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let Some((question, unseen)) = answers::unseen_for() else {
+            continue;
+        };
+        if question.id == pointed_out || unseen < Duration::from_secs(4) {
+            continue;
+        }
+        pointed_out = question.id;
+        notify(match question.password {
+            true => "I need your password to go on. Press the Windows key and type it there.",
+            false => "Something asks you a question. Press the Windows key to answer it.",
+        });
+    }
+}
+
+/// An update puts a new program in this one's place. Starting it right away
+/// would cut off whatever is going on, and that may be the update itself. So
+/// this waits for a quiet moment.
+fn become_the_new_version(shared: &Shared) {
+    let is_replaced = || {
+        std::fs::read_link("/proc/self/exe")
+            .is_ok_and(|me| me == Path::new("/usr/bin/talkosd (deleted)"))
+    };
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        if !is_replaced() || shared.quiet_for() < Duration::from_secs(3) || runner::is_running() {
+            continue;
+        }
+        // Still putting things in their places.
+        if Path::new("/usr/bin/talkosd").metadata().is_err() || package_is_changing() {
+            continue;
+        }
+        {
+            let Ok(assistant) = shared.assistant.try_lock() else {
+                continue;
+            };
+            // It lives in the memory of this process.
+            if assistant.status().private {
+                continue;
+            }
+        }
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "--no-block", "restart", "talkosd.service"])
+            .status();
+        std::thread::sleep(Duration::from_secs(30));
+    }
+}
+
+fn package_is_changing() -> bool {
+    let Ok(all) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    all.flatten().any(|entry| {
+        std::fs::read_to_string(entry.path().join("comm")).is_ok_and(|name| name.trim() == "dpkg")
+    })
 }
 
 fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
@@ -189,13 +267,16 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
             // Without waiting for the assistant: it is busy, that is the point.
             ToService::Stop => runner::stop(),
             ToService::Going => {
-                let job = runner::live().map(|live| Going {
-                    text: live.line,
-                    share: live.share,
-                    over: false,
-                });
-                let download = shared.download.going();
-                send(&FromService::Going { job, download })?;
+                let now = Now::here();
+                send(&FromService::Going {
+                    job: now.job,
+                    download: shared.download.going(),
+                    question: now.question,
+                })?;
+            }
+            ToService::Answer { id, text } => {
+                wipe(&mut line);
+                answers::answer(id, &text);
             }
             ToService::Typing(text) => {
                 let matcher = shared.matcher.read().unwrap_or_else(|e| e.into_inner());
@@ -221,8 +302,16 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 shared.keep_off_disk(status.private, who);
                 drop(assistant);
                 shared.touch();
-                send(&FromService::Status(status))?;
-                send(&FromService::Reply(Box::new(reply)))?;
+                let quiet = status.private || reply.step_aside;
+                let text = shorten(&reply.text, 160);
+                let sent = send(&FromService::Status(status))
+                    .and_then(|()| send(&FromService::Reply(Box::new(reply))));
+                // The window closed in the meantime, maybe because of what
+                // was asked. The answer is in the chat, and this says so.
+                if sent.is_err() && !quiet {
+                    notify(&text);
+                }
+                sent?;
             }
         }
     }

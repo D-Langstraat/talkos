@@ -7,6 +7,7 @@ use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::Matches;
 use talkos_core::core::assistant::said_at::Said;
 use talkos_core::core::assistant::{Progress, Reply, Status};
+use talkos_core::core::exec::answers::Question;
 use talkos_core::core::exec::journal::Record;
 use talkos_core::core::keys::Secret;
 
@@ -33,6 +34,13 @@ pub enum ToService {
     Going,
     /// Stop what is running, for whoever started it. Not answered.
     Stop,
+    /// What a running command asked for. Not answered. It goes straight to
+    /// the command, and into no chat and no log.
+    Answer {
+        /// The number of the [`Question`].
+        id: u64,
+        text: Secret,
+    },
 }
 
 /// Back from the service.
@@ -58,6 +66,9 @@ pub enum FromService {
         job: Option<Going>,
         /// The model that is on its way here.
         download: Option<Going>,
+        /// What the command waits for.
+        #[serde(default)]
+        question: Option<Question>,
     },
     /// How things are set now, sent just before each reply.
     Status(Status),

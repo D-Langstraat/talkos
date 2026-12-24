@@ -9,8 +9,9 @@ use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::Matches;
 use talkos_core::core::assistant::said_at::Said;
 use talkos_core::core::assistant::{Assistant, Progress, Reply, Session, Status};
+use talkos_core::core::exec::answers::{self, Question};
 use talkos_core::core::exec::runner;
-use talkos_core::core::keys::Secret;
+use talkos_core::core::keys::{wipe, Secret};
 
 use crate::protocol::{FromService, ToService};
 
@@ -26,6 +27,34 @@ pub enum Client {
         private: bool,
     },
     Own(Box<(Assistant, Session)>),
+}
+
+/// What is going on right now.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Now {
+    /// The command that someone waits for.
+    pub job: Option<Going>,
+    /// The model that is on its way here.
+    pub download: Option<Going>,
+    /// What the command waits for.
+    pub question: Option<Question>,
+}
+
+impl Now {
+    /// The same for this process, when it does the work itself.
+    pub fn here() -> Self {
+        Self {
+            job: runner::live().map(|live| Going {
+                text: live.line,
+                command: live.command,
+                output: live.output,
+                share: live.share,
+                over: false,
+            }),
+            download: None,
+            question: answers::question(),
+        }
+    }
 }
 
 /// The service was updated while this program was still running, so the two no
@@ -165,12 +194,20 @@ impl Client {
         }
     }
 
-    /// How far the running command is, and the download. Needs a client of its
-    /// own, like typing.
-    pub fn going(&mut self) -> std::io::Result<(Option<Going>, Option<Going>)> {
+    /// How far things are, and what a command asks. Needs a client of its own,
+    /// like typing.
+    pub fn going(&mut self) -> std::io::Result<Now> {
         self.send(&ToService::Going)?;
         match self.receive()? {
-            FromService::Going { job, download } => Ok((job, download)),
+            FromService::Going {
+                job,
+                download,
+                question,
+            } => Ok(Now {
+                job,
+                download,
+                question,
+            }),
             _ => Err(std::io::Error::other("the service gave an odd answer")),
         }
     }
@@ -182,6 +219,23 @@ impl Client {
         if let Ok(mut stream) = UnixStream::connect(socket) {
             let line = serde_json::to_string(&ToService::Stop).unwrap_or_default();
             let _ = stream.write_all(format!("{line}\n").as_bytes());
+        }
+    }
+
+    /// Bring a running command what it asked for. Over a line of its own too.
+    pub fn answer(socket: &Path, id: u64, text: &Secret) {
+        if answers::answer(id, text) {
+            return;
+        }
+        if let Ok(mut stream) = UnixStream::connect(socket) {
+            let message = ToService::Answer {
+                id,
+                text: text.clone(),
+            };
+            let mut line = serde_json::to_string(&message).unwrap_or_default();
+            line.push('\n');
+            let _ = stream.write_all(line.as_bytes());
+            wipe(&mut line);
         }
     }
 

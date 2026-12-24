@@ -8,13 +8,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::{Progress, Reply};
+use talkos_core::core::exec::answers::Question;
 use talkos_core::core::exec::journal::{Journal, Record};
 use talkos_core::core::exec::runner::{BashRunner, Outcome};
-use talkos_core::core::keys::Secret;
+use talkos_core::core::keys::{wipe, Secret};
 use talkos_core::core::paths;
 use talkos_core::core::settings::Settings;
 use talkos_core::core::undo::{Hand, UndoLog};
-use talkos_service::client::{Client, Updated};
+use talkos_service::client::{Client, Now, Updated};
 use talkos_service::setup::{Setup, BASH_HOOK};
 use talkos_service::terminal;
 
@@ -43,6 +44,7 @@ fn main() {
     let result = match words.as_slice() {
         [] => {
             stop_on_ctrl_c();
+            bring_questions();
             converse()
         }
         ["--help" | "-h"] => {
@@ -77,6 +79,7 @@ fn main() {
         [flag, ..] if flag.starts_with("--") => Err(format!("I don't know {flag}.\n{USAGE}")),
         _ => {
             stop_on_ctrl_c();
+            bring_questions();
             say_once(&args.join(" "))
         }
     };
@@ -197,25 +200,119 @@ fn hidden_line(what: &str) -> Option<Secret> {
     }
     print!("{what}, or press Enter to leave it (nothing shows while you type): ");
     let _ = std::io::stdout().flush();
-    // SAFETY: plain system calls on a struct that lives on this stack.
-    let before = unsafe {
-        let mut now: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(libc::STDIN_FILENO, &mut now) != 0 {
-            return None;
-        }
-        let before = now;
-        now.c_lflag &= !libc::ECHO;
-        if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &now) != 0 {
-            return None;
-        }
-        before
-    };
+    let quiet = NoEcho::on()?;
     let mut line = String::new();
     let read = std::io::stdin().read_line(&mut line);
-    // SAFETY: as above.
-    unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &before) };
+    drop(quiet);
     println!();
-    (read.is_ok() && !line.trim().is_empty()).then(|| Secret::new(line.trim()))
+    let secret = (read.is_ok() && !line.trim().is_empty()).then(|| Secret::new(line.trim()));
+    wipe(&mut line);
+    secret
+}
+
+/// What is typed doesn't show for as long as this lives.
+struct NoEcho(libc::termios);
+
+impl NoEcho {
+    fn on() -> Option<Self> {
+        // SAFETY: plain system calls on a struct that lives on this stack.
+        unsafe {
+            let mut now: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(libc::STDIN_FILENO, &mut now) != 0 {
+                return None;
+            }
+            let before = now;
+            now.c_lflag &= !libc::ECHO;
+            (libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &now) == 0)
+                .then_some(Self(before))
+        }
+    }
+}
+
+impl Drop for NoEcho {
+    fn drop(&mut self) {
+        // SAFETY: as above.
+        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.0) };
+    }
+}
+
+/// While a command runs, it may ask something. The usual line to the service
+/// waits for the end of it, so this has its own.
+fn bring_questions() {
+    std::thread::spawn(|| {
+        let mut line = None;
+        let mut now = move || {
+            if line.is_none() {
+                line = Client::for_typing(&paths::socket_path()).ok();
+            }
+            match line.as_mut().map(Client::going) {
+                Some(Ok(now)) => now,
+                _ => {
+                    line = None;
+                    Now::here()
+                }
+            }
+        };
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if !BUSY.load(Ordering::Relaxed) {
+                continue;
+            }
+            if let Some(question) = now().question {
+                ask(&question, &mut now);
+            }
+        }
+    });
+}
+
+fn ask(question: &Question, now: &mut dyn FnMut() -> Now) {
+    let clear = if std::io::stdout().is_terminal() {
+        "\r\x1b[K"
+    } else {
+        ""
+    };
+    if !std::io::stdin().is_terminal() {
+        println!(
+            "{clear}It asks: {}\nNobody is here to answer that, so I stopped it.",
+            question.text
+        );
+        Client::stop(&paths::socket_path());
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        return;
+    }
+    let what = question.text.trim_end_matches(':');
+    let hint = match question.hidden {
+        true => " (nothing shows while you type)",
+        false => "",
+    };
+    print!("{clear}{what}{hint}: ");
+    let _ = std::io::stdout().flush();
+    let quiet = question.hidden.then(NoEcho::on).flatten();
+    // Reading a line can't be called off, so it starts when there is one.
+    let is_there = loop {
+        let mut wait = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one struct on this stack, and its count.
+        if unsafe { libc::poll(&mut wait, 1, 300) } > 0 {
+            break true;
+        }
+        if now().question.is_none_or(|q| q.id != question.id) {
+            break false;
+        }
+    };
+    let mut line = String::new();
+    if is_there && std::io::stdin().read_line(&mut line).is_ok() {
+        let answer = Secret::new(line.trim_end_matches(['\n', '\r']));
+        Client::answer(&paths::socket_path(), question.id, &answer);
+    }
+    wipe(&mut line);
+    drop(quiet);
+    if question.hidden || !is_there {
+        println!();
+    }
 }
 
 /// Prints replies, with color only when a person is looking.
