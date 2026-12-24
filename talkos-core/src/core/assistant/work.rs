@@ -88,6 +88,9 @@ const LISTS_ITS_COMMANDS: &[&str] = &[
 /// To a model that answers without having looked.
 const LOOK_FIRST: &str = "Nothing was looked at yet. Give the command that shows it.";
 
+/// When nothing that was looked at says anything.
+const NOT_FROM_HERE: &str = "I can't see that from here.";
+
 /// To a model that hands the looking back to the person.
 const LOOK_YOURSELF: &str =
     "Don't tell them to run something. Give that command here, and it runs.";
@@ -465,6 +468,9 @@ impl Assistant {
                     job.done.push(LOOK_YOURSELF.into());
                     continue;
                 }
+                if job.is_question && hands_it_back(&say) && !saw_something(&job) {
+                    return self.wrap_up(&job, NOT_FROM_HERE, false);
+                }
                 let a_name = job.is_question && name_from_nowhere(&say, &job);
                 if a_name || job.is_question && number_from_nowhere(&say, &job) {
                     if !std::mem::replace(&mut job.repeated, true) {
@@ -475,7 +481,7 @@ impl Assistant {
                         .iter()
                         .any(|w| job.goal.to_lowercase().starts_with(w));
                     if a_name && wants_a_name || !saw_something(&job) {
-                        return self.wrap_up(&job, "I can't see that from here.", false);
+                        return self.wrap_up(&job, NOT_FROM_HERE, false);
                     }
                 }
                 let mut reply = if job.is_question {
@@ -633,7 +639,7 @@ impl Assistant {
             None => {
                 // It only looked around, so what it saw may still be the answer.
                 if let Some(found) = self.what_it_saw(&job).filter(|_| job.tried.is_empty()) {
-                    return self.wrap_up(&job, &found, true);
+                    return self.wrap_up(&job, &without_the_output(&found), true);
                 }
                 "I didn't get all the way there.".to_string()
             }
@@ -646,6 +652,9 @@ impl Assistant {
         let nothing = job.ran.is_empty() && job.known.is_empty();
         if nothing || !job.touched.is_empty() || runner::stopping() {
             return None;
+        }
+        if job.is_question && !saw_something(job) {
+            return Some(NOT_FROM_HERE.into());
         }
         let steps = job
             .done
