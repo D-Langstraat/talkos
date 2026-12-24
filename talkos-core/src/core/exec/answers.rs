@@ -79,19 +79,37 @@ pub fn unseen_for() -> Option<(Question, Duration)> {
 /// What a command has printed, line by line, the way a terminal shows it.
 #[derive(Debug, Default)]
 pub(super) struct Screen {
-    /// Stars that were left out and may still be taken back.
-    stars: usize,
     /// How far an install is, when this is one.
     pub packages: packages::Progress,
     done: VecDeque<String>,
-    line: String,
-    /// The line starts over with the next letter, as progress bars do.
-    over: bool,
-    escape: Escape,
+    /// The line that each source is still writing. They arrive in any order,
+    /// so what one says must not end up in the middle of the other's.
+    open: [Line; 3],
+    /// Which of them wrote last.
+    last: usize,
     /// Counts what came in.
     pub changes: u64,
     /// Given as a hidden answer, so it never shows, whatever a program does.
     pub hide: Vec<Secret>,
+}
+
+/// Where something came from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum From {
+    Output,
+    Errors,
+    /// What a program shows on the terminal itself, past its output.
+    Terminal,
+}
+
+#[derive(Debug, Default)]
+struct Line {
+    text: String,
+    /// It starts over with the next letter, as progress bars do.
+    over: bool,
+    escape: Escape,
+    /// Stars that were left out and may still be taken back.
+    stars: usize,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -109,50 +127,59 @@ const LINES_KEPT: usize = 60;
 const LONGEST: usize = 600;
 
 impl Screen {
-    pub fn feed(&mut self, text: &str, stars: bool) {
+    pub fn feed(&mut self, text: &str, from: From) {
+        self.last = from as usize;
+        let open = &mut self.open[self.last];
         for c in text.chars() {
-            match (self.escape, c) {
-                (_, '\u{1b}') => self.escape = Escape::Started,
-                (Escape::Started, '[') => self.escape = Escape::Sequence,
-                (Escape::Started, ']') => self.escape = Escape::Title,
-                (Escape::Started, _) => self.escape = Escape::None,
+            match (open.escape, c) {
+                (_, '\u{1b}') => open.escape = Escape::Started,
+                (Escape::Started, '[') => open.escape = Escape::Sequence,
+                (Escape::Started, ']') => open.escape = Escape::Title,
+                (Escape::Started, _) => open.escape = Escape::None,
                 (Escape::Sequence, c) => {
                     if ('@'..='~').contains(&c) {
-                        self.escape = Escape::None;
+                        open.escape = Escape::None;
                     }
                 }
-                (Escape::Title, '\u{7}') => self.escape = Escape::None,
+                (Escape::Title, '\u{7}') => open.escape = Escape::None,
                 (Escape::Title, _) => {}
                 (Escape::None, '\n') => {
-                    let line = std::mem::take(&mut self.line);
+                    let line = std::mem::take(open).text;
                     self.packages.read(&line);
-                    self.stars = 0;
-                    self.over = false;
                     self.done.push_back(line);
                     if self.done.len() > LINES_KEPT {
                         self.done.pop_front();
                     }
                 }
-                (Escape::None, '\r') => self.over = true,
+                (Escape::None, '\r') => open.over = true,
                 // Takes back a star that never got here.
-                (Escape::None, '\u{8}') if self.stars > 0 => self.stars -= 1,
+                (Escape::None, '\u{8}') if open.stars > 0 => open.stars -= 1,
                 (Escape::None, '\u{8}') => {
-                    self.line.pop();
+                    open.text.pop();
                 }
-                // How long a password is, is nobody's business.
-                (Escape::None, '*') if !stars => self.stars += 1,
+                // How long a password is, is nobody's business. In output, a
+                // star is only a star.
+                (Escape::None, '*') if from == From::Terminal => open.stars += 1,
                 (Escape::None, c) if c.is_control() && c != '\t' => {}
                 (Escape::None, c) => {
-                    if std::mem::take(&mut self.over) {
-                        self.line.clear();
+                    if std::mem::take(&mut open.over) {
+                        open.text.clear();
                     }
-                    if self.line.len() < LONGEST {
-                        self.line.push(c);
+                    if open.text.len() < LONGEST {
+                        open.text.push(c);
                     }
                 }
             }
         }
         self.changes += 1;
+    }
+
+    /// The unfinished lines, the newest last.
+    fn unfinished(&self) -> impl Iterator<Item = &Line> {
+        let others = self.open.iter().enumerate();
+        let others = others.filter(|(i, _)| *i != self.last).map(|(_, l)| l);
+        let lines = others.chain(std::iter::once(&self.open[self.last]));
+        lines.filter(|line| !line.text.trim().is_empty())
     }
 
     /// Whether this already stands in what came out, or in the name of the
@@ -161,21 +188,26 @@ impl Screen {
         let home = std::env::var("HOME").unwrap_or_default();
         !text.is_empty()
             && (home.contains(text)
-                || self.line.contains(text)
+                || self.open.iter().any(|line| line.text.contains(text))
                 || self.done.iter().any(|line| line.contains(text)))
     }
 
     /// The newest line with something in it.
     pub fn newest(&self) -> String {
-        let all = std::iter::once(&self.line).chain(self.done.iter().rev());
-        let line = all.map(|l| l.trim()).find(|l| !l.is_empty());
+        let done = self.done.iter().rev().map(|line| line.trim());
+        let line = self
+            .unfinished()
+            .last()
+            .map(|line| line.text.trim())
+            .or_else(|| done.into_iter().find(|line| !line.is_empty()));
         self.without_secrets(line.unwrap_or_default())
     }
 
     /// The last lines, for the window.
     pub fn last(&self, count: usize) -> String {
-        let mut lines: Vec<&str> = self.done.iter().map(String::as_str).collect();
-        lines.push(&self.line);
+        let done = self.done.iter().map(String::as_str);
+        let open = self.unfinished().map(|line| line.text.as_str());
+        let mut lines: Vec<&str> = done.chain(open).collect();
         while lines.last().is_some_and(|l| l.trim().is_empty()) {
             lines.pop();
         }
@@ -185,10 +217,8 @@ impl Screen {
 
     /// What stands on the line that isn't finished yet.
     pub fn open_line(&self) -> &str {
-        match self.over {
-            true => "",
-            false => self.line.trim(),
-        }
+        let line = self.unfinished().filter(|line| !line.over).last();
+        line.map_or("", |line| line.text.trim())
     }
 
     pub fn without_secrets(&self, text: &str) -> String {
@@ -612,7 +642,7 @@ mod tests {
     fn shown(parts: &[&str]) -> Screen {
         let mut screen = Screen::default();
         for part in parts {
-            screen.feed(part, true);
+            screen.feed(part, From::Output);
         }
         screen
     }
@@ -672,14 +702,20 @@ mod tests {
         screen.hide.push(Secret::new("hunter2"));
         assert_eq!(screen.newest(), "it was •••••• all along");
         let mut screen = Screen::default();
-        screen.feed("Password: *******", false);
+        screen.feed("Password: *******", From::Terminal);
         assert_eq!(screen.newest(), "Password:");
         // The new sudo takes its stars back at the end, one by one.
         screen.feed(
             "\u{8} \u{8}\u{8} \u{8}\u{8} \u{8}\u{8} \u{8}\u{8} \u{8}\u{8} \u{8}\u{8} \u{8}\n",
-            false,
+            From::Terminal,
         );
         assert_eq!(screen.newest(), "Password:");
+        // A question on one pipe, and a line that arrives late on the other.
+        let mut screen = Screen::default();
+        screen.feed("Go on? [y/N] ", From::Errors);
+        screen.feed("'a' -> 'b'\n", From::Output);
+        assert_eq!(screen.open_line(), "Go on? [y/N]");
+        assert_eq!(screen.last(5), "'a' -> 'b'\nGo on? [y/N] ");
         // Who uses their own name as a password shouldn't have it pointed out.
         let screen = shown(&["/home/robin/a -> /tmp/a\n"]);
         assert!(screen.has_shown("robin") && !screen.has_shown("hunter2"));

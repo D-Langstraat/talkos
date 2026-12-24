@@ -8,9 +8,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::answers::Screen;
 #[cfg(unix)]
 use super::answers::{is_changing_packages, Conversation, Terminal};
+use super::answers::{From, Screen};
 use super::packages::without_noise;
 
 /// Output beyond this is dropped, so a runaway command cannot fill memory.
@@ -263,14 +263,14 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
             screen: Arc::clone(&screen),
         }));
     }
-    let shown = |stars| {
+    let shown = |from| {
         Some(Shown {
             screen: Arc::clone(&screen),
-            stars,
+            from,
         })
     };
-    let stdout = collect(child.stdout.take(), shown(true));
-    let stderr = collect(child.stderr.take(), shown(true));
+    let stdout = collect(child.stdout.take(), shown(From::Output));
+    let stderr = collect(child.stderr.take(), shown(From::Errors));
     #[cfg(unix)]
     let trace = trace.map(|(reads, writes)| {
         drop(writes);
@@ -279,7 +279,7 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
     #[cfg(unix)]
     if let Some(reader) = terminal.as_ref().and_then(|t| t.reader().ok()) {
         // Only for the window. Programs show here what belongs on no paper.
-        drop(collect_all(reader, shown(false)));
+        drop(collect_all(reader, shown(From::Terminal)));
     }
     #[cfg(unix)]
     let mut talk = Conversation::new();
@@ -392,8 +392,7 @@ fn kill_group(child: &mut std::process::Child) {
 /// Where output shows while it comes in.
 struct Shown {
     screen: Arc<Mutex<Screen>>,
-    /// Stars are part of it, and don't stand for a password.
-    stars: bool,
+    from: From,
 }
 
 fn collect<R: Read + Send + 'static>(
@@ -430,7 +429,7 @@ fn collect_all<R: Read + Send + 'static>(
                 let rest = half.split_off(whole);
                 let text = String::from_utf8_lossy(&half);
                 let mut screen = shown.screen.lock().unwrap_or_else(|e| e.into_inner());
-                screen.feed(&text, shown.stars);
+                screen.feed(&text, shown.from);
                 drop(screen);
                 half = rest;
             }

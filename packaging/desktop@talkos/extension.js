@@ -60,6 +60,16 @@ const DOCK_SCHEMA = 'org.gnome.shell.extensions.dash-to-dock';
 
 const KEY_FILE = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'talkos-desktop-key']);
 
+// Says nothing to anyone when it is there already. Before the dock has its
+// size, sums with it come to no number at all, and a clock placed there takes
+// the whole screen with it.
+function moveTo(actor, x, y) {
+    if (!Number.isFinite(x) || !Number.isFinite(y))
+        return;
+    if (actor.x !== x || actor.y !== y)
+        actor.set_position(x, y);
+}
+
 export default class TalkosDesktop extends Extension {
     enable() {
         this._settings = this.getSettings();
@@ -248,9 +258,11 @@ export default class TalkosDesktop extends Extension {
     // The dock slides in and settles, so it is looked at a few times.
     _clocksSoon() {
         this._looks = 5;
+        this._dockReady = true;
+        let patience = 60;
         this._soon ||= GLib.timeout_add(GLib.PRIORITY_DEFAULT, 500, () => {
             this._clocks();
-            if (--this._looks > 0)
+            if (--this._looks > 0 || !this._dockReady && --patience > 0)
                 return GLib.SOURCE_CONTINUE;
             this._soon = 0;
             return GLib.SOURCE_REMOVE;
@@ -306,7 +318,7 @@ export default class TalkosDesktop extends Extension {
                 this._strip = new St.Bin({style_class: 'talkos-dock-clock'});
                 Main.layoutManager.addChrome(this._strip,
                     {affectsStruts: false, trackFullscreen: true});
-                this._strip.connect('notify::width', () => this._placeStrip());
+                this._placeWhenItGrows(this._strip, () => this._placeStrip());
             }
             if (clock.get_parent() !== this._strip) {
                 clock.get_parent()?.remove_child(clock);
@@ -328,6 +340,29 @@ export default class TalkosDesktop extends Extension {
         this._clockAway = place !== 'home';
     }
 
+    // Moving something may say that its width changed, although it didn't. So
+    // it is never moved from in there, or that would go on forever and freeze
+    // the whole screen.
+    _placeWhenItGrows(actor, place) {
+        let width = -1;
+        let soon = 0;
+        actor.connect('notify::width', () => {
+            const [, wanted] = actor.get_preferred_width(-1);
+            if (wanted === width || soon)
+                return;
+            width = wanted;
+            soon = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                soon = 0;
+                place();
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+        actor.connect('destroy', () => {
+            if (soon)
+                GLib.source_remove(soon);
+        });
+    }
+
     _placeStrip() {
         const dock = this._dockActor();
         const monitor = Main.layoutManager.primaryMonitor;
@@ -342,16 +377,20 @@ export default class TalkosDesktop extends Extension {
         let left = monitor.x, right = monitor.x + monitor.width;
         // Beside the button for all apps, at whichever end that is.
         const button = dock.dash?.showAppsButton;
+        this._dockReady = true;
         if (button?.mapped) {
             const [x] = button.get_transformed_position();
             const [w] = button.get_transformed_size();
+            this._dockReady = Number.isFinite(x) && Number.isFinite(w);
+            if (!this._dockReady)
+                return;
             if (x > monitor.x + monitor.width / 2)
                 right = x;
             else
                 left = x + w;
         }
         const atLeft = this._settings.get_string('clock-corner').endsWith('left');
-        this._strip.set_position(
+        moveTo(this._strip,
             Math.round(atLeft ? left + 6 : right - width - 6),
             Math.round(monitor.y + monitor.height - high + (high - height) / 2));
     }
@@ -369,7 +408,7 @@ export default class TalkosDesktop extends Extension {
                 GObject.BindingFlags.SYNC_CREATE);
             // Behind the windows, like something on the wall.
             Main.layoutManager._backgroundGroup.add_child(this._clock);
-            this._clock.connect('notify::width', () => this._placeClock());
+            this._placeWhenItGrows(this._clock, () => this._placeClock());
         }
         this._clock.show();
         this._placeClock();
@@ -384,7 +423,7 @@ export default class TalkosDesktop extends Extension {
         const area = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
         const [, width] = this._clock.get_preferred_width(-1);
         const [, height] = this._clock.get_preferred_height(-1);
-        this._clock.set_position(
+        moveTo(this._clock,
             area.x + (corner.endsWith('left') ? 0 : area.width - width),
             area.y + (corner.startsWith('top') ? 0 : area.height - height));
     }
