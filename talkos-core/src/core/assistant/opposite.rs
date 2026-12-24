@@ -151,7 +151,7 @@ pub(super) fn turned_round(text: &str) -> Option<Intent> {
         if let Some(stem) = more {
             return with(&stem).filter(|i| i.way_back() != WayBack::None);
         }
-        match with(&stem_of(word, &["un", "dis", "de"])?)?.way_back() {
+        match with(&stem_of(word, &["un"])?)?.way_back() {
             // "Unopen" isn't said, and "un" before a name is part of it.
             WayBack::By(Intent::Windows(_)) => None,
             WayBack::By(other) => Some(other),
@@ -182,7 +182,7 @@ fn only_turns(text: &str) -> Option<String> {
     words
         .all(|w| ["again", "back", "one"].contains(&w))
         .then_some(())?;
-    stem_of(word, &["un", "dis", "de"])
+    stem_of(word, &["un"])
 }
 
 /// "A bit less", "the one before": about the same thing as the last request.
@@ -382,6 +382,8 @@ mod tests {
             "describe my music",
             "delete the song",
             "unopen firefox",
+            "display my music",
+            "display what takes up space",
             "under the bridge",
         ] {
             assert_eq!(turned_round(text), None, "{text}");

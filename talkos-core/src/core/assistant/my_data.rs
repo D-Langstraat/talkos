@@ -621,7 +621,21 @@ pub(super) fn understand(text: &str, before: Option<What>) -> Option<(What, Want
     let question = text.trim_end().ends_with('?')
         || words.iter().take(8).any(|w| asks.contains(&w.as_str()))
         || loose;
-    if !question {
+    // "Can you take the clock away" asks for something to be done. So does a
+    // long story that ends without a question.
+    let to_do = ["can you ", "could you ", "would you ", "will you "]
+        .iter()
+        .find_map(|ask| low.split_once(ask))
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .is_some_and(|verb| {
+            [
+                "take", "make", "turn", "hide", "lock", "set", "put", "change", "move", "switch",
+                "open", "close", "start", "stop", "pull", "bring", "dim", "fix", "play", "pause",
+            ]
+            .contains(&verb)
+        });
+    let a_story = words.len() > 18 && !text.contains('?') && !asks.contains(&first);
+    if !question || to_do || a_story {
         return None;
     }
 

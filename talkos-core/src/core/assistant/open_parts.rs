@@ -169,7 +169,9 @@ const ASKS: &[&str] = &[
     "remind",
     "explain",
     "can't",
-"stop", "switch", "put",
+    "stop",
+    "switch",
+    "put",
     "move",
     "pin",
     "add",
@@ -378,7 +380,15 @@ fn app_at(words: &[Word], at: usize, installed: &[App]) -> Option<(Named, usize,
         };
         if BROWSERS.contains(&said.as_str()) {
             let app = as_a_browser(&said);
-            return Some((Named { said, app, any: false }, many, Sure::ItsName));
+            return Some((
+                Named {
+                    said,
+                    app,
+                    any: false,
+                },
+                many,
+                Sure::ItsName,
+            ));
         }
         let slip = |name: &str| {
             let same_start = said.chars().next() == name.chars().next();
@@ -389,9 +399,21 @@ fn app_at(words: &[Word], at: usize, installed: &[App]) -> Option<(Named, usize,
             // Which of them is the usual one is looked up later.
             let browser = installed.iter().find(|a| is_browser(a));
             if let Some(app) = browser.filter(|_| what == "WebBrowser") {
-                let sure = if kind == said { Sure::AKind } else { Sure::Slip };
+                let sure = if kind == said {
+                    Sure::AKind
+                } else {
+                    Sure::Slip
+                };
                 let app = Some(app.clone());
-                return Some((Named { said, app, any: true }, many, sure));
+                return Some((
+                    Named {
+                        said,
+                        app,
+                        any: true,
+                    },
+                    many,
+                    sure,
+                ));
             }
             if let Found::One(app) = apps::find(installed, kind) {
                 let sure = if kind == said {
@@ -590,6 +612,21 @@ pub(super) fn read(text: &str, installed: &[App]) -> Option<Parts> {
             return None;
         }
     }
+    // "Evolution, the mail program" says the same app twice.
+    let twice = |to: &String, named: &Named| {
+        let low = to.to_lowercase();
+        let kind = apps::kind_of(&low).or_else(|| {
+            let ends = [" program", " app", " browser", " application"];
+            ends.iter()
+                .find_map(|end| apps::kind_of(low.strip_suffix(end)?))
+        });
+        let app = named.app.as_ref();
+        kind.is_some_and(|(_, kind)| app.is_some_and(|a| a.categories.iter().any(|c| c == kind)))
+    };
+    let to = match (to, &app) {
+        (Some(to), Some(named)) if twice(&to, named) => None,
+        (to, _) => to,
+    };
     // "And turn the volume up" is something else to do.
     let adds = pieces.last().is_some_and(|(_, piece)| {
         let word = |at: usize| piece.get(at).map_or("", |w| w.low.as_str());
@@ -675,9 +712,9 @@ impl Assistant {
         let app = match &parts.app {
             Some(Named { any: true, .. }) => self.usual_browser(&installed),
             Some(Named { app: Some(app), .. }) => Some(app.clone()),
-            Some(Named { said, app: None, .. }) => {
-                return Some(self.no_such_browser(said, parts, &installed))
-            }
+            Some(Named {
+                said, app: None, ..
+            }) => return Some(self.no_such_browser(said, parts, &installed)),
             None => self.usual_browser(&installed),
         };
         let Some(app) = app else {
@@ -736,6 +773,10 @@ impl Assistant {
                 self.launch_own(&name, &app, &command)
             }
             (None, None) => self.launch_app(&app),
+            // "In the browser" is what the desktop opens a page with anyway.
+            (None, Some(target)) if parts.app.as_ref().is_none_or(|named| named.any) => {
+                self.launch_target(&name, target)
+            }
             (None, Some(target)) => self.launch_in(&name, &app, target),
             (Some(option), target) => {
                 let command = apps::command_with(&app, option, target.as_deref());

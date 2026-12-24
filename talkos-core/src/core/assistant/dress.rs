@@ -82,7 +82,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         "look", "looks", "theme", "themes", "skin", "colors", "colours",
     ]);
     let other = has(&[
-        "file", "files", "folder", "photo", "desktop", "screen", "dock",
+        "file", "files", "folder", "photo", "desktop", "screen", "dock", "windows", "apps",
+        "computer",
     ]);
     if words.len() > 14 || other || !(here || look) {
         return None;
@@ -157,12 +158,21 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     .iter()
     .find(|(_, called)| has(called))
     .map(|(part, _)| *part);
-    if let (Some(part), Some(color)) = (part, color) {
+    if let (Some(part), Some(color)) = (part.filter(|_| here), color) {
         return Some(Wish::Color(part, color));
     }
+    // "Dark theme" and "the white look" are for the whole computer.
+    let of_all = |name: &&str| ["dark", "light", "bright", "white", "usual"].contains(name);
     CALLED
         .iter()
-        .find(|(name, called)| has(called) && ready(name).is_some())
+        .find(|(name, called)| {
+            let called: Vec<&str> = called
+                .iter()
+                .filter(|c| here || !of_all(c))
+                .copied()
+                .collect();
+            has(&called) && ready(name).is_some()
+        })
         .map(|(name, _)| Wish::Ready(name))
 }
 
@@ -301,6 +311,9 @@ mod tests {
             ),
             // About the rest of the computer, or about nothing of this.
             ("dark mode", None),
+            ("switch to the dark theme", None),
+            ("give me the white look back", None),
+            ("make all windows dark colors", None),
             ("make the text bigger", None),
             ("change the background to black", None),
             ("look at my screen", None),

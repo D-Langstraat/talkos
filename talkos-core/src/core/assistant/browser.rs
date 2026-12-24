@@ -186,14 +186,12 @@ pub(super) fn known_name(said: &str) -> Option<(&'static str, &'static str)> {
     };
     well_known(called).or_else(|| {
         // A slip of the finger in a name that is long enough to tell.
-        let mut near = SITES
-            .iter()
-            .filter(|(name, _)| {
-                let name = name.to_lowercase();
-                // "Switch" is a word, and not Twitch.
-                let starts = name.chars().next() == called.chars().next();
-                called.len() >= 5 && starts && is_typo_of(called, &name)
-            });
+        let mut near = SITES.iter().filter(|(name, _)| {
+            let name = name.to_lowercase();
+            // "Switch" is a word, and not Twitch.
+            let starts = name.chars().next() == called.chars().next();
+            called.len() >= 5 && starts && is_typo_of(called, &name)
+        });
         near.next().filter(|_| near.next().is_none()).copied()
     })
 }
