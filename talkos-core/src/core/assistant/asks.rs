@@ -32,7 +32,8 @@ pub(super) fn split(text: &str, apps: &[App]) -> Option<Vec<String>> {
     ) || schedule::understand(text).is_some()
         || setups::understand(text).is_some()
         // "Open firefox and go to google"
-        || browser::understand(text, apps).is_some();
+        || browser::understand(text).is_some()
+        || super::open_parts::read(text, apps).is_some();
     if one_thing {
         return None;
     }

@@ -5,6 +5,8 @@
 //! people say around it, like "lol" or "I regret everything", isn't part of
 //! the order.
 
+use std::time::Instant;
+
 use super::engine::{Assistant, OnProgress, Session};
 use super::intent::Intent;
 use super::pieces;
@@ -19,6 +21,8 @@ pub(super) struct Acted {
     pub text: String,
     /// It has been taken back since.
     pub undone: bool,
+    /// Not known for what was done before a restart.
+    pub when: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,13 +52,13 @@ pub(super) struct Wish {
 }
 
 /// Said before or after an order without changing it.
-const CHATTER: &[&str] = &[
+pub(super) const CHATTER: &[&str] = &[
     "ok", "okay", "oh", "um", "uh", "hmm", "ugh", "nah", "no", "nope", "yeah", "yes", "yep", "lol",
     "lmao", "haha", "hahaha", "please", "pls", "plz", "paco", "hey", "man", "dude", "bro", "buddy",
     "oops", "whoops", "wait", "sorry", "actually", "just", "jk", "well", "so", "and", "then",
     "alright", "fine", "anyway", "thanks", "now", "maybe", "damn", "wow", "sike", "psych",
 ];
-const IT: &[&str] = &["it", "that", "this", "them", "those", "these"];
+pub(super) const IT: &[&str] = &["it", "that", "this", "them", "those", "these"];
 /// Goes on with the order, so what follows isn't just talk.
 const GOES_ON: &[&str] = &[
     "and", "then", "from", "in", "into", "to", "on", "at", "with", "called", "named", "as", "for",
@@ -69,6 +73,11 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect();
+    // "Never mind, off again"
+    let all = match all.strip_prefix(&["never", "mind"]) {
+        Some(more) if !more.is_empty() => more,
+        _ => &all[..],
+    };
     let start = all.iter().position(|w| !CHATTER.contains(w))?;
     let words = &all[start..];
     let fits = |form: &str| {
@@ -119,6 +128,18 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
                 "take IT back",
                 "reverse IT",
                 "revert IT",
+                "go back",
+                "how it was",
+                "how it was before",
+                "as it was",
+                "like it was",
+                "the way it was",
+                "put IT how it was",
+                "put IT the way it was",
+                "put IT like it was",
+                "the other way",
+                "the other way round",
+                "the other way around",
             ],
         ),
         (
@@ -140,6 +161,10 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
                 "lose IT",
                 "make IT go away",
                 "drop IT",
+                "back off",
+                "off again",
+                "turn IT back off",
+                "switch IT back off",
             ],
         ),
         (
@@ -154,6 +179,10 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
                 "unhide IT",
                 "unmute IT",
                 "restore IT",
+                "back on",
+                "on again",
+                "turn IT back on",
+                "switch IT back on",
             ],
         ),
         (Order::Close, &["close IT"]),
@@ -201,6 +230,8 @@ fn way_of(text: &str) -> Option<Way> {
         "trash",
         "mute",
         "without",
+        "pause",
+        "stop",
         "erase",
         "no",
     ]) {
@@ -217,6 +248,8 @@ fn way_of(text: &str) -> Option<Way> {
         "restore",
         "unhide",
         "unmute",
+        "resume",
+        "play",
         "make",
         "create",
         "build",
@@ -256,7 +289,7 @@ impl Assistant {
             Order::Back if acted.undone => {
                 Reply::say("It's back already.").choice("Do it again", "do that again")
             }
-            Order::Back => self.take_back(session, progress)?,
+            Order::Back => self.turn_round(session, &acted, progress)?,
             // "Move the clock to the left", "turn it off": the clock goes.
             Order::Do(way) if pieces::moved(&acted.text).is_some() => {
                 let piece = pieces::moved(&acted.text)?;
@@ -274,7 +307,7 @@ impl Assistant {
                     // asks for.
                     (true, false) if made => return None,
                     (true, _) => again(self, session, progress),
-                    (false, false) => self.take_back(session, progress)?,
+                    (false, false) => self.turn_round(session, &acted, progress)?,
                     (false, true) => Reply::say("That's how it is already.")
                         .choice("Do it again", "do that again"),
                 }
@@ -287,7 +320,11 @@ impl Assistant {
         Some(reply)
     }
 
-    fn take_back(&mut self, session: &mut Session, progress: OnProgress) -> Option<Reply> {
+    pub(super) fn take_back(
+        &mut self,
+        session: &mut Session,
+        progress: OnProgress,
+    ) -> Option<Reply> {
         // Not everything that was done has a way back.
         let open = self
             .parts
@@ -310,6 +347,7 @@ impl Assistant {
         (fresh && !last.asked.is_empty() && !last.own_code).then_some(Acted {
             text: last.asked,
             undone: last.undone,
+            when: None,
         })
     }
 }

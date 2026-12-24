@@ -88,7 +88,7 @@ const SEARCHES: &[(&str, &str)] = &[
 const ANY_SEARCH: &str = "https://duckduckgo.com/?q=";
 
 /// Browsers people name, here or not. The ones that are here are added.
-const BROWSERS: &[&str] = &[
+pub(super) const BROWSERS: &[&str] = &[
     "google chrome",
     "microsoft edge",
     "brave browser",
@@ -110,7 +110,6 @@ const BROWSERS: &[&str] = &[
     "tor",
     "zen",
 ];
-const ANY_BROWSER: &[&str] = &["web browser", "internet browser", "browser"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum To {
@@ -118,13 +117,6 @@ pub(super) enum To {
     Site(String),
     /// Words to look for, on a site when one was named.
     Search(String, Option<&'static str>),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Wish {
-    /// None is the usual one.
-    browser: Option<String>,
-    to: To,
 }
 
 pub(super) fn well_known(said: &str) -> Option<(&'static str, &'static str)> {
@@ -172,7 +164,7 @@ fn is_plainly_an_address(said: &str) -> bool {
         })
 }
 
-fn known_name(said: &str) -> Option<(&'static str, &'static str)> {
+pub(super) fn known_name(said: &str) -> Option<(&'static str, &'static str)> {
     let said = said.trim();
     let bare = said
         .strip_prefix("the ")
@@ -226,7 +218,7 @@ const POLITE: &[&str] = &[
     "lets ",
 ];
 /// What starts a browser.
-const OPENS: &[&str] = &[
+pub(super) const OPENS: &[&str] = &[
     "open up", "open", "start up", "start", "launch", "run", "use", "fire up", "bring up",
     "pull up", "load", "load up", "show me", "get", "get me",
 ];
@@ -260,7 +252,7 @@ const LOOKS: &[&str] = &[
 ];
 
 /// Words up to the end of one of these, and the rest.
-fn after<'a>(text: &'a str, starts: &[&str]) -> Option<&'a str> {
+pub(super) fn after<'a>(text: &'a str, starts: &[&str]) -> Option<&'a str> {
     let mut all: Vec<&&str> = starts.iter().collect();
     all.sort_by_key(|s| std::cmp::Reverse(s.len()));
     all.into_iter().find_map(|start| {
@@ -276,7 +268,7 @@ fn strip<'a>(text: &'a str, start: &str) -> Option<&'a str> {
         .then(|| &text[start.len()..])
 }
 
-fn without_politeness(text: &str) -> String {
+pub(super) fn without_politeness(text: &str) -> String {
     let mut text = text.trim().replace('\u{2019}', "'");
     while let Some(rest) = POLITE.iter().find_map(|p| strip(&text, p)) {
         text = rest.trim_start_matches([',', ' ']).to_string();
@@ -298,58 +290,30 @@ fn without_politeness(text: &str) -> String {
     }
 }
 
-/// Where a browser is named: what comes before, its name and what follows.
-fn split_at_browser<'a>(
-    text: &'a str,
-    installed: &[App],
-) -> Option<(&'a str, Option<String>, &'a str)> {
-    let low = text.to_lowercase();
-    if low.len() != text.len() {
+/// How each browser is asked for one, by the program it runs.
+pub(super) fn private_option(app: &App) -> Option<&'static str> {
+    let is = |name: &str| app.program.contains(name) || app.id.contains(name);
+    Some(if is("edge") {
+        "--inprivate"
+    } else if is("firefox") || is("librewolf") || is("waterfox") {
+        "--private-window"
+    } else if is("chrom") || is("brave") || is("vivaldi") {
+        "--incognito"
+    } else if is("opera") {
+        "--private"
+    } else if is("epiphany") {
+        "--incognito-mode"
+    } else {
         return None;
-    }
-    let here = installed
-        .iter()
-        .filter(|app| is_browser(app))
-        .map(|app| app.name.to_lowercase());
-    let mut names: Vec<(String, bool)> = here
-        .chain(BROWSERS.iter().map(|b| b.to_string()))
-        .map(|name| (name, true))
-        .chain(ANY_BROWSER.iter().map(|b| (b.to_string(), false)))
-        .collect();
-    names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
-    for (name, special) in names {
-        let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() && c != '.' && c != '-');
-        let found = low.match_indices(&name).find(|(at, _)| {
-            edge(low[..*at].chars().next_back()) && edge(low[at + name.len()..].chars().next())
-        });
-        if let Some((at, _)) = found {
-            let mut before = text[..at].trim_end();
-            for small in [
-                " my", " the", " a", " an", " new", " usual", " default", " web",
-            ] {
-                if let Some(cut) = before.len().checked_sub(small.len()) {
-                    if before
-                        .get(cut..)
-                        .is_some_and(|t| t.eq_ignore_ascii_case(small))
-                    {
-                        before = before[..cut].trim_end();
-                    }
-                }
-            }
-            let mut rest = text[at + name.len()..].trim_start_matches([',', ' ']);
-            // "Edge browser" is said for Edge.
-            rest = after(rest, &["browser"]).unwrap_or(rest);
-            return Some((before, special.then_some(name), rest));
-        }
-    }
-    None
+    })
 }
 
-fn is_browser(app: &App) -> bool {
+pub(super) fn is_browser(app: &App) -> bool {
     app.categories.iter().any(|c| c == "WebBrowser")
 }
 
-pub(super) fn understand(text: &str, installed: &[App]) -> Option<Wish> {
+/// A site or a search with no word about the browser.
+pub(super) fn understand(text: &str) -> Option<To> {
     if text.contains('\n') || text.len() > 300 {
         return None;
     }
@@ -381,111 +345,20 @@ pub(super) fn understand(text: &str, installed: &[App]) -> Option<Wish> {
     if asks.contains(&first) || low.split(' ').any(|w| private.contains(&w)) {
         return None;
     }
-    if let Some((before, browser, rest)) = split_at_browser(&text, installed) {
-        if rest.is_empty() {
-            // "open youtube in firefox"
-            let end = [" in", " on", " with", " using", " via", " through"]
-                .iter()
-                .find_map(|end| {
-                    let cut = before.len().checked_sub(end.len())?;
-                    let tail = before.get(cut..)?;
-                    tail.eq_ignore_ascii_case(end).then(|| &before[..cut])
-                })?;
-            return Some(Wish {
-                browser,
-                to: destination(end, true)?,
-            });
-        }
-        // "open firefox to google", "in firefox go to google"
-        let opens = before.is_empty()
-            || after(before, OPENS)
-                .or_else(|| after(before, &["in", "with", "using", "on", "go to"]))
-                == Some("");
-        return opens
-            .then(|| after_browser(rest))
-            .flatten()
-            .map(|to| Wish { browser, to });
-    }
-    let to = match destination(&text, false)? {
-        // Without a browser in it, a name has to be one of a site for sure.
-        To::Site(name) => {
-            let (site, said_so) = without_kind(&name);
-            let goes = after(&text, GOES).is_some();
-            let sure = is_plainly_an_address(&site)
-                || said_so
-                || goes && (known_name(&site.to_lowercase()).is_some() || address(&site).is_some());
-            sure.then_some(To::Site(name))?
-        }
-        search => search,
-    };
-    Some(Wish { browser: None, to })
-}
-
-/// What follows the browser: "to google", "and go to google", "and search for
-/// cats".
-fn after_browser(rest: &str) -> Option<To> {
-    let mut toward = false;
-    let mut rest = rest;
-    loop {
-        if let Some(next) = after(rest, &["to", "at", "on", "for", "with", "showing"]) {
-            rest = next;
-            toward = true;
-        } else if let Some(next) = after(rest, &["and then", "and", "then"]) {
-            rest = next;
-        } else {
-            break;
-        }
-    }
-    if let Some(site) = after(rest, GOES).filter(|site| !site.is_empty()) {
-        return Some(To::Site(site.to_string()));
-    }
-    if let Some(search) = search(rest, true) {
+    if let Some(search) = search(&text, false) {
         return Some(search);
     }
-    let rest = after(rest, OPENS).filter(|r| !r.is_empty()).unwrap_or(rest);
-    let low = rest.to_lowercase();
-    // "Open firefox on the left" is about the window.
-    let elsewhere = [
-        "left",
-        "right",
-        "top",
-        "bottom",
-        "screen",
-        "workspace",
-        "monitor",
-        "side",
-        "full",
-        "fullscreen",
-        "maximized",
-        "again",
-        "tab",
-        "window",
-        "startup",
-        "login",
-    ];
-    if rest.is_empty() || low.split(' ').any(|w| elsewhere.contains(&w)) {
-        return None;
-    }
-    let (site, said_so) = without_kind(rest);
-    let sure = said_so || known_name(&site.to_lowercase()).is_some() || address(&site).is_some();
-    // "Open firefox and calculator" names two apps.
-    let named = toward && site.split(' ').count() <= 5;
-    (sure || named).then(|| To::Site(rest.to_string()))
-}
-
-/// "go to youtube", "open the wikipedia site", "google cats".
-fn destination(text: &str, in_browser: bool) -> Option<To> {
-    if let Some(search) = search(text, in_browser) {
-        return Some(search);
-    }
-    let site = after(text, GOES)
-        .or_else(|| after(text, OPENS))
-        .unwrap_or(text);
-    (!site.is_empty()).then(|| To::Site(site.to_string()))
+    let goes = after(&text, GOES);
+    let name = goes.or_else(|| after(&text, OPENS)).unwrap_or(&text);
+    // A name has to be one of a site for sure.
+    let (site, said_so) = without_kind(name);
+    let known = known_name(&site.to_lowercase()).is_some() || address(&site).is_some();
+    let sure = is_plainly_an_address(&site) || said_so || goes.is_some() && known;
+    (sure && !name.is_empty()).then(|| To::Site(name.to_string()))
 }
 
 /// Without a browser or a site in it, a search may be one for files.
-fn search(text: &str, in_browser: bool) -> Option<To> {
+pub(super) fn search(text: &str, in_browser: bool) -> Option<To> {
     let site_in = |name: &str| {
         let low = name.to_lowercase();
         SEARCHES
@@ -526,7 +399,7 @@ fn search(text: &str, in_browser: bool) -> Option<To> {
 }
 
 /// "the wikipedia website" is Wikipedia, and surely a site.
-fn without_kind(said: &str) -> (String, bool) {
+pub(super) fn without_kind(said: &str) -> (String, bool) {
     let mut said = said.trim();
     let mut sure = false;
     for start in [
@@ -560,85 +433,49 @@ fn without_kind(said: &str) -> (String, bool) {
     (said.to_string(), sure)
 }
 
+/// The page of a search, and what to call it.
+pub(super) fn search_address(words: &str, place: Option<&str>) -> (String, String) {
+    let start = place
+        .and_then(|place| SEARCHES.iter().find(|(name, _)| *name == place))
+        .map_or(ANY_SEARCH, |(_, start)| start);
+    let at = place.map_or("the web".to_string(), |place| {
+        known_name(place).map_or(place.to_string(), |(name, _)| name.to_string())
+    });
+    let address = format!("{start}{}", for_an_address(words));
+    (format!("a search of {at} for {words}"), address)
+}
+
 impl Assistant {
-    pub(super) fn browse(&mut self, wish: &Wish) -> Reply {
-        let installed = (self.parts.apps)();
+    /// In the usual browser.
+    pub(super) fn browse(&mut self, to: &To) -> Reply {
         // Said by name, or in full.
-        let (what, address, unknown) = match &wish.to {
-            To::Search(words, site) => {
-                let start = site
-                    .and_then(|site| SEARCHES.iter().find(|(name, _)| *name == site))
-                    .map_or(ANY_SEARCH, |(_, start)| start);
-                let at = site.map_or("the web".to_string(), |site| {
-                    known_name(site).map_or(site.to_string(), |(name, _)| name.to_string())
-                });
-                let address = format!("{start}{}", for_an_address(words));
-                (format!("a search of {at} for {words}"), address, None)
-            }
+        let (what, address) = match to {
+            To::Search(words, place) => search_address(words, *place),
             To::Site(said) => {
                 let (site, _) = without_kind(said);
                 match (address(&site), known_name(&site.to_lowercase())) {
-                    (Some(address), _) => (site, address, None),
-                    (None, Some((name, address))) => (name.to_string(), address.to_string(), None),
+                    (Some(address), _) => (site, address),
+                    (None, Some((name, address))) => (name.to_string(), address.to_string()),
                     (None, None) => {
-                        let address = format!("{ANY_SEARCH}{}", for_an_address(&site));
-                        (format!("a web search for {site}"), address, Some(site))
+                        let (_, address) = search_address(&site, None);
+                        let mut reply =
+                            self.launch_target(&format!("a web search for {site}"), &address);
+                        if reply.ok {
+                            reply.text = format!(
+                                "I don't know the address of {site}, so I searched the web for it."
+                            );
+                        }
+                        return reply;
                     }
                 }
             }
         };
-        let app = match &wish.browser {
-            None => None,
-            Some(name) => {
-                let here: Vec<App> = installed
-                    .iter()
-                    .filter(|a| is_browser(a))
-                    .cloned()
-                    .collect();
-                match named(&here, name) {
-                    Some(app) => Some(app),
-                    None => return self.not_that_browser(name, wish, &here),
-                }
-            }
-        };
-        let mut reply = match &app {
-            Some(app) => self.launch_in(&format!("{what} in {}", app.name), app, &address),
-            None => self.launch_target(&what, &address),
-        };
-        if let Some(name) = unknown.filter(|_| reply.ok) {
-            let place = app.map_or(String::new(), |app| format!(" in {}", app.name));
-            reply.text =
-                format!("I don't know the address of {name}, so I searched the web for it{place}.");
-        }
-        reply
-    }
-
-    fn not_that_browser(&mut self, name: &str, wish: &Wish, here: &[App]) -> Reply {
-        let name = with_capitals(name);
-        let usual = self.look_up("xdg-settings get default-web-browser").stdout;
-        let usual = usual.trim().trim_end_matches(".desktop");
-        let other = here.iter().find(|app| app.id == usual).or(here.first());
-        let Some(other) = other else {
-            return Reply::sorry(format!(
-                "{name} isn't installed here, and no other browser is."
-            ))
-            .choice(format!("Install {name}"), format!("install {name}"));
-        };
-        let words = match &wish.to {
-            To::Site(site) => format!("open {site} in {}", other.name),
-            To::Search(words, None) => format!("search the web for {words} in {}", other.name),
-            To::Search(words, Some(site)) => {
-                format!("search {site} for {words} in {}", other.name)
-            }
-        };
-        Reply::sorry(format!("{name} isn't installed here."))
-            .choice(format!("Use {}", other.name), words)
-            .choice(format!("Install {name}"), format!("install {name}"))
+        self.launch_target(&what, &address)
     }
 }
 
 /// The installed browser that a name means.
-fn named(here: &[App], name: &str) -> Option<App> {
+pub(super) fn named(here: &[App], name: &str) -> Option<App> {
     let same = |app: &&App| {
         let program = app.program.to_lowercase();
         let id = app.id.to_lowercase();
@@ -662,7 +499,7 @@ fn named(here: &[App], name: &str) -> Option<App> {
     here.iter().filter(not_mixed_up).find(same).cloned()
 }
 
-fn with_capitals(name: &str) -> String {
+pub(super) fn with_capitals(name: &str) -> String {
     name.split(' ')
         .map(|word| {
             let mut letters = word.chars();
@@ -699,84 +536,28 @@ mod tests {
         ]
     }
 
-    fn u(text: &str) -> Option<(String, String)> {
-        let wish = understand(text, &installed())?;
-        let to = match wish.to {
+    fn u(text: &str) -> Option<String> {
+        Some(match understand(text)? {
             To::Site(site) => without_kind(&site).0,
             To::Search(words, None) => format!("?{words}"),
             To::Search(words, Some(site)) => format!("{site}?{words}"),
-        };
-        Some((wish.browser.unwrap_or_default(), to))
+        })
     }
 
     #[test]
-    fn any_browser_goes_to_any_site() {
-        for (text, browser, to) in [
-            ("open firefox to google", "firefox", "google"),
-            ("open firefox and go to google", "firefox", "google"),
-            ("open firefox then go to google", "firefox", "google"),
-            ("Open Firefox to Google.", "firefox", "Google"),
-            ("firefox to google", "firefox", "google"),
-            ("firefox youtube", "firefox", "youtube"),
-            (
-                "open firefox at example.com/page",
-                "firefox",
-                "example.com/page",
-            ),
-            (
-                "launch chromium and take me to wikipedia",
-                "chromium",
-                "wikipedia",
-            ),
-            ("open youtube in firefox", "firefox", "youtube"),
-            ("open youtube in the firefox browser", "firefox", "youtube"),
-            ("go to youtube in brave", "brave", "youtube"),
-            (
-                "open the wikipedia website in chrome",
-                "chrome",
-                "wikipedia",
-            ),
-            ("use chrome to go to reddit", "chrome", "reddit"),
-            ("open reddit with librewolf please", "librewolf", "reddit"),
-            (
-                "can you open ladybird and go to github",
-                "ladybird",
-                "github",
-            ),
-            ("open my browser to bobs burgers", "", "bobs burgers"),
-            ("open the browser and go to cnn", "", "cnn"),
-            ("in firefox go to netflix", "firefox", "netflix"),
-            (
-                "open firefox and search for cat videos",
-                "firefox",
-                "?cat videos",
-            ),
-            (
-                "open firefox and google cat videos",
-                "firefox",
-                "google?cat videos",
-            ),
-            (
-                "google cat videos in firefox",
-                "firefox",
-                "google?cat videos",
-            ),
-            (
-                "search youtube for guitar lessons in brave",
-                "brave",
-                "youtube?guitar lessons",
-            ),
-            ("go to wikipedia", "", "wikipedia"),
-            ("take me to youtube", "", "youtube"),
-            ("visit example.org", "", "example.org"),
-            ("go to the bobs burgers website", "", "bobs burgers"),
-            ("google pancake recipes", "", "google?pancake recipes"),
-            ("google for pancake recipes", "", "google?pancake recipes"),
-            ("search google for pancakes", "", "google?pancakes"),
-            ("look up pancakes on wikipedia", "", "wikipedia?pancakes"),
-            ("open www.example.com", "", "www.example.com"),
+    fn a_site_needs_no_browser_beside_it() {
+        for (text, to) in [
+            ("go to wikipedia", "wikipedia"),
+            ("take me to youtube", "youtube"),
+            ("visit example.org", "example.org"),
+            ("go to the bobs burgers website", "bobs burgers"),
+            ("google pancake recipes", "google?pancake recipes"),
+            ("google for pancake recipes", "google?pancake recipes"),
+            ("search google for pancakes", "google?pancakes"),
+            ("look up pancakes on wikipedia", "wikipedia?pancakes"),
+            ("open www.example.com", "www.example.com"),
         ] {
-            assert_eq!(u(text), Some((browser.into(), to.into())), "{text}");
+            assert_eq!(u(text).as_deref(), Some(to), "{text}");
         }
     }
 

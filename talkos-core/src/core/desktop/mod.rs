@@ -28,6 +28,8 @@ pub enum SystemAction {
     NightLight(bool),
     DoNotDisturb(bool),
     Screenshot,
+    /// Music on, or paused.
+    Playing(bool),
     PlayPause,
     NextTrack,
     PreviousTrack,
@@ -134,6 +136,8 @@ impl Desktop for Plain {
             SystemAction::Mute(on) => format!("wpctl set-mute {SINK} {}", u8::from(*on)),
             SystemAction::Wifi(on) => format!("nmcli radio wifi {}", on_off(*on)),
             SystemAction::Bluetooth(on) => format!("bluetoothctl power {}", on_off(*on)),
+            SystemAction::Playing(true) => "playerctl play".to_string(),
+            SystemAction::Playing(false) => "playerctl pause".to_string(),
             SystemAction::PlayPause => "playerctl play-pause".to_string(),
             SystemAction::NextTrack => "playerctl next".to_string(),
             SystemAction::PreviousTrack => "playerctl previous".to_string(),

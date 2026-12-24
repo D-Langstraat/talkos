@@ -170,7 +170,9 @@ impl Runner for CarefulRunner {
             return output;
         }
         // A program that starts gets a window, except the one that never does.
-        let opens = command.contains("gio ") || command.contains("gnome-control-center");
+        let opens = command.contains("gio ")
+            || command.contains("gnome-control-center")
+            || command.starts_with(": > ") && self.home.join(".has-programs").exists();
         if opens && !command.contains("solitaire") {
             let mut windows = self.windows.lock().unwrap();
             if windows.starts_with("([") {
@@ -3591,7 +3593,7 @@ fn a_browser_goes_where_it_is_told() {
         !reply.ok && reply.text.contains("Vivaldi isn't installed"),
         "{reply:?}"
     );
-    assert_eq!(reply.choices[0].say, "open youtube in Firefox");
+    assert_eq!(reply.choices[0].say, "open Firefox and go to youtube");
 }
 
 #[test]
@@ -4467,6 +4469,131 @@ fn from_the_wrong_folder(lines: &str) -> (usize, Vec<String>) {
 fn a_name_from_the_wrong_folder_is_found() {
     let (_, wrong) = from_the_wrong_folder(include_str!("people/wrong_folder.tsv"));
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What was just done, a few words after it, and what those have to do.
+fn said_after(lines: &str) -> (usize, Vec<String>) {
+    let (mut right, mut wrong) = (0, Vec::new());
+    for line in lines.lines() {
+        let [first, then, wanted] = line.split('\t').collect::<Vec<_>>()[..] else {
+            panic!("{line}");
+        };
+        let mut s = lived_in(&[]);
+        s.setting(
+            "org.gnome.settings-daemon.plugins.color night-light-enabled",
+            "false",
+        );
+        s.setting("org.gnome.desktop.notifications show-banners", "true");
+        *s.runner.windows.lock().unwrap() =
+            "([(uint64 7, 'Firefox', 'News', ''), (uint64 8, 'Spotify', 'Spotify', '')],)".into();
+        let one = s.say(first);
+        let ran = s.pretended().len();
+        let two = s.say(then);
+        let after = s.pretended()[ran..].join("\n").replace(['\'', '\\'], "");
+        match after.contains(&wanted.replace('\'', "")) {
+            true => right += 1,
+            false => wrong.push(format!(
+                "{first} / {then}: {} / {} | {after}",
+                one.text, two.text
+            )),
+        }
+    }
+    (right, wrong)
+}
+
+#[test]
+fn a_few_words_after_an_act_are_about_it() {
+    let (_, wrong) = said_after(include_str!("people/opposites.tsv"));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Only the number, so that nobody writes code for these.
+#[test]
+fn a_few_words_after_an_act_are_about_it_for_others_too() {
+    let (right, wrong) = said_after(include_str!("people/opposites_unseen.tsv"));
+    println!("{right} of {}", right + wrong.len());
+    assert!(right >= 20, "{right} of {}", right + wrong.len());
+}
+
+/// A sentence, then what has to be in the command that ran: the program first,
+/// and LEFT, RIGHT or FULL for where the window went.
+fn opened_in_parts(lines: &str) -> (usize, Vec<String>) {
+    let mut s = lived_in(&[]);
+    std::fs::create_dir_all(s.home.join(".apps")).unwrap();
+    std::fs::create_dir_all(s.home.join("Music")).unwrap();
+    s.write(
+        ".apps.tsv",
+        "Google Chrome=WebBrowser\nFiles=FileManager\nText Editor=TextEditor\nVLC=Player\n\
+         GIMP=Graphics\nLibreOffice Writer=WordProcessor\nCalculator=Calculator\n",
+    );
+    for (id, command) in [
+        ("firefox", "firefox %u"),
+        ("google-chrome", "/usr/bin/google-chrome-stable %U"),
+        ("files", "nautilus --new-window %U"),
+        ("text-editor", "gnome-text-editor %U"),
+        ("vlc", "/usr/bin/vlc --started-from-file %U"),
+        ("gimp", "gimp %U"),
+        ("libreoffice-writer", "libreoffice --writer %U"),
+        ("calculator", "gnome-calculator"),
+    ] {
+        let text = format!("[Desktop Entry]\nName=x\nExec={command}\n");
+        s.write(&format!(".apps/{id}.desktop"), &text);
+    }
+    for file in [
+        "notes.txt",
+        "Documents/Garden.odt",
+        "birthday.mp4",
+        "Pictures/logo.png",
+        "Documents/shopping list.txt",
+    ] {
+        s.write(file, "x");
+    }
+    s.write(".has-programs", "");
+    *s.runner.windows.lock().unwrap() = "([(uint64 7, 'Notes', 'Notes', '')],)".into();
+    s.restart();
+    let mut wrong = Vec::new();
+    let mut right = 0;
+    for line in lines.lines().filter(|l| !l.starts_with('#')) {
+        let (ask, wanted) = line.split_once('\t').unwrap();
+        let ran = s.pretended().len();
+        let reply = s.say(ask);
+        let after = s.pretended()[ran..].join("\n");
+        let has = |part: &str| match part {
+            "LEFT" => after.contains(" left"),
+            "RIGHT" => after.contains(" right"),
+            "FULL" => after.contains(" maximize"),
+            part => after.contains(part),
+        };
+        let private =
+            |text: &str| text.contains("--private-window") || text.contains("--incognito");
+        let moved = |text: &str| {
+            [" left", " right", " maximize", "LEFT", "RIGHT", "FULL"]
+                .iter()
+                .any(|w| text.contains(w))
+        };
+        let fits = wanted.split(' ').all(has)
+            && private(&after) == private(wanted)
+            && moved(&after) == moved(wanted);
+        match fits {
+            true => right += 1,
+            false => wrong.push(format!("{ask}: {} | {after}", reply.text)),
+        }
+    }
+    (right, wrong)
+}
+
+#[test]
+fn what_to_open_is_read_in_its_parts() {
+    let (_, wrong) = opened_in_parts(include_str!("people/open_seen.tsv"));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// Only the number, so that nobody writes code for these.
+#[test]
+fn what_to_open_is_read_in_its_parts_for_others_too() {
+    let (right, wrong) = opened_in_parts(include_str!("people/open_unseen.tsv"));
+    println!("{right} of {}", right + wrong.len());
+    assert!(right >= 34, "{right} of {}", right + wrong.len());
 }
 
 /// Only the number, so that nobody writes code for these.

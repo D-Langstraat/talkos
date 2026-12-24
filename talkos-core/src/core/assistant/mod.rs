@@ -47,6 +47,8 @@ pub mod names;
 mod nearest;
 mod old_chats;
 mod open_key;
+mod open_parts;
+mod opposite;
 mod pieces;
 mod place;
 pub mod playing;

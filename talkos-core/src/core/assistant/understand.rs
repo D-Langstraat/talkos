@@ -1047,6 +1047,22 @@ fn windows(said: &Said) -> Option<Intent> {
             return order(action, what.which_window());
         }
     }
+    // "Make firefox full screen"
+    let whole = [
+        "in full screen",
+        "full screen",
+        "fullscreen",
+        "maximized",
+        "maximised",
+    ];
+    let what = said.after_any(&["make", "put", "set"]).and_then(|w| {
+        let ends = |e: &&str| w.position(e).filter(|(_, to)| *to == w.low.len());
+        let (at, _) = whole.iter().find_map(ends)?;
+        Some(w.slice(0, at))
+    });
+    if let Some(what) = what.filter(|w| !w.is_empty() && !w.names_files()) {
+        return order(Move::Maximize, what.which_window());
+    }
     let force = ["force quit", "force close", "force stop", "kill the app"];
     if let Some(what) = said.after_any(&force).filter(|w| !w.is_empty()) {
         return order(Move::Force, what.which_window());
@@ -1430,11 +1446,25 @@ fn switches(said: &Said) -> Option<Intent> {
         return system(SystemAction::Screenshot);
     }
     let music = said.has_any(&["music", "song", "track", "playback", "audio"]);
-    if said.is_any(&["pause", "play", "resume", "keep playing"])
-        || (music && said.starts_any(&["pause", "resume", "stop"]))
+    if said.is_any(&["pause"]) || music && said.starts_any(&["pause", "stop"]) {
+        return system(SystemAction::Playing(false));
+    }
+    if said.is_any(&["play", "resume", "keep playing"])
+        || (music && said.starts("resume"))
         || said.is_any(&["play music", "play some music", "play the music"])
     {
-        return system(SystemAction::PlayPause);
+        return system(SystemAction::Playing(true));
+    }
+    // "Music back on"
+    let only_music = said.low.len() <= 5
+        && said.low.iter().all(|w| {
+            let small = [
+                "the", "my", "turn", "switch", "put", "back", "on", "off", "again",
+            ];
+            small.contains(&w.as_str()) || ["music", "song", "playback"].contains(&w.as_str())
+        });
+    if let Some(on) = on.filter(|_| music && only_music) {
+        return system(SystemAction::Playing(on));
     }
     if said.is_any(&["next", "skip", "skip it"]) || (music && said.has_any(&["next", "skip"])) {
         return system(SystemAction::NextTrack);
@@ -2856,7 +2886,10 @@ mod tests {
         system("do not disturb", DoNotDisturb(true));
         system("turn off notifications", DoNotDisturb(true));
         system("take a screenshot", Screenshot);
-        system("pause the music", PlayPause);
+        system("pause the music", Playing(false));
+        system("resume the music", Playing(true));
+        system("turn the music back on", Playing(true));
+        system("music off", Playing(false));
         system("skip this song", NextTrack);
     }
 
@@ -3069,6 +3102,7 @@ mod tests {
                 order(Move::Close, Which::AllBut("Firefox".into())),
             ),
             ("maximize it", order(Move::Maximize, Which::This)),
+            ("make it full screen", order(Move::Maximize, Which::This)),
             (
                 "put the browser on the left",
                 order(Move::Left, named("browser")),

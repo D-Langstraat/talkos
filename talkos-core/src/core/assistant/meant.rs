@@ -20,6 +20,7 @@ use super::matches;
 use super::my_data;
 use super::names;
 use super::nearest::only_looks;
+use super::open_parts;
 use super::pieces;
 use super::place;
 use super::reply::Reply;
@@ -569,7 +570,7 @@ impl Assistant {
     pub(super) fn knows(&self, text: &str) -> bool {
         correction(text).is_some()
             || again::understand(text).is_some()
-            || names::private_window(text).is_some()
+            || open_parts::read(text, &(self.parts.apps)()).is_some()
             || names::folder_named(text).is_some()
             || my_data::understand(text, None).is_some()
             || whereis::asked(text).is_some()

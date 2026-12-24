@@ -411,6 +411,31 @@ pub fn own_command_for(app: &App, targets: &[String]) -> Option<String> {
     own_command_in(&text, &app.name, Some(all.join(" ")), true)
 }
 
+/// The app's own command with an option before what it opens.
+pub fn command_with(app: &App, option: &str, target: Option<&str>) -> String {
+    let target = target.map(quote);
+    let own = std::fs::read_to_string(&app.file).ok().and_then(|text| {
+        let whole = [Some(option.to_string()), target.clone()];
+        let whole: Vec<String> = whole.into_iter().flatten().collect();
+        // Flatpak marks where files begin, and an option isn't one.
+        if text.contains("@@") {
+            let command = own_command_in(&text, &app.name, target.clone(), false)?;
+            return Some(command.replacen("@@", &format!("{option} @@"), 1));
+        }
+        own_command_in(&text, &app.name, Some(whole.join(" ")), false)
+    });
+    let own = own.map(|command| match command.matches(option).count() {
+        // It opens a new window by itself.
+        2 => command.replacen(&format!("{option} "), "", 1),
+        _ => command,
+    });
+    own.unwrap_or_else(|| {
+        let program = program_of(&app.file).unwrap_or_else(|| app.program.clone());
+        let target = target.map_or(String::new(), |t| format!(" {t}"));
+        format!("{} {option}{target}", quote(&program))
+    })
+}
+
 fn own_command_in(text: &str, name: &str, target: Option<String>, many: bool) -> Option<String> {
     // Only the application itself, not the actions under it.
     let mut own = text

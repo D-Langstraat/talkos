@@ -199,6 +199,8 @@ mod tests {
             NightLight(false),
             DoNotDisturb(true),
             Screenshot,
+            Playing(true),
+            Playing(false),
             PlayPause,
         ];
         for action in actions {

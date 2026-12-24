@@ -49,6 +49,8 @@ use super::my_data;
 use super::names;
 use super::old_chats;
 use super::open_key;
+use super::open_parts;
+use super::opposite;
 use super::pieces;
 use super::place;
 use super::playing;
@@ -836,6 +838,7 @@ impl Assistant {
             self.acted = Some(Acted {
                 text: whole.clone(),
                 undone: false,
+                when: Some(Instant::now()),
             });
         }
         if of_its_own {
@@ -1234,7 +1237,10 @@ impl Assistant {
             }
         } else {
             match confirmation(text) {
-                Some(Confirmation::No) => return Reply::say("Okay."),
+                Some(Confirmation::No) => {
+                    let about = self.about_what_was_done(session, text, progress);
+                    return about.unwrap_or_else(|| Reply::say("Okay."));
+                }
                 // One button is an offer, and this takes it.
                 Some(_) if session.choices.len() == 1 => {
                     let only = session.choices.remove(0).say;
@@ -1266,6 +1272,9 @@ impl Assistant {
             if let Some(reply) = self.once_more(session, wish, progress) {
                 return reply;
             }
+        }
+        if let Some(reply) = self.about_what_was_done(session, text, progress) {
+            return reply;
         }
         if let Some(reply) = self.about_their_ways(text) {
             return reply;
@@ -1316,8 +1325,10 @@ impl Assistant {
             session.choices.clear();
             return self.answer(session, &picked, progress);
         }
-        if let Some(browser) = names::private_window(text) {
-            return self.open_private(&browser);
+        if let Some(parts) = open_parts::read(text, &(self.parts.apps)()) {
+            if let Some(reply) = self.open_in_parts(&parts) {
+                return reply;
+            }
         }
         // Words from another kind of computer, where they lead to something.
         if let Some(here) = super::elsewhere::certain(text).filter(|here| self.knows(here)) {
@@ -1402,8 +1413,8 @@ impl Assistant {
                 wish => self.pieces(wish),
             };
         }
-        if let Some(wish) = browser::understand(text, &(self.parts.apps)()) {
-            return self.browse(&wish);
+        if let Some(to) = browser::understand(text) {
+            return self.browse(&to);
         }
         if let Some(wish) = open_key::understand(bare.as_deref().unwrap_or(text)) {
             return self.open_key(wish);
@@ -1508,6 +1519,10 @@ impl Assistant {
                 return self.act(session, intent, progress);
             }
             return self.work_on(session, Job::new(text), progress);
+        }
+        if let Some(other) = opposite::turned_round(bare.as_deref().unwrap_or(text)) {
+            self.stood_for = other.in_words();
+            return self.act(session, other, progress);
         }
         // The same request in a politer or more careful wrapping.
         if let Some((bare, only_asks)) = unwrapped(text).filter(|(bare, _)| is_built_in(bare)) {
@@ -3011,8 +3026,14 @@ impl Assistant {
     fn open(&mut self, session: &mut Session, target: &str, progress: OnProgress) -> Reply {
         let said = target.trim();
         // A model writes "google in firefox".
-        if let Some(wish) = browser::understand(&format!("open {said}"), &(self.parts.apps)()) {
-            return self.browse(&wish);
+        let whole = format!("open {said}");
+        if let Some(parts) = open_parts::read(&whole, &(self.parts.apps)()) {
+            if let Some(reply) = self.open_in_parts(&parts) {
+                return reply;
+            }
+        }
+        if let Some(to) = browser::understand(&whole) {
+            return self.browse(&to);
         }
         let lower = said.to_lowercase();
         let place = lower
@@ -3215,9 +3236,10 @@ impl Assistant {
             SystemAction::Bluetooth(_) => {
                 "I couldn't switch Bluetooth. This computer may not have it."
             }
-            SystemAction::PlayPause | SystemAction::NextTrack | SystemAction::PreviousTrack => {
-                "Nothing is playing that I can control."
-            }
+            SystemAction::Playing(_)
+            | SystemAction::PlayPause
+            | SystemAction::NextTrack
+            | SystemAction::PreviousTrack => "Nothing is playing that I can control.",
             _ => "That didn't work.",
         };
         Reply::sorry(missing).choice("What went wrong?", "what went wrong")
@@ -7175,6 +7197,8 @@ fn done(action: &SystemAction) -> String {
         SystemAction::DoNotDisturb(true) => "I'll keep notifications quiet.".into(),
         SystemAction::DoNotDisturb(false) => "Notifications are back.".into(),
         SystemAction::Screenshot => "Pick what to capture.".into(),
+        SystemAction::Playing(true) => "Playing.".into(),
+        SystemAction::Playing(false) => "Paused.".into(),
         SystemAction::PlayPause => "Okay.".into(),
         SystemAction::NextTrack => "Next one.".into(),
         SystemAction::PreviousTrack => "Going back one.".into(),
