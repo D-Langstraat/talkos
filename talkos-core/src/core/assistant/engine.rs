@@ -784,8 +784,9 @@ impl Assistant {
         if let Some(reply) = self.as_other_words(session, text, progress) {
             return reply;
         }
-        // A model reads through a slip that the rules couldn't.
-        if slips::likeliest(text).is_some() {
+        // A model reads through a slip that the rules couldn't, and finds the
+        // thing I can do behind words that I don't know.
+        if slips::likeliest(text).is_some() || might_be_an_order(text) {
             if let Some(reply) = self.as_understood_by_model(session, text, progress) {
                 return reply;
             }
@@ -1479,7 +1480,8 @@ impl Assistant {
         if rating.sudo {
             text.push_str(" It needs your password.");
         }
-        if rating.is_destructive() {
+        // Not when the question itself says what goes.
+        if rating.is_destructive() && !plan.summary.to_lowercase().contains("remove ") {
             let why = rating.reasons.first().map_or("it deletes things", |r| r);
             text.push_str(&format!(" Careful: {why}."));
         }
@@ -1600,7 +1602,7 @@ impl Assistant {
                 .rev()
                 .find_map(|(c, o)| Updated::of(c, o))
             {
-                return self.after_updates(Reply::say(says).details(output));
+                return self.after_updates(Reply::say(says).details(last_lines(&output, 6)));
             }
             let changed = plan.assess().needs_confirmation();
             let text = match (changed, output.is_empty()) {
@@ -1617,12 +1619,18 @@ impl Assistant {
             return Reply::sorry(says).details(output);
         }
         let record = Record::new(command, &self.cwd(session), outcome);
-        let around = how_far(command, &outcome.trace).around();
+        let far = how_far(command, &outcome.trace);
+        let around = far.around();
+        let part = far.at.as_deref().unwrap_or(command);
+        if let Some(says) = diagnose::nothing_to_stop(part, outcome.exit_code) {
+            if far.after.is_empty() && result.skipped == 0 {
+                return Reply::say(format!("{says}{around}")).details(output);
+            }
+        }
         let mut reply = match self.diagnose(&record) {
             Some(found) => self.offer_fix(session, found),
-            None => {
-                Reply::sorry(diagnose::plain_facts(&record)).choice("Explain it", "what went wrong")
-            }
+            None => Reply::sorry(diagnose::plain_facts_of(&record, part))
+                .choice("Explain it", "what went wrong"),
         };
         reply.text.push_str(&around);
         if result.skipped > 0 {
@@ -2030,9 +2038,12 @@ impl Assistant {
     /// The same for what TalkOS checks for itself. Nobody asked for that, so
     /// it isn't shown.
     pub(super) fn look_up(&self, command: &str) -> crate::core::exec::runner::Outcome {
-        self.parts
-            .runner
-            .run(command, &self.parts.home, PROBE_TIMEOUT)
+        let run = || {
+            self.parts
+                .runner
+                .run(command, &self.parts.home, PROBE_TIMEOUT)
+        };
+        runner::without_showing(run)
     }
 
     /// Starts with a program that is installed, and says what to do with it.
@@ -2153,9 +2164,13 @@ impl Assistant {
             // it as addresses.
             [] if self.app_in(said, &installed).is_some() => {
                 let (app, extra) = self.app_in(said, &installed).unwrap_or_default();
-                Reply::ask_back(format!(
-                    "I can open {app}, but I don't know what to do with \"{extra}\"."
-                ))
+                Reply {
+                    // A model may know what the rest of it means.
+                    missed: true,
+                    ..Reply::ask_back(format!(
+                        "I can open {app}, but I don't know what to do with \"{extra}\"."
+                    ))
+                }
                 .choice(format!("Just open {app}"), format!("open {app}"))
             }
             [] => match apps::package_for(&lower) {
@@ -2509,7 +2524,10 @@ impl Assistant {
             true => panels::best(&panels, text),
             // What a model could still set for them goes to the model first.
             false if preferences::mentioned(text) => None,
-            false => panels::sure(&panels, text),
+            // Only a page that has the switch comes before a model, which may
+            // know something here that does it.
+            false => panels::sure(&panels, text)
+                .filter(|page| panels::fit(&panels, page, text) == panels::Fit::Holds),
         };
         match panel {
             Some(panel) => Some(self.open_page(&panel, text)),

@@ -8,7 +8,7 @@ use chrono::{Local, NaiveDateTime, TimeZone};
 
 use super::chats;
 use super::engine::{Assistant, OnProgress, Session};
-use super::reply::Reply;
+use super::reply::{Progress, Reply};
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::files::find::human_size;
 
@@ -275,6 +275,13 @@ impl Assistant {
         ask: Upkeep,
         progress: OnProgress,
     ) -> Reply {
+        progress(Progress::Doing(
+            match ask {
+                Upkeep::Update | Upkeep::CleanUp => "Looking what nothing needs anymore",
+                Upkeep::DidItUpdate | Upkeep::DidItCleanUp => "Looking in Ubuntu's own log",
+            }
+            .into(),
+        ));
         match ask {
             Upkeep::Update => self.update_all(session, progress),
             Upkeep::CleanUp => self.clean_up(session, progress),

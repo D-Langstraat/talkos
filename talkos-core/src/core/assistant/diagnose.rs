@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::core::exec::journal::Record;
 use crate::core::exec::mistakes::known_mistake;
+use crate::core::exec::packages::without_noise;
 
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::exec::runner::Runner;
@@ -318,15 +319,21 @@ pub fn diagnose(
 
 /// When nothing is recognised and there is no model: the facts as they are.
 pub fn plain_facts(record: &Record) -> String {
+    plain_facts_of(record, &record.command)
+}
+
+/// The same for the part of a longer command that it ended at.
+pub fn plain_facts_of(record: &Record, part: &str) -> String {
     let said = [&record.stderr_tail, &record.stdout_tail]
         .iter()
-        .flat_map(|text| text.lines().rev())
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .map(|line| shorten(line, 200));
+        .find_map(|text| {
+            let text = without_noise(text);
+            let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty())?;
+            Some(shorten(line, 200))
+        });
     let ended = match record.exit_code {
-        Some(code) => format!("`{}` stopped with exit code {code}.", record.command),
-        None => format!("`{}` was cut short.", record.command),
+        Some(code) => format!("`{part}` stopped with exit code {code}."),
+        None => format!("`{part}` was cut short."),
     };
     match said {
         Some(line) => format!(
@@ -335,6 +342,22 @@ pub fn plain_facts(record: &Record) -> String {
         ),
         None => format!("{ended} It didn't say why."),
     }
+}
+
+/// "pkill firefox" ends with 1 when there was nothing to stop, which is what
+/// was wanted.
+pub fn nothing_to_stop(part: &str, exit_code: Option<i32>) -> Option<String> {
+    let words: Vec<&str> = part
+        .split_whitespace()
+        .skip_while(|w| *w == "sudo")
+        .collect();
+    if !matches!(words.first(), Some(&"pkill" | &"killall")) || exit_code != Some(1) {
+        return None;
+    }
+    let name = words[1..].last().filter(|w| !w.starts_with('-'))?;
+    Some(format!(
+        "{name} wasn't running, so there was nothing to stop."
+    ))
 }
 
 /// Places in source code that an error message points at.
@@ -743,6 +766,17 @@ fn is_executable(_path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_what_isnt_there_is_no_failure() {
+        assert_eq!(
+            nothing_to_stop("sudo pkill -f talkos-overlay", Some(1)).as_deref(),
+            Some("talkos-overlay wasn't running, so there was nothing to stop.")
+        );
+        assert_eq!(nothing_to_stop("pkill x", Some(2)), None);
+        assert_eq!(nothing_to_stop("pkill", Some(1)), None);
+        assert_eq!(nothing_to_stop("grep x y", Some(1)), None);
+    }
     use crate::core::exec::runner::{BashRunner, DryRunner, Outcome};
 
     /// Run something real and diagnose the real error.

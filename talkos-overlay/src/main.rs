@@ -1386,7 +1386,14 @@ impl App {
             if let Some((question, _)) = &self.question {
                 return self.asking(body, question).into();
             }
-            let line: Element<'_, Message> = match &self.doing {
+            // "Unpacking 54 of 176", which is counted and no line of the output.
+            let counted = self
+                .now
+                .job
+                .as_ref()
+                .filter(|job| job.share.is_some() && !job.output.contains(&job.text))
+                .map(|job| job.text.as_str());
+            let line: Element<'_, Message> = match counted.or(self.doing.as_deref()) {
                 Some(doing) => text(format!("{doing}… Esc stops it."))
                     .size(17)
                     .color(FAINT)

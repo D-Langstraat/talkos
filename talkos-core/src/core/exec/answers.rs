@@ -79,6 +79,8 @@ pub fn unseen_for() -> Option<(Question, Duration)> {
 /// What a command has printed, line by line, the way a terminal shows it.
 #[derive(Debug, Default)]
 pub(super) struct Screen {
+    /// Stars that were left out and may still be taken back.
+    stars: usize,
     /// How far an install is, when this is one.
     pub packages: packages::Progress,
     done: VecDeque<String>,
@@ -124,6 +126,7 @@ impl Screen {
                 (Escape::None, '\n') => {
                     let line = std::mem::take(&mut self.line);
                     self.packages.read(&line);
+                    self.stars = 0;
                     self.over = false;
                     self.done.push_back(line);
                     if self.done.len() > LINES_KEPT {
@@ -131,11 +134,13 @@ impl Screen {
                     }
                 }
                 (Escape::None, '\r') => self.over = true,
+                // Takes back a star that never got here.
+                (Escape::None, '\u{8}') if self.stars > 0 => self.stars -= 1,
                 (Escape::None, '\u{8}') => {
                     self.line.pop();
                 }
                 // How long a password is, is nobody's business.
-                (Escape::None, '*') if !stars => {}
+                (Escape::None, '*') if !stars => self.stars += 1,
                 (Escape::None, c) if c.is_control() && c != '\t' => {}
                 (Escape::None, c) => {
                     if std::mem::take(&mut self.over) {
@@ -148,6 +153,16 @@ impl Screen {
             }
         }
         self.changes += 1;
+    }
+
+    /// Whether this already stands in what came out, or in the name of the
+    /// folder that everything of theirs is in.
+    fn has_shown(&self, text: &str) -> bool {
+        let home = std::env::var("HOME").unwrap_or_default();
+        !text.is_empty()
+            && (home.contains(text)
+                || self.line.contains(text)
+                || self.done.iter().any(|line| line.contains(text)))
     }
 
     /// The newest line with something in it.
@@ -417,9 +432,13 @@ mod terminal {
                     // A box that closed in the meantime would show it.
                     if !hidden || mode != Mode::Usual {
                         if hidden {
-                            self.given.push(answer.clone());
                             let mut screen = screen.lock().unwrap_or_else(|e| e.into_inner());
-                            screen.hide.push(answer.clone());
+                            // A word that stood there before it was typed says
+                            // nothing. Taking it out would.
+                            if !screen.has_shown(answer.reveal()) {
+                                self.given.push(answer.clone());
+                                screen.hide.push(answer.clone());
+                            }
                         }
                         terminal.type_in(answer.reveal());
                         terminal.type_in("\n");
@@ -653,5 +672,14 @@ mod tests {
         let mut screen = Screen::default();
         screen.feed("Password: *******", false);
         assert_eq!(screen.newest(), "Password:");
+        // The new sudo takes its stars back at the end, one by one.
+        screen.feed(
+            "\u{8} \u{8}\u{8} \u{8}\u{8} \u{8}\u{8} \u{8}\u{8} \u{8}\u{8} \u{8}\u{8} \u{8}\n",
+            false,
+        );
+        assert_eq!(screen.newest(), "Password:");
+        // Who uses their own name as a password shouldn't have it pointed out.
+        let screen = shown(&["/home/robin/a -> /tmp/a\n"]);
+        assert!(screen.has_shown("robin") && !screen.has_shown("hunter2"));
     }
 }

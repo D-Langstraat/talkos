@@ -72,14 +72,29 @@ struct Tally {
 impl Tally {
     fn read(line: &str) -> Option<Self> {
         let line = line.trim();
+        // "Upgrading: 1, Installing: 2, Reinstalling: 1, Removing: 0, Not Upgrading: 3"
+        if line.starts_with("Upgrading: ") && line.contains("Not Upgrading: ") {
+            let of = |name: &str| {
+                line.split(", ")
+                    .filter_map(|part| part.split_once(": "))
+                    .find(|(key, _)| *key == name)
+                    .and_then(|(_, count)| count.parse().ok())
+                    .unwrap_or(0)
+            };
+            return Some(Self {
+                newer: of("Upgrading"),
+                added: of("Installing") + of("Reinstalling"),
+                gone: of("Removing"),
+                waiting: of("Not Upgrading"),
+            });
+        }
         let numbers: Vec<usize> = line
             .split(|c: char| !c.is_ascii_digit())
             .filter_map(|n| n.parse().ok())
             .collect();
-        // apt-get's line, and the one of the newer apt.
-        let old = line.contains(" upgraded, ") && line.ends_with("not upgraded.");
-        let new = line.starts_with("Upgrading: ") && line.contains("Not Upgrading: ");
-        ((old || new) && numbers.len() >= 4).then(|| Self {
+        // apt-get's own line.
+        let whole = line.contains(" upgraded, ") && line.ends_with("not upgraded.");
+        (whole && numbers.len() >= 4).then(|| Self {
             newer: numbers[0],
             added: numbers[1],
             gone: numbers[2],
@@ -262,7 +277,7 @@ mod tests {
                 "Done. 176 packages have their newest version.",
             ),
             (
-                "Summary:\n  Upgrading: 1, Installing: 2, Removing: 0, Not Upgrading: 3\n",
+                "Summary:\n  Upgrading: 1, Installing: 2, Reinstalling: 0, Removing: 0, Not Upgrading: 3\n",
                 "Done. 1 package has its newest version. 2 new ones came with them. Ubuntu holds 3 more back for now.",
             ),
             (

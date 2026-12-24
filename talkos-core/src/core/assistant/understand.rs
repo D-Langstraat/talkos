@@ -1967,8 +1967,9 @@ pub(super) fn is_a_line_of_bash(text: &str) -> bool {
             && w.starts_with('-')
             && w[1..].starts_with(|c: char| c == '-' || c.is_ascii_alphanumeric())
     };
-    let written =
-        signs.iter().any(|s| line.contains(s)) || line.split_whitespace().skip(1).any(is_option);
+    let signed = signs.iter().any(|s| line.contains(s));
+    let has_option = line.split_whitespace().skip(1).any(is_option);
+    let written = signed || has_option;
     // A sentence starts with a capital letter and ends like one.
     let starts = line.starts_with(|c: char| c.is_ascii_lowercase() || "./~{([$_".contains(c));
     if !written || !starts || line.ends_with(['?', '!']) {
@@ -1978,7 +1979,9 @@ pub(super) fn is_a_line_of_bash(text: &str) -> bool {
         return false;
     };
     let names: Vec<&str> = script.commands.iter().filter_map(|c| c.name()).collect();
-    if names.is_empty() || names.iter().all(|n| BUILT_IN.contains(n)) {
+    // Most of these are English words too, so alone they need more to go by.
+    let certain = signed && (has_option || line.contains(['$', '"', '\'']));
+    if names.is_empty() || !certain && names.iter().all(|n| BUILT_IN.contains(n)) {
         return false;
     }
     let here = diagnose::programs();

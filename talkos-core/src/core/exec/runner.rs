@@ -64,12 +64,21 @@ pub fn stopping() -> bool {
 
 thread_local! {
     static ON_MY_OWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static UNSHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// This thread works in the background, so stopping what the user is waiting
 /// for leaves it alone.
 pub fn on_my_own() {
     ON_MY_OWN.set(true);
+}
+
+/// Looks something up without showing it to whoever waits. Esc still ends it.
+pub fn without_showing<T>(look: impl FnOnce() -> T) -> T {
+    let before = UNSHOWN.replace(true);
+    let found = look();
+    UNSHOWN.set(before);
+    found
 }
 
 /// A new request begins. Returns whether the last one was stopped.
@@ -98,7 +107,7 @@ struct Running {
 
 static LIVE: Mutex<Option<Running>> = Mutex::new(None);
 /// Of the output, this many lines are shown while a command runs.
-const LINES_LIVE: usize = 14;
+const LINES_LIVE: usize = 8;
 
 /// `None` when nothing runs, or only since a moment ago.
 pub fn live() -> Option<Live> {
@@ -246,7 +255,7 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
     // Holds the other end of the terminal until now.
     drop(bash);
     let screen = Arc::new(Mutex::new(Screen::default()));
-    let watched = !ON_MY_OWN.get();
+    let watched = !ON_MY_OWN.get() && !UNSHOWN.get();
     if watched {
         set_live(Some(Running {
             since: started,
