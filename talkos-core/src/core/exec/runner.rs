@@ -627,7 +627,7 @@ mod tests {
     #[test]
     fn a_yes_or_no_gets_its_answer() {
         let (out, asked) = asks(
-            "printf 'Continue? [Y/n] '; read -r a; echo \"got $a\"",
+            "printf 'Continue? [Y/n] '; read -r a; sleep 1.5; echo \"got $a\"",
             &["n"],
         );
         assert_eq!(asked.len(), 1);

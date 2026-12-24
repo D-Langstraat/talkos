@@ -175,6 +175,18 @@ impl Screen {
         self.changes += 1;
     }
 
+    /// Someone answered and pressed Enter. What stood there was asked, and a
+    /// program that takes its time now doesn't ask it again. The terminal
+    /// shows its own lines like that by itself.
+    pub fn enter(&mut self) {
+        for from in [From::Output, From::Errors] {
+            let line = std::mem::take(&mut self.open[from as usize]).text;
+            if !line.trim().is_empty() {
+                self.done.push_back(line);
+            }
+        }
+    }
+
     /// The unfinished lines, the newest last.
     fn unfinished(&self) -> impl Iterator<Item = &Line> {
         let others = self.open.iter().enumerate();
@@ -275,8 +287,8 @@ fn choices_in(line: &str) -> Option<Vec<(String, String)>> {
         return None;
     };
     Some(vec![
-        ("Yes".to_string(), yes.to_string()),
-        ("No".to_string(), no.to_string()),
+        (t!("reply.yes").to_string(), yes.to_string()),
+        (t!("reply.no").to_string(), no.to_string()),
     ])
 }
 
@@ -473,6 +485,8 @@ mod terminal {
                         }
                         terminal.type_in(answer.reveal());
                         terminal.type_in("\n");
+                        let mut screen = screen.lock().unwrap_or_else(|e| e.into_inner());
+                        screen.enter();
                     }
                     self.close();
                     self.answered = Some((changes, Instant::now()));
