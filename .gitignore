@@ -173,3 +173,4 @@ tools/
 !talkos-core/tests/*.tsv
 !talkos-core/tests/people/*.tsv
 !talkos-core/src/core/assistant/near_words.txt
+!talkos-core/src/core/assistant/near_meanings.txt

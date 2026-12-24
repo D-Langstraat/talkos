@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde_json::json;
 
 use super::brain::{json_in, Question, Task};
@@ -147,6 +148,24 @@ pub(super) enum Near {
     Maybe(String),
     /// Something to look up on this computer, in the place with this title.
     Look(&'static str),
+}
+
+/// The model that read the texts which every TalkOS has, when it was built.
+/// Reading them all the first time someone asks something takes a slow
+/// computer most of a minute. Another model reads for itself.
+const READ_BY: &str = "nomic-embed-text";
+
+/// A text and its meaning on each line. When the texts change, a test says so,
+/// and `write_what_was_read` makes this file again.
+fn read_before() -> impl Iterator<Item = (String, Vec<f32>)> {
+    include_str!("near_meanings.txt")
+        .lines()
+        .filter_map(|line| {
+            let (text, numbers) = line.split_once('\t')?;
+            let numbers = BASE64.decode(numbers).ok()?;
+            let numbers = numbers.iter().map(|b| f32::from(*b as i8)).collect();
+            Some((text.to_string(), numbers))
+        })
 }
 
 /// The texts that were read before, by what they say.
@@ -386,6 +405,9 @@ impl Assistant {
 
     fn read_meanings(&mut self, texts: &[String]) -> Option<()> {
         let embedder = self.parts.embedder.clone()?;
+        if self.meanings.0.is_empty() && embedder.model().starts_with(READ_BY) {
+            self.meanings.0.extend(read_before());
+        }
         let new: Vec<String> = texts
             .iter()
             .filter(|t| !self.meanings.0.contains_key(*t))
@@ -447,6 +469,58 @@ mod tests {
         let all = REQUESTS.iter().map(|request| without_braces(request));
         let unknown: Vec<String> = all.filter(|request| !is_built_in(request)).collect();
         assert!(unknown.is_empty(), "{unknown:?}");
+    }
+
+    fn every_text() -> Vec<String> {
+        let requests = REQUESTS.iter().map(|r| without_braces(r));
+        let ways = crate::core::assistant::machine::ways_to_ask();
+        requests
+            .chain(ways.map(|(ask, _)| ask.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn every_text_was_read_before() {
+        let read: HashMap<String, Vec<f32>> = read_before().collect();
+        for text in every_text() {
+            let long = read.get(&text).map_or(0, Vec::len);
+            assert_eq!(long, 768, "{text}: run write_what_was_read");
+        }
+    }
+
+    /// `TALKOS_OLLAMA=http://127.0.0.1:11434 cargo test write_what_was_read -- --ignored`
+    #[test]
+    #[ignore = "makes a file, with a real Ollama"]
+    fn write_what_was_read() {
+        let place = std::env::var("TALKOS_OLLAMA").unwrap();
+        let texts = every_text();
+        let ask = json!({ "model": READ_BY, "input": texts }).to_string();
+        let answer = std::process::Command::new("curl")
+            .args(["-s", "--noproxy", "*", "-d", &ask])
+            .arg(format!("{place}/api/embed"))
+            .output()
+            .unwrap();
+        let answer: serde_json::Value = serde_json::from_slice(&answer.stdout).unwrap();
+        let mut file = String::new();
+        for (text, numbers) in texts.iter().zip(answer["embeddings"].as_array().unwrap()) {
+            let numbers: Vec<f64> = numbers
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| n.as_f64().unwrap())
+                .collect();
+            let most = numbers.iter().fold(0.0, |most: f64, n| most.max(n.abs()));
+            let small: Vec<u8> = numbers
+                .iter()
+                .map(|n| (n / most * 127.0).round() as i8 as u8)
+                .collect();
+            file.push_str(&format!("{text}\t{}\n", BASE64.encode(small)));
+        }
+        let to = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/core/assistant/near_meanings.txt"
+        );
+        std::fs::write(to, file).unwrap();
     }
 
     #[test]
