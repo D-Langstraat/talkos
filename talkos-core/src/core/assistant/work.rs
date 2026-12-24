@@ -298,6 +298,21 @@ fn can_come_back(reason: &str, cwd: &Path) -> bool {
             .any(|known| reason.starts_with(known))
 }
 
+/// It only shows which files there are, and nothing that is in them.
+fn only_lists(command: &str) -> bool {
+    const LISTS: &[&str] = &[
+        "cd", "date", "df", "du", "file", "find", "free", "ls", "pwd", "stat", "test", "tree",
+        "which", "wc",
+    ];
+    lexer::parse(command).is_ok_and(|script| {
+        script.substitutions.is_empty()
+            && script
+                .commands
+                .iter()
+                .all(|one| one.name().is_some_and(|name| LISTS.contains(&name)))
+    })
+}
+
 /// A file that is to be copied or moved and isn't there.
 fn missing_source(script: &lexer::Script, cwd: &Path) -> Option<String> {
     let [one] = script.commands.as_slice() else {
@@ -579,12 +594,21 @@ impl Assistant {
             } else {
                 self.settings.commands.ask
             };
+            // Once it has read what somebody wrote, no approval counts any
+            // more. The names of files are no text to follow.
+            let read_something = job.looked.iter().any(|command| !only_lists(command));
+            let cover = self.cover(session, &plan, &rating);
+            let approved =
+                self.settings
+                    .commands
+                    .approved
+                    .covers(&rating, read_something, cover.is_safe());
             if must_ask(&command, &rating, Author::Paco, asking, &job.allowed)
+                && !approved
                 && !self.parts.always.covers(&plan.commands, Author::Paco)
             {
                 job.next = Some(plan.clone());
                 session.pending = Some(Pending::Job(Box::new(job)));
-                let cover = self.cover(session, &plan, &rating);
                 let mut reply = if rating.is_destructive() {
                     let why = rating.reasons.first().map_or("it deletes things", |r| r);
                     let back = cover.in_words();

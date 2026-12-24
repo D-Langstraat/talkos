@@ -216,6 +216,26 @@ impl Assistant {
                 }),
             ),
         ];
+        let free = vec![
+            switch(
+                "Change files and settings",
+                "ask before you change things",
+                "always approve changes",
+                set.commands.approved.changes,
+            ),
+            switch(
+                "Delete, with a way back",
+                "ask before you delete",
+                "always approve deletes",
+                set.commands.approved.deletes,
+            ),
+            switch(
+                "What can't come back",
+                "ask before what can't come back",
+                "always approve what can't come back",
+                set.commands.approved.for_good,
+            ),
+        ];
         let voice = vec![
             switch(
                 "Paco speaks out loud",
@@ -312,6 +332,7 @@ impl Assistant {
         Menu {
             sections: vec![
                 section("Your terminal", terminal),
+                section("Without asking first", free),
                 section("Voice", voice),
                 section("Reading", reading),
                 section("Thinking", thinking),

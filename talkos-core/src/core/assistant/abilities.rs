@@ -337,7 +337,9 @@ mod tests {
                 I::Learn(_) | I::WhatYouKnow => "remember facts",
                 I::ShowStores | I::Nuke => "show what I store",
                 I::Speak(_) => "speak answers",
-                I::Typos(_) | I::Ask(_) | I::ShowCommands(_) | I::WhatYouRan => "show the commands",
+                I::Typos(_) | I::Approve(..) | I::Ask(_) | I::ShowCommands(_) | I::WhatYouRan => {
+                    "show the commands"
+                }
                 I::Forget(_) => "forget what I know",
                 I::Voice(_) => "use a voice in the cloud",
                 I::Key(_) => "keep or remove your key",

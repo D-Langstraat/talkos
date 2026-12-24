@@ -10,7 +10,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use super::exec::consent::Asking;
+use super::exec::consent::{Approved, Asking};
 use super::paths;
 
 /// Which AI may answer.
@@ -251,6 +251,8 @@ pub struct CommandSettings {
     /// "ask", "looks" or "always": which commands run with a slip of the
     /// finger put right, without asking.
     pub typos: Typos,
+    /// What runs without a question. All of it is off at first.
+    pub approved: Approved,
     /// "never", "asked" or "always": when to show the commands that carried
     /// out a request.
     pub show: Showing,
@@ -602,6 +604,9 @@ mod tests {
             "desktop.hotkey",
             "commands.ask",
             "commands.typos",
+            "commands.approved.changes",
+            "commands.approved.deletes",
+            "commands.approved.for_good",
             "paco.brings_up",
             "commands.show",
             "screen.access_was_off",

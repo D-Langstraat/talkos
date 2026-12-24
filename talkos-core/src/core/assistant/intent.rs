@@ -87,6 +87,8 @@ pub enum Intent {
     Ask(Asking),
     /// What to do with a slip in a command that they type.
     Typos(Typos),
+    /// Whether a kind of thing may happen without a question.
+    Approve(Approval, bool),
     /// When to show the commands that ran.
     ShowCommands(Showing),
     /// "What settings can you change?"
@@ -378,4 +380,12 @@ impl Intent {
             _ => None,
         }
     }
+}
+
+/// What can be approved once and for all, each by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Approval {
+    Changes,
+    Deletes,
+    ForGood,
 }

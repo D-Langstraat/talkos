@@ -150,12 +150,45 @@ impl Assistant {
         session: &mut Session,
         plan: &Plan,
     ) -> Option<Reply> {
+        let (trash, what, paths) = self.with_the_trash(session, plan)?;
+        let command = plan.commands.first()?;
+        let holds = Contents::of(&paths).in_words();
+        session.pending = Some(Pending::Remove(plan.clone(), trash));
+        let about = match paths.as_slice() {
+            [only] if only.is_dir() => format!("{what} holds {holds}. Should it"),
+            [_] => format!("That's {holds}. Should it"),
+            _ => format!("That's {holds} in all. Should they"),
+        };
+        let text = format!("{about} go to the trash, or for good?");
+        Some(
+            Reply {
+                asks: true,
+                careful: true,
+                ..Reply::say(text)
+            }
+            .choice("Move to the trash, where it can come back", "to the trash")
+            .choice("Delete for good", "delete for good")
+            .choice("No", "no")
+            .details(command.clone()),
+        )
+    }
+
+    /// The same with the trash, for one who doesn't want to be asked.
+    pub(super) fn trash_instead(&self, session: &Session, plan: &Plan) -> Option<Plan> {
+        self.with_the_trash(session, plan)
+            .map(|(trash, _, _)| trash)
+    }
+
+    fn with_the_trash(
+        &self,
+        session: &Session,
+        plan: &Plan,
+    ) -> Option<(Plan, String, Vec<PathBuf>)> {
         let [command] = plan.commands.as_slice() else {
             return None;
         };
         let home = self.parts.home.canonicalize().ok()?;
         let paths = named(command, &self.cwd(session), &home)?;
-        let holds = Contents::of(&paths).in_words();
         let what = match paths.as_slice() {
             [only] => paths::friendly(only),
             many => format!("{} things", many.len()),
@@ -175,24 +208,7 @@ impl Assistant {
             format!("Moved {what} to the trash."),
             paths.iter().map(|p| out_of_the_trash(p)).collect(),
         );
-        session.pending = Some(Pending::Remove(plan.clone(), trash));
-        let about = match paths.as_slice() {
-            [only] if only.is_dir() => format!("{what} holds {holds}. Should it"),
-            [_] => format!("That's {holds}. Should it"),
-            _ => format!("That's {holds} in all. Should they"),
-        };
-        let text = format!("{about} go to the trash, or for good?");
-        Some(
-            Reply {
-                asks: true,
-                careful: true,
-                ..Reply::say(text)
-            }
-            .choice("Move to the trash, where it can come back", "to the trash")
-            .choice("Delete for good", "delete for good")
-            .choice("No", "no")
-            .details(command.clone()),
-        )
+        Some((trash, what, paths))
     }
 }
 

@@ -15,6 +15,7 @@ use std::time::Duration;
 use super::abilities;
 use super::cloud_voice::{cloud_wish, key_wish, voice_wish};
 use super::diagnose;
+use super::intent::Approval;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, Zoom};
 use super::learned::Lesson;
 use super::playing;
@@ -180,7 +181,60 @@ fn how_much_to_ask(said: &Said) -> Option<Intent> {
     ]) {
         return Some(Intent::Ask(Asking::More));
     }
+    if let Some((kind, on)) = about_approval(said) {
+        return Some(Intent::Approve(kind, on));
+    }
     about_typos(said).map(Intent::Typos)
+}
+
+/// "Always approve deletes", "you can change files without asking", "ask
+/// before you delete".
+fn about_approval(said: &Said) -> Option<(Approval, bool)> {
+    let has = |any: &[&str]| said.has_any(any);
+    if said.low.len() > 14
+        || has(&[
+            "what", "which", "how", "did", "why", "typo", "typos", "chats", "chat",
+        ])
+    {
+        return None;
+    }
+    let for_good = said.has_phrase("come back")
+        || said.has_phrase("be undone")
+        || said.has_phrase("for good")
+        || has(&["permanent", "permanently", "forever"]);
+    let kind = if for_good {
+        Approval::ForGood
+    } else if has(&[
+        "delete",
+        "deletes",
+        "deleting",
+        "deletions",
+        "removals",
+        "removing",
+    ]) {
+        Approval::Deletes
+    } else if has(&[
+        "edits", "edit", "change", "changes", "changing", "editing", "moves",
+    ]) {
+        Approval::Changes
+    } else {
+        return None;
+    };
+    let approves = has(&["approve", "approved", "allow", "allowed"]);
+    let always = has(&["always", "all", "automatically"]);
+    let no_question = said.has_phrase("without asking") || said.has_phrase("don't ask before");
+    let stops = has(&["stop", "never", "no", "don't", "dont", "not"]);
+    let asks = said.has_phrase("ask before")
+        || said.has_phrase("ask me before")
+        || said.has_phrase("ask first before");
+    match (approves && always || no_question, asks) {
+        (true, false) if approves && stops => Some((kind, false)),
+        (true, false) => Some((kind, true)),
+        (false, false) if approves && stops => Some((kind, false)),
+        // "Ask before every change" is about how often, and has its own words.
+        (false, true) if !has(&["every", "everything"]) && !stops => Some((kind, false)),
+        _ => None,
+    }
 }
 
 /// "Always ask before you fix a typo", "just fix my typos".

@@ -75,7 +75,13 @@ fn read(out: &str, apps: &[App]) -> (Vec<Using>, u64) {
 /// The app that a process belongs to, and whether that is me.
 fn whose(group: &str, program: &str, apps: &[App]) -> (String, bool) {
     let unit = group.rsplit('/').next().unwrap_or(group);
-    let mine = ["talkosd", "talkos-overlay", "talkos", "ollama", "llama-server"];
+    let mine = [
+        "talkosd",
+        "talkos-overlay",
+        "talkos",
+        "ollama",
+        "llama-server",
+    ];
     if mine.contains(&program) || unit.contains("ollama") || unit.starts_with("talkosd") {
         return ("me".to_string(), true);
     }
@@ -205,7 +211,13 @@ mod tests {
         let of = |name: &str| all.iter().find(|one| one.name == name).unwrap().kb;
         assert_eq!((of("me"), of("Firefox")), (6_090_000, 800_000));
         assert_eq!((of("Files"), of("Text Editor")), (250_000, 240_000));
-        assert_eq!((of("the desktop"), all.len(), total), (280_000, 5, 16_321_000));
-        assert_eq!((size(6_090_000).as_str(), size(250_000).as_str()), ("5.8 GB", "244 MB"));
+        assert_eq!(
+            (of("the desktop"), all.len(), total),
+            (280_000, 5, 16_321_000)
+        );
+        assert_eq!(
+            (size(6_090_000).as_str(), size(250_000).as_str()),
+            ("5.8 GB", "244 MB")
+        );
     }
 }

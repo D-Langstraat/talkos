@@ -94,7 +94,12 @@ impl Assistant {
                 .are_touched_by(&self.targets(&plan.commands, &self.cwd(session)))
     }
 
-    pub(super) fn look_first(&self, commands: &[String], cwd: &Path, rating: &Assessment) -> Before {
+    pub(super) fn look_first(
+        &self,
+        commands: &[String],
+        cwd: &Path,
+        rating: &Assessment,
+    ) -> Before {
         if rating.risk <= Risk::Build || rating.sudo {
             return Before {
                 witness: None,

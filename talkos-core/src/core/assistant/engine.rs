@@ -36,6 +36,7 @@ use super::explain::{self, Evidence};
 use super::gate::{CloudModel, Gate, Personal, ALOUD};
 use super::get_model::{Download, Places};
 use super::icons;
+use super::intent::Approval;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::launch;
 use super::learned::{Care, KeptAs, Learned, Lesson};
@@ -83,7 +84,7 @@ use crate::core::desktop::preferences::{self, Ask, To};
 use crate::core::desktop::spoken_key;
 use crate::core::desktop::{detached, Desktop, Level, PowerAction, SystemAction};
 use crate::core::exec::always::{self, Allowed, Always};
-use crate::core::exec::consent::{must_ask, Agreed, Asking, Author};
+use crate::core::exec::consent::{must_ask, Agreed, Approved, Asking, Author};
 use crate::core::exec::copies::{Copies, Without};
 use crate::core::exec::journal::{self, Journal, Record};
 use crate::core::exec::mistakes::{better_form, known_mistake};
@@ -1621,6 +1622,7 @@ impl Assistant {
                 | Intent::SetMode(_)
                 | Intent::Ask(_)
                 | Intent::Typos(_)
+                | Intent::Approve(..)
                 | Intent::ShowCommands(_)
                 | Intent::WhichSettings
                 | Intent::Calculate(_)
@@ -1718,6 +1720,7 @@ impl Assistant {
             ),
             Intent::Ask(how) => self.set_asking(how),
             Intent::Typos(how) => self.set_typos(how),
+            Intent::Approve(kind, on) => self.approve(kind, on),
             Intent::ShowCommands(how) => self.set_showing(how),
             Intent::WhatYouRan => self.what_i_ran(),
             Intent::WhichSettings => which_settings(),
@@ -1981,7 +1984,9 @@ impl Assistant {
         let runs = !rating.is_forbidden()
             && match self.settings.commands.typos {
                 Typos::Ask => agreed,
-                Typos::Looks => looks || agreed,
+                Typos::Looks => {
+                    looks || agreed || self.settings.commands.approved.covers(&rating, false, true)
+                }
                 Typos::Always => agreed || !rating.is_destructive() && !rating.unsure,
             };
         if !runs {
@@ -2095,7 +2100,15 @@ impl Assistant {
                 &Agreed::default(),
             )
             || cover == Cover::None(Without::Unknown) && !rating.sudo;
-        let always = self.parts.always.covers(&plan.commands, author);
+        let approved = self.settings.commands.approved;
+        // The trash is where an approved delete goes, when it can.
+        if rating.is_destructive() && plan.typed && approved.deletes {
+            if let Some(trash) = self.trash_instead(session, &plan) {
+                return self.run_plan(session, &trash, progress);
+            }
+        }
+        let always = self.parts.always.covers(&plan.commands, author)
+            || approved.covers(&rating, false, cover.is_safe());
         if always || (!ask && !plan.show_first) {
             let mut reply = self.run_plan(session, &plan, progress);
             reply.text.insert_str(0, &notes);
@@ -2184,17 +2197,32 @@ impl Assistant {
     }
 
     pub(super) fn what_needs_no_question(&self) -> Reply {
-        let all = self.parts.always.all();
-        if all.is_empty() {
+        let approved = self.settings.commands.approved;
+        let mut lines: Vec<String> = [
+            (approved.changes, "changes to files and settings"),
+            (approved.deletes, "deleting, with a way back"),
+            (approved.for_good, "what can't come back"),
+        ]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, what)| (*what).to_string())
+        .collect();
+        lines.extend(self.parts.always.all().iter().map(|a| a.in_words()));
+        if lines.is_empty() {
             return Reply::say("There's nothing you told me to stop asking about.");
         }
-        let lines: Vec<String> = all.iter().map(|a| a.in_words()).collect();
         Reply::say("These I run without asking, because you said so.")
             .details(lines.join("\n"))
             .choice("Ask me again", "ask me again")
     }
 
-    pub(super) fn ask_again(&self) -> Reply {
+    pub(super) fn ask_again(&mut self) -> Reply {
+        let mut settings = self.settings.clone();
+        settings.commands.approved = Approved::default();
+        if let Err(e) = settings.save() {
+            return Reply::sorry(format!("I couldn't change that: {e}."));
+        }
+        self.settings = settings;
         match self.parts.always.clear() {
             Ok(()) => Reply::say("Good. I'll ask again, for all of it."),
             Err(e) => Reply::sorry(format!("I couldn't change that: {e}.")),
@@ -5066,6 +5094,45 @@ impl Assistant {
             }
         }
         reply
+    }
+
+    fn approve(&mut self, kind: Approval, on: bool) -> Reply {
+        let mut settings = self.settings.clone();
+        let approved = &mut settings.commands.approved;
+        match kind {
+            Approval::Changes => approved.changes = on,
+            Approval::Deletes => approved.deletes = on,
+            Approval::ForGood => approved.for_good = on,
+        }
+        if let Err(e) = settings.save() {
+            return Reply::sorry(format!("I couldn't save that: {e}."));
+        }
+        self.settings = settings;
+        let (text, back) = match (kind, on) {
+            (Approval::Changes, true) => (
+                "I'll change files and settings without asking, and say what I did.",
+                "ask before you change things",
+            ),
+            (Approval::Deletes, true) => (
+                "I'll delete without asking. It can come back: say \"undo that\".",
+                "ask before you delete",
+            ),
+            (Approval::ForGood, true) => (
+                "I won't ask any more before something that can't come back, like deleting for \
+                 good. There's no undo for those.",
+                "ask before what can't come back",
+            ),
+            (Approval::Changes, false) => {
+                return Reply::say(
+                    "I'll ask before I change something that isn't easy to put back.",
+                )
+            }
+            (Approval::Deletes, false) => return Reply::say("I'll ask before I delete."),
+            (Approval::ForGood, false) => {
+                return Reply::say("I'll always ask before something that can't come back.")
+            }
+        };
+        Reply::say(text).choice("Take that back", back)
     }
 
     fn set_typos(&mut self, how: Typos) -> Reply {
