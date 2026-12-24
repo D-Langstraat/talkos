@@ -908,6 +908,20 @@ fn paco_knows_himself_without_a_model() {
 }
 
 #[test]
+fn what_the_computer_says_about_itself_needs_no_model() {
+    let mut s = setup(&[]);
+    for asked in [
+        "which kernel is this system on",
+        "which shell does my user have",
+    ] {
+        let reply = s.say(asked);
+        let shown = reply.details.clone().unwrap_or_default();
+        assert!(reply.ok && !shown.is_empty(), "{asked}: {reply:?}");
+        assert!(!reply.text.contains("model"), "{asked}: {}", reply.text);
+    }
+}
+
+#[test]
 fn chats_are_named_after_what_they_were_about() {
     let mut s = setup(&[
         "A lawn needs sun.",

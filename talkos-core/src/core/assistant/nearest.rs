@@ -11,8 +11,9 @@ use std::collections::HashMap;
 use serde_json::json;
 
 use super::brain::{json_in, Question, Task};
-use super::engine::{is_writing, Assistant, OnProgress, Session};
+use super::engine::{asks_how_it_is, is_writing, Assistant, OnProgress, Session};
 use super::reply::Reply;
+use super::work::Job;
 use super::Progress;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::text::is_typo_of;
@@ -133,6 +134,8 @@ const REQUESTS: &[&str] = &[
 
 /// Below this, talk is as likely as a request.
 const CLOSE: f32 = 0.54;
+/// From here on, a question is about something this computer can look up.
+const ABOUT_HERE: f32 = 0.65;
 const SHOWN: usize = 12;
 const LONGEST: usize = 45;
 
@@ -142,6 +145,8 @@ pub(super) enum Near {
     Sure(String),
     /// Only one of them says so.
     Maybe(String),
+    /// Something to look up on this computer, in the place with this title.
+    Look(&'static str),
 }
 
 /// The texts that were read before, by what they say.
@@ -209,9 +214,14 @@ impl Assistant {
             all.extend(self.learned.said_and_meant());
         }
         let mut texts: Vec<String> = all.iter().map(|(said, _)| said.clone()).collect();
+        texts.extend(super::machine::ways_to_ask().map(|(ask, _)| ask.to_string()));
         texts.push(text.to_string());
         self.read_meanings(&texts)?;
-        let own = self.meanings.0.remove(text)?;
+        let own = self.meanings.0.get(text)?.clone();
+        // What was only said now isn't kept, unless it is one of the ways.
+        if !texts[..texts.len() - 1].iter().any(|t| t == text) {
+            self.meanings.0.remove(text);
+        }
         let mut order: Vec<(f32, usize)> = all
             .iter()
             .enumerate()
@@ -219,6 +229,14 @@ impl Assistant {
             .collect();
         order.sort_by(|a, b| b.0.total_cmp(&a.0));
         let closest = order.first()?.0;
+        let place = super::machine::ways_to_ask()
+            .filter_map(|(ask, title)| Some((likeness(&own, self.meanings.0.get(ask)?), title)))
+            .max_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((near, title)) = place {
+            if near >= ABOUT_HERE && near > closest {
+                return Some(Near::Look(title));
+            }
+        }
         if closest < CLOSE {
             return None;
         }
@@ -343,7 +361,7 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Option<Reply> {
-        let asks = text.contains('?');
+        let asks = text.contains('?') || asks_how_it_is(text);
         // Looking something up changes nothing, so a likely guess will do.
         let only_looks = |request: &str| {
             let looks = ["what", "how ", "why ", "show my ", "show all ", "check "];
@@ -354,7 +372,13 @@ impl Assistant {
             near => near,
         };
         match near {
-            Near::Sure(request) if self.knows(&request) => {
+            Near::Look(title) => {
+                Some(self.work_on(session, Job::question(text).looking_at(title), progress))
+            }
+            // "Is the wifi on" is no wish to have it on.
+            Near::Sure(request)
+                if self.knows(&request) && (only_looks(&request) || !asks_how_it_is(text)) =>
+            {
                 let reply = self.as_mended(session, &request, progress);
                 self.note_what_it_meant(text, &request, &reply);
                 Some(reply)

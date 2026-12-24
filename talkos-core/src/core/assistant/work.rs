@@ -131,6 +131,8 @@ pub struct Job {
     is_question: bool,
     /// What the usual places on this computer say about it.
     known: Vec<String>,
+    /// The title of the place that is known to be about it.
+    place: Option<&'static str>,
 }
 
 impl Job {
@@ -147,6 +149,11 @@ impl Job {
             is_question: true,
             ..Self::new(asked)
         }
+    }
+
+    pub fn looking_at(mut self, place: &'static str) -> Self {
+        self.place = Some(place);
+        self
     }
 
     /// The built-in way understood the goal and found nothing.
@@ -285,7 +292,7 @@ impl Assistant {
     ) -> Reply {
         if job.is_question && job.ran.is_empty() && job.next.is_none() {
             progress(Progress::Doing("Looking".into()));
-            for (command, shows) in self.known_here(&job.goal) {
+            for (command, shows) in self.known_here(&job.goal, job.place) {
                 job.known.push(shows);
                 self.ran.borrow_mut().push(command);
             }
@@ -316,7 +323,17 @@ impl Assistant {
                     session.pending = Some(Pending::Job(Box::new(job)));
                     return reply;
                 }
-                Err(NoAnswer::Unavailable(why)) => return self.wrap_up(&job, &why, false),
+                Err(NoAnswer::Unavailable(why)) => {
+                    // What was looked up is an answer too, only not in a sentence.
+                    if job.is_question && job.done.is_empty() && !job.known.is_empty() {
+                        return self.wrap_up(
+                            &job,
+                            "Here's what the computer says about that.",
+                            true,
+                        );
+                    }
+                    return self.wrap_up(&job, &why, false);
+                }
             };
             let step: serde_json::Value = super::brain::json_in(&answer.text);
             let say = step["about"]

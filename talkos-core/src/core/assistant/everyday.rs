@@ -2046,6 +2046,20 @@ impl Assistant {
             if let Some(version) = version.stdout.trim().strip_prefix("ii ") {
                 return Reply::say(format!("Yes, {package} {} is installed.", version.trim()));
             }
+            // Python is called python3 here, and some come without a package.
+            let command = self.run_quietly(&format!(
+                "command -v {package} || ls /usr/bin /usr/local/bin | grep -xE '{}[0-9.]*' | head -n 1",
+                package.replace('+', "[+]").replace('.', "[.]")
+            ));
+            if let Some(found) = command
+                .stdout
+                .trim()
+                .rsplit('/')
+                .next()
+                .filter(|c| !c.is_empty())
+            {
+                return Reply::say(format!("Yes, it's here, as the command {found}."));
+            }
         }
         let reply = Reply::say(format!(
             "No, I don't see {} on this computer.",

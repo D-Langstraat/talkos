@@ -5082,6 +5082,10 @@ impl Assistant {
             if let Some((_, answer)) = best.and_then(|fact| fact.split_once("? ")) {
                 return Reply::say(answer).for_anyone();
             }
+            // And what the computer says about itself needs no model.
+            if asks_how_it_is(text) && is_about_the_computer(text) {
+                return self.work_on(session, Job::question(text), progress);
+            }
         }
         if reply.ok && about.is_none() && wants_to_look(&reply.text) {
             return self.work_on(session, Job::question(text), progress);
@@ -5565,11 +5569,11 @@ const THINGS_HERE: &[&str] = &[
 const LOOK: &str = "LOOK";
 
 fn wants_to_look(answer: &str) -> bool {
-    let word = answer.trim().trim_matches(|c: char| !c.is_alphanumeric());
-    word == LOOK
-        || answer.trim_start().starts_with("LOOK\n")
-        || answer.trim_end().ends_with(" LOOK")
-        || answer.trim_end().ends_with("\nLOOK")
+    let says = answer.trim_matches(|c: char| !c.is_alphanumeric());
+    says == LOOK
+        || says.starts_with("LOOK\n")
+        || says.ends_with(" LOOK")
+        || says.ends_with("\nLOOK")
 }
 
 /// "When did I install this os?", "is ssh running here": about this one, not
@@ -5912,6 +5916,32 @@ fn only_tells(text: &str) -> bool {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
     let first = low.split_whitespace().next().unwrap_or_default();
     ABOUT.contains(&first) && !low.ends_with('?') && !might_be_an_order(text)
+}
+
+/// "Is the wifi on", "which program listens here": wants to know something,
+/// and nothing done about it. "Is it possible to..." is a wish all the same.
+pub(super) fn asks_how_it_is(text: &str) -> bool {
+    let low = text.trim().to_lowercase();
+    let begins = |starts: &[&str]| starts.iter().any(|s| low.starts_with(s));
+    begins(&[
+        "is ",
+        "are ",
+        "am ",
+        "was ",
+        "were ",
+        "did ",
+        "does ",
+        "has ",
+        "which ",
+        "who ",
+        "how many ",
+    ]) && !begins(&[
+        "is it possible",
+        "is it ok",
+        "is there a way",
+        "is there any way",
+        "are you able",
+    ])
 }
 
 /// "Add the bar", not "can you add a bar?"

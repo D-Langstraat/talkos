@@ -1524,12 +1524,8 @@ fn facts(said: &Said) -> Option<Intent> {
         "system info",
         "show system info",
         "what hardware do i have",
-        "what cpu do i have",
-        "what processor do i have",
         "tell me about this computer",
         "what kernel am i running",
-        "what gpu do i have",
-        "what graphics card do i have",
         "what are my specs",
         "what's my computer",
     ]) {
