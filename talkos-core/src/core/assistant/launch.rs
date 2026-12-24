@@ -256,13 +256,12 @@ impl Assistant {
         let works = *self.scopes.get_or_insert_with(|| {
             // Before systemd 254 there is no such option, and no need for it.
             let start = "systemd-run --user --scope --quiet --collect";
-            let probe = format!(
-                "{start}{AS_IT_IS} echo as it is 2>/dev/null || {start} true 2>/dev/null"
-            );
-            let outcome =
-                self.parts
-                    .runner
-                    .run(&probe, &self.parts.home, Duration::from_secs(3));
+            let probe =
+                format!("{start}{AS_IT_IS} echo as it is 2>/dev/null || {start} true 2>/dev/null");
+            let outcome = self
+                .parts
+                .runner
+                .run(&probe, &self.parts.home, Duration::from_secs(3));
             let option = match outcome.stdout.contains("as it is") {
                 true => AS_IT_IS,
                 false => "",
