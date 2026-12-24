@@ -16,6 +16,11 @@ pub(super) enum Place {
     /// Only asks what there is.
     Options,
     To(&'static str),
+    /// "next", "previous", "new" or a number: another workspace.
+    Workspace(&'static str),
+    WorkspaceNumber(u32),
+    /// So many percent of the screen, along a side if one was named.
+    Size(Option<&'static str>, u32),
     /// Against the same edge as the dock, right beside it.
     AlongTheDock,
     /// On the other side of the screen.
@@ -72,6 +77,12 @@ pub(super) fn understand(text: &str) -> Option<Place> {
         _ => {}
     }
     if let Some(place) = beside_the_dock(&words) {
+        return Some(place);
+    }
+    if let Some(place) = another_workspace(&words) {
+        return Some(place);
+    }
+    if let Some(place) = as_big_as(&words) {
         return Some(place);
     }
     // Its own window, by any of its names. Another app has a name of its own.
@@ -157,6 +168,102 @@ pub(super) fn understand(text: &str) -> Option<Place> {
     }
 }
 
+/// "Next workspace", "go to workspace 2", "a new virtual desktop".
+fn another_workspace(words: &[&str]) -> Option<Place> {
+    let about = words
+        .iter()
+        .any(|w| ["workspace", "workspaces"].contains(w))
+        || words.contains(&"virtual") && words.iter().any(|w| w.starts_with("desktop"));
+    if !about || words.len() > 7 {
+        return None;
+    }
+    let mut place = None;
+    for word in words {
+        place = Some(match *word {
+            "next" | "right" | "forward" => Place::Workspace("next"),
+            "previous" | "last" | "left" | "back" => Place::Workspace("previous"),
+            "new" | "another" | "empty" | "fresh" => Place::Workspace("new"),
+            "first" | "one" => Place::WorkspaceNumber(1),
+            "second" | "two" => Place::WorkspaceNumber(2),
+            "third" | "three" => Place::WorkspaceNumber(3),
+            "fourth" | "four" => Place::WorkspaceNumber(4),
+            "workspace" | "workspaces" | "virtual" | "desktop" | "desktops" | "go" | "switch"
+            | "change" | "move" | "me" | "open" | "show" | "take" | "a" | "an" | "my"
+            | "number" | "on" | "make" | "give" | "start" | "i" | "want" => continue,
+            number => Place::WorkspaceNumber(number.parse().ok().filter(|n| (1..=36).contains(n))?),
+        });
+    }
+    place
+}
+
+/// "Smart terminal 40% of the screen", "take up the top third", "be a slim
+/// line", "your usual size".
+fn as_big_as(words: &[&str]) -> Option<Place> {
+    let words: Vec<&str> = words.iter().map(|w| w.trim_matches(',')).collect();
+    let itself = words.iter().any(|w| {
+        [
+            "terminal", "talkos", "yourself", "paco", "you", "your", "window", "box",
+        ]
+        .contains(w)
+    }) || words.starts_with(&["take", "up"])
+        || words.starts_with(&["be"]);
+    let known = |w: &&str| {
+        [
+            "terminal", "smart", "talkos", "yourself", "paco", "you", "your", "window", "this",
+            "box", "make", "be", "take", "up", "set", "keep", "want", "i", "a", "an", "as", "use",
+            "with", "and", "on", "in", "my", "screen", "desktop", "height", "size", "tall", "high",
+            "wide", "big", "about", "only", "back", "can", "should", "go", "get", "shrink", "down",
+            "resize",
+        ]
+        .contains(w)
+    };
+    if !itself {
+        return None;
+    }
+    let (mut side, mut size) = (None, None);
+    let mut rest = words.iter().peekable();
+    let mut halves = 0;
+    while let Some(word) = rest.next() {
+        let number = word.trim_end_matches('%').parse::<u32>().ok();
+        match (*word, number) {
+            ("top" | "bottom" | "left" | "right", _) => {
+                side = ["top", "bottom", "left", "right"]
+                    .into_iter()
+                    .find(|s| s == word);
+            }
+            ("slim" | "thin" | "slimmest" | "thinnest", _) => size = Some(Place::To("slim")),
+            ("line" | "bar" | "strip" | "just", _) => {}
+            ("usual" | "normal" | "default", _) => size = Some(Place::To("usual")),
+            ("half", _) => {
+                halves += 1;
+                size = Some(Place::Size(None, 50));
+            }
+            ("third", _) => size = Some(Place::Size(None, 33)),
+            ("quarter", _) => size = Some(Place::Size(None, 25)),
+            ("two" | "2", _) if rest.next_if(|w| **w == "thirds").is_some() => {
+                size = Some(Place::Size(None, 67));
+            }
+            ("three" | "3", _) if rest.next_if(|w| **w == "quarters").is_some() => {
+                size = Some(Place::Size(None, 75));
+            }
+            (_, Some(number)) if number <= 100 => {
+                if !word.ends_with('%') && rest.next_if(|w| **w == "percent").is_none() {
+                    return None;
+                }
+                size = Some(Place::Size(None, number));
+            }
+            _ if known(word) => {}
+            _ => return None,
+        }
+    }
+    Some(match size? {
+        Place::Size(_, _) if halves == 1 && side.is_none() => Place::Size(None, 50),
+        Place::Size(_, percent) if halves == 2 => Place::Size(side.or(Some("top")), percent),
+        Place::Size(_, percent) => Place::Size(side, percent),
+        to => to,
+    })
+}
+
 /// "Put it along the bar", "smart terminal opposite the bar".
 fn beside_the_dock(words: &[&str]) -> Option<Place> {
     if !words.iter().any(|w| ["bar", "dock", "taskbar"].contains(w))
@@ -182,8 +289,36 @@ fn beside_the_dock(words: &[&str]) -> Option<Place> {
 }
 
 impl Assistant {
+    fn to_workspace(&mut self, place: Place) -> Reply {
+        let which = match place {
+            Place::WorkspaceNumber(number) => number.to_string(),
+            Place::Workspace(which) => which.to_string(),
+            _ => return Reply::sorry("I don't know that workspace."),
+        };
+        let outcome = self.run_quietly(&call("Workspace", &format!(" {which}")));
+        // "(uint32 2,)"
+        let now = outcome.stdout.split(|c: char| !c.is_ascii_digit());
+        let now = now.filter(|n| !n.is_empty()).next_back();
+        match now {
+            _ if !outcome.success() => Reply::sorry(
+                "That's up to the desktop, and it needs the newest part of me. It starts when \
+                 you log out and in once. Until then, Ctrl, Alt and the right or left arrow do it.",
+            ),
+            None | Some("0") => Reply::sorry(match which.as_str() {
+                "previous" => "This is the first workspace.".to_string(),
+                "next" => "This is the last workspace. There's a new one as soon as a window \
+                           is open here."
+                    .to_string(),
+                number => format!("There's no workspace {number} yet."),
+            }),
+            Some(now) => Reply::say(format!("Workspace {now}.")),
+        }
+    }
+
     pub(super) fn place(&mut self, place: Place) -> Reply {
-        let how = match place {
+        let percents;
+        let mut first = None;
+        let how: &str = match place {
             Place::Options => {
                 return Reply::say(
                     "Drag me by the top line, and pull an edge to resize me. Or pick a place.",
@@ -195,6 +330,8 @@ impl Assistant {
                 .choice("Loose, where I put you", "unsnap")
                 .choice("Bigger", "make this window bigger")
                 .choice("Smaller", "make this window smaller")
+                .choice("A slim line", "make this window a slim line")
+                .choice("The usual size", "make this window the usual size")
                 .choice("Always on top", "stay on top")
                 .choice("Not always on top", "don't stay on top")
             }
@@ -203,6 +340,12 @@ impl Assistant {
                     true => Reply::say("All your windows.").stepping_aside(),
                     false => self.show_windows(),
                 }
+            }
+            Place::Workspace(_) | Place::WorkspaceNumber(_) => return self.to_workspace(place),
+            Place::Size(side, percent) => {
+                percents = percent.to_string();
+                first = side;
+                &percents
             }
             Place::To(how) => how,
             Place::AlongTheDock | Place::OppositeTheDock => {
@@ -227,7 +370,21 @@ impl Assistant {
         let was = self.look_up("gsettings get org.talkos.desktop window-place");
         let above = self.look_up("gsettings get org.talkos.desktop window-above");
         let rect = self.look_up("gsettings get org.talkos.desktop window-rect");
+        let shares = ["height-share", "width-share"].map(|key| {
+            let now = self.look_up(&format!("gsettings get org.talkos.desktop {key}"));
+            (key, now.stdout.trim().to_string())
+        });
+        if let Some(side) = first {
+            self.run_quietly(&call("Place", &format!(" {side}")));
+        }
         let outcome = self.run_quietly(&call("Place", &format!(" {how}")));
+        let sized = matches!(place, Place::Size(..) | Place::To("slim" | "usual"));
+        if outcome.success() && sized && outcome.stdout.contains("false") {
+            return Reply::sorry(
+                "The desktop still runs an older version of me. Log out and in once, and I can \
+                 do that.",
+            );
+        }
         if !outcome.success() {
             return Reply::sorry(
                 "That's up to the desktop, and my extension for it isn't running. It starts when \
@@ -242,7 +399,11 @@ impl Assistant {
                 _ => call("Place", " not-above"),
             },
             _ if ["top", "bottom", "left", "right"].contains(&was.as_str()) => {
-                call("Place", &format!(" {was}"))
+                let mut back = String::new();
+                for (key, share) in shares.iter().filter(|(_, share)| !share.is_empty()) {
+                    back.push_str(&format!("gsettings set org.talkos.desktop {key} {share}; "));
+                }
+                back + &call("Place", &format!(" {was}"))
             }
             _ => format!(
                 "gsettings set org.talkos.desktop window-place free; \
@@ -257,6 +418,9 @@ impl Assistant {
             "free" => "Loose again. Drag me where you like.",
             "bigger" => "Bigger. I'll remember it.",
             "smaller" => "Smaller. I'll remember it.",
+            "slim" => "Just a line now. I open up for an answer. Pull my lower edge for more.",
+            "usual" => "My usual size again.",
+            _ if sized => "That big, and next time too. Pull my edge to change it.",
             _ => "Here, and next time too. \"Unsnap\" lets go.",
         };
         self.remember_change(says, "where I am".into(), Vec::new(), vec![back])
@@ -290,10 +454,13 @@ mod tests {
             ("move the report to documents", None),
             ("go to the top", None),
             ("make a folder", None),
-            ("smart terminal on the top half", Some("top")),
-            ("put the smart terminal on the bottom half", Some("bottom")),
+            ("make the text 40% bigger", None),
+            ("set the volume to 40%", None),
+            ("make a slim folder", None),
             ("terminal on the right", Some("right")),
-            ("half smart terminal half desktop", Some("top")),
+            ("make this window a slim line", Some("slim")),
+            ("be a slim line at the top", Some("slim")),
+            ("make this window the usual size", Some("usual")),
             ("terminal on top", Some("top")),
             ("open the terminal", None),
             ("terminal", None),
@@ -318,6 +485,26 @@ mod tests {
             ),
             ("snap next to the dock", Some(Place::AlongTheDock)),
             ("put firefox next to the dock", None),
+            ("next workspace", Some(Place::Workspace("next"))),
+            ("switch to workspace 2", Some(Place::WorkspaceNumber(2))),
+            ("open a new virtual desktop", Some(Place::Workspace("new"))),
+            ("what is a workspace", None),
+            (
+                "half smart terminal half desktop",
+                Some(Place::Size(Some("top"), 50)),
+            ),
+            (
+                "smart terminal on the top half",
+                Some(Place::Size(Some("top"), 50)),
+            ),
+            (
+                "make the smart terminal 40% of the screen",
+                Some(Place::Size(None, 40)),
+            ),
+            (
+                "take up the bottom third",
+                Some(Place::Size(Some("bottom"), 33)),
+            ),
             ("add the bar", None),
         ] {
             assert_eq!(understand(said), place, "{said}");

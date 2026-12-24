@@ -23,24 +23,34 @@
       <summary>Super and Tab show all windows, with the search for apps</summary>
     </key>
     <key name="hide-top-bar" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Hide the top bar</summary>
     </key>
     <key name="show-clock" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Show a small clock in a corner</summary>
     </key>
     <key name="clock-corner" enum="org.talkos.desktop.Corner">
-      <default>'top-right'</default>
+      <default>'bottom-left'</default>
       <summary>Where the clock is</summary>
     </key>
     <key name="move-clock" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>The clock of the top bar goes to that corner, instead of a second one</summary>
     </key>
     <key name="window-place" enum="org.talkos.desktop.Place">
-      <default>'free'</default>
+      <default>'top'</default>
       <summary>The side that the TalkOS window sits against</summary>
+    </key>
+    <key name="height-share" type="d">
+      <range min="0" max="1"/>
+      <default>0.6</default>
+      <summary>How much of the height the window takes along the top or the bottom</summary>
+    </key>
+    <key name="width-share" type="d">
+      <range min="0" max="1"/>
+      <default>0.5</default>
+      <summary>How much of the width it takes along a side</summary>
     </key>
     <key name="window-rect" type="(iiii)">
       <default>(0, 0, 0, 0)</default>
@@ -51,7 +61,7 @@
       <summary>The TalkOS window stays on top of others</summary>
     </key>
     <key name="skip-overview" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Start without the overview, on a GNOME that has no such setting of its own</summary>
     </key>
     <key name="icons-hidden" type="b">

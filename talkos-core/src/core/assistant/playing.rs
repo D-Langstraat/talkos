@@ -407,6 +407,39 @@ fn places_in(mounts: &str) -> Vec<PathBuf> {
     places
 }
 
+/// What only a disc or stick has that installs a system or starts one, and what
+/// the discs with drivers for a virtual machine have.
+const INSTALLS: &[&str] = &[
+    ".disk/info",
+    "casper",
+    "isolinux",
+    "live/filesystem.squashfs",
+    "LiveOS",
+    "images/install.img",
+    "arch/boot",
+    "sources/boot.wim",
+    "sources/install.wim",
+    "sources/install.esd",
+    "VBoxLinuxAdditions.run",
+    "vmware-tools-upgrader-64",
+    "virtio-win_license.txt",
+];
+
+/// Whether someone's own music and films could be here. Only asked of what is
+/// plugged in: a share on a network may take minutes to say anything.
+fn may_hold_media(place: &Path) -> bool {
+    is_shared(place) || !INSTALLS.iter().any(|sign| place.join(sign).exists())
+}
+
+fn is_shared(place: &Path) -> bool {
+    place.ends_with("hgfs") || place.ends_with("gvfs") || place.starts_with("/mnt")
+}
+
+fn called_all(places: &[PathBuf]) -> String {
+    let names: Vec<String> = places.iter().map(|p| called(p)).collect();
+    everyday::together(&names)
+}
+
 /// How a place is called when I speak of it.
 fn called(place: &Path) -> String {
     let name = place.file_name().unwrap_or_default().to_string_lossy();
@@ -574,12 +607,16 @@ impl Assistant {
         reply
     }
 
+    /// The likeliest first: what was put there to be shared, then the rest.
     fn places_not_asked_about(&self) -> Vec<PathBuf> {
         let kept = self.parts.shelf.read();
-        (self.parts.drives)()
+        let mut places: Vec<PathBuf> = (self.parts.drives)()
             .into_iter()
-            .filter(|place| !kept.places.contains(place))
-            .collect()
+            .filter(|place| !kept.places.contains(place) && may_hold_media(place))
+            .collect();
+        places.sort();
+        places.sort_by_key(|place| !is_shared(place));
+        places
     }
 
     pub(super) fn play(
@@ -676,13 +713,15 @@ impl Assistant {
         if !play.sure {
             return Reply::missed(format!("I don't see \"{name}\" in your music and films."));
         }
-        if let Some(place) = self.places_not_asked_about().into_iter().next() {
+        let places = self.places_not_asked_about();
+        if !places.is_empty() {
             let text = format!(
-                "I don't see \"{name}\" in your folders. Should I look in {} too? I read what the music \
-                 and films there are called, and that stays on this computer.",
-                called(&place)
+                "\"{name}\" isn't in your own folders. Should I look in {} too? Your files stay \
+                 where they are. I only read what the music and films there are called, and that \
+                 stays on this computer.",
+                called_all(&places)
             );
-            session.pending = Some(Pending::LookThere(place, Box::new(play)));
+            session.pending = Some(Pending::LookThere(places, Box::new(play)));
             return Reply::ask(text, "yes");
         }
         if let Some(reply) = self.a_share_to_connect(session, &play) {
@@ -767,14 +806,21 @@ impl Assistant {
     pub(super) fn look_there_and_play(
         &mut self,
         session: &mut Session,
-        place: &Path,
+        places: &[PathBuf],
         play: Play,
         progress: OnProgress,
     ) -> Reply {
-        let looked = self.look_there_too(place, progress);
-        match looked.ok {
+        let looked: Vec<Reply> = places
+            .iter()
+            .map(|place| self.look_there_too(place, progress))
+            .collect();
+        // One that doesn't answer is no reason to leave out the others.
+        match looked.iter().any(|reply| reply.ok) {
             true => self.play(session, play, progress),
-            false => looked,
+            false => looked
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| Reply::sorry("There is nowhere else to look.")),
         }
     }
 
@@ -791,7 +837,7 @@ impl Assistant {
             plan.commands.iter().any(|c| c.contains(place.as_ref()))
         });
         match new {
-            Some(place) => self.look_there_and_play(session, &place, play, progress),
+            Some(place) => self.look_there_and_play(session, &[place], play, progress),
             None => self.play(session, play, progress),
         }
     }

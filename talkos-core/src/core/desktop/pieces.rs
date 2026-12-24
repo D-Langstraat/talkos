@@ -54,6 +54,9 @@ pub enum Wish {
     HideAll,
     /// Bars, dock and icons in sight. Colors, wallpaper and keys stay.
     ShowAll,
+    /// The way TalkOS comes: its window across the top, a short dock below and
+    /// the clock in the corner.
+    Ours,
 }
 
 enum Step {
@@ -191,6 +194,27 @@ fn steps(wish: &Wish) -> Vec<Step> {
             set(DOCK, "manualhide", "false"),
             Step::Icons(true),
         ],
+        Wish::Ours => {
+            let ours = [
+                "hide-top-bar",
+                "show-clock",
+                "move-clock",
+                "clock-corner",
+                "skip-overview",
+                "height-share",
+                "width-share",
+                "window-place",
+            ];
+            let dock = [
+                "manualhide",
+                "dock-position",
+                "extend-height",
+                "always-center-icons",
+            ];
+            let ours = ours.into_iter().map(|key| Step::Unset(OURS, key));
+            ours.chain(dock.into_iter().map(|key| Step::Unset(DOCK, key)))
+                .collect()
+        }
     }
 }
 
@@ -204,6 +228,17 @@ pub fn change(wish: &Wish, run: Run<'_>) -> Done {
             "org.gnome.desktop.interface",
             "enable-hot-corners",
         ));
+    }
+    // The dock as Ubuntu has it, unless someone chose another place for it.
+    if *wish == Wish::ShowAll {
+        for (key, value) in [("dock-position", "'LEFT'"), ("extend-height", "true")] {
+            let kept = run(&format!(
+                "dconf read /org/gnome/shell/extensions/dash-to-dock/{key}"
+            ));
+            if kept.success() && kept.stdout.trim().is_empty() {
+                steps.push(Step::Set(DOCK, key, value.to_string()));
+            }
+        }
     }
     for step in steps {
         let (command, back) = match &step {
@@ -242,6 +277,13 @@ pub fn change(wish: &Wish, run: Run<'_>) -> Done {
             }
         };
         let outcome = run(&command);
+        // It may have been that way already.
+        if let Step::Unset(schema, key) = &step {
+            let now = read(run, schema, key);
+            if now.is_some_and(|now| back.ends_with(&format!("{key} {}", quote(&now)))) {
+                continue;
+            }
+        }
         if outcome.success() {
             done.undo.insert(0, back);
         } else {

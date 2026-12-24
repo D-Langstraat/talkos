@@ -141,7 +141,7 @@ const CLOSE: f32 = 0.54;
 /// From here on, a question is about something this computer can look up.
 const ABOUT_HERE: f32 = 0.65;
 /// Below this, a model that wants to change something asks first.
-const NEAR_ENOUGH: f32 = 0.6;
+const NEAR_ENOUGH: f32 = 0.5;
 const SHOWN: usize = 12;
 const LONGEST: usize = 45;
 

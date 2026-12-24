@@ -39,9 +39,15 @@ use words::{words, Piece, Words};
 
 /// How big it is the first time. After that it is as big as it was left.
 const FIRST: Size = Size::new(880.0, 680.0);
-const LEAST: Size = Size::new(480.0, 320.0);
+const LEAST: Size = Size::new(480.0, 56.0);
+/// Lower than this there is only room for the line to type in.
+const SLIM: f32 = 130.0;
+/// Lower than this an answer can't be read, so the window opens for it.
+const TOO_LOW: f32 = 260.0;
 /// How close to the edge a press resizes the window.
 const EDGE: f32 = 6.0;
+/// The edge that faces the rest of the screen, which is the one to pull.
+const GRIP: f32 = 10.0;
 const INPUT: &str = "say";
 const TALK: &str = "talk";
 /// Closer than this to the newest message is there.
@@ -119,6 +125,8 @@ enum Message {
     /// Pressed on an edge.
     Pull(window::Direction),
     Resized(Size),
+    /// The side of the screen that the window belongs to, if any.
+    Placed(Option<String>),
     /// The left button went down, or up again.
     Pressed,
     Released,
@@ -213,6 +221,10 @@ struct App {
     back: usize,
     /// How big the window is now, once it is known.
     size: KeptSize,
+    /// The side of the screen that it belongs to, if any.
+    side: Option<String>,
+    /// A slim window that opened for an answer.
+    opened: bool,
 }
 
 /// What to say as soon as the window is there.
@@ -338,6 +350,7 @@ impl App {
                 toggles,
                 matching,
                 watching,
+                ask_for_the_side(),
                 operation::focus(INPUT),
             ]),
         )
@@ -436,6 +449,13 @@ impl App {
             }
             Message::Focused(is) => {
                 self.focused = is;
+                match is {
+                    true => ask_for_the_side(),
+                    false => self.slim_again(),
+                }
+            }
+            Message::Placed(side) => {
+                self.side = side;
                 Task::none()
             }
             Message::Answer(words) => self.answer(words),
@@ -543,13 +563,20 @@ impl App {
                         Reply::sorry(e)
                     }
                 };
-                if reply.step_aside && reply.ok && !reply.asks {
+                let aside = reply.step_aside && reply.ok && !reply.asks;
+                // One that belongs to a side of the screen stays there, and
+                // lets what was opened come in front of it.
+                if aside && self.side.is_none() {
                     return iced::exit();
                 }
+                let open = match aside {
+                    true => Task::none(),
+                    false => self.open_for_an_answer(),
+                };
                 let copy = reply.copy.take().map_or_else(Task::none, clipboard::write);
                 self.reply = Some(reply);
                 self.news = self.away > NEAR;
-                Task::batch([operation::focus(INPUT), copy])
+                Task::batch([operation::focus(INPUT), copy, open, ask_for_the_side()])
             }
             Message::Outdated(words) => {
                 self.busy = false;
@@ -685,6 +712,9 @@ impl App {
                 self.doing = Some("Stopping".to_string());
                 in_background(|_| Client::stop(&paths::socket_path()))
             }
+            Message::Key(keyboard::Key::Named(key::Named::Escape)) if self.opened => {
+                self.slim_again()
+            }
             Message::Key(keyboard::Key::Named(key::Named::Escape)) | Message::Close => iced::exit(),
             Message::Key(keyboard::Key::Named(
                 named @ (key::Named::ArrowUp | key::Named::ArrowDown),
@@ -740,6 +770,28 @@ impl App {
         }
     }
 
+    fn height(&self) -> f32 {
+        self.size.0.map_or(FIRST.height, |size| size.height)
+    }
+
+    /// A window that is only a line has no room for an answer.
+    fn open_for_an_answer(&mut self) -> Task<Message> {
+        let along = matches!(self.side.as_deref(), Some("top" | "bottom"));
+        if self.opened || !along || self.height() >= TOO_LOW {
+            return Task::none();
+        }
+        self.opened = true;
+        in_background(|_| place("open"))
+    }
+
+    fn slim_again(&mut self) -> Task<Message> {
+        if !self.opened || self.busy || self.question.is_some() {
+            return Task::none();
+        }
+        self.opened = false;
+        in_background(|_| place("settle"))
+    }
+
     /// Show what a command asks, or take it away when it went on.
     fn ask(&mut self, question: Option<Question>) -> Task<Message> {
         let open = self.question.as_ref().map(|(q, _)| q.id);
@@ -771,7 +823,8 @@ impl App {
             false if password => in_background(|_| to_front()),
             false => in_background(|_| point_out()),
         };
-        Task::batch([operation::focus(INPUT), self.show_newest(), front])
+        let open = self.open_for_an_answer();
+        Task::batch([operation::focus(INPUT), self.show_newest(), front, open])
     }
 
     /// Bring the answer to the command. It isn't kept here either.
@@ -1138,8 +1191,23 @@ impl App {
             .spacing(12)
             .align_y(iced::Center);
 
-        let line = container(top).height(60).align_y(iced::Center);
-        let page = if self.status.newest_at_bottom {
+        let height = self.height();
+        let line = container(top)
+            .height(if height < SLIM {
+                Fill
+            } else {
+                Length::Fixed(60.0)
+            })
+            .align_y(iced::Center);
+        let page = if height < SLIM {
+            // What goes on stands at the end of the line.
+            let going = self.doing.as_deref().unwrap_or(match self.busy {
+                true => "Working",
+                false => mode,
+            });
+            let going = text(going).size(12).color(color);
+            column![row![line, going].spacing(16).align_y(iced::Center)]
+        } else if self.status.newest_at_bottom {
             column![strip, self.middle(), self.pasted(), line]
         } else {
             column![strip, line, self.pasted(), self.middle()]
@@ -1153,7 +1221,7 @@ impl App {
                 border: border::width(1).color(LINE),
                 ..container::Style::default()
             });
-        let mut layers = stack![page, edges()];
+        let mut layers = stack![page, edges(self.side.as_deref())];
         if let Some(at) = self.menu {
             layers = layers.push(self.menu_at(at));
         }
@@ -1714,7 +1782,7 @@ fn quiet(label: &str, message: Message) -> Element<'_, Message> {
 
 /// Thin borders to pull at, above everything else. What is between them lets
 /// presses through.
-fn edges() -> Element<'static, Message> {
+fn edges(side: Option<&str>) -> Element<'static, Message> {
     use mouse::Interaction::{
         ResizingDiagonallyDown, ResizingDiagonallyUp, ResizingHorizontally, ResizingVertically,
     };
@@ -1725,10 +1793,32 @@ fn edges() -> Element<'static, Message> {
             .interaction(pointer)
     };
     let thin = Length::Fixed(EDGE);
+    // A short line in the middle shows where to pull.
+    let grip = |direction| {
+        let mark = container(space())
+            .width(44)
+            .height(3)
+            .style(|_| container::Style {
+                background: Some(Background::Color(FAINT)),
+                border: border::rounded(2),
+                ..container::Style::default()
+            });
+        mouse_area(container(mark).center(Fill).height(GRIP))
+            .on_press(Message::Pull(direction))
+            .interaction(ResizingVertically)
+    };
+    let north = match side {
+        Some("bottom") => grip(North),
+        _ => edge(Fill, thin, North, ResizingVertically),
+    };
+    let south = match side {
+        Some("top") => grip(South),
+        _ => edge(Fill, thin, South, ResizingVertically),
+    };
     column![
         row![
             edge(thin, thin, NorthWest, ResizingDiagonallyDown),
-            edge(Fill, thin, North, ResizingVertically),
+            north,
             edge(thin, thin, NorthEast, ResizingDiagonallyUp),
         ],
         row![
@@ -1739,7 +1829,7 @@ fn edges() -> Element<'static, Message> {
         .height(Fill),
         row![
             edge(thin, thin, SouthWest, ResizingDiagonallyUp),
-            edge(Fill, thin, South, ResizingVertically),
+            south,
             edge(thin, thin, SouthEast, ResizingDiagonallyDown),
         ],
     ]
@@ -1873,9 +1963,33 @@ fn watch(waiting: &AtomicBool, send: &dyn Fn(Message)) {
 
 /// The desktop lets no window come forward by itself, so the extension helps.
 fn to_front() {
+    place("front");
+}
+
+fn place(how: &str) {
     let _ = std::process::Command::new("sh")
-        .args(["-c", &windows::front_command()])
+        .args(["-c", &windows::place_command(how)])
         .output();
+}
+
+/// Where the window belongs is up to the extension. Without it, nowhere.
+fn ask_for_the_side() -> Task<Message> {
+    in_background(|send| {
+        let side = windows::extension_runs()
+            .then(|| {
+                std::process::Command::new("gsettings")
+                    .args(["get", "org.talkos.desktop", "window-place"])
+                    .output()
+            })
+            .and_then(Result::ok)
+            .map(|out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .replace('\'', "")
+            })
+            .filter(|side| ["top", "bottom", "left", "right"].contains(&side.as_str()));
+        send(Message::Placed(side));
+    })
 }
 
 fn point_out() {

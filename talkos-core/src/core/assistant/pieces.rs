@@ -149,16 +149,32 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
             return Some(Wish::Change(Change::HideAll));
         }
     }
+    for ours in [
+        "talkos desktop",
+        "the talkos desktop",
+        "talkos look",
+        "the talkos look",
+        "default desktop",
+        "usual desktop",
+        "give me the usual desktop",
+        "give me the talkos desktop",
+        "go back to the talkos desktop",
+        "reset my desktop",
+        "reset the desktop",
+        "your own desktop",
+    ] {
+        if low.trim_start_matches("please ") == ours {
+            return Some(Wish::Change(Change::Ours));
+        }
+    }
     for normal in [
         "normal desktop",
-        "usual desktop",
         "ubuntu desktop",
         "regular desktop",
         "standard desktop",
-        "default desktop",
+        "ubuntu's own desktop",
         "give me the normal desktop",
         "give me the normal desktop back",
-        "give me the usual desktop",
         "give me my desktop back",
         "bring back the desktop",
         "bring back the normal desktop",
@@ -824,6 +840,7 @@ impl Assistant {
                 | Change::NoClock
                 | Change::HideAll
                 | Change::ShowAll
+                | Change::Ours
         );
         if *wish == Change::ClockHome && !before.top_bar {
             says.push_str(" The top bar is hidden, so you'll see it once that's back.");
@@ -927,7 +944,7 @@ fn about(wish: &Change) -> &'static str {
         Change::TopBar(_) => ALL_ABOUT[1],
         Change::Clock(_) | Change::ClockAt(_) | Change::ClockHome | Change::NoClock => ALL_ABOUT[2],
         Change::Icons(_) => ALL_ABOUT[3],
-        Change::HideAll | Change::ShowAll => ALL_ABOUT[4],
+        Change::HideAll | Change::ShowAll | Change::Ours => ALL_ABOUT[4],
     }
 }
 
@@ -968,6 +985,7 @@ fn says(wish: &Change, before: &Now) -> String {
         Change::Icons(false) => "The icons on the desktop are hidden.".into(),
         Change::HideAll => "The bars, the dock and the icons are out of sight.".into(),
         Change::ShowAll => "The top bar, the dock and the icons are back.".into(),
+        Change::Ours => "Me across the top, a short dock below and the time in the corner.".into(),
     }
 }
 
@@ -1058,6 +1076,7 @@ mod tests {
             ("bare screen", change(Change::HideAll)),
             ("Hide everything.", change(Change::HideAll)),
             ("normal desktop", change(Change::ShowAll)),
+            ("Reset my desktop", change(Change::Ours)),
             ("what can I change on the desktop?", Some(Wish::What)),
             ("customize my desktop", Some(Wish::What)),
             ("what desktops are there?", Some(Wish::What)),

@@ -210,7 +210,7 @@ pub(super) enum Pending {
     /// A new document in a folder that would have to be made.
     PaperIn(NewPaper, PathBuf),
     /// Look for music and films on this drive as well, and then play.
-    LookThere(PathBuf, Box<playing::Play>),
+    LookThere(Vec<PathBuf>, Box<playing::Play>),
     /// Do this first, and then play.
     PlayAfter(Plan, Box<playing::Play>),
     /// Something for later, with one thing left to ask.
@@ -1536,8 +1536,8 @@ impl Assistant {
                 }
                 reply
             }
-            Pending::LookThere(place, play) => {
-                self.look_there_and_play(session, &place, *play, progress)
+            Pending::LookThere(places, play) => {
+                self.look_there_and_play(session, &places, *play, progress)
             }
             Pending::PlayAfter(plan, play) => {
                 let reply = self.run_plan(session, &plan, progress);

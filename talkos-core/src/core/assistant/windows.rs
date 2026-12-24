@@ -106,7 +106,22 @@ pub(super) fn in_short(command: &str) -> String {
 
 /// Brings the TalkOS window to the front. Says true when it wasn't there yet.
 pub fn front_command() -> String {
-    call("Place", " front")
+    place_command("front")
+}
+
+/// Something for the window of TalkOS itself, in a word that the extension
+/// knows.
+pub fn place_command(how: &str) -> String {
+    call("Place", &format!(" {how}"))
+}
+
+/// Its key is there for as long as it runs.
+pub fn extension_runs() -> bool {
+    std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|dir| {
+        std::path::Path::new(&dir)
+            .join("talkos-desktop-key")
+            .exists()
+    })
 }
 
 /// Lists the open windows, and shows that the extension runs.

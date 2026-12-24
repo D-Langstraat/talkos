@@ -129,6 +129,30 @@ fn a_drive_is_only_looked_at_after_a_yes() {
 }
 
 #[test]
+fn several_places_are_one_question_and_an_install_disc_is_none() {
+    let mut setup = with_media(&[
+        "../drives/Some Linux 9/.disk/info",
+        "../drives/Some Linux 9/casper/vmlinuz",
+        "../drives/Setup/sources/install.wim",
+        "../drives/hgfs/share/Harbor Lights/S01E01 Fog.mkv",
+        "../drives/Blue Stick/notes.txt",
+    ]);
+    let reply = setup.say("play fog");
+    assert!(
+        reply.asks
+            && reply
+                .text
+                .contains("look in the shared folder and \"Blue Stick\" too")
+            && reply.text.contains("Your files stay where they are"),
+        "{}",
+        reply.text
+    );
+    let reply = setup.say("yes");
+    assert!(reply.text.contains("episode 1: Fog"), "{}", reply.text);
+    assert!(!setup.say("play lanterns").text.contains("Linux"));
+}
+
+#[test]
 fn a_place_can_be_named() {
     let mut setup = with_media(&["../drives/Blue Stick/Harbor Lights/S01E01 Fog.mkv"]);
     let reply = setup.say("my movies are on the blue stick");

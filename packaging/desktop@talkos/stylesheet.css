@@ -4,6 +4,10 @@
     padding: 14px 20px;
 }
 
+.talkos-clock:hover {
+    color: #eceff4;
+}
+
 .talkos-dock-clock .panel-button {
     color: #f2f2f2;
     font-weight: bold;

@@ -39,6 +39,9 @@ for file in extension.js metadata.json stylesheet.css; do
 done
 install -D -m 644 packaging/desktop@talkos/schemas/org.talkos.desktop.gschema.xml \
     "$stage/usr/share/glib-2.0/schemas/org.talkos.desktop.gschema.xml"
+# Only what a person hasn't chosen otherwise goes by this.
+install -D -m 644 packaging/20_talkos.gschema.override \
+    "$stage/usr/share/glib-2.0/schemas/20_talkos.gschema.override"
 install -D -m 644 packaging/copyright "$stage/usr/share/doc/talkos/copyright"
 
 # TalkOS can read its own code to explain itself and to propose changes.
