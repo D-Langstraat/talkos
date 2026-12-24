@@ -1,0 +1,27 @@
+# Nobody looks at which of these go wrong. Only the count is told.
+open up the trash please	OPEN trash:///
+open trash can	OPEN trash:///
+i want to see the trash window	OPEN trash:///
+pull up my recycle bin	OPEN trash:///
+take me to the trash	OPEN trash:///
+let me see the bin	OPEN trash:///
+launch the wastebasket	OPEN trash:///
+could you open the garbage	OPEN trash:///
+trash window please	OPEN trash:///
+open the folder with deleted files	OPEN trash:///
+anything in the trash?	SAYS trash is empty
+what did i throw away	SAYS trash is empty
+tell me what's in my recycle bin	SAYS trash is empty
+is the trash empty	SAYS trash is empty
+list what is in the trash	SAYS trash is empty
+i need a file back that i deleted	SAYS only a backup
+i threw away the wrong thing	SAYS only a backup
+clear the trash	EMPTY
+please empty my bin	EMPTY
+open recents	OPEN recent:///
+bring up the files i used recently	OPEN recent:///
+show me my starred files	OPEN starred:///
+open the starred folder	OPEN starred:///
+go to my desktop folder	OPEN /Desktop
+pull up downloads	OPEN /Downloads
+open up shared network folders	OPEN network:///

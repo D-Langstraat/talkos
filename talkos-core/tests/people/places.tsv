@@ -1,0 +1,19 @@
+# What was said, and what has to come of it: a window (OPEN and where), an answer (SAYS and a word of it), or EMPTY.
+open trash	OPEN trash:///
+open the trash	OPEN trash:///
+open my trash can	OPEN trash:///
+show me the trash	OPEN trash:///
+can you open the recycle bin for me	OPEN trash:///
+bring up the bin	OPEN trash:///
+go to the trash	OPEN trash:///
+what's in the trash	SAYS trash is empty
+what is in the trash?	SAYS trash is empty
+is there anything in the bin	SAYS trash is empty
+i deleted a file by accident	SAYS only a backup
+open my recent files	OPEN recent:///
+show recent files	OPEN recent:///
+open starred files	OPEN starred:///
+open the desktop folder	OPEN /Desktop
+show me my downloads folder	OPEN /Downloads
+open the network folder	OPEN network:///
+empty the trash	EMPTY

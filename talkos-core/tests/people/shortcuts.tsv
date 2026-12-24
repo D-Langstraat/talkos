@@ -1,0 +1,18 @@
+# What was said, the words of the shortcut, and what it does in lower case. LIST and REMOVE are about the ones there are. NONE is about something else.
+when I type 1234, list my mp3 files	1234	list my mp3 files
+if i send you the messege 4321 i want you to do something specific, i wan tyou to print all my mp3 files, can you do that when i press 4321?	4321	print all my mp3 files
+list my mp3 files when I press 7	7	list my mp3 files
+when i say good night, close everything and lock the screen	good night	close everything and lock the screen
+whenever I say "tea time" play some jazz	tea time	play some jazz
+if i press 1 sort my downloads by date	1	sort my downloads by date
+make 99 a shortcut for opening my mail	99	opening my mail
+every time I type gs run git status	gs	git status
+when I type zz	zz	
+what are my shortcuts	LIST	
+remove the shortcut 1234	REMOVE	1234
+forget all my shortcuts	REMOVE	ALL
+when I press the power button nothing happens	NONE	
+if I say yes too fast, does it matter	NONE	
+when is my dentist appointment	NONE	
+what happens when I type sudo	NONE	
+when i open firefox it is slow	NONE	
