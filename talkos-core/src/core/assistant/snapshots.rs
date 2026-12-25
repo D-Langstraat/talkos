@@ -504,7 +504,11 @@ impl Assistant {
 
     /// What the first one takes, without asking for a password to know it.
     fn size_of_the_system(&self) -> u64 {
-        let sizes = self.look_up("du -skxc /usr /var /opt /boot /etc 2>/dev/null | tail -n 1");
+        // Counting takes long on a slow disk. All that is used is a bit more.
+        let sizes = self.look_up(
+            "timeout 6 du -skxc /usr /var /opt /boot /etc 2>/dev/null | tail -n 1 | grep total \
+             || df -Pk / | awk 'NR == 2 { print $3 }'",
+        );
         let kib = sizes.stdout.split_whitespace().next();
         kib.and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) * 1024
     }

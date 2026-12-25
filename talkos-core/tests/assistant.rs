@@ -119,7 +119,7 @@ impl CarefulRunner {
                 let (_, path) = c.split_once("\\n' ")?;
                 std::fs::read_to_string(path.trim_matches('\'')).ok()
             }
-            c if c.starts_with("du -skxc /usr") => Some("9000000\ttotal\n".into()),
+            c if c.contains("du -skxc /usr") => Some("9000000\ttotal\n".into()),
             c if c.contains("passwd -S") => Some("sam P 2026-12-01 0 99999 7 -1\n".into()),
             c if c.contains("resolv.conf") => read(".network"),
             c if c.contains("IdleMonitor") => read(".untouched"),
@@ -172,6 +172,9 @@ impl Runner for CarefulRunner {
         let own = command.contains("/var/log/") || command.contains("reboot-required");
         if (!cwd.starts_with(&self.home) || first == "tail") && LOOKS.contains(&first) && !own {
             return BashRunner.run_for_someone(command, cwd, timeout);
+        }
+        if command.contains("du -skxc") {
+            return self.player(command).unwrap_or_default();
         }
         if command.contains("/var/crash/") {
             return Outcome {
