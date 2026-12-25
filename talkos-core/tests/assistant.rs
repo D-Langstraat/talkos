@@ -3634,6 +3634,59 @@ fn a_key_that_worked_is_not_asked_for_again() {
     std::env::remove_var("TALKOS_TEST_VOICE");
 }
 
+/// "Why did you ...?" goes by what he did, not by the words in the question.
+#[test]
+fn why_he_did_it_comes_from_what_he_did() {
+    let mut s = setup(&["Because the air scatters it."]);
+    std::env::set_var("TALKOS_TEST_VOICE", "http://127.0.0.1:9/v1/audio/speech");
+    s.restart();
+
+    // "Why?" explains the question, and the question goes on waiting.
+    let asked = s.say("use the cloud voice");
+    for why in ["why?", "why do you need my key", "why did you ask me that?"] {
+        let reply = s.say(why);
+        assert!(reply.text.contains("I had none"), "{why}: {reply:?}");
+        assert!(
+            reply.asks && reply.secret == asked.secret,
+            "{why}: {reply:?}"
+        );
+        assert_eq!(reply.choices, asked.choices, "{why}");
+    }
+    s.say("no");
+    let reply = s.say("why did yuo make me log back into the voice api i already did that?");
+    assert!(reply.text.contains("I had none"), "{reply:?}");
+    assert!(reply.text.contains("use the cloud voice"), "{reply:?}");
+
+    s.say("make a folder called Finance");
+    let reply = s.say("why did you do that");
+    assert!(reply.text.contains("a folder called Finance"), "{reply:?}");
+    let undo = reply.choices.iter().any(|c| c.say == "undo that");
+    assert!(undo, "{reply:?}");
+    s.say("undo that");
+    let reply = s.say("why did you create that finance folder?");
+    assert!(reply.text.contains("take it back since"), "{reply:?}");
+
+    let reply = s.say("why did you delete my music");
+    assert!(reply.text.starts_with("I don't know."), "{reply:?}");
+
+    s.say("why is the sky blue");
+    let reply = s.say("why did you say it's the air?");
+    assert!(reply.text.contains("can be wrong"), "{reply:?}");
+
+    // The chat still knows after a restart, and nothing knows a private one.
+    s.restart();
+    let reply = s.say("why did you ask for my key again");
+    assert!(reply.text.contains("use the cloud voice"), "{reply:?}");
+    s.say("private chat");
+    s.say("remind me to feed the heron at 8pm");
+    let reply = s.say("why did you set a reminder about the heron");
+    assert!(reply.text.contains("heron"), "{reply:?}");
+    s.say("end the private chat");
+    let reply = s.say("why did you set a reminder about the heron");
+    assert!(reply.text.starts_with("I don't know."), "{reply:?}");
+    std::env::remove_var("TALKOS_TEST_VOICE");
+}
+
 /// Files anywhere below here that hold these words, whatever the case.
 fn files_with(folder: &Path, words: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
@@ -6354,6 +6407,58 @@ fn a_shared_folder_is_connected_before_it_is_bookmarked() {
     assert!(!s.home.join(".config/gtk-3.0/bookmarks").exists());
 }
 
+/// The answer about a paper comes from the paper, all of it or with a word
+/// about what wasn't read, and nothing about this computer is in it.
+#[test]
+fn a_paper_is_read_as_a_paper() {
+    let mut s = lived_in(&[
+        "The deposit is 1,450 euros. Your computer is running well.",
+        "You can end it with three months' notice, so 12 weeks.",
+        "It's a rental agreement for a flat.",
+        "Two rooms and a kitchen.",
+        "nothing",
+        "nothing",
+        "nothing",
+        "It's about a flat with two rooms.",
+    ]);
+    s.write(".has-python", "");
+    s.write("Downloads/lease.txt", include_str!("people/lease.txt"));
+    let file = format!("file://{}/Downloads/lease.txt", s.home.display());
+    s.assistant.is_here(&mut s.session, &[file]);
+
+    let reply = s.say("how much is the deposit in it?");
+    assert!(
+        reply.text.starts_with("The deposit is 1,450 euros."),
+        "{reply:?}"
+    );
+    assert!(!reply.text.contains("computer"), "{reply:?}");
+    assert!(reply.text.contains("parts that fit"), "{reply:?}");
+    let asked = s.last_question();
+    assert!(asked.contains("deposit of 1,450"), "{asked}");
+    for alien in ["TalkOS", "Ubuntu", "evidence", "restart"] {
+        assert!(!asked.contains(alien), "{alien}: {asked}");
+    }
+
+    // The next question needs no "it", and an own number is pointed out.
+    let reply = s.say("till when do I have to give notice?");
+    assert!(reply.text.contains("three months"), "{reply:?}");
+    assert!(reply.text.contains("Check 12"), "{reply:?}");
+    assert!(s.last_question().contains("three months' notice"));
+
+    let reply = s.say("sum it up");
+    assert!(reply.text.contains("haven't read the rest"), "{reply:?}");
+    let rest = reply.choices[0].say.clone();
+    let reply = s.say(&rest);
+    assert!(reply.text.contains("two rooms"), "{reply:?}");
+    assert!(!reply.text.contains("haven't read"), "{reply:?}");
+    assert_eq!(s.questions_to_the_model(), 8);
+
+    // By its name, and an app that isn't about it.
+    s.write("Documents/note.txt", "Back at four. M.");
+    let reply = s.say("what does note.txt say?");
+    assert_eq!(reply.text, "note.txt says: \"Back at four. M.\"");
+}
+
 #[test]
 fn what_is_dropped_is_what_this_means() {
     let mut s = lived_in(&["The rent goes up to 950 in March."]);
@@ -6375,10 +6480,17 @@ fn what_is_dropped_is_what_this_means() {
     );
     // Nothing is read before someone asks.
     assert_eq!(s.questions_to_the_model(), 0);
+    // So short that it is simply shown, and what it says is never done.
     let reply = s.say("what does it say?");
+    assert!(reply.text.contains("950 from March"), "{reply:?}");
+    assert_eq!(s.questions_to_the_model(), 0);
+    let reply = s.say("what does that mean for me?");
     assert!(reply.text.contains("950"), "{reply:?}");
     let asked = s.last_question();
-    assert!(asked.contains("Rent: 950") && asked.contains("is data"));
+    assert!(
+        asked.contains("Rent: 950") && asked.contains("never") | asked.contains("do none of it"),
+        "{asked}"
+    );
     // Something else in between, and "it" is still what lies here.
     s.say("what time is it");
     let reply = s.say("put it in my flat folder");

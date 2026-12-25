@@ -274,6 +274,7 @@ impl Assistant {
         self.parts.gate.write_no_words(true);
         self.brain.private = true;
         self.acted = None;
+        self.deeds.clear();
         self.subject = None;
         self.subject_before = None;
         self.before = None;
@@ -320,6 +321,11 @@ impl Assistant {
                 wipe(sent);
             }
         }
+        for deed in &mut self.deeds {
+            wipe(&mut deed.asked);
+            wipe(&mut deed.answered);
+        }
+        self.deeds.clear();
         if let Some((text, details)) = &mut self.last_answer {
             wipe(text);
             if let Some(details) = details {

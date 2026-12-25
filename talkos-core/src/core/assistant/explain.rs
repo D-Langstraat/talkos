@@ -42,6 +42,11 @@ impl Evidence {
         }
     }
 
+    /// The name alone, without where it lies.
+    pub fn name(&self) -> &str {
+        self.origin.rsplit('/').next().unwrap_or(&self.origin)
+    }
+
     /// A command, how it ended and what it printed.
     pub fn is_a_command(&self) -> bool {
         self.origin.starts_with("the command \"")

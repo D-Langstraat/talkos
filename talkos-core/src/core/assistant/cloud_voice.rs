@@ -739,7 +739,10 @@ impl Assistant {
         let kept = keys::cloud_key();
         let had_it = kept.as_deref() == Some(key.reveal().trim());
         let why = match trouble {
-            Trouble::WrongKey if had_it => t!("cloud_voice.the_key_i_had_isnt_good").to_string(),
+            Trouble::WrongKey if had_it => {
+                self.because(t!("did_that.openai_said_no"));
+                t!("cloud_voice.the_key_i_had_isnt_good").to_string()
+            }
             Trouble::WrongKey => t!("cloud_voice.openai_doesnt_accept_that_key_so").to_string(),
             Trouble::NotAllowed if voice => {
                 t!("cloud_voice.openai_knows_that_key_but_it_2").to_string()
@@ -768,6 +771,9 @@ impl Assistant {
                 return Reply::sorry(text).choice(t!("cloud_voice.try_again"), again);
             }
         };
+        if !had_it {
+            self.because(t!("did_that.that_key_didnt_work"));
+        }
         session.pending = Some(Pending::Key(what_for));
         key_box(why)
     }
@@ -784,6 +790,10 @@ impl Assistant {
         let used = self.settings.voice.cloud || self.settings.ai.mode != AiMode::Local;
         let gone = used && keys::cloud_key().is_none();
         let mut reply = ask_for_key(session, what_for);
+        self.because(match gone {
+            true => t!("did_that.the_key_was_gone"),
+            false => t!("did_that.there_was_no_key"),
+        });
         if gone {
             let place = paths::friendly(&keys::place());
             reply.text = t!("cloud_voice.the_key_is_missing", place = place);

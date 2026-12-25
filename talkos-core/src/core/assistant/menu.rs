@@ -711,7 +711,18 @@ impl Assistant {
             .position(|(s, _, _)| (s - look.size).abs() < 0.01);
         let looks = vec![
             pick(t!("menu.colors"), &looks, at),
-            pick(t!("menu.text_size"), &sizes, size),
+            // Ctrl and the wheel also stop between these.
+            pick(
+                &match size {
+                    Some(_) => t!("menu.text_size").to_string(),
+                    None => t!(
+                        "menu.text_size_is",
+                        size = format!("{:.0}", look.size * 100.0)
+                    ),
+                },
+                &sizes,
+                size,
+            ),
         ];
         let talk = vec![
             pick(

@@ -33,7 +33,9 @@ use super::cloud_voice::{self, KeyFor, VoiceWish};
 use super::commands::{self, See};
 use super::copying;
 use super::diagnose::{self, Diagnosis};
+use super::did_that;
 use super::dns;
+use super::documents;
 use super::dress;
 use super::episodes;
 use super::everyday;
@@ -441,6 +443,12 @@ pub struct Assistant {
     pub(super) before: Option<Before>,
     /// What was done last, for "do that again".
     pub(super) acted: Option<Acted>,
+    /// What he did since the start, for "why did you do that?".
+    pub(super) deeds: Vec<did_that::Deed>,
+    /// Why the answer that is being made goes the way it goes.
+    pub(super) because: RefCell<Option<String>>,
+    /// This answer was about something he did, and is no deed itself.
+    pub(super) told_why: bool,
     /// What "it" stood for in the request that is being answered.
     pub(super) stood_for: Option<String>,
     /// What we are talking about, and what we were before that.
@@ -546,6 +554,9 @@ impl Assistant {
             conversation,
             before: None,
             acted: None,
+            deeds: Vec::new(),
+            because: RefCell::default(),
+            told_why: false,
             stood_for: None,
             subject: None,
             subject_before: None,
@@ -984,6 +995,11 @@ impl Assistant {
             && pick(text, &session.choices).is_none()
             && meant::correction(text).is_none()
             && !matches!(session.pending, Some(Pending::Meant(_)));
+        let was_asked = session.pending.is_some() || session.asked_to_pick;
+        let theirs = match pick(text, &session.choices).filter(|_| !was_asked) {
+            Some(offer) => offer,
+            None => text.to_string(),
+        };
         let changes = self.open_changes();
         let came_up = self.at_hand.came_up;
         self.stood_for = None;
@@ -1059,6 +1075,10 @@ impl Assistant {
         let shown = (self.at_hand.came_up > came_up).then(|| self.at_hand.name());
         self.now_about(&about, &reply, shown.flatten());
 
+        // A yes or a number belongs to what was asked before it.
+        let before = self.deeds.last().filter(|_| was_asked && !of_its_own);
+        let of = before.map_or(theirs, |deed| deed.asked.clone());
+        self.note_the_deed(session, &of, &reply);
         reply.to_bash = matches!(read, Read::Bash { .. });
         if let Some(talk) = &mut reply.talk {
             bash_or_talk::mark(talk, &(self.parts.apps)());
@@ -1245,6 +1265,18 @@ impl Assistant {
                 return self.about_a_script(session, &ask, &script, progress);
             }
             _ => {}
+        }
+        // About something he did, whatever it was about. Before any word in it
+        // leads somewhere else, and with the slips taken out: it only looks.
+        let as_meant = || slips::likeliest(text).and_then(|t| did_that::understand(&t));
+        if let Some(asked) = did_that::understand(text).or_else(as_meant) {
+            let reply = self.why_i_did_that(&asked);
+            return self.still_asking(session, reply);
+        }
+        if answers_a_question && did_that::asks_what_for(text) {
+            if let Some(reply) = self.why_i_ask() {
+                return self.still_asking(session, reply);
+            }
         }
         if !answers_a_question && pick(text, &session.choices).is_none() {
             // Slips of the finger go first, so everything below reads what
@@ -1669,6 +1701,15 @@ impl Assistant {
         }
         if wifi_password::understand(text) {
             return self.wifi_password();
+        }
+        if let Some(name) = documents::named(text) {
+            return match self.file_as_evidence(session, &name) {
+                Ok(one) => {
+                    session.results = vec![one.clone()];
+                    self.read_documents(session, text, vec![one], progress)
+                }
+                Err(reply) => *reply,
+            };
         }
         if let Some(which) = said_before::understand(text) {
             return self.said_before(which);
@@ -2575,6 +2616,7 @@ impl Assistant {
             }
             // Their own words in Bash are their decision, told loudly.
             plan.over_the_floor = true;
+            self.because(t!("did_that.the_floor"));
             let text = t!("floor.run_it_anyway", what = fallen.what());
             session.pending = Some(Pending::Plan(plan));
             return Reply {
@@ -2623,6 +2665,13 @@ impl Assistant {
             reply.text.insert_str(0, &notes);
             return reply;
         }
+        self.because(match asking {
+            _ if plan.raised => t!("did_that.more_rights"),
+            _ if rating.is_destructive() => t!("did_that.it_goes_for_good"),
+            Asking::More => t!("did_that.you_want_to_be_asked"),
+            _ if rating.sudo => t!("did_that.its_the_system"),
+            _ => t!("did_that.no_way_back"),
+        });
         if rating.is_destructive() && plan.typed {
             if let Some(reply) = self.trash_or_for_good(session, &plan) {
                 return reply;
@@ -3328,6 +3377,13 @@ impl Assistant {
                 return reply.evidence(vec![one.origin.clone()]);
             }
         }
+        // A letter or a recipe is no log.
+        if evidence
+            .iter()
+            .all(|one| documents::is_a_paper(&one.origin))
+        {
+            return self.read_documents(session, t!("engine.explain_this"), evidence, progress);
+        }
         // What a log complains about may have been done by a command.
         let mut evidence = evidence;
         let went_wrong = match evidence.as_slice() {
@@ -3510,7 +3566,7 @@ impl Assistant {
             }
         };
         let shown = paths::friendly(&path);
-        match readable(&path) {
+        match self.words_in(&path) {
             Some(text) => Ok(Evidence::new(shown, text)),
             None => Err(Box::new(Reply::sorry(t!(
                 "engine.isnt_something_i_can_read_its",
@@ -3519,7 +3575,7 @@ impl Assistant {
         }
     }
 
-    fn ask_to_send(
+    pub(super) fn ask_to_send(
         &mut self,
         session: &mut Session,
         question: Question,
@@ -5682,6 +5738,7 @@ impl Assistant {
         self.learned = Learned::load(&self.parts.memory);
         self.conversation = self.parts.memory.get_or_create_active_conversation().ok();
         self.turns.clear();
+        self.deeds.clear();
         self.search = SemanticSearchService::new();
         self.brain.forget_answers();
         *session = Session::in_folder(session.start.take());

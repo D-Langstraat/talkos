@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::again::CHATTER;
+use super::documents;
 use super::engine::{looks_secret, out_of_the_trash, readable, Assistant, OnProgress, Session};
 use super::everyday;
 use super::explain::Evidence;
@@ -37,6 +38,9 @@ pub(super) struct Dropped {
     places: Vec<Vec<PathBuf>>,
     since: Instant,
     asks: usize,
+    /// What it says was the last thing asked about, so the next question may
+    /// be about that too, without an "it".
+    read: bool,
 }
 
 /// What to do with it.
@@ -567,6 +571,7 @@ impl Assistant {
                 places: vec![found],
                 since: Instant::now(),
                 asks: 0,
+                read: false,
             });
         }
         session.choices = reply.choices.clone();
@@ -633,7 +638,11 @@ impl Assistant {
             return None;
         }
         let folder = matches!(files.as_slice(), [one] if one.is_dir());
-        let deed = read(text, folder);
+        let deed = read(text, folder).or_else(|| {
+            let goes_on = lies_here.read && lies_here.asks == 0 && !self.knows(text);
+            let there = |p: &PathBuf| Some(documents::answers(&self.words_in(p)?, text));
+            (goes_on && files.iter().filter_map(there).any(|yes| yes)).then_some(Deed::Read)
+        });
         // Something else came up since, and "it" is that, as far as it can be.
         let other = self
             .subject
@@ -648,6 +657,7 @@ impl Assistant {
         };
         if let Some(lies_here) = &mut self.dropped {
             lies_here.asks = 0;
+            lies_here.read = deed == Deed::Read;
             lies_here.since = Instant::now();
         }
         self.do_with(session, deed, files, text, progress)
@@ -1059,7 +1069,7 @@ impl Assistant {
     }
 
     /// The words in a file, whatever wrote it.
-    fn words_in(&self, path: &Path) -> Option<String> {
+    pub(super) fn words_in(&self, path: &Path) -> Option<String> {
         if looks_secret(path) || !path.is_file() {
             return None;
         }
@@ -1118,7 +1128,7 @@ impl Assistant {
             );
         }
         session.results = evidence.clone();
-        self.explain_evidence(session, text, evidence, progress)
+        self.read_documents(session, text, evidence, progress)
     }
 }
 

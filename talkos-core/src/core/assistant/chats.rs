@@ -714,6 +714,7 @@ impl Assistant {
             before.forget(&doomed.ids);
         } else if self.conversation.is_none_or(|id| doomed.ids.contains(&id)) {
             self.turns.clear();
+            self.deeds.clear();
             self.conversation = self
                 .parts
                 .memory

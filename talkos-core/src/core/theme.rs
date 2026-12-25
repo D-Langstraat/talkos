@@ -149,6 +149,45 @@ impl Default for Theme {
 pub const SMALLEST: f32 = 0.7;
 pub const BIGGEST: f32 = 2.5;
 
+/// The steps that a browser goes in.
+const STEPS: [f32; 10] = [0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5];
+
+/// The next step up or down. A size in between goes to the nearest step on
+/// that side.
+pub fn next_size(size: f32, bigger: bool) -> f32 {
+    const SAME: f32 = 0.005;
+    let next = match bigger {
+        true => STEPS.into_iter().find(|step| *step > size + SAME),
+        false => STEPS.into_iter().rev().find(|step| *step < size - SAME),
+    };
+    next.unwrap_or(size)
+}
+
+/// How far a wheel or two fingers have to go for one step.
+#[derive(Debug, Default)]
+pub struct Notches {
+    so_far: f32,
+    last: Option<std::time::Instant>,
+}
+
+impl Notches {
+    /// A notch of a wheel is one step. Two fingers send many small moves, and
+    /// those add up to one now and then, so that the size never jumps.
+    /// Returns the steps up, or down below zero.
+    pub fn turn(&mut self, notches: f32, now: std::time::Instant) -> i32 {
+        const PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
+        let new = self.last.is_none_or(|last| now - last > PAUSE);
+        if new || self.so_far * notches < 0.0 {
+            self.so_far = 0.0;
+        }
+        self.last = Some(now);
+        self.so_far += notches.clamp(-1.0, 1.0);
+        let steps = (self.so_far + self.so_far.signum() * 0.01).trunc();
+        self.so_far -= steps;
+        steps as i32
+    }
+}
+
 impl Theme {
     pub fn path() -> PathBuf {
         paths::config_dir().join("look.toml")
@@ -524,5 +563,35 @@ mod tests {
         let text = toml::to_string_pretty(&look).unwrap();
         assert_eq!(Theme::read(&text), look);
         assert_eq!(Rgb(0, 0, 0).contrast(Rgb(255, 255, 255)).round(), 21.0);
+    }
+
+    #[test]
+    fn the_size_goes_in_steps() {
+        assert_eq!(next_size(1.0, true), 1.1);
+        assert_eq!(next_size(1.0, false), 0.9);
+        // Something in between, and the two ends.
+        assert_eq!(next_size(1.15, true), 1.25);
+        assert_eq!(next_size(1.15, false), 1.1);
+        assert_eq!(next_size(2.5, true), 2.5);
+        assert_eq!(next_size(0.75, false), 0.75);
+        assert_eq!(next_size(0.7, false), 0.7);
+    }
+
+    #[test]
+    fn two_fingers_go_as_gently_as_a_wheel() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut wheel = Notches::default();
+        assert_eq!(wheel.turn(1.0, at(0)), 1);
+        assert_eq!(wheel.turn(3.0, at(50)), 1);
+        assert_eq!(wheel.turn(-1.0, at(90)), -1);
+        // Twenty small moves are two steps, and not twenty.
+        let mut fingers = Notches::default();
+        let steps: i32 = (0..20).map(|i| fingers.turn(0.1, at(i * 16))).sum();
+        assert_eq!(steps, 2);
+        // What was left over is gone after a pause.
+        fingers.turn(0.9, at(1000));
+        assert_eq!(fingers.turn(0.2, at(3000)), 0);
     }
 }
