@@ -127,6 +127,8 @@ pub enum Intent {
 /// How big everything on the screen is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Zoom {
+    /// As big as things usually are on a screen with this many pixels.
+    Suits,
     More,
     Less,
     /// 100, 125, 150 and so on.

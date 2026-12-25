@@ -1100,7 +1100,107 @@ fn windows(said: &Said) -> Option<Intent> {
 }
 
 /// "I want the screen bigger", "set the display to 125 percent"
+/// "Everything is tiny now", "it's all way too big": nothing in particular is
+/// meant, so it is the screen.
+fn all_of_it(said: &Said) -> Option<Zoom> {
+    let all = said.has("everything")
+        || said.has("things") && said.has_any(&["are", "look", "make", "all"])
+        || said.has("all") && said.has_any(&["it", "it's", "its", "that's", "looks"]);
+    let asks = [
+        "what", "why", "how", "which", "where", "who", "find", "delete", "move",
+    ];
+    if !all || said.low.len() > 10 || said.low.first().is_some_and(|w| asks.contains(&w.as_str())) {
+        return None;
+    }
+    let small = [
+        "tiny",
+        "small",
+        "little",
+        "teeny",
+        "minuscule",
+        "miniscule",
+        "microscopic",
+        "itty",
+    ];
+    let big = [
+        "big", "huge", "giant", "enormous", "gigantic", "large", "massive",
+    ];
+    let known = [
+        "everything",
+        "things",
+        "all",
+        "it",
+        "it's",
+        "its",
+        "that's",
+        "is",
+        "are",
+        "looks",
+        "look",
+        "too",
+        "to",
+        "so",
+        "way",
+        "very",
+        "really",
+        "much",
+        "now",
+        "just",
+        "here",
+        "on",
+        "this",
+        "the",
+        "my",
+        "computer",
+        "desktop",
+        "screen",
+        "make",
+        "a",
+        "bit",
+        "lot",
+        "got",
+        "went",
+        "became",
+        "become",
+        "suddenly",
+        "please",
+        "can",
+        "you",
+        "i",
+        "can't",
+        "read",
+        "see",
+        "anything",
+        "oh",
+        "no",
+        "ugh",
+        "still",
+        "gone",
+        "bigger",
+        "larger",
+        "smaller",
+        "and",
+    ];
+    let plain = said.low.iter().all(|w| {
+        let w = w.as_str();
+        known.contains(&w) || small.contains(&w) || big.contains(&w)
+    });
+    if !plain {
+        return None;
+    }
+    if said.has_any(&["bigger", "larger"]) {
+        Some(Zoom::More)
+    } else if said.has("smaller") || said.has_any(&big) {
+        Some(Zoom::Less)
+    } else {
+        said.has_any(&small).then_some(Zoom::Suits)
+    }
+}
+
 fn screen_size(said: &Said) -> Option<Zoom> {
+    if let Some(zoom) = all_of_it(said) {
+        return Some(zoom);
+    }
     let other = [
         "text",
         "font",
@@ -3095,7 +3195,15 @@ mod tests {
             ("make my screen smaller", Some(Zoom::Less)),
             ("set the display to 125 percent", Some(Zoom::Percent(125))),
             ("scale my screen to 150%", Some(Zoom::Percent(150))),
-            ("everything on the screen is too small", Some(Zoom::More)),
+            ("everything on the screen is too small", Some(Zoom::Suits)),
+            ("it's all too tiny now", Some(Zoom::Suits)),
+            ("its all to tiny now", Some(Zoom::Suits)),
+            ("everything got so small", Some(Zoom::Suits)),
+            ("everything is way too big", Some(Zoom::Less)),
+            ("make everything a bit bigger", Some(Zoom::More)),
+            ("is it all too much", None),
+            ("delete all small files", None),
+            ("it's too small", None),
             ("make the text on the screen bigger", None),
             ("make the screen brighter", None),
         ] {

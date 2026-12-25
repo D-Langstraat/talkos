@@ -169,12 +169,30 @@ pub(super) fn understand(text: &str) -> Option<Place> {
     }
 }
 
+/// "The next desktop", "desk 2": one of several, and not the folder.
+fn which_desktop(words: &[&str]) -> bool {
+    let before = [
+        "next", "previous", "last", "other", "another", "new", "empty", "first", "second", "third",
+        "fourth",
+    ];
+    let a_number = |w: &&str| {
+        ["one", "two", "three", "four"].contains(w)
+            || w.parse::<u32>().is_ok_and(|n| (1..=36).contains(&n))
+    };
+    words.iter().enumerate().any(|(at, w)| {
+        ["desktop", "desk"].contains(w)
+            && (at > 0 && before.contains(&words[at - 1])
+                || words.get(at + 1).is_some_and(a_number))
+    })
+}
+
 /// "Next workspace", "go to workspace 2", "a new virtual desktop".
 fn another_workspace(words: &[&str]) -> Option<Place> {
     let about = words
         .iter()
         .any(|w| ["workspace", "workspaces"].contains(w))
-        || words.contains(&"virtual") && words.iter().any(|w| w.starts_with("desktop"));
+        || words.contains(&"virtual") && words.iter().any(|w| w.starts_with("desktop"))
+        || which_desktop(words);
     // "Give me 6 workspaces" is about how many there are.
     let how_many = words.iter().any(|w| ["workspaces", "desktops"].contains(w));
     if !about || words.len() > 7 {
@@ -190,7 +208,9 @@ fn another_workspace(words: &[&str]) -> Option<Place> {
             "second" | "two" => Place::WorkspaceNumber(2),
             "third" | "three" => Place::WorkspaceNumber(3),
             "fourth" | "four" => Place::WorkspaceNumber(4),
-            "workspace" | "workspaces" | "virtual" | "desktop" | "desktops" | "go" | "switch"
+            "other" => Place::Workspace("other"),
+            "workspace" | "workspaces" | "virtual" | "desktop" | "desktops" | "desk" | "go"
+            | "switch" | "jump" | "flip" | "bring" | "us" | "over" | "let's" | "lets"
             | "change" | "move" | "me" | "open" | "show" | "take" | "a" | "an" | "my"
             | "number" | "on" | "make" | "give" | "start" | "i" | "want" => continue,
             number => Place::WorkspaceNumber(number.parse().ok().filter(|n| (1..=36).contains(n))?),
@@ -483,6 +503,16 @@ mod tests {
             ("switch to workspace 2", Some(Place::WorkspaceNumber(2))),
             ("give me 6 workspaces", None),
             ("open a new virtual desktop", Some(Place::Workspace("new"))),
+            ("go to the next desktop", Some(Place::Workspace("next"))),
+            ("take me to desk 2", Some(Place::WorkspaceNumber(2))),
+            (
+                "switch to the other desktop",
+                Some(Place::Workspace("other")),
+            ),
+            ("back to desktop 1", Some(Place::WorkspaceNumber(1))),
+            ("open the desktop", None),
+            ("go to the desktop", None),
+            ("go to my desktop folder", None),
             ("what is a workspace", None),
             (
                 "half smart terminal half desktop",

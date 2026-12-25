@@ -690,7 +690,8 @@ export default class TalkosDesktop extends Extension {
         const manager = global.workspace_manager;
         const at = manager.get_active_workspace_index();
         const last = manager.get_n_workspaces() - 1;
-        const to = {next: at + 1, previous: at - 1, new: last}[which] ?? Number(which) - 1;
+        const other = at > 0 ? at - 1 : at + 1;
+        const to = {next: at + 1, previous: at - 1, other, new: last}[which] ?? Number(which) - 1;
         if (!Number.isInteger(to) || to < 0 || to > last)
             return 0;
         const workspace = manager.get_workspace_by_index(to);
@@ -1283,7 +1284,13 @@ async function changeScale(wish) {
     const sizes = [...mode[5]].sort((a, b) => a - b);
     const near = (a, b) => Math.abs(a - b) < 0.02;
     let now;
-    if (wish === 'bigger')
+    // "It's all too tiny": in one go to how big things usually are, which is a
+    // screen of about 1100 lines. When it is that already, one step more.
+    const suits = mode[2] / 1100;
+    const usual = sizes.reduce((a, b) => Math.abs(b - suits) < Math.abs(a - suits) ? b : a);
+    if (wish === 'suits' && usual > was + 0.02)
+        now = usual;
+    else if (wish === 'bigger' || wish === 'suits')
         now = sizes.find(size => size > was + 0.15);
     else if (wish === 'smaller')
         now = sizes.findLast(size => size < was - 0.15);

@@ -73,7 +73,7 @@ impl Intent {
             Intent::WatchTerminal(on) => by(Intent::WatchTerminal(!on)),
             Intent::Approve(what, on) => by(Intent::Approve(*what, !on)),
             // These write down how it was.
-            Intent::Scale(Zoom::Percent(_))
+            Intent::Scale(Zoom::Percent(_) | Zoom::Suits)
             | Intent::Change(_)
             | Intent::Default(_)
             | Intent::Files(_)

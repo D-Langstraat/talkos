@@ -358,6 +358,7 @@ impl Assistant {
     pub(super) fn scale(&mut self, zoom: Zoom) -> Reply {
         let wish = match zoom {
             Zoom::More => "bigger".to_string(),
+            Zoom::Suits => "suits".to_string(),
             Zoom::Less => "smaller".to_string(),
             Zoom::Percent(percent) => percent.to_string(),
         };
