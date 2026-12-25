@@ -62,6 +62,8 @@ const ABILITIES: &[Ability] = &[
     can(MYSELF, "version update release notes changelog news", "what's new"),
     can(CHATS, "first last question asked said before word", "what did I ask you first"),
     can(MACHINE, "wifi wireless network password code share", "what's the wi-fi password"),
+    can(MYSELF, "menu settings tab setting preferences options change your", "open your settings"),
+    can(MACHINE, "restart reboot boot bios uefi firmware setup screen start", "restart to the bios"),
     can(MACHINE, "firmware bios uefi update hardware newest", "is my bios up to date"),
     can(MACHINE, "camera webcam microphone mic using watching listening recording on now", "which app is using my camera or mic"),
     can(MACHINE, "settings changed moved reset update chosen stay same back", "did anything change my settings"),

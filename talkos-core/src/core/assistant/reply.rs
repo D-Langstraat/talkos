@@ -76,6 +76,9 @@ pub struct Reply {
     /// Something opened, so a window over it can get out of the way.
     #[serde(default)]
     pub step_aside: bool,
+    /// The menu behind the time comes with it, at the part with this name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu: Option<String>,
 }
 
 impl Reply {

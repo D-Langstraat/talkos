@@ -66,7 +66,7 @@ impl PowerAction {
         match self {
             PowerAction::ShutDown => "shut down the computer",
             PowerAction::Restart => "restart the computer",
-            PowerAction::RestartToFirmware => "restart into the BIOS setup screen",
+            PowerAction::RestartToFirmware => "restart into the BIOS/UEFI setup screen",
             PowerAction::Sleep => "put the computer to sleep",
             PowerAction::Lock => "lock the screen",
             PowerAction::LogOut => "log you out",

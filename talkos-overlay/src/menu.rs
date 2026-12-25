@@ -1,266 +1,515 @@
-//! The menu behind the time: every setting, how it is now, and a press to
+//! The menu behind the time. In its corner stands how the computer is, as small
+//! pictures, and under them every setting: one part at a time, and a press to
 //! change it. What there is comes from the service.
 
-use iced::widget::{button, column, container, row, scrollable, slider, space, stack, Column, Row};
-use iced::{border, Background, Color, Element, Fill, Padding, Size};
+use iced::widget::{
+    button, column, container, mouse_area, row, scrollable, slider, space, stack, tooltip, Column,
+    Row,
+};
+use iced::{border, mouse, Background, Color, Element, Fill, Padding, Shrink, Size};
 use talkos_core::t;
 
-use talkos_core::core::assistant::menu::{Kind, Menu, Row as Setting, Section};
+use talkos_core::core::assistant::menu::{Icon, Kind, Menu, Picture, Row as Setting, Tab};
 
 use super::look::{self, text};
-use super::Message;
+use super::{pictures, Message};
 
-/// Narrower than this, the two halves stand below each other.
-const TWO_HALVES: f32 = 900.0;
-const WIDE: f32 = 1000.0;
+const WIDE: f32 = 660.0;
 /// What the pieces are high, to know how big the window has to be.
+const HEAD: f32 = 42.0;
+const TABS: f32 = 40.0;
+const FOOT: f32 = 34.0;
+const LINES: f32 = 5.0;
+const INSIDE: f32 = 14.0;
 const ROW: f32 = 26.0;
-const BETWEEN_ROWS: f32 = 10.0;
-const BETWEEN_SECTIONS: f32 = 18.0;
+const BETWEEN_ROWS: f32 = 6.0;
+const BETWEEN_SECTIONS: f32 = 14.0;
 const TITLE: f32 = 16.0;
-/// The line with the buttons on top, the hint below, and what is around.
-const AROUND: f32 = 60.0 + 38.0 + 32.0 + 6.0;
+/// Something that drops down needs this much, whatever is behind it.
+const AT_LEAST: f32 = 260.0;
+/// More than this scrolls.
+const AT_MOST: f32 = 420.0;
+
+/// Where the keys are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum At {
+    /// On the row of names, where left and right go to the next part.
+    #[default]
+    Tabs,
+    /// On one of the small pictures.
+    Icon(usize),
+    /// In what dropped down from it: which line, and which of its choices.
+    Down(usize, usize),
+    /// On a setting of the part in sight, and which of its choices.
+    Row(usize, usize),
+}
+
+/// Which slider is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slid {
+    Volume,
+    Row(usize),
+}
+
+/// What Enter does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Does {
+    Nothing,
+    /// Change something, and stay.
+    Pick(String),
+    /// Go to an answer in the chat.
+    Leave(String),
+}
 
 /// The menu while it is open.
 #[derive(Debug, Clone, Default)]
 pub struct Open {
     pub menu: Menu,
-    /// Where the arrow keys are: which row, and which of its choices.
-    pub at: Option<(usize, usize)>,
+    /// The part in sight.
+    tab: usize,
+    pub at: At,
+    /// The picture whose things are down.
+    pub down: Option<usize>,
     /// What came back when it wasn't just done.
     pub says: Option<String>,
-    /// The slider while it is held: which row, and where.
-    pub held: Option<(usize, usize)>,
+    /// The slider while it is held: which one, and where.
+    pub held: Option<(Slid, usize)>,
+    /// What a touchpad moved over the volume, until it is a whole step.
+    moved: f32,
 }
 
 impl Open {
-    pub fn new(menu: Menu) -> Self {
-        Self {
+    pub fn new(menu: Menu, tab: &str) -> Self {
+        let mut open = Self {
             menu,
             ..Self::default()
+        };
+        open.to(tab);
+        open
+    }
+
+    /// Show the part with this name, if there is one with something in it.
+    pub fn to(&mut self, name: &str) {
+        let fits = |tab: &Tab| tab.name == name && tab.leads.is_none();
+        if let Some(tab) = self.menu.tabs.iter().position(fits) {
+            self.show(tab);
         }
     }
 
+    pub fn show(&mut self, tab: usize) {
+        self.tab = tab.min(self.menu.tabs.len().saturating_sub(1));
+        self.at = At::Tabs;
+        self.down = None;
+        self.says = None;
+    }
+
+    pub fn name(&self) -> &str {
+        self.part().map_or("", |tab| &tab.name)
+    }
+
+    fn part(&self) -> Option<&Tab> {
+        self.menu.tabs.get(self.tab)
+    }
+
+    /// Where a press on this name goes when there is nothing under it.
+    pub fn leads(&self, tab: usize) -> Option<&str> {
+        self.menu.tabs.get(tab)?.leads.as_deref()
+    }
+
     fn rows(&self) -> impl Iterator<Item = &Setting> {
-        let others = self.menu.sections.iter().flat_map(|section| &section.rows);
-        self.menu.computer.iter().chain(others)
+        let sections = self.part().into_iter().flat_map(|tab| &tab.sections);
+        sections.flat_map(|section| &section.rows)
     }
 
-    fn row(&self, at: usize) -> Option<&Setting> {
-        self.rows().nth(at)
+    fn below(&self) -> &[Setting] {
+        let icon = self.down.and_then(|icon| self.menu.icons.get(icon));
+        icon.map_or(&[], |icon| &icon.rows)
     }
 
-    /// Up and down go from setting to setting.
+    fn row(&self) -> Option<(&Setting, usize)> {
+        match self.at {
+            At::Row(row, choice) => Some((self.rows().nth(row)?, choice)),
+            At::Down(row, choice) => Some((self.below().get(row)?, choice)),
+            At::Tabs | At::Icon(_) => None,
+        }
+    }
+
+    /// Press a picture: what it does at once, or its things drop down.
+    pub fn press(&mut self, icon: usize) -> Does {
+        self.says = None;
+        let Some(pressed) = self.menu.icons.get(icon) else {
+            return Does::Nothing;
+        };
+        if let Some(say) = &pressed.press {
+            self.down = None;
+            return Does::Pick(say.clone());
+        }
+        self.down = (self.down != Some(icon)).then_some(icon);
+        Does::Nothing
+    }
+
+    /// Up and down go from the pictures to the names and on to the settings.
     pub fn step(&mut self, down: bool) {
-        let last = self.rows().count().saturating_sub(1);
-        let next = match self.at {
-            None if down => 0,
-            None => last,
-            Some((row, _)) if down => (row + 1).min(last),
-            Some((row, _)) => row.saturating_sub(1),
+        let now = |row: Option<&Setting>| row.and_then(|row| row.now).unwrap_or(0);
+        let count = self.rows().count();
+        self.at = match (self.at, down) {
+            (At::Icon(icon), true) if self.down == Some(icon) => {
+                At::Down(0, now(self.below().first()))
+            }
+            (At::Icon(_), true) => At::Tabs,
+            (At::Icon(icon), false) => At::Icon(icon),
+            (At::Down(row, _), true) => {
+                let next = (row + 1).min(self.below().len().saturating_sub(1));
+                At::Down(next, now(self.below().get(next)))
+            }
+            (At::Down(0, _), false) => At::Icon(self.down.unwrap_or(0)),
+            (At::Down(row, _), false) => At::Down(row - 1, now(self.below().get(row - 1))),
+            (At::Tabs, false) => At::Icon(0),
+            (At::Tabs, true) if count == 0 => At::Tabs,
+            (At::Tabs, true) => At::Row(0, now(self.rows().next())),
+            (At::Row(0, _), false) => At::Tabs,
+            (At::Row(row, _), _) => {
+                let next = match down {
+                    true => (row + 1).min(count.saturating_sub(1)),
+                    false => row - 1,
+                };
+                At::Row(next, now(self.rows().nth(next)))
+            }
         };
-        let choice = self.row(next).and_then(|row| row.now).unwrap_or(0);
-        self.at = Some((next, choice));
+        if matches!(self.at, At::Tabs | At::Row(..)) {
+            self.down = None;
+        }
     }
 
-    /// Left and right go along the choices of one.
+    /// Left and right go to the next name or picture, or along the choices.
     pub fn along(&mut self, right: bool) {
-        let Some((row, choice)) = self.at else {
-            return;
+        let beside = |at: usize, count: usize| match right {
+            true => (at + 1).min(count.saturating_sub(1)),
+            false => at.saturating_sub(1),
         };
-        let last = self.row(row).map_or(0, |row| row.choices.len() - 1);
-        let next = match right {
-            true => (choice + 1).min(last),
-            false => choice.saturating_sub(1),
-        };
-        self.at = Some((row, next));
+        match self.at {
+            At::Tabs => self.show(beside(self.tab, self.menu.tabs.len())),
+            At::Icon(icon) => {
+                self.down = None;
+                self.at = At::Icon(beside(icon, self.menu.icons.len()));
+            }
+            At::Row(row, choice) => {
+                let count = self.row().map_or(0, |(row, _)| row.choices.len());
+                self.at = At::Row(row, beside(choice, count));
+            }
+            At::Down(row, choice) => {
+                let count = self.row().map_or(0, |(row, _)| row.choices.len());
+                self.at = At::Down(row, beside(choice, count));
+            }
+        }
     }
 
-    /// What Enter says. A switch goes to its other side.
-    pub fn taken(&self) -> Option<String> {
-        let (at, choice) = self.at?;
-        let row = self.row(at)?;
+    /// What Enter does where the keys are. A switch goes to its other side.
+    pub fn enter(&mut self) -> Does {
+        match self.at {
+            At::Tabs => {
+                let leads = self.leads(self.tab).map(str::to_string);
+                return leads.map_or(Does::Nothing, Does::Leave);
+            }
+            At::Icon(icon) => {
+                let does = self.press(icon);
+                if self.down.is_some() {
+                    self.step(true);
+                }
+                return does;
+            }
+            At::Down(..) | At::Row(..) => {}
+        }
+        let Some((row, choice)) = self.row() else {
+            return Does::Nothing;
+        };
         let choice = match row.kind {
             Kind::Switch if row.now == Some(choice) => 1 - choice,
             _ => choice,
         };
-        Some(row.choices.get(choice)?.say.clone())
+        let Some(say) = row.choices.get(choice).map(|choice| choice.say.clone()) else {
+            return Does::Nothing;
+        };
+        match row.kind {
+            Kind::Link | Kind::Deeds | Kind::Chat => Does::Leave(say),
+            Kind::Switch | Kind::Pick | Kind::Slide | Kind::Deed => Does::Pick(say),
+        }
+    }
+
+    /// Esc closes what is down first. False when nothing was.
+    pub fn up(&mut self) -> bool {
+        if let At::Down(..) = self.at {
+            self.at = At::Icon(self.down.unwrap_or(0));
+        }
+        self.says = None;
+        self.down.take().is_some()
+    }
+
+    fn volume(&self) -> Option<&Setting> {
+        let sounds = |icon: &&Icon| matches!(icon.picture, Picture::Sound(_) | Picture::SoundOff);
+        self.menu.icons.iter().find(sounds)?.rows.first()
+    }
+
+    /// The wheel over the volume: so many lines up or down. True when that
+    /// moved it.
+    pub fn scroll_the_volume(&mut self, lines: f32) -> bool {
+        self.moved += lines;
+        #[allow(clippy::cast_possible_truncation)]
+        let steps = self.moved.trunc() as isize;
+        let held = self.held.filter(|(which, _)| *which == Slid::Volume);
+        let Some(volume) = self.volume().filter(|_| steps != 0) else {
+            return false;
+        };
+        let last = volume.choices.len().saturating_sub(1);
+        let now = held.map(|(_, at)| at).or(volume.now).unwrap_or(0);
+        self.held = Some((Slid::Volume, now.saturating_add_signed(steps).min(last)));
+        self.moved = self.moved.fract();
+        true
     }
 
     /// What the slider was let go at.
     pub fn slid(&self) -> Option<String> {
-        let (row, held) = self.held?;
-        let row = self.row(row)?;
+        let (which, held) = self.held?;
+        let row = match which {
+            Slid::Volume => self.volume()?,
+            Slid::Row(row) => self.rows().nth(row)?,
+        };
         (row.now != Some(held)).then(|| row.choices.get(held).map(|c| c.say.clone()))?
     }
 
-    /// Where the keys are leads to an answer, and not to a change.
-    pub fn leads_out(&self) -> bool {
-        let row = self.at.and_then(|(row, _)| self.row(row));
-        row.is_some_and(|row| row.kind == Kind::Link)
-    }
-
-    /// Where the first half of the sections ends, so that the longer half is as
-    /// short as it can be, and how high that one is.
-    fn halves(&self) -> (usize, f32) {
-        let high = |sections: &[Section]| -> f32 {
-            let each = sections.iter().map(|section| {
-                #[allow(clippy::cast_precision_loss)]
-                let rows = section.rows.len() as f32;
-                TITLE + rows * (ROW + BETWEEN_ROWS) + BETWEEN_SECTIONS
-            });
-            (each.sum::<f32>() - BETWEEN_SECTIONS).max(0.0)
-        };
-        let all = &self.menu.sections;
-        let at = |half: usize| high(&all[..half]).max(high(&all[half..]));
-        (0..=all.len())
-            .map(|half| (half, at(half)))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .unwrap_or_default()
-    }
-
-    /// As big as everything in it. The screen may have less room, and then it
-    /// scrolls.
+    /// The same for every part, so that nothing jumps from one to the next.
+    /// The screen may have less room, and then it scrolls.
     pub fn size(&self) -> Size {
-        let lines = self.menu.computer.len().div_ceil(2);
-        #[allow(clippy::cast_precision_loss)]
-        let computer = 32.0 + lines as f32 * (ROW + BETWEEN_ROWS) - BETWEEN_ROWS;
-        Size::new(WIDE, AROUND + computer + self.halves().1)
+        let high = |tab: &Tab| -> f32 {
+            let each = tab.sections.iter().map(|section| {
+                #[allow(clippy::cast_precision_loss)]
+                let rows = section.rows.len() as f32 * (ROW + BETWEEN_ROWS) - BETWEEN_ROWS;
+                let title = match section.title.is_empty() {
+                    true => 0.0,
+                    false => TITLE + BETWEEN_ROWS,
+                };
+                title + rows.max(0.0) + BETWEEN_SECTIONS
+            });
+            each.sum::<f32>() - BETWEEN_SECTIONS + 2.0 * INSIDE
+        };
+        // The chats scroll anyway, and there are always more of them.
+        let settings = self.menu.tabs.iter().filter(|tab| tab.name != "chats");
+        let inside = settings.map(high).fold(AT_LEAST, f32::max).min(AT_MOST);
+        Size::new(WIDE, HEAD + TABS + inside + FOOT + LINES)
     }
 
-    pub fn view<'a>(&'a self, private: bool, date: String) -> Element<'a, Message> {
-        iced::widget::responsive(move |room| self.card(private, date.clone(), room.width)).into()
-    }
-
-    fn card<'a>(&'a self, private: bool, date: String, width: f32) -> Element<'a, Message> {
-        let chip = |label: &str, say: &'a str| {
-            button(text(look::word(label)).size(14))
-                .padding(Padding::from([6, 14]))
-                .on_press(Message::FromMenu(say.to_string()))
-                .style(|_, status| super::choice_style(false, status))
-        };
-        let private = match private {
-            true => chip(t!("window_menu.end_private_chat"), "end the private chat"),
-            false => chip(t!("window_menu.private_chat"), "private chat"),
-        };
-        let top = row![
-            chip(t!("window_menu.chats"), "show my chats"),
-            chip(t!("window_menu.new_chat"), "new chat"),
-            private,
-            space().width(Fill),
-            chip(t!("window_menu.os_settings"), "open settings"),
-        ]
-        .spacing(10)
-        .align_y(iced::Center);
-        // Right under the time, whatever stands on both sides of it.
-        let date = (width >= TWO_HALVES).then(|| {
-            container(text(date).size(12).color(look::faint()))
-                .center_x(Fill)
-                .center_y(Fill)
-        });
-        let top = stack![top].push(date);
-        // The numbers of the rows go on from section to section.
-        let mut number = self.menu.computer.len();
-        let mut sections: Vec<Element<'a, Message>> = Vec::new();
-        for section in &self.menu.sections {
-            sections.push(self.section(section, number));
-            number += section.rows.len();
+    pub fn view(&self, date: String) -> Element<'_, Message> {
+        let mut sections = Column::new().spacing(BETWEEN_SECTIONS);
+        let mut number = 0;
+        for section in self.part().into_iter().flat_map(|tab| &tab.sections) {
+            let title = (!section.title.is_empty()).then(|| {
+                text(look::word(&section.title))
+                    .size(12)
+                    .color(look::accent())
+            });
+            let mut rows = Column::new().push(title).spacing(BETWEEN_ROWS);
+            for setting in &section.rows {
+                let at = match self.at {
+                    At::Row(row, choice) if row == number => Some(choice),
+                    _ => None,
+                };
+                rows = rows.push(self.setting(setting, Slid::Row(number), at));
+                number += 1;
+            }
+            sections = sections.push(rows);
         }
-        let second = sections.split_off(self.halves().0);
-        let halves =
-            [sections, second].map(|half| Column::with_children(half).spacing(BETWEEN_SECTIONS));
-        let [first, second] = halves;
-        let rows: Element<'a, Message> = if width >= TWO_HALVES {
-            row![first.width(Fill), second.width(Fill)]
-                .spacing(48)
-                .into()
-        } else {
-            column![first, second].spacing(BETWEEN_SECTIONS).into()
+        if self.leads(self.tab).is_some() {
+            sections = sections.push(
+                text(t!("window_menu.enter_opens_them"))
+                    .size(14)
+                    .color(look::faint()),
+            );
+        }
+        // What was said belongs where it was asked for.
+        let says = self.says.as_deref().filter(|_| self.down.is_none());
+        let hint = says.unwrap_or(t!("window_menu.you_can_also_just_say_it"));
+        let color = match says {
+            Some(_) => look::ink(),
+            None => look::faint(),
         };
-        let computer = self.computer(width);
-        let hint = self
-            .says
-            .as_deref()
-            .unwrap_or(t!("window_menu.you_can_also_just_say_it"));
-        let bottom = row![
-            text(hint)
-                .size(12)
-                .color(match self.says {
-                    Some(_) => look::ink(),
-                    None => look::faint(),
-                })
-                .width(Fill),
-            text(t!("window_menu.how_the_keys_work"))
-                .size(12)
-                .color(look::faint()),
-        ]
-        .spacing(16);
         let inside = column![
-            container(top).padding(Padding::from([14, 24])),
+            self.head(date),
             line(),
-            container(computer).padding(Padding::from([16, 24])),
+            self.names(),
             line(),
-            scrollable(container(rows).padding(Padding::from([16, 24]))).height(Fill),
+            scrollable(container(sections).padding(Padding::from([INSIDE, 22.0])))
+                .width(Fill)
+                .height(Fill),
             line(),
-            container(bottom).padding(Padding::from([10, 24])),
+            container(text(hint).size(12).color(color)).padding(Padding::from([10, 22])),
         ];
-        container(inside)
+        let card = container(inside)
             .width(Fill)
             .height(Fill)
             .style(|_| container::Style {
                 background: Some(Background::Color(look::inset())),
                 border: border::width(1).color(look::line()),
                 ..container::Style::default()
-            })
+            });
+        let down = self.down.and_then(|icon| self.menu.icons.get(icon));
+        let down = down.map(|icon| self.what_drops_down(icon));
+        stack![card].push(down).into()
+    }
+
+    /// Right under the time: the date, and how the computer is.
+    fn head(&self, date: String) -> Element<'_, Message> {
+        let date = container(text(date).size(13).color(look::faint()))
+            .center_x(Fill)
+            .center_y(Fill);
+        let icons = self.menu.icons.iter().enumerate();
+        let icons = icons.map(|(number, icon)| self.icon(number, icon));
+        let icons = container(Row::with_children(icons).spacing(2))
+            .align_right(Fill)
+            .center_y(Fill)
+            .padding(Padding::from([0, 14]));
+        stack![date, icons].height(HEAD).into()
+    }
+
+    fn icon<'a>(&'a self, number: usize, icon: &'a Icon) -> Element<'a, Message> {
+        let held = self.held.filter(|(which, _)| *which == Slid::Volume);
+        let sounds = matches!(icon.picture, Picture::Sound(_) | Picture::SoundOff);
+        // While it is moved, the picture and the number go along.
+        let moved = held.filter(|_| sounds).and_then(|(_, at)| {
+            let label = &icon.rows.first()?.choices.get(at)?.label;
+            let percent = label.trim_end_matches('%').parse::<u8>().ok()?;
+            Some((percent, t!("menu.sound_is", percent = percent)))
+        });
+        let (picture, about) = match moved {
+            Some((percent, about)) => (Picture::Sound(percent), about),
+            None => (icon.picture, icon.about.clone()),
+        };
+        let down = self.down == Some(number);
+        let here = self.at == At::Icon(number);
+        let press = button(pictures::draw(picture, look::ink()))
+            .padding(6)
+            .on_press(Message::Icon(number))
+            .style(move |_, status| {
+                let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: (lit || down).then_some(Background::Color(look::line())),
+                    border: border::rounded(15).width(1).color(match here {
+                        true => look::accent(),
+                        false => Color::TRANSPARENT,
+                    }),
+                    ..button::Style::default()
+                }
+            });
+        let press: Element<'a, Message> = match sounds {
+            true => mouse_area(press)
+                .on_scroll(|wheel| {
+                    Message::Louder(match wheel {
+                        mouse::ScrollDelta::Lines { y, .. } => y,
+                        mouse::ScrollDelta::Pixels { y, .. } => y / 24.0,
+                    })
+                })
+                .into(),
+            false => press.into(),
+        };
+        if down {
+            return press;
+        }
+        let about = container(text(about).size(12).color(look::ink()))
+            .padding([4, 10])
+            .style(|_| raised(8));
+        tooltip(press, about, tooltip::Position::Bottom).into()
+    }
+
+    /// The names of the parts, all in one line.
+    fn names(&self) -> Element<'_, Message> {
+        let names = self.menu.tabs.iter().enumerate().map(|(number, tab)| {
+            let now = self.tab == number;
+            let here = now && self.at == At::Tabs;
+            button(text(look::word(&tab.title)).size(14))
+                .padding(Padding::from([5, 12]))
+                .on_press(Message::Tab(number))
+                .style(move |_, status| {
+                    let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
+                    button::Style {
+                        background: now.then_some(Background::Color(look::line())),
+                        text_color: if now || lit {
+                            look::ink()
+                        } else {
+                            look::faint()
+                        },
+                        border: border::rounded(8).width(1).color(match here {
+                            true => look::accent(),
+                            false => Color::TRANSPARENT,
+                        }),
+                        ..button::Style::default()
+                    }
+                })
+        });
+        let mut between: Row<'_, Message> = Row::new().align_y(iced::Center);
+        for (number, name) in names.enumerate() {
+            if number > 0 {
+                between = between.push(space().width(Fill));
+            }
+            between = between.push(name);
+        }
+        container(between)
+            .padding(Padding::from([0, 14]))
+            .center_y(TABS)
             .into()
     }
 
-    /// The computer itself, always in sight, in the same two halves.
-    fn computer(&self, width: f32) -> Element<'_, Message> {
-        let rows = self.menu.computer.iter().enumerate();
-        let mut rows: Vec<Element<'_, Message>> = rows
-            .map(|(number, setting)| {
-                let at = self.at.filter(|(row, _)| *row == number).map(|(_, c)| c);
-                self.setting(setting, number, at)
-            })
-            .collect();
-        let second = rows.split_off(rows.len().div_ceil(2));
-        let halves = [rows, second].map(|half| Column::with_children(half).spacing(BETWEEN_ROWS));
-        let [first, second] = halves;
-        if width >= TWO_HALVES {
-            row![first.width(Fill), second.width(Fill)]
-                .spacing(48)
-                .into()
-        } else {
-            column![first, second].spacing(BETWEEN_ROWS).into()
+    fn what_drops_down<'a>(&'a self, icon: &'a Icon) -> Element<'a, Message> {
+        let title =
+            (!icon.title.is_empty()).then(|| text(&icon.title).size(12).color(look::faint()));
+        let title = title.map(|title| container(title).padding(Padding::from([4, 10])));
+        let slides = icon.rows.iter().any(|row| row.kind == Kind::Slide);
+        let mut lines = Column::new().push(title).spacing(2);
+        for (number, setting) in icon.rows.iter().enumerate() {
+            let at = match self.at {
+                At::Down(row, choice) if row == number => Some(choice),
+                _ => None,
+            };
+            let one = self.setting(setting, Slid::Volume, at);
+            lines = lines.push(match setting.kind {
+                Kind::Deed => one,
+                _ => container(one).padding(Padding::from([2, 10])).into(),
+            });
         }
-    }
-
-    fn section<'a>(&'a self, section: &'a Section, first: usize) -> Element<'a, Message> {
-        let title = text(look::word(&section.title))
-            .size(12)
-            .color(look::accent());
-        let mut all = column![title].spacing(BETWEEN_ROWS);
-        for (i, setting) in section.rows.iter().enumerate() {
-            let number = first + i;
-            let at = self.at.filter(|(row, _)| *row == number).map(|(_, c)| c);
-            all = all.push(self.setting(setting, number, at));
-        }
-        all.into()
+        let says = self.says.as_deref().map(|says| {
+            container(text(says).size(12).color(look::ink())).padding(Padding::from([6, 10]))
+        });
+        let wide = match slides {
+            true => 340.0,
+            false => 250.0,
+        };
+        let card = container(lines.push(says))
+            .width(wide)
+            .padding(6)
+            .style(|_| raised(12));
+        // Beside it is nothing to press, only the way to put it back up.
+        let away = mouse_area(container(space()).width(Fill).height(Fill)).on_press(Message::Up);
+        let placed = container(iced::widget::opaque(card))
+            .align_right(Fill)
+            .height(Shrink)
+            .padding(Padding::from([4, 14]));
+        container(stack![away, placed])
+            .padding(Padding::ZERO.top(HEAD))
+            .into()
     }
 
     fn setting<'a>(
         &'a self,
         setting: &'a Setting,
-        number: usize,
+        slid: Slid,
         at: Option<usize>,
     ) -> Element<'a, Message> {
-        let label = text(look::word(&setting.label)).size(14).width(Fill);
         let control: Element<'a, Message> = match setting.kind {
             Kind::Switch => switch(setting, at.is_some()),
             Kind::Pick => pick(setting, at),
-            Kind::Slide => self.slide(setting, number, at),
+            Kind::Slide => self.slide(setting, slid, at),
             Kind::Link => link(setting, at.is_some()),
+            Kind::Deed => return deed(setting, at.is_some()),
+            Kind::Deeds => return deeds(setting, at),
+            Kind::Chat => return chat(setting, at),
         };
         let beside = setting.beside.as_ref().map(|choice| {
             button(text(&choice.label).size(12))
@@ -268,7 +517,10 @@ impl Open {
                 .on_press(Message::Pick(choice.say.clone()))
                 .style(|_, status| super::choice_style(false, status))
         });
-        row![label]
+        let label = (!setting.label.is_empty())
+            .then(|| text(look::word(&setting.label)).size(14).width(Fill));
+        Row::new()
+            .push(label)
             .push(beside)
             .push(control)
             .spacing(16)
@@ -280,38 +532,35 @@ impl Open {
     fn slide<'a>(
         &self,
         setting: &'a Setting,
-        number: usize,
+        slid: Slid,
         at: Option<usize>,
     ) -> Element<'a, Message> {
         let last = u32::try_from(setting.choices.len() - 1).unwrap_or(0);
-        let held = self.held.filter(|(row, _)| *row == number);
+        let held = self.held.filter(|(which, _)| *which == slid);
         let shown = held.map(|(_, to)| to).or(at).or(setting.now).unwrap_or(0);
         let value = u32::try_from(shown).unwrap_or(0);
         let label = setting.choices.get(shown).map_or("", |c| &c.label);
         let lit = at.is_some();
         row![
-            slider(0..=last, value, move |to| Message::Slide(
-                number,
-                to as usize
-            ))
-            .on_release(Message::SlideDone)
-            .width(150)
-            .style(|_, _| slider::Style {
-                rail: slider::Rail {
-                    backgrounds: (
-                        Background::Color(look::accent()),
-                        Background::Color(look::line())
-                    ),
-                    width: 4.0,
-                    border: border::rounded(2),
-                },
-                handle: slider::Handle {
-                    shape: slider::HandleShape::Circle { radius: 7.0 },
-                    background: Background::Color(look::ink()),
-                    border_width: 0.0,
-                    border_color: look::line(),
-                },
-            }),
+            slider(0..=last, value, move |to| Message::Slide(slid, to as usize))
+                .on_release(Message::SlideDone)
+                .width(150)
+                .style(|_, _| slider::Style {
+                    rail: slider::Rail {
+                        backgrounds: (
+                            Background::Color(look::accent()),
+                            Background::Color(look::line())
+                        ),
+                        width: 4.0,
+                        border: border::rounded(2),
+                    },
+                    handle: slider::Handle {
+                        shape: slider::HandleShape::Circle { radius: 7.0 },
+                        background: Background::Color(look::ink()),
+                        border_width: 0.0,
+                        border_color: look::line(),
+                    },
+                }),
             container(text(label).size(13))
                 .width(72)
                 .padding(Padding::from([4, 0]))
@@ -330,6 +579,102 @@ impl Open {
         .align_y(iced::Center)
         .into()
     }
+}
+
+/// Something that lies on top of the rest.
+fn raised(round: u32) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(look::paper())),
+        border: border::rounded(round).width(1).color(look::line()),
+        ..container::Style::default()
+    }
+}
+
+/// A line that is lit under the mouse, or where the keys are.
+fn lit_line(here: bool, status: button::Status) -> button::Style {
+    let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: lit.then_some(Background::Color(look::line())),
+        text_color: look::ink(),
+        border: border::rounded(8).width(1).color(match here {
+            true => look::accent(),
+            false => Color::TRANSPARENT,
+        }),
+        ..button::Style::default()
+    }
+}
+
+/// One thing to do, as wide as what it stands in.
+fn deed(setting: &Setting, here: bool) -> Element<'_, Message> {
+    let say = setting.choices.first().map(|choice| choice.say.clone());
+    button(text(&setting.label).size(14))
+        .width(Fill)
+        .padding(Padding::from([6, 10]))
+        .on_press_maybe(say.map(Message::Pick))
+        .style(move |_, status| lit_line(here, status))
+        .into()
+}
+
+fn deeds(setting: &Setting, at: Option<usize>) -> Element<'_, Message> {
+    let choices = setting.choices.iter().enumerate().map(|(i, choice)| {
+        let here = at == Some(i);
+        button(text(look::word(&choice.label)).size(13))
+            .padding(Padding::from([5, 12]))
+            .on_press(Message::FromMenu(choice.say.clone()))
+            .style(move |_, status| {
+                let usual = super::choice_style(false, status);
+                match here {
+                    true => button::Style {
+                        border: usual.border.color(look::accent()),
+                        ..usual
+                    },
+                    false => usual,
+                }
+            })
+            .into()
+    });
+    Row::with_children(choices).spacing(8).into()
+}
+
+/// A chat from before: what it is about, when that was, and a way to delete it.
+fn chat(setting: &Setting, at: Option<usize>) -> Element<'_, Message> {
+    let say = |choice: usize| {
+        let choice = setting.choices.get(choice);
+        choice.map(|choice| Message::FromMenu(choice.say.clone()))
+    };
+    let label = |choice: usize| setting.choices.get(choice).map_or("", |c| c.label.as_str());
+    let title = row![
+        container(
+            text(&setting.label)
+                .size(14)
+                .wrapping(iced::widget::text::Wrapping::None)
+        )
+        .width(Fill)
+        .clip(true),
+        text(label(0)).size(12).color(look::faint()),
+    ]
+    .spacing(12)
+    .align_y(iced::Center);
+    row![
+        button(title)
+            .width(Fill)
+            .padding(Padding::from([4, 10]))
+            .on_press_maybe(say(0))
+            .style(move |_, status| lit_line(at == Some(0), status)),
+        button(text(label(1)).size(12))
+            .padding(Padding::from([5, 10]))
+            .on_press_maybe(say(1))
+            .style(move |_, status| button::Style {
+                text_color: match status {
+                    button::Status::Hovered | button::Status::Pressed => look::cloud(),
+                    _ => look::faint(),
+                },
+                ..lit_line(at == Some(1), status)
+            }),
+    ]
+    .height(ROW)
+    .align_y(iced::Center)
+    .into()
 }
 
 fn line() -> Element<'static, Message> {
@@ -441,7 +786,7 @@ fn link(setting: &Setting, lit: bool) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use talkos_core::core::assistant::menu::Choice;
+    use talkos_core::core::assistant::menu::{Choice, Section};
 
     fn setting(kind: Kind, count: usize, now: Option<usize>) -> Setting {
         Setting {
@@ -449,7 +794,7 @@ mod tests {
             kind,
             choices: (0..count)
                 .map(|i| Choice {
-                    label: i.to_string(),
+                    label: format!("{}%", i * 5),
                     say: format!("say {i}"),
                 })
                 .collect(),
@@ -458,31 +803,140 @@ mod tests {
         }
     }
 
-    #[test]
-    fn works_with_the_keys_alone() {
-        let rows = vec![
-            setting(Kind::Pick, 3, Some(1)),
-            setting(Kind::Switch, 2, Some(1)),
-        ];
-        let mut open = Open::new(Menu {
+    fn icon(picture: Picture, press: Option<&str>, rows: Vec<Setting>) -> Icon {
+        Icon {
+            picture,
+            about: "About".into(),
+            press: press.map(str::to_string),
+            title: String::new(),
+            rows,
+        }
+    }
+
+    fn open() -> Open {
+        let tab = |name: &str, rows: Vec<Setting>| Tab {
+            name: name.into(),
+            title: name.into(),
             sections: vec![Section {
-                title: "All".into(),
+                title: String::new(),
                 rows,
             }],
-            ..Menu::default()
-        });
-        assert_eq!(open.taken(), None);
+            leads: None,
+        };
+        let menu = Menu {
+            icons: vec![
+                icon(Picture::Bell, Some("hush"), Vec::new()),
+                icon(
+                    Picture::Sound(50),
+                    None,
+                    vec![setting(Kind::Slide, 21, Some(10))],
+                ),
+                icon(
+                    Picture::Power,
+                    None,
+                    vec![setting(Kind::Deed, 1, None), setting(Kind::Deed, 1, None)],
+                ),
+            ],
+            tabs: vec![
+                tab("chats", vec![setting(Kind::Chat, 2, None)]),
+                tab(
+                    "look",
+                    vec![
+                        setting(Kind::Pick, 3, Some(1)),
+                        setting(Kind::Switch, 2, Some(1)),
+                    ],
+                ),
+                Tab {
+                    leads: Some("open settings".into()),
+                    ..tab("os", Vec::new())
+                },
+            ],
+        };
+        Open::new(menu, "look")
+    }
+
+    fn pick(say: &str) -> Does {
+        Does::Pick(say.into())
+    }
+
+    #[test]
+    fn works_with_the_keys_alone() {
+        let mut open = open();
+        // The part from last time, and the keys on its name.
+        assert_eq!((open.name(), open.at), ("look", At::Tabs));
+        assert_eq!(open.enter(), Does::Nothing);
         open.step(true);
         // Starts at how it is, and stops at the ends.
-        assert_eq!(open.taken().as_deref(), Some("say 1"));
+        assert_eq!(open.enter(), pick("say 1"));
         open.along(true);
         open.along(true);
-        assert_eq!(open.taken().as_deref(), Some("say 2"));
+        assert_eq!(open.enter(), pick("say 2"));
         open.step(true);
         open.step(true);
         // On, so Enter switches it off.
-        assert_eq!(open.taken().as_deref(), Some("say 0"));
+        assert_eq!(open.enter(), pick("say 0"));
         open.step(false);
-        assert_eq!(open.at, Some((0, 1)));
+        assert_eq!(open.at, At::Row(0, 1));
+        open.step(false);
+        open.along(false);
+        assert_eq!(open.name(), "chats");
+        open.along(false);
+        open.step(true);
+        assert_eq!(open.enter(), Does::Leave("say 0".into()));
+        open.step(false);
+        open.along(true);
+        open.along(true);
+        assert_eq!(open.enter(), Does::Leave("open settings".into()));
+    }
+
+    #[test]
+    fn the_pictures_work_with_the_keys_too() {
+        let mut open = open();
+        open.step(false);
+        assert_eq!(open.enter(), pick("hush"));
+        open.along(true);
+        open.along(true);
+        assert_eq!(open.enter(), Does::Nothing);
+        assert_eq!((open.down, open.at), (Some(2), At::Down(0, 0)));
+        open.step(true);
+        open.step(true);
+        assert_eq!(open.enter(), pick("say 0"));
+        // Esc puts it up again, and only then closes the menu.
+        assert!(open.up());
+        assert_eq!((open.down, open.at), (None, At::Icon(2)));
+        assert!(!open.up());
+        open.step(true);
+        assert_eq!(open.at, At::Tabs);
+    }
+
+    #[test]
+    fn a_picture_closes_what_it_opened() {
+        let mut open = open();
+        open.press(2);
+        open.press(1);
+        assert_eq!(open.down, Some(1));
+        open.press(1);
+        assert_eq!(open.down, None);
+    }
+
+    #[test]
+    fn the_wheel_moves_the_volume_in_whole_steps() {
+        let mut open = open();
+        assert!(!open.scroll_the_volume(0.4));
+        assert_eq!(open.slid(), None);
+        assert!(open.scroll_the_volume(0.7));
+        assert!(open.scroll_the_volume(1.0));
+        assert_eq!(open.slid().as_deref(), Some("say 12"));
+        assert!(open.scroll_the_volume(-50.0));
+        assert_eq!(open.slid().as_deref(), Some("say 0"));
+    }
+
+    #[test]
+    fn a_name_that_leads_elsewhere_is_no_part_to_open_at() {
+        let mut open = open();
+        open.to("os");
+        assert_eq!(open.name(), "look");
+        open.to("nothing like it");
+        assert_eq!(open.name(), "look");
     }
 }

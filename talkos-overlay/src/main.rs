@@ -9,6 +9,7 @@ mod fences;
 mod look;
 mod menu;
 mod mic;
+mod pictures;
 mod timers;
 mod toggle;
 mod words;
@@ -213,8 +214,18 @@ enum Message {
     Picked(Result<(Box<Reply>, Status, Menu), String>),
     /// One that leads out of the menu, to an answer.
     FromMenu(String),
+    /// One of the names in the menu was pressed.
+    Tab(usize),
+    /// One of the small pictures in its corner.
+    Icon(usize),
+    /// Put away what one of them dropped down.
+    Up,
+    /// The wheel over the volume, so many lines up.
+    Louder(f32),
+    /// The wheel stood still for a moment. The number says which moment.
+    LoudEnough(u32),
     /// The slider is held here.
-    Slide(usize, usize),
+    Slide(menu::Slid, usize),
     SlideDone,
     /// The next minute began.
     Older,
@@ -267,6 +278,10 @@ struct App {
     menu_closed: Option<Instant>,
     /// What can be set, while that is open.
     settings: Option<menu::Open>,
+    /// The part of it that was in sight last.
+    last_tab: String,
+    /// Counts what the wheel does over the volume.
+    scrolled_at: u32,
     /// What was picked there, until it is done.
     picking: String,
     /// The time has the keys, so Enter opens the settings.
@@ -425,9 +440,14 @@ fn typed_or_moved(event: Event, status: event::Status) -> Option<Message> {
             key,
             text,
             modifiers,
+            repeat,
             ..
         }) => {
             let own = status == event::Status::Ignored;
+            // Holding it down is not saying yes to what comes next.
+            if repeat && matches!(key, keyboard::Key::Named(key::Named::Enter)) {
+                return None;
+            }
             match (key, text) {
                 (keyboard::Key::Character(c), _) if modifiers.command() => match c.as_str() {
                     "0" => Some(Message::UsualLook),
@@ -791,9 +811,17 @@ impl App {
                     false => self.open_for_an_answer(),
                 };
                 let copy = reply.copy.take().map_or_else(Task::none, to_the_clipboard);
+                let menu = reply.menu.take();
                 self.reply = Some(reply);
                 self.news = self.away > NEAR;
                 let landed = self.take_what_landed();
+                // The menu was asked for, or a part of it.
+                if let Some(tab) = menu.filter(|_| self.settings.is_none()) {
+                    if !tab.is_empty() {
+                        self.last_tab = tab;
+                    }
+                    return Task::batch([open, landed, self.read_the_settings()]);
+                }
                 Task::batch([
                     operation::focus(INPUT),
                     copy,
@@ -955,7 +983,7 @@ impl App {
             Message::OnlySettings if self.settings.is_some() => Task::none(),
             Message::Settings | Message::OnlySettings => self.read_the_settings(),
             Message::SettingsAre(Ok(menu)) => {
-                self.settings = Some(menu::Open::new(menu));
+                self.settings = Some(menu::Open::new(menu, &self.last_tab));
                 // The arrows are for the menu now, and not for the line.
                 Task::batch([operation::focus(NOWHERE), self.show_the_menu()])
             }
@@ -998,6 +1026,10 @@ impl App {
                     self.reply = Some(*reply);
                     return Task::batch([hide, operation::focus(INPUT), self.show_newest()]);
                 }
+                // The settings of the computer opened, or the screen is locked.
+                if reply.step_aside {
+                    return self.hide_the_menu();
+                }
                 if let Some(open) = &mut self.settings {
                     open.menu = menu;
                     open.held = None;
@@ -1015,6 +1047,41 @@ impl App {
             Message::FromMenu(say) => {
                 Task::batch([self.hide_the_menu(), operation::focus(INPUT), self.say(say)])
             }
+            Message::Tab(tab) => {
+                let Some(open) = &mut self.settings else {
+                    return Task::none();
+                };
+                if let Some(say) = open.leads(tab).map(str::to_string) {
+                    return self.update(Message::FromMenu(say));
+                }
+                open.show(tab);
+                self.last_tab = open.name().to_string();
+                Task::none()
+            }
+            Message::Icon(icon) => {
+                let does = self.settings.as_mut().map(|open| open.press(icon));
+                self.does(does.unwrap_or(menu::Does::Nothing))
+            }
+            Message::Up => {
+                self.settings.as_mut().map(menu::Open::up);
+                Task::none()
+            }
+            Message::Louder(lines) => {
+                let Some(open) = self.settings.as_mut().filter(|_| !self.busy) else {
+                    return Task::none();
+                };
+                if !open.scroll_the_volume(lines) {
+                    return Task::none();
+                }
+                self.scrolled_at = self.scrolled_at.wrapping_add(1);
+                let now = self.scrolled_at;
+                in_background(move |send| {
+                    std::thread::sleep(Duration::from_millis(250));
+                    send(Message::LoudEnough(now));
+                })
+            }
+            Message::LoudEnough(at) if at != self.scrolled_at => Task::none(),
+            Message::LoudEnough(_) => self.update(Message::SlideDone),
             Message::Slide(row, to) => {
                 if let Some(open) = &mut self.settings {
                     open.held = Some((row, to));
@@ -1034,16 +1101,15 @@ impl App {
                     key::Named::ArrowUp => open.step(false),
                     key::Named::ArrowLeft => open.along(false),
                     key::Named::ArrowRight => open.along(true),
+                    key::Named::Escape if open.up() => {}
                     key::Named::Escape => return self.close_the_settings(),
                     key::Named::Enter | key::Named::Space => {
-                        return match (open.taken(), open.leads_out()) {
-                            (Some(say), true) => self.update(Message::FromMenu(say)),
-                            (Some(say), false) => self.pick(say),
-                            (None, _) => Task::none(),
-                        };
+                        let does = open.enter();
+                        return self.does(does);
                     }
                     _ => {}
                 }
+                self.last_tab = open.name().to_string();
                 Task::none()
             }
             // Tab goes to the time and back, and Enter there opens the menu.
@@ -1158,6 +1224,15 @@ impl App {
             operation::focus(INPUT),
             self.slim_again(),
         ])
+    }
+
+    /// What a press or a key in the menu came down to.
+    fn does(&mut self, does: menu::Does) -> Task<Message> {
+        match does {
+            menu::Does::Nothing => Task::none(),
+            menu::Does::Pick(say) => self.pick(say),
+            menu::Does::Leave(say) => self.update(Message::FromMenu(say)),
+        }
     }
 
     /// Change one thing, and read again how everything is set.
@@ -1666,7 +1741,7 @@ impl App {
         if self.menu_window == Some(id) {
             let date = said_at::now().format("%A, %B %-d").to_string();
             return match &self.settings {
-                Some(open) => open.view(self.status.private, date),
+                Some(open) => open.view(date),
                 None => space().into(),
             };
         }

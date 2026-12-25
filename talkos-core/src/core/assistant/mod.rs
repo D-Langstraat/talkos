@@ -87,6 +87,7 @@ mod sends;
 mod sense;
 mod set_now;
 mod settings;
+mod setup_screen;
 pub mod setups;
 mod shortcuts;
 mod slips;

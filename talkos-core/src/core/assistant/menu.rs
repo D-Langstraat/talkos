@@ -17,11 +17,57 @@ use crate::core::theme::{self, Theme};
 /// What the menu shows, read at the moment it opens.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Menu {
-    /// The computer itself: network, sound, notifications and power. In sight
-    /// as soon as the menu opens.
+    /// The computer itself: network, notifications, sound and power, as small
+    /// pictures in the corner.
     #[serde(default)]
-    pub computer: Vec<Row>,
+    pub icons: Vec<Icon>,
+    /// One of them is in sight at a time.
+    #[serde(default)]
+    pub tabs: Vec<Tab>,
+}
+
+/// A picture that shows how something is, and drops down what can be done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Icon {
+    pub picture: Picture,
+    /// For the mouse that rests on it.
+    pub about: String,
+    /// A press does this at once, and nothing drops down.
+    #[serde(default)]
+    pub press: Option<String>,
+    /// Above what drops down: how it is, in a few words.
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub rows: Vec<Row>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Picture {
+    Cable,
+    Wireless,
+    Mobile,
+    /// Nothing is connected, or it leads nowhere.
+    Offline,
+    Bell,
+    BellOff,
+    /// How loud, in percent.
+    Sound(u8),
+    SoundOff,
+    Power,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tab {
+    /// Stays the same in every language.
+    pub name: String,
+    pub title: String,
+    #[serde(default)]
     pub sections: Vec<Section>,
+    /// There is nothing under it: a press goes somewhere else.
+    #[serde(default)]
+    pub leads: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +99,12 @@ pub enum Kind {
     Slide,
     /// Leads to a question or a list of its own.
     Link,
+    /// One thing to do, and the whole line is its button.
+    Deed,
+    /// A few things to do beside each other, each with an answer of its own.
+    Deeds,
+    /// A chat from before: to open, and to delete.
+    Chat,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +112,89 @@ pub struct Choice {
     pub label: String,
     /// The same thing in words.
     pub say: String,
+}
+
+/// How many chats from before the menu has. The rest is one press further.
+const CHATS: usize = 12;
+
+/// Asking for the menu itself, or for one part of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Wanted {
+    /// One that was named.
+    tab: Option<&'static str>,
+    /// What else was said, which may be the name of a setting.
+    about: Vec<String>,
+}
+
+const TABS: &[(&str, &[&str])] = &[
+    ("chats", &["chats", "chat"]),
+    ("paco", &["paco", "paco's"]),
+    ("look", &["look", "looks"]),
+    ("terminal", &["terminal"]),
+    ("permission", &["permission", "permissions"]),
+    ("privacy", &["privacy"]),
+];
+
+pub(super) fn understand(text: &str) -> Option<Wanted> {
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '.')
+        .map(|w| w.trim_matches('.'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    // Around the thing itself, and nobody means more by them.
+    const AROUND: &[&str] = &[
+        "open", "show", "me", "the", "a", "go", "to", "bring", "up", "take", "please", "can",
+        "could", "you", "i", "want", "see", "where", "is", "are", "for", "of", "in", "find",
+        "which", "do", "has", "change", "set", "your", "talkos", "looking", "i'm", "im", "switch",
+        "with", "settings", "setting", "menu", "tab", "tabs", "my", "let", "part",
+    ];
+    let named = TABS
+        .iter()
+        .find(|(_, words)| has(words))
+        .map(|(name, _)| *name);
+    let about: Vec<String> = words
+        .iter()
+        .filter(|w| !AROUND.contains(w) && !TABS.iter().any(|(_, tab)| tab.contains(w)))
+        .map(|w| w.to_string())
+        .collect();
+    let settings = has(&["settings", "setting"]);
+    let menu = has(&["menu"]);
+    // "Your" settings are not the ones of the computer or of an app.
+    let ours = has(&["your", "talkos", "paco", "paco's"]);
+    let mine = match () {
+        // What is set is an answer, and not a menu to look it up in.
+        () if words.len() > 12 || has(&["what", "what's", "how", "why"]) => false,
+        () if has(&["tab"]) && (named.is_some() || ours) => about.is_empty() || ours,
+        () if (settings || menu) && ours => true,
+        () if settings && about.is_empty() => {
+            matches!(named, Some("terminal" | "permission" | "chats")) && words.len() <= 5
+        }
+        () => menu && about.is_empty() && named.is_none(),
+    };
+    mine.then_some(Wanted { tab: named, about })
+}
+
+/// The tab that has a setting by that name.
+fn has_it(menu: &Menu, about: &[String]) -> Option<String> {
+    let stem = |word: &str| word.trim_end_matches('s').to_lowercase();
+    let fits = |label: &str| {
+        let label: Vec<String> = label.split(' ').map(stem).collect();
+        about.iter().filter(|w| label.contains(&stem(w))).count()
+    };
+    let of = |tab: &Tab| {
+        let titles = tab.sections.iter().map(|section| section.title.as_str());
+        let rows = tab.sections.iter().flat_map(|section| &section.rows);
+        let rows = rows.filter(|row| row.kind != Kind::Chat);
+        titles
+            .chain(rows.map(|row| row.label.as_str()))
+            .map(fits)
+            .max()
+            .unwrap_or(0)
+    };
+    let best = menu.tabs.iter().max_by_key(|tab| of(tab))?;
+    (of(best) > 0).then(|| best.name.clone())
 }
 
 /// How many commands the slider can keep. Any other number by asking.
@@ -169,6 +304,21 @@ fn network_in_words(listed: &str) -> String {
     }
 }
 
+fn network_picture(listed: &str) -> Picture {
+    let (devices, reaches) = listed.split_once("==").unwrap_or((listed, ""));
+    let on = |kind: &str| {
+        let begins = format!("{kind}:connected");
+        devices.lines().any(|line| line.starts_with(&begins))
+    };
+    match () {
+        () if ["none", "limited", "portal"].contains(&reaches.trim()) => Picture::Offline,
+        () if on("ethernet") => Picture::Cable,
+        () if on("wifi") => Picture::Wireless,
+        () if on("gsm") => Picture::Mobile,
+        () => Picture::Offline,
+    }
+}
+
 /// "83" and "Discharging", from the battery that a computer may not have.
 fn battery_in_words(listed: &str) -> Option<String> {
     let percent = listed.lines().next()?.trim().parse::<u8>().ok()?;
@@ -261,6 +411,19 @@ impl Window {
     }
 }
 
+fn deed(label: &str, say: &str) -> Row {
+    row(label, Kind::Deed, &[(label, say)], None)
+}
+
+fn tab(name: &str, title: &str, sections: Vec<Section>) -> Tab {
+    Tab {
+        name: name.to_string(),
+        title: title.to_string(),
+        sections,
+        leads: None,
+    }
+}
+
 fn section(title: &str, rows: Vec<Row>) -> Section {
     Section {
         title: title.to_string(),
@@ -270,76 +433,138 @@ fn section(title: &str, rows: Vec<Row>) -> Section {
 
 impl Assistant {
     /// What people look for in the corner of a screen.
-    fn the_computer(&self) -> Vec<Row> {
+    fn the_computer(&self) -> Vec<Icon> {
+        let mut icons = vec![self.the_network()];
+        let banners = self.look_up("gsettings get org.gnome.desktop.notifications show-banners");
+        let quiet = banners.stdout.trim() == "false";
+        let (picture, about, say) = match quiet {
+            true => (
+                Picture::BellOff,
+                t!("menu.notifications_are_off"),
+                "turn off do not disturb",
+            ),
+            false => (
+                Picture::Bell,
+                t!("menu.notifications_are_on"),
+                "turn on do not disturb",
+            ),
+        };
+        icons.push(Icon {
+            picture,
+            about: about.to_string(),
+            press: Some(say.to_string()),
+            title: String::new(),
+            rows: Vec::new(),
+        });
+        icons.extend(self.the_sound());
+        let battery = self.look_up(
+            "cat /sys/class/power_supply/BAT*/capacity /sys/class/power_supply/BAT*/status 2>/dev/null",
+        );
+        let battery = battery_in_words(&battery.stdout);
+        icons.push(Icon {
+            picture: Picture::Power,
+            about: battery.clone().unwrap_or(t!("menu.power").to_string()),
+            press: None,
+            title: battery.unwrap_or_default(),
+            rows: vec![
+                deed(t!("menu.lock"), "lock the screen"),
+                deed(t!("menu.sleep"), "sleep"),
+                deed(t!("menu.log_out"), "log out"),
+                deed(t!("menu.restart"), "restart the computer"),
+                deed(t!("menu.restart_to_the_bios"), "restart to the bios"),
+                deed(t!("menu.shut_down"), "shut down the computer"),
+            ],
+        });
+        icons
+    }
+
+    fn the_network(&self) -> Icon {
         let read = self.look_up(
             "nmcli -t -f TYPE,STATE,CONNECTION device 2>/dev/null; echo ==; \
              nmcli -t -f CONNECTIVITY general 2>/dev/null",
         );
-        let network = network_in_words(&read.stdout);
+        let words = network_in_words(&read.stdout);
         let wireless = read.stdout.lines().any(|line| line.starts_with("wifi:"));
-        let page = if wireless {
-            "open wifi settings"
-        } else {
-            "open network settings"
+        let page = match wireless {
+            true => deed(t!("menu.wifi_settings"), "open wifi settings"),
+            false => deed(t!("menu.network_settings"), "open network settings"),
         };
+        Icon {
+            picture: network_picture(&read.stdout),
+            about: t!("menu.network_is", how = words),
+            press: None,
+            title: words,
+            rows: vec![page],
+        }
+    }
+
+    /// `None` when nothing here can make a sound.
+    fn the_sound(&self) -> Option<Icon> {
         let read = self.look_up("wpctl get-volume @DEFAULT_AUDIO_SINK@");
         let volume = read
             .stdout
             .split_whitespace()
             .find_map(|word| word.parse::<f64>().ok())
-            .filter(|_| read.success());
+            .filter(|_| read.success())?;
         let muted = read.stdout.contains("MUTED");
-        let banners = self.look_up("gsettings get org.gnome.desktop.notifications show-banners");
-        let battery = self.look_up(
-            "cat /sys/class/power_supply/BAT*/capacity /sys/class/power_supply/BAT*/status 2>/dev/null",
-        );
-        let power = battery_in_words(&battery.stdout);
-        let mut rows = vec![row(
-            t!("menu.network"),
-            Kind::Link,
-            &[(network.as_str(), page)],
-            None,
-        )];
-        if let Some(volume) = volume {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let percent = (volume * 100.0).round().clamp(0.0, 100.0) as u8;
-            let label = match muted {
-                true => t!("menu.sound_is_off"),
-                false => t!("menu.sound"),
-            };
-            let mut sound = percents(label, Some(percent), |percent| {
-                format!("set the volume to {percent}%")
-            });
-            sound.beside = Some(match muted {
-                true => Choice {
-                    label: t!("menu.unmute").to_string(),
-                    say: "unmute".to_string(),
-                },
-                false => Choice {
-                    label: t!("menu.mute").to_string(),
-                    say: "mute".to_string(),
-                },
-            });
-            rows.push(sound);
-        }
-        rows.push(switch(
-            t!("menu.notifications"),
-            "turn on do not disturb",
-            "turn off do not disturb",
-            banners.stdout.trim() != "false",
-        ));
-        rows.push(pick(
-            power.as_deref().unwrap_or(t!("menu.power")),
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let percent = (volume * 100.0).round().clamp(0.0, 100.0) as u8;
+        let mut slide = percents("", Some(percent), |percent| {
+            format!("set the volume to {percent}%")
+        });
+        let (label, say) = match muted {
+            true => (t!("menu.unmute"), "unmute"),
+            false => (t!("menu.mute"), "mute"),
+        };
+        slide.beside = Some(Choice {
+            label: label.to_string(),
+            say: say.to_string(),
+        });
+        Some(Icon {
+            picture: match muted {
+                true => Picture::SoundOff,
+                false => Picture::Sound(percent),
+            },
+            about: match muted {
+                true => t!("menu.sound_is_off").to_string(),
+                false => t!("menu.sound_is", percent = percent),
+            },
+            press: None,
+            title: t!("menu.sound").to_string(),
+            rows: vec![slide],
+        })
+    }
+
+    /// New ones, and the ones from before.
+    fn chats_to_open(&self) -> Vec<Section> {
+        let private = match self.is_private() {
+            true => (t!("menu.end_private_chat"), "end the private chat"),
+            false => (t!("menu.private_chat"), "private chat"),
+        };
+        let start = row(
+            "",
+            Kind::Deeds,
             &[
-                (t!("menu.lock"), "lock the screen"),
-                (t!("menu.sleep"), "sleep"),
-                (t!("menu.log_out"), "log out"),
-                (t!("menu.restart"), "restart the computer"),
-                (t!("menu.shut_down"), "shut down the computer"),
+                (t!("menu.new_chat"), "new chat"),
+                private,
+                (t!("menu.all_chats"), "show my chats"),
             ],
             None,
-        ));
-        rows
+        );
+        let before: Vec<Row> = self
+            .chat_lines(CHATS)
+            .into_iter()
+            .map(|chat| {
+                let (when, open) = match chat.open {
+                    true => (t!("menu.this_one"), "show our chat".to_string()),
+                    false => (chat.when.as_str(), format!("open chat {}", chat.id)),
+                };
+                let delete = format!("delete chat {}", chat.id);
+                let choices = [(when, open.as_str()), (t!("menu.delete"), &delete)];
+                row(&chat.title, Kind::Chat, &choices, None)
+            })
+            .collect();
+        vec![section("", vec![start]), section("", before)]
     }
 
     pub fn menu(&self) -> Menu {
@@ -350,7 +575,7 @@ impl Assistant {
             Some(See::ThisTime) => Some(1),
             Some(See::Never) => Some(2),
         };
-        let terminal = vec![
+        let mut terminal = vec![
             pick(
                 t!("menu.paco_can_see_it"),
                 &[
@@ -378,7 +603,7 @@ impl Assistant {
                 }),
             ),
         ];
-        let mut free = vec![
+        let free = vec![
             switch(
                 t!("menu.change_files_and_settings"),
                 "ask before you change things",
@@ -400,7 +625,7 @@ impl Assistant {
         ];
         // Where he thinks and where he speaks are two things that look alike,
         // so they stand together and say it in the same words.
-        let paco = vec![
+        let mut paco = vec![
             pick(
                 t!("menu.he_thinks"),
                 &[
@@ -486,9 +711,9 @@ impl Assistant {
             .position(|(s, _, _)| (s - look.size).abs() < 0.01);
         let looks = vec![
             pick(t!("menu.colors"), &looks, at),
-            pick(t!("menu.size"), &sizes, size),
+            pick(t!("menu.text_size"), &sizes, size),
         ];
-        let mut talk = vec![
+        let talk = vec![
             pick(
                 t!("menu.newest"),
                 &[
@@ -503,21 +728,21 @@ impl Assistant {
                 "show the mic button",
                 set.window.mic_button,
             ),
-            pick(
-                t!("menu.show_the_commands_behind_it"),
-                &[
-                    (t!("menu.when_i_ask"), "show the commands when i ask"),
-                    (t!("menu.always"), "always show the commands"),
-                    (t!("menu.never"), "never show the commands"),
-                ],
-                Some(match set.commands.show {
-                    Showing::Asked => 0,
-                    Showing::Always => 1,
-                    Showing::Never => 2,
-                }),
-            ),
         ];
-        talk.push(pick(
+        terminal.push(pick(
+            t!("menu.show_the_commands_behind_it"),
+            &[
+                (t!("menu.when_i_ask"), "show the commands when i ask"),
+                (t!("menu.always"), "always show the commands"),
+                (t!("menu.never"), "never show the commands"),
+            ],
+            Some(match set.commands.show {
+                Showing::Asked => 0,
+                Showing::Always => 1,
+                Showing::Never => 2,
+            }),
+        ));
+        paco.push(pick(
             t!("menu.paco_brings_things_up"),
             &[
                 (t!("menu.when_i_ask"), "only bring things up when I ask"),
@@ -530,7 +755,7 @@ impl Assistant {
                 BringsUp::Everything => 2,
             }),
         ));
-        free.push(pick(
+        let mut by_itself = vec![pick(
             t!("menu.update_and_clean_up"),
             &[
                 (t!("menu.never"), "stop updating my computer by yourself"),
@@ -548,10 +773,10 @@ impl Assistant {
                 Housekeeping::AskFirst => 1,
                 Housekeeping::EveryDay => 2,
             }),
-        ));
+        )];
         let snapshots = self.snapshot_state();
         if snapshots.helper {
-            free.push(pick(
+            by_itself.push(pick(
                 t!("menu.snapshots"),
                 &[
                     (t!("menu.never"), "stop making snapshots before updates"),
@@ -564,18 +789,44 @@ impl Assistant {
             ));
         }
         let kept = self.look_up("gsettings list-recursively org.talkos.desktop 2>/dev/null");
+        let look = vec![
+            section("", looks),
+            Window::read(&kept.stdout).section(),
+            section(t!("menu.the_conversation"), talk),
+        ];
+        let permission = vec![
+            section(t!("menu.without_asking_first"), free),
+            section(t!("menu.by_itself"), by_itself),
+        ];
         Menu {
-            computer: self.the_computer(),
-            sections: vec![
-                section(t!("menu.your_terminal"), terminal),
-                section(t!("menu.look"), looks),
-                section(t!("menu.without_asking_first"), free),
-                section(t!("menu.what_paco_knows"), known),
-                section(t!("menu.paco"), paco),
-                Window::read(&kept.stdout).section(),
-                section(t!("menu.the_conversation"), talk),
+            icons: self.the_computer(),
+            tabs: vec![
+                tab("chats", t!("menu.chats"), self.chats_to_open()),
+                tab("paco", t!("menu.paco"), vec![section("", paco)]),
+                tab("look", t!("menu.look"), look),
+                tab("terminal", t!("menu.terminal"), vec![section("", terminal)]),
+                tab("permission", t!("menu.permission"), permission),
+                tab("privacy", t!("menu.privacy"), vec![section("", known)]),
+                Tab {
+                    leads: Some("open settings".to_string()),
+                    ..tab("os", t!("menu.os_settings"), Vec::new())
+                },
             ],
         }
+    }
+
+    /// The window opens it, there. Anyone else gets to know where it is.
+    pub(super) fn show_the_menu(&self, wanted: &Wanted) -> Reply {
+        let menu = self.menu();
+        let found = has_it(&menu, &wanted.about);
+        let name = found.or(wanted.tab.map(str::to_string)).unwrap_or_default();
+        let title = menu.tabs.iter().find(|tab| tab.name == name);
+        let mut reply = Reply::say(match title {
+            Some(tab) => t!("menu.its_under", tab = tab.title),
+            None => t!("menu.its_behind_the_time").to_string(),
+        });
+        reply.menu = Some(name);
+        reply
     }
 
     /// Picked in the menu. It is no part of the chat, and does the same as
@@ -630,10 +881,60 @@ mod tests {
             ("", "Not connected"),
         ] {
             assert_eq!(network_in_words(listed), says, "{listed}");
+            let offline = says.contains("ot connected") || says.contains("no internet");
+            let picture = network_picture(listed);
+            assert_eq!(picture == Picture::Offline, offline, "{listed} {picture:?}");
         }
         assert_eq!(battery_in_words(""), None);
         let says = battery_in_words("83\nDischarging\n").unwrap();
         assert!(says.contains("83%") && !says.contains("charging"), "{says}");
+    }
+
+    fn right_of(all: &str) -> (usize, Vec<String>) {
+        let mut wrong = Vec::new();
+        let tabs = |name: &str, title: &str, label: &str| {
+            tab(
+                name,
+                title,
+                vec![section("", vec![row(label, Kind::Link, &[], None)])],
+            )
+        };
+        let menu = Menu {
+            icons: Vec::new(),
+            tabs: vec![
+                tabs("paco", "Paco", "Volume of his voice"),
+                tabs("paco", "Paco", "Mic button"),
+                tabs("look", "Look", "Colors"),
+                tabs("look", "Look", "Text size"),
+                tabs("terminal", "Terminal", "Typos in commands"),
+                tabs("permission", "Permission", "Snapshots of the system"),
+            ],
+        };
+        for line in all.lines() {
+            let (text, wanted) = line.split_once('\t').unwrap();
+            let got = understand(text).map_or("-".to_string(), |wish| {
+                let tab = has_it(&menu, &wish.about).or(wish.tab.map(str::to_string));
+                tab.unwrap_or("any".to_string())
+            });
+            if got != wanted {
+                wrong.push(format!("{text}: {got}, not {wanted}"));
+            }
+        }
+        (all.lines().count(), wrong)
+    }
+
+    #[test]
+    fn it_is_asked_for_in_many_ways() {
+        let (_, wrong) = right_of(include_str!("../../../tests/people/menu.tsv"));
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Written before the code had seen them, and never looked at one by one.
+    #[test]
+    fn ways_to_say_it_that_nobody_looked_at() {
+        let (many, wrong) = right_of(include_str!("../../../tests/people/menu_unseen.tsv"));
+        println!("{} of {many} right", many - wrong.len());
+        assert!(wrong.len() * 4 <= many, "only {} right", many - wrong.len());
     }
 
     #[test]

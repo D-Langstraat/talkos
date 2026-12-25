@@ -403,6 +403,12 @@ impl Assistant {
         }
     }
 
+    /// The newest few, for the menu.
+    pub(super) fn chat_lines(&self, most: usize) -> Vec<ChatLine> {
+        let all = self.all_chats();
+        all.iter().take(most).map(|chat| self.line(chat)).collect()
+    }
+
     fn list_chats(&self) -> Reply {
         let all = self.all_chats();
         let mut reply = Reply::say(match all.len() {
