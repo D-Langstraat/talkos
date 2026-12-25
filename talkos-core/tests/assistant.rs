@@ -5194,6 +5194,19 @@ fn in_their_terminal(s: &mut Setup, command: &str, code: i32, says: &str) {
     s.assistant.saw(record);
 }
 
+/// A hello has no numbers beside its choices, so a number is no yes to it.
+#[test]
+fn a_question_in_the_hello_gets_seen_and_no_number_answers_it() {
+    let mut s = setup(&[]);
+    s.say("hi");
+    s.restart();
+    let (hello, to_be_seen) = s.assistant.hello();
+    assert!(hello.contains("Can I see your terminal?"), "{hello}");
+    assert!(to_be_seen);
+    let reply = s.say("1");
+    assert!(!reply.text.contains("From now on I see"), "{reply:?}");
+}
+
 #[test]
 fn what_ran_comes_from_the_list_and_never_from_a_model() {
     let mut s = setup(&["ls -la is a command that lists files."; 9]);

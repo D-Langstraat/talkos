@@ -2802,9 +2802,16 @@ impl App {
     /// What the running command has printed.
     fn output(&self) -> Element<'_, Message> {
         let job = self.now.job.as_ref();
-        // The box and the line under it say that a password is needed.
-        let asks = |line: &str| line.starts_with("[sudo") || line.starts_with("Sorry, try again");
-        let output = job.map(|job| job.output.lines().filter(|line| !asks(line)));
+        // The box and the line under it say that a password is needed, and the
+        // bar how far it is.
+        let said_already = |line: &str| {
+            let share = line.trim().strip_suffix('%');
+            share.is_some_and(|share| share.parse::<f32>().is_ok())
+                || line.starts_with("[sudo")
+                || line.starts_with("Sorry, try again")
+                || line.starts_with("sudo: Authentication failed")
+        };
+        let output = job.map(|job| job.output.lines().filter(|line| !said_already(line)));
         let output = output.map(|lines| lines.collect::<Vec<_>>().join("\n"));
         let Some(output) = output.filter(|output| !output.trim().is_empty()) else {
             return space().into();

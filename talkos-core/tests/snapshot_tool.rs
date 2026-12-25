@@ -24,6 +24,7 @@ case $1 in
     ;;
 --create)
     [ -e "$ROOT/../broken" ] && { echo "E: the disk is broken"; exit 1; }
+    printf '  1.20%% complete (00:01:00 remaining)\r 55.0%% complete (00:00:02 remaining)\r'
     n=$(($(cat "$ROOT/../clock" 2>/dev/null || echo 10) + 1))
     echo $n > "$ROOT/../clock"
     one=$all/$(date +%Y-%m-%d)_00-00-$n
@@ -117,6 +118,12 @@ fn said(output: &Output) -> String {
 fn one_is_made_and_the_oldest_of_its_own_go() {
     let p = Pretend::new();
     let made = p.run(&["make", "asked"]);
+    // For whoever watches: how far it is.
+    let shown = String::from_utf8_lossy(&made.stderr).into_owned();
+    assert!(
+        shown.contains("\r1%") && shown.contains("\r55%"),
+        "{shown:?}"
+    );
     assert!(made.status.success(), "{}", said(&made));
     assert!(p.read("set/timeshift.json").contains("1234-abcd"));
     // A new one is good enough for a while.

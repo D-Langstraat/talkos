@@ -755,8 +755,7 @@ impl Assistant {
     pub fn hello(&self) -> (String, bool) {
         self.only_small_talk.set(false);
         let text = self.greeting();
-        let asks = self.asked_for_the_terminal.get() == Some(true);
-        (text, !self.only_small_talk.get() && !asks)
+        (text, !self.only_small_talk.get())
     }
 
     /// When nobody will see a hello. What there is to say waits for one that
@@ -1690,7 +1689,8 @@ impl Assistant {
             return self.timers(session, wish);
         }
         // The greeting asked, and this is the first thing said after it.
-        if asked_in_the_greeting {
+        // A hello has no numbers beside what can be picked.
+        if asked_in_the_greeting && text.trim().parse::<u32>().is_err() {
             if let Some(see) = commands::answer(text) {
                 return self.see_the_terminal(see);
             }

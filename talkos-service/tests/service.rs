@@ -349,10 +349,11 @@ fn a_hello_that_nobody_sees_is_not_used_up() {
     let service = Service::start("http://127.0.0.1:9");
     let mut passing = Client::open_in_passing(&service.socket(), None).unwrap();
     passing.say("call me Ada", &mut |_| {}).unwrap();
-    // It asks this once after each start.
+    // It asks this once after each start, and a slim line opens to show it: a
+    // yes has to be to something that was seen.
     let (_, welcome) = Client::connect(&service.socket(), None).unwrap();
     assert!(welcome.greeting.contains("terminal"), "{welcome:?}");
-    assert!(!welcome.news);
+    assert!(welcome.news);
 }
 
 /// What someone still typed into a private chat must not end up in the usual

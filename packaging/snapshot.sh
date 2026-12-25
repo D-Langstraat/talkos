@@ -107,6 +107,19 @@ room() {
         fail "There isn't enough room: it needs $((need / 1024 / 1024 + 1)) GB, and $((free / 1024 / 1024)) GB are free." 4
 }
 
+# Passes on what Timeshift says, and shows how far it is while that takes.
+how_far() {
+    local line now last=
+    stdbuf -oL tr '\r' '\n' | while IFS= read -r line; do
+        printf '%s\n' "$line"
+        [[ $line =~ ([0-9]+)(\.[0-9]+)?%\ complete ]] || continue
+        now=${BASH_REMATCH[1]}
+        [ "$now" = "$last" ] || printf '\r%s%%' "$now" >&2
+        last=$now
+    done
+    [ -z "$last" ] || printf '\r    \r' >&2
+}
+
 make() {
     local why=${1:-asked} hours=${2:-} words last age
     case $why in
@@ -130,7 +143,7 @@ make() {
     fi
     room
     local said
-    said=$(timeshift --create --scripted --comments "TalkOS: $words" 2>&1 | tr '\r' '\n' | tail -n 15)
+    said=$(timeshift --create --scripted --comments "TalkOS: $words" 2>&1 | how_far | tail -n 15)
     last=$(own | tail -1 | cut -d' ' -f1)
     if [ -z "$last" ] || [ "$last" = "${before:-}" ]; then
         fail "$said"
