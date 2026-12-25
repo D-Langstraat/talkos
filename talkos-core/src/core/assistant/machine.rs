@@ -251,8 +251,11 @@ fn places_for(question: &str) -> Vec<&'static Place> {
             1.0 / shared as f32
         }
     };
+    // "On" stands in any sentence. It adds to a place, and never finds one.
+    const SMALL: &[&str] = &["on", "up"];
     let mut found: Vec<(f32, &Place)> = PLACES
         .iter()
+        .filter(|place| words.iter().any(|w| has(place, w) && !SMALL.contains(w)))
         .map(|place| {
             let score = words
                 .iter()
@@ -372,5 +375,6 @@ mod tests {
             );
         }
         assert!(places_for("why is the sky blue").is_empty());
+        assert!(places_for("what is the purpose of a file on a digital desktop").is_empty());
     }
 }

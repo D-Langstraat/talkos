@@ -281,6 +281,7 @@ impl Assistant {
             .map_or(0, |index| index.count_in(path));
         Reply::say(match count {
             0 => t!("read_in.nothing_to_read", folder = shown),
+            1 => t!("engine.i_can_look_inside_one_file", shown = shown),
             count => t!(
                 "engine.i_can_look_inside_now_thats",
                 shown = shown,

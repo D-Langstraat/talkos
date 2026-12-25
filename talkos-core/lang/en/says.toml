@@ -677,6 +677,7 @@ more_than_one_thing_is_called = "More than one thing is called {said}. Which one
 thats_your_whole_home_folder_pick = "That's your whole home folder. Pick one inside it, like Documents."
 reading = "Reading {shown}"
 i_can_look_inside_now_thats = "I can look inside {shown} now. That's {count} files, and they stay on this computer."
+i_can_look_inside_one_file = "I can look inside {shown} now. That's one file, and it stays on this computer."
 i_couldnt_read_it = "I couldn't read it: {e}."
 i_wasnt_reading_any_of_your = "I wasn't reading any of your folders."
 i_wasnt_reading_that_folder = "I wasn't reading that folder."
