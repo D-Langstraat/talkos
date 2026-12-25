@@ -46,6 +46,7 @@ mod manner;
 pub mod matches;
 mod meant;
 pub mod menu;
+mod mic_button;
 mod mistyped;
 mod my_data;
 pub mod names;

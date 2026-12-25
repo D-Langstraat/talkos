@@ -497,6 +497,12 @@ impl Assistant {
                 ],
                 Some(usize::from(set.window.newest_at_bottom)),
             ),
+            switch(
+                t!("menu.mic_button"),
+                "hide the mic button",
+                "show the mic button",
+                set.window.mic_button,
+            ),
             pick(
                 t!("menu.show_the_commands_behind_it"),
                 &[

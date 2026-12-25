@@ -12,4 +12,4 @@ talkos-core = { path = "../talkos-core" }
 talkos-service = { path = "../talkos-service" }
 # Drawn by the processor alone, so it looks the same on a laptop without a
 # graphics card and in a virtual machine.
-iced = { version = "0.14", default-features = false, features = ["tiny-skia", "x11", "wayland", "thread-pool", "crisp", "advanced"] }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "x11", "wayland", "thread-pool", "crisp", "advanced", "canvas"] }

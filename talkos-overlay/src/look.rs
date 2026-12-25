@@ -103,6 +103,24 @@ pub fn inset() -> Color {
     color(|look| look.colors.panel)
 }
 
+/// What someone types in: a bit lighter than the page. White paper has no
+/// lighter, and there the edge does it.
+pub fn field() -> Color {
+    color(|look| {
+        let paper = look.colors.background;
+        let white = Rgb(255, 255, 255);
+        match paper.contrast(white) < 4.5 {
+            true => paper.mix(white, 0.8),
+            false => paper.mix(look.colors.text, 0.09),
+        }
+    })
+}
+
+/// Its edge, while the keys go somewhere else.
+pub fn field_edge() -> Color {
+    color(|look| look.colors.background.mix(look.colors.text, 0.28))
+}
+
 pub fn line() -> Color {
     color(|look| look.colors.line)
 }

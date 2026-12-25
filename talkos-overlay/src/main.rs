@@ -5,8 +5,10 @@
 //! quick key again, or Escape, puts it away. The conversation lives in the
 //! service, so closing the window loses nothing.
 
+mod fences;
 mod look;
 mod menu;
+mod mic;
 mod toggle;
 mod words;
 
@@ -66,7 +68,8 @@ const NEAR: f32 = 24.0;
 /// The pieces of one exchange, in the order they are read.
 const ASKED: u8 = 0;
 const ANSWER: u8 = 1;
-const DETAILS: u8 = 2;
+/// An answer with code in it goes on from there.
+const DETAILS: u8 = 200;
 /// Where the pointer was last seen.
 static POINTER: Mutex<Point> = Mutex::new(Point::ORIGIN);
 /// Older exchanges than this many stay in the chat, not in the window.
@@ -189,6 +192,8 @@ enum Message {
     OnlySettings,
     /// Files that were let go over TalkOS.
     Here(Vec<String>),
+    /// The mic beside the line.
+    Mic,
     SettingsAre(Result<Menu, String>),
     /// While the menu is open: something may have changed elsewhere.
     LookAgain,
@@ -867,6 +872,17 @@ impl App {
                 self.menu = None;
                 Task::none()
             }
+            // Nothing listens here yet, and it never looks as if.
+            Message::Mic if self.busy => Task::none(),
+            Message::Mic => {
+                self.make_room_for(String::new());
+                self.reply = Some(
+                    Reply::say(t!("window.talking_isnt_set_up"))
+                        .choice(t!("window.hide_the_button"), "hide the mic button"),
+                );
+                let open = self.open_for_an_answer();
+                Task::batch([operation::focus(INPUT), self.show_newest(), open])
+            }
             Message::Here(files) => {
                 self.landed = Some(files);
                 self.take_what_landed()
@@ -1318,7 +1334,7 @@ impl App {
         for exchange in &self.past {
             let place = self.place(exchange.number);
             all.push(((place, ASKED), &exchange.asked));
-            all.push(((place, ANSWER), &exchange.answer));
+            all.extend(in_parts(place, &exchange.answer));
             if let Some(details) = &exchange.details {
                 all.push(((place, DETAILS), details));
             }
@@ -1327,7 +1343,7 @@ impl App {
         all.push(((place, ASKED), &self.asked));
         match &self.reply {
             Some(reply) => {
-                all.push(((place, ANSWER), &reply.text));
+                all.extend(in_parts(place, &reply.text));
                 if let Some(details) = &reply.details {
                     all.push(((place, DETAILS), details));
                 }
@@ -1360,6 +1376,17 @@ impl App {
     /// For the clipboard: an answer as it is, and of what was shown with it
     /// only the commands, when it has any.
     fn text_of(&self, piece: Piece) -> Option<String> {
+        // Under his name is all he said, with the code.
+        if piece.1 == ANSWER {
+            return match piece.0 == self.place(self.number) {
+                true => self.reply.as_ref().map(|reply| reply.text.clone()),
+                false => {
+                    let mut past = self.past.iter();
+                    let said = past.find(|one| self.place(one.number) == piece.0);
+                    said.map(|one| one.answer.clone())
+                }
+            };
+        }
         let pieces = self.pieces();
         let (_, text) = pieces.iter().find(|(p, _)| *p == piece)?;
         Some(match piece.1 {
@@ -1609,6 +1636,8 @@ impl App {
             Some((question, _)) => question.hidden,
             None => self.after_a_secret || self.is_secret(&self.input),
         };
+        let height = self.height();
+        let slim = height < SLIM;
         let field = text_input(asks.unwrap_or(&usual), &self.input)
             .secure(secure)
             .font(look::font())
@@ -1617,9 +1646,9 @@ impl App {
             .on_paste(Message::PastedInto)
             .on_submit(Message::Send)
             .size(22)
-            .padding(Padding::from([10, 4]))
+            .padding(Padding::from([if slim { 2 } else { 10 }, 4]))
             .style(|_, _| text_input::Style {
-                background: Background::Color(look::paper()),
+                background: Background::Color(Color::TRANSPARENT),
                 border: border::width(0),
                 icon: look::faint(),
                 placeholder: look::faint(),
@@ -1642,21 +1671,39 @@ impl App {
                     ..button::Style::default()
                 })
         });
+        let mic = (!self.status.no_mic_button).then(|| mic::button(Message::Mic));
         let top = row![text("›").size(26).color(mark)]
             .push(folder)
             .push(field)
+            .push(mic)
             .spacing(12)
+            .height(if slim { Fill } else { Length::Fixed(46.0) })
             .align_y(iced::Center);
-
-        let height = self.height();
-        let line = container(top)
-            .height(if height < SLIM {
-                Fill
-            } else {
-                Length::Fixed(60.0)
-            })
-            .align_y(iced::Center);
-        let page = if height < SLIM {
+        // Pasted lines are in the same box, and it grows with them.
+        let inside = match slim {
+            true => column![top],
+            false => column![self.pasted(), top],
+        };
+        let here = self.focused && !self.on_the_time && self.settings.is_none();
+        let line = container(
+            container(inside)
+                .padding(Padding::from([0, 14]))
+                .width(Fill)
+                .height(if slim { Fill } else { Length::Shrink })
+                .max_height(if slim { 54.0 } else { f32::INFINITY })
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(look::field())),
+                    border: border::rounded(16).width(1).color(match here {
+                        true => mark,
+                        false => look::field_edge(),
+                    }),
+                    ..container::Style::default()
+                }),
+        )
+        .padding(Padding::from([if slim { 1 } else { 7 }, 0]))
+        .height(if slim { Fill } else { Length::Shrink })
+        .align_y(iced::Center);
+        let page = if slim {
             // What goes on stands at the end of the line.
             let going = self.doing.as_deref().unwrap_or(match self.busy {
                 true => "Working",
@@ -1670,9 +1717,9 @@ impl App {
                 false => column![strip, row![line, going].spacing(16).align_y(iced::Center)],
             }
         } else if self.status.newest_at_bottom {
-            column![strip, self.middle(), self.pasted(), line]
+            column![strip, self.middle(), line].spacing(4)
         } else {
-            column![strip, line, self.pasted(), self.middle()]
+            column![strip, line, self.middle()].spacing(4)
         }
         .padding(Padding::from([4, 20]));
         let page = container(page)
@@ -1946,7 +1993,7 @@ impl App {
             return body.into();
         };
 
-        let answer = self.piece(&reply.text, (place, ANSWER)).size(17.0);
+        let answer = self.answered(&reply.text, place, 17.0);
         let buttons = (!reply.choices.is_empty()).then(|| {
             column(reply.choices.iter().enumerate().map(|(i, choice)| {
                 let label = format!("{}  {}", i + 1, choice.label);
@@ -2192,6 +2239,29 @@ impl App {
         words(text, piece, &self.selection).color(look::ink())
     }
 
+    /// What Paco said. Code in it has its own box, to copy and to run.
+    fn answered<'a>(&'a self, answer: &'a str, place: i64, size: f32) -> Element<'a, Message> {
+        let mut all = column![].spacing(10).width(Fill);
+        let parts = fences::parts(answer);
+        for (piece, part) in (ANSWER..DETAILS).zip(&parts) {
+            let piece = (place, piece);
+            all = all.push(match part.code {
+                false => Element::from(self.piece(part.text, piece).size(size)),
+                true => {
+                    let words = self.piece(part.text, piece).size(14.0).font(look::code());
+                    let run = part.runs.then(|| {
+                        let what = Message::RunAgain(fences::commands(part.text));
+                        small_button(look::word(t!("window.run")), what)
+                    });
+                    let beside = row![].push(run).push(self.copy_button(piece)).spacing(6);
+                    let code = container(words.shrunk()).padding(12).style(inset);
+                    row![code, beside].spacing(10).align_y(iced::Center).into()
+                }
+            });
+        }
+        all.into()
+    }
+
     /// An exchange from before: readable, without its buttons.
     fn earlier<'a>(&'a self, exchange: &'a Exchange) -> Element<'a, Message> {
         let place = self.place(exchange.number);
@@ -2203,7 +2273,7 @@ impl App {
         }
         body = body
             .push(self.name(Some(place)))
-            .push(self.piece(&exchange.answer, (place, ANSWER)).size(16.0));
+            .push(self.answered(&exchange.answer, place, 16.0));
         if let Some(details) = &exchange.details {
             body = body.push(self.as_it_is(details, (place, DETAILS)));
         }
@@ -2408,6 +2478,14 @@ fn inset(_: &Theme) -> container::Style {
 }
 
 /// The commands in what an answer shows, without the sign in front of them.
+/// The pieces of an answer, in the order they are read.
+fn in_parts(place: i64, answer: &str) -> impl Iterator<Item = (Piece, &str)> {
+    let parts = fences::parts(answer).into_iter().map(|part| part.text);
+    (ANSWER..DETAILS)
+        .map(move |piece| (place, piece))
+        .zip(parts)
+}
+
 fn only_commands(details: &str) -> Option<String> {
     let lines: Vec<&str> = details
         .lines()
