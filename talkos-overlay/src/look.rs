@@ -8,7 +8,7 @@ use iced::{Color, Font};
 
 use talkos_core::core::lang;
 use talkos_core::core::settings::Settings;
-use talkos_core::core::theme::{Rgb, Theme};
+use talkos_core::core::theme::{Clock, Rgb, Theme};
 
 struct Now {
     look: Option<Theme>,
@@ -179,6 +179,18 @@ pub fn bubble_ink() -> Color {
 
 pub fn cloud() -> Color {
     color(|look| look.colors.cloud)
+}
+
+/// The time in the bar.
+pub fn clock() -> Color {
+    color(|look| match look.clock {
+        Clock::Color(own) => own,
+        Clock::Usual | Clock::Gone => look.colors.text,
+    })
+}
+
+pub fn is_clock_gone() -> bool {
+    with(|look| look.clock == Clock::Gone)
 }
 
 pub fn private() -> Color {

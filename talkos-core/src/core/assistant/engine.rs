@@ -30,6 +30,7 @@ use super::browser;
 use super::changed;
 use super::chats;
 use super::claims;
+use super::clock;
 use super::cloud_voice::{self, KeyFor, VoiceWish};
 use super::commands::{self, See};
 use super::copying;
@@ -103,6 +104,7 @@ use super::speaks;
 use super::speech::{self, Speaker};
 use super::stays;
 use super::subject::Subject;
+use super::suggest;
 use super::sure;
 use super::teach;
 use super::temper;
@@ -119,6 +121,8 @@ use super::wifi_password;
 use super::windows::{self, Move};
 use super::work::{looks_up_a_word, Job};
 use super::workspaces;
+use super::yes_or_no::{self, Answer};
+pub(super) use super::yes_or_no::{confirmation, Confirmation};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::canon::resolver::CanonResolver;
 use crate::core::capture::RuntimeLogCapture;
@@ -256,6 +260,8 @@ pub struct Session {
     pub(super) pending: Option<Pending>,
     /// What picking a number means.
     pub(super) choices: Vec<Choice>,
+    /// The question that is open, as it was put.
+    pub(super) question: String,
     /// A list to pick from is a question, and an "Undo" under an answer isn't.
     pub(super) asked_to_pick: bool,
     /// The rest of several asks, which waits for a question to be answered.
@@ -297,6 +303,8 @@ pub(super) enum Pending {
     SeeTerminal,
     /// Read inside this folder, and then answer what they were after.
     ReadIn(PathBuf, Option<String>),
+    /// Something I offered to do, as they would ask for it.
+    Offered(String),
     /// Keep this many commands, or none of those there are.
     Commands(Option<Keep>),
     /// The hidden box is open, for a key.
@@ -517,6 +525,11 @@ pub struct Assistant {
     pub(super) only_asks: bool,
     /// The same, while I asked "did you mean".
     pub(super) offered: Option<(String, String)>,
+    pub(super) suggested: suggest::Suggested,
+    /// When talk ended with a question of its own, by how much was said.
+    asked_in_talk: Option<usize>,
+    /// The desktop that was left for another one last.
+    pub(super) came_from: Option<u32>,
     /// What became of a command that was stopped.
     pub(super) cut_off: Option<String>,
     /// Whether a program can have a place of its own, once that was tried.
@@ -626,6 +639,9 @@ impl Assistant {
             took_it_for: None,
             only_asks: false,
             offered: None,
+            suggested: suggest::Suggested::default(),
+            asked_in_talk: None,
+            came_from: None,
             cut_off: None,
             scopes: None,
             patience: launch::PATIENCE,
@@ -1156,6 +1172,10 @@ impl Assistant {
             reply.took_ms = started.elapsed().as_millis() as u64;
         }
         session.choices = reply.choices.clone();
+        session.question = match reply.asks {
+            true => reply.text.clone(),
+            false => String::new(),
+        };
         session.asked_to_pick =
             !reply.choices.is_empty() && (reply.asks || reply.text.trim_end().ends_with('?'));
         self.note_own_changes();
@@ -1260,6 +1280,10 @@ impl Assistant {
         let mut reply = self.take_secret(session, secret, progress);
         reply.took_ms = started.elapsed().as_millis() as u64;
         session.choices = reply.choices.clone();
+        session.question = match reply.asks {
+            true => reply.text.clone(),
+            false => String::new(),
+        };
         self.speak(&mut reply);
         self.remember("assistant", &reply.text, false);
         reply
@@ -1503,7 +1527,14 @@ impl Assistant {
                 .then(|| pick(text, &session.choices))
                 .flatten();
             let text = picked.as_deref().unwrap_or(text);
-            match confirmation(text) {
+            // A no is read before anything else, wherever it stands in it.
+            let answer = match self.what_was_answered(session, &pending, text) {
+                Answer::Clear(answer) => Some(answer),
+                Answer::AskAgain => return ask_again(session, pending),
+                Answer::Off => return Reply::say(voice::left_alone()),
+                Answer::Else => None,
+            };
+            match answer {
                 None if matches!(pending, Pending::Setup(_)) => {
                     if let Pending::Setup(name) = pending {
                         return self.setup(session, &name, Wish::Is(setups::split_list(text)));
@@ -1527,7 +1558,7 @@ impl Assistant {
                         == "just this once" =>
                 {
                     if let Pending::Look(ask) = pending {
-                        return self.look(session, &ask, progress);
+                        return self.look_once(session, &ask, progress);
                     }
                 }
                 _ if matches!(pending, Pending::DeleteChats(_))
@@ -1616,23 +1647,27 @@ impl Assistant {
                 // be taken back.
                 _ if matches!(pending, Pending::Remove(..)) => {
                     let picked = pick(text, &session.choices);
-                    let said = picked.as_deref().unwrap_or(text).to_lowercase();
-                    let has = |any: &[&str]| any.iter().any(|w| said.contains(w));
-                    let short = said.split_whitespace().count() <= 8;
-                    if let Pending::Remove(removes, trashes) = pending {
-                        if short && has(&["for good", "forever", "permanent"]) {
+                    let said = picked.as_deref().unwrap_or(text);
+                    let which = yes_or_no::trash_or_gone(said, &session.question);
+                    let Pending::Remove(removes, trashes) = pending else {
+                        return Reply::say(voice::left_alone());
+                    };
+                    match which {
+                        yes_or_no::Which::Gone => {
                             let mut removes = removes;
                             removes.for_good = true;
                             return self.run_plan(session, &removes, progress);
                         }
-                        if short && has(&["trash", "bin"])
-                            || matches!(confirmation(text), Some(a) if a != Confirmation::No)
-                        {
-                            return self.run_plan(session, &trashes, progress);
+                        yes_or_no::Which::Trash => {
+                            return self.run_plan(session, &trashes, progress)
                         }
-                    }
-                    if confirmation(text) == Some(Confirmation::No) {
-                        return Reply::say(t!("engine.okay_nothing_is_deleted"));
+                        yes_or_no::Which::Neither => {
+                            return Reply::say(t!("engine.okay_nothing_is_deleted"))
+                        }
+                        yes_or_no::Which::Unclear => {
+                            return ask_again(session, Pending::Remove(removes, trashes))
+                        }
+                        yes_or_no::Which::Other => {}
                     }
                 }
                 Some(answer) => return self.settle(session, pending, answer, progress),
@@ -1671,9 +1706,31 @@ impl Assistant {
                     let only = session.choices.remove(0).say;
                     return self.answer(session, &only, progress);
                 }
+                // I did ask, in my own words, and a yes goes on from there.
+                Some(_) if self.asked_in_talk == Some(self.asked_so_far - 1) => {
+                    return self.chat(session, text, progress)
+                }
+                Some(_) if self.asked_last() => return Reply::say(t!("voice.what_will_it_be")),
                 Some(_) => return Reply::say(voice::yes_to_what()),
                 None => {}
             }
+        }
+        if let Some(any) = self.another_of_any(text) {
+            if let Some(reply) = self.play_any(session, any, progress) {
+                return reply;
+            }
+        }
+        if let Some(wish) = self.another_suggestion(text) {
+            return self.suggest(session, wish, progress);
+        }
+        if let Some(before) = self.the_desktop_before(text) {
+            return self.place(before);
+        }
+        if let Some(reply) = self.move_what_is_there(session, text, progress) {
+            return reply;
+        }
+        if let Some(reply) = self.roughly_meant(text) {
+            return reply;
         }
         if let Some(reply) = self.half_understood(session, text, progress) {
             return reply;
@@ -1797,6 +1854,17 @@ impl Assistant {
         }
         if let Some(shown) = mic_button::understand(text) {
             return self.show_mic_button(shown);
+        }
+        if let Some(wish) = clock::understand(text) {
+            return self.set_clock(wish);
+        }
+        if let Some(any) = suggest::any_of(text) {
+            if let Some(reply) = self.play_any(session, any, progress) {
+                return reply;
+            }
+        }
+        if let Some(wish) = suggest::understand(text) {
+            return self.suggest(session, wish, progress);
         }
         if let Some(wish) = dns::understand(text) {
             return self.dns(wish);
@@ -1990,6 +2058,9 @@ impl Assistant {
         }
         if let Some(wish) = copying::understand(bare.as_deref().unwrap_or(text)) {
             return self.copy(wish);
+        }
+        if let Some(share) = place::shares(bare.as_deref().unwrap_or(text)) {
+            return self.place(share);
         }
         if let Some(wish) = dress::understand(bare.as_deref().unwrap_or(text)) {
             return self.dress(wish);
@@ -2352,6 +2423,13 @@ impl Assistant {
             Intent::WorkOn(goal) => self.work_on(session, Job::new(&goal), progress),
             Intent::Recipe { summary, command } => {
                 let command = self.where_it_is(command);
+                // Packing nothing makes an empty file and no complaint.
+                if let Some(what) = recipes::packs(&command) {
+                    if !self.look_up(&format!("test -e {what}")).success() {
+                        let what = what.trim_matches('\'');
+                        return Reply::missed(t!("recipes.not_there", what = what));
+                    }
+                }
                 let mut plan = Plan::new(summary, vec![command]);
                 plan.undo = recipes::undo_for(&plan.commands[0]);
                 self.propose(session, plan, progress)
@@ -2479,6 +2557,7 @@ impl Assistant {
         }
         match pending {
             Pending::SeeTerminal => self.see_the_terminal(See::Always),
+            Pending::Offered(request) => self.answer(session, &request, progress),
             Pending::ReadIn(path, then) => self.read_in_after_yes(session, &path, then, progress),
             Pending::Commands(keep) => self.keep_commands(keep),
             Pending::Key(what_for) => match answer {
@@ -2486,9 +2565,11 @@ impl Assistant {
                 _ => self.ask_for_key(session, what_for),
             },
             Pending::Plan(plan) => {
+                // Said about the folder it was asked in, wherever it goes.
+                let may = may_go_unasked(&plan, &self.where_i_am(session));
                 let mut reply = self.run_plan(session, &plan, progress);
                 if reply.ok {
-                    reply.text.push_str(&self.dont_ask_again(&plan, answer));
+                    reply.text.push_str(&self.dont_ask_again(may, answer));
                 }
                 reply
             }
@@ -2594,12 +2675,13 @@ impl Assistant {
                 Reply::ask_back(t!("engine.which_one_say_it_in_other"))
             }
             Pending::Job(job) => {
-                let waiting = job.waiting().cloned();
+                let here = self.where_i_am(session);
+                let waiting = job.waiting().map(|plan| may_go_unasked(plan, &here));
                 let mut reply = self.work_on(session, *job, progress);
                 // Only for what came to something. A step that led nowhere is
                 // nothing to run unasked next time.
-                if let Some(plan) = waiting.filter(|_| reply.ok) {
-                    reply.text.push_str(&self.dont_ask_again(&plan, answer));
+                if let Some(may) = waiting.filter(|_| reply.ok) {
+                    reply.text.push_str(&self.dont_ask_again(may, answer));
                 }
                 reply
             }
@@ -2638,14 +2720,18 @@ impl Assistant {
         let Some(repaired) = wrong.repaired else {
             return nothing_ran;
         };
-        let mut plan = Plan::new(t!("engine.run_it_like_this"), vec![repaired.clone()]);
-        plan.typed = true;
-        if plan.assess().is_forbidden() {
+        // The way I put it isn't what they typed.
+        let plan = Plan::new(t!("engine.run_it_like_this"), vec![repaired.clone()]);
+        if plan.assess().is_forbidden()
+            || self.under_the_floor(session, &plan).is_some()
+            || self.reaches_the_copies(session, &plan)
+        {
             return nothing_ran;
         }
         let reply = ask_permission(
             t!("engine.did_you_mean_this", meaning = wrong.meaning),
             &plan,
+            &self.where_i_am(session),
         );
         session.pending = Some(Pending::Plan(plan));
         Reply {
@@ -2698,25 +2784,28 @@ impl Assistant {
         };
         let rating = safety::assess(command);
         let looks = rating.risk == Risk::ReadOnly && !rating.unsure && !rating.sudo;
-        let agreed = self.parts.always.covers(
-            std::slice::from_ref(command),
-            Author::User,
-            &self.where_i_am(session),
-        );
-        let runs = !rating.is_forbidden()
-            && match self.settings.commands.typos {
-                Typos::Ask => agreed,
-                Typos::Looks => {
-                    looks || agreed || self.settings.commands.approved.covers(&rating, false, true)
-                }
-                Typos::Always => agreed || !rating.is_destructive() && !rating.unsure,
-            };
-        if !runs {
+        // It is a guess at what was meant, so what goes for good is asked.
+        if rating.is_forbidden() || rating.is_destructive() {
             return None;
         }
         let mut plan = Plan::new(t!("engine.run_this_command"), vec![command.clone()]);
         plan.typed = true;
         plan.instead_of = Some(typed.to_string());
+        let safe = self.cover(session, &plan, &rating).is_safe();
+        let agreed = self.parts.always.covers(
+            std::slice::from_ref(command),
+            Author::User,
+            &self.where_i_am(session),
+        );
+        let approved = self.settings.commands.approved;
+        let runs = match self.settings.commands.typos {
+            Typos::Ask => agreed,
+            Typos::Looks => looks || agreed || approved.covers(&rating, false, safe),
+            Typos::Always => agreed || !rating.unsure && !rating.sudo && !rating.leaves,
+        };
+        if !runs {
+            return None;
+        }
         let (mut plan, _) = self.fit(session, plan).ok()?;
         if plan.raised || self.under_the_floor(session, &plan).is_some() {
             return None;
@@ -2898,7 +2987,7 @@ impl Assistant {
         if plan.undo.is_none() {
             text.push_str(cover.in_words());
         }
-        let mut reply = ask_permission(text, &plan);
+        let mut reply = ask_permission(text, &plan, &self.where_i_am(session));
         reply.careful = rating.is_destructive();
         let preview = plan.commands.join("\n");
         session.pending = Some(Pending::Plan(plan));
@@ -2962,11 +3051,11 @@ impl Assistant {
 
     /// "Yes, and don't ask again" is written down once it was worth a yes.
     /// Returns what to say about it.
-    fn dont_ask_again(&self, plan: &Plan, answer: Confirmation) -> String {
+    fn dont_ask_again(&self, may: Option<BTreeSet<Allowed>>, answer: Confirmation) -> String {
         if answer != Confirmation::Always {
             return String::new();
         }
-        let Some(allowed) = may_go_unasked(plan) else {
+        let Some(allowed) = may else {
             // Typed where it wasn't offered.
             return t!("always.a_yes_for_once").into();
         };
@@ -3260,7 +3349,7 @@ impl Assistant {
                 session.pending = Some(Pending::Plan(plan.clone()));
                 Reply {
                     ok: false,
-                    ..ask_permission(text, &plan)
+                    ..ask_permission(text, &plan, &self.where_i_am(session))
                 }
                 .choice(t!("engine.explain_more"), "explain that")
             }
@@ -6199,12 +6288,20 @@ impl Assistant {
                 });
             }
             Showing::Never => {
-                // What can't be undone is always shown in full.
-                let harmless = match &session.pending {
-                    Some(Pending::Plan(plan)) => !plan.assess().is_destructive(),
-                    Some(Pending::Job(job)) => !job.is_destructive(),
-                    _ => false,
+                // What can't be undone is always shown in full, and so is what
+                // nobody can put in words.
+                let plan = match &session.pending {
+                    Some(Pending::Plan(plan)) => Some(plan),
+                    Some(Pending::Job(job)) => job.waiting(),
+                    _ => None,
                 };
+                let rating = plan.map(Plan::assess);
+                let harmless = rating
+                    .as_ref()
+                    .is_some_and(|r| !r.is_destructive() && !r.unsure);
+                if let Some(rating) = rating.filter(|_| reply.asks && harmless) {
+                    reply.text.push_str(&in_plain_words(&rating));
+                }
                 reply.details = match reply.details {
                     Some(_) if reply.asks && harmless => None,
                     Some(details) => without_commands(&details),
@@ -6596,6 +6693,28 @@ impl Assistant {
         })
     }
 
+    /// The gist is clear and some of the words aren't: asked back, in words of
+    /// mine that do it.
+    fn roughly_meant(&mut self, text: &str) -> Option<Reply> {
+        if self.sensing || self.by_menu || self.following || self.stood_for.is_some() {
+            return None;
+        }
+        let request = place::roughly(text).or_else(|| suggest::roughly(text))?;
+        let settled = self.learned.wants(text).is_some()
+            || self.learned.is_known_wrong(text, request)
+            || self.corrects(text)
+            || self.knows(text)
+            || told::read(text, None).is_some();
+        if settled {
+            return None;
+        }
+        self.offered = Some((text.to_string(), request.to_string()));
+        Some(
+            Reply::ask_back(t!("engine.did_you_mean_2", request = request))
+                .choice(t!("engine.yes_do_that"), request),
+        )
+    }
+
     /// What was typed with slips in it is done as it was meant. Where a wrong
     /// guess would hurt, I say what I understood first.
     pub(super) fn as_mended(
@@ -6664,7 +6783,7 @@ impl Assistant {
         let agreed = self.sense_of(text).map(|sense| sense.request);
         let clean = clean.filter(|clean| !self.learned.is_known_wrong(text, clean));
         let writes = |request: &str| {
-            sense::writes(request)
+            (sense::writes(request) || pieces::changes_it_all(request))
                 && !agreed
                     .as_ref()
                     .is_some_and(|a| a.eq_ignore_ascii_case(request))
@@ -6680,6 +6799,9 @@ impl Assistant {
             .clone()
             .or_else(|| intent.as_ref().and_then(Intent::in_words))
             .filter(|request| changes(request));
+        // What was named is left out, so it isn't that.
+        let request = request.filter(|request| !self.leaves_out_a_name(text, request));
+        let clean = clean.filter(|clean| !self.leaves_out_a_name(text, clean));
         if let Some(request) = request.filter(|r| writes(r) || !self.lies_near(text, r)) {
             self.offered = Some((text.to_string(), request.clone()));
             return Some(
@@ -6843,7 +6965,7 @@ impl Assistant {
         let shown = plan.commands.join("\n");
         let text = t!("engine.should_i_do_that_for_you_2", said = said);
         session.pending = Some(Pending::Plan(plan.clone()));
-        Some(ask_permission(text.trim(), &plan).details(shown))
+        Some(ask_permission(text.trim(), &plan, &self.where_i_am(session)).details(shown))
     }
 
     /// Without a model there was no answer. What would bring one is offered.
@@ -6872,7 +6994,7 @@ impl Assistant {
                     verb = verb
                 );
                 session.pending = Some(Pending::Then(plan.clone(), asked.to_string()));
-                ask_permission(text, &plan)
+                ask_permission(text, &plan, &self.where_i_am(session))
             }
             Some(StillDown::Missing) if reply.choices.is_empty() && !self.download.is_going() => {
                 reply.choice(t!("engine.get_a_model"), "get a model")
@@ -6992,6 +7114,23 @@ impl Assistant {
     }
 
     fn chat_with(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        about: Option<About>,
+        progress: OnProgress,
+    ) -> Reply {
+        let reply = self.talk_it_over(session, text, about, progress);
+        let reply = self.with_real_offers(session, text, reply, progress);
+        self.asked_in_talk = reply
+            .text
+            .trim_end()
+            .ends_with('?')
+            .then_some(self.asked_so_far);
+        reply
+    }
+
+    fn talk_it_over(
         &mut self,
         session: &mut Session,
         text: &str,
@@ -7305,18 +7444,29 @@ impl Assistant {
 // Small things
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Confirmation {
-    Yes,
-    /// Yes, and don't ask again.
-    Always,
-    No,
+/// Nothing was done, and the question stays open.
+fn ask_again(session: &mut Session, pending: Pending) -> Reply {
+    let pending_is_a_name = !matches!(
+        pending,
+        Pending::Remove(..) | Pending::Plan(_) | Pending::Power(_)
+    ) && session.choices.iter().all(|c| c.say != "yes");
+    session.pending = Some(pending);
+    let start = match pending_is_a_name {
+        true => t!("engine.was_that_a_name"),
+        false => t!("engine.was_that_a_yes"),
+    };
+    // Said twice, the question is still there only once.
+    let question = session.question.strip_prefix(start).map(str::trim_start);
+    let question = question.unwrap_or(&session.question);
+    let mut reply = Reply::ask([start, question].join(" "), "yes");
+    reply.choices = session.choices.clone();
+    reply
 }
 
 /// A question with a button for each answer. Pressing its number is enough.
-pub(super) fn ask_permission(text: impl Into<String>, plan: &Plan) -> Reply {
+pub(super) fn ask_permission(text: impl Into<String>, plan: &Plan, folder: &Path) -> Reply {
     let mut reply = Reply::ask(text, "yes");
-    if let Some(allowed) = may_go_unasked(plan) {
+    if let Some(allowed) = may_go_unasked(plan, folder) {
         let label = t!(
             "engine.yes_and_dont_ask_again_for",
             allowed = in_words(&allowed)
@@ -7329,9 +7479,9 @@ pub(super) fn ask_permission(text: impl Into<String>, plan: &Plan) -> Reply {
 /// What "don't ask again" would allow, where it means something. A setup that
 /// runs once and a step a model came up with won't come back word for word, so
 /// there it is no choice.
-pub(super) fn may_go_unasked(plan: &Plan) -> Option<BTreeSet<Allowed>> {
+pub(super) fn may_go_unasked(plan: &Plan, folder: &Path) -> Option<BTreeSet<Allowed>> {
     let by_kind = |all: &BTreeSet<Allowed>| all.iter().all(|a| matches!(a, Allowed::Kind(_)));
-    always::meaning(&plan.commands, plan.author())
+    always::meaning(&plan.commands, plan.author(), folder)
         .filter(|all| !plan.over_the_floor && !plan.raised && (plan.typed || by_kind(all)))
 }
 
@@ -7339,84 +7489,6 @@ fn in_words(allowed: &BTreeSet<Allowed>) -> String {
     let mut kinds: Vec<String> = allowed.iter().map(Allowed::in_words).collect();
     kinds.dedup();
     everyday::together(&kinds)
-}
-
-/// Read a yes or no. Only a whole answer counts: "yesterday" is not a yes.
-pub(super) fn confirmation(text: &str) -> Option<Confirmation> {
-    let words: Vec<String> = text
-        .to_lowercase()
-        .replace('\'', "")
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty() && *w != "please" && *w != "thanks")
-        .map(str::to_string)
-        .collect();
-    let said = words.join(" ");
-    let always = said.contains("dont ask again") || said.contains("dont ask me again");
-    if always
-        || matches!(
-            said.as_str(),
-            "always"
-                | "yes always"
-                | "always yes"
-                | "always confirm"
-                | "confirm always"
-                | "always allow"
-        )
-    {
-        return Some(Confirmation::Always);
-    }
-    if matches!(
-        said.as_str(),
-        "no" | "n"
-            | "nope"
-            | "nah"
-            | "cancel"
-            | "stop"
-            | "never mind"
-            | "nevermind"
-            | "dont"
-            | "abort"
-            | "no dont"
-            | "forget it"
-            | "leave it"
-            | "not now"
-            | "no stop"
-    ) {
-        return Some(Confirmation::No);
-    }
-    const YES: &[&str] = &[
-        "yes",
-        "y",
-        "yeah",
-        "yep",
-        "yup",
-        "ya",
-        "sure",
-        "ok",
-        "okay",
-        "si",
-        "confirm",
-        "confirmed",
-    ];
-    // What people put around a yes: "yes run it", "ok go ahead then".
-    const AROUND: &[&str] = &[
-        "it", "that", "this", "do", "run", "go", "ahead", "for", "install", "download", "try",
-        "now", "then", "the", "command", "i", "sounds", "good", "paco", "all",
-    ];
-    let whole = [
-        "do it",
-        "go ahead",
-        "go for it",
-        "sounds good",
-        "run it",
-        "try it",
-    ];
-    let plain = words
-        .iter()
-        .all(|w| YES.contains(&w.as_str()) || AROUND.contains(&w.as_str()));
-    let yes = whole.contains(&said.as_str())
-        || (plain && words.iter().any(|w| YES.contains(&w.as_str())));
-    yes.then_some(Confirmation::Yes)
 }
 
 /// The same request for each of the files on offer, by their whole names.
@@ -8189,6 +8261,18 @@ fn one_word_after<'c>(command: &'c str, start: &str) -> Option<&'c str> {
     (!name.is_empty() && !name.contains(char::is_whitespace)).then_some(name)
 }
 
+/// What a yes would let happen, for who doesn't see the command.
+fn in_plain_words(rating: &safety::Assessment) -> String {
+    let mut does: Vec<&str> = rating.reasons.iter().map(String::as_str).collect();
+    if rating.sudo {
+        does.push(t!("engine.it_uses_your_rights"));
+    }
+    if does.is_empty() {
+        return String::new();
+    }
+    t!("engine.what_that_does", what = does.join(", "))
+}
+
 /// What a command printed, without the command.
 fn without_commands(details: &str) -> Option<String> {
     let shown = details.split("All I ran:").next().unwrap_or_default();
@@ -8356,6 +8440,8 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || stays::understand(text).is_some()
         || timer::understand(text, &[], false).is_some()
         || mic_button::understand(text).is_some()
+        || clock::understand(text).is_some()
+        || suggest::understand(text).is_some()
         || setups::understand(text).is_some()
 }
 
@@ -8757,7 +8843,19 @@ pub(super) fn looks_secret(path: &Path) -> bool {
         "secret",
         "credential",
         "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
         "id_ed25519",
+        ".p12",
+        ".pfx",
+        ".kdbx",
+        "keyrings",
+        // What browsers keep: who is signed in where.
+        "cookies.sqlite",
+        "login data",
+        "logins.json",
+        "logins-backup.json",
+        "key4.db",
         ".key",
         ".pem",
         ".env",
@@ -8767,7 +8865,7 @@ pub(super) fn looks_secret(path: &Path) -> bool {
         "wallet",
     ];
     let lower = path.to_string_lossy().to_lowercase();
-    SECRET.iter().any(|s| lower.contains(s))
+    SECRET.iter().any(|s| lower.contains(s)) || path.file_name().is_some_and(|n| n == "Cookies")
 }
 
 /// A file's text, unless it is too big, not text, or looks like a secret.

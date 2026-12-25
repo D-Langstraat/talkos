@@ -239,7 +239,7 @@ impl Assistant {
         };
         Reply::ask(
             t!("read_in.may_i", folder = shown, where_it_goes = cloud),
-            t!("read_in.yes"),
+            "yes",
         )
     }
 

@@ -773,6 +773,20 @@ mod tests {
         assert!(!format!("{out:?}").contains("sesame"), "{out:?}");
     }
 
+    /// On a busy computer a program may read much later, and that is no reason
+    /// to ask for the same again.
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_that_waits_to_be_read_is_not_asked_for_again() {
+        let (out, asked) = asks(
+            "stty -echo < /dev/tty; printf '[sudo] password for sam: ' > /dev/tty; sleep 5; \
+             read -r p < /dev/tty; stty echo < /dev/tty; [ \"$p\" = 'open sesame' ] && echo right",
+            &["open sesame"],
+        );
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(out.stdout.contains("right"), "{out:?}");
+    }
+
     /// A pretend `sudo` that remembers like the real one: for this terminal,
     /// this session and the one who began it.
     #[cfg(unix)]

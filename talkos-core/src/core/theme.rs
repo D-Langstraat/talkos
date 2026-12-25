@@ -118,6 +118,44 @@ impl Default for Colors {
     }
 }
 
+/// The time in the bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Clock {
+    /// In the color of the text.
+    #[default]
+    Usual,
+    Color(Rgb),
+    Gone,
+}
+
+impl Clock {
+    const GONE: &str = "gone";
+
+    fn read(text: &str) -> Self {
+        match text.trim() {
+            Self::GONE => Self::Gone,
+            // Nothing written is no color, and "#" alone isn't one either.
+            color => Rgb::read(color).map_or(Self::Usual, Self::Color),
+        }
+    }
+}
+
+impl Serialize for Clock {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Usual => to.serialize_str(""),
+            Self::Color(color) => color.serialize(to),
+            Self::Gone => to.serialize_str(Self::GONE),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Clock {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        Ok(Self::read(&String::deserialize(from)?))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Theme {
@@ -128,6 +166,8 @@ pub struct Theme {
     pub font: String,
     /// For commands and what they print.
     pub code_font: String,
+    /// Empty for the color of the text, a color, or "gone".
+    pub clock: Clock,
     pub colors: Colors,
     /// Other words for a piece of the window, by its name. Empty takes it away.
     pub words: BTreeMap<String, String>,
@@ -140,6 +180,7 @@ impl Default for Theme {
             size: 1.0,
             font: String::new(),
             code_font: String::new(),
+            clock: Clock::Usual,
             colors: Colors::default(),
             words: BTreeMap::new(),
         }
@@ -239,6 +280,12 @@ impl Theme {
                 .map_or(1.0, |size| size.clamp(SMALLEST, BIGGEST)),
             font: word("font"),
             code_font: word("code_font"),
+            clock: Clock::read(
+                table
+                    .get("clock")
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or(""),
+            ),
             colors: all.try_into().unwrap_or(made.colors),
             words: read_words(&table),
         }

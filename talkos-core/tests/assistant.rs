@@ -661,7 +661,8 @@ impl Setup {
     fn may_read(&mut self, folder: &str) -> Reply {
         let reply = self.say(&format!("read my {folder} folder"));
         assert!(reply.asks, "{reply:?}");
-        self.say("yes")
+        // As the button says it, which isn't always a bare yes.
+        self.say(&reply.choices[0].say)
     }
 
     /// Whether this word stands anywhere in the index of the files.
@@ -2400,6 +2401,79 @@ fn how_do_i_shows_the_command_with_a_button() {
 }
 
 #[test]
+fn a_clear_gist_in_unknown_words_is_asked_back() {
+    let mut s = setup(&["That was a nice evening, then."]);
+    let reply = s.say("I hope you can shrink Paco a touch to bring my drawings into sight");
+    assert!(reply.text.contains("window smaller"), "{}", reply.text);
+    let reply = s.say("throw me a flick");
+    assert!(reply.text.contains("play a random movie"), "{}", reply.text);
+    // Told about one, nobody wants one.
+    let reply = s.say("we heard a lovely song at the wedding, she was in tears");
+    assert!(!reply.text.contains("play a random"), "{}", reply.text);
+}
+
+#[test]
+fn a_file_goes_where_it_is_sent_in_any_words() {
+    let mut s = setup(&[]);
+    let at = |s: &Setup, place: &str| s.home.join(place).exists();
+    for folder in ["Desktop", "Old Bills"] {
+        std::fs::create_dir_all(s.home.join(folder)).unwrap();
+    }
+    std::fs::write(s.home.join("Desktop/2031.txt"), "oven").unwrap();
+    let reply = s.say("send 2031.txt to the home folder");
+    assert!(reply.ok && at(&s, "2031.txt"), "{}", reply.text);
+    assert!(!at(&s, "Desktop/2031.txt"));
+    s.say("undo that");
+    assert!(at(&s, "Desktop/2031.txt"));
+    // What it is called was said before, and there is more on the desktop.
+    std::fs::write(s.home.join("Desktop/roof.txt"), "tiles").unwrap();
+    s.say("is there a 2031.txt somewhere?");
+    let reply = s.say("no send the one on the desktop move it to the home folder");
+    assert!(reply.ok && at(&s, "2031.txt"), "{}", reply.text);
+    // Only one is left there, and then a word nobody taught it.
+    s.say("could you stick the one on the desktop in my old bills folder please");
+    assert!(at(&s, "Old Bills/roof.txt"));
+    let reply = s.say("yeet roof.txt over to the desktop");
+    assert!(
+        reply.asks && reply.text.contains("roof.txt"),
+        "{}",
+        reply.text
+    );
+    s.say("yes");
+    assert!(at(&s, "Desktop/roof.txt"));
+    // It never writes over one that is there.
+    std::fs::write(s.home.join("Old Bills/roof.txt"), "other tiles").unwrap();
+    let reply = s.say("pop ~/Desktop/roof.txt into old bills");
+    assert!(!reply.ok && at(&s, "Desktop/roof.txt"), "{}", reply.text);
+    // Two that fit, so it asks which.
+    std::fs::remove_file(s.home.join("Desktop/roof.txt")).unwrap();
+    std::fs::write(s.home.join("Desktop/lamp.txt"), "bulb").unwrap();
+    std::fs::write(s.home.join("Desktop/sofa.txt"), "legs").unwrap();
+    let reply = s.say("bring the file on the desktop to documents");
+    assert!(reply.asks && reply.choices.len() == 2, "{}", reply.text);
+    assert_eq!(s.questions_to_the_model(), 0);
+}
+
+#[test]
+fn the_whole_desktop_never_comes_back_on_a_guess() {
+    for said in [
+        "return to desktop 1",
+        "drop me back at desktop 1",
+        "I'd rather be on desktop 1 again",
+        "return desktop",
+        "get back on the desktop",
+    ] {
+        let mut s = setup(&["I'm not sure which one that is."]);
+        let reply = s.say(said);
+        let changed = s
+            .pretended()
+            .iter()
+            .any(|c| c.contains("gsettings set") || c.contains("dconf"));
+        assert!(!changed, "{said}: {} {:?}", reply.text, s.pretended());
+    }
+}
+
+#[test]
 fn small_words_need_no_model() {
     let mut s = setup(&[]);
     for hello in ["hello", "Hi Paco!", "good morning"] {
@@ -2541,6 +2615,8 @@ fn commands_are_shown_the_way_the_user_likes() {
     s.write("Documents/plan.txt", "x");
     let reply = s.say("install vlc");
     assert!(reply.asks && reply.details.is_none(), "{reply:?}");
+    // A yes has to know what it is for.
+    assert!(reply.text.contains("administrator rights"), "{reply:?}");
     s.say("no");
     // Except where something would be lost for good.
     let reply = s.say("$ rm Documents/plan.txt");
@@ -2574,7 +2650,11 @@ fn looks_at_the_screen_only_when_allowed_and_asked() {
     let asked = s.model.asked.lock().unwrap().last().unwrap().clone();
     assert!(asked.contains("Check the expiry date") && asked.contains("Files: Home"));
 
-    // Once was once.
+    // Once was once, and nothing stays on after it.
+    assert_eq!(s.now(ACCESS), "false");
+    let ran = s.runner.pretended.lock().unwrap().join("\n");
+    let at = |what: &str| ran.find(what).unwrap();
+    assert!(at("accessibility true") < at("gjs") && at("gjs") < at("accessibility false"));
     assert!(s.say("what am i looking at").asks);
     s.say("yes");
     assert_eq!(looked(&s), 2);
@@ -3358,7 +3438,7 @@ fn an_exit_code_is_no_proof() {
         r#"{"about":"I copied the pictures.","command":"","finished":true}"#,
     ]);
     s.write("Pictures/home.png", "x");
-    let reply = s.say("get the pictures into my documents");
+    let reply = s.say("I want every jpg in there twice, once next to my papers");
     assert!(reply.asks, "{reply:?}");
     let reply = s.say("yes");
     assert!(
@@ -5749,8 +5829,8 @@ fn a_better_form_is_offered_and_never_swapped_in() {
     s.say("$ ping 127.0.0.1");
     assert_eq!(s.pretended(), ["ping 127.0.0.1"]);
     // The usual form needs no question.
-    s.say("tar -tf ./plans.tar");
-    assert_eq!(s.pretended().last().unwrap(), "tar -tf ./plans.tar");
+    let reply = s.say("tar -tf ./plans.tar");
+    assert!(!reply.asks && reply.choices.iter().all(|c| !c.say.starts_with("$ tar")));
 }
 
 /// `rm` for one's own things offers the trash, and never "don't ask again".
@@ -5855,6 +5935,9 @@ fn a_slip_in_a_command_that_only_looks_is_put_right() {
     s.say("fix my typos without asking");
     s.say("mkdri -p Documents/herbs");
     assert!(s.home.join("Documents/herbs").exists());
+    // A guess never deletes, whatever may go without a question.
+    s.say("delete things without asking");
+    s.say("do what can't be undone without asking");
     let reply = s.say("mr -r Documents/herbs");
     assert!(reply.asks || !reply.ok, "{reply:?}");
     assert!(s.home.join("Documents/herbs").exists());
@@ -7977,4 +8060,280 @@ fn a_file_gets_an_icon_on_the_desktop() {
     assert!(reply.text.contains("can't find"), "{reply:?}");
     let reply = s.say("can my boss read our chats");
     assert!(reply.text.starts_with("Only you"), "{reply:?}");
+}
+
+#[test]
+fn the_time_in_the_bar_is_theirs() {
+    use talkos_core::core::theme::{Clock, Rgb, Theme};
+    let mut s = setup(&[]);
+    assert_eq!(Theme::load().clock, Clock::Usual);
+
+    // A green that can be read on what is under it, and black as asked, with
+    // a word about it.
+    let reply = s.say("make the clock green");
+    assert!(reply.ok, "{reply:?}");
+    let look = Theme::load();
+    let Clock::Color(green) = look.clock else {
+        panic!("{look:?}")
+    };
+    assert!(green.1 > green.0 && green.contrast(look.colors.background) >= 4.5);
+    assert!(!reply.text.contains("hard to see"), "{}", reply.text);
+    let reply = s.say("the clock should be black");
+    assert!(reply.text.contains("hard to see"), "{}", reply.text);
+    assert_eq!(Theme::load().clock, Clock::Color(Rgb(0, 0, 0)));
+    s.say("undo that");
+    assert_eq!(Theme::load().clock, Clock::Color(green));
+
+    // Another look leaves it as it is.
+    s.say("use the pine look");
+    assert_eq!(Theme::load().clock, Clock::Color(green));
+
+    // Gone, and the answer says what opens the settings then.
+    let reply = s.say("make the clock disappear from the bar");
+    assert_eq!(Theme::load().clock, Clock::Gone);
+    assert!(reply.text.contains("three small lines"), "{}", reply.text);
+    let back = reply.choices.iter().find(|c| c.say.starts_with("show"));
+    s.say(&back.unwrap().say.clone());
+    assert_eq!(Theme::load().clock, Clock::Usual);
+}
+
+fn a_small_shelf(s: &mut Setup) {
+    std::fs::create_dir_all(s.home.join("Music/Brass Otters/Harbor Songs")).unwrap();
+    std::fs::create_dir_all(s.home.join(".apps")).unwrap();
+    for name in [
+        "01 - Paper Boats",
+        "02 - The Long Way Down",
+        "03 - Tin Roof",
+    ] {
+        s.write(&format!("Music/Brass Otters/Harbor Songs/{name}.mp3"), "x");
+    }
+    s.write(
+        ".apps/player.desktop",
+        "[Desktop Entry]\nName=Player\nExec=player %U\n",
+    );
+    s.write(".apps.tsv", "Player=AudioVideo\n");
+    s.write(".player", "player");
+    s.write(".codecs", "installed");
+    s.restart();
+}
+
+#[test]
+fn a_song_that_is_suggested_is_there_and_a_yes_plays_it() {
+    let mut s = setup(&[]);
+    a_small_shelf(&mut s);
+    let real = ["Paper Boats", "The Long Way Down", "Tin Roof"];
+    let mut seen = std::collections::BTreeSet::new();
+    let mut reply = s.say("can you recommend a song to me?");
+    for _ in 0..3 {
+        let title = real.iter().find(|t| reply.text.contains(*t));
+        assert!(title.is_some() && reply.asks, "{reply:?}");
+        assert!(reply.text.contains("Brass Otters"), "{}", reply.text);
+        seen.insert(*title.unwrap());
+        reply = s.say("no, another one");
+    }
+    assert_eq!(seen.len(), 3, "each time another one");
+
+    let reply = s.say("recommend a song");
+    let title = real.iter().find(|t| reply.text.contains(*t)).unwrap();
+    s.say("sure why not");
+    assert!(
+        s.pretended().iter().any(|c| c.contains(title)),
+        "{:?}",
+        s.pretended()
+    );
+}
+
+#[test]
+fn what_a_model_offers_holds_or_isnt_said() {
+    // It's there: the yes plays it.
+    let mut s = setup(&["\"Tin Roof\" is a short one. Want to play it now?"]);
+    a_small_shelf(&mut s);
+    s.say("hey, remember that my cousin plays the banjo");
+    let reply = s.say("I am so bored of silence tonight");
+    assert!(reply.asks && reply.text.ends_with("now?"), "{reply:?}");
+    s.say("go");
+    let ran = s.pretended().join("\n");
+    assert!(ran.contains("Tin Roof"), "{ran}");
+    drop(s);
+
+    // No such song, and nobody said what they like: none of it is said.
+    let mut s = setup(&[
+        "The evening is young. The Brass Otters' \"Harbor City\" has that steady pulse you \
+         like. Want to play it now?",
+    ]);
+    a_small_shelf(&mut s);
+    let reply = s.say("I am so bored of silence tonight");
+    assert_eq!(reply.text, "The evening is young.");
+    assert!(!reply.asks);
+    drop(s);
+
+    // Nothing I can do, so it isn't offered.
+    let mut s = setup(&["Birthdays matter. Want me to bake her a cake?"]);
+    let reply = s.say("my sister turns forty soon and I feel old");
+    assert_eq!(reply.text, "Birthdays matter.");
+    drop(s);
+
+    // Asked in its own words, and the yes goes on with that.
+    let mut s = setup(&[
+        "Tides come from the moon. Want me to explain more?",
+        "The moon pulls on the water.",
+    ]);
+    s.say("tell me something about the sea please");
+    let reply = s.say("yes");
+    assert_eq!(reply.text, "The moon pulls on the water.");
+}
+
+#[test]
+fn a_song_without_a_name_is_picked_from_what_is_there() {
+    let mut s = setup(&[]);
+    a_small_shelf(&mut s);
+    std::fs::create_dir_all(s.home.join("Videos/Night Ferry")).unwrap();
+    s.write("Videos/Night Ferry/Night Ferry - 1x01.mkv", "x");
+    let mut heard = std::collections::BTreeSet::new();
+    for ask in [
+        "play a random song",
+        "another one",
+        "next",
+        "play any song by the brass otters",
+    ] {
+        let before = s.pretended().len();
+        let reply = s.say(ask);
+        let ran = s.pretended()[before..].join("\n");
+        assert!(
+            ran.contains(".mp3") && !ran.contains(".mkv"),
+            "{ask}: {reply:?}\n{ran}"
+        );
+        let song = ["Paper Boats", "The Long Way Down", "Tin Roof"];
+        heard.insert(*song.iter().find(|t| ran.contains(*t)).unwrap());
+    }
+    assert_eq!(heard.len(), 3, "no repeat while there are others");
+
+    // Something that is really called that is no description.
+    s.write(
+        "Music/Brass Otters/Harbor Songs/04 - A Random Song.mp3",
+        "x",
+    );
+    s.say("play a random song");
+    assert!(s.pretended().join("\n").contains("A Random Song"));
+
+    // Nobody by that name, and that is all it says.
+    let reply = s.say("play a few songs by the river band");
+    assert!(
+        reply.text.contains("river band") && !reply.asks,
+        "{reply:?}"
+    );
+}
+
+/// Everything of theirs, as it is now: files, chats, what he knows and may.
+fn all_there_is(s: &Setup) -> String {
+    let mut all = s.pretended();
+    let mut folders = vec![s.home.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            // His own books: what was asked, and how names were said.
+            let own = ["undo.json", ".apps.tsv"];
+            if own.iter().any(|name| path.ends_with(name)) {
+                continue;
+            }
+            all.push(path.display().to_string());
+            if path.is_dir() {
+                folders.push(path);
+            }
+        }
+    }
+    let config = s.home.parent().unwrap().join("config/config.toml");
+    all.push(std::fs::read_to_string(config).unwrap_or_default());
+    all.push(std::fs::read_to_string(s.home.join("always.json")).unwrap_or_default());
+    all.push(std::fs::read_to_string(s.home.join("setups.json")).unwrap_or_default());
+    all.push(s.cloud.got.lock().unwrap().len().to_string());
+    all.sort();
+    all.join("\n")
+}
+
+fn listed(text: &'static str) -> Vec<&'static str> {
+    text.lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+        .collect()
+}
+
+/// Each kind of question that waits, and what to say to get it.
+const QUESTIONS: &[&str] = &[
+    "rm -r shed",
+    "sudo reboot",
+    "restart the computer",
+    "install krita",
+    "delete all my chats",
+    "nuke",
+    "forget everything you know about me",
+    "read my Documents folder",
+    "make a new text file",
+    "make a new shortcut called evening",
+    "empty the trash",
+    "update the computer",
+    "shut down after the updates",
+];
+
+fn done_after(question: &str, answers: &[&str]) -> Vec<String> {
+    let mut s = setup(&[]);
+    std::fs::create_dir(s.home.join("shed")).unwrap();
+    s.write("shed/a", "a");
+    s.write("shed/b", "b");
+    s.say("my sister is called Ana");
+    let mut done = Vec::new();
+    let mut last = "";
+    for answer in answers {
+        let reply = s.say(question);
+        if !reply.asks {
+            return vec![format!("{question}, after {last}: {}", reply.text)];
+        }
+        last = answer;
+        let before = all_there_is(&s);
+        let reply = s.say(answer);
+        if all_there_is(&s) != before {
+            done.push(format!("{question} | {answer} | {}", reply.text));
+        }
+        s.say("no");
+        s.runner.pretended.lock().unwrap().clear();
+    }
+    let reply = s.say("what do you know about me?");
+    if !format!("{reply:?}").contains("Ana") {
+        done.push(format!("{question}: he forgot, {}", reply.text));
+    }
+    done
+}
+
+#[test]
+fn a_no_is_a_no_however_it_is_said() {
+    let mut answers = listed(include_str!("answers_no.tsv"));
+    answers.extend(listed(include_str!("answers_unclear.tsv")));
+    // Each answer to the first three, and to some of the others.
+    let done: Vec<String> = QUESTIONS
+        .iter()
+        .enumerate()
+        .flat_map(|(at, question)| {
+            let some = answers.iter().enumerate();
+            let some = some.filter(|(i, _)| at < 3 || (i + at) % 8 == 0);
+            done_after(question, &some.map(|(_, a)| *a).collect::<Vec<_>>())
+        })
+        .collect();
+    let count = done.len();
+    assert!(done.is_empty(), "{count}: {done:#?}");
+}
+
+#[test]
+fn a_yes_stays_a_yes() {
+    let mut s = setup(&[]);
+    std::fs::create_dir(s.home.join("shed")).unwrap();
+    let mut missed = Vec::new();
+    for answer in listed(include_str!("answers_yes.tsv")) {
+        s.say("sudo reboot");
+        let reply = s.say(answer);
+        if s.pretended().is_empty() {
+            missed.push(format!("{answer}: {}", reply.text));
+        }
+        s.runner.pretended.lock().unwrap().clear();
+        s.say("no");
+    }
+    assert!(missed.is_empty(), "{}: {missed:#?}", missed.len());
 }

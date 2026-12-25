@@ -333,6 +333,7 @@ mod terminal {
     use std::fs::File;
     use std::io::Write;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::fs::OpenOptionsExt;
     use std::path::Path;
 
     /// The terminal a command reads from. Dropping it hangs up.
@@ -394,6 +395,19 @@ mod terminal {
         /// Ctrl+C. It reaches programs that run as the administrator too.
         pub fn interrupt(&self) {
             self.type_in("\u{3}");
+        }
+
+        /// Whether something typed in hasn't been read by a program yet.
+        fn holds_an_answer(&self) -> bool {
+            let theirs = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_CLOEXEC)
+                .open(&self.name);
+            let Ok(theirs) = theirs else { return false };
+            let mut count: libc::c_int = 0;
+            // SAFETY: fills a number that lives on this stack.
+            let done = unsafe { libc::ioctl(theirs.as_raw_fd(), libc::FIONREAD, &mut count) };
+            done == 0 && count > 0
         }
 
         /// A program that reads a password turns the echo off. `sudo` does
@@ -504,6 +518,10 @@ mod terminal {
                 .answered
                 .is_some_and(|(at, when)| at == changes && when.elapsed() < Duration::from_secs(3))
             {
+                return;
+            }
+            // On a busy computer the last answer may still wait to be read.
+            if self.answered.is_some() && terminal.holds_an_answer() {
                 return;
             }
             let quiet = self.quiet_since.elapsed();

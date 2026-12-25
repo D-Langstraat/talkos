@@ -34,7 +34,10 @@ case $1 in
     printf '%s\n' '/home/*/**' '/timeshift/*' > "$one/exclude.list"
     echo "{ \"comments\" : \"$4\" }" > "$one/info.json"
     ;;
---delete) rm -r "${all:?}/$3" ;;
+--delete)
+    grep -qsx "$3" "$ROOT/../stuck" && exit 1
+    rm -r "${all:?}/$3"
+    ;;
 esac
 "#;
 
@@ -206,6 +209,10 @@ fn the_system_goes_back_and_the_home_folders_stay() {
     fs::remove_file(p.at("root/etc/hosts")).unwrap();
     p.write("root/home/sam/letter", "dear you");
     p.write("root/home/sam/photo", "sea");
+    // Two who came later, and one hasn't put anything in there yet.
+    fs::create_dir_all(p.at("root/home/ana")).unwrap();
+    p.write("root/home/ana/list", "tea");
+    fs::create_dir_all(p.at("root/home/ben")).unwrap();
 
     let out = p.run(&["back", &old]);
     assert!(out.status.success(), "{}", said(&out));
@@ -220,6 +227,8 @@ fn the_system_goes_back_and_the_home_folders_stay() {
     assert!(!p.at("root/usr/bin/extra").exists());
     assert_eq!(p.read("root/home/sam/letter"), "dear you");
     assert_eq!(p.read("root/home/sam/photo"), "sea");
+    assert_eq!(p.read("root/home/ana/list"), "tea");
+    assert!(p.at("root/home/ben").is_dir());
     assert_eq!(p.snapshots().len(), 2);
     assert_eq!(p.read("state/went"), format!("{old} done\n"));
     assert!(!p.at("root/system-update").is_symlink());
@@ -250,4 +259,34 @@ fn it_never_goes_back_to_something_that_isnt_whole() {
     symlink("/var/lib/other", p.at("root/system-update")).unwrap();
     assert!(p.run(&["go-back"]).status.success());
     assert!(p.at("root/system-update").is_symlink());
+}
+
+#[test]
+fn one_that_stays_is_named() {
+    let p = Pretend::new();
+    for _ in 0..3 {
+        assert!(p.run(&["make", "asked"]).status.success());
+    }
+    let first = p.snapshots()[0].clone();
+    p.write("stuck", &format!("{first}\n"));
+    let out = p.run(&["forget", "all"]);
+    assert!(!out.status.success(), "the last one went, the first didn't");
+    assert!(said(&out).contains(&format!("I couldn't remove {first}.")));
+    assert_eq!(p.snapshots(), [first]);
+}
+
+/// Going back to those isn't built, so nobody is told that they are safe.
+#[test]
+fn btrfs_snapshots_from_before_are_refused_at_once() {
+    let p = Pretend::new();
+    fs::create_dir_all(p.at("set")).unwrap();
+    let own = "{ \"backup_device_uuid\" : \"their-own\", \"btrfs_mode\" : \"true\" }";
+    p.write("set/timeshift.json", own);
+    for order in [&["make", "asked"][..], &["on"]] {
+        let out = p.run(order);
+        assert!(!out.status.success());
+        assert!(said(&out).contains("RSYNC"), "{}", said(&out));
+    }
+    assert!(p.snapshots().is_empty() && !p.at("state/on").exists());
+    assert_eq!(p.read("set/timeshift.json"), own);
 }

@@ -216,6 +216,14 @@ pub fn undo_for(command: &str) -> Option<Undo> {
     })
 }
 
+/// What a command packs into one file.
+pub fn packs(command: &str) -> Option<&str> {
+    let (packed, rest) = command
+        .strip_prefix("test ! -e ")?
+        .split_once(" && python3 -m zipfile -c ")?;
+    Some(rest.strip_prefix(packed)?.trim())
+}
+
 /// Match a pattern word by word; the gap takes one to four words.
 fn fits(pattern: &str, words: &[String], typed: &[String]) -> Option<String> {
     let pattern: Vec<&str> = pattern.split(' ').collect();
@@ -300,6 +308,14 @@ fn unpack(name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_gets_packed_is_known() {
+        let packs_it = |command| packs(command).map(str::to_string);
+        let command = "test ! -e 'my cat'.zip && python3 -m zipfile -c 'my cat'.zip 'my cat'";
+        assert_eq!(packs_it(command), Some("'my cat'".into()));
+        assert_eq!(packs_it("wc -l notes.txt"), None);
+    }
     use crate::core::exec::safety;
 
     fn command(text: &str) -> Option<String> {

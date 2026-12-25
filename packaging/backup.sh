@@ -121,6 +121,13 @@ make_room() {
 make() {
     local drive=$1 base files now need free how skipped
     local -a keep plain
+    # First of all, and without a word about it in what is known of the last
+    # one: that belongs to the one that is running.
+    mkdir -p "$(dirname "$lock")"
+    exec 9> "$lock" && flock -n 9 || {
+        echo "A backup is running already." >&2
+        exit 1
+    }
     [ -d "$drive" ] || fail "The drive isn't there."
     is_another "$drive" || fail "That's on the same drive as your files, so it would go down with them."
     [ -w "$drive" ] || fail "I may not write to that drive."
@@ -131,7 +138,6 @@ make() {
     base=$drive/$own
     files=$base/Files
     mkdir -p "$files" "$base/Older" "$base/Programs" || fail "I couldn't make a folder on the drive."
-    exec 9> "$lock" && flock -n 9 || fail "A backup is running already."
     now=$(date '+%Y-%m-%d %H.%M')
     how_to_copy "$drive"
     local -a out=(

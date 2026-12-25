@@ -93,9 +93,18 @@ while :; do
   IFS= read -r -u 8 dir || { [ $? -gt 128 ] && continue; break; }
   [ "$dir" = quit ] && break
   if [ -z "$fresh" ]; then
+    # Told to end, or left alone, it takes the password back and goes.
     ( trap - INT; exec 7>&- 8<&-
-      while sleep 240; do sudo -n -v; done ) >/dev/null 2>&1 &
+      ends() { sudo -k; exit; }
+      trap ends TERM
+      count=0
+      while sleep 2 & wait $!; do
+        kill -0 $$ || ends
+        count=$((count + 1))
+        [ $((count % 120)) = 0 ] && sudo -n -v
+      done ) >/dev/null 2>&1 &
     fresh=$!
+    echo "$fresh" > "${dir%/*}/fresh"
   fi
   ( echo "p $BASHPID" >&7; exec 7>&- 8<&-
     trap - INT
@@ -256,6 +265,32 @@ impl Session {
     }
 }
 
+impl Session {
+    /// The session is about to be ended from outside. What keeps the password
+    /// fresh goes first and takes it back, as long as the session that it is
+    /// for is still there. What a command left running on purpose stays.
+    fn forget_the_password(&self) {
+        let fresh = std::fs::read_to_string(self.folder.join("fresh")).ok();
+        let Some(pid) = fresh.and_then(|text| text.trim().parse::<i32>().ok()) else {
+            return;
+        };
+        // SAFETY: plain system calls. It is a child of the keeper, which is
+        // still there, so the number is its own.
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_secs(1) {
+            // Gone, or only waiting to be noticed by the keeper.
+            let state = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            if state.is_empty() || state.contains(") Z ") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         if let Ok(orders) = self.orders.get_mut() {
@@ -263,13 +298,19 @@ impl Drop for Session {
         }
         let keeper = self.keeper.get_mut().unwrap_or_else(|e| e.into_inner());
         let since = Instant::now();
+        let mut stuck = false;
         while matches!(keeper.try_wait(), Ok(None)) {
             if since.elapsed() > Duration::from_secs(3) {
-                let _ = keeper.kill();
-                let _ = keeper.wait();
+                stuck = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
+        }
+        if stuck {
+            self.forget_the_password();
+            let keeper = self.keeper.get_mut().unwrap_or_else(|e| e.into_inner());
+            let _ = keeper.kill();
+            let _ = keeper.wait();
         }
         let _ = std::fs::remove_dir_all(&self.folder);
     }
@@ -296,6 +337,7 @@ impl Started {
 
     /// Nothing helped: it goes, and the session with it.
     pub fn kill(&self) {
+        self.session.forget_the_password();
         let mut keeper = self
             .session
             .keeper
@@ -341,5 +383,76 @@ impl Read for Late {
             Self::Open(file) => file.read(buffer),
             Self::Named(_) => Ok(0),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Says each time that it was told to forget.
+    const SUDO: &str = "#!/bin/bash\n[ \"$1\" = -k ] && echo forgot >> \"$HOME/told\"\nexit 0\n";
+
+    fn is_running(pid: &str) -> bool {
+        std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+            .is_ok_and(|state| !state.contains(") Z "))
+    }
+
+    /// A command that never ends holds the session up. It is ended all the
+    /// same, the password is taken back, and what was left running stays.
+    #[test]
+    fn a_stuck_session_still_forgets_the_password() {
+        for ends_by_itself in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let sudo = home.path().join("sudo");
+            std::fs::write(&sudo, SUDO).unwrap();
+            std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
+            PRETEND.set(Some(home.path().to_path_buf()));
+            let session = Arc::new(Session::open().unwrap());
+            let ask =
+                "sleep 60 > /dev/null 2>&1 & echo $! > left; sleep 50 & echo $! > stuck; wait";
+            let mut at_work = session.start(ask, home.path()).unwrap();
+            // It begins when someone reads.
+            let readers = [0, 1, 2]
+                .map(|n| Late::take(&mut at_work.pipes[n]))
+                .map(|mut pipe| {
+                    std::thread::spawn(move || {
+                        let mut all = String::new();
+                        let _ = pipe.read_to_string(&mut all);
+                    })
+                });
+            let read = |name: &str| std::fs::read_to_string(home.path().join(name));
+            while read("stuck").is_err() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let fresh = std::fs::read_to_string(session.folder.join("fresh")).unwrap();
+            assert!(is_running(&fresh));
+            if ends_by_itself {
+                // The keeper goes without a word: the other one notices.
+                let mut keeper = session.keeper.lock().unwrap();
+                keeper.kill().unwrap();
+                keeper.wait().unwrap();
+            }
+            drop(at_work);
+            drop(session);
+            let since = Instant::now();
+            while is_running(&fresh) && since.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!is_running(&fresh), "it goes on for ever");
+            assert!(read("told").unwrap().contains("forgot"));
+            let left = read("left").unwrap();
+            assert!(is_running(&left), "left running on purpose");
+            for name in ["left", "stuck"] {
+                let pid: i32 = read(name).unwrap().trim().parse().unwrap();
+                // SAFETY: started right here.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+            for reader in readers {
+                let _ = reader.join();
+            }
+        }
+        PRETEND.set(None);
     }
 }

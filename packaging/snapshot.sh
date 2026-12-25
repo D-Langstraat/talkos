@@ -41,6 +41,10 @@ is_there() {
 set_up() {
     mkdir -p "$settings" "$state"
     local set="$settings/timeshift.json" id
+    if grep -Eq '"btrfs_mode" *: *"true"' "$set" 2>/dev/null; then
+        # Those are kept in another way, and going back to one isn't built.
+        fail "Timeshift is set to Btrfs snapshots here, and I can't go back to those. In Timeshift's settings, choose RSYNC, and then I can." 4
+    fi
     grep -Eq '"backup_device_uuid" *: *"[^"]+"' "$set" 2>/dev/null && return
     id=$(findmnt -no UUID "$root")
     [ -n "$id" ] || id=$(blkid -s UUID -o value "$(findmnt -no SOURCE "$root")")
@@ -159,17 +163,22 @@ make() {
 
 forget() {
     is_there
+    local doomed old stay=()
     if [ "${1:-}" = all ]; then
-        own | cut -d' ' -f1
+        doomed=$(own | cut -d' ' -f1)
     else
         [[ ${1:-} =~ $one ]] || fail "which one?"
-        own | cut -d' ' -f1 | grep -Fx "$1" || fail "There is no snapshot $1 of mine."
-    fi | while read -r old; do
-        timeshift --delete --snapshot "$old" --scripted </dev/null >/dev/null 2>&1 && echo "Removed $old."
+        doomed=$(own | cut -d' ' -f1 | grep -Fx "$1") || fail "There is no snapshot $1 of mine."
+    fi
+    for old in $doomed; do
+        if timeshift --delete --snapshot "$old" --scripted </dev/null >/dev/null 2>&1; then
+            echo "Removed $old."
+        else
+            stay+=("$old")
+        fi
     done
-    local how=$?
     note
-    return "$how"
+    [ ${#stay[@]} = 0 ] || fail "I couldn't remove ${stay[*]}."
 }
 
 # Where the snapshots are. On another drive, that one is mounted to read.
@@ -216,7 +225,8 @@ go_back() {
         echo "$name missing" > "$state/went"
         exit 1
     fi
-    rsync -a --force --delete --delete-before \
+    # The folder of someone who came later stays, also while it's empty.
+    rsync -a --force --delete --delete-before "--filter=protect /home/*" \
         --exclude="$state/***" --exclude=/boot/efi/*** --exclude=/timeshift/*** \
         --exclude=/home/*/** --exclude=/root/** \
         --exclude-from="$at/$name/exclude.list" \

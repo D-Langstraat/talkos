@@ -620,8 +620,12 @@ impl Assistant {
             Some(name) => format!("bookmark {said} as {name}"),
             None => format!("bookmark {said}"),
         };
-        let reply = ask_permission(t!("bookmarks.connect_it_first"), &plan)
-            .details(plan.commands.join("\n"));
+        let reply = ask_permission(
+            t!("bookmarks.connect_it_first"),
+            &plan,
+            &self.where_i_am(session),
+        )
+        .details(plan.commands.join("\n"));
         session.pending = Some(Pending::First(plan, then));
         reply
     }
@@ -672,8 +676,12 @@ impl Assistant {
                 done: t!("bookmarks.connects_at_every_start").into(),
                 commands: vec!["sudo sed -i '/fuse[.]vmhgfs-fuse/d' /etc/fstab".into()],
             });
-            let reply = ask_permission(t!("bookmarks.connect_it_always_question"), &plan)
-                .details(plan.commands.join("\n"));
+            let reply = ask_permission(
+                t!("bookmarks.connect_it_always_question"),
+                &plan,
+                &self.where_i_am(session),
+            )
+            .details(plan.commands.join("\n"));
             session.pending = Some(Pending::Plan(plan));
             return reply;
         }
@@ -684,8 +692,8 @@ impl Assistant {
             return Reply::sorry(t!("bookmarks.no_share_here"));
         }
         let plan = Self::connect_plan();
-        let reply =
-            ask_permission(t!("bookmarks.connect_it"), &plan).details(plan.commands.join("\n"));
+        let reply = ask_permission(t!("bookmarks.connect_it"), &plan, &self.where_i_am(session))
+            .details(plan.commands.join("\n"));
         session.pending = Some(Pending::First(plan, "open the shared folder".into()));
         reply
     }

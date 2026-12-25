@@ -50,6 +50,8 @@ impl Assistant {
             t!("news.lists_told"),
             t!("news.web"),
             t!("news.menu"),
+            t!("news.song"),
+            t!("news.clock"),
             t!("news.password"),
             t!("news.slow"),
             t!("news.backup"),

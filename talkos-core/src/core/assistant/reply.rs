@@ -116,6 +116,9 @@ impl Reply {
 
     /// A question that a yes or a no settles.
     pub fn ask(text: impl Into<String>, yes: &str) -> Self {
+        // What the button says for them has to count as a yes when it comes.
+        let counts = super::engine::confirmation(yes).is_some();
+        debug_assert!(counts || !yes.to_lowercase().starts_with("yes"));
         Self {
             asks: true,
             choices: vec![

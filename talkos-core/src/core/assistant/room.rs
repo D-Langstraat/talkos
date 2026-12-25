@@ -367,6 +367,7 @@ impl Assistant {
                     promise = promise
                 ),
                 &plan,
+                &self.where_i_am(session),
             )
             .details(commands.join("\n")),
         )

@@ -895,6 +895,13 @@ pub(super) fn name_of_color(code: &str) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
+pub(super) fn code_of_color(name: &str) -> Option<&'static str> {
+    COLORS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map(|(_, code)| *code)
+}
+
 pub(super) fn is_a_color(name: &str) -> bool {
     COLORS.iter().any(|(known, _)| *known == name)
 }

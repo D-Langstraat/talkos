@@ -44,7 +44,6 @@ use talkos_core::core::assistant::{windows, Progress, Reply, Status};
 use talkos_core::core::exec::answers::Question;
 use talkos_core::core::keys::{self, Secret};
 use talkos_core::core::paths;
-use talkos_core::core::settings::AiMode;
 use talkos_core::core::theme::{next_size, Notches};
 use talkos_service::client::{Client, Now, PrivateOver, Updated, Welcome};
 use talkos_service::off_disk::no_crash_report;
@@ -386,7 +385,7 @@ struct App {
     /// Opened from "TalkOS settings".
     settings_first: bool,
     /// Pressed in the menu while something else was still being done.
-    picked_next: Option<String>,
+    picked_next: Option<(String, bool)>,
     /// How far back the up arrow has gone.
     back: usize,
     /// How big the window is now, once it is known.
@@ -765,6 +764,11 @@ impl App {
                     self.close_the_settings()
                 }
                 Message::Focused(true) => {
+                    self.left = self.left.wrapping_add(1);
+                    Task::none()
+                }
+                // The box to choose a folder in is open, and belongs in front.
+                Message::Focused(false) if self.is_choosing() => {
                     self.left = self.left.wrapping_add(1);
                     Task::none()
                 }
@@ -1260,13 +1264,18 @@ impl App {
                 let shown = Task::batch([self.show_the_menu(), ask_for_the_side()]);
                 // Never as an answer to a question that came up meanwhile.
                 match next.filter(|_| self.settings.as_ref().is_some_and(|open| !open.asks())) {
-                    Some(say) => Task::batch([shown, self.pick(say, false)]),
+                    Some((say, shows)) => Task::batch([shown, self.pick(say, shows)]),
                     None => shown,
                 }
             }
             Message::Picked(Err(e)) => {
                 self.busy = false;
+                self.waiting.store(false, Ordering::Relaxed);
                 self.client = None;
+                // What was pressed before it failed was about something else.
+                self.picked_next = None;
+                self.shows = false;
+                self.no_more_questions();
                 self.reply = Some(Reply::sorry(e));
                 self.hide_the_menu()
             }
@@ -1511,6 +1520,10 @@ impl App {
             || self.menu_stays.is_some_and(|at| at.elapsed() < MOMENT)
     }
 
+    fn is_choosing(&self) -> bool {
+        self.menu_stays.is_some_and(|until| until > Instant::now())
+    }
+
     /// The menu has a line of its own while a password or a key is needed.
     fn types_in_the_menu(&self) -> bool {
         self.settings.is_some()
@@ -1540,8 +1553,8 @@ impl App {
             return self.choose_a_folder(self.settings.is_some());
         }
         // Pressed while the last one still works: that one counts then.
-        if self.busy && self.settings.is_some() && !shows {
-            self.picked_next = Some(say);
+        if self.busy && self.settings.is_some() {
+            self.picked_next = Some((say, shows));
             return Task::none();
         }
         self.pick_with(shows, move |client| client.pick(&say))
@@ -1571,43 +1584,35 @@ impl App {
         })
     }
 
-    /// What goes to the cloud, for a mouse on the orange time. `None` when
-    /// everything stays here.
-    fn in_the_cloud(&self) -> Option<&'static str> {
-        let thinks = match self.status.mode {
-            AiMode::Local => None,
-            AiMode::Auto => Some(false),
-            AiMode::Cloud => Some(true),
-        };
-        Some(match (thinks, self.status.cloud_voice) {
-            (None, false) => return None,
-            (None, true) => t!("window.he_speaks_from_the_cloud_he"),
-            (Some(true), true) => t!("window.he_thinks_and_speaks_in_the"),
-            (Some(true), false) => t!("window.he_thinks_in_the_cloud"),
-            (Some(false), true) => {
-                t!("window.he_speaks_from_the_cloud_and")
-            }
-            (Some(false), false) => t!("window.he_thinks_here_first_and_in"),
-        })
-    }
-
     /// The time, which is also the button for everything that can be set. Its
-    /// color says where questions may go.
+    /// color means nothing: the menu says where questions go. Without the time
+    /// three small lines stay there, so that there is always a way in.
     fn time(&self) -> Element<'_, Message> {
         let clock = if self.status.counts_to_24 {
             "%-H:%M"
         } else {
             "%-I:%M %p"
         };
-        let time = said_at::now().format(clock).to_string();
-        let away = self.in_the_cloud();
-        let color = match (self.status.private, &away) {
-            (true, _) => look::private(),
-            (false, None) => look::ink(),
-            (false, Some(_)) => look::cloud(),
-        };
+        let (color, gone) = (look::clock(), look::is_clock_gone());
         let (open, here) = (self.settings.is_some(), self.on_the_time);
-        let time = button(text(time).size(14))
+        let shows: Element<'_, Message> = match gone {
+            true => {
+                let line = || {
+                    container(space().width(16).height(2)).style(move |_| container::Style {
+                        background: Some(Background::Color(color)),
+                        border: border::rounded(1),
+                        ..container::Style::default()
+                    })
+                };
+                container(column![line(), line(), line()].spacing(3))
+                    .padding(Padding::from([4, 0]))
+                    .into()
+            }
+            false => text(said_at::now().format(clock).to_string())
+                .size(14)
+                .into(),
+        };
+        button(shows)
             .padding(Padding::from([2, 14]))
             .on_press(Message::Settings)
             .style(move |_, status| {
@@ -1622,22 +1627,8 @@ impl App {
                     }),
                     ..button::Style::default()
                 }
-            });
-        match away.filter(|_| !self.status.private && !open) {
-            Some(says) => iced::widget::tooltip(
-                time,
-                container(text(says).size(12).color(look::ink()))
-                    .padding(Padding::from([4, 10]))
-                    .style(|_| container::Style {
-                        background: Some(Background::Color(look::inset())),
-                        border: border::rounded(8).width(1).color(look::line()),
-                        ..container::Style::default()
-                    }),
-                iced::widget::tooltip::Position::Bottom,
-            )
-            .into(),
-            None => time.into(),
-        }
+            })
+            .into()
     }
 
     fn height(&self) -> f32 {
@@ -1760,8 +1751,9 @@ impl App {
     /// The command is over. What is still in the line may be half a password,
     /// so it goes, and what was there before comes back.
     fn no_more_questions(&mut self) {
+        // It may have been a password.
         if self.question.take().is_some() || std::mem::take(&mut self.after_a_secret) {
-            self.input.clear();
+            keys::wipe(&mut self.input);
         }
         self.after_a_secret = false;
         if self.input.is_empty() {
@@ -2447,7 +2439,9 @@ impl App {
             29.0
         } else {
             let line = size * 1.3;
-            (self.height() / 3.0 / line).floor().max(2.0) * line + 0.5
+            // Something long is what matters right then, more than the talk.
+            let part = if self.is_tall() { 0.6 } else { 0.34 };
+            (self.height() * part / line).floor().max(2.0) * line + 0.5
         };
         let editor = text_editor(&self.editor)
             .placeholder(asks.to_string())

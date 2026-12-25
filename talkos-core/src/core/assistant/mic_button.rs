@@ -22,21 +22,33 @@ pub(super) fn understand(text: &str) -> Option<bool> {
     if words.first().is_some_and(|w| asks.contains(w)) {
         return None;
     }
-    let gone = has(&[
-        "hide", "remove", "delete", "lose", "hidden", "gone", "without", "drop",
-    ]) || low.contains("get rid")
-        || low.contains("take away")
-        || low.contains("take off")
-        || low.contains("don't show")
-        || low.contains("don't want to see")
-        || low.contains("stop showing");
-    if gone || the_button && has(&["off", "away", "no"]) {
+    if takes_away(&low, &words) || the_button && has(&["off", "away", "no"]) {
         return Some(false);
     }
-    let shown = has(&[
-        "show", "unhide", "bring", "add", "display", "restore", "want", "see",
-    ]) || the_button && has(&["back", "on"]);
+    let shown = brings_back(&words) || has(&["want", "see"]) || the_button && has(&["back", "on"]);
     shown.then_some(true)
+}
+
+/// Words for taking something out of sight.
+pub(super) fn takes_away(low: &str, words: &[&str]) -> bool {
+    const AWAY: &[&str] = &[
+        "hide", "remove", "delete", "lose", "hidden", "gone", "without", "drop",
+    ];
+    const TOGETHER: &[&str] = &[
+        "get rid",
+        "take away",
+        "take off",
+        "don't show",
+        "don't want to see",
+        "stop showing",
+    ];
+    words.iter().any(|w| AWAY.contains(w)) || TOGETHER.iter().any(|said| low.contains(said))
+}
+
+/// And for having it back.
+pub(super) fn brings_back(words: &[&str]) -> bool {
+    const BACK: &[&str] = &["show", "unhide", "bring", "add", "display", "restore"];
+    words.iter().any(|w| BACK.contains(w))
 }
 
 impl Assistant {

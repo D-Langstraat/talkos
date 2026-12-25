@@ -49,6 +49,8 @@ For a goal that takes several steps, `work.rs` lets the model propose one comman
 | Windows: list, close, minimize, side by side | `windows.rs` and the desktop extension |
 | Opening apps and files, and seeing that a window comes | `launch.rs` |
 | Apps, files and sites that open together | `setups.rs` |
+| "Recommend a song", "play something quiet": picked from what is there | `suggest.rs` |
+| What a model offers in its own words, made real or left out | `offers.rs` |
 | Music, films and shows by name | `playing.rs`, and `files/media.rs` reads what files are called |
 | Small everyday asks: lists, timers, units, dates, time elsewhere, tidying, the trash, web search | `everyday.rs` |
 | Old chats brought in from Claude or ChatGPT, and forgotten again | `old_chats.rs` |

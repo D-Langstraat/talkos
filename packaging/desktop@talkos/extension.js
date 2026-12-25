@@ -767,7 +767,7 @@ export default class TalkosDesktop extends Extension {
         return true;
     }
 
-    // "next", "previous", "new" or a number. What comes back is where we are,
+    // "next", "previous", "new", "here" or a number. What comes back is where we are,
     // counted from 1, or 0 when there is no such one.
     Workspace(key, which) {
         this._check(key);
@@ -775,6 +775,9 @@ export default class TalkosDesktop extends Extension {
         const at = manager.get_active_workspace_index();
         const last = manager.get_n_workspaces() - 1;
         const other = at > 0 ? at - 1 : at + 1;
+        // Only asked about, nothing moves.
+        if (which === 'here')
+            return at + 1;
         const to = {next: at + 1, previous: at - 1, other, new: last}[which] ?? Number(which) - 1;
         if (!Number.isInteger(to) || to < 0 || to > last)
             return 0;

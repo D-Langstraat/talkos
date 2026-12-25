@@ -9,12 +9,13 @@ use crate::core::lang;
 use crate::t;
 use serde::{Deserialize, Serialize};
 
+use super::clock;
 use super::commands::{keep_in_words, See};
 use super::engine::{Assistant, OnProgress, Session};
 use super::reply::Reply;
 use crate::core::settings::{AiMode, BringsUp, Housekeeping, Keep, Showing, Typos};
 use crate::core::stores;
-use crate::core::theme::{self, Theme};
+use crate::core::theme::{self, Clock, Theme};
 
 /// What the menu shows, read at the moment it opens.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -828,6 +829,13 @@ impl Assistant {
                     Showing::Never => 2,
                 }),
             ),
+            switch(
+                t!("menu.time_in_the_bar"),
+                clock::HIDE,
+                clock::SHOW,
+                Theme::load().clock != Clock::Gone,
+            )
+            .about(t!("menu.any_color")),
             switch(
                 t!("menu.mic_button"),
                 "hide the mic button",

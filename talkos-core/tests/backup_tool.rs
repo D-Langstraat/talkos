@@ -234,3 +234,31 @@ fn it_says_why_and_still_knows_the_last_one() {
     p.run(&["make", &p.drive()]);
     assert!(!p.look().contains("failed="));
 }
+
+/// The one that is running is the one that everybody hears about.
+#[test]
+fn a_second_one_at_the_same_time_says_nothing_about_the_first() {
+    let p = Pretend::new();
+    p.write("home/.local/share/talkos/backup", "done=now\n");
+    let lock = fs::read_dir(p.at("run")).unwrap().count();
+    assert_eq!(lock, 0);
+    let user = Command::new("id").arg("-un").output().unwrap().stdout;
+    let user = String::from_utf8(user).unwrap();
+    let lock = p.at(&format!("run/talkos-backup-{}", user.trim()));
+    let mut other = Command::new("flock")
+        .arg(&lock)
+        .args(["sleep", "20"])
+        .spawn()
+        .unwrap();
+    while !lock.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let out = p.run(&["make", &p.drive()]);
+    let _ = other.kill();
+    let _ = other.wait();
+    assert!(!out.status.success());
+    let kept = fs::read_to_string(p.at("home/.local/share/talkos/backup")).unwrap();
+    assert_eq!(kept, "done=now\n");
+    assert!(!p.at("drives/Blue Stick/TalkOS backup").exists());
+}
