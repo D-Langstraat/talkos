@@ -1,11 +1,11 @@
 back up my files	now
 back up everything	now
 back up everything to the usb drive	now
-make a full backup	now
+make a full backup	which
 make a backup of my computer	now
 back up my computer to the external drive	now
 copy all my files to the external drive	now
-back up now	now
+back up now	which
 when was my last backup	status
 do I have a backup	status
 is my backup up to date	status
@@ -28,13 +28,13 @@ move notes.txt to the usb stick	-
 eject the usb drive	-
 can you back up all of my stuff	now
 I'd like a backup of all my files	now
-let's do a backup	now
-time for a backup	now
-run the backup	now
+let's do a backup	which
+time for a backup	which
+run the backup	which
 save a copy of everything to my usb stick	now
 put a copy of all my files on the external disk	now
 could you make sure my files are backed up	now
-start a new backup please	now
+start a new backup please	which
 when did you last back up my files	status
 how old is my backup	status
 is everything backed up	status

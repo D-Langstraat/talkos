@@ -368,8 +368,16 @@ pub(super) fn answer(text: &str) -> Option<See> {
     {
         "yes" | "always" | "yes always" | "sure" | "ok" | "okay" | "yeah" | "yep"
         | "yes please" | "yes you can" | "1" => Some(See::Always),
-        "just this time" | "this time" | "just this once" | "once" | "only this time"
-        | "yes just this time" | "only once" | "2" => Some(See::ThisTime),
+        "just this time"
+        | "this time"
+        | "just this once"
+        | "once"
+        | "only this time"
+        | "yes just this time"
+        | "only once"
+        | "until i log out"
+        | "yes until i log out"
+        | "2" => Some(See::ThisTime),
         "no" | "never" | "no never" | "nope" | "no thanks" | "no thank you" | "nah" | "3" => {
             Some(See::Never)
         }
@@ -894,6 +902,7 @@ mod tests {
         }
         assert_eq!(answer("Yes, always!"), Some(Always));
         assert_eq!(answer("just this time"), Some(ThisTime));
+        assert_eq!(answer("Until I log out"), Some(ThisTime));
         assert_eq!(answer("no never"), Some(Never));
         assert_eq!(answer("open firefox"), None);
     }

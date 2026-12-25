@@ -16,6 +16,7 @@ use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, TimeZone};
 use super::chats::on_day_and_time;
 use super::engine::{Assistant, OnProgress, Session};
 use super::everyday::together;
+use super::kept::Kept;
 use super::reply::Reply;
 use crate::core::exec::copies::Targets;
 use crate::core::exec::plan::{quote, Plan};
@@ -27,10 +28,11 @@ const TOOL: &str = "/usr/lib/talkos/backup";
 /// The same in every language, so that a drive fits every computer.
 const FOLDER: &str = concat!("TalkOS", " backup");
 /// Said by the buttons.
-const ALL: &str = "back up everything";
-const BY_ITSELF: &str = "back up by yourself when the drive is here";
+const ALL: &str = "back up my files";
+const BOTH: &str = "back up my files and then back up the system";
+pub(super) const BY_ITSELF: &str = "back up by yourself when the drive is here";
 /// Once a day, and not at another time each day.
-const APART: TimeDelta = TimeDelta::hours(20);
+pub(super) const APART: TimeDelta = TimeDelta::hours(20);
 /// After one that didn't work.
 const AGAIN: TimeDelta = TimeDelta::hours(3);
 const BEGAN: &str = "a backup by itself began";
@@ -39,6 +41,8 @@ const BEGAN: &str = "a backup by itself began";
 pub(super) enum Wish {
     /// The name of the drive, when one was said.
     Now(Option<String>),
+    /// "Make a backup", and nothing about what of.
+    Unclear,
     Status,
     ByItself(bool),
     /// One file or folder, the way it was called.
@@ -105,7 +109,9 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         return copies_all(&words);
     }
     // The way the system is right now is what a snapshot keeps.
-    if said(&["before i", "as it is", "how it is"]) || has(&["system", "snapshot", "data"]) {
+    if said(&["before i", "as it is", "how it is"])
+        || has(&["system", "snapshot", "data", "ubuntu", "os"])
+    {
         return None;
     }
     let from_it = ["from", "in", "out of", "on"].iter().find_map(|word| {
@@ -180,7 +186,25 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         .iter()
         .all(|w| *w == "backup" || WHOLE.contains(w) || FILLER.contains(w));
     // "I need a backup of it for the party" says more than that.
-    whole.then_some(Wish::Now(drive))
+    // "My files", "everything" and a drive say what goes there.
+    let files = [
+        "everything",
+        "all",
+        "files",
+        "stuff",
+        "things",
+        "home",
+        "personal",
+        "my",
+    ];
+    let clear = drive.is_some()
+        || what.len() < words.len()
+        || stays_so
+        || what.iter().any(|w| files.contains(w));
+    match clear {
+        true => whole.then_some(Wish::Now(drive)),
+        false => whole.then_some(Wish::Unclear),
+    }
 }
 
 /// "Copy all my files to the external drive."
@@ -313,7 +337,9 @@ fn name_of(place: &Path) -> String {
 }
 
 #[derive(Debug, Default)]
-struct State {
+pub(super) struct State {
+    /// What the backup takes on its drive.
+    size: Option<u64>,
     drives: Vec<Drive>,
     done: Option<DateTime<Local>>,
     at: Option<PathBuf>,
@@ -358,6 +384,7 @@ impl State {
                 "hidden" => state.hidden = value.parse().unwrap_or(0),
                 "missed" => state.missed.push(value.to_string()),
                 "names" => state.names = true,
+                "size" => state.size = value.parse::<u64>().ok().map(|kib| kib * 1024),
                 "failed" => state.failed = Some(value.to_string()),
                 "working" => state.working = true,
                 "own" => state.own = value.to_string(),
@@ -394,6 +421,32 @@ impl State {
 }
 
 impl State {
+    pub fn has_one(&self) -> bool {
+        self.done.is_some() || self.with_one().is_some()
+    }
+
+    /// The name of the drive, and when it was.
+    pub fn the_last(&self) -> Option<(String, DateTime<Local>)> {
+        Some((name_of(self.at.as_ref()?), self.done?))
+    }
+
+    /// The drive with it is plugged in.
+    pub fn is_here(&self) -> bool {
+        self.with_one().is_some()
+    }
+
+    /// Whether something with that name is in it. `None` when nobody can look.
+    pub fn holds(&self, name: &str) -> Option<bool> {
+        let places = self.places();
+        let newest = places.first()?;
+        let all = ["photo", "photos", "pictures", "images"];
+        let name = match all.contains(&name) {
+            true => "pictures",
+            false => name,
+        };
+        Some(!called(newest, name).is_empty())
+    }
+
     /// What isn't in it, if anything.
     fn left_out(&self) -> Option<String> {
         if self.skipped == 0 {
@@ -522,7 +575,20 @@ fn holds_one(path: &Path, deep: usize) -> bool {
 }
 
 impl Assistant {
-    fn backup_state(&self) -> State {
+    pub(super) fn size_of_the_backup(&self, state: &State) -> Option<u64> {
+        if state.size.is_some() {
+            return state.size;
+        }
+        let folder = state.with_one()?.place.join(&state.own);
+        let sum = format!(
+            "timeout 8 du -sk -- {} | cut -f1",
+            quote(&folder.to_string_lossy())
+        );
+        let kib = self.look_up(&sum).stdout.trim().parse::<u64>().ok()?;
+        Some(kib * 1024)
+    }
+
+    pub(super) fn backup_state(&self) -> State {
         State::read(&self.look_up(&[TOOL, "look"].join(" ")).stdout)
     }
 
@@ -533,7 +599,11 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         let state = self.backup_state();
+        self.is_about_kept(Kept::Files);
         match wish {
+            // Where there is one already, it is that one.
+            Wish::Unclear if !state.is_here() => self.which_backup(&state),
+            Wish::Unclear => self.back_up_all(session, &state, None, progress),
             Wish::Now(drive) => self.back_up_all(session, &state, drive.as_deref(), progress),
             Wish::Status => self.about_the_backup(&state),
             Wish::ByItself(on) => self.backs_up_by_itself(&state, on),
@@ -550,6 +620,21 @@ impl Assistant {
                 }
                 None => self.not_here(&state),
             },
+        }
+    }
+
+    /// "Make a backup" can mean the files or the system.
+    fn which_backup(&self, state: &State) -> Reply {
+        let system = (t!("snapshots.make_one"), "back up the system");
+        let can = self.snapshot_state().helper;
+        match (state.drives.is_empty(), can) {
+            (true, true) => Reply::say(t!("backup.only_the_system")).choice(system.0, system.1),
+            (true, false) => Reply::sorry(t!("backup.no_drive")),
+            (false, true) => Reply::say(t!("backup.files_or_system"))
+                .choice(t!("backup.my_files"), ALL)
+                .choice(system.0, system.1)
+                .choice(t!("backup.both"), BOTH),
+            (false, false) => Reply::say(t!("backup.none")).choice(t!("backup.my_files"), ALL),
         }
     }
 
@@ -853,7 +938,12 @@ impl Assistant {
             text.push(' ');
             text.push_str(&left_out);
         }
-        let reply = Reply::say(text);
+        self.is_about_kept(Kept::Files);
+        let mut reply = Reply::say(text);
+        let system = self.snapshot_state();
+        if system.helper && !system.on {
+            reply = reply.choice(t!("backup.the_system_too"), "back up the system");
+        }
         Some(match self.settings.paco.backs_up {
             true => reply,
             false => reply.choice(t!("backup.once_a_day"), BY_ITSELF),
@@ -936,6 +1026,7 @@ mod tests {
             let (text, wanted) = line.split_once('\t').unwrap();
             let got = match understand(text) {
                 Some(Wish::Now(_)) => "now",
+                Some(Wish::Unclear) => "which",
                 Some(Wish::Status) => "status",
                 Some(Wish::ByItself(true)) => "by itself",
                 Some(Wish::ByItself(false)) => "not by itself",

@@ -882,10 +882,13 @@ impl Assistant {
             let mut row = pick(
                 t!("menu.snapshots"),
                 &[
-                    (t!("menu.never"), "stop making snapshots before updates"),
+                    (
+                        t!("menu.never"),
+                        "stop backing up the system before updates",
+                    ),
                     (
                         t!("menu.before_every_update"),
-                        "make a snapshot before every update",
+                        "back up the system before every update",
                     ),
                 ],
                 Some(usize::from(snapshots.on)),
@@ -896,7 +899,7 @@ impl Assistant {
                 row.about = Some(t!("menu.needs_timeshift").to_string());
                 row.beside = Some(Choice {
                     label: t!("menu.get_it").to_string(),
-                    say: "make a snapshot before every update".to_string(),
+                    say: "back up the system before every update".to_string(),
                 });
             }
             rows.push(row);

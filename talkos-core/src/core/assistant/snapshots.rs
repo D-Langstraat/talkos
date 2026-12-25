@@ -15,6 +15,7 @@ use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use super::changed::{some_of, times_in, From};
 use super::chats::on_day_and_time;
 use super::engine::{Assistant, OnProgress, Pending, Session};
+use super::kept::Kept;
 use super::reply::{Progress, Reply};
 use super::upkeep::{self, Act};
 use crate::core::desktop::PowerAction;
@@ -26,7 +27,7 @@ use crate::t;
 const TOOL: &str = "/usr/lib/talkos/snapshot";
 const INSTALL: &str = "sudo apt-get install -y timeshift";
 /// Said by the buttons.
-pub(super) const BEFORE_UPDATES: &str = "make a snapshot before every update";
+pub(super) const BEFORE_UPDATES: &str = "back up the system before every update";
 const UPDATE_WITHOUT: &str = "update everything without a snapshot";
 /// On the shelf from the yes until the hello after it.
 const GOING_BACK: &str = "going back to a snapshot";
@@ -122,6 +123,42 @@ const A_PART: &[&str] = &[
     "workspace",
 ];
 
+/// "A backup of the system", "the last system backup": what people call a
+/// snapshot, all with the one word that the rest here goes by.
+pub(super) fn by_one_name(low: &str) -> String {
+    let mut low = low
+        .replace("snap shot", "snapshot")
+        .replace("restore point", "snapshot")
+        .replace("recovery point", "snapshot")
+        .replace("back up", "backup")
+        .replace("back-up", "backup")
+        .replace("backing up", "backup")
+        .replace("backed up", "backup")
+        .replace("system backup", "snapshot");
+    for whole in ["", "whole ", "entire "] {
+        for system in ["operating system", "system", "os", "ubuntu"] {
+            for whose in ["the ", "my ", "this ", "our ", ""] {
+                let system = [whose, whole, system].concat();
+                let named = |low: &str, said: &str| -> Option<usize> {
+                    let at = low.find(said)?;
+                    let next = low[at + said.len()..].chars().next();
+                    next.is_none_or(|c| !c.is_alphanumeric()).then_some(at)
+                };
+                for (said, one) in [
+                    (["backups of ", &system].concat(), "snapshots"),
+                    (["backup of ", &system].concat(), "snapshot"),
+                    (["backup ", &system].concat(), "make a snapshot"),
+                ] {
+                    if let Some(at) = named(&low, &said) {
+                        low.replace_range(at..at + said.len(), one);
+                    }
+                }
+            }
+        }
+    }
+    low
+}
+
 pub(super) fn understand(text: &str) -> Option<Wish> {
     if let Some(name) = text.strip_prefix("go back to the snapshot ") {
         if time_of(name).is_some() {
@@ -134,12 +171,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     {
         return Some(Wish::Back(Which::BeforeGoingBack));
     }
-    let low = text
-        .to_lowercase()
-        .replace(['\'', '’'], "")
-        .replace("snap shot", "snapshot")
-        .replace("restore point", "snapshot")
-        .replace("recovery point", "snapshot")
+    let low = by_one_name(&text.to_lowercase().replace(['\'', '’'], ""))
         .replace("system restore", "snapshot restore")
         .replace("roll back", "rollback")
         .replace("rolling back", "rollback");
@@ -196,6 +228,10 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
                 _ => Which::All,
             }));
         }
+        // "How do I back up the system": by saying yes to it.
+        if first == "how" && said(&["how do i make", "how can i make", "how to make"]) {
+            return Some(Wish::Make);
+        }
         if asks || has(&["show", "list", "see", "any"]) && !has(MAKES) {
             let about = has(&["what", "whats", "how"])
                 && (first == "how" && has(&["work", "works"])
@@ -204,6 +240,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
                         "whats a ",
                         "what are snapshots",
                         "what does a ",
+                        "whats a system",
                     ]));
             return Some(match about {
                 true => Wish::What,
@@ -340,6 +377,22 @@ impl State {
         state
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+
+    pub fn how_many(&self) -> usize {
+        self.all.len()
+    }
+
+    pub fn free(&self) -> u64 {
+        self.free
+    }
+
+    pub fn newest(&self) -> Option<String> {
+        self.all.last().map(Snapshot::in_words)
+    }
+
     /// The program that makes them is here.
     pub fn can(&self) -> bool {
         self.tool
@@ -363,6 +416,21 @@ impl State {
             Which::BeforeGoingBack => made("before going back"),
         }
     }
+}
+
+/// Which disk they are on, and what they take there. Only the part that runs
+/// as administrator can count all of it, so it writes that down.
+const WHERE: &str = r#"s=/var/lib/talkos/snapshots; t=/timeshift # where the snapshots are
+u=$(sed -nE 's/.*"backup_device_uuid" *: *"([^"]+)".*/\1/p' /etc/timeshift/timeshift.json 2>/dev/null)
+[ -n "$u" ] && [ "$u" != "$(findmnt -nro UUID /)" ] && echo "other=$(lsblk -nro LABEL,SIZE "/dev/disk/by-uuid/$u" 2>/dev/null | head -n 1)"
+k=$(cat $s/size 2>/dev/null); [ -n "$k" ] || k=$(timeout 8 du -skx $t 2>/dev/null | cut -f1)
+[ -n "$k" ] && echo "size=$k""#;
+
+#[derive(Debug, Default)]
+pub(super) struct Place {
+    /// The name of the disk, when it isn't the one the system is on.
+    pub other: Option<String>,
+    pub size: Option<u64>,
 }
 
 /// Whether a command would do something to the snapshots, or get ready to go
@@ -437,6 +505,21 @@ impl Assistant {
         State::read(&self.look_up(LOOK).stdout)
     }
 
+    pub(super) fn where_the_system_goes(&self) -> Place {
+        let said = self.look_up(WHERE).stdout;
+        let of = |name: &str| said.lines().find_map(|line| line.strip_prefix(name));
+        let other = of("other=").map(|disk| match disk.trim() {
+            "" => t!("kept.another_disk").to_string(),
+            disk => disk.replace("\\x20", " "),
+        });
+        // Less than that is a folder with nothing in it yet.
+        let size = of("size=").and_then(|kib| kib.trim().parse::<u64>().ok());
+        Place {
+            other,
+            size: size.filter(|kib| *kib > 1024).map(|kib| kib * 1024),
+        }
+    }
+
     /// Switched on, a plan of Paco's that changes the system starts with one.
     pub(super) fn with_a_snapshot_first(&self, plan: &mut Plan) {
         if plan.typed || plan.undo.is_some() || !changes_the_core(&plan.commands) {
@@ -472,6 +555,7 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         progress(Progress::Doing(t!("snapshots.looking").into()));
+        self.is_about_kept(Kept::System);
         let state = self.snapshot_state();
         if !state.helper && wish != Wish::What {
             return Reply::sorry(t!("snapshots.not_here"));
@@ -502,7 +586,7 @@ impl Assistant {
             (_, false) if state.helper => {
                 reply.choice(t!("snapshots.before_every_update"), BEFORE_UPDATES)
             }
-            (false, _) => reply.choice(t!("snapshots.show_them"), "show my snapshots"),
+            (false, _) => reply.choice(t!("snapshots.show_them"), "show my system backups"),
             _ => reply,
         }
     }
@@ -616,10 +700,7 @@ impl Assistant {
     fn list_snapshots(&self, state: &State) -> Reply {
         let Some(last) = state.all.last() else {
             return Reply::say(t!("snapshots.none"))
-                .choice(
-                    t!("snapshots.make_one_now"),
-                    "make a snapshot of the system",
-                )
+                .choice(t!("snapshots.make_one_now"), "back up the system")
                 .choice(t!("snapshots.before_every_update"), BEFORE_UPDATES);
         };
         let lines: Vec<String> = state
@@ -794,6 +875,7 @@ impl Assistant {
         if !made {
             return None;
         }
+        self.is_about_kept(Kept::System);
         if let Some((command, why)) = failed {
             if !command.contains(TOOL) {
                 return None;
@@ -815,7 +897,8 @@ impl Assistant {
         if last.ends_with(" make asked") {
             return Some(
                 Reply::say(t!("snapshots.made"))
-                    .choice(t!("snapshots.show_them"), "show my snapshots"),
+                    .choice(t!("backup.my_files"), "back up my files")
+                    .choice(t!("snapshots.show_them"), "show my system backups"),
             );
         }
         if last.contains(TOOL) && last.ends_with(" on") {

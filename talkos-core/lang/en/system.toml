@@ -1311,7 +1311,7 @@ checks = [
 
 [can_you_see_my_terminal]
 asks = ["can you see my terminal"]
-says = "Seeing what runs in your own terminals is {terminal}, and it's your choice: always, just this time, or never. When it's on, one line in ~/.bashrc tells me about each command and its output, so you can ask \"what went wrong\" without copying anything. I keep {commands}, those that ran through me too, in a table on this computer, with secrets blanked out. \"Stop watching my terminal\" turns it off and deletes what came from there."
+says = "Seeing what runs in your own terminals is {terminal}, and it's your choice: always, until you log out, or never. When it's on, one line in ~/.bashrc tells me about each command and its output, so you can ask \"what went wrong\" without copying anything. I keep {commands}, those that ran through me too, in a table on this computer, with secrets blanked out. \"Stop watching my terminal\" turns it off and deletes what came from there."
 words = "terminal terminals bash shell bashrc command commands failed copy paste watch see error"
 checks = [
     ["talkos-core/src/core/settings.rs", "pub watch: bool"],

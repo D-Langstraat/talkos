@@ -16,6 +16,7 @@ use super::brain::Source;
 use super::engine::{Assistant, OnProgress, Session};
 use super::everyday::{self, Everyday};
 use super::intent::{FileChange, Intent};
+use super::kept::Kept;
 use super::pieces;
 use super::playing;
 use super::reply::Reply;
@@ -42,6 +43,17 @@ pub(super) enum Kind {
     Music,
     /// A list of theirs.
     List,
+    /// The backups of the system, or that of the files.
+    Backup(Kept),
+}
+
+impl Kind {
+    pub fn kept(self) -> Option<Kept> {
+        match self {
+            Self::Backup(kept) => Some(kept),
+            _ => None,
+        }
+    }
 }
 
 /// The thing the last words were about.
@@ -68,7 +80,7 @@ impl Subject {
         }
     }
 
-    fn is_fresh(&self) -> bool {
+    pub fn is_fresh(&self) -> bool {
         self.asks < FADES_AFTER && self.since.elapsed() < FADES
     }
 }
@@ -601,8 +613,15 @@ impl Assistant {
             self.subject = None;
             return;
         }
-        let new = shown
-            .map(|name| Subject::new(Kind::File, name))
+        let kept = self.kept_now.take().map(|kept| {
+            let name = match kept {
+                Kept::System => "the last system backup",
+                Kept::Files => "the backup",
+            };
+            Subject::new(Kind::Backup(kept), name)
+        });
+        let new = kept
+            .or_else(|| shown.map(|name| Subject::new(Kind::File, name)))
             .or_else(|| {
                 let list = list_in(whole).filter(|_| reply.ok)?;
                 Some(Subject::new(Kind::List, format!("my {list} list")))
@@ -703,6 +722,10 @@ impl Assistant {
             // What they point at has rules of its own, for "there" and "it".
             Kind::File => false,
             Kind::List => list_in(&whole).is_some(),
+            Kind::Backup(_) => {
+                super::snapshots::understand(&whole).is_some()
+                    || super::backup::understand(&whole).is_some()
+            }
             Kind::Control | Kind::Music => {
                 understand(&whole).is_some() || pieces::thing_and_place(&whole).is_some()
             }

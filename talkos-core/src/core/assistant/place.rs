@@ -432,7 +432,12 @@ impl Assistant {
             "free" => t!("place.loose_again_drag_me_where_you"),
             "bigger" => t!("place.bigger_ill_remember_it"),
             "smaller" => t!("place.smaller_ill_remember_it"),
-            "slim" => t!("place.just_a_line_now_i_open"),
+            "slim" => match was.as_str() {
+                "top" => t!("place.just_a_line_now_i_open"),
+                "bottom" => t!("place.just_a_line_pull_the_top"),
+                // At a side there is no such edge to pull.
+                _ => t!("place.just_a_line_say_it"),
+            },
             "usual" => t!("place.my_usual_size_again"),
             _ if sized => t!("place.that_big_and_next_time_too"),
             _ => t!("place.here_and_next_time_too_unsnap"),

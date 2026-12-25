@@ -83,6 +83,9 @@ own() {
 note() {
     mkdir -p "$state"
     own > "$state/list.new" && mv "$state/list.new" "$state/list"
+    # And how much they take, which only an administrator can count.
+    timeout 60 du -skx "${root%/}/timeshift/snapshots" 2>/dev/null | cut -f1 > "$state/size.new"
+    mv "$state/size.new" "$state/size"
 }
 
 on_this_drive() {

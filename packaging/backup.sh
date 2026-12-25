@@ -39,7 +39,7 @@ percent() {
 # The last one that worked stays known.
 fail() {
     local kept
-    kept=$(grep -E '^(done|at|skipped|hidden|missed|names)=' "$state" 2>/dev/null)
+    kept=$(grep -E '^(done|at|skipped|hidden|missed|names|size)=' "$state" 2>/dev/null)
     say "$(printf '%s\n' "$kept" "failed=$1" | sed '/^$/d')"
     echo "$1" >&2
     exit 1
@@ -202,6 +202,7 @@ make() {
     {
         printf 'done=%s\nskipped=%s\nhidden=%s\nat=%s\n' \
             "$(date -Iseconds)" "$skipped" "$hidden" "$drive"
+        printf 'size=%s\n' "$(timeout 60 du -sk "$base" 2>/dev/null | cut -f1)"
         [ -z "$missed" ] || head -n 3 <<<"$missed" | sed 's/^/missed=/'
         # Those drives don't take every name.
         [ "${keep[0]}" = -a ] || ! grep -q '[:?*"<>|\\]' <<<"$missed" || echo names=yes
