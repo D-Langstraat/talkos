@@ -47,6 +47,66 @@ pub(super) fn only_the_name(said: &str) -> String {
     }
 }
 
+/// Whether the rest of a sentence can be the name of something. Said with
+/// "called", or in quotes, anything is a name. Otherwise a name is a few words
+/// that name a thing, and no talk about one: "to the list you can see".
+pub(super) fn reads_like_a_name(name: &str) -> bool {
+    const LEADS_ON: &[&str] = &[
+        "to", "where", "that", "which", "so", "if", "when", "from", "with", "of", "by", "as",
+        "because", "into", "about", "like", "than", "and", "or",
+    ];
+    const TALKS: &[&str] = &[
+        "i",
+        "i'm",
+        "you",
+        "we",
+        "they",
+        "he",
+        "she",
+        "it",
+        "me",
+        "us",
+        "them",
+        "can",
+        "could",
+        "would",
+        "should",
+        "will",
+        "want",
+        "need",
+        "see",
+        "is",
+        "are",
+        "was",
+        "were",
+        "am",
+        "be",
+        "have",
+        "has",
+        "had",
+        "do",
+        "does",
+        "did",
+        "put",
+        "keep",
+        "think",
+        "found",
+        "said",
+        "something",
+        "anything",
+        "somewhere",
+    ];
+    let low = name.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = low.split_whitespace().collect();
+    let first = words.first().copied().unwrap_or_default();
+    // "It" is a film, and "To do" a folder.
+    let short = words.len() <= 2 && !words.iter().all(|w| TALKS.contains(w));
+    short
+        || words.len() <= 6
+            && !LEADS_ON.contains(&first)
+            && !words.iter().any(|w| TALKS.contains(w))
+}
+
 /// What people call the usual folders.
 const FOLDERS: &[(&str, &str)] = &[
     ("home", "home"),

@@ -6,6 +6,7 @@
 //! read from the system without running anything that changes it.
 
 use crate::t;
+use chrono::NaiveDateTime;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -188,26 +189,55 @@ pub fn has_network() -> bool {
     default_v4 || default_v6()
 }
 
-/// Whether another install or update holds Ubuntu's package lock.
-pub fn packages_locked() -> bool {
+/// Whoever holds Ubuntu's lock for installing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Holder {
+    /// Its command line, then that of the program that started it, and so on.
+    pub commands: Vec<String>,
+    /// The service or window it belongs to, as the system groups them.
+    pub group: String,
+    pub since: Option<NaiveDateTime>,
+}
+
+/// The program that holds one of the locks that only one may have.
+pub fn who_installs() -> Option<Holder> {
     use std::os::unix::fs::MetadataExt;
-    let Ok(locks) = std::fs::read_to_string("/proc/locks") else {
-        return false;
-    };
-    [
+    let locks = std::fs::read_to_string("/proc/locks").ok()?;
+    let pid = [
         "/var/lib/dpkg/lock-frontend",
         "/var/lib/dpkg/lock",
         "/var/lib/apt/lists/lock",
     ]
     .iter()
     .filter_map(|path| std::fs::metadata(path).ok())
-    .any(|file| {
+    .find_map(|file| {
         let inode = format!(":{}", file.ino());
-        locks.lines().any(|line| {
-            line.split_whitespace()
-                .nth(5)
-                .is_some_and(|id| id.ends_with(&inode))
+        locks.lines().find_map(|line| {
+            let mut fields = line.split_whitespace().skip(4);
+            let (pid, id) = (fields.next()?, fields.next()?);
+            id.ends_with(&inode).then(|| pid.to_string())
         })
+    })?;
+    let read = |pid: &str, what: &str| {
+        std::fs::read_to_string(format!("/proc/{pid}/{what}")).unwrap_or_default()
+    };
+    let mut commands = Vec::new();
+    let mut at = pid.clone();
+    while commands.len() < 12 && !["0", "1", ""].contains(&at.as_str()) {
+        commands.push(read(&at, "cmdline").replace('\0', " ").trim().to_string());
+        let parent = read(&at, "status")
+            .lines()
+            .find_map(|line| Some(line.strip_prefix("PPid:")?.trim().to_string()));
+        at = parent.unwrap_or_default();
+    }
+    let since = std::fs::metadata(format!("/proc/{pid}"))
+        .and_then(|folder| folder.modified())
+        .ok()
+        .map(|time| chrono::DateTime::<chrono::Local>::from(time).naive_local());
+    Some(Holder {
+        commands,
+        group: read(&pid, "cgroup"),
+        since,
     })
 }
 

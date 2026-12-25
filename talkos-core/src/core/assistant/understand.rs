@@ -1892,6 +1892,14 @@ fn file_changes(said: &Said) -> Option<Intent> {
     }
     if let Some(rest) = said.after_any(&["move", "rename", "change the name of"]) {
         let (what, place) = rest.split_at_any(&["to", "into"])?;
+        let trash = ["trash", "bin", "garbage", "trash can", "recycle bin"];
+        if said.after_any(&["move"]).is_some() && place.without_article().is_any(&trash) {
+            return change(FileChange::Trash {
+                what: what.file_name()?,
+                folder: None,
+                older_than_days: None,
+            });
+        }
         // Many at once, by their ending: "all the txt files".
         let many = what.has_any(&["all", "every", "each"]) || what.has("files");
         if many && all_of_a_kind(&what.text()).is_none() {
@@ -1900,6 +1908,10 @@ fn file_changes(said: &Said) -> Option<Intent> {
         let from = what.file_name()?;
         let to = place.file_name()?;
         if said.after_any(&["move"]).is_none() {
+            let whole = Path::new(&to).extension().is_some();
+            if !whole && !super::names::reads_like_a_name(&to) {
+                return None;
+            }
             return change(FileChange::Move { from, to });
         }
         // Windows go to a desktop with a number, and nothing on the disk does.
@@ -1992,6 +2004,8 @@ fn file_changes(said: &Said) -> Option<Intent> {
             "directory called",
             "directory",
         ])?;
+        // "Called" says that it is a name, and so do quotes.
+        let given = rest.has_any(&["called", "named"]) || rest.text().contains('"');
         let (name, folder) = match name.split_at_any(&["called", "named"]) {
             // "A folder for me at home called Money": the place comes first.
             Some((place, name)) => {
@@ -2006,15 +2020,12 @@ fn file_changes(said: &Said) -> Option<Intent> {
                 None => (name, None),
             },
         };
-        return change(FileChange::MakeFolder {
-            name: super::names::only_the_name(
-                &name
-                    .after_any(&["called", "named"])
-                    .unwrap_or(name)
-                    .file_name()?,
-            ),
-            folder,
-        });
+        let name = name.after_any(&["called", "named"]).unwrap_or(name);
+        let name = super::names::only_the_name(&name.file_name()?);
+        if !given && !super::names::reads_like_a_name(&name) {
+            return None;
+        }
+        return change(FileChange::MakeFolder { name, folder });
     }
     let listed = said.after_any(&[
         "what's in",

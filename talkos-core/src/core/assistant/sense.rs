@@ -195,7 +195,7 @@ const WORDS: &[(Mark, &str)] = &[
     (Which, "what|which|what is|what is in|how much|how is|how are|whether|is it|is there"),
     (Kind, "file|files|document|documents|doc|table|sheet|spreadsheet|recipe|game|games|photos|pictures|photo|picture|pic|pics|video|movie|called|named|saved|tool|version|copy"),
     (Lasting, "default|automatically|automatic|every|startup|start up|login|log in|always|usually|schedule|at night|at noon|tomorrow"),
-    (Filler, "at all|once more|one more time|a|an|the|my|your|me|i|you|it|its|that|this|these|those|is|are|am|was|and|or|but|of|to|in|for|with|at|from|as|by|can|could|would|will|please|just|now|here|there|then|some|all|bit|a bit|little bit|a little|paco|hey|hi|hello|thanks|thank|kindly|right|right now|again|also|very|really|quite|time|do|does|did|if|because|since|when|while|we|our|us|them|they|he|she|him|her|his|so that|up on|good|dear|sir|friend|maybe|perhaps|today|tonight|way|thing|things|stuff|one|any|em|got|gotta|gonna|going|been|has|had|were|able|possible|help|show me|yes|well then|well|oh|okay so|um|uh|you know|i mean|kind of|sort of|only|even|still|already|longer|anymore|any more|completely|entire|entirely|whole|instead|mine|ones|them all|eyes|eye|moment|minute|while i|out|into|over|across|along|around|about|quickly|quick|fast|asap|everywhere|say"),
+    (Filler, "at all|once more|one more time|a|an|the|my|your|me|i|you|it|its|that|this|these|those|is|are|am|was|and|or|but|of|to|in|for|with|at|from|as|by|can|could|would|will|please|just|now|here|there|then|some|all|bit|a bit|little bit|a little|paco|hey|hi|hello|thanks|thank|kindly|right|right now|again|also|very|really|quite|time|do|does|did|if|because|since|when|while|we|our|us|them|they|he|she|him|her|his|so that|up on|good|dear|sir|friend|maybe|perhaps|today|tonight|way|thing|things|stuff|one|any|em|got|gotta|gonna|going|been|has|had|were|able|possible|help|show me|yes|well then|well|oh|okay so|um|uh|you know|i mean|kind of|sort of|only|even|still|already|longer|anymore|any more|completely|entire|entirely|whole|instead|mine|ones|them all|eyes|eye|moment|minute|while i|out|into|over|across|along|around|about|quickly|quick|fast|asap|everywhere|say|each|both|nah|nope|preferences|prefs|file|files|take|bring|hit|flip|pull|push|couple|few|menu|menus|bunch|last|old|yeah|yep|yup|actually|basically|honestly|literally|absolutely|totally|total|seriously|truly|simply|greatly|think|guess|feel|believe|hope|wonder|whatsoever|coming|getting|anyway|though|although|however|ask|asking|mind|second|sec|bro|mate|dude|man|lol|omg|pls|plz|thx|ugh|hmm|umm|uhh|er|erm|know|much|wish|used|settings|setting|level|connection|own|goes|come|came|looks|cheers|love|lovely|ma'am|darling|yo|fam|pal|buddy|guys|tell|whatever|wait|sure|try|may|must|exactly|specifically|currently|real|kinda|sorta|gotcha|having|driving|than|especially|other|others'|lot|lots|somewhere|something|anything|somehow"),
 ];
 
 /// Better than any thing alone: the comparing form says what is wished for.
@@ -285,6 +285,119 @@ pub(super) fn of(
         .or_else(|| said.a_site())
         .or_else(|| said.new_folder())
         .or_else(|| said.for_the_list())
+}
+
+/// A word that carries a meaning, and one that nothing here stands for.
+pub(super) fn says_something_else(word: &str) -> bool {
+    // Half of something known, like the "clean" in "clean up".
+    let half = |low: &str| {
+        let mut phrases = WORDS.iter().flat_map(|(_, words)| words.split('|'));
+        phrases.any(|phrase| phrase.contains(' ') && phrase.split(' ').any(|part| part == low))
+    };
+    Said::read(word)
+        .is_some_and(|said| said.unplaced(&[]) > 0 && !said.low.iter().any(|low| half(low)))
+}
+
+/// What people talk about along with each subject. Words that belong to what a
+/// request is about say nothing against it: "readable" with letters, "cozy"
+/// with a warm screen. The same words with another subject do.
+#[rustfmt::skip]
+const GOES_WITH: &[(&[Thing], &str)] = &[
+    (&[Sound, Music], "ear|ears|hear|hearing|listen|listening|output|room|blast|blasts|sleeping|neighbors|neighbours|baby|headache|level|decibels|knob|notch|racket|din|crazy|peace|calm|silently|tone|play|playing|plays|coming|comes|bass|quieter|louder|loudly|quietly|video|movie|radio|voice|voices|hush|shush|boom|echo|beat|beats|band|artist|singer|next|previous|skip"),
+    (&[Screen], "eyes|eyesight|vision|glow|glows|night|evening|sun|sunlight|outside|harsh|intense|strong|stronger|headache|shine|lamp|level|output|reading|sight|glasses|tired|strain|straining|lit|panel|lcd|darker|brighter|dimmer|lighter|lighting|contrast|sleeping"),
+    (&[Letters], "size|sizes|sized|read|reads|reading|readable|legible|eyes|eyesight|glasses|squint|squinting|bigger|smaller|larger|sight|see|clearly|easily|written|type|typing|zoom|scale|old|blurry|page|pages|width|height|fine|vision|headline"),
+    (&[Look], "back|used|bright|night|day|evening|glaring|harsh|prefer|tone|skin|reset|return|switch|shade|clean|classic|old|normal|before|eyes|application|application's|modern|gray|grey"),
+    (&[Warmth], "evening|evenings|night|nights|glow|glows|glowing|cozy|cosy|vibes|vibe|soft|softer|relax|relaxing|calm|sleep|bed|bedtime|tone|tones|tint|temperature|harsh|shift|feel|feels|sundown|dusk|sun|candle|fire|fireplace|lamp|red|yellow|gold|golden|eyes|turns|comfy|soothing|blue"),
+    (&[Wifi], "connection|connections|connected|connect|network|networks|net|web|router|signal|local|offline|needed|cable|airplane|flight|link|linked|surf|surfing|browse|browsing|data|modem|hotspot"),
+    (&[Bluetooth], "pair|pairs|paired|pairing|link|linked|connect|connects|connected|connection|connecting|device|devices|gadget|gadgets|cable|cables|wire|wires|instantly|find|finds|radio|listen|audio|music|mouse|keyboard|speaker|controller|phone|automatically|auto"),
+    (&[Messages], "focus|focused|concentrate|concentrating|work|working|appear|appears|appearing|show|showing|shows|quiet|silence|silent|peace|alone|bug|bugs|bugging|annoy|break|meeting|meetings|call|study|studying|while|wait|come|comes|coming|flash|flashing|corner|screen|hour|hours|busy|leave|appearing"),
+    (&[Clock], "hour|hours|minute|minutes|tells|telling|show|shows|showing|widget|numbers|digits|seconds|date|corner|watch|stare|staring|ticking|see|look|looking|display|displayed|desktop"),
+    (&[Dock], "row|line|edge|side|strip|bar|place|position|sit|sits|lower|upper|under|align|aligned|move|moved|shortcut|shortcuts|pinned|strip|panel|floating|border|buttons|symbols|pictures|where"),
+    (&[Trash], "items|item|list|log|history|last|recent|recently|gone|lost|old|inside|contents|contains|tossed|deleted|removed|thrown|dumped|discarded|threw|toss|see|happened|empty"),
+    (&[Downloads], "mess|messy|chaos|chaotic|disorder|organize|organise|organized|sort|sorted|sorting|arrange|arranged|order|ordered|group|groups|grouped|type|types|kind|kinds|neat|tidy|clean|cluttered|clutter|pile|piles|files|folders|place"),
+    (&[Disk, Computer], "full|taking|takes|taken|uses|usage|used|use|details|report|breakdown|biggest|largest|folders|files|free|gigabytes|gigs|gb|occupied|occupies|occupying|fills|filling|filled|hog|hogging|eats|eating|most|everything|hard|inside|box|left|room"),
+    (&[Computer], "running|runs|work|works|working|smooth|smoothly|errors|error|healthy|health|status|state|condition|glitch|glitches|properly|fine|functioning|happening|problem|problems|trouble|issue|issues|shape|check|checking|worried|wrong|else|prevent|leave|step|stepping|password|secure|safe|safely|protect|break|away|private|alone|power|powered|day|end|done|night|evening|finished|energy|button"),
+    (&[Programs], "version|versions|latest|newest|newer|new|install|installed|outdated|old|fresh|current|date|everything|system|patch|patches|patched|release|releases|download|application|application's|refresh|running|upgrade|upgrades|upgraded|security"),
+    (&[Folder], "new|name|names|store|stored|storing|save|saved|keep|kept|keeping|organize|place|create|created|empty|put|inside|collect|directory|files|file|documents|pictures"),
+    (&[List], "shop|store|buy|buying|purchase|need|needed|needs|market|supermarket|groceries|grocery|low|running|remember|forget|next|items|item|write|written|out|ran|missing|pick"),
+];
+
+/// The words that belong to what a request is about.
+pub(super) fn belongs(word: &str, request: &str) -> bool {
+    let word = word.to_lowercase();
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    let Some(asked) = Said::read(request) else {
+        return false;
+    };
+    let mut things: Vec<Thing> = asked.marks.iter().filter_map(|m| thing_of(&m.0)).collect();
+    let said = |words: &[Mark]| words.iter().any(|mark| asked.has(*mark));
+    if asked.word("typo") || asked.word("typos") {
+        const SLIPS: &str = "fix|fixes|fixing|correct|correcting|repair|mend|mistake|mistakes|spelling|slip|slips|command|commands";
+        return SLIPS.split('|').any(|w| w == word);
+    }
+    if said(&[Mark::Undo]) {
+        const UNDO: &str = "last|action|previous|state|before|back|how|move|mistake|mistakes|wrong|step|change|changes|changed|did|happened|earlier|prior|reverse|revert|return|specific|original|error";
+        return UNDO.split('|').any(|w| w == word);
+    }
+    if said(&[Mark::Catch, Mark::Picture]) {
+        things.push(Screen);
+        const PICTURE: &str = "current|currently|view|exactly|see|grab|send|later|shot|capture|image|photo|save|now|show|displayed|visible|copy|moment";
+        if PICTURE.split('|').any(|w| w == word) {
+            return true;
+        }
+    }
+    if said(&[
+        Mark::Lock,
+        Mark::Shut,
+        Mark::Sleep,
+        Mark::Restart,
+        Mark::LogOut,
+    ]) {
+        things.push(Computer);
+    }
+    GOES_WITH
+        .iter()
+        .filter(|(about, _)| about.iter().any(|thing| things.contains(thing)))
+        .any(|(_, words)| words.split('|').any(|w| w == word))
+}
+
+/// Whether a request touches what somebody keeps: files, folders and lists. A
+/// guess is never enough for that, however sure it looks, so it is asked first.
+pub(super) fn writes(request: &str) -> bool {
+    let first = request.split(' ').next().unwrap_or_default();
+    [
+        "add", "delete", "make", "move", "rename", "remove", "tidy", "put",
+    ]
+    .contains(&first)
+        && super::icons::understand(request).is_none()
+        && !["make the ", "make everything ", "put the "]
+            .iter()
+            .any(|setting| request.starts_with(setting))
+}
+
+/// "Give me a list of films", "list the planets": a wish to be told
+/// something, and nothing to put on a list of theirs.
+pub(super) fn wants_to_be_told(text: &str) -> bool {
+    let low = text.to_lowercase();
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let puts = words
+        .iter()
+        .any(|w| ["add", "put", "place", "onto"].contains(w));
+    let lists_them = words
+        .iter()
+        .find(|w| !["please", "can", "could", "you", "now", "hey", "ok", "paco"].contains(w))
+        .is_some_and(|w| *w == "list");
+    let of = words.windows(2).any(|w| {
+        ["list", "lists", "lst", "listing"].contains(&w[0])
+            && ["of", "with", "about", "for", "on"].contains(&w[1])
+    });
+    let new_one = words
+        .windows(2)
+        .any(|w| ["a", "some", "any", "another"].contains(&w[0]) && w[1].starts_with("list"));
+    !puts && (lists_them || of || new_one)
 }
 
 /// "It's" is "it is", "wikipédia" is "wikipedia".
@@ -1189,7 +1302,7 @@ impl Said {
             let request = format!("{} {name}", if closes { "close" } else { "open" });
             return Some(Sense { request, ..known });
         }
-        if self.has(Delete) || self.has(Close) {
+        if (self.has(Delete) || self.has(Close)) && !self.word("where") {
             return Some(Sense {
                 request: format!("delete {name}"),
                 ..known
@@ -1197,7 +1310,7 @@ impl Said {
         }
         let not_there =
             self.has(Not) && (self.word("know") || self.word("remember") || self.word("see"));
-        if self.has(Find) || not_there {
+        if self.has(Find) || self.word("where") || not_there {
             let stem = PathBuf::from(&name)
                 .file_stem()?
                 .to_string_lossy()
@@ -1224,7 +1337,13 @@ impl Said {
             .rev()
             .take(4)
             .any(|w| ["in", "into", "from", "inside"].contains(&w.as_str()));
-        if inside || !made || self.has(Delete) || self.has(Find) || self.is_another_job() {
+        if inside
+            || self.has(A(List))
+            || !made
+            || self.has(Delete)
+            || self.has(Find)
+            || self.is_another_job()
+        {
             return None;
         }
         let after = |start: usize| {
@@ -1237,7 +1356,14 @@ impl Said {
             super::names::only_the_name(&self.typed[start..end].join(" "))
         };
         for word in ["called", "named", "titled", "name", "call"] {
-            if let Some(i) = self.low.iter().position(|w| w == word) {
+            // "Every folder name that sounds funny" gives none.
+            let gives = |i: usize| word != "name" || i == 0 || self.low[i - 1] != "folder";
+            if let Some(i) = self
+                .low
+                .iter()
+                .position(|w| w == word)
+                .filter(|i| gives(*i))
+            {
                 let mut start = i + 1;
                 while self.low.get(start).is_some_and(|w| {
                     ["it", "is", "should", "be", "that", "will", "the", "them"]
@@ -1284,14 +1410,20 @@ impl Said {
 
     /// "Put guitar strings on the list."
     fn for_the_list(&self) -> Option<Sense> {
-        if !self.has(A(List)) || !(self.has(Add) || self.has(Wish)) || self.has(Delete) {
+        let (_, list, after) = *self.marks.iter().find(|(m, _, _)| *m == A(List))?;
+        // One of theirs: "the list", "my groceries list". "A list of" asks to
+        // be told something.
+        let theirs = self.low[list..after].iter().any(|w| w != "list")
+            || self.low[..list]
+                .last()
+                .is_some_and(|w| ["my", "the", "our", "that", "this"].contains(&w.as_str()));
+        let of = self.low.get(after).is_some_and(|w| w == "of");
+        let needs = ["need", "buy", "out", "ran", "missing", "want"]
+            .iter()
+            .any(|w| self.word(w));
+        if !theirs || of || !(self.has(Add) || self.word("put") || needs) || self.has(Delete) {
             return None;
         }
-        let list = self
-            .marks
-            .iter()
-            .find(|(m, _, _)| *m == A(List))
-            .map(|m| m.1)?;
         // "The stamps, for I need them": what it's for is no part of it.
         let why = (0..self.low.len()).find(|i| gives_a_reason(&self.low, *i));
         let ends = why.unwrap_or(self.low.len());
@@ -1347,10 +1479,28 @@ impl Said {
             let stop = stop.min(ends);
             item = take(end.min(stop)..stop);
         }
-        let sensible = !item.is_empty() && item.split(' ').count() <= 5;
-        sensible.then(|| Sense {
-            request: format!("add {item} to my shopping list"),
-            sure: true,
+        // What asks or orders is nothing to buy.
+        const ASKS: &[&str] = &[
+            "give", "show", "tell", "make", "write", "create", "list", "get", "find", "see",
+            "read", "want", "need", "can", "could", "would", "will", "what", "which", "who", "how",
+            "please", "send", "look", "help", "print", "add", "put", "place", "buy", "let", "know",
+            "think",
+        ];
+        let low = item.to_lowercase();
+        let mut words: Vec<&str> = low.split(' ').collect();
+        while words.first().is_some_and(|w| ASKS.contains(w)) {
+            words.remove(0);
+        }
+        let asks = words.is_empty()
+            || words.iter().any(|w| ASKS.contains(w))
+            || !super::names::reads_like_a_name(&words.join(" "));
+        let kept: Vec<&str> = item
+            .split(' ')
+            .skip(low.split(' ').count() - words.len())
+            .collect();
+        (!asks && words.len() <= 5).then(|| Sense {
+            request: format!("add {} to my shopping list", kept.join(" ")),
+            sure: self.has(Add) || self.word("put"),
         })
     }
 }

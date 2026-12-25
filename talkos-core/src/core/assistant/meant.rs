@@ -24,9 +24,11 @@ use super::nearest::only_looks;
 use super::open_parts;
 use super::pieces;
 use super::place;
+use super::reading::{self, Verdict};
 use super::reply::Reply;
 use super::schedule;
 use super::sense;
+use super::settings;
 use super::slips;
 use super::to_do::{self, Ask};
 use super::understand::{exactly, understand as built_in};
@@ -260,6 +262,10 @@ pub(super) fn other_ways(text: &str) -> Vec<String> {
     let mut ways = Vec::new();
     if let Some(here) = super::elsewhere::in_words_from_here(text) {
         ways.push(here);
+    }
+    if let Some(job) = settings::without_the_way_there(text) {
+        ways.push(job.clone());
+        ways.extend(other_ways(&job));
     }
     if let Some(bare) = again::without_chatter(text) {
         ways.push(bare.clone());
@@ -495,7 +501,7 @@ impl Assistant {
                 .is_some_and(|other| other == *first)
     }
 
-    fn sense_of(&self, text: &str) -> Option<sense::Sense> {
+    pub(super) fn sense_of(&self, text: &str) -> Option<sense::Sense> {
         let home = self.parts.home.clone();
         let own = |said: &str| matches::own_things((self.parts.apps)(), &home, said);
         sense::of(text, &own, &everyday::is_a_place)
@@ -509,11 +515,15 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Option<Reply> {
-        if self.sensing {
+        // "Open the settings for Bluetooth" switches nothing on.
+        if self.sensing || settings::wants_the_page(text) {
             return None;
         }
         let sense = self.sense_of(text)?;
         if sense.request.eq_ignore_ascii_case(text.trim()) {
+            return None;
+        }
+        if self.learned.is_known_wrong(text, &sense.request) {
             return None;
         }
         let wants_to_see = ["show", "see", "tell", "list", "look", "check"]
@@ -525,24 +535,51 @@ impl Assistant {
                     .any(|said| said == *w)
             });
         if !sense.sure && !(wants_to_see && only_looks(&sense.request)) {
+            let lying = self.leaves_lying(text, &sense.request);
+            if lying > 2 && self.weigh(text, &sense.request, lying, progress) == Verdict::Drop {
+                return None;
+            }
             // Good for a question, when nobody has a better idea.
             self.hunch = Some(sense.request);
             return None;
+        }
+        // Some of the words went into it. When the others say more than that,
+        // it takes a look at all of them.
+        let lying = self.leaves_lying(text, &sense.request);
+        if lying > 0 && !only_looks(&sense.request) {
+            match self.weigh(text, &sense.request, lying, progress) {
+                Verdict::Do => {}
+                Verdict::Ask => {
+                    self.hunch = Some(sense.request);
+                    return None;
+                }
+                what => {
+                    self.only_asks |= matches!(what, Verdict::Answer | Verdict::Talk);
+                    return None;
+                }
+            }
         }
         if !self.is_private() {
             self.log("INFO", &format!("taken as \"{}\"", sense.request));
         }
         self.sensing = true;
-        let reply = self.as_mended(session, &sense.request, progress);
+        let request = sense.request;
+        let reply = self.as_mended(session, &request, progress);
         self.sensing = false;
-        if reply
-            .choices
-            .first()
-            .is_some_and(|c| c.say == sense.request)
-        {
-            self.offered = Some((text.to_string(), sense.request));
+        if reply.choices.first().is_some_and(|c| c.say == request) {
+            self.offered = Some((text.to_string(), request.clone()));
+        }
+        if !reply.missed && !reply.asks {
+            self.note_what_it_meant(text, &request, &reply);
         }
         (!reply.missed).then_some(reply)
+    }
+
+    /// How many words of the sentence say something and weren't needed to get
+    /// to this.
+    fn leaves_lying(&self, text: &str, request: &str) -> usize {
+        let same = |said: &str| self.sense_of(said).is_some_and(|s| s.request == request);
+        reading::unused(text, request, &same).len()
     }
 
     /// A model worked out what was meant. Whether it was right shows in what
@@ -566,12 +603,27 @@ impl Assistant {
             || again::understand(text).is_some()
             || ["no", "not", "wrong", "stop", "undo", "wait", "don't"]
                 .contains(&low.split([' ', ',', '.', '!']).next().unwrap_or_default());
-        if let Some((said, meant)) = self.took_it_for.take().filter(|_| !objects) {
-            self.pick_up(&said, &meant);
+        match self.took_it_for.take() {
+            Some((said, meant)) if !objects => self.pick_up(&said, &meant),
+            // The same guess isn't made twice.
+            Some((said, meant)) if !low.starts_with("wait") && !low.starts_with("stop") => {
+                self.take_note_it_was_wrong(&said, &meant);
+            }
+            _ => {}
         }
         offered.filter(|(_, meant)| {
             text.trim() == meant || confirmation(text).is_some_and(|c| c != Confirmation::No)
         })
+    }
+
+    fn take_note_it_was_wrong(&mut self, said: &str, meant: &str) {
+        let short = said.split_whitespace().count() <= LONGEST_KEPT;
+        if self.is_private() || !short {
+            return;
+        }
+        if let Err(e) = self.learned.was_wrong(said, meant, &self.parts.memory) {
+            self.log("WARN", &format!("a wrong guess wasn't kept: {e}"));
+        }
     }
 
     /// Remember how they say this.

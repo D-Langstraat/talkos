@@ -22,6 +22,7 @@ use super::engine::{
 };
 use super::my_data::{self, Wants, What};
 use super::reply::Reply;
+use super::sense;
 use super::sure;
 use super::work::Job;
 use super::Progress;
@@ -157,7 +158,7 @@ const CLOSE: f32 = 0.54;
 /// From here on, a question is about something this computer can look up.
 const ABOUT_HERE: f32 = 0.65;
 /// Below this, a model that wants to change something asks first.
-const NEAR_ENOUGH: f32 = 0.5;
+pub(super) const NEAR_ENOUGH: f32 = 0.5;
 /// From here on, a question is about what TalkOS sees or keeps. Of the ordinary
 /// requests of made-up people 1 in 100 comes this close, and of their
 /// questions about their data 9 in 10.
@@ -562,15 +563,17 @@ impl Assistant {
     /// Whether what a model made of it still lies near what was said. Without
     /// a way to tell, the model is believed.
     pub(super) fn lies_near(&mut self, text: &str, request: &str) -> bool {
+        self.how_close(text, request)
+            .is_none_or(|near| near >= NEAR_ENOUGH)
+    }
+
+    /// How close the meanings of these two are. None without a way to tell.
+    pub(super) fn how_close(&mut self, text: &str, request: &str) -> Option<f32> {
         let both = [text.to_string(), request.to_string()];
-        if self.read_meanings(&both).is_none() {
-            return true;
-        }
+        self.read_meanings(&both)?;
         let known = |text: &String| self.meanings.0.get(text);
-        let near = match (known(&both[0]), known(&both[1])) {
-            (Some(a), Some(b)) => likeness(a, b) >= NEAR_ENOUGH,
-            _ => true,
-        };
+        let near = known(&both[0]).zip(known(&both[1]));
+        let near = near.map(|(a, b)| likeness(a, b));
         // What they said isn't kept.
         self.meanings.0.remove(text);
         near
@@ -601,8 +604,16 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Option<Reply> {
-        let asks = text.contains('?') || asks_how_it_is(text);
+        let asks = text.contains('?') || asks_how_it_is(text) || self.only_asks;
         let near = match self.nearest(text, progress)? {
+            Near::Sure(request) | Near::Maybe(request)
+                if self.learned.is_known_wrong(text, &request)
+                    || self.only_asks && !only_looks(&request) =>
+            {
+                return None
+            }
+            // Read on a guess, and nothing of theirs is touched on one.
+            Near::Sure(request) if sense::writes(&request) => Near::Maybe(request),
             Near::Maybe(request) if only_looks(&request) => Near::Sure(request),
             near => near,
         };

@@ -287,6 +287,8 @@ pub(super) enum Pending {
     /// The same as a part of setting up.
     FirstModel(super::get_model::Needs),
     Power(PowerAction),
+    /// Wait until nothing else installs, and then do this.
+    AfterInstalling(Plan),
     /// Do this first, and then the computer goes off or starts again.
     PowerAfter(Plan, PowerAction),
     /// Everything has another size now. Keep it?
@@ -504,6 +506,9 @@ pub struct Assistant {
     /// What was just said in their own words, and what I took it for. Kept
     /// for good when the next thing they say doesn't object.
     pub(super) took_it_for: Option<(String, String)>,
+    /// A look at the whole sentence said that it wants an answer, and nothing
+    /// done.
+    pub(super) only_asks: bool,
     /// The same, while I asked "did you mean".
     pub(super) offered: Option<(String, String)>,
     /// What became of a command that was stopped.
@@ -524,7 +529,7 @@ pub struct Assistant {
     /// The same from the answer before this one.
     pub(super) data_before: Option<my_data::What>,
     /// Someone's own words for a request are being followed.
-    following: bool,
+    pub(super) following: bool,
     /// The chat that is going on is a private one, and this was before it.
     pub(super) private: Option<super::private_chat::Private>,
     pub(super) canon: CanonResolver,
@@ -611,6 +616,7 @@ impl Assistant {
             only_small_talk: std::cell::Cell::new(false),
             in_the_hello: std::cell::Cell::new(None),
             took_it_for: None,
+            only_asks: false,
             offered: None,
             cut_off: None,
             scopes: None,
@@ -1058,6 +1064,7 @@ impl Assistant {
         let came_up = self.at_hand.came_up;
         self.stood_for = None;
         self.hunch = None;
+        self.only_asks = false;
         self.cut_off = None;
         self.brain.answered = None;
         // What went wrong in the background has nothing to do with this one.
@@ -1373,7 +1380,7 @@ impl Assistant {
         }
         // A model reads through a slip that the rules couldn't, and finds the
         // thing I can do behind words that I don't know.
-        if slips::likeliest(text).is_some() || might_be_an_order(text) {
+        if !self.only_asks && (slips::likeliest(text).is_some() || might_be_an_order(text)) {
             if let Some(reply) = self.as_understood_by_model(session, text, progress) {
                 return reply;
             }
@@ -1646,6 +1653,9 @@ impl Assistant {
                 Some(_) => return Reply::say(voice::yes_to_what()),
                 None => {}
             }
+        }
+        if let Some(reply) = self.half_understood(session, text, progress) {
+            return reply;
         }
         if is_a_hello(text) {
             let reply = Reply::say(self.greeting());
@@ -2112,6 +2122,17 @@ impl Assistant {
         if let Some(reply) = self.as_other_words(session, text, progress) {
             return reply;
         }
+        self.no_known_request(session, text, progress)
+    }
+
+    /// None of the rules knows it. Then it is a question, a wish in other
+    /// words, or talk.
+    pub(super) fn no_known_request(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Reply {
         if let Some(reply) = self.told_before(text) {
             return reply;
         }
@@ -2156,7 +2177,7 @@ impl Assistant {
         // A long wish means several things at once to a search by meaning:
         // "take the file called ... and let it go, it has been sent". Read
         // whole, a model says it in a few words that I know.
-        if wishes_at_length(text) {
+        if wishes_at_length(text) && !self.only_asks {
             if let Some(reply) = self.as_understood_by_model(session, text, progress) {
                 return reply;
             }
@@ -2186,7 +2207,7 @@ impl Assistant {
             return self.pieces(wish);
         }
         // These can only mean work on files, so there is nothing to ask first.
-        if is_file_work(text) || is_an_investigation(text) {
+        if !self.only_asks && is_file_work(text) || is_an_investigation(text) {
             return self.work_on(session, Job::new(text), progress);
         }
         let likely = slips::likeliest(text);
@@ -2201,12 +2222,12 @@ impl Assistant {
             && !is_writing(text);
         let may_do =
             short || might_be_an_order(text) || likely.as_deref().is_some_and(might_be_an_order);
-        if may_do {
+        if may_do && !self.only_asks {
             if let Some(reply) = self.as_understood_by_model(session, text, progress) {
                 return reply;
             }
         }
-        if let Some(reply) = self.page_instead(text) {
+        if let Some(reply) = self.page_instead(text).filter(|_| !self.only_asks) {
             return reply;
         }
         // For a few words, asking back is quicker than talking around it.
@@ -2476,6 +2497,7 @@ impl Assistant {
             }
             Pending::GetModel(needs) | Pending::FirstModel(needs) => self.start_download(needs),
             Pending::Power(action) => self.do_power(action),
+            Pending::AfterInstalling(plan) => self.wait_and_go_on(session, plan, progress),
             Pending::PowerAfter(plan, last) => self.then_power(session, &plan, last, progress),
             Pending::Send { question, private } => {
                 progress(Progress::Doing(t!("engine.asking_the_cloud").into()));
@@ -2711,8 +2733,11 @@ impl Assistant {
     ) -> Reply {
         let typed = plan.commands.clone();
         let by_hand = plan.typed;
-        let (mut plan, notes) = match self.fit(session, plan) {
+        let (mut plan, notes) = match self.fit(session, plan.clone()) {
             Ok(fitted) => fitted,
+            Err((_, problem)) if problem.passes => {
+                return self.offer_to_wait(session, plan, progress)
+            }
             Err((command, problem)) => return Reply::sorry(problem.meaning).details(command),
         };
         let rating = plan.assess();
@@ -4287,6 +4312,10 @@ impl Assistant {
     /// What TalkOS has no setting for still has a page in GNOME's Settings.
     /// This one is sure of itself, and comes before a model.
     fn settings_page_for(&mut self, text: &str) -> Option<Reply> {
+        // There is a better idea already, and it waits to be asked.
+        if self.hunch.is_some() && !settings::wants_the_page(text) {
+            return None;
+        }
         if !self.parts.desktop.has_preferences() || !settings::may_be_one(text) {
             return None;
         }
@@ -4303,7 +4332,8 @@ impl Assistant {
                 .filter(|page| panels::fit(&panels, page, text) == panels::Fit::Holds),
         };
         match panel {
-            Some(panel) => Some(self.open_page(&panel, text)),
+            Some(panel) if settings::wants_the_page(text) => Some(self.open_page(&panel, text)),
+            Some(panel) => self.offer_the_page(&panel, text),
             None if settings::names_settings(text) => {
                 let open = self.parts.desktop.settings_command(None)?;
                 Some(self.launch("Settings", &open))
@@ -4314,11 +4344,36 @@ impl Assistant {
 
     /// The page to end at when nothing else could do it.
     pub(super) fn page_instead(&mut self, text: &str) -> Option<Reply> {
+        if self.hunch.is_some() && !settings::wants_the_page(text) {
+            return None;
+        }
         if !self.parts.desktop.has_preferences() || !settings::may_be_one(text) {
             return None;
         }
         let panel = panels::best(&(self.parts.panels)(), text)?;
-        Some(self.open_page(&panel, text))
+        match settings::wants_the_page(text) {
+            true => Some(self.open_page(&panel, text)),
+            false => self.offer_the_page(&panel, text),
+        }
+    }
+
+    /// They want something done, and one word of it led to a page. That is good
+    /// for an offer, and opening it unasked would be something else.
+    fn offer_the_page(&mut self, panel: &panels::Panel, text: &str) -> Option<Reply> {
+        let name = &panel.name;
+        match panels::fit(&(self.parts.panels)(), panel, text) {
+            // A plain order for something on that page, and I can't do it.
+            panels::Fit::Holds if might_be_an_order(text) && !self.only_asks => {
+                Some(self.open_page(panel, text))
+            }
+            panels::Fit::Not => Some(self.open_page(panel, text)),
+            _ => Some({
+                Reply::sorry(t!("engine.no_switch_for_that_yet", name = name)).choice(
+                    t!("engine.open_that_page"),
+                    t!("engine.open_the_settings_for", name = name),
+                )
+            }),
+        }
     }
 
     /// Open the page that has what was asked for. Where no page has it, that is
@@ -4726,14 +4781,23 @@ impl Assistant {
             true => t!("engine.this_private_chat_goes_too"),
             false => "",
         };
-        Reply::ask(
-            t!(
-                "engine.want_me_to_anything_unsaved_will",
-                describe = action.describe(),
-                private = private
+        let ask = t!(
+            "engine.want_me_to_anything_unsaved_will",
+            describe = action.describe(),
+            private = private
+        );
+        // Going off in the middle can leave a program half installed.
+        let goes_off = matches!(
+            action,
+            PowerAction::ShutDown | PowerAction::Restart | PowerAction::RestartToFirmware
+        );
+        match goes_off.then(|| self.what_installs()).flatten() {
+            Some(says) => Reply::ask(
+                t!("updating.before_it_goes_off", says = says, ask = ask),
+                "yes",
             ),
-            "yes",
-        )
+            None => Reply::ask(ask, "yes"),
+        }
     }
 
     pub(super) fn do_power(&mut self, action: PowerAction) -> Reply {
@@ -5946,6 +6010,7 @@ impl Assistant {
                 in_words = topic.in_words()
             ),
             Lesson::Wants { said, .. } => t!("engine.got_it_i_know_what_means", said = said),
+            Lesson::NotThat { .. } => lesson.describe(),
             Lesson::Note(_) => format!("{} {}", lesson.describe(), voice::will_remember()),
         };
         match self.learned.add(lesson, another, &self.parts.memory) {
@@ -6556,7 +6621,7 @@ impl Assistant {
 
     /// Let a model work out what was asked. It gets what I can do, and what it
     /// picks goes the same way as if it had been typed.
-    fn as_understood_by_model(
+    pub(super) fn as_understood_by_model(
         &mut self,
         session: &mut Session,
         text: &str,
@@ -6570,19 +6635,32 @@ impl Assistant {
         ));
         let (intent, clean) = self.ask_for_an_action(text)?;
         let clean = clean.filter(|clean| {
-            !clean.eq_ignore_ascii_case(text) && self.knows(clean) && !forgets_the_name(text, clean)
+            !clean.eq_ignore_ascii_case(text)
+                && self.knows(clean)
+                && !forgets_the_name(text, clean)
+                && !(sense::wants_to_be_told(text) && sense::writes(clean))
         });
+        // The words say the same to a rule: two who agree are no guess.
+        let agreed = self.sense_of(text).map(|sense| sense.request);
+        let clean = clean.filter(|clean| !self.learned.is_known_wrong(text, clean));
+        let writes = |request: &str| {
+            sense::writes(request)
+                && !agreed
+                    .as_ref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(request))
+        };
         let changes = |request: &str| {
-            matches!(
-                exactly(request),
-                Some(Intent::System(_) | Intent::Change(_) | Intent::Power(_))
-            )
+            writes(request)
+                || matches!(
+                    exactly(request),
+                    Some(Intent::System(_) | Intent::Change(_) | Intent::Power(_))
+                )
         };
         let request = clean
             .clone()
             .or_else(|| intent.as_ref().and_then(Intent::in_words))
             .filter(|request| changes(request));
-        if let Some(request) = request.filter(|r| !self.lies_near(text, r)) {
+        if let Some(request) = request.filter(|r| writes(r) || !self.lies_near(text, r)) {
             self.offered = Some((text.to_string(), request.clone()));
             return Some(
                 Reply::ask_back(t!("engine.did_you_mean_2", request = request))
@@ -6847,7 +6925,12 @@ impl Assistant {
         messages
     }
 
-    fn chat(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
+    pub(super) fn chat(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Reply {
         let about = self.about(text);
         self.chat_with(session, text, about, progress)
     }
@@ -7908,7 +7991,7 @@ fn not_to_himself(text: &str) -> String {
 }
 
 /// Begins as a question or as small talk does.
-fn talks_or_asks(text: &str) -> bool {
+pub(super) fn talks_or_asks(text: &str) -> bool {
     const BEGIN: &[&str] = &[
         "the",
         "a",
@@ -7979,7 +8062,7 @@ fn talks_or_asks(text: &str) -> bool {
 }
 
 /// "My cat eats at noon" asks for nothing, so there is nothing to get wrong.
-fn only_tells(text: &str) -> bool {
+pub(super) fn only_tells(text: &str) -> bool {
     const ABOUT: [&str; 12] = [
         "my", "our", "i", "i'm", "i've", "we", "we're", "he", "she", "they", "it", "it's",
     ];

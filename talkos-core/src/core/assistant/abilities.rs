@@ -425,7 +425,9 @@ mod tests {
                 E::Tidy(_) => "tidy up",
                 E::HowPrivate => "say how private I'm set",
                 E::MakeRoom(_) => "free up room on the disk",
-                E::Updates | E::Upkeep(_) | E::AppsHere | E::IsInstalled(_) => "install and update",
+                E::Updates | E::Upkeep(_) | E::Updating(_) | E::AppsHere | E::IsInstalled(_) => {
+                    "install and update"
+                }
                 E::WhyIsItSlow => "find out why",
                 E::MostMemory | E::Name(..) => "say how this computer",
                 E::GetModel | E::RemoveModel | E::HowIsTheDownload | E::StopTheDownload => {

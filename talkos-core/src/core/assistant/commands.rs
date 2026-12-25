@@ -40,6 +40,13 @@ pub(super) enum Wish {
     Delete,
 }
 
+impl Wish {
+    /// It changes something about the list, and doesn't only show it.
+    pub(super) fn changes(&self) -> bool {
+        matches!(self, Wish::Keep(_) | Wish::Delete | Wish::See(_))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct Which {
     most: Option<usize>,

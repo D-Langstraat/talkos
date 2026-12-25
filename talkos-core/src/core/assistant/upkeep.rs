@@ -239,6 +239,17 @@ impl Run {
         self.command.contains("unattended-upgrade")
     }
 
+    pub fn has_ended(&self) -> bool {
+        self.ended
+    }
+
+    pub fn all_names(&self) -> std::collections::BTreeSet<String> {
+        self.packages
+            .iter()
+            .map(|(name, ..)| name.clone())
+            .collect()
+    }
+
     pub fn count(&self, act: Act) -> usize {
         self.packages.iter().filter(|(_, a, _)| *a == act).count()
     }
@@ -493,6 +504,9 @@ impl Assistant {
         let half_done = !half.stdout.trim().is_empty();
         let fix = "$ sudo dpkg --configure -a";
         if !run.ended {
+            if let Some(says) = self.what_installs() {
+                return Reply::say(says);
+            }
             if !self.look_up("pgrep -a 'apt|dpkg'").stdout.trim().is_empty() {
                 return Reply::say(t!("upkeep.its_still_running"));
             }

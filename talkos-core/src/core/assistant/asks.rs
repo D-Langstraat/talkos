@@ -18,6 +18,14 @@ pub(super) fn split(text: &str, apps: &[App]) -> Option<Vec<String>> {
     if text.contains('\n') || text.len() > 400 {
         return None;
     }
+    // "Go to the settings and turn it off" is one job, and I have a way of my
+    // own there.
+    if let Some(parts) = parts(text, false) {
+        let goes_there = |part: &String| super::settings::wants_the_page(part);
+        if parts.len() == 2 && goes_there(&parts[0]) && !goes_there(&parts[1]) {
+            return Some(parts[1..].to_vec());
+        }
+    }
     let whole = understand(text);
     // What to remember, a command, or a plan for later may hold a "then" of
     // its own.

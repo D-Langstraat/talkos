@@ -31,10 +31,12 @@ use talkos_core::core::exec::copies::Copies;
 use talkos_core::core::exec::journal::{Journal, Record};
 use talkos_core::core::exec::preflight::{ThisComputer, World};
 use talkos_core::core::exec::runner::{BashRunner, Outcome, Runner};
+use talkos_core::core::exec::situation::Holder;
 use talkos_core::core::exec::situation::{Admin, Place as RunsIn, Situation};
 use talkos_core::core::files::index::FileIndex;
 use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::settings::{AiMode, Settings};
+use talkos_core::core::todos::Todos;
 use talkos_core::core::tts::openai_backend::Trouble;
 use talkos_core::core::undo::UndoLog;
 
@@ -317,8 +319,22 @@ impl World for Locked {
     fn has_network(&self) -> bool {
         ThisComputer.has_network()
     }
-    fn packages_locked(&self) -> bool {
-        ThisComputer.packages_locked()
+    /// `.installs` holds a line for each look: a command and the one that
+    /// started it, or nothing when it is free by then.
+    fn who_installs(&self) -> Option<Holder> {
+        let file = self.0.join(".installs");
+        let all = std::fs::read_to_string(&file).ok()?;
+        let (now, later) = all.split_once('\n')?;
+        if !later.is_empty() {
+            std::fs::write(&file, later).unwrap();
+        }
+        let mut parts = now.split(" < ").map(str::to_string);
+        let group = parts.next().filter(|group| !group.is_empty())?;
+        Some(Holder {
+            group,
+            commands: parts.collect(),
+            since: None,
+        })
     }
     fn free_bytes(&self, path: &Path) -> Option<u64> {
         ThisComputer.free_bytes(path)
@@ -649,6 +665,7 @@ impl Setup {
                     && *c != "command -v ollama >/dev/null"
                     && !c.contains("vmware-hgfsclient")
                     && !c.starts_with("playerctl -a ")
+                    && !c.starts_with("snap changes")
             })
             .cloned()
             .collect()
@@ -2755,7 +2772,6 @@ fn the_days_apps_open_once_and_can_be_dropped() {
 
 /// How many of these end up on the list, or off it.
 fn on_and_off_the_list(lines: &str) -> (usize, Vec<String>) {
-    let todos = talkos_core::core::todos::Todos::default;
     let (mut right, mut wrong) = (0, Vec::new());
     for line in lines.lines().filter(|l| !l.starts_with('#')) {
         let parts: Vec<&str> = line.split('\t').collect();
@@ -2767,9 +2783,9 @@ fn on_and_off_the_list(lines: &str) -> (usize, Vec<String>) {
         s.say("don't let me forget to buy stamps");
         s.say("open firefox every weekday at 8:42am");
         s.say("what time is it");
-        assert_eq!(todos().open().unwrap().len(), 4);
+        assert_eq!(Todos::default().open().unwrap().len(), 4);
         let reply = s.say(said);
-        let open = todos().open().unwrap();
+        let open = Todos::default().open().unwrap();
         let has = |what: &str| {
             open.iter().any(|t| {
                 t.text.to_lowercase().trim_start_matches("the ") == what.trim_start_matches("the ")
@@ -4181,7 +4197,16 @@ fn every_setting_is_set_or_ends_at_its_page() {
                 *s.runner.settings.lock().unwrap() == settings
                     && !ran.contains("gnome-control-center")
             }
-            [_, "page", wanted] => reply.ok && page(wanted) && reply.text.contains("page for it"),
+            [_, "page", wanted] => {
+                // Opened, or offered where it isn't sure.
+                let offered = reply.choices.first().map(|c| c.say.clone());
+                let opens = offered.is_some_and(|say| {
+                    s.say(&say);
+                    let ran = s.pretended().join("\n");
+                    ran.contains(&format!("gnome-control-center {wanted}"))
+                });
+                reply.text.contains("page for it") && (reply.ok && page(wanted) || opens)
+            }
             [_, setting, before, after] => {
                 let set = s.now(setting) == *after;
                 s.say("undo that");
@@ -4716,6 +4741,178 @@ fn a_dont_ask_again_that_allowed_too_much_is_taken_back_and_told() {
     assert!(!hello.contains("I ask again before"), "{hello}");
 }
 
+const BUSY: &str = "/system.slice/apt-daily-upgrade.service < /usr/bin/unattended-upgrade\n";
+
+/// Another install holds the lock. He says who, waits after a yes, and goes on
+/// with what was asked by himself.
+#[test]
+fn a_busy_lock_is_waited_for() {
+    let mut s = lived_in(&[]);
+    s.write(".installs", &BUSY.repeat(40));
+    let reply = s.say("what's updating?");
+    assert!(
+        reply
+            .text
+            .starts_with("Ubuntu is installing its own updates."),
+        "{reply:?}"
+    );
+    let reply = s.say("can I shut down now?");
+    assert!(reply.text.starts_with("Better not yet."), "{reply:?}");
+    let reply = s.say("sudo apt-get install -y cowsay");
+    assert!(
+        reply.asks && reply.text.contains("Ubuntu is installing its own updates."),
+        "{reply:?}"
+    );
+    let ran = |s: &Setup| {
+        s.pretended()
+            .iter()
+            .any(|c| c.contains("apt-get install -y cowsay"))
+    };
+    assert!(!ran(&s));
+    // Four more looks, and it is free.
+    s.write(".installs", &[BUSY.repeat(4), "\n".into()].concat());
+    let reply = s.say("yes");
+    let reply = if reply.asks { s.say("yes") } else { reply };
+    assert!(ran(&s), "{reply:?} {:?}", s.pretended());
+    // No means no, and nothing is left waiting.
+    s.write(".installs", &BUSY.repeat(40));
+    s.say("sudo apt-get install -y sl");
+    s.say("no");
+    s.write(".installs", "\n");
+    s.say("yes");
+    assert!(!s.pretended().iter().any(|c| c.contains("install -y sl")));
+}
+
+/// Going off in the middle of an install is asked about with that in view.
+#[test]
+fn going_off_while_something_installs_is_said_first() {
+    let mut s = lived_in(&[]);
+    s.write(".installs", &BUSY.repeat(20));
+    let reply = s.say("shut down the computer");
+    assert!(
+        reply.asks && reply.text.contains("Ubuntu is installing"),
+        "{reply:?}"
+    );
+    // One at a time.
+    drop(s);
+    let mut calm = lived_in(&[]);
+    let reply = calm.say("can I shut down now?");
+    assert!(reply.ok && reply.text.starts_with("Yes"), "{reply:?}");
+    let reply = calm.say("is something installing right now?");
+    assert!(
+        reply.text.starts_with("Nothing is being installed"),
+        "{reply:?}"
+    );
+}
+
+/// A guess that was taken back isn't made again, however sure it looked.
+#[test]
+fn an_undone_guess_is_made_once() {
+    let wants = r#"{"is":"A"}"#;
+    let mut s = lived_in(&[wants, wants]);
+    let mode = "org.gnome.desktop.interface color-scheme";
+    s.setting(mode, "'default'");
+    let said = "paint the windows as black as a raven";
+    let first = s.say(said);
+    assert!(first.ok && !first.asks, "{first:?}");
+    assert!(s.now(mode).contains("dark"), "{first:?}");
+    s.say("undo that");
+    assert!(!s.now(mode).contains("dark"));
+    let again = s.say(said);
+    assert!(
+        !s.now(mode).contains("dark"),
+        "the same guess again: {again:?}"
+    );
+    let ways = s.say("show how i say things").details.unwrap_or_default();
+    assert!(ways.contains("raven\" doesn't mean"), "{ways}");
+}
+
+/// What a rule only half understood changes nothing, with or without a model
+/// that takes the bait.
+#[test]
+fn half_a_sentence_is_not_enough() {
+    for said in [
+        "can we add a folder to the allowed list you can see?",
+        "no update this month",
+        "the volume of that box is huge",
+        "make a list of every folder name that sounds funny",
+        "the trash at the beach was empty by noon",
+    ] {
+        let mut s = lived_in(&[]);
+        let before = std::fs::read_dir(&s.home).unwrap().count();
+        let reply = s.say(said);
+        let after = std::fs::read_dir(&s.home).unwrap().count();
+        assert_eq!(before, after, "{said}: {}", reply.text);
+        let ran = s.pretended().join("\n");
+        for does in ["wpctl set", "apt-get install", "gio trash", "gsettings set"] {
+            assert!(!ran.contains(does), "{said}: {} | {ran}", reply.text);
+        }
+    }
+}
+
+/// Asks for each line, and counts how many went the right way. "told" is a
+/// wish for information, so no list may change, whatever a model makes of it.
+/// "theirs" is for a list of their own: it gets there, or that is asked.
+fn lists_right(all: &str, tell: bool) -> (usize, usize, usize) {
+    let wrote = |line: &str, text: &str, how: &str| {
+        let line = if tell { line } else { "one of them" };
+        let text = if tell { text } else { "" };
+        panic!("{how} wrote on a list: {line} => {text}")
+    };
+    let (mut told, mut right, mut theirs) = (0, 0, 0);
+    let misled =
+        r#"{"request":"add bash commands to my shopping list","action":"chat","target":""}"#;
+    for line in all.lines().filter(|l| !l.trim().is_empty()) {
+        let (kind, said) = line.split_once('\t').unwrap();
+        let mut s = setup(&[]);
+        s.say("make a shopping list with rope");
+        assert_eq!(Todos::default().open().unwrap().len(), 1);
+        let reply = s.say(said);
+        let open = Todos::default().open().unwrap();
+        if kind == "theirs" {
+            theirs += 1;
+            let offered = reply
+                .choices
+                .iter()
+                .any(|c| c.say.contains("shopping list"));
+            right += usize::from(open.len() > 1 || offered);
+            if tell && open.len() == 1 && !offered {
+                println!("miss: {said} => {}", reply.text);
+            }
+            continue;
+        }
+        told += 1;
+        if open.len() != 1 {
+            wrote(said, &reply.text, "a rule");
+        }
+        s.model
+            .answers
+            .lock()
+            .unwrap()
+            .extend([misled; 4].map(String::from));
+        let reply = s.say(said);
+        if Todos::default().open().unwrap().len() != 1 {
+            wrote(said, &reply.text, "a model");
+        }
+    }
+    (told, right, theirs)
+}
+
+#[test]
+fn a_list_of_something_is_told_and_never_written() {
+    let (told, right, theirs) = lists_right(include_str!("people/lists.tsv"), true);
+    println!("{told} told, {right} of {theirs} on the list");
+    assert!(right + 2 >= theirs, "{right} of {theirs}");
+}
+
+/// What a model wrote for four made-up people, looked at by nobody.
+#[test]
+fn lists_nobody_looked_at() {
+    let (told, right, theirs) = lists_right(include_str!("people/lists_unseen.tsv"), false);
+    println!("unseen: {told} told, {right} of {theirs} on the list or asked");
+    assert!(told > 40 && right * 10 >= theirs * 4, "{right} of {theirs}");
+}
+
 #[test]
 fn what_opens_is_seen_to_open() {
     let mut s = setup(&[]);
@@ -4788,7 +4985,12 @@ fn how_someone_says_things_is_picked_up_shown_and_forgotten() {
     s.say("no, not that");
     let shown = s.say("show how i say things").details.unwrap_or_default();
     assert!(
-        shown.contains("yeet") && shown.contains("goblin") && !shown.contains("paperwork"),
+        shown.contains("yeet") && shown.contains("goblin"),
+        "{shown}"
+    );
+    // It is kept as a mistake, and not made again.
+    assert!(
+        shown.contains("sleeps\" doesn't mean \"open the documents folder\""),
         "{shown}"
     );
     let known = s.say("what do you know about me?");

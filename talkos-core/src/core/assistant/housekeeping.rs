@@ -355,13 +355,7 @@ impl Assistant {
         };
         if at_work {
             if untouched < BACK && state.trim() != "deactivating" {
-                // It ends between two packages. The rest waits for the next
-                // time nobody is here.
-                self.look_up(&format!(
-                    "systemctl --no-ask-password stop --no-block {SERVICE}"
-                ));
-                let again = Local::now() - TimeDelta::hours(APART);
-                let _ = self.parts.memory.set(LAST, &again.to_rfc3339());
+                self.my_updates_step_aside();
             }
             self.keeps_house = true;
             return;
@@ -387,6 +381,16 @@ impl Assistant {
         if !began.success() {
             self.log("WARN", "the housekeeping may not start");
         }
+    }
+
+    /// It ends between two packages. The rest waits for the next time nobody
+    /// is here.
+    pub(super) fn my_updates_step_aside(&self) {
+        self.look_up(&format!(
+            "systemctl --no-ask-password stop --no-block {SERVICE}"
+        ));
+        let again = Local::now() - TimeDelta::hours(APART);
+        let _ = self.parts.memory.set(LAST, &again.to_rfc3339());
     }
 
     /// Enough memory is free, and nothing else works hard.

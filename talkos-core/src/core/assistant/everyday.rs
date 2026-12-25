@@ -12,6 +12,7 @@ use super::engine::{Assistant, OnProgress, Session, MANY_FILES};
 use super::reply::{Progress, Reply};
 use super::room;
 use super::said_at;
+use super::updating;
 use super::upkeep::{self, Upkeep};
 use crate::core::desktop::apps::{self, Found};
 use crate::core::exec::plan::{quote, Plan};
@@ -51,6 +52,8 @@ pub enum Everyday {
     Tidy(String),
     Updates,
     Upkeep(Upkeep),
+    /// "What's updating?", "can I shut down now?"
+    Updating(updating::Ask),
     /// How many days back everything stays, if they said.
     MakeRoom(room::Keep),
     HowPrivate,
@@ -276,6 +279,9 @@ pub fn understand(text: &str) -> Option<Everyday> {
     let words = words(text);
     let said = words.join(" ");
     let same = |all: &[&str]| all.contains(&said.as_str());
+    if let Some(ask) = updating::understand(text) {
+        return Some(Everyday::Updating(ask));
+    }
     if let Some(ask) = upkeep::understand(&said) {
         return Some(Everyday::Upkeep(ask));
     }
@@ -2040,6 +2046,7 @@ impl Assistant {
             Everyday::PlainBackground { color, code } => self.plain_background(&color, &code),
             Everyday::Updates => self.updates(),
             Everyday::Upkeep(ask) => self.upkeep(session, ask, progress),
+            Everyday::Updating(ask) => self.updating(ask),
             Everyday::HowPrivate => self.how_private(),
             Everyday::MakeRoom(keep) => self.make_room(session, keep, progress),
             Everyday::LastFile => self.last_file(),

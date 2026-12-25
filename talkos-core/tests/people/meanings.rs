@@ -23,7 +23,9 @@ impl talkos_core::core::semantic_search::meaning::Embedder for Meanings {
     }
 }
 
-/// Reads for the meaning, when a test runs with a real model.
+/// Reads for the meaning, when a test runs with a real model. With the address
+/// in MEANINGS instead, only the meanings are real, and there is no model.
 pub fn embedder() -> Option<Arc<dyn talkos_core::core::semantic_search::meaning::Embedder>> {
-    Some(Arc::new(Meanings(std::env::var("REAL_MODEL").ok()?)))
+    let place = std::env::var("REAL_MODEL").or_else(|_| std::env::var("MEANINGS"));
+    Some(Arc::new(Meanings(place.ok()?)))
 }

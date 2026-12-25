@@ -35,6 +35,11 @@ pub enum Lesson {
         said: String,
         meant: String,
     },
+    /// They took it back: these words were no wish for that request.
+    NotThat {
+        said: String,
+        took_for: String,
+    },
     /// Something I don't bring up by myself any more.
     Hush(Topic),
     /// Anything else, in the user's words: "my sister's name is Ana".
@@ -104,6 +109,13 @@ impl Lesson {
             Lesson::Wants { said, meant } => {
                 t!("learned.when_you_say_you_want", said = said, meant = meant)
             }
+            Lesson::NotThat { said, took_for } => {
+                t!(
+                    "learned.these_words_dont_mean",
+                    said = said,
+                    took_for = took_for
+                )
+            }
             Lesson::Hush(topic) => t!(
                 "learned.you_dont_want_to_hear_about",
                 in_words = topic.in_words()
@@ -147,6 +159,7 @@ impl Lesson {
             (Lesson::CallMe(_), Lesson::CallMe(_)) | (Lesson::Brief(_), Lesson::Brief(_)) => true,
             (Lesson::Means { word: a, .. }, Lesson::Means { word: b, .. }) => a == b,
             (Lesson::Wants { said: a, .. }, Lesson::Wants { said: b, .. }) => key(a) == key(b),
+            (Lesson::NotThat { .. }, Lesson::NotThat { .. }) => self == new,
             (Lesson::Hush(a), Lesson::Hush(b)) => a == b,
             (Lesson::Note(a), Lesson::Note(b)) => {
                 let subjects = (Self::subject(a), Self::subject(b));
@@ -691,6 +704,33 @@ impl Learned {
         if self.wants(said).is_some() {
             return Ok(());
         }
+        self.keep_the_way(lesson, memory)
+    }
+
+    /// Keep that these words, or others said the same way, are no wish for
+    /// that. The same guess isn't made again.
+    pub fn was_wrong(
+        &mut self,
+        said: &str,
+        took_for: &str,
+        memory: &MemoryCache,
+    ) -> Result<(), String> {
+        if self.is_known_wrong(said, took_for) {
+            return Ok(());
+        }
+        let (said, took_for) = (said.to_string(), took_for.to_string());
+        self.keep_the_way(Lesson::NotThat { said, took_for }, memory)
+    }
+
+    pub fn is_known_wrong(&self, text: &str, request: &str) -> bool {
+        self.lessons().any(|lesson| match lesson {
+            Lesson::NotThat { said, took_for } => manner::read(said, took_for, text)
+                .is_some_and(|guess| guess.eq_ignore_ascii_case(request)),
+            _ => false,
+        })
+    }
+
+    fn keep_the_way(&mut self, lesson: Lesson, memory: &MemoryCache) -> Result<(), String> {
         self.add(lesson, false, memory)?;
         if let Some(newest) = self.kept.last_mut() {
             newest.picked_up = true;

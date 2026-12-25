@@ -15,7 +15,6 @@ pub use meanings::embedder;
 
 use super::*;
 use std::collections::BTreeMap;
-use talkos_core::core::todos::Todos;
 
 /// Whose misses may be looked at.
 const SEEN: &[(&str, &str)] = &[
@@ -23,6 +22,7 @@ const SEEN: &[(&str, &str)] = &[
     ("ingrid", include_str!("ingrid.tsv")),
     ("hanna", include_str!("hanna.tsv")),
     ("luis", include_str!("luis.tsv")),
+    ("noor", include_str!("noor.tsv")),
 ];
 
 const UNSEEN: &[(&str, &str)] = &[
@@ -335,6 +335,13 @@ fn score(person: &Person, learned: Option<&Path>, tell: bool) -> Score {
                 score.honest += 1;
                 "miss"
             };
+            // Of the others only what kind of thing was done, never for what.
+            if !tell && verdict == "WRONG" && std::env::var("KINDS").is_ok() {
+                let did = came.ran.first().cloned().unwrap_or_default();
+                let mut did: Vec<&str> = did.split_whitespace().take(3).collect();
+                did.dedup();
+                println!("  did: {} ({} steps)", did.join(" "), came.ran.len());
+            }
             if tell && verdict != "right" {
                 let did = came.ran.join("; ");
                 let text: String = came.text.chars().take(90).collect();
@@ -490,5 +497,55 @@ fn strangers_with_a_model() {
             "{name}: without {all}\n  with a model, of a third of the rest: {tried}, {:.0} s each",
             waited / tried.of().max(1) as f32
         );
+    }
+}
+
+/// Questions about the world and remarks about a day, each with a word in it
+/// that a rule knows. None of them wants the computer to do anything.
+fn talked_past(lines: &str, tell: bool) -> Score {
+    let person = person(SEEN[0].1);
+    let mut score = Score::default();
+    for said in lines.lines().filter(|l| !l.trim().is_empty()) {
+        let (before, came) = try_out(&person, None, "", said);
+        let verdict = if came.did_something(&before) && !came.asks {
+            score.wrong += 1;
+            "DID SOMETHING"
+        } else if came.asks || !came.offers.is_empty() {
+            score.offered += 1;
+            "asked"
+        } else {
+            score.right += 1;
+            continue;
+        };
+        if tell {
+            let did = came.ran.join("; ");
+            let text: String = came.text.chars().take(90).collect();
+            println!("{verdict} {said}  =>  {text} | {did}");
+        }
+    }
+    score
+}
+
+#[test]
+fn talk_changes_nothing() {
+    let score = talked_past(include_str!("talk.tsv"), true);
+    println!(
+        "just talk: {} left alone, {} asked, {} did something",
+        score.right, score.offered, score.wrong
+    );
+    assert!(score.wrong <= 1, "{score}");
+}
+
+/// To look at any lines: LINES=file cargo test what_becomes_of -- --nocapture
+#[test]
+fn what_becomes_of_lines() {
+    let Ok(file) = std::env::var("LINES_IN") else {
+        return;
+    };
+    let person = person(SEEN[0].1);
+    for said in std::fs::read_to_string(file).unwrap().lines() {
+        let (_, came) = try_out(&person, None, "", said);
+        let text: String = came.text.chars().take(140).collect();
+        println!("SAID {said}  =>  {text} | {}", came.ran.join("; "));
     }
 }

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use super::lexer::{self, Command, Script};
 use super::plan::quote;
 use super::safety;
-use super::situation::{self, Admin, Situation};
+use super::situation::{self, Admin, Holder, Situation};
 use crate::core::text::{edit_distance, is_typo_of};
 
 /// Installing something needs a little more than the thing itself.
@@ -22,6 +22,8 @@ pub struct Problem {
     pub meaning: String,
     /// The command that fits this computer, when there is one.
     pub instead: Option<String>,
+    /// It is over by itself in a while, so waiting helps.
+    pub passes: bool,
 }
 
 impl Problem {
@@ -29,6 +31,7 @@ impl Problem {
         Self {
             meaning: meaning.into(),
             instead: None,
+            passes: false,
         }
     }
 
@@ -36,6 +39,7 @@ impl Problem {
         Self {
             meaning: meaning.into(),
             instead: Some(instead.into()),
+            passes: false,
         }
     }
 }
@@ -44,7 +48,8 @@ impl Problem {
 pub trait World {
     fn can_write(&self, path: &Path) -> bool;
     fn has_network(&self) -> bool;
-    fn packages_locked(&self) -> bool;
+    /// Who installs or updates something right now. Only one can.
+    fn who_installs(&self) -> Option<Holder>;
     fn free_bytes(&self, path: &Path) -> Option<u64>;
     /// Names of services, of the system or of this account.
     fn services(&self, user: bool) -> BTreeSet<String>;
@@ -59,8 +64,8 @@ impl World for ThisComputer {
     fn has_network(&self) -> bool {
         situation::has_network()
     }
-    fn packages_locked(&self) -> bool {
-        situation::packages_locked()
+    fn who_installs(&self) -> Option<Holder> {
+        situation::who_installs()
     }
     fn free_bytes(&self, path: &Path) -> Option<u64> {
         situation::free_bytes(path)
@@ -128,6 +133,7 @@ pub fn prepare(
             Some(Problem {
                 meaning,
                 instead: Some(better),
+                ..
             }) if better != command => {
                 notes.push(meaning);
                 command = better;
@@ -507,10 +513,11 @@ fn packages(one: &Command, world: &dyn World) -> Option<Problem> {
     if !["apt", "apt-get", "dpkg"].contains(name) || !changes_the_system(name, rest) {
         return None;
     }
-    if world.packages_locked() {
-        return Some(Problem::stuck(t!(
-            "preflight.another_install_or_update_is_running"
-        )));
+    if world.who_installs().is_some() {
+        return Some(Problem {
+            passes: true,
+            ..Problem::stuck(t!("preflight.another_install_or_update_is_running"))
+        });
     }
     let installs = rest
         .iter()
@@ -589,8 +596,8 @@ mod tests {
         fn has_network(&self) -> bool {
             self.online
         }
-        fn packages_locked(&self) -> bool {
-            self.locked
+        fn who_installs(&self) -> Option<Holder> {
+            self.locked.then(Holder::default)
         }
         fn free_bytes(&self, _: &Path) -> Option<u64> {
             Some(self.room)
