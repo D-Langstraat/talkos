@@ -6117,6 +6117,14 @@ fn a_question_with_a_line_after_it_is_about_that_line() {
 }
 
 #[test]
+fn where_settings_are_is_shown() {
+    let mut s = setup(&[]);
+    s.say("where are the settings for my printer");
+    let ran = s.pretended().join("\n");
+    assert!(ran.contains("gnome-control-center printers"), "{ran}");
+}
+
+#[test]
 fn an_update_says_hello_once() {
     let mut s = setup(&[]);
     s.say("never look at my terminal");

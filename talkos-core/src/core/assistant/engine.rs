@@ -1952,6 +1952,11 @@ impl Assistant {
         if let Some(reply) = self.as_the_nearest(session, text, progress) {
             return reply;
         }
+        if settings::asks_where(text) {
+            if let Some(reply) = self.settings_page_for(text) {
+                return reply;
+            }
+        }
         // A question about this computer is answered by looking.
         if asks_about_this_computer(text) {
             return self.work_on(session, Job::question(text), progress);

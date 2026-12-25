@@ -127,6 +127,16 @@ pub(super) fn names_settings(text: &str) -> bool {
     has(&text.to_lowercase(), &["settings"])
 }
 
+/// "Where are the settings for my printer", "how do I get to the sound
+/// settings": the page itself is the answer.
+pub(super) fn asks_where(text: &str) -> bool {
+    let low = text.to_lowercase();
+    names_settings(&low)
+        && (has(&low, &["where"])
+            || has(&low, &["how"]) && has(&low, &["get", "find", "open", "reach", "see"]))
+        && !has(&low, &["saved", "stored", "kept", "keep", "store", "save"])
+}
+
 /// "Change …", "set up …", or anything with the word settings.
 pub(super) fn asks_for_a_page(text: &str) -> bool {
     let low = text.trim().to_lowercase();
@@ -168,6 +178,14 @@ pub(super) fn may_be_one(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn where_settings_are() {
+        assert!(asks_where("where are the settings for my printer"));
+        assert!(asks_where("How do I get to the sound settings?"));
+        assert!(!asks_where("where are my settings saved"));
+        assert!(!asks_where("how do settings work"));
+    }
 
     #[test]
     fn orders_about_the_computer_and_not_others() {
