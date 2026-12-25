@@ -1095,6 +1095,10 @@ impl Assistant {
         self.parts.shelf.save(&kept).is_ok()
     }
 
+    pub(super) fn was_offered(&self, what: &str) -> bool {
+        self.parts.shelf.read().offered.iter().any(|o| o == what)
+    }
+
     /// The folder that a virtual machine shares with the computer around it
     /// is gone after each restart, until someone connects it again.
     fn a_share_to_connect(&mut self, session: &mut Session, play: &Play) -> Option<Reply> {

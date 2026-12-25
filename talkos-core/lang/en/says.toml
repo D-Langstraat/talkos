@@ -950,6 +950,16 @@ needs_a_newer_ollama_than_the = "{model} needs a newer Ollama than the one here.
 i_cant_reach_so_i_cant = "I can't reach {place}, so I can't get a model right now. Check the connection, then say \"get a model\" again."
 the_connection_dropped_while_i_was = "The connection dropped while I was getting {what}. What came in is kept, so \"get a model\" goes on from there."
 ollama_doesnt_come_for_this_processor = "Ollama doesn't come for this processor ({other})."
+a_few_gigabytes = "a few gigabytes"
+talkos_runs_on = "{hello} TalkOS runs on an AI model that lives on this computer, so what you say stays here. This one fits yours: {model}, {size}."
+download = "Download"
+later = "Later"
+until_then = "Okay, later. Until then you can open things, find files and change settings here. Talking things over and working out longer jobs need the model. \"Get a model\" brings it."
+its_coming_in = "It's on its way, and you can start right now. I'll say when it's here."
+why_a_model = "The model is what understands you and answers. It runs on this computer, free, also without internet. A bigger one in the cloud can come on top later, in the settings. It's off until you turn it on."
+no_connection_yet = "TalkOS runs on an AI model that lives on this computer. There's no connection to get it right now, so that waits. Until then you can open things, find files and change settings here."
+it_could_come_now = "there's a connection now, so your AI model could come in. Say \"get a model\" when it suits you."
+this_computer_is_too_small = "This computer has {memory} of memory, and an AI model needs at least 4 GB. Everything that needs no model still works: opening things, finding files and changing settings."
 looking_what_it_takes = "Looking what it takes"
 is_here_and_ollama_is_running = "{wanted} is here and Ollama is running. Ask me something open."
 ollama_is_on_this_computer_but = "Ollama is on this computer, but it isn't running, and I don't know how it was set up. Start it, then say \"get a model\" again."
@@ -1146,6 +1156,10 @@ looking_at_your_screen = "Looking at your screen"
 i_see_no_open_windows_its = "I see no open windows. It's just the two of us."
 youre_in_but_it_doesnt_share = "You're in {label}, but it doesn't share its text with me. Closing and opening it again can help."
 
+[machine]
+a_pretend_card = "That's a pretend card that {maker} made for this virtual machine. The real one can't be seen from in here."
+a_share = "This is a virtual machine, so that's the share {maker} gives it, and not all of the real computer."
+
 [make]
 to = "{first} to {last}"
 q1_to_q4 = "Q1 to Q4"
@@ -1194,6 +1208,7 @@ which_one_then_or_say_it = "Which one, then? Or say it in other words."
 what_did_you_mean_then_say = "What did you mean, then? Say it in other words, and I'll remember it."
 
 [menu]
+mic_button = "Mic button"
 layout = "Layout"
 top = "Top"
 left = "Left"
@@ -1271,6 +1286,12 @@ without_asking_first = "Without asking first"
 paco = "Paco"
 what_paco_knows = "What Paco knows"
 the_conversation = "The conversation"
+
+[mic_button]
+is_there = "The mic button is there. It never listens by itself."
+is_hidden = "The mic button is hidden. Whether I may listen is another switch, and that stays as it was."
+hide_it = "Hide it"
+show_it = "Show it again"
 
 [my_data]
 until_you_delete_them_they_stay = "Until you delete them. They stay on this computer, and nothing is removed on its own. \"Delete this chat\" removes one, and \"delete all my chats\" removes them all."
@@ -2124,6 +2145,9 @@ nothing_shows_while_you_type = " (nothing shows while you type)"
 some_of_it_needs_a_gnome = "Some of it needs a GNOME desktop to be running."
 
 [window]
+talking_isnt_set_up = "Talking to me isn't set up yet, so I didn't listen. It comes in a later version. Until then, type here."
+mic = "Talk to me"
+hide_the_button = "Hide this button"
 run = "run"
 copied = "copied"
 something_still_runs = "This is still running: {what}. A restart ends it."

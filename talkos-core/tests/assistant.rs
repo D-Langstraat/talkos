@@ -28,7 +28,7 @@ use talkos_core::core::exec::copies::Copies;
 use talkos_core::core::exec::journal::{Journal, Record};
 use talkos_core::core::exec::preflight::ThisComputer;
 use talkos_core::core::exec::runner::{BashRunner, Outcome, Runner};
-use talkos_core::core::exec::situation::{Admin, Situation};
+use talkos_core::core::exec::situation::{Admin, Place as RunsIn, Situation};
 use talkos_core::core::files::index::FileIndex;
 use talkos_core::core::memory::MemoryCache;
 use talkos_core::core::settings::{AiMode, Settings};
@@ -106,6 +106,7 @@ impl CarefulRunner {
             c if c.starts_with("playerctl -a metadata") => read(".now-playing"),
             c if c.contains("gstreamer1.0-libav 2>") => read(".codecs"),
             c if c.contains("vmware-hgfsclient") => read(".shares"),
+            c if c.starts_with("nmcli networking") => read(".connection"),
             _ => return None,
         }?;
         Some(Outcome {
@@ -155,7 +156,8 @@ impl Runner for CarefulRunner {
             return BashRunner.run_for_someone(command, cwd, timeout);
         }
         // No program for models here, so nothing starts one.
-        if command == "command -v ollama >/dev/null" {
+        let none = command == "command -v ollama" && self.home.join(".shop").exists();
+        if command == "command -v ollama >/dev/null" || none {
             return Outcome {
                 exit_code: Some(1),
                 ..Outcome::default()
@@ -492,10 +494,10 @@ fn start(
         todos: talkos_core::core::todos::Todos::default(),
         always: Always::at(home.join("always.json")),
         episodes_from: "http://127.0.0.1:9".into(),
-        // Nothing listens there, as without a network.
+        // Nothing listens there, as without a network, unless a test says.
         models_from: Places {
-            site: "http://127.0.0.1:9".into(),
-            registry: "http://127.0.0.1:9".into(),
+            site: shop(home),
+            registry: shop(home),
             endpoint: "http://127.0.0.1:9".into(),
             system_service: home.join("ollama.service"),
             pause: std::time::Duration::from_millis(10),
@@ -512,7 +514,16 @@ fn start(
         source_code: None,
         log: None,
         // The same plain Ubuntu everywhere, whoever runs the tests.
-        situation: Box::new(Situation::default),
+        situation: {
+            let pretend = home.join(".in-a-machine");
+            Box::new(move || Situation {
+                place: match std::fs::read_to_string(&pretend) {
+                    Ok(maker) => RunsIn::VirtualMachine(maker),
+                    Err(_) => RunsIn::Computer,
+                },
+                ..Situation::default()
+            })
+        },
         world: Box::new(ThisComputer),
     };
     let settings = Settings::load().unwrap();
@@ -969,6 +980,17 @@ fn paco_knows_himself_without_a_model() {
         let reply = s.say(asked);
         assert!(reply.text.contains(says), "{asked}: {}", reply.text);
     }
+}
+
+#[test]
+fn a_virtual_machine_says_that_its_hardware_is_a_stand_in() {
+    let card = r#"{"about":"It is a simple graphics card.","command":"","finished":true}"#;
+    let mut s = setup(&[card, card, card, card]);
+    let reply = s.say("what graphics card is in here");
+    assert_eq!(reply.text, "It is a simple graphics card.");
+    s.write(".in-a-machine", "VMware");
+    let reply = s.say("what graphics card is in here?");
+    assert!(reply.text.contains("pretend card that VMware"), "{reply:?}");
 }
 
 #[test]
@@ -2635,6 +2657,63 @@ fn a_made_up_find_makes_it_really_look() {
     s.write("Documents/a.txt", "x");
     let reply = s.say("check what notes there are");
     assert_eq!(reply.text, "You have one, a.txt.");
+}
+
+/// Where models come from in a test: nowhere, or an address in a file.
+fn shop(home: &Path) -> String {
+    let there = std::fs::read_to_string(home.join(".shop"));
+    there.unwrap_or("http://127.0.0.1:9".into())
+}
+
+#[test]
+fn the_model_is_a_step_of_setting_up() {
+    // The first start, with a connection.
+    let mut s = setup(&[]);
+    s.write(".shop", &talkos_core::testing::open_a_shop());
+    s.restart();
+    let reply = s.say("sam");
+    assert!(
+        reply.asks
+            && reply
+                .text
+                .starts_with("Nice to meet you, Sam. TalkOS runs on")
+    );
+    assert!(
+        reply.text.contains("qwen3.5:") && reply.text.contains("7.0 MB"),
+        "{reply:?}"
+    );
+    let labels: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["Download", "Later"]);
+    // Why, and it still waits.
+    let reply = s.say("what is that for?");
+    assert!(reply.asks && reply.text.contains("off until you turn it on"));
+    // Put off, and setting up goes on.
+    let reply = s.say("later");
+    assert!(reply.text.starts_with("Okay, later."), "{reply:?}");
+    s.say("never look at my terminal");
+    // Not without a connection, and not on one that costs extra.
+    for line in ["none\n0\n", "full\n1\n"] {
+        s.write(".connection", line);
+        assert!(!s.assistant.greeting().contains("AI model"));
+    }
+    s.write(".connection", "full\n0\n");
+    s.restart();
+    // Once is enough.
+    let greeting = s.assistant.greeting();
+    let greeting = match greeting.contains("AI model") {
+        true => greeting,
+        false => s.assistant.greeting(),
+    };
+    assert!(greeting.contains("get a model"), "{greeting}");
+    assert!(!s.assistant.greeting().contains("AI model"));
+    drop(s);
+
+    // Without one it is said, and the rest of setting up goes on.
+    let mut s = setup(&[]);
+    s.write(".shop", "http://127.0.0.1:9");
+    s.restart();
+    let reply = s.say("sam");
+    assert!(reply.text.contains("no connection"), "{reply:?}");
 }
 
 #[test]

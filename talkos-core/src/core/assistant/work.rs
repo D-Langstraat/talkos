@@ -1048,7 +1048,13 @@ impl Assistant {
             None if say.is_empty() => "Done.",
             None => say,
         };
-        let reply = if ok {
+        let stand_in = match ok && job.is_question {
+            true => self.only_a_stand_in(&job.goal, &job.known, text),
+            false => None,
+        };
+        let reply = if let Some(about) = stand_in {
+            Reply::say([text, &about].join(" "))
+        } else if ok {
             Reply::say(text)
         } else {
             Reply::sorry(text)

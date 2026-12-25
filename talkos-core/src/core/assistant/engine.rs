@@ -49,6 +49,7 @@ use super::logs;
 use super::look;
 use super::make::{self, Making, NewPaper, Tree};
 use super::meant::{self, Before};
+use super::mic_button;
 use super::my_data;
 use super::names;
 use super::old_chats;
@@ -233,6 +234,8 @@ pub(super) enum Pending {
     /// An `rm`, and the same with the trash instead.
     Remove(Plan, Plan),
     GetModel(super::get_model::Needs),
+    /// The same as a part of setting up.
+    FirstModel(super::get_model::Needs),
     Power(PowerAction),
     /// "Can I see your terminal?"
     SeeTerminal,
@@ -331,6 +334,9 @@ pub struct Status {
     pub conversation: Option<i64>,
     #[serde(default)]
     pub newest_at_bottom: bool,
+    /// Hidden by whoever sits here.
+    #[serde(default)]
+    pub no_mic_button: bool,
     /// The clock of this desktop goes to 24.
     #[serde(default)]
     pub counts_to_24: bool,
@@ -562,6 +568,7 @@ impl Assistant {
                 && !self.is_private(),
             conversation: self.conversation,
             newest_at_bottom: self.settings.window.newest_at_bottom,
+            no_mic_button: !self.settings.window.mic_button,
             counts_to_24: self.counts_to_24,
             folder: None,
         }
@@ -619,7 +626,9 @@ impl Assistant {
         }
         // Stopped before it had an answer.
         all.retain(|said| !said.answer.is_empty());
-        all.split_off(all.len().saturating_sub(most))
+        let mut last = all.split_off(all.len().saturating_sub(most));
+        bash_or_talk::mark(&mut last, &(self.parts.apps)());
+        last
     }
 
     /// A short hello. Picking up where things were left beats any other line,
@@ -650,6 +659,9 @@ impl Assistant {
             return format!("{hey}{}", t!("commands.may_i_see_it"));
         }
         let now = chrono::Local::now();
+        if let Some(says) = self.model_could_come_now() {
+            return format!("{hey}{says}");
+        }
         if let Some(news) = self.learned.coming_up(now.date_naive()) {
             return format!("{hey}{news}");
         }
@@ -1194,6 +1206,16 @@ impl Assistant {
         if asked_in_the_greeting {
             self.asked_for_the_terminal.set(Some(false));
         }
+        // "Later" is about the download, and nothing for the list.
+        if let Some(Pending::FirstModel(needs)) = &session.pending {
+            let needs = needs.clone();
+            let picked = pick(text, &session.choices);
+            let said = picked.as_deref().unwrap_or(text);
+            session.pending = None;
+            if let Some(reply) = self.first_model(session, needs, said) {
+                return reply;
+            }
+        }
         if let Some(reply) = self.about_my_list(session, text, progress) {
             return reply;
         }
@@ -1449,6 +1471,12 @@ impl Assistant {
         }
         if let Some(name) = self.first_name(text).filter(|_| self.first_words) {
             let reply = self.learn(session, Lesson::CallMe(name));
+            if let Some(reply) = self.set_up_the_model(session, &reply.text, progress) {
+                if reply.asks || !self.may_ask_for_the_terminal() {
+                    return reply;
+                }
+                return self.ask_for_the_terminal(session, reply);
+            }
             if self.may_ask_for_the_terminal() {
                 return self.ask_for_the_terminal(session, reply);
             }
@@ -1472,6 +1500,9 @@ impl Assistant {
         }
         if let Some(told) = told::read(text, self.spoken_of().as_deref()) {
             return self.be_told(session, told);
+        }
+        if let Some(shown) = mic_button::understand(text) {
+            return self.show_mic_button(shown);
         }
         if let Some(wish) = workspaces::understand(text) {
             return self.send_window(&wish);
@@ -2075,7 +2106,7 @@ impl Assistant {
                 let reply = self.run_plan(session, &plan, progress);
                 self.more_room(before, reply)
             }
-            Pending::GetModel(needs) => self.start_download(needs),
+            Pending::GetModel(needs) | Pending::FirstModel(needs) => self.start_download(needs),
             Pending::Power(action) => self.do_power(action),
             Pending::Send { question, private } => {
                 progress(Progress::Doing(t!("engine.asking_the_cloud").into()));

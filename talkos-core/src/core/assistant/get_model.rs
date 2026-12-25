@@ -24,9 +24,9 @@ use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_RANGE, LOCATION, RANGE};
 use serde::{Deserialize, Serialize};
 
 use super::brain::{StillDown, Trouble};
-use super::engine::{Assistant, OnProgress, Pending, Session};
+use super::engine::{confirmation, Assistant, Confirmation, OnProgress, Pending, Session};
 use super::everyday::together;
-use super::reply::{Progress, Reply};
+use super::reply::{Choice, Progress, Reply};
 use super::schedule::notification;
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::exec::runner::{self, Runner};
@@ -742,42 +742,106 @@ fn is_there(list: &[String], model: &str) -> bool {
         .any(|name| name == model || name.strip_suffix(":latest") == Some(model))
 }
 
+const USUAL: &str = "qwen3.5:4b";
+const SMALL: &str = "qwen3.5:2b";
+/// On the shelf of what was offered: put off at the start, and said again.
+const WAITS: &str = "the model, later";
+const SAID_AGAIN: &str = "the model, said again";
+
+/// Why a model can't be got.
+#[derive(Debug)]
+enum Cant {
+    /// No way to the place it comes from.
+    Reach(String),
+    /// What it takes, and what is free.
+    NoRoom(u64, u64),
+    /// This much memory.
+    TooSmall(u64),
+    Else(String),
+}
+
+/// The model for a computer with this much memory and this many cores. The
+/// usual one needs about 6 GB for itself while it thinks, and on a few slow
+/// cores the small one answers in time. 0 is a computer that doesn't say.
+fn suits(memory: u64, cores: usize) -> Option<&'static str> {
+    const GB: u64 = 1_000_000_000;
+    match memory {
+        0 => Some(USUAL),
+        m if m < 7 * GB / 2 => None,
+        m if m < 12 * GB || cores < 4 => Some(SMALL),
+        _ => Some(USUAL),
+    }
+}
+
+impl Needs {
+    /// What comes in, all together.
+    fn size(&self) -> u64 {
+        let program = self.program.as_ref().map_or(0, |offer| offer.size);
+        program + self.models.iter().filter_map(|m| m.1).sum::<u64>()
+    }
+
+    fn list(&self) -> String {
+        let program = self
+            .program
+            .iter()
+            .map(|offer| ("Ollama", Some(offer.size)));
+        let models = self
+            .models
+            .iter()
+            .map(|(name, size)| (name.as_str(), *size));
+        let lines: Vec<String> = program
+            .chain(models)
+            .map(|(name, size)| {
+                let size = size.map_or("?".to_string(), human_size);
+                format!("{size:>8}  {name}")
+            })
+            .collect();
+        lines.join("\n")
+    }
+}
+
 impl Assistant {
     /// How far the download is, for the window. Doesn't wait for anything.
     pub fn download(&self) -> Arc<Download> {
         Arc::clone(&self.download)
     }
 
-    pub(super) fn get_model(&mut self, session: &mut Session, progress: OnProgress) -> Reply {
-        if self.download.is_going() {
-            return self.how_is_the_download();
-        }
-        progress(Progress::Doing(
-            t!("get_model.looking_what_it_takes").into(),
-        ));
-        let getter = match Getter::new(self.parts.models_from.clone(), self.parts.runner.clone()) {
-            Ok(getter) => getter,
-            Err(e) => return Reply::sorry(e),
+    /// What is still missing on this computer to think with, in the size that
+    /// suits it. `None` when all of it is there.
+    fn what_is_missing(&mut self) -> Result<Option<Needs>, Cant> {
+        let getter = Getter::new(self.parts.models_from.clone(), self.parts.runner.clone())
+            .map_err(Cant::Else)?;
+        let there = getter.models();
+        self.pick_for_this_computer(there.as_deref().unwrap_or_default())?;
+        let needs = self.what_that_takes(&getter, there.as_deref())?;
+        let Some((room, free)) = needs.as_ref().and_then(|n| self.lacks_room(n)) else {
+            return Ok(needs);
         };
-        if let Err(e) = self.pick_for_this_computer() {
-            return Reply::sorry(e);
+        // The small one may still fit.
+        if self.settings.local.model == USUAL {
+            self.think_with(SMALL)?;
+            let needs = self.what_that_takes(&getter, there.as_deref())?;
+            if needs.as_ref().and_then(|n| self.lacks_room(n)).is_none() {
+                return Ok(needs);
+            }
+            self.think_with(USUAL)?;
         }
+        Err(Cant::NoRoom(room, free))
+    }
+
+    fn what_that_takes(
+        &self,
+        getter: &Getter,
+        there: Option<&[String]>,
+    ) -> Result<Option<Needs>, Cant> {
         let local = &self.settings.local;
-        let wanted: Vec<String> = [&local.model, &local.embedding_model]
+        let missing: Vec<&String> = [&local.model, &local.embedding_model]
             .into_iter()
             .filter(|model| !model.is_empty())
-            .cloned()
-            .collect();
-        let there = getter.models();
-        let missing: Vec<&String> = wanted
-            .iter()
-            .filter(|model| !there.as_ref().is_some_and(|list| is_there(list, model)))
+            .filter(|model| !there.is_some_and(|list| is_there(list, model)))
             .collect();
         if missing.is_empty() {
-            return Reply::say(t!(
-                "get_model.is_here_and_ollama_is_running",
-                wanted = wanted[0]
-            ));
+            return Ok(None);
         }
         let mut needs = Needs {
             program: None,
@@ -790,38 +854,69 @@ impl Assistant {
             } else if self.parts.models_from.system_service.exists() {
                 needs.start = Some(Start::Systems);
             } else if self.look_up("command -v ollama").success() {
-                return Reply::sorry(t!("get_model.ollama_is_on_this_computer_but"));
+                return Err(Cant::Else(
+                    t!("get_model.ollama_is_on_this_computer_but").into(),
+                ));
             } else {
-                match getter.look_up_program() {
-                    Ok(offer) => needs.program = Some(offer),
-                    Err(e) => return Reply::sorry(e),
-                }
+                needs.program = Some(getter.look_up_program().map_err(Cant::Reach)?);
                 needs.start = Some(Start::Ours);
             }
         }
         for model in missing {
-            match getter.model_size(model) {
-                Ok(size) => needs.models.push((model.clone(), size)),
-                Err(e) => return Reply::sorry(e),
-            }
+            let size = getter.model_size(model).map_err(Cant::Reach)?;
+            needs.models.push((model.clone(), size));
         }
+        Ok(Some(needs))
+    }
+
+    /// How much it takes and how much there is, when that is too little.
+    fn lacks_room(&self, needs: &Needs) -> Option<(u64, u64)> {
         // Packed and unpacked are on the disk together for a moment.
         let program = needs.program.as_ref().map_or(0, |offer| offer.size);
         let models: u64 = needs.models.iter().filter_map(|m| m.1).sum();
-        if let Some(free) = free_space(&self.parts.home) {
-            let room = program * 4 + models + 1_000_000_000;
-            if free < room {
-                return Reply::sorry(t!(
-                    "get_model.that_needs_about_of_room_and",
-                    room = human_size(room),
-                    free = human_size(free)
-                ))
-                .choice(
-                    t!("get_model.whats_taking_up_space"),
-                    "what's taking up space?",
-                );
-            }
+        let room = program * 4 + models + 1_000_000_000;
+        let free = free_space(&self.parts.home)?;
+        (free < room).then_some((room, free))
+    }
+
+    /// Why not, in words.
+    fn why_not(why: Cant) -> Reply {
+        match why {
+            Cant::Reach(why) | Cant::Else(why) => Reply::sorry(why),
+            Cant::NoRoom(room, free) => Reply::sorry(t!(
+                "get_model.that_needs_about_of_room_and",
+                room = human_size(room),
+                free = human_size(free)
+            ))
+            .choice(
+                t!("get_model.whats_taking_up_space"),
+                "what's taking up space?",
+            ),
+            Cant::TooSmall(memory) => Reply::sorry(t!(
+                "get_model.this_computer_is_too_small",
+                memory = human_size(memory)
+            )),
         }
+    }
+
+    pub(super) fn get_model(&mut self, session: &mut Session, progress: OnProgress) -> Reply {
+        if self.download.is_going() {
+            return self.how_is_the_download();
+        }
+        progress(Progress::Doing(
+            t!("get_model.looking_what_it_takes").into(),
+        ));
+        let needs = match self.what_is_missing() {
+            Ok(Some(needs)) => needs,
+            Ok(None) => {
+                return Reply::say(t!(
+                    "get_model.is_here_and_ollama_is_running",
+                    wanted = self.settings.local.model
+                ))
+            }
+            Err(why) => return Self::why_not(why),
+        };
+        let all = needs.size();
         let names: Vec<String> = needs.models.iter().map(|m| m.0.clone()).collect();
         let mut text = String::new();
         if needs.program.is_some() {
@@ -835,33 +930,140 @@ impl Assistant {
                 ""
             },
             names = together(&names),
-            all = match program + models {
-                0 => "a few gigabytes".to_string(),
+            all = match all {
+                0 => t!("get_model.a_few_gigabytes").to_string(),
                 all => format!("about {}", human_size(all)),
             }
         ));
         if needs.start == Some(Start::Systems) {
             text.push_str(t!("get_model.ollama_has_to_be_started_first"));
         }
-        let mut list: Vec<(&str, Option<u64>)> = Vec::new();
-        if let Some(offer) = &needs.program {
-            list.push(("Ollama", Some(offer.size)));
-        }
-        list.extend(
-            needs
-                .models
-                .iter()
-                .map(|(name, size)| (name.as_str(), *size)),
-        );
-        let lines: Vec<String> = list
-            .iter()
-            .map(|(name, size)| {
-                let size = size.map_or("?".to_string(), human_size);
-                format!("{size:>8}  {name}")
-            })
-            .collect();
+        let list = needs.list();
         session.pending = Some(Pending::GetModel(needs));
-        Reply::ask(text, "yes").details(lines.join("\n"))
+        Reply::ask(text, "yes").details(list)
+    }
+
+    /// Part of setting TalkOS up, right after the name: what it thinks with.
+    /// `None` when nothing is missing, or when it can't be got in this way.
+    pub(super) fn set_up_the_model(
+        &mut self,
+        session: &mut Session,
+        hello: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        if self.download.is_going() {
+            return None;
+        }
+        progress(Progress::Doing(
+            t!("get_model.looking_what_it_takes").into(),
+        ));
+        let says = match self.what_is_missing() {
+            Ok(None) | Err(Cant::Else(_)) => return None,
+            Ok(Some(needs)) => {
+                let size = match needs.size() {
+                    0 => t!("get_model.a_few_gigabytes").to_string(),
+                    size => human_size(size),
+                };
+                let text = t!(
+                    "get_model.talkos_runs_on",
+                    hello = hello,
+                    model = self.settings.local.model,
+                    size = size
+                );
+                let list = needs.list();
+                session.pending = Some(Pending::FirstModel(needs));
+                let mut reply = Reply::ask(text, "yes").details(list);
+                reply.choices = vec![
+                    Choice::new(t!("get_model.download"), "yes"),
+                    Choice::new(t!("get_model.later"), "later"),
+                ];
+                return Some(reply);
+            }
+            Err(Cant::Reach(_)) => {
+                self.the_model_waits();
+                t!("get_model.no_connection_yet").to_string()
+            }
+            Err(why) => Self::why_not(why).text,
+        };
+        Some(Reply::say([hello, &says].join(" ")))
+    }
+
+    /// What someone says to the download that belongs to setting up.
+    pub(super) fn first_model(
+        &mut self,
+        session: &mut Session,
+        needs: Needs,
+        text: &str,
+    ) -> Option<Reply> {
+        let low = text.to_lowercase();
+        let words: Vec<&str> = low
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+        let short = words.len() <= 7;
+        let not_now = has(&[
+            "later", "no", "nope", "not", "skip", "tomorrow", "don", "dont",
+        ]);
+        if short && not_now {
+            self.the_model_waits();
+            return Some(self.then_the_terminal(session, Reply::say(t!("get_model.until_then"))));
+        }
+        let yes = matches!(
+            confirmation(text),
+            Some(Confirmation::Yes | Confirmation::Always)
+        ) || has(&["download", "get", "go", "sure"]);
+        if short && yes {
+            let reply = self.start_download(needs);
+            return Some(match reply.ok {
+                true => self.then_the_terminal(session, Reply::say(t!("get_model.its_coming_in"))),
+                false => reply,
+            });
+        }
+        if has(&["why", "what", "how", "cloud"]) && words.len() <= 12 {
+            session.pending = Some(Pending::FirstModel(needs));
+            let mut reply = Reply::ask(t!("get_model.why_a_model"), "yes");
+            reply.choices = vec![
+                Choice::new(t!("get_model.download"), "yes"),
+                Choice::new(t!("get_model.later"), "later"),
+            ];
+            return Some(reply);
+        }
+        None
+    }
+
+    /// Setting up goes on with the terminal, when that is still open.
+    fn then_the_terminal(&self, session: &mut Session, reply: Reply) -> Reply {
+        match self.may_ask_for_the_terminal() {
+            true => self.ask_for_the_terminal(session, reply),
+            false => reply.choice(t!("engine.what_can_you_do_2"), "what can you do?"),
+        }
+    }
+
+    fn the_model_waits(&mut self) {
+        self.offers_once(WAITS);
+    }
+
+    /// Someone put the model off when they set TalkOS up. Said once more, when
+    /// there is a connection that costs nothing extra, and never again.
+    pub(super) fn model_could_come_now(&self) -> Option<&'static str> {
+        if !self.was_offered(WAITS) || self.was_offered(SAID_AGAIN) || self.download.is_going() {
+            return None;
+        }
+        let line = self.look_up(
+            "nmcli networking connectivity; \
+             nmcli -t -g GENERAL.METERED device show | grep -c '^yes'",
+        );
+        let mut line = line.stdout.lines().map(str::trim).map(str::to_string);
+        if line.next().as_deref() != Some("full") || line.next().as_deref() != Some("0") {
+            return None;
+        }
+        let getter = Getter::new(self.parts.models_from.clone(), self.parts.runner.clone());
+        let there = getter.ok()?.models().unwrap_or_default();
+        if !self.offers_once(SAID_AGAIN) || is_there(&there, &self.settings.local.model) {
+            return None;
+        }
+        Some(t!("get_model.it_could_come_now"))
     }
 
     pub(super) fn start_download(&mut self, needs: Needs) -> Reply {
@@ -923,25 +1125,37 @@ impl Assistant {
         Reply::say(STOPPED).choice(t!("get_model.go_on"), "get a model")
     }
 
-    /// The usual model needs about 6 GB for itself while it thinks.
-    fn pick_for_this_computer(&mut self) -> Result<(), String> {
+    /// The one that suits this computer, unless someone chose another or it is
+    /// here already.
+    fn pick_for_this_computer(&mut self, there: &[String]) -> Result<(), Cant> {
+        let model = &self.settings.local.model;
+        if ![USUAL, SMALL].contains(&model.as_str()) || is_there(there, model) {
+            return Ok(());
+        }
         let memory = self.look_up("cat /proc/meminfo").stdout;
-        let total_kb: u64 = memory
+        let total: u64 = memory
             .lines()
             .find_map(|l| l.strip_prefix("MemTotal:"))
-            .and_then(|l| l.split_whitespace().next()?.parse().ok())
-            .unwrap_or(0);
-        let (usual, small) = ("qwen3.5:4b", "qwen3.5:2b");
-        if total_kb == 0 || total_kb >= 12_000_000 || self.settings.local.model != usual {
+            .and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok())
+            .map_or(0, |kb| kb * 1024);
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        match suits(total, cores) {
+            Some(model) => self.think_with(model),
+            None => Err(Cant::TooSmall(total)),
+        }
+    }
+
+    fn think_with(&mut self, model: &str) -> Result<(), Cant> {
+        if self.settings.local.model == model {
             return Ok(());
         }
         let mut settings = self.settings.clone();
-        settings.local.model = small.to_string();
+        settings.local.model = model.to_string();
         settings
             .save()
-            .map_err(|e| t!("get_model.i_couldnt_save_that", e = e))?;
+            .map_err(|e| Cant::Else(t!("get_model.i_couldnt_save_that", e = e)))?;
         self.settings = settings;
-        self.brain.models.model = small.to_string();
+        self.brain.models.model = model.to_string();
         Ok(())
     }
 
@@ -991,6 +1205,19 @@ mod tests {
     use crate::core::exec::runner::{BashRunner, Outcome};
     use std::net::TcpListener;
     use std::sync::atomic::AtomicU32;
+
+    #[test]
+    fn each_computer_gets_the_model_that_suits_it() {
+        const GB: u64 = 1_000_000_000;
+        assert_eq!(suits(33 * GB, 24), Some(USUAL));
+        assert_eq!(suits(16 * GB, 4), Some(USUAL));
+        assert_eq!(suits(16 * GB, 2), Some(SMALL));
+        assert_eq!(suits(8 * GB, 8), Some(SMALL));
+        assert_eq!(suits(4 * GB, 4), Some(SMALL));
+        assert_eq!(suits(2 * GB, 4), None);
+        // It doesn't say.
+        assert_eq!(suits(0, 1), Some(USUAL));
+    }
 
     /// Ollama's site, its registry and Ollama itself, in one small server. It
     /// drops the connection in the middle of a download a few times.

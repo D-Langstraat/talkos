@@ -8,6 +8,10 @@
 //! test holds them to that.
 
 use super::engine::Assistant;
+use crate::core::exec::situation::Place as Runs;
+use crate::t;
+
+const GRAPHICS: &str = "Graphics and screen";
 
 struct Place {
     /// What it shows, said to the model.
@@ -66,11 +70,11 @@ const PLACES: &[Place] = &[
         command: "ps -eo comm,%cpu,%mem --sort=-%cpu | head -n 5; ps -eo comm,%cpu,%mem --sort=-%mem | head -n 5",
     },
     Place {
-        title: "Graphics and screen",
+        title: GRAPHICS,
         asks: &["what graphics card is in here", "what resolution is my screen"],
         words: "graphics gpu video card driver nvidia amd intel screen resolution monitor display \
                 hardware specs",
-        command: "lspci -k 2>/dev/null | grep -iA3 -E 'vga|3d|display'; \
+        command: "for kind in 0300 0302 0380; do lspci -k -d ::$kind 2>/dev/null; done; \
                   grep -H . /sys/class/drm/*/modes 2>/dev/null | sort -u -t: -k1,1 | head -n 4; \
                   xrandr --current 2>/dev/null | grep '[*]'",
     },
@@ -268,6 +272,34 @@ fn has(place: &Place, word: &str) -> bool {
 }
 
 impl Assistant {
+    /// In a virtual machine, what looks like hardware is a share of the real
+    /// one or a stand-in, and nobody can see from inside what is behind it.
+    /// Said with any answer about it.
+    pub(super) fn only_a_stand_in(
+        &self,
+        question: &str,
+        known: &[String],
+        says: &str,
+    ) -> Option<String> {
+        let maker = match (self.parts.situation)().place {
+            Runs::VirtualMachine(maker) => maker,
+            _ => return None,
+        };
+        if says.to_lowercase().contains("virtual") {
+            return None;
+        }
+        let read = known.first().and_then(|k| k.split_once(":\n"));
+        let title = match read {
+            Some((title, _)) => title,
+            None => places_for(question).first()?.title,
+        };
+        Some(match title {
+            GRAPHICS => t!("machine.a_pretend_card", maker = maker),
+            "Processor" | "Memory" | "Disks" => t!("machine.a_share", maker = maker),
+            _ => return None,
+        })
+    }
+
     /// What the usual places say about a question, with each command as it
     /// ran. Empty when none of them is about it. The one with this title is
     /// known to be about it, so that goes first.

@@ -187,3 +187,26 @@ fn serve_voice(stream: std::net::TcpStream, behaves: Behaves, log: &Mutex<Vec<St
         }
     }
 }
+
+/// A place for models that says how big they are, and has nothing to give.
+pub fn open_a_shop() -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut caller in listener.incoming().flatten() {
+            let mut asked = [0; 2048];
+            let many = caller.read(&mut asked).unwrap_or(0);
+            let asked = String::from_utf8_lossy(&asked[..many]).into_owned();
+            let answer = if asked.contains("/manifests/") {
+                let body = serde_json::json!({"layers": [{"size": 3_000_000}]}).to_string();
+                format!("200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len())
+            } else {
+                "206 Partial\r\ncontent-range: bytes 0-0/1000000\r\ncontent-length: 1\r\n\r\nx"
+                    .to_string()
+            };
+            let _ = caller.write_all(["HTTP/1.1 ", &answer].concat().as_bytes());
+        }
+    });
+    address
+}
