@@ -85,7 +85,7 @@ impl Assistant {
         }
         // "(uint32 125, uint32 100)": how big things usually are on a screen
         // like this one, and how big they are.
-        let said = self.look_up(&call("Scale", " look")).stdout;
+        let said = self.look_up(&call("Size", " look '' '' ''")).stdout;
         let numbers: Vec<u32> = said
             .replace("uint32", "")
             .split(|c: char| !c.is_ascii_digit())

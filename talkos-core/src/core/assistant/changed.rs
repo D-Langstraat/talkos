@@ -300,6 +300,12 @@ fn since(words: &[String], now: DateTime<Local>) -> Option<(From, std::ops::Rang
     None
 }
 
+/// Since when, in a sentence about something else.
+pub(super) fn times_in(text: &str) -> Option<From> {
+    let words = words_of(&text.replace(" to ", " from "));
+    since(&words, Local::now()).map(|(from, _)| from)
+}
+
 /// The file that is asked about.
 fn file_in(words: &[String]) -> Option<String> {
     const NO_NAME: &[&str] = &[

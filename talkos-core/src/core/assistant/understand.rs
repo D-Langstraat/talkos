@@ -693,21 +693,24 @@ fn about_talkos(said: &Said) -> Option<Intent> {
         || said.has_phrase("your own logs")
         || said.has_phrase("your log");
     if own {
-        let change = said.starts_any(&[
+        // Only when it is about how TalkOS works. A new version of it, or
+        // anything that can be set, is never a reason to touch the code.
+        let mends = said.starts_any(&[
             "fix",
-            "change",
             "improve",
-            "update",
             "repair",
-            "edit",
             "patch",
             "rewrite",
-            "make",
-            "add",
             "teach",
             "there's a bug",
             "there is a bug",
         ]);
+        let in_the_code = said.has_phrase("your code")
+            || said.has_phrase("your own code")
+            || said.has_any(&["source", "bug"]);
+        let edits = said.starts_any(&["change", "edit", "make", "add", "update"]) && in_the_code;
+        let a_version = said.has_any(&["version", "newest", "latest", "install", "upgrade"]);
+        let change = (mends || edits) && !a_version;
         let look = said.starts_any(&[
             "check",
             "look",
@@ -3125,6 +3128,19 @@ mod tests {
             u("fix yourself, the greeting is wrong"),
             Some(Intent::ImproveSelf(_))
         ));
+        assert!(matches!(
+            u("change your code so the hello is shorter"),
+            Some(Intent::ImproveSelf(_))
+        ));
+        for text in [
+            "update talkos to the newest version in the share folder",
+            "update talkos",
+            "make talkos bigger",
+            "add talkos to the dock",
+            "fix talkos by installing the latest version",
+        ] {
+            assert!(!matches!(u(text), Some(Intent::ImproveSelf(_))), "{text}");
+        }
         assert_eq!(u("undo your last change"), Some(Intent::UndoSelfChange));
     }
 

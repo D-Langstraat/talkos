@@ -599,12 +599,12 @@ impl Assistant {
     }
 
     /// Whether the computer around this one shares a folder with it.
-    fn has_a_share(&self) -> bool {
+    pub(super) fn has_a_share(&self) -> bool {
         let shares = self.look_up("command -v vmhgfs-fuse >/dev/null && vmware-hgfsclient");
         shares.success() && !shares.stdout.trim().is_empty()
     }
 
-    fn connect_plan() -> Plan {
+    pub(super) fn connect_plan() -> Plan {
         Plan::new(
             t!("playing.connect_the_shared_folder"),
             vec![

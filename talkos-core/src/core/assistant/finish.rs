@@ -94,7 +94,7 @@ impl Assistant {
         if self.is_private() {
             text.push_str(t!("engine.this_private_chat_goes_too"));
         }
-        let plan = Plan::new(goes, vec![upkeep::UPDATE.to_string()]);
+        let plan = Plan::new(goes, self.update_commands(upkeep::UPDATE));
         let (plan, notes) = match self.fit(session, plan) {
             Ok(fitting) => fitting,
             Err((_, problem)) => return Reply::sorry(problem.meaning),

@@ -8,8 +8,9 @@ use crate::t;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 
 use super::chats;
-use super::engine::{Assistant, OnProgress, Session};
+use super::engine::{mid_sentence, Assistant, OnProgress, Session};
 use super::reply::{Progress, Reply};
+use super::snapshots;
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::files::find::human_size;
 
@@ -437,12 +438,21 @@ impl Assistant {
         if !then.is_empty() {
             summary.push_str(&format!(", {then}"));
         }
-        let reply = self.propose(
-            session,
-            Plan::new(summary, vec![command.to_string()]),
-            progress,
-        );
-        with_names(reply, &names)
+        let commands = self.update_commands(command);
+        let with_one = commands.len() > 1;
+        if with_one {
+            summary = t!("snapshots.first_and_then", what = mid_sentence(&summary));
+        }
+        let reply = self.propose(session, Plan::new(summary, commands), progress);
+        let offers = reply.asks && !with_one && self.offers_snapshots();
+        let reply = with_names(reply, &names);
+        match offers {
+            true => reply.choice(
+                t!("snapshots.before_every_update"),
+                snapshots::BEFORE_UPDATES,
+            ),
+            false => reply,
+        }
     }
 
     fn clean_up(&mut self, session: &mut Session, progress: OnProgress) -> Reply {

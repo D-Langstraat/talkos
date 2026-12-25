@@ -502,10 +502,10 @@ impl Assistant {
             Err(e) => Reply::sorry(t!("self_repair.my_first_idea_doesnt_hold_up", e = e)),
             Ok(proposal) => match &proposal.problem {
                 Some(problem) => {
-                    let reply = Reply::sorry(t!("self_repair.i_tried_an_edit_in_a"))
-                        .details(format!("{}\n{problem}", proposal.diff));
+                    // For the log. Nobody asked to read code.
+                    self.log("INFO", &format!("an edit didn't pass: {problem}"));
                     proposal.discard();
-                    reply
+                    Reply::sorry(t!("self_repair.i_tried_an_edit_in_a", why = why))
                 }
                 None => {
                     let reply =

@@ -107,7 +107,17 @@ impl CarefulRunner {
             c if c.contains("gstreamer1.0-libav 2>") => read(".codecs"),
             c if c.contains("vmware-hgfsclient") => read(".shares"),
             c if c.starts_with("nmcli networking") => read(".connection"),
-            c if c.contains("Desktop.Scale") && c.ends_with(" look") => read(".scale"),
+            c if c.contains("Desktop.Size") && c.contains(" look ") => read(".scale"),
+            c if c.ends_with("# the snapshots") || c.contains("# the snapshots\n") => {
+                read(".snapshots")
+            }
+            // What a made-up installer says about itself is all that is in it.
+            c if c.starts_with("dpkg-deb -W") => {
+                let (_, path) = c.split_once("\\n' ")?;
+                std::fs::read_to_string(path.trim_matches('\'')).ok()
+            }
+            c if c.starts_with("du -skxc /usr") => Some("9000000\ttotal\n".into()),
+            c if c.contains("passwd -S") => Some("sam P 2026-12-01 0 99999 7 -1\n".into()),
             c if c.contains("resolv.conf") => read(".network"),
             c if c.contains("IdleMonitor") => read(".untouched"),
             c if c.contains("/proc/loadavg") => Some("0.1\n4\n2000\n".into()),
@@ -252,10 +262,27 @@ impl Runner for CarefulRunner {
                 ..Outcome::default()
             };
         }
-        if command.contains("org.talkos.Desktop.Scale") {
+        // The part on the desktop may be an older one.
+        let old = self.home.join(".old-desktop").exists();
+        let size = ["Desktop.Size", "Desktop.KeepSize"];
+        if size.iter().any(|part| command.contains(part)) && old {
+            return Outcome {
+                exit_code: Some(1),
+                stderr: "GDBus.Error:org.freedesktop.DBus.Error.UnknownMethod: x".into(),
+                ..Outcome::default()
+            };
+        }
+        let size = [&size[..], &["Desktop.Scale"]].concat();
+        if size.iter().any(|part| command.contains(part)) {
             return Outcome {
                 exit_code: Some(0),
-                stdout: "(uint32 125, uint32 100)".into(),
+                stdout: match command.contains("1024x768") {
+                    true => "(uint32 100, uint32 100, '1920x1080', '1280x800')".into(),
+                    false if command.contains("\" 1920x1080 ") => {
+                        "(uint32 100, uint32 100, '1920x1080', '1280x800')".into()
+                    }
+                    false => "(uint32 125, uint32 100, '1920x1080', '1920x1080')".into(),
+                },
                 ..Outcome::default()
             };
         }
@@ -2017,9 +2044,121 @@ fn a_bigger_screen_can_go_back() {
     let mut s = setup(&[]);
     let reply = s.say("i want the screen bigger");
     assert!(reply.text.contains("125%"), "{}", reply.text);
-    assert!(s.pretended().last().unwrap().ends_with(" bigger"));
+    let last = |s: &Setup| s.pretended().last().unwrap().clone();
+    assert!(last(&s).contains("\" bigger "), "{}", last(&s));
+    // The question is his own, so "keep" is the answer to it.
+    assert!(reply.asks && reply.choices[0].say == "keep", "{reply:?}");
+    let reply = s.say("keep");
+    assert!(reply.text.contains("stays"), "{reply:?}");
+    assert!(last(&s).ends_with("KeepSize \"$key\" true"), "{}", last(&s));
     s.say("undo that");
-    assert!(s.pretended().last().unwrap().ends_with(" 100"));
+    assert!(last(&s).ends_with("KeepSize \"$key\" true"), "{}", last(&s));
+    let before = s.pretended().iter().rev().nth(1).unwrap().clone();
+    assert!(before.contains("\" 100 "), "{before}");
+
+    s.say("make the screen bigger");
+    let reply = s.say("no, put it back");
+    assert!(reply.text.contains("back to"), "{reply:?}");
+    assert!(last(&s).ends_with(" false"), "{}", last(&s));
+    // With nothing asked, it is no word for anything else.
+    let from = s.pretended().len();
+    let reply = s.say("keep");
+    assert!(reply.copy.is_none(), "{reply:?}");
+    assert_eq!(s.pretended().len(), from);
+    // And to another question, it means: not that.
+    s.write("Documents/letter.txt", "dear");
+    let reply = s.say("$ rm Documents/letter.txt");
+    assert!(reply.asks, "{reply:?}");
+    s.say("keep it");
+    assert!(s.home.join("Documents/letter.txt").exists());
+}
+
+#[test]
+fn the_screen_takes_another_resolution_and_says_why_not() {
+    let mut s = setup(&[]);
+    let reply = s.say("set the screen to 1920x1080");
+    assert!(
+        reply.asks && reply.text.contains("1920 by 1080"),
+        "{reply:?}"
+    );
+    let reply = s.say("yes");
+    assert!(reply.text.contains("stays"), "{reply:?}");
+    // One that this screen doesn't have.
+    let reply = s.say("set the screen to 1024x768");
+    assert!(!reply.asks, "{reply:?}");
+    assert!(reply.text.contains("no 1024 by 768"), "{reply:?}");
+    let reply = s.say("put the screen back to normal");
+    assert!(reply.asks, "{reply:?}");
+
+    // Until the next sign-in, the desktop still has the part from before.
+    s.write(".old-desktop", "");
+    let reply = s.say("make the screen bigger");
+    assert!(reply.text.contains("Keep Changes"), "{reply:?}");
+    let reply = s.say("set the screen to 1280x800");
+    assert!(reply.text.contains("log out"), "{reply:?}");
+}
+
+#[test]
+fn a_new_version_comes_from_a_file() {
+    let mut s = setup(&[]);
+    let ran = |s: &Setup, what: &str| s.pretended().iter().any(|c| c.contains(what));
+    let now = env!("CARGO_PKG_VERSION");
+    let reply = s.say("update talkos to the newest version");
+    assert!(reply.text.contains(now), "{reply:?}");
+    assert!(!reply.asks, "{reply:?}");
+
+    // The shared folder of a virtual machine, not connected yet.
+    s.write(".shares", "share\n");
+    let reply = s.say("update talkos to the newest version in the share folder");
+    assert!(reply.asks && reply.text.contains("connect"), "{reply:?}");
+    s.say("no");
+
+    let share = s.home.parent().unwrap().join("drives/hgfs/share");
+    std::fs::create_dir_all(&share).unwrap();
+    let put = |name: &str, says: &str| std::fs::write(share.join(name), says).unwrap();
+    put("talkos_0.4.0_amd64.deb", "talkos\t0.4.0\n");
+    let reply = s.say("update talkos to the newest version in the share folder");
+    assert!(!reply.asks && reply.text.contains("older"), "{reply:?}");
+    put("talkos_x_amd64.deb", &format!("talkos\t{now}\n"));
+    let reply = s.say("is there a newer talkos in the shared folder?");
+    assert!(reply.text.contains("already"), "{reply:?}");
+
+    // The newest by its version, not by its name or its date.
+    put("talkos_99.10.0_amd64.deb", "talkos\t99.10.0\n");
+    put("talkos_99.9.0_amd64.deb", "talkos\t99.9.0\n");
+    let reply = s.say("update talkos to the newest version in the share folder");
+    assert!(reply.asks, "{reply:?}");
+    assert!(
+        reply.text.contains(now) && reply.text.contains("99.10.0"),
+        "{reply:?}"
+    );
+    assert!(!ran(&s, "apt-get install"));
+    let reply = s.say("yes");
+    assert!(reply.text.contains("99.10.0 is in"), "{reply:?}");
+    assert!(ran(&s, "sudo apt-get install -y /tmp/talkos_99.10.0.deb"));
+
+    // Still being copied, and the one before it is in already.
+    for gone in ["talkos_99.10.0_amd64.deb", "talkos_99.9.0_amd64.deb"] {
+        std::fs::remove_file(share.join(gone)).unwrap();
+    }
+    put("talkos_99.11.0_amd64.deb", "");
+    let reply = s.say("update talkos to the newest version in the share folder");
+    assert!(!reply.asks && reply.text.contains("99.11.0"), "{reply:?}");
+
+    // Any other program that comes as a file.
+    s.write("Downloads/krita.deb", "krita\t5.2\n");
+    let reply = s.say("install the deb in my downloads");
+    assert!(reply.asks && reply.text.contains("krita 5.2"), "{reply:?}");
+    assert!(reply.text.contains("where it's from"), "{reply:?}");
+    s.say("yes");
+    assert!(ran(&s, "sudo apt-get install -y /tmp/krita_5.2.deb"));
+    // One that isn't whole.
+    s.write("Downloads/krita.deb", "");
+    let reply = s.say("install the deb in my downloads");
+    assert!(
+        !reply.asks && reply.text.contains("can't read"),
+        "{reply:?}"
+    );
 }
 
 #[test]
@@ -6263,6 +6402,107 @@ fn one_yes_updates_and_then_shuts_down() {
     let reply = s.say("no");
     assert!(!reply.asks, "{reply:?}");
     assert!(!off(&s));
+}
+
+#[test]
+fn the_system_can_go_back_to_a_snapshot() {
+    let mut s = setup(&[]);
+    let ran = |s: &Setup, what: &str| s.pretended().iter().any(|c| c.contains(what));
+    // Without the part that makes them, there is nothing to promise.
+    let reply = s.say("make a snapshot of the system");
+    assert!(!reply.ok && !reply.asks, "{reply:?}");
+
+    // The first one says what it takes, and brings Timeshift along.
+    s.write(".snapshots", "helper=yes\nfree=3000000\n");
+    let reply = s.say("make a snapshot of the system");
+    assert!(reply.text.contains("enough room"), "{reply:?}");
+    s.write(".snapshots", "helper=yes\nfree=50000000\n");
+    let reply = s.say("make a restore point");
+    assert!(reply.asks, "{reply:?}");
+    assert!(reply.text.contains("Timeshift"), "{reply:?}");
+    let reply = s.say("yes");
+    assert!(reply.text.contains("The snapshot is there"), "{reply:?}");
+    assert!(ran(&s, "apt-get install -y timeshift"));
+    assert!(ran(&s, "snapshot make asked"));
+
+    let reply = s.say("go back to before the update");
+    assert!(!reply.asks, "{reply:?}");
+    assert!(reply.text.contains("no snapshot from before"), "{reply:?}");
+
+    // An update offers it, and with it switched on, starts with one.
+    let reply = s.say("update everything");
+    let offer = reply.choices.iter().find(|c| c.label.contains("napshot"));
+    let offer = offer.unwrap_or_else(|| panic!("{reply:?}")).say.clone();
+    let reply = s.say(&offer);
+    assert!(reply.asks, "{reply:?}");
+    let reply = s.say("yes");
+    assert!(reply.text.contains("From now on"), "{reply:?}");
+    let all = "one=2026-12-24_10-00-00 TalkOS: before updates\n\
+               one=2026-12-20_09-00-00 TalkOS: asked for\n";
+    let state = format!("tool=yes\nhelper=yes\non=yes\nfree=50000000\n{all}");
+    s.write(".snapshots", &state);
+    let reply = s.say("update everything");
+    let shown = reply.details.clone().unwrap_or_default();
+    assert!(shown.contains("snapshot make updates 1"), "{reply:?}");
+    assert!(reply.text.contains("snapshot"), "{reply:?}");
+    s.say("no");
+    let reply = s.say("update everything without a snapshot");
+    let shown = reply.details.clone().unwrap_or_default();
+    assert!(!shown.contains("snapshot make"), "{reply:?}");
+    s.say("no");
+
+    let reply = s.say("what snapshots do I have?");
+    assert!(reply.text.contains("2 snapshots"), "{reply:?}");
+    assert!(reply.text.contains("before updates"), "{reply:?}");
+
+    // What goes and what stays is said first, and it waits for a yes.
+    s.write(
+        "apt-log",
+        "\nStart-Date: 2026-12-24  10:05:00\nCommandline: apt-get upgrade -y\n\
+         Upgrade: bash:amd64 (5.2, 5.3), cups:amd64 (2.4, 2.5)\n\
+         End-Date: 2026-12-24  10:06:00\n\
+         \nStart-Date: 2026-12-24  11:00:00\nCommandline: apt-get install -y cowsay\n\
+         Install: cowsay:amd64 (3.03)\nEnd-Date: 2026-12-24  11:01:00\n",
+    );
+    let reply = s.say("the update broke my printer, go back to before it");
+    assert!(reply.asks && reply.careful, "{reply:?}");
+    assert!(reply.text.contains("2 updates get undone"), "{reply:?}");
+    assert!(reply.text.contains("cowsay"), "{reply:?}");
+    assert!(reply.text.contains("Your own files stay"), "{reply:?}");
+    assert!(!ran(&s, "snapshot back"), "{:?}", s.pretended());
+    let reply = s.say("no");
+    assert!(!reply.asks, "{reply:?}");
+    assert!(!ran(&s, "snapshot back"));
+    s.say("go back to before the update");
+    s.say("yes");
+    assert!(ran(&s, "snapshot back 2026-12-24_10-00-00"));
+    assert!(ran(&s, "reboot"), "{:?}", s.pretended());
+
+    // The next hello says how it went, once, with the way back.
+    s.write(
+        ".snapshots",
+        &format!("{state}went=2026-12-24_10-00-00 done\n"),
+    );
+    let hello = s.assistant.greeting();
+    assert!(hello.contains("back to how it was"), "{hello}");
+    let first = s.assistant.suggestions()[0].clone();
+    assert_eq!(first, "Undo going back");
+    assert!(!s.assistant.greeting().contains("back to how it was"));
+    s.write(
+        ".snapshots",
+        &format!("{state}one=2026-12-24_12-00-00 TalkOS: before going back\n"),
+    );
+    let reply = s.say(&first);
+    assert!(reply.asks, "{reply:?}");
+    let shown = reply.details.clone().unwrap_or_default();
+    assert!(shown.contains("back 2026-12-24_12-00-00"), "{reply:?}");
+    s.say("no");
+
+    let reply = s.say("delete all snapshots");
+    assert!(reply.asks && reply.careful, "{reply:?}");
+    assert!(reply.text.contains("can't come back"), "{reply:?}");
+    s.say("yes");
+    assert!(ran(&s, "snapshot forget all"));
 }
 
 #[test]

@@ -549,6 +549,20 @@ impl Assistant {
                 Housekeeping::EveryDay => 2,
             }),
         ));
+        let snapshots = self.snapshot_state();
+        if snapshots.helper {
+            free.push(pick(
+                t!("menu.snapshots"),
+                &[
+                    (t!("menu.never"), "stop making snapshots before updates"),
+                    (
+                        t!("menu.before_every_update"),
+                        "make a snapshot before every update",
+                    ),
+                ],
+                Some(usize::from(snapshots.on)),
+            ));
+        }
         let kept = self.look_up("gsettings list-recursively org.talkos.desktop 2>/dev/null");
         Menu {
             computer: self.the_computer(),

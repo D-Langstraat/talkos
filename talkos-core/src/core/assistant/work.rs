@@ -554,13 +554,14 @@ impl Assistant {
                 job.turn_down(&command, &reason);
                 continue;
             }
-            let (plan, notes) = match self.fit(session, plan) {
+            let (mut plan, notes) = match self.fit(session, plan) {
                 Ok(fitted) => fitted,
                 Err((_, problem)) => {
                     job.turn_down(&command, &problem.meaning);
                     continue;
                 }
             };
+            self.with_a_snapshot_first(&mut plan);
             let command = plan.commands.join(" && ");
             // The same thing again would end the same way. It may have another
             // idea, once.

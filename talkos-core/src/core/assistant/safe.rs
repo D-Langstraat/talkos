@@ -84,12 +84,12 @@ impl Assistant {
 
     /// Paco never touches the copies, whatever a model comes up with.
     pub(super) fn reaches_the_copies(&self, session: &Session, plan: &Plan) -> bool {
-        !plan.typed
-            && plan.assess().risk > Risk::ReadOnly
-            && self
-                .parts
-                .copies
-                .are_touched_by(&self.targets(&plan.commands, &self.cwd(session)))
+        if plan.typed || plan.assess().risk <= Risk::ReadOnly {
+            return false;
+        }
+        let targets = self.targets(&plan.commands, &self.cwd(session));
+        super::snapshots::are_touched_by(&plan.commands)
+            || self.parts.copies.are_touched_by(&targets)
     }
 
     pub(super) fn look_first(

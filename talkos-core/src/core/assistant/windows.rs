@@ -10,14 +10,12 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::engine::{Assistant, Pending, Session};
-use super::intent::Zoom;
 use super::open_parts;
 use super::reply::Reply;
 use super::voice;
 use crate::core::text::shorten;
 
 use crate::core::desktop::apps::{self, Found};
-use crate::core::desktop::preferences::{Ask, To};
 
 /// What to do with a window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,61 +349,6 @@ impl Assistant {
                     .stepping_aside()
             }
         }
-    }
-
-    /// Make everything on the screen bigger or smaller. GNOME then asks
-    /// whether to keep it, and goes back by itself without an answer.
-    pub(super) fn scale(&mut self, zoom: Zoom) -> Reply {
-        let wish = match zoom {
-            Zoom::More => "bigger".to_string(),
-            Zoom::Suits => "suits".to_string(),
-            Zoom::Less => "smaller".to_string(),
-            Zoom::Percent(percent) => percent.to_string(),
-        };
-        let outcome = self.run_quietly(&call("Scale", &format!(" {wish}")));
-        // "(uint32 125, uint32 100)": how big it is now, and how big it was.
-        let numbers: Vec<u32> = outcome
-            .stdout
-            .replace("uint32", "")
-            .split(|c: char| !c.is_ascii_digit())
-            .filter_map(|n| n.parse().ok())
-            .collect();
-        let (now, was) = match numbers.as_slice() {
-            [now, was] if outcome.success() => (*now, *was),
-            _ => {
-                return self.change_setting(&Ask {
-                    setting: "text size".to_string(),
-                    to: if zoom == Zoom::Less {
-                        To::Less
-                    } else {
-                        To::More
-                    },
-                })
-            }
-        };
-        if now == was {
-            let end = if zoom == Zoom::Less {
-                "smaller"
-            } else {
-                "bigger"
-            };
-            return Reply::say(t!(
-                "windows.this_screen_is_at_and_doesnt",
-                was = was,
-                end = end
-            ))
-            .choice(t!("windows.bigger_text"), "make the text bigger");
-        }
-        let undo = vec![call("Scale", &format!(" {was}"))];
-        self.remember_change(
-            &t!("windows.the_screen_is_at_now_tell", now = now),
-            "screen size".into(),
-            Vec::new(),
-            undo,
-        )
-        .choice(t!("windows.bigger"), "make the screen bigger")
-        .choice(t!("windows.smaller"), "make the screen smaller")
-        .stepping_aside()
     }
 
     fn side_by_side(&mut self, open: &[Window], left: &str, right: &str) -> Reply {

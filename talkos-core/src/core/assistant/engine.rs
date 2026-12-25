@@ -46,6 +46,7 @@ use super::housekeeping;
 use super::icon_sizes;
 use super::icons;
 use super::in_use;
+use super::installers;
 use super::intent::Approval;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::launch;
@@ -73,6 +74,7 @@ use super::recipes;
 use super::relabel;
 use super::removing;
 use super::reply::{Choice, Progress, Reply};
+use super::resolution;
 use super::running;
 use super::safe::Cover;
 use super::said_at::{self, Said};
@@ -86,6 +88,7 @@ use super::set_now;
 use super::settings;
 use super::setups::{self, Item, Setups, Thing, Wish};
 use super::slips;
+use super::snapshots;
 use super::speaking_up::{self, Topic};
 use super::speaks;
 use super::speech::{self, Speaker};
@@ -269,6 +272,8 @@ pub(super) enum Pending {
     Power(PowerAction),
     /// Do this first, and then the computer goes off or starts again.
     PowerAfter(Plan, PowerAction),
+    /// Everything has another size now. Keep it?
+    Size,
     /// "Can I see your terminal?"
     SeeTerminal,
     /// Keep this many commands, or none of those there are.
@@ -459,6 +464,10 @@ pub struct Assistant {
     pub(super) keeps_house: bool,
     /// The hello said that there is a new version.
     pub(super) said_its_new: std::cell::Cell<bool>,
+    /// The version that is offered brings another desktop part.
+    pub(super) needs_a_new_sign_in: std::cell::Cell<bool>,
+    /// The hello said that the system went back.
+    pub(super) says_its_back: std::cell::Cell<bool>,
     /// What the greeting offered, until the first thing said after it.
     pub(super) in_the_hello: std::cell::Cell<Option<super::untouched::Offer>>,
     /// What was just said in their own words, and what I took it for. Kept
@@ -558,6 +567,8 @@ impl Assistant {
             last_timer: None,
             keeps_house: false,
             said_its_new: std::cell::Cell::new(false),
+            needs_a_new_sign_in: std::cell::Cell::new(false),
+            says_its_back: std::cell::Cell::new(false),
             in_the_hello: std::cell::Cell::new(None),
             took_it_for: None,
             offered: None,
@@ -708,6 +719,9 @@ impl Assistant {
                 .note("The desktop switched all add-ons off, the TalkOS one too");
             return t!("engine.the_desktop_crashed_and_switched_all", hey = hey);
         }
+        if let Some(news) = self.went_back() {
+            return format!("{hey}{news}");
+        }
         if let Some(news) = self.trouble_to_tell() {
             return format!("{hey}{news}");
         }
@@ -737,6 +751,9 @@ impl Assistant {
             return format!("{hey}{news}");
         }
         if let Some(news) = self.something_starts_now() {
+            return format!("{hey}{news}");
+        }
+        if let Some(news) = self.snapshots_that_failed() {
             return format!("{hey}{news}");
         }
         if let Some(news) = self.updates_that_wait() {
@@ -890,7 +907,9 @@ impl Assistant {
             .journal
             .last()
             .is_some_and(|record| record.failed());
-        let first = if self.said_its_new.get() {
+        let first = if self.says_its_back.get() {
+            t!("snapshots.undo_going_back")
+        } else if self.said_its_new.get() {
             t!("news.whats_new")
         } else if failed {
             t!("engine.what_went_wrong")
@@ -1309,6 +1328,7 @@ impl Assistant {
             }
         }
         self.said_its_new.set(false);
+        self.says_its_back.set(false);
         if let Some(offer) = self.in_the_hello.take() {
             match offer.answered(text) {
                 Some(whole) if offer.is_left_alone(whole) => {
@@ -1445,6 +1465,12 @@ impl Assistant {
                         return self.answer(session, &format!("{start}{said}"), progress);
                     }
                 }
+                _ if matches!(pending, Pending::Size)
+                    && resolution::keeps_the_size(text).is_some() =>
+                {
+                    let keep = resolution::keeps_the_size(text).unwrap_or_default();
+                    return self.keep_the_size(keep);
+                }
                 _ if matches!(pending, Pending::SeeTerminal) => {
                     let picked = pick(text, &session.choices);
                     let text = picked.as_deref().unwrap_or(text);
@@ -1486,11 +1512,17 @@ impl Assistant {
                         _ => session.pending = None,
                     }
                 }
+                // "Delete it?" "Keep it."
+                None if resolution::only_keep(text) => {
+                    return self.settle(session, pending, Confirmation::No, progress);
+                }
                 // Anything else is a new request, and the old one is dropped.
                 None => self.log("INFO", "pending request dropped"),
             }
         } else {
             match confirmation(text) {
+                // Nothing was asked, so there is nothing to guess.
+                None if resolution::only_keep(text) => return Reply::say(voice::yes_to_what()),
                 Some(Confirmation::No) => {
                     let about = self.about_what_was_done(session, text, progress);
                     return about.unwrap_or_else(|| Reply::say(t!("engine.okay")));
@@ -1643,6 +1675,15 @@ impl Assistant {
         }
         if let Some(wish) = stays::understand(text) {
             return self.settings_that_moved(wish);
+        }
+        if let Some(wish) = resolution::understand(text) {
+            return self.resolution(session, &wish);
+        }
+        if let Some(wish) = installers::understand(text) {
+            return self.installers(session, &wish, text, progress);
+        }
+        if let Some(wish) = snapshots::understand(text) {
+            return self.snapshots(session, wish, progress);
         }
         if let Some(wish) = housekeeping::understand(text) {
             return self.housekeeping(session, wish, progress);
@@ -2059,7 +2100,7 @@ impl Assistant {
                 None => self.open(session, &said, progress),
             },
             Intent::Windows(order) => self.order_windows(session, order),
-            Intent::Scale(zoom) => self.scale(zoom),
+            Intent::Scale(zoom) => self.scale(session, zoom),
             Intent::PutBack(what) => self.put_back(session, &what),
             Intent::WhatYouChanged => self.what_i_changed(),
             Intent::Power(action) => self.power(session, action),
@@ -2217,6 +2258,7 @@ impl Assistant {
                 }
                 reply
             }
+            Pending::Size => self.keep_the_size(true),
             Pending::Remove(_, trashes) => self.run_plan(session, &trashes, progress),
             Pending::LookThere(places, play) => {
                 self.look_there_and_play(session, &places, *play, progress)
@@ -2508,6 +2550,7 @@ impl Assistant {
         }
         // A command changed to fit this computer is no longer what was typed.
         plan.typed &= plan.commands == typed;
+        self.with_a_snapshot_first(&mut plan);
         if self.reaches_the_copies(session, &plan) {
             return Reply::sorry(t!("safe.never_the_copies")).details(plan.commands.join("\n"));
         }
@@ -2706,7 +2749,17 @@ impl Assistant {
 
     fn report(&mut self, session: &mut Session, plan: &Plan, result: &PlanResult) -> Reply {
         let output = last_lines(&result.output(), SHOWN_LINES);
+        if self.cut_off.is_none() {
+            let failed = result.failure();
+            let failed = failed.map(|(command, o)| (command.as_str(), o.stderr.as_str()));
+            if let Some(reply) = self.after_a_snapshot(plan, failed) {
+                return reply;
+            }
+        }
         if result.success() {
+            if let Some(reply) = self.after_an_installer(plan) {
+                return reply.details(output);
+            }
             if let Some(undo) = &plan.undo {
                 let text = undo.done.clone();
                 let about = mid_sentence(undo.done.trim_end_matches('.'));
@@ -6765,7 +6818,7 @@ fn answered(pending: Pending, said: &str) -> Making {
 }
 
 /// "Moved a.txt" is "moved a.txt" after a colon. Names keep their capitals.
-fn mid_sentence(text: &str) -> String {
+pub(super) fn mid_sentence(text: &str) -> String {
     let mut letters = text.chars();
     letters
         .next()
@@ -7537,6 +7590,9 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || icon_sizes::understand(text).is_some()
         || dns::understand(text).is_some()
         || changed::understand(text).is_some()
+        || snapshots::understand(text).is_some()
+        || installers::understand(text).is_some()
+        || resolution::understand(text).is_some()
         || housekeeping::understand(text).is_some()
         || finish::understand(text).is_some()
         || firmware::understand(text)
