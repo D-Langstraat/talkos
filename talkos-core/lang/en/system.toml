@@ -1251,12 +1251,23 @@ checks = [
 
 [what_leaves_this_computer]
 asks = ["what leaves this computer"]
-says = "{leaves} There is no account, no tracking and no telemetry. I go online by myself only for what you ask: the weather, which sends the name of the place, the titles of a show, which sends its name, and getting a model. A web search opens in your own browser."
+says = "{leaves} There is no account, no tracking and no telemetry. I go online by myself only for what you ask: the weather, which sends the name of the place, the titles of a show, which sends its name, getting a model, and looking something up, which sends the words I show you. A web search opens in your own browser."
 words = "send sends sent leave leaves internet online upload share private privacy spy spying track tracking telemetry company companies sell server servers secure secret offline anthropic google microsoft openai advertising ads hacker hackers"
 checks = [
     ["talkos-core/src/core/assistant/gate.rs", "Permit"],
     ["talkos-service/tests/privacy.rs", "MAY_CONNECT"],
     ["talkos-core/src/core/skills/builtin/system_weather.rs", "api.open-meteo.com"],
+    ["talkos-core/src/core/assistant/looked_up.rs", "words_for"],
+]
+
+[can_you_look_things_up_on_the_web]
+asks = ["can you look things up on the web", "where do your web answers come from"]
+says = "Yes, when nobody here knows. This computer comes first, then what I know, then the model here. Only then I offer Wikipedia, and I show the words that would go there. Nothing about you is among them. I answer from the page, name it, and keep what I read on this computer, apart from what you told me. A page can't make me do anything: it's only something to read. \"Always look things up\" and \"never look things up\" change when I do it."
+words = "web internet online look search wikipedia encyclopedia know find answer source page"
+checks = [
+    ["talkos-core/src/core/encyclopedia.rs", "wikipedia.org"],
+    ["talkos-core/src/core/settings.rs", "pub look_up"],
+    ["talkos-core/src/core/stores.rs", "looked_up.json"],
 ]
 
 [what_can_you_do_without_a_model]

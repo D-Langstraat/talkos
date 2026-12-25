@@ -65,10 +65,32 @@ pub struct Settings {
     pub terminal: TerminalSettings,
     pub screen: ScreenSettings,
     pub weather: WeatherSettings,
+    pub web: WebSettings,
     pub window: WindowSettings,
     pub chats: ChatSettings,
     pub self_repair: SelfSettings,
     pub paco: PacoSettings,
+}
+
+/// Looking things up on the web.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WebSettings {
+    /// "ask", "always" or "never": what he does when nobody here knows.
+    pub look_up: LookUp,
+    /// Another encyclopedia that runs the same software, or the same one in
+    /// another language. Empty for the usual one.
+    pub site: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LookUp {
+    /// Shows the words first, and waits for a yes.
+    #[default]
+    Ask,
+    Always,
+    Never,
 }
 
 /// How Paco is with someone.
@@ -521,6 +543,12 @@ pub const CARE: &[Care] = &[
         say: "stop watching my terminal",
     },
     Care {
+        key: "web.look_up",
+        about: "looking things up on the web without asking",
+        private: "\"ask\"",
+        say: "ask me before you look things up",
+    },
+    Care {
         key: "weather.town",
         about: "asking a weather service about your town",
         private: "\"\"",
@@ -635,6 +663,8 @@ mod tests {
     fn every_setting_is_known_to_be_about_data_or_not() {
         const NOT_ABOUT_DATA: &[&str] = &[
             "ai.max_answer_tokens",
+            // Which encyclopedia, not when.
+            "web.site",
             // Where a model is and which one. These alone send nothing.
             "cloud.base_url",
             "cloud.model",

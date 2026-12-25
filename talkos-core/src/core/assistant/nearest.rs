@@ -16,9 +16,13 @@ use serde_json::json;
 use super::about;
 use super::brain::{json_in, Question, Task};
 use super::did_that;
-use super::engine::{asks_how_it_is, is_writing, Assistant, OnProgress, Session};
+use super::engine::{
+    asks_how_it_is, asks_what_was, is_about_the_computer, is_writing, Assistant, OnProgress,
+    Session,
+};
 use super::my_data::{self, Wants, What};
 use super::reply::Reply;
+use super::sure;
 use super::work::Job;
 use super::Progress;
 use crate::core::ai_router::LlmChatMessage;
@@ -602,6 +606,26 @@ impl Assistant {
             Near::Maybe(request) if only_looks(&request) => Near::Sure(request),
             near => near,
         };
+        // "When did they release Lantern Weather" has a word of it, and is
+        // about something that happened somewhere else.
+        if asks_what_was(text) && matches!(near, Near::Sure(_) | Near::Maybe(_) | Near::Look(_)) {
+            return None;
+        }
+        // "The largest ocean" is no folder, however close the words are.
+        if matches!(near, Near::Sure(_) | Near::Maybe(_) | Near::Look(_))
+            && sure::wants_a_fact(text)
+            && !is_about_the_computer(text)
+            && self.brain.keeps_it_here()
+        {
+            progress(Progress::Doing(t!("cloud_voice.thinking").into()));
+            if let Some(reply) = self.known_of_the_world(text) {
+                return Some(reply);
+            }
+            if matches!(near, Near::Look(_)) && self.is_about_the_world(text) {
+                let reply = Reply::say(t!("sure.i_dont_know"));
+                return Some(self.offer_to_look(text, reply, progress));
+            }
+        }
         match near {
             Near::Data(what, wants) => {
                 self.data_subject = Some(what);

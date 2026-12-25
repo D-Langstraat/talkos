@@ -84,6 +84,7 @@ Tap **Super**, or type `talkos` in any terminal:
 | `make everything dark` | The system and the apps. [All settings](docs/SETTINGS.md). |
 | `change the background to all black` | Done, and `undo` brings your picture back. |
 | `will it snow this week?` | The weather, day by day. |
+| `who wrote Don Quixote?` | An answer from the AI on your computer when it knows for certain. When it doesn't, it says so and offers to look on Wikipedia, with the search words in sight. |
 | `copy that` | The last answer, ready to paste. Selecting with the mouse works too. |
 | `add bread to my shopping list` | A plain text file in Documents. Timers, time in other cities and units work too. |
 | `tidy up my downloads` | Sorted into folders by kind, and `undo` puts it all back. |

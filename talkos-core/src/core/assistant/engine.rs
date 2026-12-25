@@ -57,6 +57,7 @@ use super::layouts;
 use super::learned::{Care, KeptAs, Learned, Lesson};
 use super::logs;
 use super::look;
+use super::looked_up;
 use super::make::{self, Making, NewPaper, Tree};
 use super::meant::{self, Before};
 use super::menu;
@@ -100,6 +101,7 @@ use super::speaks;
 use super::speech::{self, Speaker};
 use super::stays;
 use super::subject::Subject;
+use super::sure;
 use super::teach;
 use super::temper;
 use super::timer;
@@ -209,6 +211,10 @@ pub struct Parts {
     pub models_from: Places,
     /// Where lists of episodes come from.
     pub episodes_from: String,
+    /// The encyclopedia that things are looked up in.
+    pub reads_from: String,
+    /// What was found there.
+    pub looked_up: super::looked_up::LookedUp,
     pub gate: Gate,
     /// Makes the way to the cloud model from the settings and the key.
     pub cloud_from: Box<CloudFrom>,
@@ -479,6 +485,10 @@ pub struct Assistant {
     pub(super) last_timer: Option<i64>,
     /// The plan or the timer that this turn made, in case it was a slip.
     pub(super) made: Option<super::meant::Made>,
+    /// A question that nobody here can answer, and what could be searched for.
+    pub(super) to_look_up: Option<(String, String)>,
+    /// The same, when it was offered just before this.
+    pub(super) may_look_up: Option<(String, String)>,
     /// The updates run, or did a moment ago.
     pub(super) keeps_house: bool,
     /// The hello said that there is a new version.
@@ -590,6 +600,8 @@ impl Assistant {
             about_timers: None,
             last_timer: None,
             made: None,
+            to_look_up: None,
+            may_look_up: None,
             keeps_house: false,
             said_its_new: std::cell::Cell::new(false),
             needs_a_new_sign_in: std::cell::Cell::new(false),
@@ -1037,6 +1049,7 @@ impl Assistant {
         };
         let changes = self.open_changes();
         self.made = None;
+        self.may_look_up = self.to_look_up.take();
         let came_up = self.at_hand.came_up;
         self.stood_for = None;
         self.hunch = None;
@@ -1615,6 +1628,11 @@ impl Assistant {
                     let about = self.about_what_was_done(session, text, progress);
                     return about.unwrap_or_else(|| Reply::say(t!("engine.okay")));
                 }
+                Some(_) if self.may_look_up.is_some() => {
+                    if let Some(reply) = self.about_looking_up(session, "look it up", progress) {
+                        return reply;
+                    }
+                }
                 // One button is an offer, and this takes it.
                 Some(_) if session.choices.len() == 1 => {
                     let only = session.choices.remove(0).say;
@@ -1668,6 +1686,9 @@ impl Assistant {
             }
         }
         if let Some(reply) = self.about_their_ways(text) {
+            return reply;
+        }
+        if let Some(reply) = self.about_looking_up(session, text, progress) {
             return reply;
         }
         if let Some(what) = meant::correction(text) {
@@ -2093,6 +2114,9 @@ impl Assistant {
             if let Some(reply) = self.known_from_media(text) {
                 return reply;
             }
+            if let Some(reply) = self.read_before(text) {
+                return reply;
+            }
         }
         if let Some(answer) = self.canon_answer(text) {
             self.data_subject = my_data::is_about(text);
@@ -2162,7 +2186,9 @@ impl Assistant {
             && !talks_or_asks(text)
             && !only_tells(text)
             && !is_writing(text);
-        if short || might_be_an_order(text) || likely.as_deref().is_some_and(might_be_an_order) {
+        let may_do =
+            short || might_be_an_order(text) || likely.as_deref().is_some_and(might_be_an_order);
+        if may_do {
             if let Some(reply) = self.as_understood_by_model(session, text, progress) {
                 return reply;
             }
@@ -6486,6 +6512,9 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Option<Reply> {
+        if asks_what_was(text) {
+            return None;
+        }
         progress(Progress::Doing(
             t!("engine.working_out_what_you_mean").into(),
         ));
@@ -6818,7 +6847,7 @@ impl Assistant {
     ) -> Reply {
         progress(Progress::Doing("Thinking".into()));
         if let Some(reply) = self.does_not_know(text) {
-            return reply;
+            return self.offer_to_look(text, reply, progress);
         }
         // What never changes comes first, because the model reads that once.
         // What is only for this question goes in front of the question.
@@ -6890,12 +6919,19 @@ impl Assistant {
             here: !recalled.is_empty() || self.learned.knows_about(text),
             ..Question::default()
         };
+        let checks = about.is_none()
+            && question.out.is_none()
+            && !question.here
+            && !is_about_the_computer(text)
+            && sure::wants_a_fact(text);
         // Nobody should see the word that only says to go and look, and no
         // report of something that didn't happen, not even for a second.
         let mut held = String::new();
         let mut shown = false;
         let mut reply =
             self.finish_answer(session, question, false, false, &mut |step| match step {
+                // What may turn out to be made up isn't shown yet.
+                Progress::Text(_) if checks => {}
                 Progress::Text(piece) if !shown => {
                     held.push_str(&piece);
                     let begun = claims::sentences(&held);
@@ -6952,6 +6988,15 @@ impl Assistant {
             // And what the computer says about itself needs no model.
             if asks_how_it_is(text) && is_about_the_computer(text) {
                 return self.work_on(session, Job::question(text), progress);
+            }
+        }
+        // Nothing on this computer says who painted what, so a wish to look
+        // here is only a model that lost its way.
+        if reply.ok && checks && wants_to_look(&reply.text) {
+            if let Some(short) = self.general_knowledge(text) {
+                reply.text = short;
+            } else if !sure::asks_where(text) {
+                reply.text = t!("sure.i_dont_know").to_string();
             }
         }
         if reply.ok && about.is_none() && wants_to_look(&reply.text) {
@@ -7018,6 +7063,29 @@ impl Assistant {
             return self.work_on(session, job, progress);
         }
         if reply.ok && about.is_none() {
+            let nothing_of_theirs = recalled.is_empty() && !is_about_the_computer(text);
+            // An offer to look is mine to make, not the model's.
+            let own = claims::without(&reply.text, looked_up::is_an_offer);
+            if !own.is_empty() {
+                reply.text = own;
+            }
+            if checks {
+                // After a few things it didn't know, a model says so of all.
+                let known = looked_up::admits_it(&reply.text)
+                    .then(|| self.known_of_the_world(text))
+                    .flatten();
+                reply = match known {
+                    Some(known) => Reply {
+                        text: known.text,
+                        ..reply
+                    },
+                    None if looked_up::admits_it(&reply.text) => reply,
+                    None => self.if_it_is_sure(text, reply),
+                };
+            }
+            if nothing_of_theirs && looked_up::admits_it(&reply.text) {
+                return self.offer_to_look(text, reply, progress);
+            }
             return self.only_what_is_so(session, text, reply, progress);
         }
         reply
@@ -7351,6 +7419,44 @@ fn asks_about_their_life(text: &str) -> bool {
         && !is_about_the_computer(text)
 }
 
+/// "When did they release it", "who was the first": what happened somewhere is
+/// nothing to do, whatever else is in the sentence.
+pub(super) fn asks_what_was(text: &str) -> bool {
+    const HERE: &[&str] = &[
+        "backup",
+        "snapshot",
+        "restart",
+        "restarted",
+        "reminder",
+        "reminders",
+        "timer",
+        "talkos",
+        "paco",
+        "error",
+        "errors",
+        "slow",
+        "updates",
+        "crashed",
+    ];
+    if is_about_the_computer(text) {
+        return false;
+    }
+    let low = text.trim().to_lowercase();
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let [first, second, ..] = words.as_slice() else {
+        return false;
+    };
+    ["who", "when", "where", "why", "how", "which"].contains(first)
+        && ["did", "was", "were"].contains(second)
+        && !words.iter().any(|w| {
+            ["i", "you", "we", "my", "our", "your", "it", "this", "that"].contains(w)
+                || HERE.contains(w)
+        })
+}
+
 /// It asks something, with or without the mark for it.
 fn ends_open(text: &str) -> bool {
     let low = text.trim().to_lowercase();
@@ -7363,7 +7469,7 @@ fn ends_open(text: &str) -> bool {
         .contains(&first)
 }
 
-fn is_about_the_computer(text: &str) -> bool {
+pub(super) fn is_about_the_computer(text: &str) -> bool {
     let low = text.to_lowercase();
     THINGS_HERE.iter().any(|thing| {
         low.split(|c: char| !c.is_alphanumeric())
@@ -8027,6 +8133,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || icon_sizes::understand(text).is_some()
         || dns::understand(text).is_some()
         || was_busy::understand(text).is_some()
+        || looked_up::understand(text).is_some()
         || changed::understand(text).is_some()
         || backup::understand(text).is_some()
         || snapshots::understand(text).is_some()

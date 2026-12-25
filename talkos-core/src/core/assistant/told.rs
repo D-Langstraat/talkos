@@ -427,6 +427,10 @@ fn as_a_name(text: &str) -> String {
     if text.chars().any(char::is_uppercase) {
         return text.to_string();
     }
+    // "The prime minister of ..." is no name, but what someone is.
+    if text.starts_with("the ") && text.contains(" of ") {
+        return text.to_string();
+    }
     const SMALL: &[&str] = &[
         "of", "the", "and", "in", "on", "at", "for", "a", "an", "de", "la",
     ];

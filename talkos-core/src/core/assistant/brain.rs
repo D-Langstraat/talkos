@@ -347,14 +347,24 @@ impl Brain {
     /// One line from the model here, freely, to see whether it says the same
     /// twice.
     pub fn try_out(&self, ask: &str) -> Option<String> {
+        self.one_line(ask, 26, 1.0)
+    }
+
+    /// A short answer from the model here to a question that needs nothing
+    /// else: no rules, no chat and nothing about this computer.
+    pub fn in_short(&self, ask: &str) -> Option<String> {
+        self.one_line(ask, 80, 0.0)
+    }
+
+    fn one_line(&self, ask: &str, max_tokens: u32, temperature: f32) -> Option<String> {
         let request = LlmRequest {
             model: Some(self.model_for(Task::Chat).to_string()),
             messages: Some(vec![LlmChatMessage {
                 role: "user".into(),
                 content: ask.into(),
             }]),
-            max_tokens: Some(26),
-            temperature: Some(1.0),
+            max_tokens: Some(max_tokens),
+            temperature: Some(temperature),
             context_tokens: Some(self.context_tokens),
             ..LlmRequest::default()
         };

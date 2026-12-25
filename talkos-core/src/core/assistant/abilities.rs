@@ -43,6 +43,7 @@ const GROUPS: &[&str] = &[
 
 const ABILITIES: &[Ability] = &[
     can(EVERYDAY, "weather rain temperature forecast umbrella outside cold warm", "what's the weather in denver"),
+    can(EVERYDAY, "look up web internet online wikipedia encyclopedia who what know", "look up the highest mountain of africa"),
     can(EVERYDAY, "calculate sum math plus percent convert miles kilometers calculator", "what is 18% of 240"),
     can(EVERYDAY, "time date day clock today", "what time is it in tokyo"),
     can(EVERYDAY, "days until long christmas", "how many days until christmas"),

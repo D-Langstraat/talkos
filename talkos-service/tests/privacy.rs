@@ -24,6 +24,10 @@ const MAY_CONNECT: &[(&str, &str)] = &[
         "the episodes of a show, after a yes",
     ),
     (
+        "talkos-core/src/core/encyclopedia.rs",
+        "a page of an encyclopedia, after a yes or a standing one",
+    ),
+    (
         "talkos-core/src/core/skills/builtin/system_weather.rs",
         "the weather, when asked for it",
     ),

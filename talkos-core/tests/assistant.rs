@@ -6,6 +6,7 @@
 
 mod people;
 mod playing;
+mod web;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -585,6 +586,10 @@ fn start(
         ),
         always: Always::at(home.join("always.json")),
         episodes_from: "http://127.0.0.1:9".into(),
+        reads_from: "http://127.0.0.1:9".into(),
+        looked_up: talkos_core::core::assistant::looked_up::LookedUp::at(
+            home.join("../data/looked_up.json"),
+        ),
         // Nothing listens there, as without a network, unless a test says.
         models_from: Places {
             site: shop(home),
@@ -5666,7 +5671,7 @@ fn a_name_nobody_can_place_gets_no_story() {
         reply.text.starts_with("I don't know Orrin Fask"),
         "{reply:?}"
     );
-    assert_eq!(reply.choices[0].say, "search the web for Orrin Fask");
+    assert_eq!(reply.choices[0].say, "look up \"orrin fask\"");
     drop(s);
     let mut s = setup(&[
         "Marie Curie, Polish-French physicist, born 1867 in Warsaw.",

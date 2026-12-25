@@ -179,6 +179,9 @@ pub mod capture;
 /// Where TalkOS keeps its files.
 pub mod paths;
 
+/// Pages of an encyclopedia on the internet.
+pub mod encyclopedia;
+
 /// What the files that run this computer looked like.
 pub mod busy;
 /// User settings.
