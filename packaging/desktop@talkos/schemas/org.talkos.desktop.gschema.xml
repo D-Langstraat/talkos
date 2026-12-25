@@ -69,6 +69,15 @@
       <default>96</default>
       <summary>How big the icons in the list of apps are. 96 leaves it to the desktop</summary>
     </key>
+    <key name="size-chosen" type="d">
+      <range min="0" max="8"/>
+      <default>0</default>
+      <summary>How big someone wants everything, 1 being usual for the screen. 0 when they never chose</summary>
+    </key>
+    <key name="size-lines" type="i">
+      <default>0</default>
+      <summary>How many lines the screen had when they chose that</summary>
+    </key>
     <key name="icons-hidden" type="b">
       <default>false</default>
       <summary>TalkOS switched Ubuntu's desktop icons off, on request</summary>

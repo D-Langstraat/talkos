@@ -20,6 +20,8 @@ import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extension
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {ScreenSize} from './size.js';
+
 const SIGTERM = 15;
 const PROGRAM = '/usr/bin/talkos-overlay';
 
@@ -69,11 +71,24 @@ const INTERFACE = `
       <arg type="s" name="there" direction="out"/>
       <arg type="b" name="seen" direction="out"/>
     </method>
-    <method name="Scale">
+    <method name="Size">
       <arg type="s" name="key" direction="in"/>
       <arg type="s" name="wish" direction="in"/>
+      <arg type="s" name="asks" direction="in"/>
+      <arg type="s" name="keep" direction="in"/>
+      <arg type="s" name="back" direction="in"/>
       <arg type="u" name="now" direction="out"/>
       <arg type="u" name="was" direction="out"/>
+      <arg type="s" name="resolution" direction="out"/>
+      <arg type="s" name="other" direction="out"/>
+    </method>
+    <method name="KeepSize">
+      <arg type="s" name="key" direction="in"/>
+      <arg type="b" name="keep" direction="in"/>
+      <arg type="u" name="now" direction="out"/>
+      <arg type="u" name="was" direction="out"/>
+      <arg type="s" name="resolution" direction="out"/>
+      <arg type="s" name="before" direction="out"/>
     </method>
   </interface>
 </node>`;
@@ -140,9 +155,12 @@ export default class TalkosDesktop extends Extension {
         this._dockMenu();
         this._appIcons();
         this._takeDrops();
+        this._size = new ScreenSize(this._settings);
     }
 
     disable() {
+        this._size.destroy();
+        this._size = null;
         this._appIcons(USUAL_ICONS);
         this._dragEnds();
         global.display.get_selection().disconnectObject(this);
@@ -1251,16 +1269,27 @@ export default class TalkosDesktop extends Extension {
     }
 
     // "bigger", "smaller" or a percentage. The numbers that come back are how
-    // big everything is now and how big it was.
-    ScaleAsync([key, wish], invocation) {
+    // big everything is now and how big it was. A new size is only tried, and
+    // goes back by itself unless someone keeps it.
+    SizeAsync([key, wish, asks, keep, back], invocation) {
+        this._aboutSize(key, invocation, size => size.change(wish, {asks, keep, back}));
+    }
+
+    // The answer to that, from the window. It counts too when the size has
+    // gone back meanwhile.
+    KeepSizeAsync([key, keep], invocation) {
+        this._aboutSize(key, invocation, size => size.answer(keep));
+    }
+
+    _aboutSize(key, invocation, what) {
         try {
             this._check(key);
         } catch (e) {
             invocation.return_dbus_error('org.talkos.Error', e.message);
             return;
         }
-        changeScale(wish).then(
-            ([now, was]) => invocation.return_value(new GLib.Variant('(uu)', [now, was])),
+        what(this._size).then(
+            said => invocation.return_value(new GLib.Variant('(uuss)', said)),
             e => {
                 logError(e, 'the screen size did not change');
                 invocation.return_dbus_error('org.talkos.Error', e.message);
@@ -1326,71 +1355,6 @@ function isOurs(window) {
 function isMenu(window) {
     return window.get_wm_class() === 'talkos-overlay' &&
         (window.get_title() ?? '').startsWith('TalkOS menu');
-}
-
-function displayConfig(method, params) {
-    return new Promise((resolve, reject) => {
-        Gio.DBus.session.call('org.gnome.Mutter.DisplayConfig',
-            '/org/gnome/Mutter/DisplayConfig', 'org.gnome.Mutter.DisplayConfig',
-            method, params, null, Gio.DBusCallFlags.NONE, -1, null,
-            (bus, result) => {
-                try {
-                    resolve(bus.call_finish(result).recursiveUnpack());
-                } catch (e) {
-                    reject(e);
-                }
-            });
-    });
-}
-
-// The main screen, one step at a time, only through sizes it supports. GNOME
-// asks whether to keep the change, and undoes it when nobody answers.
-async function changeScale(wish) {
-    const [serial, monitors, logical] = await displayConfig('GetCurrentState', null);
-    const modeOf = connector => {
-        const [, modes] = monitors.find(([[name]]) => name === connector);
-        return modes.find(mode => mode[6]['is-current']);
-    };
-    const main = logical.find(monitor => monitor[4]) ?? logical[0];
-    const was = main[2];
-    const mode = modeOf(main[5][0][0]);
-    const sizes = [...mode[5]].sort((a, b) => a - b);
-    const near = (a, b) => Math.abs(a - b) < 0.02;
-    let now;
-    // "It's all too tiny": in one go to how big things usually are, which is a
-    // screen of about 1100 lines. When it is that already, one step more.
-    const suits = mode[2] / 1100;
-    const usual = sizes.reduce((a, b) => Math.abs(b - suits) < Math.abs(a - suits) ? b : a);
-    if (wish === 'look')
-        return [Math.round(usual * 100), Math.round(was * 100)];
-    if (wish === 'suits' && usual > was + 0.02)
-        now = usual;
-    else if (wish === 'bigger' || wish === 'suits')
-        now = sizes.find(size => size > was + 0.15);
-    else if (wish === 'smaller')
-        now = sizes.findLast(size => size < was - 0.15);
-    else
-        now = sizes.find(size => near(size, Number(wish) / 100));
-    const percent = size => Math.round(size * 100);
-    if (!now || near(now, was))
-        return [percent(was), percent(was)];
-    if (logical.length > 1 && logical.some(monitor => monitor[1] !== logical[0][1]))
-        throw new Error('These screens are not side by side.');
-    // A bigger screen takes less room, so the ones beside it move along.
-    let left = 0;
-    const next = [...logical].sort((a, b) => a[0] - b[0]).map(monitor => {
-        const [, y, scale, transform, primary, parts] = monitor;
-        const size = monitor === main ? now : scale;
-        const [, across, down] = modeOf(parts[0][0]);
-        const x = left;
-        left += Math.round((transform % 2 ? down : across) / size);
-        return [x, y, size, transform, primary,
-            parts.map(([connector]) => [connector, modeOf(connector)[0], {}])];
-    });
-    const KEEP_AFTER_ASKING = 2;
-    await displayConfig('ApplyMonitorsConfig', new GLib.Variant(
-        '(uua(iiduba(ssa{sv}))a{sv})', [serial, KEEP_AFTER_ASKING, next, {}]));
-    return [percent(now), percent(was)];
 }
 
 // GNOME 49 changed how these are called.

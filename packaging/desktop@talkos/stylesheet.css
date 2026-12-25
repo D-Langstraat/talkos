@@ -21,3 +21,34 @@
 .talkos-dock-clock .panel-button:checked {
     background-color: rgba(255, 255, 255, 0.12);
 }
+
+.talkos-size-question {
+    background-color: rgba(29, 34, 41, 0.97);
+    border: 1px solid rgba(236, 239, 244, 0.18);
+    border-radius: 14px;
+    padding: 14px 18px;
+    spacing: 14px;
+    color: #eceff4;
+}
+
+.talkos-size-question .button {
+    border-radius: 9px;
+    padding: 7px 16px;
+    background-color: rgba(236, 239, 244, 0.12);
+    color: #eceff4;
+    font-weight: bold;
+}
+
+.talkos-size-question .button:hover,
+.talkos-size-question .button:focus {
+    background-color: rgba(236, 239, 244, 0.22);
+}
+
+.talkos-size-question .keeps {
+    background-color: #2f7d6b;
+}
+
+.talkos-size-question .keeps:hover,
+.talkos-size-question .keeps:focus {
+    background-color: #38957f;
+}
