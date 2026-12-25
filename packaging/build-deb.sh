@@ -36,7 +36,7 @@ for size in 16 24 32 48 64 128 256; do
     install -D -m 644 "packaging/icons/talkos-$size.png" "$icons/${size}x$size/apps/talkos.png"
 done
 extension="usr/share/gnome-shell/extensions/desktop@talkos"
-for file in extension.js metadata.json stylesheet.css; do
+for file in extension.js size.js metadata.json stylesheet.css; do
     install -D -m 644 "packaging/desktop@talkos/$file" "$stage/$extension/$file"
 done
 install -D -m 644 packaging/desktop@talkos/schemas/org.talkos.desktop.gschema.xml \
@@ -47,6 +47,14 @@ install -D -m 644 packaging/20_talkos.gschema.override \
 # Does nothing until someone says yes to it.
 install -D -m 644 packaging/talkos-housekeeping.service \
     "$stage/usr/lib/systemd/system/talkos-housekeeping.service"
+# Snapshots of the system. The service only runs when a start was asked to go
+# back, and that link is there to call it.
+install -D -m 755 packaging/snapshot.sh "$stage/usr/lib/talkos/snapshot"
+install -D -m 644 packaging/talkos-go-back.service \
+    "$stage/usr/lib/systemd/system/talkos-go-back.service"
+install -d "$stage/usr/lib/systemd/system/system-update.target.wants"
+ln -s ../talkos-go-back.service \
+    "$stage/usr/lib/systemd/system/system-update.target.wants/talkos-go-back.service"
 for file in housekeeping.conf housekeeping.rules; do
     install -D -m 644 "packaging/$file" "$stage/usr/share/talkos/$file"
 done
@@ -68,7 +76,7 @@ Maintainer: The TalkOS authors <noreply@github.com>
 Installed-Size: $(du -sk "$stage/usr" | cut -f1)
 Depends: libc6 (>= 2.39), bash, git, rsync, dbus-user-session, libglib2.0-bin, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libxcursor1, libxi6, libxrandr2, fonts-dejavu-core | fonts-ubuntu, zstd
 Recommends: at-spi2-core, espeak-ng, gir1.2-atspi-2.0, gjs, playerctl, network-manager, command-not-found, wireplumber, unattended-upgrades
-Suggests: cargo
+Suggests: cargo, timeshift
 Section: utils
 Priority: optional
 Homepage: https://github.com/D-Langstraat/talkos

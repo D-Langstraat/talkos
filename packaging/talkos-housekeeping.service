@@ -8,6 +8,8 @@ ConditionPathExists=/usr/bin/unattended-upgrade
 Type=oneshot
 Environment=APT_CONFIG=/usr/share/talkos/housekeeping.conf
 ExecStartPre=-/usr/bin/apt-get update -q
+# Only when snapshots are switched on. Without the one it needs, no updates.
+ExecStartPre=/usr/lib/talkos/snapshot before-updates
 ExecStart=/usr/bin/unattended-upgrade
 Nice=19
 CPUWeight=1
