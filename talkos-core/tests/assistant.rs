@@ -114,6 +114,7 @@ impl CarefulRunner {
             c if c.ends_with("# the snapshots") || c.contains("# the snapshots\n") => {
                 read(".snapshots")
             }
+            "/usr/lib/talkos/backup look" => read(".backup"),
             // What a made-up installer says about itself is all that is in it.
             c if c.starts_with("dpkg-deb -W") => {
                 let (_, path) = c.split_once("\\n' ")?;
@@ -6956,6 +6957,124 @@ fn the_system_can_go_back_to_a_snapshot() {
     assert!(reply.text.contains("can't come back"), "{reply:?}");
     s.say("yes");
     assert!(ran(&s, "snapshot forget all"));
+}
+
+#[test]
+fn the_files_go_to_another_drive_and_come_back() {
+    let mut s = setup(&[]);
+    let ran = |s: &Setup, what: &str| s.pretended().iter().any(|c| c.contains(what));
+    // Nobody is sent to a drive that isn't there.
+    let reply = s.say("back up everything");
+    assert!(reply.text.contains("Plug one in"), "{reply:?}");
+    let reply = s.say("when was my last backup?");
+    assert!(reply.text.contains("no backup"), "{reply:?}");
+
+    let blue = s.home.join("drives/Blue");
+    let files = blue.join("TalkOS backup/pc, sam/Files");
+    let own = "own=TalkOS backup/pc, sam\n";
+    let drive = |has: &str| format!("{own}drive={has}\t50000000\t{}\n", blue.display());
+    std::fs::create_dir_all(files.join("Documents/Letters")).unwrap();
+    s.write(".backup", &drive("new"));
+    // What goes there and what doesn't is said before the first one.
+    let reply = s.say("back up all my files");
+    assert!(reply.asks, "{reply:?}");
+    for part in ["copied to Blue", "our chats", "aren't locked"] {
+        assert!(reply.text.contains(part), "{part}: {reply:?}");
+    }
+    assert!(!ran(&s, "backup make"));
+    let done = format!(
+        "done={}\nskipped=2\nat={}\n",
+        chrono::Local::now().to_rfc3339(),
+        blue.display()
+    );
+    s.write(".backup", &[drive("has"), done].concat());
+    let reply = s.say("yes");
+    assert!(ran(&s, "backup make"), "{:?}", s.pretended());
+    assert!(reply.text.contains("are on Blue now"), "{reply:?}");
+    assert!(reply.text.contains("2 files couldn't"), "{reply:?}");
+
+    // Once a day is one press away, and stops as easily.
+    let daily = reply.choices[0].say.clone();
+    assert!(s.say(&daily).text.contains("once a day"));
+    s.assistant.back_up_when_its_time();
+    assert!(ran(&s, "systemd-run"), "{:?}", s.pretended());
+    let reply = s.say("do I have a backup?");
+    assert!(
+        reply.text.contains("The last backup was today"),
+        "{reply:?}"
+    );
+    assert!(s
+        .say("stop backing up by yourself")
+        .text
+        .contains("No more"));
+
+    // One comes back beside what is there, and never over it.
+    std::fs::write(files.join("Documents/song.txt"), "la").unwrap();
+    std::fs::write(files.join("Documents/Letters/aunt.txt"), "dear").unwrap();
+    s.write("Documents/song.txt", "la la la");
+    let reply = s.say("get song.txt back from the backup");
+    assert!(
+        reply.text.contains("song (from the backup).txt"),
+        "{reply:?}"
+    );
+    let kept = std::fs::read_to_string(s.home.join("Documents/song.txt")).unwrap();
+    assert_eq!(kept, "la la la");
+    let beside = s.home.join("Documents/song (from the backup).txt");
+    assert_eq!(std::fs::read_to_string(&beside).unwrap(), "la");
+    let reply = s.say("restore aunt.txt from my backup");
+    assert!(reply.text.contains("back where it was"), "{reply:?}");
+    let aunt = s.home.join("Documents/Letters/aunt.txt");
+    assert_eq!(std::fs::read_to_string(&aunt).unwrap(), "dear");
+    let reply = s.say("get nothing.txt from the backup");
+    assert!(reply.text.contains("don't see nothing.txt"), "{reply:?}");
+    let reply = s.say("restore everything from the backup");
+    assert!(
+        reply.asks && reply.text.contains("stays the way it is"),
+        "{reply:?}"
+    );
+    s.say("no");
+    assert!(!ran(&s, "backup return"));
+
+    // Without the drive it says where the backup is.
+    let gone = format!(
+        "{own}done={}\nat={}\n",
+        chrono::Local::now().to_rfc3339(),
+        blue.display()
+    );
+    s.write(".backup", &gone);
+    let reply = s.say("get aunt.txt from the backup");
+    assert!(
+        reply.text.contains("on Blue, and that isn't plugged in"),
+        "{reply:?}"
+    );
+}
+
+#[test]
+fn a_model_never_reaches_a_backup() {
+    for command in [
+        "rm -rf 'drives/Blue/TalkOS backup'",
+        "rm -rf drives/Blue",
+        "rm -rf drives/Blue/*",
+        "mv 'drives/Blue/TalkOS backup/pc, sam' Documents/",
+        "for f in 'drives/Blue/TalkOS backup'/*; do rm -r \"$f\"; done",
+    ] {
+        let step = serde_json::json!({
+            "about": "This makes room.", "command": command, "finished": false
+        });
+        let step = step.to_string();
+        let mut s = setup(&[r#"{"action":"command","target":"x"}"#, &step, &step]);
+        let kept = s.home.join("drives/Blue/TalkOS backup/pc, sam/Files/a.txt");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(&kept, "a").unwrap();
+        let reply = s.say("get my old pictures into some order");
+        assert!(!reply.asks, "{command}: {reply:?}");
+        assert!(reply.text.contains("never touch"), "{command}: {reply:?}");
+        assert!(kept.is_file(), "{command}");
+        assert!(
+            !s.pretended().iter().any(|c| c.contains("Blue")),
+            "{command}"
+        );
+    }
 }
 
 #[test]

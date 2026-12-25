@@ -12,6 +12,7 @@ use super::commands::{keep_in_words, See};
 use super::engine::{Assistant, OnProgress, Session};
 use super::reply::Reply;
 use crate::core::settings::{AiMode, BringsUp, Housekeeping, Keep, Showing, Typos};
+use crate::core::stores;
 use crate::core::theme::{self, Theme};
 
 /// What the menu shows, read at the moment it opens.
@@ -797,6 +798,20 @@ impl Assistant {
                     ),
                 ],
                 Some(usize::from(snapshots.on)),
+            ));
+        }
+        // Only where there was one. Without another drive nobody is nagged.
+        if set.paco.backs_up || stores::at("backup").exists() {
+            by_itself.push(pick(
+                t!("menu.backup"),
+                &[
+                    (t!("menu.never"), "stop backing up by yourself"),
+                    (
+                        t!("menu.when_the_drive_is_here"),
+                        "back up by yourself when the drive is here",
+                    ),
+                ],
+                Some(usize::from(set.paco.backs_up)),
             ));
         }
         let kept = self.look_up("gsettings list-recursively org.talkos.desktop 2>/dev/null");

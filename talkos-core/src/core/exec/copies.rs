@@ -184,10 +184,7 @@ impl Copies {
     pub fn are_touched_by(&self, targets: &Targets) -> bool {
         // Without a name for what it touches, only the folder it works in
         // is known, and that is asked about anyway.
-        let named = targets.paths.iter().filter(|_| targets.sure);
-        named
-            .chain(&targets.moved)
-            .any(|path| self.is_in_the_way(path))
+        targets.reach(&|path| self.is_in_the_way(path))
     }
 
     /// Let go of what is too old. Also what a private chat left behind when
@@ -757,6 +754,12 @@ fn read_into(script: &Script, here: &mut PathBuf, found: &mut Targets) {
 }
 
 impl Targets {
+    /// Whether anything that it surely changes or takes away is such a place.
+    pub fn reach(&self, is_one: &dyn Fn(&Path) -> bool) -> bool {
+        let named = self.paths.iter().filter(|_| self.sure);
+        named.chain(&self.moved).any(|path| is_one(path))
+    }
+
     fn name(&mut self, word: &Word, here: &Path) {
         self.files = true;
         match filled(word, here) {

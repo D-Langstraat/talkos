@@ -80,6 +80,9 @@ pub struct PacoSettings {
     /// "off", "ask" or "every_day": whether he updates and cleans up while
     /// nobody is there.
     pub housekeeping: Housekeeping,
+    /// Whether the files get backed up once a day while the drive for it is
+    /// there.
+    pub backs_up: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -655,6 +658,7 @@ mod tests {
             "paco.brings_up",
             // Off until someone says yes, with their password.
             "paco.housekeeping",
+            "paco.backs_up",
             "commands.show",
             "screen.access_was_off",
             // How long the list of commands gets, and whether someone was

@@ -50,6 +50,7 @@ install -D -m 644 packaging/talkos-housekeeping.service \
 # Snapshots of the system. The service only runs when a start was asked to go
 # back, and that link is there to call it.
 install -D -m 755 packaging/snapshot.sh "$stage/usr/lib/talkos/snapshot"
+install -D -m 755 packaging/backup.sh "$stage/usr/lib/talkos/backup"
 install -D -m 644 packaging/talkos-go-back.service \
     "$stage/usr/lib/systemd/system/talkos-go-back.service"
 install -d "$stage/usr/lib/systemd/system/system-update.target.wants"

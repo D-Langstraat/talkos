@@ -96,6 +96,7 @@ impl Assistant {
         }
         let targets = self.targets(&plan.commands, &self.cwd(session));
         super::snapshots::are_touched_by(&plan.commands)
+            || super::backup::is_touched_by(&plan.commands, &targets)
             || self.parts.copies.are_touched_by(&targets)
     }
 

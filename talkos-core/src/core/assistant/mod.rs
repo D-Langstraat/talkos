@@ -7,6 +7,7 @@ mod around;
 mod asks;
 mod at_hand;
 mod at_sign_in;
+mod backup;
 mod bash_or_talk;
 mod bookmarks;
 pub mod brain;

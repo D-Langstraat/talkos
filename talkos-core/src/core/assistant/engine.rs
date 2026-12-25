@@ -22,6 +22,7 @@ use super::about::{self, About};
 use super::again::{self, Acted};
 use super::around;
 use super::asks;
+use super::backup;
 use super::bash_or_talk::{self, Read};
 use super::bookmarks;
 use super::brain::{Brain, NoAnswer, Question, Source, StillDown, Task, Trouble};
@@ -768,6 +769,9 @@ impl Assistant {
             return format!("{hey}{news}");
         }
         if let Some(news) = self.snapshots_that_failed() {
+            return format!("{hey}{news}");
+        }
+        if let Some(news) = self.backup_that_failed() {
             return format!("{hey}{news}");
         }
         if let Some(news) = self.updates_that_wait() {
@@ -1739,6 +1743,9 @@ impl Assistant {
         }
         if let Some(wish) = installers::understand(text) {
             return self.installers(session, &wish, text, progress);
+        }
+        if let Some(wish) = backup::understand(text) {
+            return self.backup(session, wish, progress);
         }
         if let Some(wish) = snapshots::understand(text) {
             return self.snapshots(session, wish, progress);
@@ -2867,6 +2874,9 @@ impl Assistant {
             let failed = result.failure();
             let failed = failed.map(|(command, o)| (command.as_str(), o.stderr.as_str()));
             if let Some(reply) = self.after_a_snapshot(plan, failed) {
+                return reply;
+            }
+            if let Some(reply) = self.after_a_backup(plan, failed, &output) {
                 return reply;
             }
         }
@@ -7759,6 +7769,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || icon_sizes::understand(text).is_some()
         || dns::understand(text).is_some()
         || changed::understand(text).is_some()
+        || backup::understand(text).is_some()
         || snapshots::understand(text).is_some()
         || installers::understand(text).is_some()
         || resolution::understand(text).is_some()

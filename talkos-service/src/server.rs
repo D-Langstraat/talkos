@@ -185,6 +185,7 @@ fn quiet_work(shared: &Shared) {
         }
         // Also when someone is back, so that it ends.
         runner::quietly(|| shared.assistant().keep_house());
+        runner::quietly(|| shared.assistant().back_up_when_its_time());
     }
 }
 
