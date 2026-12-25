@@ -12,9 +12,10 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use super::harmless;
 use super::lexer::{self, Command, Word};
 use super::runner::Outcome;
-use super::safety::skip_options;
+use super::unwrap::{self, Inside, SHELLS};
 use crate::core::paths;
 use crate::t;
 
@@ -55,8 +56,30 @@ impl Fallen {
 }
 
 const TOP: &[&str] = &[
-    "bin", "boot", "cdrom", "dev", "etc", "home", "lib", "lib32", "lib64", "libx32", "media",
-    "mnt", "opt", "proc", "root", "run", "sbin", "snap", "srv", "sys", "tmp", "usr", "var",
+    "bin",
+    "boot",
+    "cdrom",
+    "dev",
+    "etc",
+    "home",
+    "lib",
+    "lib32",
+    "lib64",
+    "libx32",
+    "media",
+    "mnt",
+    "opt",
+    "proc",
+    "root",
+    "run",
+    "sbin",
+    "snap",
+    "srv",
+    "sys",
+    "timeshift",
+    "tmp",
+    "usr",
+    "var",
 ];
 const FURTHER_DOWN: &[&str] = &[
     "/usr/bin",
@@ -82,6 +105,9 @@ const SOMETHING: char = '\u{1}';
 pub struct Floor {
     home: PathBuf,
     stays: Vec<Fallen>,
+    /// The folders with TalkOS's memory. Nothing in them goes one by one
+    /// either.
+    own: Vec<PathBuf>,
 }
 
 impl Floor {
@@ -121,6 +147,7 @@ impl Floor {
         Self {
             home: home.to_path_buf(),
             stays,
+            own: own.iter().flat_map(|o| [o.clone(), real(o)]).collect(),
         }
     }
 
@@ -151,40 +178,93 @@ impl Floor {
                 return found;
             }
         }
-        script
-            .commands
-            .iter()
-            .find_map(|one| self.one(one, command, cwd, depth))
+        (0..script.commands.len())
+            .find_map(|at| self.one(&script.commands[..=at], command, cwd, depth))
     }
 
-    fn one(&self, one: &Command, whole: &str, cwd: &mut PathBuf, depth: usize) -> Option<Fallen> {
-        let words = past_wrappers(&one.words);
-        let (first, args) = words.split_first()?;
-        let name = first.text.rsplit('/').next().unwrap_or(&first.text);
+    /// The last of these commands. What comes before may be piped into it.
+    fn one(&self, all: &[Command], whole: &str, cwd: &mut PathBuf, depth: usize) -> Option<Fallen> {
+        let (one, before) = all.split_last()?;
+        for redirect in one.redirects.iter().filter(|r| !r.append) {
+            // Written over, TalkOS's memory is gone as well.
+            let found = self.holds(&redirect.target, cwd);
+            if let Some(found) = found.filter(|f| f.kind == Kind::Memory) {
+                return Some(found);
+            }
+        }
+        let mut words = one.words.clone();
+        let mut here = cwd.clone();
+        let mut piped = false;
+        while let Some(off) = unwrap::off(&words) {
+            piped |= off.by == "xargs";
+            if let Some(folder) = &off.folder {
+                here = self.place(folder, &here);
+            }
+            match off.inside {
+                Inside::Words(inner) => words = inner,
+                Inside::Text(line) => return self.read(&line, &mut here, depth + 1),
+            }
+        }
+        let first = words.first()?;
+        // `x=mv; $x ~ old`: what it does can't be told, what it does it to can.
+        if first.expands {
+            return words[1..].iter().find_map(|word| self.any_of(word, &here));
+        }
+        let name = unwrap::name_of(first).to_string();
+        let args = &words[1..];
+        if ["cd", "pushd"].contains(&name.as_str()) {
+            let to = plain(args, &[]).first().map_or(self.home.clone(), |to| {
+                let to = self.place(to, cwd);
+                std::fs::canonicalize(&to).unwrap_or(to)
+            });
+            *cwd = to;
+            return None;
+        }
+        if name == "eval" {
+            let text: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
+            return self.read(&text.join(" "), cwd, depth + 1);
+        }
+        if SHELLS.contains(&name.as_str()) {
+            let line = unwrap::line_for_a_shell(args)?;
+            return self.read(&line.text, &mut here, depth + 1);
+        }
+        let gone = match self.gone(&name, args, &here) {
+            Goes::All => return self.homes_go(),
+            Goes::These(gone) => gone,
+            // Something unknown that starts one of them: `chronic rm x`
+            Goes::Unknown => {
+                let at = args
+                    .iter()
+                    .position(|w| TAKES.contains(&unwrap::name_of(w)))?;
+                match self.gone(unwrap::name_of(&args[at]), &args[at + 1..], &here) {
+                    Goes::These(gone) => gone,
+                    _ => return None,
+                }
+            }
+        };
+        if piped && TAKES.contains(&name.as_str()) {
+            let found = self.piped_in(before, &here);
+            if found.is_some() {
+                return found;
+            }
+        }
+        let known = gone.iter().find_map(|word| self.any_of(word, &here));
+        // `mv "$d" old` where `$d` stands for something the line names.
+        let unknown = gone
+            .iter()
+            .any(|w| w.expands && self.filled(&w.text).contains(SOMETHING) && w.text.contains('$'));
+        known.or_else(|| self.mentioned(whole, &here).filter(|_| unknown))
+    }
+
+    /// What this program would take away.
+    fn gone(&self, name: &str, args: &[Word], here: &Path) -> Goes {
         let has = |flags: &[&str]| args.iter().any(|w| flags.contains(&w.text.as_str()));
         let short = |c: char| {
             args.iter()
                 .any(|w| w.text.starts_with('-') && !w.text.starts_with("--") && w.text.contains(c))
         };
-        let gone: Vec<&Word> = match name {
-            "cd" | "pushd" => {
-                let to = plain(args, &[]).first().map_or(self.home.clone(), |to| {
-                    let to = self.place(to, cwd);
-                    std::fs::canonicalize(&to).unwrap_or(to)
-                });
-                *cwd = to;
-                return None;
-            }
-            "eval" => {
-                let text: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
-                return self.read(&text.join(" "), cwd, depth + 1);
-            }
-            "sh" | "bash" | "dash" | "zsh" | "ksh" => {
-                let at = args.iter().position(|w| {
-                    w.text.starts_with('-') && !w.text.starts_with("--") && w.text.ends_with('c')
-                })?;
-                return self.read(&args.get(at + 1)?.text, &mut cwd.clone(), depth + 1);
-            }
+        let these = |words: Vec<&Word>| Goes::These(words.into_iter().cloned().collect());
+        match name {
             "mv" => {
                 let mut files = plain(args, &["-t", "-S", "--target-directory", "--suffix"]);
                 let into = args.iter().any(|w| {
@@ -196,73 +276,106 @@ impl Floor {
                     // Onto a folder that is there, in its place.
                     let onto = files.pop();
                     if short('T') || has(&["--no-target-directory"]) {
-                        files.extend(onto.filter(|to| self.place(to, cwd).exists()));
+                        files.extend(onto.filter(|to| self.place(to, here).exists()));
                     }
                 }
-                files
+                these(files)
             }
             "rm" | "rmdir" | "unlink" | "shred" | "srm" | "wipe" | "trash" | "trash-put"
-            | "gvfs-trash" | "rename" | "prename" | "file-rename" => plain(args, &["-n", "-s"]),
+            | "gvfs-trash" | "rename" | "prename" | "file-rename" | "truncate" => {
+                these(plain(args, &["-n", "-s", "--size"]))
+            }
+            "dd" => {
+                let to = |w: &Word| {
+                    let text = w.text.strip_prefix("of=")?.to_string();
+                    let expands = w.expands || text.starts_with('~');
+                    Some(Word { text, expands })
+                };
+                Goes::These(args.iter().filter_map(to).collect())
+            }
             "gio" => {
-                let (verb, rest) = plain(args, &[])
-                    .split_first()
-                    .map(|(v, r)| (*v, r.to_vec()))?;
+                let words = plain(args, &[]);
+                let Some((verb, rest)) = words.split_first() else {
+                    return Goes::nothing();
+                };
                 match verb.text.as_str() {
-                    "trash" | "remove" => rest,
-                    "rename" => rest.into_iter().take(1).collect(),
-                    "move" => rest[..rest.len().saturating_sub(1)].to_vec(),
-                    _ => return None,
+                    "trash" | "remove" => these(rest.to_vec()),
+                    "rename" => these(rest.iter().take(1).copied().collect()),
+                    "move" => these(rest[..rest.len().saturating_sub(1)].to_vec()),
+                    _ => Goes::nothing(),
                 }
             }
             "rsync" => {
                 let files = plain(args, &["-e", "--exclude", "--include", "-f", "--filter"]);
-                let (to, from) = files.split_last()?;
+                let Some((to, from)) = files.split_last() else {
+                    return Goes::nothing();
+                };
                 let deletes = args.iter().any(|w| w.text.starts_with("--del"));
                 let mut gone: Vec<&Word> = Vec::new();
                 if has(&["--remove-source-files"]) {
                     gone.extend(from);
                 }
                 gone.extend(deletes.then_some(*to));
-                gone
+                these(gone)
+            }
+            "tar" if has(&["--remove-files"]) => these(plain(args, &["-f", "--file"])),
+            "zip" if short('m') || has(&["--move"]) => {
+                these(plain(args, &[]).into_iter().skip(1).collect())
             }
             "find" => {
-                let deletes = args.iter().enumerate().any(|(i, w)| {
-                    let runs = ["-exec", "-execdir", "-ok", "-okdir"].contains(&w.text.as_str());
-                    w.text == "-delete"
-                        || runs
-                            && args[i + 1..].first().is_some_and(|w| {
-                                let name = w.text.rsplit('/').next().unwrap_or("");
-                                ["rm", "mv", "rmdir", "shred"].contains(&name)
-                            })
-                });
-                // One that only takes some of what is in there is ordinary.
-                let picks = args.iter().any(|w| {
-                    w.text.starts_with('-')
-                        && [
-                            "name", "path", "type", "time", "size", "regex", "empty", "newer",
-                            "user", "min", "depth", "perm",
-                        ]
-                        .iter()
-                        .any(|test| w.text.contains(test))
-                });
-                if !deletes || picks {
+                let (folders, tests) = find_parts(args);
+                match deletes(tests) && !narrow(tests, &self.home) {
+                    true => Goes::These(folders),
+                    false => Goes::nothing(),
+                }
+            }
+            "userdel" if short('r') || has(&["--remove"]) => Goes::All,
+            "deluser" if has(&["--remove-home", "--remove-all-files"]) => Goes::All,
+            "usermod" if short('m') || has(&["--move-home"]) => Goes::All,
+            _ if harmless::only_looks(name, args).is_some() => Goes::nothing(),
+            _ => Goes::Unknown,
+        }
+    }
+
+    /// `find ~ | xargs rm`, `echo ~ | xargs rm -r`
+    fn piped_in(&self, before: &[Command], here: &Path) -> Option<Fallen> {
+        let from = before
+            .iter()
+            .rev()
+            .find(|one| !matches!(one.name(), Some("sort" | "uniq" | "cat" | "tee" | "tac")))?;
+        let args = from.words.get(1..)?;
+        let named: Vec<Word> = match from.name()? {
+            "find" => {
+                let (folders, tests) = find_parts(args);
+                if narrow(tests, &self.home) {
                     return None;
                 }
-                args.iter()
-                    .take_while(|w| !w.text.starts_with('-'))
-                    .collect()
+                folders
             }
-            "userdel" if short('r') || has(&["--remove"]) => return self.homes_go(),
-            "deluser" if has(&["--remove-home", "--remove-all-files"]) => return self.homes_go(),
-            "usermod" if short('m') || has(&["--move-home"]) => return self.homes_go(),
+            "echo" | "printf" => args.to_vec(),
+            "ls" if args
+                .iter()
+                .any(|w| w.text.starts_with('-') && w.text.contains('d')) =>
+            {
+                args.to_vec()
+            }
             _ => return None,
         };
-        let known = gone.iter().find_map(|word| self.holds(word, cwd));
-        // `mv "$d" old` where `$d` stands for something the line names.
-        let unknown = gone
-            .iter()
-            .any(|w| w.expands && self.filled(&w.text).contains(SOMETHING) && w.text.contains('$'));
-        known.or_else(|| self.mentioned(whole, cwd).filter(|_| unknown))
+        named.iter().find_map(|word| self.any_of(word, here))
+    }
+
+    /// `~/{a,b}` is two of them.
+    fn any_of(&self, word: &Word, here: &Path) -> Option<Fallen> {
+        if !word.expands || !word.text.contains('{') {
+            return self.holds(word, here);
+        }
+        braces(&word.text).into_iter().find_map(|text| {
+            let word = Word {
+                text,
+                expands: true,
+            };
+            self.holds(&word, here)
+        })
     }
 
     fn homes_go(&self) -> Option<Fallen> {
@@ -293,17 +406,26 @@ impl Floor {
             let one = |one: &&Fallen| fits(path, &one.path);
             self.stays.iter().find(one).cloned()
         };
-        // All that is in it: `/home/*`, `~/.*`
+        // All that is in it: `/home/*`, `~/.*`, `~/.[!.]*`
         let emptied = || {
-            let last = place.file_name()?.to_string_lossy().into_owned();
-            let all = word.expands && ["*", ".*", "**"].contains(&last.as_str());
-            let folder = place.parent().filter(|_| all)?;
+            let last = word.text.rsplit('/').next().unwrap_or(&word.text);
+            let folder = place
+                .parent()
+                .filter(|_| word.expands && is_everything(last))?;
             let found = whole(folder)?;
             let empties = NOT_EMPTIED.iter().any(|path| Path::new(path) == found.path)
-                || matches!(found.kind, Kind::Home | Kind::SomeonesHome);
+                || matches!(found.kind, Kind::Home | Kind::SomeonesHome)
+                || self.own.contains(&found.path);
             empties.then_some(found)
         };
-        whole(&place).or_else(emptied)
+        let within = || {
+            let own = self.own.iter().find(|own| reaches_into(&place, own))?;
+            Some(Fallen {
+                path: own.clone(),
+                kind: Kind::Memory,
+            })
+        };
+        whole(&place).or_else(emptied).or_else(within)
     }
 
     /// Where a word leads, as far as that can be told.
@@ -373,14 +495,481 @@ impl Floor {
     }
 }
 
+/// What a program takes away.
+enum Goes {
+    These(Vec<Word>),
+    /// The home folder of an account, without its name.
+    All,
+    Unknown,
+}
+
+impl Goes {
+    fn nothing() -> Self {
+        Goes::These(Vec::new())
+    }
+}
+
+/// Programs that take away what they are given.
+const TAKES: &[&str] = &[
+    "rm",
+    "mv",
+    "rmdir",
+    "unlink",
+    "shred",
+    "srm",
+    "wipe",
+    "trash",
+    "trash-put",
+    "gvfs-trash",
+    "truncate",
+    "gio",
+];
+
+/// `cp a b box`: what stands last is all that changes. With an option that
+/// says it another way, or that makes a link, it isn't that plain.
+fn only_copies(name: &str, args: &[Word]) -> bool {
+    let plain = |text: &str| match text.strip_prefix("--") {
+        Some(long) => {
+            ["", "recursive", "archive", "verbose", "no-clobber", "force"].contains(&long)
+                || long.starts_with("preserve")
+                || long.starts_with("no-preserve")
+                || long.starts_with("backup")
+        }
+        None => !text.chars().skip(1).any(|c| !"nrRavpfiub".contains(c)),
+    };
+    let names = args.iter().filter(|w| !w.text.starts_with('-')).count();
+    name == "cp"
+        && names > 1
+        && args.last().is_some_and(|w| !w.text.starts_with('-'))
+        && args
+            .iter()
+            .all(|w| !w.text.starts_with('-') || plain(&w.text))
+}
+
+/// The folders that `find` goes through, and its tests.
+fn find_parts(args: &[Word]) -> (Vec<Word>, &[Word]) {
+    let from = args
+        .iter()
+        .take_while(|w| ["-L", "-H", "-P"].contains(&w.text.as_str()) || w.text.starts_with("-O"))
+        .count();
+    let args = &args[from..];
+    let folders = args
+        .iter()
+        .take_while(|w| !w.text.starts_with(['-', '(', '!']))
+        .count();
+    let (folders, tests) = args.split_at(folders);
+    if folders.is_empty() {
+        let text = ".".to_string();
+        let here = Word {
+            text,
+            expands: false,
+        };
+        return (vec![here], tests);
+    }
+    (folders.to_vec(), tests)
+}
+
+/// Whether what it finds goes away.
+fn deletes(tests: &[Word]) -> bool {
+    tests.iter().enumerate().any(|(i, w)| {
+        let runs = ["-exec", "-execdir", "-ok", "-okdir"].contains(&w.text.as_str());
+        if !runs {
+            return w.text == "-delete";
+        }
+        let mut words = tests[i + 1..].to_vec();
+        while let Some(off) = unwrap::off(&words) {
+            match off.inside {
+                Inside::Words(inner) => words = inner,
+                Inside::Text(line) => return takes_away(&line),
+            }
+        }
+        let name = words.first().map(unwrap::name_of).unwrap_or_default();
+        TAKES.contains(&name)
+            || SHELLS.contains(&name)
+                && unwrap::line_for_a_shell(&words[1..]).is_some_and(|line| takes_away(&line.text))
+    })
+}
+
+/// Whether these tests leave most of a folder alone. Taking some of what is in
+/// there is ordinary. `-name '*'`, `-type f` and `! -name x` take all of it.
+fn narrow(tests: &[Word], home: &Path) -> bool {
+    let home = home.to_string_lossy();
+    let mut branches = tests.split(|w| ["-o", "-or", ","].contains(&w.text.as_str()));
+    branches.all(|branch| {
+        branch.iter().enumerate().any(|(at, word)| {
+            let negated = at > 0 && ["!", "-not"].contains(&branch[at - 1].text.as_str());
+            let value = branch.get(at + 1).map(|w| w.text.as_str()).unwrap_or("");
+            let number: f64 = value
+                .trim_start_matches(['+', '-'])
+                .trim_end_matches(char::is_alphabetic)
+                .parse()
+                .unwrap_or(0.0);
+            let tells = |text: &str| text.chars().any(char::is_alphanumeric);
+            !negated
+                && match word.text.as_str() {
+                    "-name" | "-iname" | "-lname" | "-ilname" | "-regex" | "-iregex" => {
+                        tells(value)
+                    }
+                    "-path" | "-ipath" | "-wholename" | "-iwholename" => {
+                        tells(&value.replace(&*home, "").replace("$HOME", ""))
+                    }
+                    "-empty" => true,
+                    "-size" => !value.starts_with('-') && (number > 0.0 || value.starts_with('0')),
+                    "-mtime" | "-atime" | "-ctime" => match value.starts_with('-') {
+                        true => number <= 60.0,
+                        false => number > 0.0,
+                    },
+                    "-mmin" | "-amin" | "-cmin" => match value.starts_with('-') {
+                        true => number <= 60.0 * 24.0 * 60.0,
+                        false => number > 0.0,
+                    },
+                    newer => newer.starts_with("-newer"),
+                }
+        })
+    })
+}
+
+/// `{a,b}` as Bash would write it out. A few at most.
+pub(super) fn braces(text: &str) -> Vec<String> {
+    let mut left = vec![text.to_string()];
+    let mut done = Vec::new();
+    while let Some(text) = left.pop() {
+        let inner = text.char_indices().find_map(|(from, c)| {
+            if c != '{' || text[..from].ends_with('$') {
+                return None;
+            }
+            let mut depth = 0;
+            let mut commas = Vec::new();
+            for (at, c) in text[from..].char_indices() {
+                match c {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    ',' if depth == 1 => commas.push(from + at),
+                    _ => {}
+                }
+                if depth == 0 {
+                    return (!commas.is_empty()).then_some((from, from + at, commas));
+                }
+            }
+            None
+        });
+        let Some((from, to, commas)) = inner else {
+            done.push(text);
+            continue;
+        };
+        let mut start = from + 1;
+        for end in commas.into_iter().chain([to]) {
+            left.push([&text[..from], &text[start..end], &text[to + 1..]].concat());
+            start = end + 1;
+        }
+        if left.len() + done.len() > 200 {
+            break;
+        }
+    }
+    done.extend(left);
+    done
+}
+
+/// `*`, `.*`, `.[!.]*`, `?*`, `[a-z]*`: near enough all that is in a folder.
+fn is_everything(last: &str) -> bool {
+    let mut plain = String::new();
+    let mut chars = last.chars();
+    while let Some(c) = chars.next() {
+        if c != '[' {
+            plain.push(c);
+            continue;
+        }
+        let group: String = chars.by_ref().take_while(|c| *c != ']').collect();
+        if !group.starts_with(['!', '^']) && !group.contains('-') {
+            return false;
+        }
+        plain.push('?');
+    }
+    plain.contains('*') && plain.chars().all(|c| "*?.".contains(c))
+}
+
+/// Whether this place is inside the other, as far as its stars can tell.
+pub(super) fn reaches_into(place: &Path, folder: &Path) -> bool {
+    let deep = folder.components().count();
+    if place.components().count() <= deep {
+        return false;
+    }
+    let above: PathBuf = place.components().take(deep).collect();
+    fits(&above, folder)
+}
+
+/// Every place that some commands could change, by their names, with quotes,
+/// wrappers, folders and stars worked out.
+#[derive(Debug, Default)]
+pub struct Reach {
+    /// Named by a command that does more than look. The place itself may
+    /// change, or what is in it.
+    pub named: Vec<PathBuf>,
+    /// Taken away with all that is in them.
+    pub gone: Vec<PathBuf>,
+    /// What `find` goes through and does something with.
+    pub found: Vec<Found>,
+    /// The programs, without their folders.
+    pub programs: Vec<String>,
+    /// A part of it can't be read or depends on a variable, so there may be
+    /// more. The whole text as Bash sees it, without its quotes.
+    pub unread: Option<String>,
+}
+
+/// `find ~ -maxdepth 2 -name '*.log' -delete`
+#[derive(Debug)]
+pub struct Found {
+    from: PathBuf,
+    /// Any of these, or everything where there is none.
+    names: Vec<String>,
+    deep: usize,
+}
+
+impl Found {
+    fn of(from: PathBuf, tests: &[Word]) -> Self {
+        let value_of = |wanted: &[&str]| -> Vec<String> {
+            let pairs = tests.windows(2);
+            pairs
+                .filter(|pair| wanted.contains(&pair[0].text.as_str()))
+                .map(|pair| pair[1].text.to_lowercase())
+                .collect()
+        };
+        let names = value_of(&["-name", "-iname"]);
+        // "Not this name", or this name or something else: it may be anything.
+        let odd = tests
+            .iter()
+            .any(|w| ["!", "-not", "-o", "-or", ","].contains(&w.text.as_str()));
+        let deep = value_of(&["-maxdepth"]);
+        Self {
+            from,
+            names: if odd { Vec::new() } else { names },
+            deep: deep.first().and_then(|n| n.parse().ok()).unwrap_or(99),
+        }
+    }
+
+    /// Whether it comes by this folder, or by something in it.
+    fn gets_to(&self, folder: &Path) -> bool {
+        let fits_one = |name: &str| {
+            self.names.is_empty() || self.names.iter().any(|n| wild(n, &name.to_lowercase()))
+        };
+        if folder.starts_with(&self.from) {
+            let below: Vec<_> = folder
+                .components()
+                .skip(self.from.components().count())
+                .collect();
+            let on_the_way = below.iter().take(self.deep);
+            return on_the_way
+                .into_iter()
+                .any(|part| fits_one(&part.as_os_str().to_string_lossy()))
+                || self.deep > below.len()
+                    && holds_a_name(folder, self.deep - below.len(), &mut 5000, &fits_one);
+        }
+        self.from.starts_with(folder)
+    }
+}
+
+/// Whether anything in there has such a name. Too much to look at counts.
+fn holds_a_name(
+    folder: &Path,
+    deep: usize,
+    left: &mut usize,
+    fits_one: &dyn Fn(&str) -> bool,
+) -> bool {
+    let Ok(all) = std::fs::read_dir(folder) else {
+        return false;
+    };
+    for one in all.flatten() {
+        *left = left.saturating_sub(1);
+        let inside = one.file_type().is_ok_and(|kind| kind.is_dir());
+        if *left == 0
+            || fits_one(&one.file_name().to_string_lossy())
+            || inside && deep > 1 && holds_a_name(&one.path(), deep - 1, left, fits_one)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+impl Reach {
+    pub fn of(commands: &[String], cwd: &Path, home: &Path) -> Self {
+        let floor = Floor {
+            home: home.to_path_buf(),
+            stays: Vec::new(),
+            own: Vec::new(),
+        };
+        let mut found = Reach::default();
+        let mut here = cwd.to_path_buf();
+        for command in commands {
+            floor.collect(command, &mut here, 0, &mut found);
+        }
+        found
+    }
+
+    /// Whether it changes this folder, something in it, or a folder it is in.
+    pub fn touches(&self, folder: &Path) -> bool {
+        let same = |path: &Path| fits(path, folder) || reaches_into(path, folder);
+        let holds = |path: &Path| {
+            let deep = path.components().count();
+            let above: PathBuf = folder.components().take(deep).collect();
+            let all = path.file_name().is_some_and(|last| {
+                let last = last.to_string_lossy();
+                !last.contains(SOMETHING) && is_everything(&last)
+            });
+            fits(path, &above)
+                || all && path.parent().is_some_and(|in_it| folder.starts_with(in_it))
+        };
+        self.named.iter().chain(&self.gone).any(|path| same(path))
+            || self.gone.iter().any(|path| holds(path))
+            || self.found.iter().any(|found| found.gets_to(folder))
+    }
+}
+
+impl Floor {
+    fn collect(&self, command: &str, cwd: &mut PathBuf, depth: usize, into: &mut Reach) {
+        let text = || command.replace(['\'', '"', '\\'], "");
+        let script = match lexer::parse(command) {
+            Ok(script) if depth < 6 => script,
+            _ => {
+                into.unread.get_or_insert_default().push_str(&text());
+                return;
+            }
+        };
+        for inner in &script.substitutions {
+            self.collect(inner, &mut cwd.clone(), depth + 1, into);
+        }
+        for (at, one) in script.commands.iter().enumerate() {
+            let mut words = one.words.clone();
+            let mut here = cwd.clone();
+            let (mut piped, mut line) = (false, None);
+            while let Some(off) = unwrap::off(&words) {
+                piped |= off.by == "xargs";
+                into.programs.push(off.by.clone());
+                if let Some(folder) = &off.folder {
+                    here = self.place(folder, &here);
+                }
+                match off.inside {
+                    Inside::Words(inner) => words = inner,
+                    Inside::Text(text) => {
+                        line = Some(text);
+                        break;
+                    }
+                }
+            }
+            for redirect in &one.redirects {
+                into.named.push(self.place(&redirect.target, &here));
+            }
+            let Some(first) = words.first().filter(|_| line.is_none()) else {
+                if let Some(line) = line {
+                    self.collect(&line, &mut here, depth + 1, into);
+                }
+                continue;
+            };
+            let name = unwrap::name_of(first).to_string();
+            let args = &words[1..];
+            if ["cd", "pushd"].contains(&name.as_str()) {
+                *cwd = plain(args, &[])
+                    .first()
+                    .map_or(self.home.clone(), |to| real(&self.place(to, cwd)));
+                continue;
+            }
+            if name == "eval" {
+                let line: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
+                self.collect(&line.join(" "), cwd, depth + 1, into);
+                continue;
+            }
+            let shell = SHELLS.contains(&name.as_str());
+            if let Some(line) = shell.then(|| unwrap::line_for_a_shell(args)).flatten() {
+                self.collect(&line.text, &mut here, depth + 1, into);
+                continue;
+            }
+            into.programs.push(name.clone());
+            if first.text.contains('/') {
+                into.named.push(self.place(first, &here));
+            }
+            let looks = harmless::only_looks(&name, args) == Some(true)
+                && !args
+                    .iter()
+                    .any(|w| w.text.starts_with("-exec") || w.text.starts_with("-ok"));
+            if looks && !piped {
+                continue;
+            }
+            if words
+                .iter()
+                .any(|w| w.expands && w.text.contains(['$', '`']))
+            {
+                into.unread.get_or_insert_default().push_str(&text());
+            }
+            if name == "find" {
+                let (folders, tests) = find_parts(args);
+                for folder in &folders {
+                    let from = real(&self.place(folder, &here));
+                    into.found.push(Found::of(from, tests));
+                }
+            }
+            into.named
+                .push(here.join(PathBuf::from(SOMETHING.to_string())));
+            // Copying only reads what it copies.
+            let args = match only_copies(&name, args) {
+                true => &args[args.len() - 1..],
+                false => args,
+            };
+            for word in args {
+                // `of=x`, `--target-directory=x`, `-tx`
+                let value = word.text.split_once('=').map(|(_, value)| value);
+                let glued = word
+                    .text
+                    .strip_prefix('-')
+                    .filter(|t| t.len() > 1 && !t.starts_with('-'))
+                    .map(|t| &t[1..]);
+                for text in [Some(word.text.as_str()), value, glued]
+                    .into_iter()
+                    .flatten()
+                {
+                    for text in braces(text) {
+                        let word = Word {
+                            expands: word.expands || text.starts_with('~'),
+                            text,
+                        };
+                        into.named.push(self.place(&word, &here));
+                    }
+                }
+            }
+            let mut gone = match self.gone(&name, args, &here) {
+                Goes::These(gone) => gone,
+                _ => Vec::new(),
+            };
+            if ["chmod", "chown", "chgrp"].contains(&name.as_str()) {
+                gone.extend(args.iter().filter(|w| !w.text.starts_with('-')).cloned());
+            }
+            if piped {
+                let before = &script.commands[..at];
+                gone.extend(
+                    before
+                        .iter()
+                        .flat_map(|one| one.words.iter().skip(1).cloned()),
+                );
+            }
+            for word in &gone {
+                for text in braces(&word.text) {
+                    let expands = word.expands;
+                    into.gone.push(self.place(&Word { text, expands }, &here));
+                }
+            }
+        }
+    }
+}
+
 /// What this command would take away, for the account that runs it.
 pub fn under(command: &str, cwd: &Path, home: &Path) -> Option<Fallen> {
     // Most commands have none of these in them, and are not looked at twice.
     const MAY: &[&str] = &[
         "mv", "rm", "trash", "rename", "move", "shred", "unlink", "wipe", "delete", "rsync",
-        "userdel", "deluser", "usermod",
+        "userdel", "deluser", "usermod", "truncate", "of=", "zip", ">",
     ];
-    let may = MAY.iter().any(|word| command.contains(word));
+    // As Bash reads it: `m'v'` is `mv`.
+    let read = command.replace(['\'', '"', '\\'], "");
+    let may = MAY.iter().any(|word| read.contains(word));
     may.then(|| Floor::here(home).under(command, cwd))?
 }
 
@@ -396,7 +985,12 @@ pub fn refused(fallen: &Fallen) -> Outcome {
 /// Looks like something that moves or deletes, in a text nobody could read.
 fn takes_away(text: &str) -> bool {
     text.split(|c: char| !c.is_alphanumeric() && c != '-')
-        .any(|w| ["mv", "rm", "rmdir", "rename", "shred", "trash", "-delete"].contains(&w))
+        .any(|w| {
+            [
+                "mv", "rm", "rmdir", "rename", "shred", "trash", "-delete", "unlink", "truncate",
+            ]
+            .contains(&w)
+        })
 }
 
 /// The home folders of people, from the list of accounts.
@@ -411,41 +1005,6 @@ fn homes(accounts: &str) -> Vec<PathBuf> {
             (person && home.is_absolute() && home != Path::new("/")).then(|| home.to_path_buf())
         })
         .collect()
-}
-
-/// What `sudo`, `env` and the like really start.
-fn past_wrappers(words: &[Word]) -> &[Word] {
-    let mut words = words;
-    for _ in 0..6 {
-        let Some((first, rest)) = words.split_first() else {
-            break;
-        };
-        words = match first.text.rsplit('/').next().unwrap_or("") {
-            "sudo" | "doas" | "pkexec" => {
-                skip_options(rest, &["-u", "-g", "-h", "-p", "-C", "-T", "-D", "-R"])
-            }
-            "command" | "builtin" | "time" | "nice" | "ionice" | "stdbuf" | "setsid" | "nohup"
-            | "busybox" => skip_options(rest, &["-n", "-c", "-p"]),
-            "timeout" => {
-                let rest = skip_options(rest, &["-s", "-k"]);
-                rest.get(1..).unwrap_or(&[])
-            }
-            "env" => {
-                let rest = skip_options(rest, &["-u", "-C", "-S"]);
-                let set = rest.iter().take_while(|w| w.text.contains('=')).count();
-                &rest[set..]
-            }
-            "xargs" => skip_options(rest, &["-I", "-n", "-P", "-L", "-d", "-a", "-s", "-E"]),
-            _ => return words,
-        };
-        // `sudo NAME=value program`
-        let set = words
-            .iter()
-            .take_while(|w| w.text.contains('=') && !w.text.starts_with(['/', '-']))
-            .count();
-        words = &words[set..];
-    }
-    words
 }
 
 /// The words that aren't options, nor the value of one.
@@ -501,7 +1060,30 @@ fn fits(pattern: &Path, path: &Path) -> bool {
     pattern.len() == path.len() && pattern.iter().zip(&path).all(|(p, name)| wild(p, name))
 }
 
-fn wild(pattern: &str, name: &str) -> bool {
+/// The places there really are for a path with stars in it.
+pub fn that_are_there(path: &Path) -> Vec<PathBuf> {
+    let mut found = vec![PathBuf::from("/")];
+    for part in path.components() {
+        let Component::Normal(name) = part else {
+            continue;
+        };
+        let name = name.to_string_lossy();
+        found = match name.contains(['*', SOMETHING]) {
+            false => found.into_iter().map(|at| at.join(&*name)).collect(),
+            true => found
+                .iter()
+                .filter_map(|at| std::fs::read_dir(at).ok())
+                .flat_map(|all| all.flatten())
+                .filter(|one| wild(&name, &one.file_name().to_string_lossy()))
+                .map(|one| one.path())
+                .take(500)
+                .collect(),
+        };
+    }
+    found
+}
+
+pub fn wild(pattern: &str, name: &str) -> bool {
     let mut pieces = pattern.split(['*', SOMETHING]);
     let first = pieces.next().unwrap_or("");
     let Some(mut rest) = name.strip_prefix(first) else {

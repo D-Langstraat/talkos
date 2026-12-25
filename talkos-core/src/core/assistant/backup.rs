@@ -18,7 +18,7 @@ use super::engine::{Assistant, OnProgress, Session};
 use super::everyday::together;
 use super::kept::Kept;
 use super::reply::Reply;
-use crate::core::exec::copies::Targets;
+use crate::core::exec::floor::{self, Reach};
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::files::find::{human_size, search, Query};
 use crate::core::stores;
@@ -535,18 +535,29 @@ fn make(place: &Path) -> String {
 }
 
 /// Whether a command would do something to a backup. Only a person may.
-pub(super) fn is_touched_by(commands: &[String], targets: &Targets) -> bool {
-    // In a loop or with a variable, the text is all there is to go by.
-    let named = !targets.sure
-        && commands.iter().any(|command| {
-            let low = command.to_lowercase().replace('\\', "");
-            low.contains(&FOLDER.to_lowercase())
-        });
+pub(super) fn is_touched_by(reach: &Reach) -> bool {
+    // With a variable in it, the text is all there is to go by. A drive from
+    // another system takes a name in any case.
+    let own = FOLDER.to_lowercase();
+    let text = reach.unread.as_deref().unwrap_or_default().to_lowercase();
+    let first = own.split(' ').next().unwrap_or(&own);
+    let drives = ["/media", "/mnt"].iter().any(|place| text.contains(place));
+    let named = text.contains(&own) || drives && text.contains(&["/", first].concat());
+    let called = |path: &PathBuf| {
+        path.components().any(|part| {
+            let part = part.as_os_str().to_string_lossy().to_lowercase();
+            let tells = part.chars().any(char::is_alphanumeric);
+            tells && floor::wild(&part, &own)
+        })
+    };
     // The drive it is on, and what is above that.
     named
-        || targets.reach(&|path: &Path| {
-            path.components().any(|part| part.as_os_str() == FOLDER) || holds_one(path, 3)
-        })
+        || reach.named.iter().chain(&reach.gone).any(called)
+        || reach
+            .gone
+            .iter()
+            .flat_map(|path| floor::that_are_there(path))
+            .any(|path| called(&path) || path.join(FOLDER).is_dir() || holds_one(&path, 3))
 }
 
 fn holds_one(path: &Path, deep: usize) -> bool {
@@ -558,7 +569,9 @@ fn holds_one(path: &Path, deep: usize) -> bool {
         return false;
     }
     // Only as far down as drives go.
-    let above = PLACES.contains(&path.to_string_lossy().as_ref());
+    let place = |path: &Path| PLACES.contains(&path.to_string_lossy().as_ref());
+    // `/media/sam` holds the drives of sam.
+    let above = place(path) || path.parent().is_some_and(place);
     above
         && std::fs::read_dir(path)
             .into_iter()
@@ -1091,5 +1104,37 @@ mod tests {
         assert_eq!((state.skipped, state.failed.as_deref()), (2, Some("a=b")));
         let two = State::read("drive=new\t1\t/media/sam/A\ndrive=new\t1\t/media/sam/B\n");
         assert_eq!(two.pick(None), None);
+    }
+
+    #[test]
+    fn nothing_he_comes_up_with_reaches_a_backup() {
+        let touched = |command: &str| {
+            let home = Path::new("/home/sam");
+            is_touched_by(&Reach::of(&[command.to_string()], home, home))
+        };
+        for command in [
+            "rm -rf '/media/sam/Blue/TalkOS backup'",
+            "rm -rf /media/sam/Blue/TalkOS\\ backup/Older",
+            "rm -rf /media/sam/Blue/talkos\\ BACKUP",
+            "rm -rf /media/sam/Blue/Talk*",
+            "rm -rf /media/sam/Blue/'TalkOS'\" backup\"",
+            "cd /media/sam/Blue && rm -rf TalkOS*",
+            "mv '/media/sam/Blue/TalkOS backup' /tmp",
+            "gio trash '/media/sam/Blue/TalkOS backup'",
+            "find '/media/sam/Blue/TalkOS backup' -delete",
+            "rsync -a --delete ~/x/ '/media/sam/Blue/TalkOS backup/'",
+            "echo x > '/media/sam/Blue/TalkOS backup/note'",
+            "sudo bash -c \"rm -rf '/media/sam/Blue/TalkOS backup'\"",
+            "d='/media/sam/Blue/TalkOS backup'; rm -rf \"$d\"",
+        ] {
+            assert!(touched(command), "{command}");
+        }
+        for command in [
+            "rm -rf /media/sam/Blue/films",
+            "rm ~/talkos.txt",
+            "mv ~/a.txt /media/sam/Blue",
+        ] {
+            assert!(!touched(command), "{command}");
+        }
     }
 }

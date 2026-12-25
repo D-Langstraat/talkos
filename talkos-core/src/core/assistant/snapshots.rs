@@ -10,6 +10,8 @@
 //! No model gets near them. A command that it came up with and that names
 //! them is refused, whatever else it does.
 
+use std::path::Path;
+
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 
 use super::changed::{some_of, times_in, From};
@@ -19,6 +21,7 @@ use super::kept::Kept;
 use super::reply::{Progress, Reply};
 use super::upkeep::{self, Act};
 use crate::core::desktop::PowerAction;
+use crate::core::exec::floor::Reach;
 use crate::core::exec::plan::Plan;
 use crate::core::files::find::human_size;
 use crate::core::settings::Housekeeping;
@@ -435,31 +438,49 @@ pub(super) struct Place {
 
 /// Whether a command would do something to the snapshots, or get ready to go
 /// back to one. Only a person may.
-pub(super) fn are_touched_by(commands: &[String]) -> bool {
+pub(super) fn are_touched_by(commands: &[String], reach: &Reach) -> bool {
+    const PLACES: &[&str] = &[
+        "/timeshift",
+        "/etc/timeshift",
+        "/run/timeshift",
+        "/usr/lib/talkos/snapshot",
+        "/system-update",
+    ];
+    let program = |name: &String| name.starts_with("timeshift");
+    if reach.programs.iter().any(program)
+        || PLACES.iter().any(|place| reach.touches(Path::new(place)))
+    {
+        return true;
+    }
     commands.iter().any(|command| {
-        let own = command == INSTALL
-            || command
-                .strip_prefix("sudo ")
-                .and_then(|c| c.strip_prefix(TOOL))
-                .is_some_and(|rest| {
-                    [
-                        " make updates 1",
-                        " make change 24",
-                        " make asked",
-                        " on",
-                        " off",
-                    ]
-                    .contains(&rest)
-                });
-        if own {
+        if is_own(command) {
             return false;
         }
-        let low = command.to_lowercase();
+        // As Bash reads it: `time\'\'shift` is one word.
+        let low = command.to_lowercase().replace(['\'', '"', '\\'], "");
         low.contains("timeshift")
             || low.contains("system-update")
             || low.contains("talkos/snapshot")
             || low.split_whitespace().any(could_mean_them)
     })
+}
+
+/// What TalkOS itself does with them, once a person asked for it.
+pub(super) fn is_own(command: &str) -> bool {
+    command == INSTALL
+        || command
+            .strip_prefix("sudo ")
+            .and_then(|c| c.strip_prefix(TOOL))
+            .is_some_and(|rest| {
+                [
+                    " make updates 1",
+                    " make change 24",
+                    " make asked",
+                    " on",
+                    " off",
+                ]
+                .contains(&rest)
+            })
 }
 
 /// "/time*" is the same folder.
@@ -475,6 +496,7 @@ fn could_mean_them(word: &str) -> bool {
 
 /// What Paco changes in the files that run the system, and has no way back.
 fn changes_the_core(commands: &[String]) -> bool {
+    let read = |command: &String| command.replace(['\'', '"', '\\'], "");
     const TOP: &[&str] = &["/etc/", "/boot", "/usr/", "/lib", "/opt/", "/var/lib/"];
     const PROGRAMS: &[&str] = &[
         "apt-get remove",
@@ -490,13 +512,14 @@ fn changes_the_core(commands: &[String]) -> bool {
     ];
     // Updates and what they leave behind have their own rule.
     let own = [upkeep::UPDATE, upkeep::CLEAN_UP];
-    commands.iter().any(|command| {
-        !own.contains(&command.as_str())
+    commands.iter().any(|said| {
+        let command = read(said);
+        !own.contains(&said.as_str())
             && command.contains("sudo ")
             && (PROGRAMS.iter().any(|p| command.contains(p))
                 || command
                     .split_whitespace()
-                    .any(|w| TOP.iter().any(|top| w.trim_matches('"').starts_with(top))))
+                    .any(|w| TOP.iter().any(|top| w.starts_with(top))))
     })
 }
 
@@ -987,6 +1010,13 @@ mod tests {
         assert_eq!(state.all[0].why, None);
     }
 
+    fn touched(command: &str) -> bool {
+        let mut commands = vec![command.to_string()];
+        commands.retain(|command| !is_own(command));
+        let home = Path::new("/home/sam");
+        are_touched_by(&commands, &Reach::of(&commands, home, home))
+    }
+
     #[test]
     fn no_model_gets_near_them() {
         for command in [
@@ -1001,8 +1031,16 @@ mod tests {
             "sudo /usr/lib/talkos/snapshot make asked; sudo rm -r /TimeShift",
             "sudo ln -s /tmp/x /system-update",
             "sudo apt-get remove -y timeshift",
+            "sudo t'i'meshift --delete-all",
+            "sudo rm -rf /time''shift",
+            "sudo rm -rf /time\\shift",
+            "cd / && sudo rm -rf time*",
+            "sudo /usr/lib/talkos/snap\\shot forget all",
+            "sudo env timeshift --delete-all",
+            "sudo bash -c 'rm -rf /timeshift'",
+            "sudo find / -maxdepth 1 -name 'time*' -exec rm -r {} +",
         ] {
-            assert!(are_touched_by(&[command.to_string()]), "{command}");
+            assert!(touched(command), "{command}");
         }
         for command in [
             INSTALL,
@@ -1012,7 +1050,7 @@ mod tests {
             "rm -rf ~/time*",
             "sudo rm -rf /tmp/time*",
         ] {
-            assert!(!are_touched_by(&[command.to_string()]), "{command}");
+            assert!(!touched(command), "{command}");
         }
     }
 

@@ -9,6 +9,7 @@ use std::path::Path;
 
 use super::engine::{Assistant, Session};
 use crate::core::exec::copies::{self, Targets, Without};
+use crate::core::exec::floor::Reach;
 use crate::core::exec::plan::Plan;
 use crate::core::exec::safety::{Assessment, Risk};
 use crate::core::exec::witness::{Traces, Witness};
@@ -94,10 +95,13 @@ impl Assistant {
         if plan.typed || plan.assess().risk <= Risk::ReadOnly {
             return false;
         }
-        let targets = self.targets(&plan.commands, &self.cwd(session));
-        super::snapshots::are_touched_by(&plan.commands)
-            || super::backup::is_touched_by(&plan.commands, &targets)
-            || self.parts.copies.are_touched_by(&targets)
+        // Taking a snapshot is his own part of it, in words of his own.
+        let own = |command: &&String| super::snapshots::is_own(command);
+        let commands: Vec<String> = plan.commands.iter().filter(|c| !own(c)).cloned().collect();
+        let reach = Reach::of(&commands, &self.cwd(session), &self.parts.home);
+        super::snapshots::are_touched_by(&commands, &reach)
+            || super::backup::is_touched_by(&reach)
+            || self.parts.copies.are_touched_by(&reach)
     }
 
     pub(super) fn look_first(
@@ -112,8 +116,9 @@ impl Assistant {
                 copy: None,
             };
         }
-        let witness = Witness::before(&commands.join(" && "), cwd, &self.parts.home);
         let targets = self.targets(commands, cwd);
+        let files = targets.all();
+        let witness = Witness::of(&commands.join(" && "), cwd, &self.parts.home, &files);
         let copy = match self.parts.copies.keep(&targets, self.is_private()) {
             Ok(copy) => copy,
             Err(why) => {
@@ -131,7 +136,14 @@ impl Assistant {
         let copied = before
             .copy
             .filter(|name| self.parts.copies.settle(name, moved));
-        let lost = traces.as_ref().is_some_and(|t| !t.lost.is_empty()) && copied.is_none();
+        // Each one that is gone or changed has to be in the copy.
+        let lost = traces.as_ref().is_some_and(|t| {
+            let files: Vec<_> = t.lost.clone();
+            !files.is_empty()
+                && !copied
+                    .as_ref()
+                    .is_some_and(|name| self.parts.copies.hold(name, &files))
+        });
         if let Some(name) = copied {
             back.push(format!("{COPY}{name}"));
         }
