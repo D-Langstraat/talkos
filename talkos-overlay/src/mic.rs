@@ -47,6 +47,46 @@ impl<Message> canvas::Program<Message> for Mic {
     }
 }
 
+/// In its place while the line takes a password or a key.
+struct Lock(Color);
+
+impl<Message> canvas::Program<Message> for Lock {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let one = bounds.width / 24.0;
+        let at = |x: f32, y: f32| Point::new(x * one, y * one);
+        let body = Path::rounded_rectangle(
+            at(4.5, 10.5),
+            Size::new(15.0 * one, 11.0 * one),
+            (2.0 * one).into(),
+        );
+        let bow = Path::new(|path| {
+            path.move_to(at(7.5, 10.5));
+            path.line_to(at(7.5, 7.5));
+            path.bezier_curve_to(at(7.5, 1.5), at(16.5, 1.5), at(16.5, 7.5));
+            path.line_to(at(16.5, 10.5));
+        });
+        frame.fill(&body, self.0);
+        let line = Stroke::default().with_color(self.0).with_width(2.0 * one);
+        frame.stroke(&bow, line);
+        vec![frame.into_geometry()]
+    }
+}
+
+pub fn lock<'a, Message: 'a>() -> Element<'a, Message> {
+    let lock = Canvas::new(Lock(look::cloud())).width(SIZE).height(SIZE);
+    iced::widget::container(lock).padding(6).into()
+}
+
 pub fn button<'a, Message: Clone + 'a>(message: Message) -> Element<'a, Message> {
     let mic = Canvas::new(Mic(look::faint())).width(SIZE).height(SIZE);
     let press = pressed(mic)

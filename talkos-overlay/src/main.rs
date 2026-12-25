@@ -23,7 +23,7 @@ use iced::futures::channel::mpsc;
 use iced::keyboard::{self, key};
 use iced::widget::{
     button, column, container, hover, mouse_area, operation, pin, row, scrollable, space, stack,
-    text_input, Column,
+    text_editor, text_input, Column,
 };
 use iced::{
     border, clipboard, event, mouse, window, Background, Color, Element, Event, Fill, Length,
@@ -31,6 +31,7 @@ use iced::{
 };
 
 use look::text;
+use talkos_core::core::assistant::bash_or_talk;
 use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::chats::ChatLine;
 use talkos_core::core::assistant::dropped;
@@ -66,6 +67,9 @@ const EDGE: f32 = 6.0;
 const GRIP: f32 = 10.0;
 const INPUT: &str = "say";
 const MENU_LINE: &str = "asked in the menu";
+/// More than this of a paste is folded into a small card.
+const MANY_LINES: usize = 14;
+const MANY_LETTERS: usize = 1500;
 /// Nothing has this name, so giving it the keys takes them from the line.
 const NOWHERE: &str = "nowhere";
 const TALK: &str = "talk";
@@ -205,6 +209,10 @@ enum Message {
     Paste,
     /// What the line would hold with what was just pasted.
     PastedInto(String),
+    /// What the keys and the mouse do in the box for messages.
+    Edit(text_editor::Action),
+    /// All of a long paste, or the first line of it.
+    Unfold,
     /// What is on the clipboard, and what the line would hold.
     Clip(Option<String>, Option<String>),
     DropBlock,
@@ -239,6 +247,10 @@ enum Message {
     CloseSettings,
     /// The keys went somewhere else a moment ago.
     StillAway(u32),
+    /// Whether the desktop moves things about.
+    Still(bool),
+    /// The line swells once when it begins to wait for someone.
+    Swell,
     /// A folder that was chosen in the desktop's own box, if one was.
     Chosen(Option<String>, bool),
     /// One of the names in the menu was pressed.
@@ -278,6 +290,13 @@ struct App {
     suggestions: Vec<String>,
     status: Status,
     input: String,
+    /// The same text with its lines and the place where the next letter goes.
+    /// Never a password or a key.
+    editor: text_editor::Content,
+    /// What is in there now reads as Bash.
+    in_bash: bool,
+    lines: usize,
+    unfolded: bool,
     /// Where the text goes while it is typed, to be matched.
     typing: Option<std::sync::mpsc::Sender<String>>,
     matches: Matches,
@@ -347,6 +366,8 @@ struct App {
     waiting: Arc<AtomicBool>,
     now: Now,
     ticks: usize,
+    /// The desktop is told to move nothing about, and then nothing here does.
+    still: bool,
     /// The question on the screen, and since when.
     question: Option<(Question, Instant)>,
     /// The last one that has its answer.
@@ -455,6 +476,27 @@ fn keep_size(size: Size) {
     // Not worth a word when it fails: next time it has the usual size.
     let _ = std::fs::create_dir_all(paths::config_dir());
     let _ = std::fs::write(size_file(), text);
+}
+
+/// Enter sends and Shift+Enter begins a new line. What is a key for the
+/// window, like Escape or Ctrl and +, isn't typed.
+fn keys_in_the_box(press: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
+    use text_editor::Binding;
+    if !matches!(press.status, text_editor::Status::Focused { .. }) {
+        return None;
+    }
+    let held = press.modifiers;
+    match press.key.as_ref() {
+        keyboard::Key::Named(key::Named::Enter) if held.shift() => Some(Binding::Enter),
+        keyboard::Key::Named(key::Named::Enter) => Some(Binding::Custom(Message::Send)),
+        keyboard::Key::Named(key::Named::Escape | key::Named::Tab) => None,
+        keyboard::Key::Character("v" | "V") if held.command() => {
+            Some(Binding::Custom(Message::Paste))
+        }
+        keyboard::Key::Character("0" | "+" | "=" | "-") if held.command() => None,
+        _ if held.logo() => None,
+        _ => Binding::from_key_press(press),
+    }
 }
 
 /// Something said, and what came back.
@@ -586,6 +628,7 @@ impl App {
                 matching,
                 watching,
                 ask_for_the_side(),
+                ask_whether_to_keep_still(),
                 operation::focus(INPUT),
             ]),
         )
@@ -648,7 +691,11 @@ impl App {
             true => Subscription::run(every_other_second),
             false => Subscription::none(),
         };
-        Subscription::batch([events, time, again])
+        let swells = match self.swell() > 0.0 {
+            true => Subscription::run(many_moments),
+            false => Subscription::none(),
+        };
+        Subscription::batch([events, time, again, swells])
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -657,7 +704,9 @@ impl App {
         let was = look::size();
         let before = self.size.now();
         look::read();
+        let secure = self.is_secure();
         let next = self.take(message);
+        let next = Task::batch([next, self.same_in_the_box(secure)]);
         if (look::size() - was).abs() < 0.01 {
             return next;
         }
@@ -783,6 +832,21 @@ impl App {
                 self.size.keep(size);
                 Task::none()
             }
+            Message::Edit(action) => {
+                let edits = action.is_edit();
+                self.editor.perform(action);
+                match edits {
+                    true => {
+                        let typed = self.editor.text();
+                        self.take(Message::Typed(typed))
+                    }
+                    false => Task::none(),
+                }
+            }
+            Message::Unfold => {
+                self.unfolded = !self.unfolded;
+                operation::focus(INPUT)
+            }
             // Ctrl and + also type a +, and that isn't meant for the line.
             Message::Typed(typed) if self.is_a_size_key(&typed) => Task::none(),
             // It belongs to the command that waits, and to nothing else.
@@ -812,7 +876,11 @@ impl App {
                 self.input = typed;
                 self.back = 0;
                 self.match_input();
-                Task::none()
+                // A line has no room for a second one.
+                match self.is_tall() {
+                    true => self.open_for_an_answer(),
+                    false => Task::none(),
+                }
             }
             Message::Matched(matches) => {
                 // An answer to what has been typed over since is no use.
@@ -998,8 +1066,20 @@ impl App {
                     return operation::focus(INPUT).chain(operation::move_cursor_to_end(INPUT));
                 }
                 // Several lines never go in as one, and never run by themselves.
-                if clip.contains('\n') && self.hidden().is_none() && !keys::is_a_key(clip) {
-                    self.block = Some(clip.replace('\r', ""));
+                let clip = clip.replace('\r', "");
+                let talk = self.hidden().is_none() && !keys::is_a_key(&clip) && !self.is_secure();
+                let long = clip.lines().count() > MANY_LINES || clip.len() > MANY_LETTERS;
+                if talk && long {
+                    self.block = Some(clip);
+                    self.unfolded = false;
+                    let open = self.open_for_an_answer();
+                    return Task::batch([open, operation::focus(INPUT)]);
+                }
+                if talk && line.is_none() {
+                    let plain = clip.replace('\t', "    ");
+                    let paste = text_editor::Edit::Paste(Arc::new(plain));
+                    let edit = Message::Edit(text_editor::Action::Edit(paste));
+                    return Task::batch([self.take(edit), operation::focus(INPUT)]);
                 } else {
                     let line = line.unwrap_or_else(|| {
                         let plain: String = clip.chars().filter(|c| !c.is_control()).collect();
@@ -1109,6 +1189,11 @@ impl App {
                 }
                 Task::none()
             }
+            Message::Still(still) => {
+                self.still = still;
+                Task::none()
+            }
+            Message::Swell => Task::none(),
             Message::StillAway(at) if at != self.left || self.settings.is_none() => Task::none(),
             // The extension gives them back.
             Message::StillAway(_) => in_background(|_| place("menu")),
@@ -1304,6 +1389,12 @@ impl App {
                     (_, Some(i)) => i.checked_sub(1),
                     (_, None) => None,
                 };
+                Task::none()
+            }
+            // In several lines these go up and down in the text.
+            Message::Key(keyboard::Key::Named(key::Named::ArrowUp | key::Named::ArrowDown))
+                if self.is_tall() =>
+            {
                 Task::none()
             }
             // Not into a box that is there for something else.
@@ -1881,6 +1972,25 @@ impl App {
         Task::none()
     }
 
+    /// Nothing goes on until someone types something here.
+    fn waits_for_someone(&self) -> bool {
+        self.question.is_some() || self.hidden().is_some()
+    }
+
+    /// From 0 up to 1 and back, once, in the first moment of a question.
+    fn swell(&self) -> f32 {
+        const LONG: f32 = 0.9;
+        let since = self
+            .question
+            .as_ref()
+            .map(|(_, since)| since.elapsed().as_secs_f32());
+        match since.filter(|since| *since < LONG && !self.still) {
+            // Never quite 0 before it's over, so that it isn't cut short.
+            Some(since) => (since / LONG * std::f32::consts::PI).sin().max(0.01),
+            None => 0.0,
+        }
+    }
+
     /// What the hidden box asks for, while it is open.
     fn hidden(&self) -> Option<&str> {
         let page = self.settings.as_ref().and_then(|open| open.page.as_deref());
@@ -1893,12 +2003,50 @@ impl App {
         self.hidden().is_some() && !keys::is_talk(typed) || keys::is_a_key(typed)
     }
 
+    /// Nothing of what is typed now may be seen.
+    fn is_secure(&self) -> bool {
+        match &self.question {
+            Some((question, _)) => question.hidden,
+            None => self.after_a_secret || self.is_secret(&self.input),
+        }
+    }
+
+    /// More than fits one line.
+    fn is_tall(&self) -> bool {
+        let wide = self.size.now().map_or(FIRST.width, |size| size.width) - 150.0;
+        let letters = self.input.chars().count() as f32;
+        !self.is_secure() && (self.input.contains('\n') || letters * 11.0 > wide)
+    }
+
+    /// After anything that changed the text from outside of the box: a word
+    /// said before, a password that is over, a message that went out.
+    fn same_in_the_box(&mut self, was_secure: bool) -> Task<Message> {
+        let secure = self.is_secure();
+        let text = if secure { "" } else { self.input.as_str() };
+        if self.editor.text() != text {
+            self.editor = text_editor::Content::with_text(text);
+            let end = text_editor::Motion::DocumentEnd;
+            self.editor.perform(text_editor::Action::Move(end));
+        }
+        // That looks through all programs, so not for each letter.
+        let lines = text.matches('\n').count();
+        if lines != self.lines {
+            self.lines = lines;
+            self.in_bash = lines > 0 && bash_or_talk::is_bash(text);
+        }
+        match secure == was_secure || self.settings.is_some() {
+            true => Task::none(),
+            // It is another box now, and the keys go on in it.
+            false => operation::focus(INPUT).chain(operation::move_cursor_to_end(INPUT)),
+        }
+    }
+
     fn match_input(&mut self) {
         self.picked = None;
         if self.is_secret(&self.input) {
             return;
         }
-        if self.input.trim().is_empty() {
+        if self.input.trim().is_empty() || self.input.contains('\n') {
             self.matches = Matches::default();
         } else if let Some(typing) = &self.typing {
             let _ = typing.send(self.input.clone());
@@ -2052,7 +2200,11 @@ impl App {
                 None => space().into(),
             };
         }
-        let mark = if self.status.private {
+        let waits = self.waits_for_someone();
+        let mark = if waits {
+            // The color for what someone should see now.
+            look::cloud()
+        } else if self.status.private {
             look::private()
         } else {
             look::accent()
@@ -2075,38 +2227,28 @@ impl App {
                 .trim()
                 .into();
         }
+        let password = self.question.as_ref().and_then(|(question, _)| {
+            let what_for = question.what_for.as_ref().filter(|_| question.password)?;
+            // Asked again, that comes first, and what for is still below.
+            if question.text != t!("answers.your_password") {
+                return None;
+            }
+            Some([question.text.as_str(), ", ", what_for].concat())
+        });
         let asks = self.question.as_ref().map(|(question, _)| match question {
-            q if q.hidden => q.text.trim_end_matches(':'),
+            q if q.hidden => password.as_deref().unwrap_or(q.text.trim_end_matches(':')),
             q if !q.choices.is_empty() => t!("window.yes_or_no"),
             _ => t!("window.type_your_answer"),
         });
         let asks = asks.or(self.after_a_secret.then_some("")).or(self.hidden());
-        let secure = match &self.question {
-            Some((question, _)) => question.hidden,
-            None => self.after_a_secret || self.is_secret(&self.input),
-        };
+        let secure = self.is_secure();
         let height = self.height();
         let slim = height < SLIM;
-        let field = text_input(asks.unwrap_or(&usual), &self.input)
-            .secure(secure)
-            .font(look::font())
-            .id(INPUT)
-            .on_input(Message::Typed)
-            .on_paste(Message::PastedInto)
-            .on_submit(Message::Send)
-            .size(22)
-            .padding(Padding::from([if slim { 2 } else { 10 }, 4]))
-            .style(|_, _| text_input::Style {
-                background: Background::Color(Color::TRANSPARENT),
-                border: border::width(0),
-                icon: look::faint(),
-                placeholder: look::faint(),
-                value: look::ink(),
-                selection: Color {
-                    a: 0.35,
-                    ..look::accent()
-                },
-            });
+        let tall = self.is_tall();
+        let field: Element<'_, Message> = match secure {
+            true => self.hidden_box(asks.unwrap_or_default(), slim),
+            false => self.message_box(asks.unwrap_or(&usual), slim),
+        };
         // Commands run in another folder than home. Pressing it goes back.
         let folder = self.status.folder.as_deref().map(|folder| {
             button(text(folder.to_string()).size(14))
@@ -2120,20 +2262,29 @@ impl App {
                     ..button::Style::default()
                 })
         });
-        let mic = (!self.status.no_mic_button).then(|| mic::button(Message::Mic));
+        let mic = match waits && secure {
+            true => Some(mic::lock()),
+            false => (!self.status.no_mic_button).then(|| mic::button(Message::Mic)),
+        };
         let top = row![text("›").size(26).color(mark)]
             .push(folder)
             .push(field)
             .push(mic)
             .spacing(12)
-            .height(if slim { Fill } else { Length::Fixed(46.0) })
-            .align_y(iced::Center);
+            .height(if slim { Fill } else { Length::Shrink })
+            // With several lines the rest stays beside the last one.
+            .align_y(if tall && !slim {
+                iced::Alignment::End
+            } else {
+                iced::Alignment::Center
+            });
         // Pasted lines are in the same box, and it grows with them.
         let inside = match slim {
             true => column![top],
             false => column![self.pasted(), top],
         };
         let here = self.focused && !self.on_the_time && self.settings.is_none();
+        let edge = if waits { 2.0 + 3.0 * self.swell() } else { 1.0 };
         let line = container(
             container(inside)
                 .padding(Padding::from([0, 14]))
@@ -2142,7 +2293,7 @@ impl App {
                 .max_height(if slim { 54.0 } else { f32::INFINITY })
                 .style(move |_| container::Style {
                     background: Some(Background::Color(look::field())),
-                    border: border::rounded(16).width(1).color(match here {
+                    border: border::rounded(16).width(edge).color(match here || waits {
                         true => mark,
                         false => look::field_edge(),
                     }),
@@ -2245,6 +2396,71 @@ impl App {
         stack![away, pin(menu).x(x).y(y)].into()
     }
 
+    /// Where passwords and keys go. It shows dots, whatever is typed.
+    fn hidden_box<'a>(&'a self, asks: &str, slim: bool) -> Element<'a, Message> {
+        text_input(asks, &self.input)
+            .secure(true)
+            .font(look::font())
+            .id(INPUT)
+            .on_input(Message::Typed)
+            .on_paste(Message::PastedInto)
+            .on_submit(Message::Send)
+            .size(22)
+            .padding(Padding::from([if slim { 2 } else { 10 }, 4]))
+            .style(|_, _| text_input::Style {
+                background: Background::Color(Color::TRANSPARENT),
+                border: border::width(0),
+                icon: look::faint(),
+                placeholder: look::faint(),
+                value: look::ink(),
+                selection: Color {
+                    a: 0.35,
+                    ..look::accent()
+                },
+            })
+            .into()
+    }
+
+    /// Where messages are written. It grows with them up to a third of the
+    /// window, and then it scrolls.
+    fn message_box<'a>(&'a self, asks: &str, slim: bool) -> Element<'a, Message> {
+        let (font, size) = match self.in_bash {
+            true => (look::code(), 16.0),
+            false => (look::font(), 22.0),
+        };
+        // Always whole lines, and in a slim window that is one.
+        let most = if slim {
+            29.0
+        } else {
+            let line = size * 1.3;
+            (self.height() / 3.0 / line).floor().max(2.0) * line + 0.5
+        };
+        let editor = text_editor(&self.editor)
+            .placeholder(asks.to_string())
+            .id(INPUT)
+            .on_action(Message::Edit)
+            .key_binding(keys_in_the_box)
+            .font(font)
+            .size(size)
+            .padding(Padding::from([0, 4]))
+            .max_height(most)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            .style(|_, _| text_editor::Style {
+                background: Background::Color(Color::TRANSPARENT),
+                border: border::width(0),
+                placeholder: look::faint(),
+                value: look::ink(),
+                selection: Color {
+                    a: 0.35,
+                    ..look::accent()
+                },
+            });
+        // What scrolled out at the top stays inside of the box.
+        container(container(editor).clip(true))
+            .padding(Padding::from([if slim { 2 } else { 9 }, 0]))
+            .into()
+    }
+
     /// Several lines that were pasted, to look over first.
     fn pasted(&self) -> Element<'_, Message> {
         if self.question.is_some() || self.after_a_secret {
@@ -2261,26 +2477,51 @@ impl App {
         let Some(block) = &self.block else {
             return space().into();
         };
-        let count = block.lines().count();
-        let mut shown = block.lines().take(6).collect::<Vec<_>>().join("\n");
-        if count > 6 {
-            shown.push_str("\n…");
-        }
-        let about = row![
-            text(format!(
-                "{count} lines pasted. Nothing runs until you press Enter."
-            ))
-            .size(12)
-            .color(look::faint())
-            .width(Fill),
-            quiet("remove", Message::DropBlock),
+        // One line of it and how many there are. Pressing it shows them all.
+        let first = block.lines().find(|line| !line.trim().is_empty());
+        let first = first.unwrap_or_default().trim_end().to_string();
+        let count = t!("window.lines_pasted", count = block.lines().count());
+        let head = button(
+            row![
+                text(first)
+                    .size(13)
+                    .font(look::code())
+                    .wrapping(iced::widget::text::Wrapping::None)
+                    .width(Fill),
+                text(count).size(12).color(look::faint()),
+            ]
+            .spacing(12)
+            .align_y(iced::Center),
+        )
+        .on_press(Message::Unfold)
+        .padding(Padding::from([4, 6]))
+        .width(Fill)
+        .style(|_, _| button::Style {
+            text_color: look::ink(),
+            ..button::Style::default()
+        });
+        let head = row![
+            container(head).width(Fill).clip(true),
+            quiet("×", Message::DropBlock)
         ]
+        .spacing(8)
         .align_y(iced::Center);
-        let block = container(column![about, text(shown).size(13).font(look::code())].spacing(6))
-            .padding(12)
+        let all = self.unfolded.then(|| {
+            let all = text(block.as_str()).size(13).font(look::code());
+            container(scrollable(container(all).padding(6).width(Fill)))
+                .max_height((self.height() / 3.0).max(80.0))
+        });
+        let says = text(t!("window.nothing_runs_until_enter"))
+            .size(12)
+            .color(look::faint());
+        let says = container(says).padding(Padding::from([0, 6]));
+        let block = container(column![head].push(all).push(says).spacing(4))
+            .padding(8)
             .width(Fill)
             .style(inset);
-        container(block).padding(Padding::ZERO.bottom(12)).into()
+        container(block)
+            .padding(Padding::ZERO.top(10).bottom(4))
+            .into()
     }
 
     /// Matches while something is typed, and otherwise the conversation.
@@ -2561,10 +2802,14 @@ impl App {
     /// What the running command has printed.
     fn output(&self) -> Element<'_, Message> {
         let job = self.now.job.as_ref();
-        let Some(job) = job.filter(|job| !job.output.trim().is_empty()) else {
+        // The box and the line under it say that a password is needed.
+        let asks = |line: &str| line.starts_with("[sudo") || line.starts_with("Sorry, try again");
+        let output = job.map(|job| job.output.lines().filter(|line| !asks(line)));
+        let output = output.map(|lines| lines.collect::<Vec<_>>().join("\n"));
+        let Some(output) = output.filter(|output| !output.trim().is_empty()) else {
             return space().into();
         };
-        container(text(&job.output).size(13).font(look::code()))
+        container(text(output).size(13).font(look::code()))
             .padding(12)
             .width(Fill)
             .style(inset)
@@ -2613,8 +2858,13 @@ impl App {
         body: Column<'a, Message>,
         question: &'a Question,
     ) -> Column<'a, Message> {
-        let says = if question.password {
-            t!("window.type_your_password_in_the_line").to_string()
+        let says = if question.password && question.text != t!("answers.your_password") {
+            [question.text.trim_end_matches(':'), "."].concat()
+        } else if question.password {
+            match &question.what_for {
+                Some(what_for) => t!("window.waiting_for_your_password_for", what_for = what_for),
+                None => t!("window.waiting_for_your_password").to_string(),
+            }
         } else if question.hidden {
             t!("window.im_waiting_for_you_type_it", text = question.text)
         } else {
@@ -3028,6 +3278,17 @@ fn minutes() -> impl iced::futures::Stream<Item = Message> {
     receiver
 }
 
+fn many_moments() -> impl iced::futures::Stream<Item = Message> {
+    let (sender, receiver) = mpsc::unbounded();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(40));
+        if sender.unbounded_send(Message::Swell).is_err() {
+            return;
+        }
+    });
+    receiver
+}
+
 fn every_other_second() -> impl iced::futures::Stream<Item = Message> {
     let (sender, receiver) = mpsc::unbounded();
     std::thread::spawn(move || loop {
@@ -3139,6 +3400,17 @@ fn to_the_clipboard(text: String) -> Task<Message> {
         clipboard::write(text.clone()),
         clipboard::write_primary(text),
     ])
+}
+
+/// Someone who switched moving things off doesn't want one here either.
+fn ask_whether_to_keep_still() -> Task<Message> {
+    in_background(|send| {
+        let moves = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+            .output();
+        let still = moves.is_ok_and(|out| out.stdout.starts_with(b"false"));
+        send(Message::Still(still));
+    })
 }
 
 /// Where the window belongs is up to the extension. Without it, nowhere.
