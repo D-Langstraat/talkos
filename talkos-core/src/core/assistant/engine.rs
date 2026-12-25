@@ -1207,6 +1207,11 @@ impl Assistant {
                     return reply;
                 }
             }
+            Read::Talk if !answers_a_question && what_follows(text).is_some() => {
+                if let Some(reply) = self.about_what_follows(session, text, progress) {
+                    return reply;
+                }
+            }
             Read::About { ask, script } => {
                 session.pending = None;
                 return self.about_a_script(session, &ask, &script, progress);
@@ -3223,6 +3228,23 @@ impl Assistant {
         self.about_a_log(session, &lines[from..=to].join("\n"))
     }
 
+    /// "What does this mean: segfault at 0": it is about what follows, whatever
+    /// happened here a moment ago.
+    fn about_what_follows(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        let (ask, what) = what_follows(text)?;
+        if let Some(reply) = self.about_a_log(session, what) {
+            return Some(reply);
+        }
+        let evidence = vec![Evidence::new(t!("engine.what_you_typed"), what)];
+        session.results.clone_from(&evidence);
+        Some(self.explain_evidence(session, ask, evidence, progress))
+    }
+
     /// "What does that mean?", "is this bad?", right under what a command
     /// printed.
     fn asks_about_what_is_shown(&self, text: &str) -> bool {
@@ -3287,8 +3309,9 @@ impl Assistant {
     /// Whether something is wrong, from the lines of a log.
     fn about_a_log(&mut self, session: &mut Session, text: &str) -> Option<Reply> {
         let now = said_at::now();
-        let entries = logs::read(text, now)?;
         let commands = self.commands_that_ran();
+        let entries =
+            logs::read(text, now).or_else(|| Some(vec![logs::known_line(text, &commands)?]))?;
         let counts_to_24 = self.counts_to_24;
         let verdict = logs::verdict(&entries, &commands, &|at| {
             said_at::beside(at.timestamp(), now, counts_to_24)
@@ -6421,7 +6444,19 @@ impl Assistant {
             }
             if said.iter().any(|s| claims::tells_what_is_kept(s)) {
                 self.log("WARN", "a guess about what is kept, not said");
-                return self.what_i_do_know(text);
+                // On another question the rest of the answer still stands.
+                let rest: Vec<&str> = said
+                    .iter()
+                    .copied()
+                    .filter(|s| !claims::tells_what_is_kept(s))
+                    .collect();
+                if rest.is_empty() || my_data::asks_about_keeping(text) {
+                    return self.what_i_do_know(text);
+                }
+                return Reply {
+                    text: rest.join(" "),
+                    ..reply
+                };
             }
         }
         // Without a model, what I know by heart is still worth saying.
@@ -6975,6 +7010,23 @@ fn comes_from(answer: &str, passage: &str, question: &str) -> bool {
 }
 
 /// The words in a question that say what it is about.
+/// "What does this mean: ..." and "is this bad: ...", with what follows.
+fn what_follows(text: &str) -> Option<(&str, &str)> {
+    let (ask, what) = text.split_once(": ")?;
+    let low = ask.to_lowercase();
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let asks = has(&["mean", "means", "meaning", "explain", "understand"])
+        || has(&["is", "should"])
+            && has(&["bad", "serious", "normal", "worry", "wrong", "problem"]);
+    let what = what.trim().trim_matches(['"', '`']);
+    (asks && !what.contains('\n') && words.len() <= 9 && what.split_whitespace().count() >= 3)
+        .then_some((ask, what))
+}
+
 fn telling_words(question: &str) -> Vec<String> {
     const SMALL: &[&str] = &[
         "what", "when", "where", "which", "whose", "does", "have", "were", "with", "that", "this",

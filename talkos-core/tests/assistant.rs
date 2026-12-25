@@ -6105,6 +6105,18 @@ fn a_failing_drive_is_brought_up_and_the_rest_waits() {
 }
 
 #[test]
+fn a_question_with_a_line_after_it_is_about_that_line() {
+    let mut s = setup(&["It means the tap was closed."]);
+    s.say("never look at my terminal");
+    s.say("ls /nowhere");
+    let reply = s.say("what does this mean: kernel: ata1.00: failed command: READ FPDMA QUEUED");
+    assert!(reply.text.contains("matters"), "{reply:?}");
+    let reply = s.say("what does this mean: valve 7 did not answer in time");
+    assert_eq!(reply.text, "It means the tap was closed.");
+    assert_eq!(reply.evidence, ["what you typed"]);
+}
+
+#[test]
 fn an_update_says_hello_once() {
     let mut s = setup(&[]);
     s.say("never look at my terminal");

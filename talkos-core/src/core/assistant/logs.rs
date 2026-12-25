@@ -60,6 +60,23 @@ pub(super) fn read(text: &str, now: DateTime<Local>) -> Option<Vec<Entry>> {
     (!entries.is_empty() && others <= entries.len()).then_some(entries)
 }
 
+/// One line without a time, copied from somewhere: "kernel: ata1.00: ...".
+/// `None` when no sentence was written for it.
+pub(super) fn known_line(line: &str, commands: &[Record]) -> Option<Entry> {
+    let line = line.trim();
+    let (who, says) = match line.split_once(": ") {
+        Some((who, says)) if !who.contains(' ') && who == "kernel" => (who, says),
+        _ => ("kernel", line),
+    };
+    let entry = Entry {
+        at: None,
+        who: who.to_string(),
+        says: says.trim().to_string(),
+        line: line.to_string(),
+    };
+    meaning(&entry, commands).is_some().then_some(entry)
+}
+
 /// "Dec 24 07:08:38 garden sudo[168]: conversation failed", the same with a
 /// date like 2026-12-24T07:08:38, or "[   12.345] usb 1-1: ...".
 fn entry(line: &str, now: DateTime<Local>) -> Option<Entry> {
@@ -134,6 +151,8 @@ fn meaning(entry: &Entry, commands: &[Record]) -> Option<(bool, String)> {
         "medium error",
         "unrecovered read error",
         "critical target error",
+        "failed command: read",
+        "failed command: write",
     ]) {
         return matters(match device(&entry.says) {
             Some(disk) => t!("logs.the_disk_couldnt_read_or_write", disk = disk),

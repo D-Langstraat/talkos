@@ -406,6 +406,7 @@ looks_secret = "{name} looks like it holds a password or a key, so I don't read 
 no_words_in_it = "There are no words in it that I can read. {known}"
 
 [engine]
+what_you_typed = "what you typed"
 where_it_ran = "In {folder}, where it ran before. {says}"
 paco = "Paco: {rest}"
 im_paco_say_what_you_want = "I'm Paco. Say what you want in plain words, and I'll do it. The Windows key opens me any time, and so does {key}. The time on top opens all settings. What should I call you?"
