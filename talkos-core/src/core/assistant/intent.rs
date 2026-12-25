@@ -170,6 +170,8 @@ pub enum Fact {
     FolderSize(String),
     Memory,
     Busy,
+    /// Everything that runs right now.
+    Running,
     /// What uses the most memory.
     Hungry,
     /// "Is anything wrong with my computer?"

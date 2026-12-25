@@ -209,6 +209,27 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     (!machine && (1..=3).contains(&left.len())).then_some(Wish::App(name))
 }
 
+/// An answer to "When is it slow?", which leaves out what the question said:
+/// "everything", "when I open Firefox", "always, since last week".
+pub(super) fn answered(text: &str) -> Option<Wish> {
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    let since = low.split(" since ").next().unwrap_or(&low);
+    let first = since.split([',', '.', ';', '!']).next().unwrap_or(since);
+    let words: Vec<&str> = first.split_whitespace().collect();
+    // "Open Firefox" is something to do.
+    let does = ["open", "start", "run", "close", "make", "show", "play"];
+    if words.is_empty() || words.len() > 9 || does.contains(&words[0]) {
+        return None;
+    }
+    if ["everything", "all", "always", "constantly", "everywhere"]
+        .iter()
+        .any(|w| words.contains(w))
+    {
+        return Some(Wish::Always);
+    }
+    understand(&["it is slow ", first].concat())
+}
+
 /// Everything about this computer that may make it slow, as "name=value".
 const LOOK: &str = r#"# what makes it slow
 awk '/^MemTotal|^MemAvailable|^SwapTotal|^SwapFree/ { sub(":", "", $1); print $1 "=" $2 }' /proc/meminfo

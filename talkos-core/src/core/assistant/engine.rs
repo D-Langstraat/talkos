@@ -1865,7 +1865,10 @@ impl Assistant {
             return self.housekeeping(session, wish, progress);
         }
         // "My car is slow" is no question for here.
-        let slow = super::slow::understand(text).filter(|wish| match wish {
+        let asked_when = session.choices.iter().any(|c| c.say == super::slow::ALWAYS);
+        let slow = super::slow::understand(text)
+            .or_else(|| super::slow::answered(text).filter(|_| asked_when));
+        let slow = slow.filter(|wish| match wish {
             super::slow::Wish::App(name) => self.is_an_app(name) || self.runs_by_name(name),
             _ => true,
         });
@@ -5011,6 +5014,7 @@ impl Assistant {
             }
             Fact::Hungry => self.what_takes_the_most(session),
             Fact::Busy => self.what_works_the_hardest(session),
+            Fact::Running => self.what_runs(),
             Fact::Network => {
                 let out = self.run_quietly(
                     "nmcli -t -f NAME,TYPE connection show --active 2>/dev/null | grep -v loopback | head -3; \

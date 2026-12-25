@@ -319,6 +319,23 @@ impl Assistant {
         reply.choice(t!("running.show_me"), SHOW)
     }
 
+    /// "What is running?": the windows, and what works behind them.
+    pub(super) fn what_runs(&mut self) -> Reply {
+        let now = self.at_work();
+        if now.all.is_empty() {
+            return Reply::sorry(t!("running.i_couldnt_see_whats_running"));
+        }
+        let mut open: Vec<String> = self.windows().into_iter().map(|w| w.app).collect();
+        open.sort();
+        open.dedup();
+        let open = match open.is_empty() {
+            true => String::new(),
+            false => t!("running.these_are_open", apps = open.join(", ")) + " ",
+        };
+        Reply::say([&open, t!("running.the_busiest_first")].concat())
+            .details(self.listed(&now, false))
+    }
+
     pub(super) fn what_takes_the_most(&mut self, session: &mut Session) -> Reply {
         let out = self.run_quietly(ALL).stdout;
         let (mut all, total) = read(&out, &(self.parts.apps)());

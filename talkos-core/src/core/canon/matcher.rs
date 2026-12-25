@@ -244,7 +244,9 @@ fn strip_leading_filler(text: &str) -> String {
     while changed {
         changed = false;
         for filler in &filler_phrases {
-            if result.starts_with(filler) {
+            // "Everything" alone doesn't ask whether I know everything.
+            let rest = result.strip_prefix(filler);
+            if rest.is_some_and(|rest| *filler != "do you know " || rest.contains(' ')) {
                 result = result[filler.len()..].to_string();
                 changed = true;
                 break;

@@ -111,6 +111,7 @@ const ABILITIES: &[Ability] = &[
     can(LOOKS, "clock time hide show off on away corner move", "hide the clock"),
     can(LOOKS, "desktop bare empty clean usual dock taskbar bar clock icons hide show move pieces", "what can I change on the desktop?"),
     can(LOOKS, "default browser mail pdf player opens start startup login program", "change my default browser"),
+    can(MACHINE, "running programs apps processes background now", "what's running"),
     can(MACHINE, "computer doing health wrong slow memory battery busy", "how is my computer doing"),
     can(MACHINE, "disk space full storage big", "what's taking up space?"),
     can(MACHINE, "free space room disk full storage clean clear", "free up some disk space"),

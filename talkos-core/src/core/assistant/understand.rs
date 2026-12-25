@@ -1629,6 +1629,9 @@ fn facts(said: &Said) -> Option<Intent> {
     ]) {
         return fact(Fact::Date);
     }
+    if what_runs(said) {
+        return fact(Fact::Running);
+    }
     let asks = said.starts_any(&[
         "how", "how's", "what", "what's", "show", "check", "is", "am", "do", "tell", "why",
         "battery", "disk", "memory", "ram",
@@ -2404,12 +2407,83 @@ fn is_an_address(word: &str) -> bool {
 // Words
 // ---------------------------------------------------------------------------
 
-/// What was said, word by word: as typed, and in lower case for matching.
 /// Stands for all of them, where a folder has a name.
 pub(super) const EVERY_FOLDER: &str = "*";
 
-#[derive(Debug, Clone, PartialEq)]
+/// "What's running", "which programs are running in the background", "show me
+/// everything that runs on this computer", and nothing more than that.
+fn what_runs(said: &Said) -> bool {
+    const AROUND: &[&str] = &[
+        "what",
+        "what's",
+        "whats",
+        "which",
+        "is",
+        "are",
+        "all",
+        "the",
+        "my",
+        "me",
+        "on",
+        "in",
+        "right",
+        "now",
+        "currently",
+        "here",
+        "this",
+        "that",
+        "that's",
+        "everything",
+        "programs",
+        "program",
+        "apps",
+        "app",
+        "applications",
+        "processes",
+        "process",
+        "things",
+        "stuff",
+        "tasks",
+        "background",
+        "behind",
+        "computer",
+        "pc",
+        "laptop",
+        "machine",
+        "system",
+        "of",
+        "a",
+        "list",
+        "show",
+        "see",
+        "give",
+        "else",
+        "do",
+        "i",
+        "have",
+        "at",
+        "moment",
+    ];
+    let runs = |w: &str| ["running", "runs", "run"].contains(&w);
+    said.has_any(&["running", "runs"])
+        && said.has_any(&[
+            "what",
+            "what's",
+            "whats",
+            "which",
+            "list",
+            "show",
+            "see",
+            "everything",
+        ])
+        && said
+            .low
+            .iter()
+            .all(|w| runs(w) || AROUND.contains(&w.as_str()))
+}
 
+/// What was said, word by word: as typed, and in lower case for matching.
+#[derive(Debug, Clone, PartialEq)]
 struct Said {
     raw: Vec<String>,
     low: Vec<String>,
@@ -3351,6 +3425,15 @@ mod tests {
             ("is anything wrong with my system", Fact::Health),
             ("how's my computer doing?", Fact::Health),
             ("what's using all my memory", Fact::Hungry),
+            ("what's running?", Fact::Running),
+            (
+                "which programs are running in the background",
+                Fact::Running,
+            ),
+            (
+                "show me everything that runs on this computer",
+                Fact::Running,
+            ),
             ("how much ram do i have", Fact::Memory),
             ("what's my ip address", Fact::Network),
             (

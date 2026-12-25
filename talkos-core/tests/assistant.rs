@@ -7815,6 +7815,13 @@ fn what_kept_the_computer_busy_is_known_later() {
     let reply = s.say("all the time");
     assert!(reply.text.contains("most likely reason"), "{reply:?}");
     assert!(reply.choices[0].say.contains("free up"), "{reply:?}");
+    for answer in ["everything", "always, since a week"] {
+        s.say("why is my computer slow");
+        let reply = s.say(answer);
+        assert!(reply.text.contains("most likely reason"), "{reply:?}");
+    }
+    let reply = s.say("what is running");
+    assert!(reply.details.is_some_and(|list| list.contains("Processor")));
     s.say("why is my computer slow");
     let reply = s.say("when you answer");
     assert!(reply.text.contains("on the 2 cores"), "{reply:?}");

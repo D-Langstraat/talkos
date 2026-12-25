@@ -3215,7 +3215,8 @@ fn edges(side: Option<&str>) -> Element<'static, Message> {
 fn source(reply: &Reply) -> String {
     let took = match reply.took_ms {
         ms if ms < 1000 => t!("window.ms", ms = ms),
-        ms => format!("{:.1} s", ms as f64 / 1000.0),
+        ms if ms < 120_000 => format!("{:.1} s", ms as f64 / 1000.0),
+        ms => t!("window.min", min = ms / 60_000),
     };
     let line = format!("{} · {took}", reply.source.label());
     match reply.evidence.is_empty() {
