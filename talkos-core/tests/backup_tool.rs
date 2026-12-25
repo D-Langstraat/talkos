@@ -58,6 +58,10 @@ impl Pretend {
             .env("TALKOS_DRIVES", self.at("drives"))
             .env("TALKOS_SAME_DRIVE", "1")
             .env("XDG_RUNTIME_DIR", self.at("run"))
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.at("bin").display()),
+            )
             .output()
             .unwrap()
     }
@@ -149,6 +153,30 @@ fn coming_back_writes_over_nothing() {
     assert!(p.at("home/Documents/two words.txt").is_file());
 }
 
+/// The real one, on a drive that doesn't take a name with a colon.
+const PICKY: &str = r#"#!/bin/bash
+case "$*" in
+*--out-format*) printf '%s\n' Documents/ 'Documents/at 10:30.txt' ;;
+*--delete*) /usr/bin/rsync --exclude='*:*' "$@"; exit 23 ;;
+*) exec /usr/bin/rsync "$@" ;;
+esac
+"#;
+
+#[test]
+fn what_couldnt_be_copied_has_a_name() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Pretend::new();
+    p.write("home/Documents/at 10:30.txt", "x");
+    p.write("bin/rsync", PICKY);
+    let everyone = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(p.at("bin/rsync"), everyone).unwrap();
+    assert!(p.run(&["make", &p.drive()]).status.success());
+    let look = p.look();
+    assert!(look.contains("skipped=1"), "{look}");
+    assert!(look.contains("missed=Documents/at 10:30.txt"), "{look}");
+    assert!(p.base().join("Files/Documents/letter.txt").is_file());
+}
+
 /// A home that isn't there, like an encrypted one that didn't open, must not
 /// empty the backup.
 #[test]
@@ -158,7 +186,10 @@ fn an_empty_home_takes_nothing_away() {
     let files = p.base().join("Files");
     fs::remove_dir_all(p.at("home")).unwrap();
     fs::create_dir_all(p.at("home")).unwrap();
-    assert!(!p.run(&["make", &p.drive()]).status.success());
+    // The second time there is a note about the first.
+    for _ in 0..2 {
+        assert!(!p.run(&["make", &p.drive()]).status.success());
+    }
     assert!(files.join("Documents/letter.txt").is_file());
 }
 

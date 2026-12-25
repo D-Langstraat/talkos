@@ -29,10 +29,18 @@ say() {
     (umask 077 && printf '%s\n' "$1" > "$state.new") && mv "$state.new" "$state"
 }
 
+# How far it is, for whoever looks. Nothing reads along when it runs by itself.
+percent() {
+    [ -t 1 ] || { cat > /dev/null && return; }
+    stdbuf -o0 tr '\r' '\n' | sed -unE 's/.* ([0-9]+)% .*/\1%/p' |
+        while read -r now; do printf '\r%s' "$now"; done
+    echo
+}
+
 # The last one that worked stays known.
 fail() {
     local kept
-    kept=$(grep -E '^(done|at|skipped)=' "$state" 2>/dev/null)
+    kept=$(grep -E '^(done|at|skipped|missed|names)=' "$state" 2>/dev/null)
     say "$(printf '%s\n' "$kept" "failed=$1" | sed '/^$/d')"
     echo "$1" >&2
     exit 1
@@ -92,8 +100,9 @@ make() {
     is_another "$drive" || fail "That's on the same drive as your files, so it would go down with them."
     [ -w "$drive" ] || fail "I may not write to that drive."
     # Nothing to copy means that something is wrong here, not that all of it
-    # should go from the backup too.
-    [ -n "$(ls -A "$home" 2>/dev/null)" ] || fail "Your home folder looks empty, so I left the backup alone."
+    # should go from the backup too. Programs make these three by themselves.
+    [ -n "$(ls -A "$home" 2>/dev/null | grep -vxE '\.(local|cache|config)')" ] ||
+        fail "Your home folder looks empty, so I left the backup alone."
     base=$drive/$own
     files=$base/Files
     mkdir -p "$files" "$base/Older" "$base/Programs" || fail "I couldn't make a folder on the drive."
@@ -125,13 +134,24 @@ make() {
     [ $((${need:-0} / 1024 + spare)) -le "$free" ] ||
         fail "There isn't enough room on the drive: it takes $((${need:-0} / 1000000000 + 1)) GB more, and $((free / 1000000)) GB are free."
 
-    skipped=$(rsync "${keep[@]}" "${out[@]}" --delete --backup --backup-dir="$base/Older/$now" \
-        "$home/" "$files/" 2>&1 >/dev/null)
-    how=$?
+    local errors
+    errors=$(mktemp) || fail "I couldn't write to the disk of this computer."
+    rsync "${keep[@]}" "${out[@]}" --delete --backup --backup-dir="$base/Older/$now" \
+        --no-inc-recursive --info=progress2 "$home/" "$files/" 2> "$errors" | percent
+    how=${PIPESTATUS[0]}
+    local last=''
+    last=$(tail -n 1 "$errors")
+    rm -f "$errors"
     case $how in
     0 | 23 | 24) ;;
-    *) fail "It stopped in the middle: $(tail -n 1 <<<"$skipped")" ;;
+    *) fail "It stopped in the middle: $last" ;;
     esac
+    # What would still have to be copied is what couldn't be.
+    local missed=''
+    if [ "$how" != 0 ]; then
+        missed=$(rsync "${keep[@]}" "${out[@]}" --dry-run --out-format=%n "$home/" "$files/" 2>/dev/null |
+            grep -v '/$')
+    fi
 
     apt-mark showmanual > "$base/Programs/from Ubuntu.txt" 2>/dev/null
     snap list > "$base/Programs/from the App Center.txt" 2>/dev/null
@@ -145,12 +165,16 @@ make() {
         [[ ${old##*/} < $last_kept ]] && rm -rf -- "$old"
     done
     sync -f "$drive"
-    skipped=$(grep -cE '^(rsync|file has vanished|cannot delete)' <<<"$skipped")
-    # The last line of rsync only counts the ones before it.
-    [ "$how" = 0 ] || skipped=$((skipped > 1 ? skipped - 1 : skipped))
-    say "done=$(date -Iseconds)
-skipped=$skipped
-at=$drive"
+    skipped=$(grep -c . <<<"$missed")
+    mkdir -p "$data"
+    umask 077
+    {
+        printf 'done=%s\nskipped=%s\nat=%s\n' "$(date -Iseconds)" "$skipped" "$drive"
+        [ -z "$missed" ] || head -n 3 <<<"$missed" | sed 's/^/missed=/'
+        # Those drives don't take every name.
+        [ "${keep[0]}" = -a ] || ! grep -q '[:?*"<>|\\]' <<<"$missed" || echo names=yes
+    } > "$data/backup.new"
+    mv "$data/backup.new" "$state"
     echo "The backup is done."
 }
 

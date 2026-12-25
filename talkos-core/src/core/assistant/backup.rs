@@ -15,6 +15,7 @@ use chrono::{DateTime, Local, TimeDelta};
 
 use super::chats::on_day_and_time;
 use super::engine::{Assistant, OnProgress, Session};
+use super::everyday::together;
 use super::reply::Reply;
 use crate::core::exec::copies::Targets;
 use crate::core::exec::plan::{quote, Plan};
@@ -318,6 +319,10 @@ struct State {
     at: Option<PathBuf>,
     /// Files that couldn't be read.
     skipped: usize,
+    /// The first few of them, from the home folder on.
+    missed: Vec<String>,
+    /// That kind of drive doesn't take every name.
+    names: bool,
     failed: Option<String>,
     working: bool,
     /// The folder on a drive that is for this computer and this person.
@@ -348,6 +353,8 @@ impl State {
                 }
                 "at" => state.at = Some(value.into()),
                 "skipped" => state.skipped = value.parse().unwrap_or(0),
+                "missed" => state.missed.push(value.to_string()),
+                "names" => state.names = true,
                 "failed" => state.failed = Some(value.to_string()),
                 "working" => state.working = true,
                 "own" => state.own = value.to_string(),
@@ -384,6 +391,30 @@ impl State {
 }
 
 impl State {
+    /// What isn't in it, if anything.
+    fn left_out(&self) -> Option<String> {
+        if self.skipped == 0 {
+            return None;
+        }
+        let mut names = self.missed.clone();
+        if self.skipped > names.len() {
+            names.clear();
+        }
+        let mut text = match names.is_empty() {
+            true => t!("backup.couldnt_read", count = self.skipped),
+            false => t!("backup.these_couldnt", names = together(&names)),
+        };
+        if self.skipped > names.len() && !self.missed.is_empty() {
+            let few = self.missed.join(", ");
+            text = t!("backup.like_these", count = self.skipped, names = few);
+        }
+        if self.names {
+            text.push(' ');
+            text.push_str(t!("backup.not_every_name"));
+        }
+        Some(text)
+    }
+
     /// Where the files are, in the backup of this computer.
     fn files(&self) -> Option<PathBuf> {
         let files = self.with_one()?.place.join(&self.own).join("Files");
@@ -542,9 +573,9 @@ impl Assistant {
             when = on_day_and_time(done),
             drive = name_of(at)
         );
-        if state.skipped > 0 {
+        if let Some(left_out) = state.left_out() {
             text.push(' ');
-            text.push_str(&t!("backup.couldnt_read", count = state.skipped));
+            text.push_str(&left_out);
         }
         if let Some(why) = &state.failed {
             text.push(' ');
@@ -738,9 +769,9 @@ impl Assistant {
             Some(at) => t!("backup.made", drive = name_of(at)),
             None => t!("backup.done_so").to_string(),
         };
-        if state.skipped > 0 {
+        if let Some(left_out) = state.left_out() {
             text.push(' ');
-            text.push_str(&t!("backup.couldnt_read", count = state.skipped));
+            text.push_str(&left_out);
         }
         let reply = Reply::say(text);
         Some(match self.settings.paco.backs_up {

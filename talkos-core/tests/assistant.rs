@@ -6985,7 +6985,7 @@ fn the_files_go_to_another_drive_and_come_back() {
     }
     assert!(!ran(&s, "backup make"));
     let done = format!(
-        "done={}\nskipped=2\nat={}\n",
+        "done={}\nskipped=2\nat={}\nmissed=a: b.txt\nmissed=c?.txt\nnames=yes\n",
         chrono::Local::now().to_rfc3339(),
         blue.display()
     );
@@ -6993,7 +6993,8 @@ fn the_files_go_to_another_drive_and_come_back() {
     let reply = s.say("yes");
     assert!(ran(&s, "backup make"), "{:?}", s.pretended());
     assert!(reply.text.contains("are on Blue now"), "{reply:?}");
-    assert!(reply.text.contains("2 files couldn't"), "{reply:?}");
+    assert!(reply.text.contains("a: b.txt and c?.txt"), "{reply:?}");
+    assert!(reply.text.contains("another name"), "{reply:?}");
 
     // Once a day is one press away, and stops as easily.
     let daily = reply.choices[0].say.clone();
