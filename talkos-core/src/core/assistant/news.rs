@@ -47,13 +47,13 @@ pub(super) fn understand(text: &str) -> bool {
 impl Assistant {
     pub(super) fn whats_new(&self) -> Reply {
         let lines = [
-            t!("news.size"),
-            t!("news.why"),
-            t!("news.paper"),
+            t!("news.mine"),
+            t!("news.busy"),
+            t!("news.letters"),
+            t!("news.play"),
+            t!("news.lists"),
             t!("news.backup"),
-            t!("news.snapshots"),
-            t!("news.stays"),
-            t!("news.menu"),
+            t!("news.size"),
             t!("news.update"),
         ];
         Reply::say(t!("news.in_this_version", version = VERSION))
