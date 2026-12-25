@@ -43,6 +43,7 @@ use talkos_core::core::exec::answers::Question;
 use talkos_core::core::keys::{self, Secret};
 use talkos_core::core::paths;
 use talkos_core::core::settings::AiMode;
+use talkos_core::core::theme::{next_size, Notches};
 use talkos_service::client::{Client, Now, PrivateOver, Updated, Welcome};
 use talkos_service::off_disk::no_crash_report;
 use talkos_service::protocol::OnTimer;
@@ -75,6 +76,9 @@ const ANSWER: u8 = 1;
 const DETAILS: u8 = 200;
 /// Where the pointer was last seen.
 static POINTER: Mutex<Point> = Mutex::new(Point::ORIGIN);
+static CTRL: AtomicBool = AtomicBool::new(false);
+/// How long the size stays on the screen after it changed.
+const SIZE_SHOWN: Duration = Duration::from_millis(1300);
 /// Older exchanges than this many stay in the chat, not in the window.
 const SHOWN: usize = 60;
 
@@ -139,8 +143,16 @@ const SAME_PRESS: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone)]
 enum Message {
-    /// Whatever it looks like, this can always be read again.
+    /// The usual size. A look that nobody can read goes back as well.
     UsualLook,
+    /// Bigger letters, or smaller ones.
+    Zoom(bool),
+    /// The wheel, while Ctrl is held.
+    Wheel(mouse::ScrollDelta),
+    /// Ctrl went down or up.
+    Ctrl(bool),
+    /// The size was shown long enough.
+    ZoomSeen,
     Connected(Result<(Shared, Arc<Welcome>), String>),
     Typed(String),
     Matched(Matches),
@@ -263,10 +275,15 @@ struct App {
     at: Option<i64>,
     selection: words::Shared,
     copied: Option<Piece>,
-    /// What stood in the line before the last letter.
-    typed_over: Option<(Instant, String)>,
-    /// When Ctrl and 0 were pressed, whose 0 isn't meant for the line.
-    usual_look_at: Option<Instant>,
+    /// Ctrl is held, so the wheel is for the size.
+    ctrl: bool,
+    notches: Notches,
+    /// When the size changed, to show it for a moment.
+    zoomed: Option<Instant>,
+    /// Where the pointer was in the talk, to stay there with another size: the
+    /// share of all that is above it, and how far down in the window it is.
+    hold: Option<(f32, f32)>,
+    talk_view: Option<scrollable::Viewport>,
     /// The menu of the right button, open here.
     menu: Option<Point>,
     /// The window with the conversation, and the one with the menu in front of
@@ -436,6 +453,10 @@ fn typed_or_moved(event: Event, status: event::Status) -> Option<Message> {
             }
             None
         }
+        Event::Keyboard(keyboard::Event::ModifiersChanged(held)) => {
+            let ctrl = held.command();
+            (CTRL.swap(ctrl, Ordering::Relaxed) != ctrl).then_some(Message::Ctrl(ctrl))
+        }
         Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             text,
@@ -451,6 +472,8 @@ fn typed_or_moved(event: Event, status: event::Status) -> Option<Message> {
             match (key, text) {
                 (keyboard::Key::Character(c), _) if modifiers.command() => match c.as_str() {
                     "0" => Some(Message::UsualLook),
+                    "+" | "=" => Some(Message::Zoom(true)),
+                    "-" => Some(Message::Zoom(false)),
                     "c" | "C" => Some(Message::CopySelected),
                     "a" if own => Some(Message::SelectAll),
                     "v" | "V" if own => Some(Message::Paste),
@@ -665,6 +688,9 @@ impl App {
                 self.ask(question)
             }
             Message::Focused(is) => {
+                // Nobody says so when Ctrl goes up over another window.
+                self.ctrl &= is;
+                CTRL.fetch_and(is, Ordering::Relaxed);
                 self.focused = is;
                 match is {
                     true => ask_for_the_side(),
@@ -700,6 +726,8 @@ impl App {
                 self.size.keep(size);
                 Task::none()
             }
+            // Ctrl and + also type a +, and that isn't meant for the line.
+            Message::Typed(typed) if self.is_a_size_key(&typed) => Task::none(),
             // It belongs to the command that waits, and to nothing else.
             Message::Typed(typed) if self.question.is_some() || self.after_a_secret => {
                 match self.choice_of(&typed) {
@@ -719,9 +747,7 @@ impl App {
                 self.matches = Matches::default();
                 Task::none()
             }
-            Message::Typed(typed) if self.is_the_zero(&typed) => Task::none(),
             Message::Typed(typed) => {
-                self.typed_over = Some((Instant::now(), self.input.clone()));
                 if let Some(answer) = self.button_of(&typed) {
                     return self.say(answer);
                 }
@@ -942,17 +968,30 @@ impl App {
             }
             Message::Scrolled(view) => self.scrolled(&view),
             Message::ToNewest => self.show_newest(),
-            Message::UsualLook => {
+            Message::UsualLook if look::is_hard_to_read() => {
                 look::as_made();
-                // The key also types its 0, before this or after it.
-                if let Some((when, before)) = self.typed_over.take() {
-                    let zero = self.input.replacen('0', "", 1) == before;
-                    if zero && when.elapsed() < Duration::from_millis(200) {
-                        self.input = before;
-                        self.match_input();
-                    }
+                Task::none()
+            }
+            Message::UsualLook => self.zoom(1.0),
+            Message::Zoom(bigger) => self.zoom(next_size(look::size(), bigger)),
+            Message::Ctrl(held) => {
+                self.ctrl = held;
+                Task::none()
+            }
+            Message::Wheel(turned) => {
+                let notches = match turned {
+                    mouse::ScrollDelta::Lines { y, .. } => y,
+                    mouse::ScrollDelta::Pixels { y, .. } => y / 60.0,
+                };
+                match self.notches.turn(notches, Instant::now()) {
+                    0 => Task::none(),
+                    steps => self.zoom(next_size(look::size(), steps > 0)),
                 }
-                self.usual_look_at = Some(Instant::now());
+            }
+            Message::ZoomSeen => {
+                if self.zoomed.is_some_and(|at| at.elapsed() >= SIZE_SHOWN) {
+                    self.zoomed = None;
+                }
                 Task::none()
             }
             Message::Older => Task::none(),
@@ -1564,7 +1603,62 @@ impl App {
         operation::scroll_to(TALK, scrollable::AbsoluteOffset { x: 0.0, y: 0.0 })
     }
 
+    /// Everything in another size, at once. What the pointer is on stays
+    /// under it.
+    fn zoom(&mut self, size: f32) -> Task<Message> {
+        self.zoomed = Some(Instant::now());
+        let was = look::size();
+        let before = self.size.now();
+        if (size - was).abs() > 0.001 {
+            let at = POINTER.lock().map(|at| *at).unwrap_or_default();
+            let view = self.talk_view.filter(|_| self.away > NEAR);
+            self.hold = view.and_then(|view| {
+                let above = match self.end_is_held() {
+                    true => view.absolute_offset_reversed().y,
+                    false => view.absolute_offset().y,
+                };
+                let down = at.y - view.bounds().y;
+                let share = (above + down) / view.content_bounds().height.max(1.0);
+                share.is_finite().then_some((share, at.y * was / size))
+            });
+            look::resize(size);
+        }
+        // A slim window grows with its letters, and shrinks with them again.
+        let mut tasks = vec![in_background(|send| {
+            std::thread::sleep(SIZE_SHOWN + Duration::from_millis(20));
+            send(Message::ZoomSeen);
+        })];
+        let slim = before.filter(|size| size.height < SLIM);
+        if let (Some(id), Some(now), Some(slim)) = (self.window, self.size.now(), slim) {
+            tasks.push(window::resize(id, Size::new(now.width, slim.height)));
+        }
+        Task::batch(tasks)
+    }
+
+    fn end_is_held(&self) -> bool {
+        self.status.newest_at_bottom != self.reading
+    }
+
     fn scrolled(&mut self, view: &scrollable::Viewport) -> Task<Message> {
+        let before = self.talk_view.replace(*view);
+        if let Some((share, pointer)) = self.hold {
+            // The first word after another size is how long it is now.
+            let same = before.is_some_and(|before| {
+                (before.content_bounds().height - view.content_bounds().height).abs() < 0.5
+            });
+            if !same {
+                self.hold = None;
+                let all = view.content_bounds().height;
+                let most = (all - view.bounds().height).max(0.0);
+                let above = (share * all - (pointer - view.bounds().y)).clamp(0.0, most);
+                let y = if self.end_is_held() {
+                    most - above
+                } else {
+                    above
+                };
+                return operation::scroll_to(TALK, scrollable::AbsoluteOffset { x: 0.0, y });
+            }
+        }
         // The offset counts from the end that the view holds on to.
         let (held, other) = (view.absolute_offset().y, view.absolute_offset_reversed().y);
         self.away = if self.reading { other } else { held };
@@ -1741,7 +1835,7 @@ impl App {
         if self.menu_window == Some(id) {
             let date = said_at::now().format("%A, %B %-d").to_string();
             return match &self.settings {
-                Some(open) => open.view(date),
+                Some(open) => stack![open.view(date), self.size_shown()].into(),
                 None => space().into(),
             };
         }
@@ -1884,7 +1978,27 @@ impl App {
         if let Some(at) = self.menu {
             layers = layers.push(self.menu_at(at));
         }
-        layers.into()
+        layers.push(self.size_shown()).into()
+    }
+
+    /// On top of everything: how big the letters are now, for a moment. While
+    /// Ctrl is held it takes the wheel, so that nothing scrolls along.
+    fn size_shown(&self) -> Element<'_, Message> {
+        let size = self.zoomed.map(|_| {
+            container(text(format!("{:.0}%", look::size() * 100.0)).size(16))
+                .padding(Padding::from([6, 14]))
+                .style(|_| container::Style {
+                    background: Some(Background::Color(look::inset())),
+                    border: border::rounded(10).width(1).color(look::line()),
+                    ..container::Style::default()
+                })
+        });
+        let all =
+            container(size.map_or_else(|| Element::from(space()), Element::from)).center(Fill);
+        match self.ctrl {
+            true => mouse_area(all).on_scroll(Message::Wheel).into(),
+            false => all.into(),
+        }
     }
 
     /// What the right button offers.
@@ -2067,7 +2181,7 @@ impl App {
             .scroller_width(6)
             .spacing(10);
         // Held at the newest end, or at the other one while someone reads.
-        let end = at_bottom != self.reading;
+        let end = self.end_is_held();
         let talk = scrollable(body)
             .id(TALK)
             .height(if at_bottom { Shrink } else { Fill })
@@ -2329,11 +2443,12 @@ impl App {
             .into()
     }
 
-    /// The 0 of Ctrl and 0, which the line gets too.
-    fn is_the_zero(&mut self, typed: &str) -> bool {
-        let just_now = |at: &Instant| at.elapsed() < Duration::from_millis(200);
-        let zero = typed.len() == self.input.len() + 1 && typed.contains('0');
-        zero && self.usual_look_at.take().as_ref().is_some_and(just_now)
+    /// Ctrl with 0, + or -, which the line gets too.
+    fn is_a_size_key(&self, typed: &str) -> bool {
+        let count = |text: &str| text.chars().filter(|c| "0+=-".contains(*c)).count();
+        CTRL.load(Ordering::Relaxed)
+            && typed.len() == self.input.len() + 1
+            && count(typed) == count(&self.input) + 1
     }
 
     /// Whose words follow, and a way to take them along.

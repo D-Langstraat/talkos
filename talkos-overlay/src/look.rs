@@ -82,6 +82,22 @@ pub fn as_made() {
     read();
 }
 
+/// Another size of the letters, seen at once and kept.
+pub fn resize(size: f32) {
+    let mut look = with(Clone::clone);
+    look.size = size;
+    if let Err(e) = look.save() {
+        eprintln!("the size isn't kept: {e}");
+    }
+    let mut now = NOW.write().unwrap_or_else(|e| e.into_inner());
+    now.look = Some(look);
+}
+
+/// Whether it takes good eyes to read what the look makes of it.
+pub fn is_hard_to_read() -> bool {
+    with(|look| look.hard_to_read().is_some())
+}
+
 fn with<T>(get: impl Fn(&Theme) -> T) -> T {
     let now = NOW.read().unwrap_or_else(|e| e.into_inner());
     match &now.look {
