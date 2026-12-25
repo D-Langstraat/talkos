@@ -267,6 +267,66 @@ fn about_typos(said: &Said) -> Option<Typos> {
     }
 }
 
+/// A chat, new, and besides that only a verb for beginning and small words.
+fn wants_a_new_chat<S: AsRef<str>>(words: &[S]) -> bool {
+    const CHAT: &[&str] = &["chat", "conversation", "talk", "thread", "discussion"];
+    const NEW: &[&str] = &[
+        "new",
+        "fresh",
+        "clean",
+        "blank",
+        "another",
+        "empty",
+        "different",
+    ];
+    const SMALL: &[&str] = &[
+        "start",
+        "begin",
+        "open",
+        "make",
+        "create",
+        "give",
+        "have",
+        "get",
+        "do",
+        "let's",
+        "lets",
+        "want",
+        "need",
+        "go",
+        "switch",
+        "to",
+        "a",
+        "an",
+        "the",
+        "me",
+        "us",
+        "with",
+        "up",
+        "i",
+        "we",
+        "now",
+        "you",
+        "can",
+        "please",
+        "could",
+        "ask",
+        "just",
+        "would",
+        "like",
+        "brand",
+        "completely",
+    ];
+    let has = |some: &[&str]| words.iter().any(|w| some.contains(&w.as_ref()));
+    // "Clean chat" is as likely for clearing this one, so that needs a verb.
+    let known = words.iter().all(|w| {
+        let w = w.as_ref();
+        CHAT.contains(&w) || NEW.contains(&w) || SMALL.contains(&w)
+    });
+    let begins = has(&["new", "fresh", "another"]) || has(NEW) && has(&["start", "begin", "open"]);
+    known && begins && has(CHAT) && words.len() <= 9
+}
+
 /// "When did I install this OS?", and not "when did I install Firefox".
 fn asks_when_installed(said: &Said) -> bool {
     let has = |any: &[&str]| said.low.iter().any(|w| any.contains(&w.as_str()));
@@ -374,19 +434,7 @@ fn about_talkos(said: &Said) -> Option<Intent> {
     ]) {
         return Some(Intent::AllSkills);
     }
-    if said.is_any(&[
-        "new chat",
-        "new conversation",
-        "start a new chat",
-        "start over",
-        "start fresh",
-        "start a new conversation",
-        "open a new chat",
-        "begin a new chat",
-        "make a new chat",
-        "fresh chat",
-        "another chat",
-    ]) {
+    if said.is_any(&["start over", "start fresh"]) || wants_a_new_chat(&said.low) {
         return Some(Intent::NewChat);
     }
     // Paco, and not the computer.
@@ -3422,6 +3470,27 @@ mod tests {
             u("stop reading my documents"),
             Some(Intent::ForgetFolder("documents".into()))
         );
+    }
+
+    #[test]
+    fn a_new_chat_in_many_words() {
+        for text in [
+            "new chat",
+            "could i ask you to begin a fresh chat?",
+            "let's start a clean conversation",
+            "open another chat please",
+            "i want a new thread",
+        ] {
+            assert_eq!(understand(text), Some(Intent::NewChat), "{text}");
+        }
+        for text in [
+            "delete the new chat",
+            "rename this chat to fresh",
+            "a different chat about cars",
+            "show my other chats",
+        ] {
+            assert_ne!(understand(text), Some(Intent::NewChat), "{text}");
+        }
     }
 
     #[test]

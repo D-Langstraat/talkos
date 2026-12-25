@@ -51,6 +51,8 @@ const NAMES: &[(&str, Place)] = &[
     ("recent files", Place::Recent),
     ("recent documents", Place::Recent),
     ("recents", Place::Recent),
+    // The way Files has it beside the others.
+    ("recent", Place::Recent),
     ("starred files", Place::Starred),
     ("starred", Place::Starred),
     ("favorite files", Place::Starred),
@@ -273,6 +275,10 @@ mod tests {
             ("remind me to take out the trash", None),
             ("i deleted notes.txt by accident", None),
             ("open recent.txt", None),
+            ("open recent", Some(Wish::Open(Place::Recent))),
+            ("open the most recent", None),
+            ("open my recent photos", None),
+            ("open starred", Some(Wish::Open(Place::Starred))),
         ] {
             assert_eq!(understand(said), wish, "{said}");
         }

@@ -539,7 +539,13 @@ pub(super) fn asks_about_keeping(text: &str) -> bool {
     let hands_on = has(&[
         "send", "sends", "share", "shares", "sell", "sells", "upload", "uploads", "collect", "leak",
     ]);
+    // "Did you save my file?" is about one thing that was to be done.
+    let one_thing = has(&["did", "have"])
+        && has(&[
+            "file", "document", "picture", "photo", "note", "letter", "page", "work", "changes",
+        ]);
     has(HIM)
+        && !one_thing
         && (has(KEEPING) || has(DELETING) || hands_on || low.contains("privacy"))
         // "Do you remember what my sister said" wants to be told.
         && !(has(&["remember"]) && has(&["what", "when", "who", "where", "said", "that"]))

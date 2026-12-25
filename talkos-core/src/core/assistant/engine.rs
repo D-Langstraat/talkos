@@ -39,6 +39,7 @@ use super::episodes;
 use super::everyday;
 use super::explain::{self, Evidence};
 use super::finish;
+use super::firmware;
 use super::gate::{CloudModel, Gate, Personal, ALOUD};
 use super::get_model::{Download, Places};
 use super::housekeeping;
@@ -57,6 +58,7 @@ use super::meant::{self, Before};
 use super::mic_button;
 use super::my_data;
 use super::names;
+use super::news;
 use super::old_chats;
 use super::open_key;
 use super::open_parts;
@@ -74,6 +76,8 @@ use super::reply::{Choice, Progress, Reply};
 use super::running;
 use super::safe::Cover;
 use super::said_at::{self, Said};
+use super::said_before;
+use super::same_name;
 use super::schedule;
 use super::searching;
 use super::sends;
@@ -96,6 +100,7 @@ use super::understand::{all_of_a_kind, exactly, is_a_line_of_bash, understand, E
 use super::voice;
 use super::whereis;
 use super::why;
+use super::wifi_password;
 use super::windows::{self, Move};
 use super::work::{looks_up_a_word, Job};
 use super::workspaces;
@@ -681,6 +686,8 @@ impl Assistant {
     /// so that is tried first; then Paco has something to say about the hour.
     pub fn greeting(&self) -> String {
         if self.is_new_here() {
+            // Nothing is new about it for them.
+            self.said_hello_with_this_version();
             let key = spoken_key(&self.settings.desktop.hotkey);
             return t!("engine.im_paco_say_what_you_want", key = key);
         }
@@ -699,6 +706,9 @@ impl Assistant {
             return t!("engine.the_desktop_crashed_and_switched_all", hey = hey);
         }
         if let Some(news) = self.trouble_to_tell() {
+            return format!("{hey}{news}");
+        }
+        if let Some(news) = self.is_new_since_the_update() {
             return format!("{hey}{news}");
         }
         // Until there is an answer, once after each start.
@@ -749,7 +759,7 @@ impl Assistant {
     }
 
     /// Nobody has said anything here yet.
-    fn is_new_here(&self) -> bool {
+    pub(super) fn is_new_here(&self) -> bool {
         self.turns.is_empty()
             && self.learned.is_empty()
             && self
@@ -1601,6 +1611,18 @@ impl Assistant {
         }
         if let Some(last) = finish::understand(text) {
             return self.finish_up(session, last);
+        }
+        if news::understand(text) {
+            return self.whats_new();
+        }
+        if wifi_password::understand(text) {
+            return self.wifi_password();
+        }
+        if let Some(which) = said_before::understand(text) {
+            return self.said_before(which);
+        }
+        if firmware::understand(text) {
+            return self.newer_firmware();
         }
         if let Some(wish) = in_use::understand(text) {
             return self.who_uses(wish);
@@ -6303,6 +6325,7 @@ impl Assistant {
             );
         }
         extra.push_str(&abilities::for_prompt(text));
+        extra.push_str(&same_name::for_prompt(text).unwrap_or_default());
         if let Some(About::WithCanon(facts)) = &about {
             extra.push_str(&format!(
                 "This may be about TalkOS, the system you are part of, or about you. These facts \
@@ -7453,6 +7476,10 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || changed::understand(text).is_some()
         || housekeeping::understand(text).is_some()
         || finish::understand(text).is_some()
+        || firmware::understand(text)
+        || said_before::understand(text).is_some()
+        || news::understand(text)
+        || wifi_password::understand(text)
         || in_use::understand(text).is_some()
         || sends::understand(text).is_some()
         || stays::understand(text).is_some()

@@ -394,6 +394,10 @@ pub fn launch_command(app: &App) -> String {
 
 /// The command that opens a file, folder or web address in its usual program.
 pub fn open_command(target: &str) -> String {
+    // Only Files itself knows this place.
+    if target.starts_with("starred:") {
+        return handed_over(&format!("nautilus --new-window {}", quote(target)));
+    }
     handed_over(&format!("gio open {}", quote(target)))
 }
 

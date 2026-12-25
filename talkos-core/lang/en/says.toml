@@ -2535,6 +2535,10 @@ what_changed_on_this_computer_since_yesterday = "say what changed on this comput
 finish_up_and_shut_down = "install the updates, check that nothing is wrong, and then shut the computer down, with one yes"
 what_does_this_computer_send_out_about_me = "see what this computer tells others about you by itself, and switch it off"
 which_app_is_using_my_camera_or_mic = "say which app has the camera or the microphone right now"
+is_my_bios_up_to_date = "look whether something newer is there for the hardware itself"
+what_did_i_ask_you_first = "say what you asked first or last in this chat, word for word"
+whats_new = "show what came with this version of me"
+whats_the_wi_fi_password = "show where the password of your Wi-Fi is, without putting it in the chat"
 did_anything_change_my_settings = "say which of the settings you chose are different now, and set them back"
 take_care_of_my_computer_when_im_away = "update your apps and the system and clean up after them while you're away, once you say yes to that"
 explain_the_changes_to_my_core_files_since_last_week = "explain what is different in the files that run the system"
@@ -2976,6 +2980,42 @@ the_disk_is_full = "the disk at {place} is {full}% full"
 the_memory_is_full = "memory is almost full"
 the_log_has_errors = "the system log has errors about the hardware"
 
+# "What's the Wi-Fi password?"
+[wifi_password]
+on_the_page = "I keep passwords out of our chat, because the chat is kept. The Wi-Fi page has it: press the gear beside {name}. There is also a code there that a phone can scan."
+not_on_wifi = "This computer isn't on Wi-Fi right now. The Wi-Fi page has the passwords of networks it knows, behind the gear beside each."
+open = "Open the Wi-Fi page"
+
+# "What's new?"
+[news]
+i_am_new = "I got an update, this is {version}. \"What's new?\" shows what I can do now."
+in_this_version = "New in {version}. Say any of these the way you like:"
+away = "\"Take care of my computer when I'm away\": updates and cleaning up, with one yes"
+changed = "\"What changed on this computer since Tuesday?\": what, when and who did it"
+sends = "\"What does this computer send out about me?\": and one press to end it"
+timer = "\"Tea timer, four minutes\": counts down here and rings"
+finish = "\"Finish up and shut down\": updates first, then off"
+layout = "\"Use the side layout\": me on the left, a small dock on the right"
+dropped = "Drop a file on the taco in the dock and say what to do with it"
+shortcuts = "\"When I type 1234, show my music\": your own shortcuts"
+signs_in = "\"Open my mail and Firefox when I sign in\""
+try_changed = "What changed since yesterday?"
+try_sends = "What gets sent about me?"
+
+# "What did I ask you first?"
+[said_before]
+nothing_yet = "That's the first thing you say in this chat."
+you_said = "You said: \"{what}\""
+you_said_at = "You said: \"{what}\", {at}."
+
+# "Is my BIOS up to date?"
+[firmware]
+cant_look = "The part of the system that looks for that, fwupd, isn't on this computer."
+nothing = "Nothing newer is known for the hardware in this computer. Not every maker says so here, though."
+waits = { one = "Something newer is there for {names}. It installs with a restart. Keep the power plugged in, and don't switch it off halfway.", other = "Something newer is there for {count} parts: {names}. They install with a restart. Keep the power plugged in, and don't switch it off halfway." }
+line = "{name}: {now} now, {new} is the newest"
+install = "Install it"
+
 # "Is my camera on?"
 [in_use]
 no_camera = "There's no camera here that I can see."
@@ -3023,3 +3063,10 @@ because_for_all = "a program or a setting on this computer takes care of DNS"
 because_vpn = "a VPN is on"
 because_work = "this computer or network is managed, like at work"
 because_router = "your router hands out a DNS that somebody picked"
+
+[same_name]
+georgia = "Georgia is a country, with the capital Tbilisi, and a state of the US, with the capital Atlanta."
+korea = "There are two Koreas: South Korea, with the capital Seoul, and North Korea, with the capital Pyongyang."
+congo = "There are two Congos side by side: the Democratic Republic, with the capital Kinshasa, and the Republic, with the capital Brazzaville."
+washington = "Washington is the capital of the US, and a state in its northwest, with the capital Olympia."
+answer_for_both = "If they don't say which, answer for both."

@@ -498,7 +498,13 @@ fn start(
         desktop: Arc::new(Gnome),
         apps: Box::new(move || installed.clone()),
         panels: Box::new(settings_pages),
-        memory: MemoryCache::new().unwrap(),
+        memory: {
+            // They know this version already.
+            let memory = MemoryCache::new().unwrap();
+            let version = env!("CARGO_PKG_VERSION");
+            memory.set("version that said hello", version).unwrap();
+            memory
+        },
         journal: Journal::default(),
         undo: UndoLog::at(home.join("undo.json")),
         copies: Copies::at(home.join("../data/copies")),
@@ -6096,6 +6102,25 @@ fn a_failing_drive_is_brought_up_and_the_rest_waits() {
     s.assistant.quiet_work();
     assert_eq!(shown(&s), 1);
     assert!(!s.assistant.greeting().contains("Copy what matters"));
+}
+
+#[test]
+fn an_update_says_hello_once() {
+    let mut s = setup(&[]);
+    s.say("never look at my terminal");
+    assert!(!s.assistant.greeting().contains("I got an update"));
+    let memory = MemoryCache::new().unwrap();
+    memory.set("version that said hello", "0.1.0").unwrap();
+    let hello = s.assistant.greeting();
+    assert!(hello.contains(env!("CARGO_PKG_VERSION")), "{hello}");
+    assert!(!s.assistant.greeting().contains("I got an update"));
+    let reply = s.say("what's new?");
+    assert!(reply.details.unwrap().contains("when I'm away"));
+    let reply = s.say("what did i ask you first?");
+    assert!(
+        reply.text.contains("never look at my terminal"),
+        "{reply:?}"
+    );
 }
 
 #[test]

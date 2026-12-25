@@ -123,6 +123,10 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         return (computer || has(&["everything", "privacy"]) || said(&["more private"]))
             .then_some(Wish::Stop);
     }
+    // "How private is Firefox?"
+    if private && !him && computer && asks.contains(&words[0]) && !has(&["my", "i"]) {
+        return Some(Wish::Look);
+    }
     if him && !computer {
         return None;
     }

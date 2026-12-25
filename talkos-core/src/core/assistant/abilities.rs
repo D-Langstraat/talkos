@@ -59,6 +59,10 @@ const ABILITIES: &[Ability] = &[
     can(APPS, "starts startup autostart itself automatically login", "what starts by itself"),
     can(MACHINE, "finish wrap up done night update shut down off restart then", "finish up and shut down"),
     can(MACHINE, "send sends sending tracking tracks spying spy telemetry private data collect phone home firefox", "what does this computer send out about me"),
+    can(MYSELF, "version update release notes changelog news", "what's new"),
+    can(CHATS, "first last question asked said before word", "what did I ask you first"),
+    can(MACHINE, "wifi wireless network password code share", "what's the wi-fi password"),
+    can(MACHINE, "firmware bios uefi update hardware newest", "is my bios up to date"),
     can(MACHINE, "camera webcam microphone mic using watching listening recording on now", "which app is using my camera or mic"),
     can(MACHINE, "settings changed moved reset update chosen stay same back", "did anything change my settings"),
     can(MACHINE, "care look after maintain maintenance update updates automatic automatically housekeeping away", "take care of my computer when I'm away"),
@@ -225,15 +229,19 @@ pub(super) fn about(question: &str) -> Vec<&'static Ability> {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect();
+    // Words that are in nearly everything don't say what it is about.
+    const EVERYWHERE: &[&str] = &[
+        "turn", "on", "off", "in", "to", "do", "up", "my", "it", "is", "of", "open", "show", "set",
+        "start", "stop", "now", "new", "day", "what", "have", "left", "all", "by", "same", "back",
+        "last", "first", "look", "list", "away", "time",
+    ];
     let mut found: Vec<(usize, &Ability)> = ABILITIES
         .iter()
         .map(|a| {
-            let hits = a
-                .words
-                .split_whitespace()
-                .filter(|w| words.contains(w))
-                .count();
-            (hits, a)
+            let same = a.words.split_whitespace().filter(|w| words.contains(w));
+            let (small, telling): (Vec<_>, Vec<_>) = same.partition(|w| EVERYWHERE.contains(w));
+            let hits = small.len() + telling.len();
+            (if telling.is_empty() { 0 } else { hits }, a)
         })
         .filter(|(hits, _)| *hits > 1)
         .collect();
@@ -272,17 +280,29 @@ pub(super) fn for_prompt(question: &str) -> String {
 
 /// The list is in Paco's own words, and a model is spoken to.
 fn to_the_model(ability: &Ability) -> String {
-    lang::named_in_english("can", ability.say)
-        .split(' ')
-        .map(|word| match word {
-            "my" => "your",
-            "I" => "you",
-            "you" => "they",
-            "your" => "their",
-            word => word,
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    turned_around(lang::named_in_english("can", ability.say))
+}
+
+fn turned_around(text: &str) -> String {
+    // Before one of these "you" is who does it, and otherwise who it's for.
+    const DOES: &[&str] = &[
+        "have", "own", "can", "chose", "changed", "allow", "allowed", "want", "were", "are",
+        "said", "asked", "open", "use", "say", "sign", "log",
+    ];
+    let words: Vec<&str> = text.split(' ').collect();
+    let after = |at: usize| words.get(at + 1).copied().unwrap_or_default();
+    let turned = words.iter().enumerate().map(|(at, word)| match *word {
+        "my" => "your",
+        "I" => "you",
+        "I'm" => "you're",
+        "you're" => "they're",
+        "you" if DOES.contains(&after(at)) => "they",
+        "you" => "them",
+        "your" => "their",
+        "yours" => "theirs",
+        word => word,
+    });
+    turned.collect::<Vec<_>>().join(" ")
 }
 
 /// An answer that says no to something that is on the list.
@@ -449,6 +469,25 @@ mod tests {
             assert!(in_group(group).choices.len() > 2, "{group}");
         }
         assert!(all_skills().text.contains("weather"));
+    }
+
+    #[test]
+    fn the_model_hears_who_is_who() {
+        for (says, hears) in [
+            ("remind you of something", "remind them of something"),
+            (
+                "say what I'm doing and what's on my list",
+                "say what you're doing and what's on your list",
+            ),
+            ("undo what you changed", "undo what they changed"),
+            ("remember facts about you", "remember facts about them"),
+            (
+                "move my own window while you're away",
+                "move your own window while they're away",
+            ),
+        ] {
+            assert_eq!(turned_around(says), hears);
+        }
     }
 
     #[test]
