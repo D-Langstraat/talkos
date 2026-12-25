@@ -200,9 +200,12 @@ pub fn open_a_shop() -> String {
             let asked = String::from_utf8_lossy(&asked[..many]).into_owned();
             let answer = if asked.contains("/manifests/") {
                 let body = serde_json::json!({"layers": [{"size": 3_000_000}]}).to_string();
-                format!("200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len())
+                format!(
+                    "200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
             } else {
-                "206 Partial\r\ncontent-range: bytes 0-0/1000000\r\ncontent-length: 1\r\n\r\nx"
+                "206 Partial\r\ncontent-range: bytes 0-0/1000000\r\ncontent-length: 1\r\nconnection: close\r\n\r\nx"
                     .to_string()
             };
             let _ = caller.write_all(["HTTP/1.1 ", &answer].concat().as_bytes());

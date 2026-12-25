@@ -114,6 +114,8 @@ impl CarefulRunner {
             c if c.contains("vmware-hgfsclient") => read(".shares"),
             c if c.starts_with("nmcli networking") => read(".connection"),
             c if c.contains("Desktop.Size") && c.contains(" look ") => read(".scale"),
+            c if c.contains("# where the snapshots are") => read(".where"),
+            c if c.contains("# what makes it slow") => read(".slow"),
             c if c.ends_with("# the snapshots") || c.contains("# the snapshots\n") => {
                 read(".snapshots")
             }
@@ -177,7 +179,7 @@ impl Runner for CarefulRunner {
         if (!cwd.starts_with(&self.home) || first == "tail") && LOOKS.contains(&first) && !own {
             return BashRunner.run_for_someone(command, cwd, timeout);
         }
-        if command.contains("du -skxc") {
+        if command.contains("du -skxc") || command.contains("# what makes it slow") {
             return self.player(command).unwrap_or_default();
         }
         if command.contains("/var/crash/") {
@@ -2387,7 +2389,8 @@ fn a_rename_that_cannot_work_goes_back_to_the_model() {
 fn how_do_i_shows_the_command_with_a_button() {
     let mut s = setup(&[
         r#"{"about":"This sorts them by size.","command":"ls -lS Documents"}"#,
-        r#"{"about":"Bend your knees and keep your back straight.","command":""}"#,
+        r#"{"about":"There is no command for that.","command":""}"#,
+        "1. Bend your knees.\n2. Keep your back straight.",
     ]);
     let reply = s.say("how do I see my biggest documents?");
     assert_eq!(reply.details.as_deref(), Some("ls -lS Documents"));
@@ -7306,17 +7309,20 @@ fn the_system_can_go_back_to_a_snapshot() {
     assert!(reply.asks, "{reply:?}");
     assert!(reply.text.contains("Timeshift"), "{reply:?}");
     let reply = s.say("yes");
-    assert!(reply.text.contains("The snapshot is there"), "{reply:?}");
+    assert!(reply.text.contains("The system is backed up"), "{reply:?}");
     assert!(ran(&s, "apt-get install -y timeshift"));
     assert!(ran(&s, "snapshot make asked"));
 
     let reply = s.say("go back to before the update");
     assert!(!reply.asks, "{reply:?}");
-    assert!(reply.text.contains("no snapshot from before"), "{reply:?}");
+    assert!(reply.text.contains("no backup of the system"), "{reply:?}");
 
     // An update offers it, and with it switched on, starts with one.
     let reply = s.say("update everything");
-    let offer = reply.choices.iter().find(|c| c.label.contains("napshot"));
+    let offer = reply
+        .choices
+        .iter()
+        .find(|c| c.say.contains("before every"));
     let offer = offer.unwrap_or_else(|| panic!("{reply:?}")).say.clone();
     let reply = s.say(&offer);
     assert!(reply.asks, "{reply:?}");
@@ -7337,7 +7343,7 @@ fn the_system_can_go_back_to_a_snapshot() {
     s.say("no");
 
     let reply = s.say("what snapshots do I have?");
-    assert!(reply.text.contains("2 snapshots"), "{reply:?}");
+    assert!(reply.text.contains("2 backups of the system"), "{reply:?}");
     assert!(reply.text.contains("before updates"), "{reply:?}");
 
     // What goes and what stays is said first, and it waits for a yes.
@@ -7390,6 +7396,130 @@ fn the_system_can_go_back_to_a_snapshot() {
     assert!(reply.text.contains("can't come back"), "{reply:?}");
     s.say("yes");
     assert!(ran(&s, "snapshot forget all"));
+}
+
+/// Three questions after each kind of job, as people ask them, and none of
+/// them needs a model.
+#[test]
+fn what_he_made_can_be_asked_about() {
+    let mut s = setup(&[]);
+    let asked = |s: &mut Setup, asks: &[(&str, &str)]| {
+        for (ask, says) in asks {
+            let reply = s.say(ask);
+            assert!(reply.text.contains(says), "{ask}: {reply:?}");
+            assert!(!reply.asks && reply.ok, "{ask}: {reply:?}");
+        }
+    };
+    s.write(
+        ".snapshots",
+        "tool=yes\nhelper=yes\nfree=52428800\n\
+         one=2026-12-24_10-00-00 TalkOS: before updates\n\
+         one=2026-12-25_09-00-00 TalkOS: asked for\n",
+    );
+    s.write(".where", "size=15728640\n");
+    s.say("back up the system");
+    let reply = s.say("yes");
+    assert!(reply.text.contains("snapshot"), "{reply:?}");
+    asked(
+        &mut s,
+        &[
+            ("where are they saved?", "/timeshift. That's 16"),
+            ("how big are they", "2 backups of the system take 16"),
+            ("are my photos in it?", "own files aren't"),
+            ("is it safe if my disk dies", "on the same disk"),
+            ("when is the next one", "Only when you ask"),
+            ("what's that?", "keeps the programs"),
+            ("how do i get it back", "go back to the last system backup"),
+        ],
+    );
+    let reply = s.say("delete them");
+    assert!(reply.asks && reply.careful, "{reply:?}");
+    s.say("no");
+
+    // The other one, on a drive.
+    let blue = s.home.join("drives/Blue");
+    let files = blue.join("TalkOS backup/pc, sam/Files");
+    std::fs::create_dir_all(files.join("Pictures")).unwrap();
+    s.write(
+        ".backup",
+        &format!(
+            "own=TalkOS backup/pc, sam\ndrive=has\t50000000\t{0}\ndone={1}\nat={0}\nsize=2097152\n",
+            blue.display(),
+            chrono::Local::now().to_rfc3339(),
+        ),
+    );
+    let reply = s.say("back up my files");
+    assert!(reply.text.contains("are on Blue now"), "{reply:?}");
+    let system = |reply: &Reply| reply.choices.iter().any(|c| c.say == "back up the system");
+    assert!(system(&reply), "{reply:?}");
+    asked(
+        &mut s,
+        &[
+            ("where did it go", "On the drive Blue"),
+            ("how big is that?", "2.1 GB on Blue"),
+            ("are my pictures in it", "Yes"),
+            ("does it have my programs", "a list of your programs"),
+            ("what if my laptop gets stolen, is it safe", "still on Blue"),
+            ("how often do you do that", "Only when you ask"),
+            ("delete it", "I never delete a backup"),
+        ],
+    );
+    // Said with its name, the other one again.
+    asked(&mut s, &[("and where are my snapshots", "/timeshift")]);
+
+    // A file and a list.
+    s.say("make a folder called Garden in my documents");
+    asked(
+        &mut s,
+        &[
+            ("where is it?", "Garden is in ~/Documents"),
+            ("how big is it", "Garden is"),
+            ("when was it changed", "today"),
+            ("is it safe if my disk dies?", "only on this computer"),
+        ],
+    );
+    s.say("add milk to my shopping list");
+    asked(
+        &mut s,
+        &[
+            ("where is that saved", "with what I keep for you"),
+            ("how big is it", "1 thing on it"),
+            ("is it safe if the computer breaks", "only on this computer"),
+        ],
+    );
+}
+
+#[test]
+fn a_backup_of_what_is_asked_back() {
+    let mut s = setup(&[]);
+    s.write(".snapshots", "tool=yes\nhelper=yes\nfree=52428800\n");
+    let reply = s.say("make a backup");
+    assert!(reply.text.contains("need another drive"), "{reply:?}");
+    assert_eq!(reply.choices[0].say, "back up the system");
+    let blue = s.home.join("drives/Blue");
+    std::fs::create_dir_all(&blue).unwrap();
+    s.write(
+        ".backup",
+        &format!(
+            "own=TalkOS backup/pc, sam\ndrive=new\t50000000\t{}\n",
+            blue.display()
+        ),
+    );
+    let reply = s.say("make a backup");
+    assert!(
+        reply.text.contains("your own files, the system"),
+        "{reply:?}"
+    );
+    let both = reply.choices[2].say.clone();
+    // One after the other, each with its own yes.
+    let reply = s.say(&both);
+    assert!(reply.asks && reply.text.contains("Blue"), "{reply:?}");
+    let reply = s.say("yes");
+    assert!(
+        s.pretended().iter().any(|c| c.contains("backup make")),
+        "{reply:?}"
+    );
+    assert!(reply.asks && reply.text.contains("snapshot"), "{reply:?}");
 }
 
 #[test]
@@ -7557,6 +7687,48 @@ fn a_setting_that_someone_chose_can_be_set_back() {
     assert_eq!(now(&s)[&key], dark);
 }
 
+/// Half of a script is easily pasted, and half of one may do harm.
+#[test]
+fn a_paste_that_was_cut_off_waits_for_a_yes() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("old")).unwrap();
+    s.write("old/a.txt", "x");
+    let reply = s.say("cd ~\nif [ -d old ]; then\n  rm -r old");
+    assert!(reply.text.contains("cut off at the end"), "{reply:?}");
+    assert!(!reply.asks && s.home.join("old/a.txt").exists());
+    let reply = s.say("mkdir -p new\ntouch new/a \\");
+    assert!(reply.asks && reply.careful, "{reply:?}");
+    assert!(reply.text.contains("cut off at the end"), "{reply:?}");
+    assert!(!s.home.join("new").exists());
+    s.say("no");
+    assert!(!s.home.join("new").exists());
+}
+
+/// A chat with nothing in it but "snap to the left" isn't kept, and one with a
+/// question in it is.
+#[test]
+fn a_chat_with_only_buttons_is_not_kept() {
+    let mut s = setup(&[]);
+    let titles = |_: &Setup| -> Vec<String> {
+        let memory = talkos_core::core::memory::MemoryCache::new().unwrap();
+        let all = memory.list_conversations(50).unwrap();
+        all.into_iter().filter_map(|c| c.title).collect()
+    };
+    s.say("snap to the left");
+    s.say("make this window a slim line");
+    s.say("start a new chat");
+    assert!(
+        !titles(&s).iter().any(|t| t.contains("nap to")),
+        "{:?}",
+        titles(&s)
+    );
+    s.say("snap to the right");
+    s.say("what is 12 times 12");
+    s.say("start a new chat");
+    let all = titles(&s);
+    assert!(all.iter().any(|t| t.contains("12")), "{all:?}");
+}
+
 /// "Why was it so slow?" is answered from the minutes that were written down.
 #[test]
 fn what_kept_the_computer_busy_is_known_later() {
@@ -7602,10 +7774,42 @@ fn what_kept_the_computer_busy_is_known_later() {
     assert!(reply.text.contains("% of the processor "), "{reply:?}");
     // And right now it is quiet again.
     let reply = s.say("what's slowing the computer down?");
-    assert_eq!(reply.text, "Nothing works hard right now.");
-    let earlier = reply.choices[1].say.clone();
-    let reply = s.say(&earlier);
-    assert!(reply.text.contains("Blender"), "{reply:?}");
+    assert!(
+        reply.text.starts_with("Nothing is working hard"),
+        "{reply:?}"
+    );
+    // It never ends there: figures, what was busy earlier, what is slow about
+    // this computer, and one question.
+    for part in [
+        "of memory is free",
+        "Earlier it was Blender",
+        "When is it slow?",
+    ] {
+        assert!(reply.text.contains(part), "{part}: {reply:?}");
+    }
+    let list = s.say(&reply.choices.last().unwrap().say.clone());
+    let list = list.details.unwrap_or_default();
+    assert!(
+        list.contains("Processor") && list.contains("Memory"),
+        "{list}"
+    );
+    s.write(
+        ".slow",
+        "MemTotal=4000000\nMemAvailable=3000000\nfull=95\nfree=2000000\ncores=2\nvm=vmware\n",
+    );
+    let reply = s.say("why is my computer slow");
+    assert!(reply.text.contains("95% full"), "{reply:?}");
+    let reply = s.say("all the time");
+    assert!(reply.text.contains("most likely reason"), "{reply:?}");
+    assert!(reply.choices[0].say.contains("free up"), "{reply:?}");
+    s.say("why is my computer slow");
+    let reply = s.say("when you answer");
+    assert!(reply.text.contains("on the 2 cores"), "{reply:?}");
+    s.say("why is my computer slow");
+    let reply = s.say("in one app");
+    assert!(reply.text.contains("Which app"), "{reply:?}");
+    let reply = s.say("blender is slow");
+    assert!(reply.text.contains("% of the processor"), "{reply:?}");
 }
 
 /// Nobody calls a folder "Lake" when they mean the pictures in it.

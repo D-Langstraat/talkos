@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use super::brain::Question;
-use super::engine::{is_housekeeping, tokens, Assistant, Turn};
+use super::engine::{confirmation, is_housekeeping, tokens, Assistant, Turn};
 use super::reply::Reply;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::chat_name::{self, NamedBy};
@@ -12,6 +12,7 @@ use crate::core::exec::runner::stopping;
 use crate::core::memory::ConversationMessage;
 use crate::core::semantic_search::{database, meaning};
 use crate::core::settings::AiMode;
+use crate::core::text::shorten;
 use crate::t;
 
 /// Turns that stay word for word after a summary.
@@ -96,6 +97,7 @@ impl Assistant {
     pub(super) fn new_chat(&mut self) -> Reply {
         // The old conversation is summed up in a quiet moment, so this is
         // instant even on a slow computer.
+        self.forget_if_nothing_was_said();
         match self.parts.memory.archive_active_conversation() {
             Ok(id) => {
                 self.conversation = Some(id);
@@ -168,25 +170,51 @@ impl Assistant {
     /// or "window options", two or three at a time. They get the first thing
     /// that was really said, and from there the model takes over.
     fn no_button_for_a_name(&mut self) {
+        const BEFORE: &str = "Only buttons";
         if std::mem::replace(&mut self.looked_for_buttons, true) {
             return;
         }
         let chats = self.parts.memory.list_conversations(usize::MAX >> 1);
         for chat in chats.unwrap_or_default() {
             let title = chat.title.as_deref().unwrap_or_default();
-            if !is_housekeeping(title) || self.waits_behind_private(chat.id) {
+            if !(is_housekeeping(title) || title == BEFORE) || self.waits_behind_private(chat.id) {
                 continue;
             }
-            let messages = self.parts.memory.load_conversation_messages(chat.id);
-            let better = messages
-                .unwrap_or_default()
+            let said = self.said_in(chat.id);
+            let better = said
                 .iter()
-                .filter(|m| m.role == "user" && !is_housekeeping(&m.message))
-                .find_map(|m| chat_name::guess(&m.message));
-            let better = better.unwrap_or_else(|| "Only buttons".into());
+                .filter(|said| !is_housekeeping(said))
+                .find_map(|said| chat_name::guess(said));
+            let better = better.unwrap_or_else(|| named_by_its_buttons(&said));
             if let Err(e) = self.parts.memory.guess_again(chat.id, &better) {
                 self.log("WARN", &format!("chat not named: {e}"));
             }
+        }
+    }
+
+    fn said_in(&self, chat: i64) -> Vec<String> {
+        let messages = self.parts.memory.load_conversation_messages(chat);
+        let messages = messages.unwrap_or_default().into_iter();
+        messages
+            .filter(|m| m.role == "user")
+            .map(|m| m.message)
+            .collect()
+    }
+
+    /// A chat in which nothing was asked and only the window was moved, is
+    /// nothing that anyone looks for later.
+    fn forget_if_nothing_was_said(&mut self) {
+        let Some(chat) = self.conversation.filter(|_| !self.is_private()) else {
+            return;
+        };
+        let said = self.said_in(chat);
+        let nothing = |said: &String| is_housekeeping(said) || confirmation(said).is_some();
+        let named = self.parts.memory.chat_named(chat).ok().flatten();
+        if said.is_empty() || !said.iter().all(nothing) || named.is_some() {
+            return;
+        }
+        if let Err(e) = self.parts.memory.delete_conversations(&[chat]) {
+            self.log("WARN", &format!("an empty chat stays: {e}"));
         }
     }
 
@@ -359,4 +387,28 @@ fn transcript<'a>(turns: impl Iterator<Item = (&'a str, &'a str)>) -> String {
     turns
         .map(|(role, text)| format!("{role}: {text}\n"))
         .collect()
+}
+/// "Move to the left, show my chats": what was pressed is what it was about.
+fn named_by_its_buttons(said: &[String]) -> String {
+    let mut pressed: Vec<&str> = Vec::new();
+    for one in said {
+        let one = one.trim();
+        if !one.is_empty() && !pressed.contains(&one) {
+            pressed.push(one);
+        }
+    }
+    let all = shorten(
+        &pressed
+            .iter()
+            .take(2)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", "),
+        48,
+    );
+    let mut letters = all.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => t!("conversation.only_looked_around").to_string(),
+    }
 }
