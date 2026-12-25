@@ -92,6 +92,8 @@ pub(super) enum Correction {
     Meant(String),
     /// "Not beans, I meant beets."
     Instead(Instead),
+    /// "Sorry, 25." Only after something with a number in it.
+    Value(String),
     /// "Not that." What then, isn't said.
     NotThat,
     /// Don't keep what was just learned.
@@ -139,7 +141,19 @@ pub(super) fn correction(text: &str) -> Option<Correction> {
         return Some(Correction::NotThat);
     }
     if let Some(instead) = instead::read(text) {
-        return Some(Correction::Instead(instead));
+        // "Not that, the one in Downloads."
+        let points = [
+            "that", "this", "it", "that one", "this one", "those", "them",
+        ];
+        return Some(
+            match points.contains(&instead.was.to_lowercase().as_str()) {
+                true => Correction::Meant(instead.is),
+                false => Correction::Instead(instead),
+            },
+        );
+    }
+    if let Some(value) = instead::only_a_value(text) {
+        return Some(Correction::Value(value));
     }
     for start in ["i meant ", "i mean ", "i was talking about ", "i wanted "] {
         let Some(at) = low.find(start) else {
@@ -365,7 +379,7 @@ fn put_right(last: &str, meant: &str) -> Option<String> {
         match kind.as_str() {
             "folder" | "directory" => return Some(format!("delete the {old} folder")),
             "file" | "document" | "letter" => return Some(format!("delete the file {old}")),
-            _ => {}
+            _ => return Some(format!("delete {meant}")),
         }
     }
     match kind.as_str() {
@@ -709,6 +723,10 @@ impl Assistant {
         };
         let meant = match what {
             Correction::Meant(meant) => meant,
+            Correction::Value(value) => {
+                let whole = instead::same_sort(&before.text, &value)?;
+                return Some(self.done_right(session, &before, &whole, progress));
+            }
             Correction::Instead(part) => {
                 let whole = part.in_request(&before.text)?;
                 return Some(self.done_right(session, &before, &whole, progress));
@@ -741,6 +759,10 @@ impl Assistant {
             Some(Correction::Instead(part)) => {
                 let last = self.before.as_ref();
                 last.is_some_and(|before| part.in_request(&before.text).is_some())
+            }
+            Some(Correction::Value(value)) => {
+                let last = self.before.as_ref();
+                last.is_some_and(|before| instead::same_sort(&before.text, &value).is_some())
             }
             other => other.is_some(),
         }

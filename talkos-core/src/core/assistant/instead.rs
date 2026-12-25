@@ -112,6 +112,38 @@ pub(super) fn read(text: &str) -> Option<Instead> {
     })
 }
 
+/// "Sorry, 25", "no, Tuesday", "make that 7 pm": a value and nothing else,
+/// after a word that takes something back.
+pub(super) fn only_a_value(text: &str) -> Option<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() > 7 || text.contains('?') {
+        return None;
+    }
+    const BACK: &[&str] = &[
+        "no", "nope", "sorry", "oops", "wait", "actually", "rather", "make", "that", "it", "i",
+        "mean", "meant", "said", "paco",
+    ];
+    let takes_back = |w: &&&str| BACK.contains(&bare(w).as_str());
+    let start = words.iter().take_while(takes_back).count();
+    let end = words.iter().rev().take_while(takes_back).count();
+    if start + end == 0 || start + end >= words.len() {
+        return None;
+    }
+    // "It", "that" and "I" alone take nothing back.
+    let around = words[..start].iter().chain(&words[words.len() - end..]);
+    let clear = around
+        .map(|w| bare(w))
+        .any(|w| !["it", "that", "i", "paco"].contains(&w.as_str()));
+    let value = &words[start..words.len() - end];
+    let around = [
+        "at", "on", "the", "for", "to", "in", "am", "pm", "percent", "minutes",
+    ];
+    let fits = value
+        .iter()
+        .all(|w| sort_of(w).is_some() || around.contains(&bare(w).as_str()));
+    (clear && fits && value.iter().any(|w| sort_of(w).is_some())).then(|| value.join(" "))
+}
+
 impl Instead {
     /// The request with the right part in it, when the wrong one was there.
     pub(super) fn in_request(&self, last: &str) -> Option<String> {
@@ -186,7 +218,9 @@ fn sort_of(word: &str) -> Option<Sort> {
 /// "I meant 6" after "remind me at 5": the one thing of that sort in the
 /// request. With two of them it could be either.
 pub(super) fn same_sort(last: &str, meant: &str) -> Option<String> {
-    let around = ["at", "on", "the", "in", "to", "for", "percent"];
+    let around = [
+        "at", "on", "the", "in", "to", "for", "percent", "minutes", "minute",
+    ];
     let told: Vec<&str> = meant
         .split_whitespace()
         .filter(|w| !around.contains(&bare(w).as_str()))
@@ -265,6 +299,25 @@ mod tests {
         );
         // Nothing of the kind was asked.
         assert_eq!(right("open firefox", "it's fun, not boring"), None);
+    }
+
+    #[test]
+    fn a_value_alone_can_take_back_another() {
+        for (said, value) in [
+            ("sorry, 25", Some("25")),
+            ("no, Tuesday", Some("Tuesday")),
+            ("make that 7 pm", Some("7 pm")),
+            ("25 I mean", Some("25")),
+            ("no wait, at 6:30", Some("at 6:30")),
+            ("25", None),
+            ("it 25", None),
+            ("no", None),
+            ("make it bigger", None),
+            ("make 3 folders", None),
+            ("no, the meeting is tuesday", None),
+        ] {
+            assert_eq!(only_a_value(said).as_deref(), value, "{said}");
+        }
     }
 
     #[test]

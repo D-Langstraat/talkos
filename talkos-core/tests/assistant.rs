@@ -7269,7 +7269,7 @@ fn a_slip_of_the_tongue_is_put_right() {
         "{all}"
     );
     s.say("set a timer for 10 minutes");
-    let reply = s.say("no i meant 15");
+    let reply = s.say("sorry, 15");
     assert!(reply.text.contains("15"), "{reply:?}");
     let reply = s.say("how much time is left");
     assert!(!reply.text.contains("9 minutes"), "{reply:?}");
@@ -7288,6 +7288,15 @@ fn a_slip_of_the_tongue_is_put_right() {
     );
     let reply = s.say("no, the file");
     assert!(reply.text.contains("heating.txt"), "{reply:?}");
+    s.write("Downloads/setup.iso", "");
+    let reply = s.say("not that, the iso in downloads");
+    assert!(reply.text.contains("setup.iso"), "{reply:?}");
+    let reply = s.say("put paint, brushes and tape on a list called shed");
+    let there = reply.details.clone().unwrap_or_default();
+    assert!(
+        reply.text.contains("shed") && there.contains("paint\nbrushes"),
+        "{reply:?}"
+    );
     // Two of one name, and what they pick gets done and not opened.
     s.write("Documents/house plan.txt", "walls");
     s.write("Downloads/house plan.png", "");

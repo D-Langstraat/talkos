@@ -5549,6 +5549,9 @@ impl Assistant {
         if is_a_file {
             hits.retain(|hit| !hit.is_folder);
         }
+        if hits.is_empty() {
+            hits = self.by_what_it_is(said, root);
+        }
         match hits.len() {
             0 => self
                 .folder_full_of(said)
@@ -5562,6 +5565,34 @@ impl Assistant {
                 })))
             }
         }
+    }
+
+    /// "The iso in Downloads", "the house plan pdf": the last word is the
+    /// ending, and what comes before it is in the name.
+    fn by_what_it_is(&self, said: &str, root: Option<&Path>) -> Vec<Hit> {
+        let low = said.to_lowercase();
+        let mut words: Vec<&str> = low.split_whitespace().collect();
+        let Some(ending) = words.pop().filter(|w| (2..=8).contains(&w.len())) else {
+            return Vec::new();
+        };
+        // Everywhere is too much to go through for "the picture".
+        if words.is_empty() && root.is_none() {
+            return Vec::new();
+        }
+        let query = Query {
+            words: words.into_iter().map(str::to_string).collect(),
+            ..Query::default()
+        };
+        let mut hits = find::search(root.unwrap_or(&self.parts.home), &query, 500);
+        hits.retain(|hit| {
+            let has_it = hit
+                .path
+                .extension()
+                .is_some_and(|own| own.to_string_lossy().eq_ignore_ascii_case(ending));
+            !hit.is_folder && (has_it || kind_of(ending).is_some_and(|kind| kind.fits(&hit.path)))
+        });
+        hits.truncate(4);
+        hits
     }
 
     /// "The lake pictures" are in a folder called Lake, and most of what is in

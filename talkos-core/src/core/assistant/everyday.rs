@@ -1719,8 +1719,32 @@ fn lists(text: &str) -> Option<Everyday> {
             other => other.to_string(),
         })
     };
-    if let Some(rest) = after(&words, &["add", "put", "write"]) {
-        let rest = low.get(low.len() - rest.len().min(low.len())..)?;
+    if after(&words, &["add", "put", "write"]).is_some() {
+        // As typed: the words have lost their commas.
+        let verb = format!("{} ", words.first()?);
+        let start = low
+            .match_indices(&verb)
+            .map(|(at, _)| at)
+            .find(|at| *at == 0 || low[..*at].ends_with(' '))?;
+        let rest = &low[start + verb.len()..];
+        // "Put paint and tape on a new list called shed"
+        let by_name = ["called ", "named "].iter().find_map(|link| {
+            let (before, name) = rest.split_once(&format!(" list {link}"))?;
+            let (items, _) = [
+                " on a", " onto a", " to a", " in a", " on my", " on the", " to my",
+            ]
+            .iter()
+            .find_map(|on| before.trim_end_matches(" new").rsplit_once(on))
+            .filter(|(_, left)| left.is_empty())?;
+            Some((items, name))
+        });
+        if let Some((items, name)) = by_name {
+            return Some(Everyday::AddToList {
+                list: named(name.trim_end_matches(" list"))?,
+                items: items_in(&typed(items)),
+                new: false,
+            });
+        }
         let (items, list) = ["onto", "on", "to"].iter().find_map(|link| {
             [" my ", " the "]
                 .iter()
@@ -2903,6 +2927,18 @@ mod tests {
         assert_eq!(
             understand("add bread and some Oat Milk to my shopping list"),
             add("shopping", &["bread", "Oat Milk"], false)
+        );
+        assert_eq!(
+            understand("can you please add milk, eggs and Rye Bread to my shopping list?"),
+            add("shopping", &["milk", "eggs", "Rye Bread"], false)
+        );
+        assert_eq!(
+            understand("put paint, brushes and tape on a new list called shed"),
+            add("shed", &["paint", "brushes", "tape"], false)
+        );
+        assert_eq!(
+            understand("make a list called garden"),
+            add("garden", &[], true)
         );
         assert_eq!(
             understand("Make a shopping list with milk, eggs and bread."),
