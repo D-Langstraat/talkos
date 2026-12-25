@@ -274,7 +274,7 @@ impl Assistant {
         if let Some(said) = read(&outcome.stdout).filter(|_| outcome.success()) {
             return Tried::Said(said);
         }
-        let not_there = ["UnknownMethod", "ServiceUnknown", "No such file"];
+        let not_there = ["UnknownMethod", "ServiceUnknown", "talkos-desktop-key:"];
         match not_there.iter().any(|sign| outcome.stderr.contains(sign)) {
             true => Tried::NotThere,
             false => Tried::DidntListen(outcome.stderr),
