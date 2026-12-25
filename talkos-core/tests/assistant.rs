@@ -6937,11 +6937,13 @@ fn the_system_can_go_back_to_a_snapshot() {
         ".snapshots",
         &format!("{state}went=2026-12-24_10-00-00 done\n"),
     );
-    let hello = s.assistant.greeting();
+    let (hello, has_news) = s.assistant.hello();
     assert!(hello.contains("back to how it was"), "{hello}");
+    assert!(has_news);
     let first = s.assistant.suggestions()[0].clone();
     assert_eq!(first, "Undo going back");
-    assert!(!s.assistant.greeting().contains("back to how it was"));
+    let (hello, _) = s.assistant.hello();
+    assert!(!hello.contains("back to how it was"));
     s.write(
         ".snapshots",
         &format!("{state}one=2026-12-24_12-00-00 TalkOS: before going back\n"),

@@ -278,14 +278,22 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
             shared.touch();
         }
         match request {
-            ToService::Hello { cwd } => {
+            ToService::Hello { cwd, in_passing } => {
                 session = Session::in_folder(cwd.filter(|folder| folder.is_dir()));
                 shared.look_around();
                 let mut assistant = shared.assistant();
                 assistant.look_at_the_clock();
                 shared.keep_off_disk(assistant.status().private, who);
+                let (greeting, news) = match in_passing {
+                    true => {
+                        assistant.hello_in_passing();
+                        (String::new(), false)
+                    }
+                    false => assistant.hello(),
+                };
                 send(&FromService::Hello {
-                    greeting: assistant.greeting(),
+                    greeting,
+                    news,
                     suggestions: assistant.suggestions(),
                     so_far: assistant.so_far(SHOWN_BEFORE),
                     status: assistant.status_in(&session),

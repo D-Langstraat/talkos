@@ -260,6 +260,8 @@ impl std::fmt::Debug for Shared {
 struct App {
     client: Option<Shared>,
     greeting: String,
+    /// Something in the greeting has to be seen, and wasn't yet.
+    unseen: bool,
     suggestions: Vec<String>,
     status: Status,
     input: String,
@@ -546,6 +548,7 @@ impl App {
         let app = Self {
             window: Some(window),
             greeting: t!("window.one_moment").to_string(),
+            unseen: false,
             early,
             settings_first: *press == Press::Settings,
             landed: match press {
@@ -665,6 +668,7 @@ impl App {
                 }
                 self.no_more_questions();
                 self.greeting = welcome.greeting.clone();
+                self.unseen = welcome.news;
                 self.suggestions = welcome.suggestions.clone();
                 self.now.timers = welcome.status.timers.clone();
                 self.status = welcome.status.clone();
@@ -677,7 +681,7 @@ impl App {
                     None if std::mem::take(&mut self.settings_first) => {
                         Task::batch([self.show_newest(), self.read_the_settings()])
                     }
-                    None => self.show_newest(),
+                    None => Task::batch([self.show_newest(), self.show_the_news()]),
                 }
             }
             Message::Connected(Err(e)) => {
@@ -719,7 +723,7 @@ impl App {
             }
             Message::Placed(side) => {
                 self.side = side;
-                Task::none()
+                self.show_the_news()
             }
             Message::Answer(words) => self.answer(words),
             Message::OnTimer(id, what) => {
@@ -1395,6 +1399,16 @@ impl App {
         }
         self.opened = true;
         in_background(|_| place("open"))
+    }
+
+    /// A line has no room for the hello either, and mostly that is fine.
+    fn show_the_news(&mut self) -> Task<Message> {
+        // Both are told a moment after the window is there.
+        if !self.unseen || self.side.is_none() || self.size.now().is_none() {
+            return Task::none();
+        }
+        self.unseen = false;
+        self.open_for_an_answer()
     }
 
     /// The menu in a window of its own, as big as what is in it.

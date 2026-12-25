@@ -342,6 +342,19 @@ fn an_open_window_survives_a_restart_of_the_service() {
     assert_eq!(say("2 + 3"), "5");
 }
 
+/// A command in a terminal shows no hello, so nothing counts as said there.
+#[test]
+fn a_hello_that_nobody_sees_is_not_used_up() {
+    use talkos_service::client::Client;
+    let service = Service::start("http://127.0.0.1:9");
+    let mut passing = Client::open_in_passing(&service.socket(), None).unwrap();
+    passing.say("call me Ada", &mut |_| {}).unwrap();
+    // It asks this once after each start.
+    let (_, welcome) = Client::connect(&service.socket(), None).unwrap();
+    assert!(welcome.greeting.contains("terminal"), "{welcome:?}");
+    assert!(!welcome.news);
+}
+
 /// What someone still typed into a private chat must not end up in the usual
 /// one, only because the service was restarted in between.
 #[test]

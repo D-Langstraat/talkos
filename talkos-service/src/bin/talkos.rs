@@ -172,7 +172,8 @@ fn stop_on_ctrl_c() {
 }
 
 fn say_once(text: &str) -> Result<(), String> {
-    let (mut client, _) = open()?;
+    let here = std::env::current_dir().ok();
+    let mut client = Client::open_in_passing(&paths::socket_path(), here)?;
     let screen = Screen::new();
     let mut reply = screen.converse(&mut client, text)?;
     // One question may need one answer; without a person there, none is given.

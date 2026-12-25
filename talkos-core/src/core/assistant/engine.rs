@@ -480,6 +480,8 @@ pub struct Assistant {
     pub(super) needs_a_new_sign_in: std::cell::Cell<bool>,
     /// The hello said that the system went back.
     pub(super) says_its_back: std::cell::Cell<bool>,
+    /// The last hello had nothing in it that anyone has to know.
+    only_small_talk: std::cell::Cell<bool>,
     /// What the greeting offered, until the first thing said after it.
     pub(super) in_the_hello: std::cell::Cell<Option<super::untouched::Offer>>,
     /// What was just said in their own words, and what I took it for. Kept
@@ -584,6 +586,7 @@ impl Assistant {
             said_its_new: std::cell::Cell::new(false),
             needs_a_new_sign_in: std::cell::Cell::new(false),
             says_its_back: std::cell::Cell::new(false),
+            only_small_talk: std::cell::Cell::new(false),
             in_the_hello: std::cell::Cell::new(None),
             took_it_for: None,
             offered: None,
@@ -711,11 +714,30 @@ impl Assistant {
         last
     }
 
-    /// A short hello. Picking up where things were left beats any other line,
-    /// so that is tried first; then Paco has something to say about the hour.
+    /// A short hello, and whether there is something in it that has to be
+    /// seen. Said once, so only ask for it to show it.
+    pub fn hello(&self) -> (String, bool) {
+        self.only_small_talk.set(false);
+        let text = self.greeting();
+        let asks = self.asked_for_the_terminal.get() == Some(true);
+        (text, !self.only_small_talk.get() && !asks)
+    }
+
+    /// When nobody will see a hello. What there is to say waits for one that
+    /// is seen.
+    pub fn hello_in_passing(&self) {
+        if self.is_new_here() {
+            // Later on, this version is no update for them.
+            self.said_hello_with_this_version();
+        }
+    }
+
+    /// Picking up where things were left beats any other line, so that is
+    /// tried first; then Paco has something to say about the hour.
     pub fn greeting(&self) -> String {
         if self.is_new_here() {
             // Nothing is new about it for them.
+            self.only_small_talk.set(true);
             self.said_hello_with_this_version();
             let key = spoken_key(&self.settings.desktop.hotkey);
             return t!("engine.im_paco_say_what_you_want", key = key);
@@ -781,6 +803,7 @@ impl Assistant {
             self.in_the_hello.set(Some(offer));
             return format!("{hey}{says}");
         }
+        self.only_small_talk.set(true);
         let own = Theme::load();
         if let Some(greeting) = own.words.get("greeting") {
             return greeting.clone();

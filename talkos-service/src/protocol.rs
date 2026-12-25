@@ -28,6 +28,9 @@ pub enum ToService {
     Hello {
         /// Where commands should run.
         cwd: Option<PathBuf>,
+        /// Nobody will see the hello, so nothing in it counts as said.
+        #[serde(default)]
+        in_passing: bool,
     },
     Say(String),
     /// The run button beside a command that was typed before. Answered like
@@ -92,6 +95,9 @@ pub enum FromService {
         /// Which version speaks. Empty before 0.4.0.
         #[serde(default)]
         version: String,
+        /// There is something in the greeting that has to be seen.
+        #[serde(default)]
+        news: bool,
     },
     Progress(Progress),
     Matches(Matches),

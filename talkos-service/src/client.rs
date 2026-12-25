@@ -115,11 +115,21 @@ pub struct Welcome {
     pub status: Status,
     /// The version of the service.
     pub version: String,
+    /// There is something in the greeting that has to be seen.
+    pub news: bool,
 }
 
 impl Client {
-    /// Connect to the service at `socket`.
+    /// Connect to the service at `socket`, and show what it says.
     pub fn connect(socket: &Path, cwd: Option<PathBuf>) -> std::io::Result<(Self, Welcome)> {
+        Self::greet(socket, cwd, false)
+    }
+
+    fn greet(
+        socket: &Path,
+        cwd: Option<PathBuf>,
+        in_passing: bool,
+    ) -> std::io::Result<(Self, Welcome)> {
         let stream = UnixStream::connect(socket)?;
         let mut client = Client::Service {
             reader: BufReader::new(stream.try_clone()?),
@@ -128,7 +138,7 @@ impl Client {
             cwd: cwd.clone(),
             private: false,
         };
-        client.send(&ToService::Hello { cwd })?;
+        client.send(&ToService::Hello { cwd, in_passing })?;
         match client.receive()? {
             FromService::Hello {
                 greeting,
@@ -136,6 +146,7 @@ impl Client {
                 so_far,
                 status,
                 version,
+                news,
             } => Ok((
                 client.in_private(status.private),
                 Welcome {
@@ -144,6 +155,7 @@ impl Client {
                     so_far,
                     status,
                     version,
+                    news,
                 },
             )),
             _ => Err(std::io::Error::other("the service gave an odd answer")),
@@ -153,11 +165,24 @@ impl Client {
     /// Connect to the service, waiting a moment for it to come up, and fall
     /// back to an assistant inside this process.
     pub fn open(socket: &Path, cwd: Option<PathBuf>) -> Result<(Self, Welcome), String> {
+        Self::open_as(socket, cwd, false)
+    }
+
+    /// For one thing only. The hello is empty, because nobody sees it.
+    pub fn open_in_passing(socket: &Path, cwd: Option<PathBuf>) -> Result<Self, String> {
+        Self::open_as(socket, cwd, true).map(|(client, _)| client)
+    }
+
+    fn open_as(
+        socket: &Path,
+        cwd: Option<PathBuf>,
+        in_passing: bool,
+    ) -> Result<(Self, Welcome), String> {
         for attempt in 0..4 {
             if attempt > 0 {
                 std::thread::sleep(Duration::from_millis(150));
             }
-            if let Ok(connected) = Self::connect(socket, cwd.clone()) {
+            if let Ok(connected) = Self::greet(socket, cwd.clone(), in_passing) {
                 return Ok(connected);
             }
             if !socket.exists() {
@@ -165,8 +190,16 @@ impl Client {
             }
         }
         let assistant = crate::assistant()?;
+        let (greeting, news) = match in_passing {
+            true => {
+                assistant.hello_in_passing();
+                (String::new(), false)
+            }
+            false => assistant.hello(),
+        };
         let welcome = Welcome {
-            greeting: assistant.greeting(),
+            greeting,
+            news,
             suggestions: assistant.suggestions(),
             so_far: assistant.so_far(crate::server::SHOWN_BEFORE),
             status: assistant.status(),
@@ -387,7 +420,7 @@ impl Client {
         let (socket, cwd, was_private) = (socket.clone(), cwd.clone(), *private);
         let mut last = std::io::Error::other("not connected");
         for _ in 0..50 {
-            match Self::connect(&socket, cwd.clone()) {
+            match Self::greet(&socket, cwd.clone(), true) {
                 Ok((_, welcome)) if welcome.version != env!("CARGO_PKG_VERSION") => {
                     return Err(std::io::Error::other(Updated));
                 }
