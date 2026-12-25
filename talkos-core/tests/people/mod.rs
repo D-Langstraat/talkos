@@ -408,6 +408,8 @@ pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmEr
         "options": {
             "temperature": request.temperature.unwrap_or(0.0),
             "num_ctx": 6000,
+            // So what every question starts with is read only once.
+            "num_batch": 128,
             "num_predict": request.max_tokens.unwrap_or(200).min(300),
         },
     });

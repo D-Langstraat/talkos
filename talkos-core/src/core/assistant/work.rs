@@ -21,7 +21,6 @@ use super::machine;
 use super::reply::{Progress, Reply};
 use super::safe::After;
 use crate::core::ai_router::LlmChatMessage;
-use crate::core::exec::always::{self, Allowed};
 use crate::core::exec::consent::{must_ask, Agreed, Asking, Author};
 use crate::core::exec::how_far::how_far;
 use crate::core::exec::journal::{redact, Record};
@@ -614,7 +613,12 @@ impl Assistant {
                     .covers(&rating, read_something, cover.is_safe());
             let ask = must_ask(&command, &rating, Author::Paco, asking, &job.allowed)
                 && !approved
-                && !self.parts.always.covers(&plan.commands, Author::Paco);
+                && (read_something
+                    || !self.parts.always.covers(
+                        &plan.commands,
+                        Author::Paco,
+                        &self.where_i_am(session),
+                    ));
             if ask || plan.raised && !job.allowed.covers(&command) {
                 job.next = Some(plan.clone());
                 session.pending = Some(Pending::Job(Box::new(job)));
@@ -655,13 +659,6 @@ impl Assistant {
                         &plan,
                     )
                 };
-                // The next model answer won't be exactly this one again, so
-                // "always" would mean nothing.
-                let in_a_word = always::meaning(&plan.commands, plan.author())
-                    .is_some_and(|all| all.iter().all(|a| matches!(a, Allowed::Kind(_))));
-                if !in_a_word {
-                    reply.choices.retain(|choice| choice.say != "always");
-                }
                 reply.source = answer.source;
                 return reply.details(command);
             }

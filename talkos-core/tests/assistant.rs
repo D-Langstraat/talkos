@@ -3113,22 +3113,29 @@ fn helps_to_get_a_model() {
 fn a_kind_of_command_can_stop_asking() {
     let mut s = setup(&[]);
     s.say("ask me before every change");
-    let reply = s.say("$ chmod +w Documents");
+    let reply = s.say("$ mkdir Songs");
     let labels: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();
     assert_eq!(labels.len(), 3, "{labels:?}");
-    assert!(labels[1].contains("don't ask again"), "{labels:?}");
+    assert!(labels[1].ends_with("before making folders"), "{labels:?}");
     assert!(s.say("2").ok);
     s.restart();
-    assert!(!s.say("$ chmod -w Downloads").asks, "remembered, same kind");
+    assert!(!s.say("$ mkdir Films").asks, "remembered, same kind");
+    // Anything can be in a permission, so that is only ever the same text.
+    let labels = format!("{:?}", s.say("$ chmod +w Documents").choices);
+    assert!(labels.contains("before this exact command"), "{labels}");
+    assert!(s.say("2").ok);
+    assert!(!s.say("$ chmod +w Documents").asks);
+    assert!(s.say("$ chmod -w Downloads").asks);
+    s.say("no");
     assert!(s.say("$ rm -r Documents").asks);
     s.say("no");
-    assert!(s
-        .say("what do you run without asking?")
-        .details
-        .unwrap()
-        .contains("chmod"));
+    let list = s.say("what do you run without asking?").details.unwrap();
+    assert!(
+        list.contains("making folders") && list.contains("chmod +w Documents"),
+        "{list}"
+    );
     s.say("ask me again");
-    assert!(s.say("$ chmod -w Downloads").asks);
+    assert!(s.say("$ mkdir Books").asks);
 }
 
 #[test]
@@ -4667,6 +4674,46 @@ fn a_yes_for_always_is_only_kept_for_what_was_done() {
     }
     let kept = s.say("what do you run without asking").text;
     assert!(kept.starts_with("There's nothing"), "{kept}");
+}
+
+/// The yes for updates is a setup that runs once, so there is no "don't ask
+/// again" for it. Typed all the same, it is a yes for this once.
+#[test]
+fn a_setup_that_runs_once_has_no_always() {
+    let mut s = setup(&[]);
+    s.write(".may-not", "");
+    s.setting("org.gnome.desktop.privacy remove-old-trash-files", "false");
+    let reply = s.say("take care of my computer");
+    assert!(reply.asks, "{reply:?}");
+    assert!(reply.choices.iter().all(|c| c.say != "always"), "{reply:?}");
+    let reply = s.say("always");
+    assert!(
+        reply.ok && reply.text.contains("yes for this once"),
+        "{reply:?}"
+    );
+    assert!(!reply.text.contains("gsettings"), "{reply:?}");
+    let kept = s.say("what do you run without asking").text;
+    assert!(kept.starts_with("There's nothing"), "{kept}");
+}
+
+#[test]
+fn a_dont_ask_again_that_allowed_too_much_is_taken_back_and_told() {
+    let mut s = setup(&[]);
+    let file = s.home.join("always.json");
+    std::fs::write(&file, r#"[{"kind":"gsettings"}]"#).unwrap();
+    let mut known = Settings::load().unwrap();
+    known.terminal.asked = true;
+    known.save().unwrap();
+    s.say("hi");
+    s.restart();
+    let (hello, _) = s.assistant.hello();
+    assert!(
+        hello.contains("I ask again before changing settings"),
+        "{hello}"
+    );
+    s.restart();
+    let (hello, _) = s.assistant.hello();
+    assert!(!hello.contains("I ask again before"), "{hello}");
 }
 
 #[test]

@@ -10,7 +10,7 @@
 
 use crate::t;
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -794,6 +794,9 @@ impl Assistant {
             return format!("{hey}{}", t!("commands.may_i_see_it"));
         }
         let now = chrono::Local::now();
+        if let Some(news) = self.took_back() {
+            return format!("{hey}{news}");
+        }
         if let Some(says) = self.model_could_come_now() {
             return format!("{hey}{says}");
         }
@@ -2077,8 +2080,8 @@ impl Assistant {
                     return reply;
                 }
                 self.hunch = intent.in_words();
-                return self
-                    .offer_the_hunch(text, Reply::missed(t!("engine.im_not_sure_what_you_meant")));
+                let unsure = Reply::missed(t!("engine.im_not_sure_what_you_meant"));
+                return self.go_by_the_hunch(session, text, unsure, progress);
             }
             if !misheard {
                 return self.act(session, intent, progress);
@@ -2147,6 +2150,14 @@ impl Assistant {
         }
         if let Some((name, _)) = whereis::asked(text) {
             if let Some(reply) = self.where_is(session, &name, false) {
+                return reply;
+            }
+        }
+        // A long wish means several things at once to a search by meaning:
+        // "take the file called ... and let it go, it has been sent". Read
+        // whole, a model says it in a few words that I know.
+        if wishes_at_length(text) {
+            if let Some(reply) = self.as_understood_by_model(session, text, progress) {
                 return reply;
             }
         }
@@ -2608,10 +2619,11 @@ impl Assistant {
         };
         let rating = safety::assess(command);
         let looks = rating.risk == Risk::ReadOnly && !rating.unsure && !rating.sudo;
-        let agreed = self
-            .parts
-            .always
-            .covers(std::slice::from_ref(command), Author::User);
+        let agreed = self.parts.always.covers(
+            std::slice::from_ref(command),
+            Author::User,
+            &self.where_i_am(session),
+        );
         let runs = !rating.is_forbidden()
             && match self.settings.commands.typos {
                 Typos::Ask => agreed,
@@ -2764,7 +2776,10 @@ impl Assistant {
         // without one.
         let ask = ask || plan.raised;
         let always = !plan.raised
-            && (self.parts.always.covers(&plan.commands, author)
+            && (self
+                .parts
+                .always
+                .covers(&plan.commands, author, &self.where_i_am(session))
                 || approved.covers(&rating, false, cover.is_safe()));
         if always || (!ask && !plan.show_first) {
             let mut reply = self.run_plan(session, &plan, progress);
@@ -2854,21 +2869,38 @@ impl Assistant {
         goes && session.cwd.is_some()
     }
 
+    /// The folder that commands run in, with the home folder as "~".
+    pub(super) fn where_i_am(&self, session: &Session) -> PathBuf {
+        let folder = self.cwd(session);
+        match folder.strip_prefix(&self.parts.home) {
+            Ok(rest) => Path::new("~").join(rest),
+            Err(_) => folder,
+        }
+    }
+
     /// "Yes, and don't ask again" is written down once it was worth a yes.
     /// Returns what to say about it.
     fn dont_ask_again(&self, plan: &Plan, answer: Confirmation) -> String {
         if answer != Confirmation::Always {
             return String::new();
         }
-        let allowed = always::meaning(&plan.commands, plan.author());
-        let Some(allowed) = allowed.filter(|_| !plan.over_the_floor && !plan.raised) else {
-            return t!("engine.ill_keep_asking_for_this_one").into();
+        let Some(allowed) = may_go_unasked(plan) else {
+            // Typed where it wasn't offered.
+            return t!("always.a_yes_for_once").into();
         };
         let what = in_words(&allowed);
         match self.parts.always.add(allowed) {
             Ok(()) => t!("engine.i_wont_ask_again_for_ask", what = what),
             Err(e) => t!("engine.i_couldnt_write_down_not_to", e = e),
         }
+    }
+
+    /// A "don't ask again" from an older version that allowed too much is
+    /// taken back, and the user hears about it once.
+    fn took_back(&self) -> Option<String> {
+        let what: Vec<String> = self.parts.always.narrow().into_iter().collect();
+        let words = everyday::together(&what);
+        (!what.is_empty()).then(|| t!("always.taken_back", what = words))
     }
 
     pub(super) fn what_needs_no_question(&self) -> Reply {
@@ -2882,7 +2914,7 @@ impl Assistant {
         .filter(|(on, _)| *on)
         .map(|(_, what)| (*what).to_string())
         .collect();
-        lines.extend(self.parts.always.all().iter().map(|a| a.in_words()));
+        lines.extend(self.parts.always.all().iter().map(|a| a.in_a_list()));
         if lines.is_empty() {
             return Reply::say(t!("engine.theres_nothing_you_told_me_to"));
         }
@@ -6642,11 +6674,6 @@ impl Assistant {
                 ..not_done(text)
             });
         }
-        // Nobody looked, so now somebody does.
-        if all.iter().any(|s| claims::says_all_is_well(s)) {
-            self.log("WARN", "said that all is well without a look, so I looked");
-            return self.as_mended(session, "how is my computer doing", progress);
-        }
         // A command that they would have to type, though I can run it.
         let mine = match acted || wants_to_type(text) {
             true => None,
@@ -6982,6 +7009,11 @@ impl Assistant {
                 self.log("WARN", "commands from the model, not said");
                 return self.commands(session, commands::Wish::List(Default::default()));
             }
+            // Nobody looked, so now somebody does.
+            if said.iter().any(|s| claims::says_all_is_well(s)) {
+                self.log("WARN", "all is well, without a look: looking now");
+                return self.as_mended(session, "how is my computer doing", progress);
+            }
             if said.iter().any(|s| claims::tells_what_is_kept(s)) {
                 self.log("WARN", "a guess about what is kept, not said");
                 // On another question the rest of the answer still stands.
@@ -7178,8 +7210,7 @@ pub(super) enum Confirmation {
 /// A question with a button for each answer. Pressing its number is enough.
 pub(super) fn ask_permission(text: impl Into<String>, plan: &Plan) -> Reply {
     let mut reply = Reply::ask(text, "yes");
-    let allowed = always::meaning(&plan.commands, plan.author()).filter(|_| !plan.raised);
-    if let Some(allowed) = allowed {
+    if let Some(allowed) = may_go_unasked(plan) {
         let label = t!(
             "engine.yes_and_dont_ask_again_for",
             allowed = in_words(&allowed)
@@ -7189,14 +7220,18 @@ pub(super) fn ask_permission(text: impl Into<String>, plan: &Plan) -> Reply {
     reply
 }
 
-fn in_words(allowed: &std::collections::BTreeSet<Allowed>) -> String {
-    let kinds: Vec<String> = allowed
-        .iter()
-        .map(|a| match a {
-            Allowed::Kind(kind) => kind.clone(),
-            Allowed::Exactly(_) => "exactly this".to_string(),
-        })
-        .collect();
+/// What "don't ask again" would allow, where it means something. A setup that
+/// runs once and a step a model came up with won't come back word for word, so
+/// there it is no choice.
+pub(super) fn may_go_unasked(plan: &Plan) -> Option<BTreeSet<Allowed>> {
+    let by_kind = |all: &BTreeSet<Allowed>| all.iter().all(|a| matches!(a, Allowed::Kind(_)));
+    always::meaning(&plan.commands, plan.author())
+        .filter(|all| !plan.over_the_floor && !plan.raised && (plan.typed || by_kind(all)))
+}
+
+fn in_words(allowed: &BTreeSet<Allowed>) -> String {
+    let mut kinds: Vec<String> = allowed.iter().map(Allowed::in_words).collect();
+    kinds.dedup();
     everyday::together(&kinds)
 }
 
@@ -7977,6 +8012,40 @@ pub(super) fn asks_how_it_is(text: &str) -> bool {
         "is there any way",
         "are you able",
     ])
+}
+
+/// A wish with its reasons and its manners around it.
+fn wishes_at_length(text: &str) -> bool {
+    const WISHES: &[&str] = &[
+        " please ",
+        " i ask ",
+        " i wish ",
+        " i want ",
+        " i need ",
+        " i'd like ",
+        " i would like ",
+        " could you ",
+        " can you ",
+        " would you ",
+        " will you ",
+        " let me ",
+        " make sure ",
+        " i do not want ",
+        " i don't want ",
+        " i do not wish ",
+    ];
+    let words: Vec<String> = text
+        .to_lowercase()
+        .replace('\u{2019}', "'")
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    let line = [" ", &words.join(" "), " "].concat();
+    (meant::LONG + 1..=60).contains(&words.len())
+        && !is_writing(text)
+        && !asks_what_was(text)
+        && (might_be_an_order(text) || WISHES.iter().any(|w| line.contains(w)))
 }
 
 /// "Add the bar", not "can you add a bar?"

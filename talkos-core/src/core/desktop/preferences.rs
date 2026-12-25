@@ -1110,6 +1110,14 @@ pub fn called(ask: &Ask) -> Option<String> {
 }
 
 /// The names a model may use.
+/// What people call the setting in this place.
+pub fn name_of(schema: &str, key: &str) -> Option<&'static str> {
+    SETTINGS
+        .iter()
+        .find(|s| s.places.contains(&(schema, key)))
+        .map(|s| s.name)
+}
+
 pub fn names() -> String {
     let names: Vec<&str> = SETTINGS.iter().map(|s| s.name).collect();
     names.join(", ")
