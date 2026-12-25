@@ -42,6 +42,8 @@ pub enum VoiceWish {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum KeyWish {
     Give,
+    /// Another one in place of the one that is there.
+    Replace,
     Remove,
     IsThereOne,
     WhereFrom,
@@ -342,8 +344,17 @@ pub fn key_wish(text: &str) -> Option<KeyWish> {
         return Some(KeyWish::Remove);
     }
     if has(&[
-        "change", "replace", "enter", "add", "paste", "update", "set", "new", "give", "put",
+        "change",
+        "replace",
+        "new",
+        "another",
+        "different",
+        "other",
+        "swap",
     ]) {
+        return Some(KeyWish::Replace);
+    }
+    if has(&["enter", "add", "paste", "update", "set", "give", "put"]) {
         return Some(KeyWish::Give);
     }
     (kind && has(&["have", "stored", "saved"])).then_some(KeyWish::IsThereOne)
@@ -378,7 +389,7 @@ impl Assistant {
         match wish {
             VoiceWish::Cloud => match keys::cloud_key() {
                 Some(key) => self.start_cloud_voice(session, &Secret::new(key), progress),
-                None => ask_for_key(session, KeyFor::Voice),
+                None => self.ask_for_key(session, KeyFor::Voice),
             },
             VoiceWish::Here => {
                 let was_on = self.settings.voice.cloud;
@@ -457,7 +468,15 @@ impl Assistant {
 
     pub(super) fn about_key(&mut self, session: &mut Session, wish: KeyWish) -> Reply {
         match wish {
-            KeyWish::Give => ask_for_key(session, self.what_the_key_is_for()),
+            // One that is there and good isn't asked for again.
+            KeyWish::Give if keys::cloud_key().is_some() => {
+                Reply::say(t!("cloud_voice.i_still_have_your_key"))
+                    .choice(t!("cloud_voice.replace_it"), "change my openai key")
+                    .choice(t!("cloud_voice.try_the_voice"), "use the cloud voice")
+                    .choice(t!("cloud_voice.try_the_cloud_model"), "use the cloud")
+            }
+            KeyWish::Give => self.ask_for_key(session, self.what_the_key_is_for()),
+            KeyWish::Replace => ask_for_key(session, self.what_the_key_is_for()),
             KeyWish::WhereFrom => {
                 // The box stays open while the user is on that page.
                 let waiting = session.pending.is_none();
@@ -590,7 +609,6 @@ impl Assistant {
             settings.cloud.model = CloudSettings::USUAL_MODEL.to_string();
         }
         let known = key.reveal().trim().to_string();
-        let had_it = keys::cloud_key().as_deref() == Some(known.as_str());
         let Some(cloud) = (self.parts.cloud_from)(&settings.cloud, Some(known)) else {
             return Reply::sorry(t!("cloud_voice.the_address_of_the_cloud_in"))
                 .details(paths::friendly(&Settings::path()));
@@ -640,26 +658,7 @@ impl Assistant {
                 )
                 .choice(t!("cloud_voice.try_again"), "use the cloud")
             }
-            trouble @ (Trouble::Unreachable | Trouble::Other(_) | Trouble::Stopped) if had_it => {
-                Reply::sorry(t!(
-                    "cloud_voice.the_cloud_didnt_answer_so_i",
-                    trouble = trouble
-                ))
-                .choice(t!("cloud_voice.try_again"), "use the cloud")
-            }
-            trouble => {
-                session.pending = Some(Pending::Key(what_for));
-                key_box(match trouble {
-                    Trouble::WrongKey => {
-                        t!("cloud_voice.openai_doesnt_accept_that_key_so").to_string()
-                    }
-                    Trouble::NotAllowed => {
-                        t!("cloud_voice.openai_knows_that_key_but_it").to_string()
-                    }
-                    Trouble::Unreachable => t!("cloud_voice.i_cant_reach_openai_so_i").to_string(),
-                    other => t!("cloud_voice.that_didnt_work_and_i_didnt", other = other),
-                })
-            }
+            trouble => self.key_trouble(session, key, what_for, trouble),
         }
     }
 
@@ -723,29 +722,78 @@ impl Assistant {
                 )
                 .choice(t!("cloud_voice.try_again"), "use the cloud voice")
             }
-            Err(Trouble::Unreachable) if had_it => {
-                Reply::sorry(t!("cloud_voice.i_cant_reach_openai_right_now"))
-                    .choice(t!("cloud_voice.try_again"), "use the cloud voice")
-            }
-            Err(trouble) => {
-                session.pending = Some(Pending::Key(KeyFor::Voice));
-                key_box(match trouble {
-                    Trouble::WrongKey => {
-                        t!("cloud_voice.openai_doesnt_accept_that_key_so").to_string()
-                    }
-                    Trouble::NotAllowed => {
-                        t!("cloud_voice.openai_knows_that_key_but_it_2").to_string()
-                    }
-                    Trouble::Unreachable => t!("cloud_voice.i_cant_reach_openai_so_i").to_string(),
-                    other => t!("cloud_voice.that_didnt_work_and_i_didnt_2", other = other),
-                })
-            }
+            Err(trouble) => self.key_trouble(session, key, KeyFor::Voice, trouble),
         }
+    }
+
+    /// The key couldn't be used. Only a key that OpenAI itself turns down is
+    /// asked for again: nobody pastes a good one twice because a line was down.
+    fn key_trouble(
+        &mut self,
+        session: &mut Session,
+        key: &Secret,
+        what_for: KeyFor,
+        trouble: Trouble,
+    ) -> Reply {
+        let voice = what_for == KeyFor::Voice;
+        let kept = keys::cloud_key();
+        let had_it = kept.as_deref() == Some(key.reveal().trim());
+        let why = match trouble {
+            Trouble::WrongKey if had_it => t!("cloud_voice.the_key_i_had_isnt_good").to_string(),
+            Trouble::WrongKey => t!("cloud_voice.openai_doesnt_accept_that_key_so").to_string(),
+            Trouble::NotAllowed if voice => {
+                t!("cloud_voice.openai_knows_that_key_but_it_2").to_string()
+            }
+            Trouble::NotAllowed => t!("cloud_voice.openai_knows_that_key_but_it").to_string(),
+            trouble => {
+                // The one that worked isn't given up for one nobody could try.
+                if kept.is_some() && !had_it {
+                    return Reply::sorry(t!(
+                        "cloud_voice.i_couldnt_try_the_new_key",
+                        trouble = trouble
+                    ))
+                    .choice(t!("cloud_voice.replace_it"), "change my openai key");
+                }
+                if let Err(e) = keys::keep(key) {
+                    return Reply::sorry(e);
+                }
+                let text = match voice {
+                    true => t!("cloud_voice.no_voice_yet_key_is_safe", trouble = trouble),
+                    false => t!("cloud_voice.no_cloud_yet_key_is_safe", trouble = trouble),
+                };
+                let again = match what_for {
+                    KeyFor::Voice => "use the cloud voice",
+                    _ => "use the cloud",
+                };
+                return Reply::sorry(text).choice(t!("cloud_voice.try_again"), again);
+            }
+        };
+        session.pending = Some(Pending::Key(what_for));
+        key_box(why)
+    }
+
+    /// Ask for the key, and say why when there should have been one.
+    pub(super) fn ask_for_key(&self, session: &mut Session, what_for: KeyFor) -> Reply {
+        let home = paths::home_dir();
+        if !home.is_dir() {
+            return Reply::sorry(t!(
+                "cloud_voice.your_home_folder_isnt_there",
+                home = home.display()
+            ));
+        }
+        let used = self.settings.voice.cloud || self.settings.ai.mode != AiMode::Local;
+        let gone = used && keys::cloud_key().is_none();
+        let mut reply = ask_for_key(session, what_for);
+        if gone {
+            let place = paths::friendly(&keys::place());
+            reply.text = t!("cloud_voice.the_key_is_missing", place = place);
+        }
+        reply
     }
 }
 
 /// Ask for the key: what it is for, who sends the bill, and where it goes.
-pub(super) fn ask_for_key(session: &mut Session, what_for: KeyFor) -> Reply {
+fn ask_for_key(session: &mut Session, what_for: KeyFor) -> Reply {
     session.pending = Some(Pending::Key(what_for));
     key_box(match what_for {
         KeyFor::Voice => {
@@ -913,8 +961,9 @@ mod tests {
     #[test]
     fn a_key_for_the_cloud_is_no_other_key() {
         for (text, wish) in [
-            ("change my openai key", Some(KeyWish::Give)),
-            ("replace my key", Some(KeyWish::Give)),
+            ("change my openai key", Some(KeyWish::Replace)),
+            ("replace my key", Some(KeyWish::Replace)),
+            ("i have a new api key", Some(KeyWish::Replace)),
             ("i want to enter my api key", Some(KeyWish::Give)),
             ("remove my openai key", Some(KeyWish::Remove)),
             ("forget my api key", Some(KeyWish::Remove)),

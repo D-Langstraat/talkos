@@ -1032,7 +1032,8 @@ fn how_private_it_is_set_is_read_and_each_thing_can_be_closed() {
     }
     let reply = s.say("how private are you set?");
     assert!(reply.text.starts_with("As private as it gets"), "{reply:?}");
-    s.say("use the cloud");
+    let on = s.say("use the cloud");
+    assert!(on.ok && on.secret.is_none(), "{on:?}");
     let reply = s.say("what are your privacy settings?");
     assert!(
         reply.text.starts_with("One thing is on: sending"),
@@ -1371,8 +1372,9 @@ fn one_question_can_go_to_the_cloud_and_nothing_else_does() {
 #[test]
 fn thinking_in_the_cloud_takes_one_box() {
     use talkos_core::core::keys::Secret;
-    std::env::set_var("TALKOS_TEST_NO_CLOUD", "1");
     let mut s = setup(&["From here."]);
+    std::env::set_var("TALKOS_TEST_NO_CLOUD", "1");
+    s.restart();
     let data = PathBuf::from(std::env::var("TALKOS_DATA_DIR").unwrap());
     let give = |s: &mut Setup| {
         s.assistant
@@ -1392,7 +1394,14 @@ fn thinking_in_the_cloud_takes_one_box() {
     assert!(!data.join("cloud.key").exists());
     assert_eq!(s.assistant.status().mode, AiMode::Local);
 
-    // A good one without money is.
+    // One that couldn't be tried is, and trying again needs no key.
+    *s.cloud.trouble.lock().unwrap() = Some(Trouble::Other("busy".into()));
+    let reply = give(&mut s);
+    assert!(reply.secret.is_none(), "{reply:?}");
+    assert!(reply.text.contains("keep your key"), "{reply:?}");
+    assert!(data.join("cloud.key").exists());
+
+    // A good one without money is kept too.
     *s.cloud.trouble.lock().unwrap() = Some(Trouble::NoBalance);
     let reply = give(&mut s);
     assert!(!reply.ok && reply.text.contains("no money"), "{reply:?}");
@@ -3566,6 +3575,63 @@ fn a_key_that_fails_says_why_and_isnt_kept() {
         std::env::remove_var("TALKOS_TEST_VOICE");
         drop(s);
     }
+}
+
+/// Only OpenAI itself turning a key down is a reason to ask for it again.
+#[test]
+fn a_key_that_worked_is_not_asked_for_again() {
+    use talkos_core::testing::{Behaves, FakeVoice};
+    let service = FakeVoice::start(Behaves::Well);
+    let mut s = setup(&[]);
+    let data = PathBuf::from(std::env::var("TALKOS_DATA_DIR").unwrap());
+    let key = data.join("cloud.key");
+    let talks_to = |s: &mut Setup, endpoint: &str| {
+        std::env::set_var("TALKOS_TEST_VOICE", endpoint);
+        s.restart();
+    };
+
+    // Nobody could try it: it stays, and trying again needs no key.
+    talks_to(&mut s, "http://127.0.0.1:9/v1/audio/speech");
+    s.say("use the cloud voice");
+    let reply = s.say(KEY);
+    assert!(!reply.ok && reply.secret.is_none(), "{reply:?}");
+    assert!(reply.text.contains("keep your key"), "{reply:?}");
+    assert!(key.exists() && !s.assistant.status().cloud_voice);
+    talks_to(&mut s, &service.endpoint);
+    let reply = s.say("use the cloud voice");
+    assert!(reply.ok && reply.secret.is_none(), "{reply:?}");
+
+    // Offering it once more, going away and coming back never opens the box.
+    for ask in [
+        "add my openai key",
+        "use the local voice",
+        "use the cloud voice",
+    ] {
+        assert!(s.say(ask).secret.is_none(), "{ask}");
+    }
+    // Another one takes its place only when it could be tried.
+    talks_to(&mut s, "http://127.0.0.1:9/v1/audio/speech");
+    assert!(s.say("change my openai key").secret.is_some());
+    let reply = s.say(&KEY.replace("sk-", "sk-other"));
+    assert!(
+        reply.text.contains("I keep the one that worked"),
+        "{reply:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&key).unwrap().trim(), KEY);
+
+    // The file went missing, or OpenAI says no: the box says which it is.
+    std::fs::remove_file(&key).unwrap();
+    let reply = s.say("use the cloud voice");
+    assert!(reply.secret.is_some(), "{reply:?}");
+    assert!(reply.text.contains("cloud.key, is gone"), "{reply:?}");
+    std::fs::write(&key, KEY).unwrap();
+    s.say("no");
+    let refuses = FakeVoice::start(Behaves::WrongKey);
+    talks_to(&mut s, &refuses.endpoint);
+    let reply = s.say("use the cloud voice");
+    assert!(reply.secret.is_some(), "{reply:?}");
+    assert!(reply.text.contains("any more"), "{reply:?}");
+    std::env::remove_var("TALKOS_TEST_VOICE");
 }
 
 /// Files anywhere below here that hold these words, whatever the case.

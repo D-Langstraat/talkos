@@ -55,6 +55,11 @@ fn old_place() -> PathBuf {
     paths::config_dir().join(FILE)
 }
 
+/// Where it is kept.
+pub fn place() -> PathBuf {
+    stores::at(FILE)
+}
+
 /// The user's key, if they gave one.
 pub fn cloud_key() -> Option<String> {
     let read = |path: PathBuf| std::fs::read_to_string(path).ok();

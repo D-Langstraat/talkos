@@ -2264,7 +2264,7 @@ impl Assistant {
             Pending::Commands(keep) => self.keep_commands(keep),
             Pending::Key(what_for) => match answer {
                 Confirmation::No => Reply::say(t!("engine.okay_then_i_stay_with_whats")),
-                _ => cloud_voice::ask_for_key(session, what_for),
+                _ => self.ask_for_key(session, what_for),
             },
             Pending::Plan(plan) => {
                 let mut reply = self.run_plan(session, &plan, progress);
@@ -5863,7 +5863,7 @@ impl Assistant {
             let what_for = KeyFor::Model(mode);
             return match keys::cloud_key() {
                 Some(key) => self.start_cloud_model(session, what_for, &Secret::new(key), progress),
-                None => cloud_voice::ask_for_key(session, what_for),
+                None => self.ask_for_key(session, what_for),
             };
         }
         self.now_in(mode)
@@ -5914,7 +5914,19 @@ impl Assistant {
             .unwrap_or_default();
         let stays = t!("engine.what_i_know_about_you_stays");
         match mode {
-            AiMode::Local => Reply::say(t!("engine.local_only_nothing_you_say_leaves")),
+            AiMode::Local => {
+                let mut reply = Reply::say(t!("engine.local_only_nothing_you_say_leaves"));
+                if self.settings.voice.speak && self.cloud_voice().is_some() {
+                    reply
+                        .text
+                        .push_str(t!("engine.my_voice_is_still_from_there"));
+                    reply = reply.choice(
+                        t!("cloud_voice.back_to_the_local_voice"),
+                        "use the local voice",
+                    );
+                }
+                reply
+            }
             AiMode::Cloud => Reply::say(t!(
                 "engine.i_think_in_the_cloud_now",
                 host = host,

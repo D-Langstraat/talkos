@@ -501,7 +501,7 @@ pub const CARE: &[Care] = &[
     },
     Care {
         key: "voice.cloud_says_everything",
-        about: "letting the cloud voice say your own things",
+        about: "reading you your own things with the cloud voice",
         private: "false",
         say: "keep my things off the cloud voice",
     },
