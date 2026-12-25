@@ -75,7 +75,13 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
             "available",
             "support",
         ]);
-        return (dots && several).then_some(Wish::Which);
+        let parts = [
+            "text", "letters", "icons", "dock", "bar", "terminal", "why", "you",
+        ];
+        let size = has(&["screen", "display", "monitor"])
+            && has(&["big", "large", "size", "pixels", "wide", "high", "many"]);
+        let now = (size || dots) && !has(&parts);
+        return (dots && several || now).then_some(Wish::Which);
     }
     if let Some((across, down)) = numbers(&words) {
         return Some(Wish::Set(across, down));

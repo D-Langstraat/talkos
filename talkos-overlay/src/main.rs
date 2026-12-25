@@ -153,6 +153,8 @@ enum Message {
     Ctrl(bool),
     /// The size was shown long enough.
     ZoomSeen,
+    /// A moment after the letters got their so-manieth size.
+    SettleSize(u32),
     Connected(Result<(Shared, Arc<Welcome>), String>),
     Typed(String),
     Matched(Matches),
@@ -278,6 +280,10 @@ struct App {
     /// Ctrl is held, so the wheel is for the size.
     ctrl: bool,
     notches: Notches,
+    /// How often the letters got another size, and how high a slim window was
+    /// before that.
+    resized: u32,
+    slim_was: Option<f32>,
     /// When the size changed, to show it for a moment.
     zoomed: Option<Instant>,
     /// Where the pointer was in the talk, to stay there with another size: the
@@ -628,13 +634,25 @@ impl App {
         // The look may be another one by now. This only asks for the date of
         // its file.
         let was = look::size();
+        let before = self.size.now();
         look::read();
         let next = self.take(message);
-        // The slimmest line still has to hold the words, however big they are.
-        match self.window.filter(|_| (look::size() - was).abs() > 0.01) {
-            Some(id) => Task::batch([window::set_min_size(id, Some(least(1.0))), next]),
-            None => next,
+        if (look::size() - was).abs() < 0.01 {
+            return next;
         }
+        let slim = before
+            .filter(|size| size.height < SLIM)
+            .map(|size| size.height);
+        if slim.is_some() {
+            self.slim_was = slim;
+        }
+        self.resized += 1;
+        let resized = self.resized;
+        let settle = in_background(move |send| {
+            std::thread::sleep(Duration::from_millis(250));
+            send(Message::SettleSize(resized));
+        });
+        Task::batch([next, settle])
     }
 
     fn take(&mut self, message: Message) -> Task<Message> {
@@ -988,6 +1006,8 @@ impl App {
                     steps => self.zoom(next_size(look::size(), steps > 0)),
                 }
             }
+            Message::SettleSize(which) if which == self.resized => self.settle_the_size(),
+            Message::SettleSize(_) => Task::none(),
             Message::ZoomSeen => {
                 if self.zoomed.is_some_and(|at| at.elapsed() >= SIZE_SHOWN) {
                     self.zoomed = None;
@@ -1608,7 +1628,6 @@ impl App {
     fn zoom(&mut self, size: f32) -> Task<Message> {
         self.zoomed = Some(Instant::now());
         let was = look::size();
-        let before = self.size.now();
         if (size - was).abs() > 0.001 {
             let at = POINTER.lock().map(|at| *at).unwrap_or_default();
             let view = self.talk_view.filter(|_| self.away > NEAR);
@@ -1623,16 +1642,36 @@ impl App {
             });
             look::resize(size);
         }
-        // A slim window grows with its letters, and shrinks with them again.
-        let mut tasks = vec![in_background(|send| {
+        in_background(|send| {
             std::thread::sleep(SIZE_SHOWN + Duration::from_millis(20));
             send(Message::ZoomSeen);
-        })];
-        let slim = before.filter(|size| size.height < SLIM);
-        if let (Some(id), Some(now), Some(slim)) = (self.window, self.size.now(), slim) {
-            tasks.push(window::resize(id, Size::new(now.width, slim.height)));
-        }
-        Task::batch(tasks)
+        })
+    }
+
+    /// A slim window grows with its letters, and shrinks with them again. Only
+    /// after the last of several steps: the picture gets stretched when two
+    /// changes follow each other.
+    /// Right after the change, sizes would still be counted in the old one.
+    fn settle_the_size(&mut self) -> Task<Message> {
+        // The slimmest line still has to hold the words, however big they are.
+        let hold = match self.window {
+            Some(id) => window::set_min_size(id, Some(least(1.0))),
+            None => Task::none(),
+        };
+        let Some(slim) = self.slim_was.take().filter(|_| !self.opened) else {
+            return hold;
+        };
+        let fit = match (self.side.as_deref(), self.window, self.size.now()) {
+            (Some("top" | "bottom"), _, _) => in_background(|_| {
+                std::thread::sleep(Duration::from_millis(100));
+                place("settle");
+            }),
+            (None | Some("free"), Some(id), Some(now)) => {
+                window::resize(id, Size::new(now.width, slim))
+            }
+            _ => Task::none(),
+        };
+        Task::batch([hold, fit])
     }
 
     fn end_is_held(&self) -> bool {
