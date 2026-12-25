@@ -2087,7 +2087,7 @@ fn a_bigger_screen_can_go_back() {
     assert!(last(&s).contains("\" bigger "), "{}", last(&s));
     // The question is his own, so "keep" is the answer to it.
     assert!(reply.asks && reply.choices[0].say == "keep", "{reply:?}");
-    let reply = s.say("keep");
+    let reply = s.say("1");
     assert!(reply.text.contains("stays"), "{reply:?}");
     assert!(last(&s).ends_with("KeepSize \"$key\" true"), "{}", last(&s));
     s.say("undo that");

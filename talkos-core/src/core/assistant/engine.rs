@@ -1406,7 +1406,7 @@ impl Assistant {
             let picked = session
                 .choices
                 .first()
-                .is_some_and(|c| c.say == "yes")
+                .is_some_and(|c| c.say == "yes" || matches!(pending, Pending::Size))
                 .then(|| pick(text, &session.choices))
                 .flatten();
             let text = picked.as_deref().unwrap_or(text);

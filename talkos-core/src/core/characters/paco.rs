@@ -89,7 +89,7 @@ impl Character for PacoCharacter {
         // One for every quarter of an hour. This keeps the greeting alive
         // without randomness.
         let now = chrono::Local::now();
-        let quarter = now.hour() * 4 + now.minute() / 15;
+        let quarter = nearest_quarter(now.hour(), now.minute());
         let greeting = lang::list("paco.greetings").get(quarter as usize)?;
 
         // Paco uses the name he has been told, and does without when there is none.
@@ -159,3 +159,27 @@ impl Character for PacoCharacter {
 // - Energy (2/5): Calm, unhurried - "the system has time"
 // - Proactivity (3/5): Helpful but respectful of user agency
 // END OF FILE
+
+/// Counted from midnight. At 7:54 it's nearly eight, not a quarter to.
+fn nearest_quarter(hour: u32, minute: u32) -> u32 {
+    (hour * 60 + minute + 7) / 15 % 96
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hello_fits_the_clock() {
+        for (hour, minute, quarter) in [
+            (7, 45, 31),
+            (7, 52, 31),
+            (7, 54, 32),
+            (18, 57, 76),
+            (23, 58, 0),
+            (0, 3, 0),
+        ] {
+            assert_eq!(nearest_quarter(hour, minute), quarter, "{hour}:{minute}");
+        }
+    }
+}
