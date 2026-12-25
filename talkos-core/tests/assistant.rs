@@ -112,6 +112,12 @@ impl CarefulRunner {
             c if c.contains("IdleMonitor") => read(".untouched"),
             c if c.contains("/proc/loadavg") => Some("0.1\n4\n2000\n".into()),
             c if c.starts_with("systemctl is-active talkos-housekeeping") => read(".housekeeping"),
+            c if c.starts_with("pkcheck") => {
+                return Some(Outcome {
+                    exit_code: Some(i32::from(read(".may-not").is_some())),
+                    ..Outcome::default()
+                })
+            }
             c if c.contains("resolvectl query") => {
                 return Some(Outcome {
                     exit_code: Some(i32::from(read(".lets-through").is_none())),
@@ -6062,29 +6068,27 @@ fn the_house_is_kept_while_nobody_is_there() {
     s.assistant.keep_house();
     assert!(house(&s).is_empty(), "{:?}", house(&s));
 
+    s.write(".may-not", "");
+    s.runner.settings.lock().unwrap().insert(
+        "org.gnome.desktop.privacy remove-old-trash-files".into(),
+        "false".into(),
+    );
     let reply = s.say("take care of my computer when I'm away");
-    assert!(reply.ok, "{reply:?}");
-    s.say("yes");
+    assert!(reply.asks, "{reply:?}");
+    let reply = s.say("yes");
+    assert!(reply.text.contains("from now on"), "{reply:?}");
     // Someone is typing.
     s.write(".untouched", &minutes(1));
     s.assistant.keep_house();
     assert!(house(&s).is_empty(), "{:?}", house(&s));
     s.write(".untouched", &minutes(11));
     s.assistant.keep_house();
-    assert!(
-        house(&s)[0].starts_with("systemctl start"),
-        "{:?}",
-        house(&s)
-    );
+    assert!(house(&s)[0].contains(" start "), "{:?}", house(&s));
     // Back at the keyboard, so it stops, and goes on the next time.
     s.write(".housekeeping", "activating\n");
     s.write(".untouched", "(uint64 900,)\n");
     s.assistant.keep_house();
-    assert!(
-        house(&s)[1].starts_with("systemctl stop"),
-        "{:?}",
-        house(&s)
-    );
+    assert!(house(&s)[1].contains(" stop "), "{:?}", house(&s));
     s.write(".housekeeping", "inactive\n");
     s.write(".untouched", &minutes(12));
     let now = chrono::Local::now().format("%Y-%m-%d  %H:%M:%S");
@@ -6096,11 +6100,7 @@ fn the_house_is_kept_while_nobody_is_there() {
         ),
     );
     s.assistant.keep_house();
-    assert!(
-        house(&s)[2].starts_with("systemctl start"),
-        "{:?}",
-        house(&s)
-    );
+    assert!(house(&s)[2].contains(" start "), "{:?}", house(&s));
     let reply = s.say("what did you do while I was gone?");
     let did = reply.details.clone().unwrap_or_default();
     assert!(did.contains("updated 2 packages"), "{reply:?}");
@@ -6109,7 +6109,7 @@ fn the_house_is_kept_while_nobody_is_there() {
     assert_eq!(house(&s).len(), 3, "{:?}", house(&s));
 
     s.say("stop updating my computer by yourself");
-    assert!(house(&s)[3].starts_with("systemctl stop"));
+    assert!(house(&s)[3].contains(" stop "));
     let reply = s.say("do you keep my computer up to date?");
     assert!(reply.text.starts_with("No"), "{reply:?}");
 }

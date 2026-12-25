@@ -17,7 +17,7 @@ use super::engine::{Assistant, OnProgress, Session};
 use super::reply::Reply;
 use super::speaking_up::{self, Topic};
 use super::upkeep::{Act, Run};
-use crate::core::exec::plan::Plan;
+use crate::core::exec::plan::{Plan, Undo};
 use crate::core::settings::Housekeeping;
 use crate::core::todos::{Kind, Todo};
 use crate::t;
@@ -233,7 +233,15 @@ impl Assistant {
         ];
         // Kept right away, and it does nothing without the permission.
         self.keep_housekeeping(Housekeeping::EveryDay);
-        let plan = Plan::new(t!("housekeeping.let_me"), commands);
+        let mut plan = Plan::new(t!("housekeeping.let_me"), commands);
+        plan.show_first = true;
+        plan.undo = Some(Undo {
+            done: t!("housekeeping.from_now_on").to_string(),
+            commands: vec![
+                format!("sudo rm -f {RULE}"),
+                "gsettings set org.gnome.desktop.privacy remove-old-trash-files false".to_string(),
+            ],
+        });
         let mut reply = self.propose(session, plan, progress);
         if reply.asks {
             reply.text = [t!("housekeeping.what_it_does"), "\n\n", &reply.text].concat();
