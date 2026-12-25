@@ -376,6 +376,7 @@ impl Said {
             ]
             .contains(&word.as_str())
                 && i > 0
+                || gives_a_reason(&low, i)
             {
                 breaks.push(i);
             }
@@ -418,6 +419,26 @@ impl Said {
                 }
             }
         }
+        // "The little ears" are ears, and nothing has to get smaller.
+        let of_something_else = |(mark, at, to): (Mark, usize, usize)| {
+            matches!(mark, Size(_))
+                && at > 0
+                && ["the", "my", "a", "these", "those", "some"].contains(&low[at - 1].as_str())
+                && compared(&low[at]).is_none()
+                && marks.iter().any(|(m, i, _)| *i == to && *m == Unknown)
+        };
+        // "Be quiet, so I can read my words" wants nothing of the words.
+        let only_why = |(mark, at, _): (Mark, usize, usize)| {
+            let clause = breaks.iter().rfind(|start| **start <= at);
+            matches!(mark, A(_)) && clause.is_some_and(|start| gives_a_reason(&low, *start))
+        };
+        let marks = marks
+            .iter()
+            .map(|mark| match of_something_else(*mark) || only_why(*mark) {
+                true => (Filler, mark.1, mark.2),
+                false => *mark,
+            })
+            .collect();
         Some(Self {
             low,
             typed,
@@ -600,6 +621,8 @@ impl Said {
                         continue
                     }
                     Go(way) => (thing, *way),
+                    // "The screen should be quiet" is about no sound.
+                    Is(Sound, _) if named.contains(&Screen) && !named.contains(&Sound) => continue,
                     Is(of, way) => (Some(*of), *way),
                     Size(way) => (thing, *way),
                     // Not needed is off, for what can be switched.
@@ -1054,6 +1077,11 @@ impl Said {
         self.harmless(format!("open {site} in the browser"))
     }
 
+    /// Whether a word says what to do with it.
+    fn says_what(&self) -> bool {
+        self.has(Open) || self.has(Find) || self.has(Delete) || self.has(Go(On))
+    }
+
     /// "Called Letters".
     fn is_called(&self, name: &str) -> bool {
         self.low
@@ -1139,14 +1167,17 @@ impl Said {
         if outright && !by_name {
             return None;
         }
-        let said_what = by_name && !self.has(Not)
-            || self.has(Open)
-            || self.has(Find)
-            || self.has(Delete)
-            || self.has(Go(On));
+        let said_what = by_name && !self.has(Not) || self.says_what();
         let known = Sense {
             request: String::new(),
-            sure: unplaced == 0 || said_what && unplaced <= if by_name { 8 } else { 2 },
+            sure: unplaced == 0
+                || said_what
+                    && unplaced
+                        <= if by_name && (is_app || self.says_what()) {
+                            8
+                        } else {
+                            2
+                        },
         };
         // "Turn off notifications from firefox" is about something of it.
         let of_it = |mark: &Mark| matches!(mark, A(t) if ![Programs, Computer, Screen].contains(t));
@@ -1261,10 +1292,13 @@ impl Said {
             .iter()
             .find(|(m, _, _)| *m == A(List))
             .map(|m| m.1)?;
+        // "The stamps, for I need them": what it's for is no part of it.
+        let why = (0..self.low.len()).find(|i| gives_a_reason(&self.low, *i));
+        let ends = why.unwrap_or(self.low.len());
         let from = self
             .marks
             .iter()
-            .filter(|(m, _, _)| *m == Add)
+            .filter(|(m, at, _)| *m == Add && *at < ends)
             .map(|m| m.2)
             .min()
             .unwrap_or(0);
@@ -1310,6 +1344,7 @@ impl Said {
                 .find(|b| **b > end)
                 .copied()
                 .unwrap_or(self.low.len());
+            let stop = stop.min(ends);
             item = take(end.min(stop)..stop);
         }
         let sensible = !item.is_empty() && item.split(' ').count() <= 5;
@@ -1324,6 +1359,18 @@ fn thing_of(mark: &Mark) -> Option<Thing> {
     match mark {
         A(thing) => Some(*thing),
         _ => None,
+    }
+}
+
+/// "So I can read", "for I need them": why it is wanted, and not what.
+fn gives_a_reason(low: &[String], at: usize) -> bool {
+    let is = |i: usize, any: &[&str]| low.get(i).is_some_and(|w| any.contains(&w.as_str()));
+    const SOMEONE: &[&str] = &["i", "we", "he", "she", "they", "it", "there"];
+    let after = low.len().saturating_sub(at + 1);
+    match low.get(at).map(String::as_str) {
+        Some("for") => is(at + 1, SOMEONE) && after > 1,
+        Some("so") => is(at + 1, SOMEONE) && is(at + 2, &["can", "could", "may", "might"]),
+        _ => false,
     }
 }
 
@@ -1405,6 +1452,27 @@ mod tests {
     }
 
     /// To look at one sentence: SAY="..." cargo test looks_at_one -- --nocapture
+    #[test]
+    fn why_it_is_wanted_is_not_what_is_wanted() {
+        let of = |text: &str| {
+            of(text, &|_: &str| Vec::new(), &|_: &str| false).map(|sense| sense.request)
+        };
+        for said in [
+            "put the small ears on so I can hear my music",
+            "the screen should be quiet for a while, so I can read my words",
+        ] {
+            assert_eq!(of(said), None, "{said}");
+        }
+        assert_eq!(
+            of("add some eggs to the list, for I need them to bake a cake").as_deref(),
+            Some("add eggs to my shopping list")
+        );
+        assert_eq!(
+            of("make the text small").as_deref(),
+            of("make the text smaller").as_deref()
+        );
+    }
+
     #[test]
     fn looks_at_one() {
         for text in std::env::var("SAY")

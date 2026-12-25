@@ -52,9 +52,17 @@ pub fn understand(said: &str) -> Option<Keep> {
     let disk = has(&[
         "disk", "drive", "ssd", "storage", "computer", "laptop", "pc",
     ]);
-    let makes = has(&[
-        "free", "make", "clear", "need", "get", "reclaim", "win", "save", "gain",
-    ]);
+    // Near it: "I don't need it now, and it's taking up space" asks for none.
+    let is = |word: &str, any: &[&str]| any.contains(&word);
+    let makes = words.iter().enumerate().any(|(at, word)| {
+        let near = &words[at.saturating_sub(4)..words.len().min(at + 7)];
+        is(
+            word,
+            &[
+                "free", "make", "clear", "need", "get", "reclaim", "win", "save", "gain",
+            ],
+        ) && near.iter().any(|w| is(w, &["space", "room", "storage"]))
+    });
     // Room between things on the screen is another kind of room.
     let elsewhere = has(&[
         "between",

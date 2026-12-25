@@ -1803,7 +1803,7 @@ impl Assistant {
             None => {}
         }
         // "Remind me to call Ann at 5" has a time, so it is a plan.
-        let draft = schedule::understand(text);
+        let draft = schedule::understand(text).filter(|draft| !self.is_about_now(draft));
         let to_do = to_do::understand(text)
             .filter(|ask| draft.is_none() || matches!(ask, to_do::Ask::RemindOf(..)));
         if let Some(ask) = to_do {

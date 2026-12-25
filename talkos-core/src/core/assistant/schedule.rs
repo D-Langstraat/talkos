@@ -1014,6 +1014,25 @@ impl Assistant {
         Some(self.schedule(session, draft))
     }
 
+    /// "Nobody else can touch it while I'm away" is about now. A plan for then
+    /// is something I know how to do.
+    pub(super) fn is_about_now(&self, draft: &Draft) -> bool {
+        use super::intent::Intent;
+        use crate::core::desktop::PowerAction;
+        let request = draft.request.as_str();
+        if !draft.when_away || draft.remind {
+            return false;
+        }
+        match super::understand::understand(request) {
+            Some(intent) => intent == Intent::Power(PowerAction::Lock),
+            None => {
+                let setup = super::setups::understand(request)
+                    .is_some_and(|(name, _)| self.parts.setups.all().contains_key(&name));
+                !setup && super::everyday::understand(request).is_none()
+            }
+        }
+    }
+
     /// Nobody is there to say yes at that time, so what needs one is refused
     /// now rather than then.
     fn cannot_do_alone(&self, draft: &Draft) -> Option<Reply> {
