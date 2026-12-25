@@ -1024,6 +1024,7 @@ fn how_private_it_is_set_is_read_and_each_thing_can_be_closed() {
     open.voice.cloud = true;
     open.voice.cloud_says_everything = true;
     open.screen.look = true;
+    open.web.look_up = talkos_core::core::settings::LookUp::Always;
     open.weather.town = "Oslo".into();
     open.terminal.watch = true;
     open.terminal.asked = true;
