@@ -505,7 +505,7 @@ impl Assistant {
                 count = failed.len(),
                 what = together(&failed)
             );
-            self.notify(&says, true);
+            self.notify(&says, false);
         }
     }
 

@@ -893,6 +893,9 @@ export default class TalkosDesktop extends Extension {
                 }
                 if (!isOurs(window))
                     return;
+                // Whatever brings our window up leaves the open menu on top.
+                window.connectObject('raised', () =>
+                    global.display.list_all_windows().find(isMenu)?.raise(), this);
                 // A new window has no answer to show yet.
                 this._open = false;
                 this._applyPlace(window);

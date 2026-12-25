@@ -1270,6 +1270,29 @@ checks = [
     ["talkos-core/src/core/stores.rs", "looked_up.json"],
 ]
 
+[what_is_a_system_backup]
+asks = [
+    "what is a system backup",
+    "what is a snapshot of the system",
+    "what is the difference between a snapshot and a backup",
+]
+says = "There are two. A backup of the system (a snapshot) holds the programs, the updates and the settings, right on this computer, so you can go back when an update breaks something. A backup of your files goes to another drive, so they're safe when this disk isn't. No AI can open, change or delete either one. \"Back up the system\" and \"back up my files\" make them."
+words = "backup backups snapshot snapshots copy copies system files restore back safe timeshift drive broken update"
+checks = [
+    ["talkos-core/src/core/assistant/snapshots.rs", "fn by_one_name"],
+    ["packaging/snapshot.sh", "timeshift --create"],
+    ["packaging/backup.sh", "rsync"],
+]
+
+[why_do_you_ask_for_my_password]
+asks = ["why do you ask for my password", "why do you need my password", "do you keep my password"]
+says = "Ubuntu lets only an administrator do some things, like installing, updating or backing up the system, and your password shows that it's you. I say what it's for, and it goes straight to Ubuntu's own check. One job asks once, and when the job is over that's forgotten too. I never keep it, write it down or give it to the AI."
+words = "password passwords sudo administrator admin root type ask asks often again twice keep store see"
+checks = [
+    ["talkos-core/src/core/exec/one_job.rs", "sudo -k"],
+    ["talkos-core/src/core/exec/answers.rs", "what_for"],
+]
+
 [what_can_you_do_without_a_model]
 asks = ["what can you do without a model"]
 says = "Most things. Opening and finding, settings, windows, files with undo, lists, timers, music, updates, explaining an error, and everything I remember. Those are built in and take a blink. What needs a model is open talk, writing, and working out words that I don't know yet."

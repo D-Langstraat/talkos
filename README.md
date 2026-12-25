@@ -86,6 +86,8 @@ Tap **Super**, or type `talkos` in any terminal:
 | `will it snow this week?` | The weather, day by day. |
 | `who wrote Don Quixote?` | An answer from the AI on your computer when it knows for certain. When it doesn't, it says so and offers to look on Wikipedia, with the search words in sight. |
 | `copy that` | The last answer, ready to paste. Selecting with the mouse works too. |
+| `why is my computer slow?` | Real figures, what was busy earlier, what makes this computer slow in general, and one question to narrow it down. `what's running` shows the list. |
+| `back up the system` | A snapshot of programs, updates and settings, to go back to when an update breaks something. `back up my files` puts your own files on another drive. No AI can touch either. |
 | `add bread to my shopping list` | A plain text file in Documents. Timers, time in other cities and units work too. |
 | `tidy up my downloads` | Sorted into folders by kind, and `undo` puts it all back. |
 | `i deleted a file by accident` | What's in the trash, newest first. Pick one and it's back. |

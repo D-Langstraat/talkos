@@ -385,6 +385,8 @@ struct App {
     landed: Option<Vec<String>>,
     /// Opened from "TalkOS settings".
     settings_first: bool,
+    /// Pressed in the menu while something else was still being done.
+    picked_next: Option<String>,
     /// How far back the up arrow has gone.
     back: usize,
     /// How big the window is now, once it is known.
@@ -611,6 +613,7 @@ impl App {
             unseen: false,
             early,
             settings_first: *press == Press::Settings,
+            picked_next: None,
             landed: match press {
                 Press::Here(files) => Some(files.clone()),
                 _ => None,
@@ -1229,6 +1232,7 @@ impl App {
                 self.status = status;
                 self.menu_stays = Some(Instant::now());
                 let shows = std::mem::take(&mut self.shows);
+                let next = self.picked_next.take();
                 self.no_more_questions();
                 // The settings of the computer opened, or the screen is locked.
                 if reply.step_aside {
@@ -1253,7 +1257,12 @@ impl App {
                     return Task::batch([self.show_the_menu(), operation::focus(MENU_LINE)]);
                 }
                 // The letters may have another size now.
-                Task::batch([self.show_the_menu(), ask_for_the_side()])
+                let shown = Task::batch([self.show_the_menu(), ask_for_the_side()]);
+                // Never as an answer to a question that came up meanwhile.
+                match next.filter(|_| self.settings.as_ref().is_some_and(|open| !open.asks())) {
+                    Some(say) => Task::batch([shown, self.pick(say, false)]),
+                    None => shown,
+                }
             }
             Message::Picked(Err(e)) => {
                 self.busy = false;
@@ -1529,6 +1538,11 @@ impl App {
     fn pick(&mut self, say: String, shows: bool) -> Task<Message> {
         if say == read_in::CHOOSE {
             return self.choose_a_folder(self.settings.is_some());
+        }
+        // Pressed while the last one still works: that one counts then.
+        if self.busy && self.settings.is_some() && !shows {
+            self.picked_next = Some(say);
+            return Task::none();
         }
         self.pick_with(shows, move |client| client.pick(&say))
     }

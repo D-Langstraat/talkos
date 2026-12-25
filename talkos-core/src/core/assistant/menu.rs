@@ -419,10 +419,17 @@ impl Window {
         }
     }
 
+    /// Left or right, where half the screen is the usual size.
+    fn upright(&self) -> bool {
+        self.side
+            .is_some_and(|side| ["left", "right"].contains(&SIDES[side].0))
+    }
+
     fn size(&self) -> Option<usize> {
+        let usual = if self.upright() { 0.5 } else { 0.6 };
         match self.share? {
             share if share < 0.12 => Some(0),
-            share if (0.57..0.63).contains(&share) => Some(1),
+            share if (share - usual).abs() < 0.03 => Some(1),
             share if share > 0.8 => Some(2),
             _ => None,
         }
@@ -437,7 +444,10 @@ impl Window {
             .about(t!("menu.this_window_drag_it"))];
         // A loose one is as big as it was pulled.
         if self.side.is_some_and(|side| SIDES[side].0 != "free") {
-            let sizes = SIZES.map(|(name, say)| (lang::text(name), say));
+            let mut sizes = SIZES.map(|(name, say)| (lang::text(name), say));
+            if self.upright() {
+                sizes[1] = (t!("menu.half"), "make this window 50% of the screen");
+            }
             rows.push(pick(t!("menu.its_size"), &sizes, self.size()));
         }
         if let Some((_, side)) = dock {
@@ -1055,6 +1065,10 @@ mod tests {
             "org.talkos.desktop window-place 'left'\norg.talkos.desktop width-share 0.4\n",
         );
         assert_eq!((pulled.side, pulled.size()), (Some(1), None));
+        let half = Window::read(
+            "org.talkos.desktop window-place 'right'\norg.talkos.desktop width-share 0.5\n",
+        );
+        assert_eq!(half.size(), Some(1));
         // Without the desktop part there is nothing to show as set.
         assert_eq!(Window::read("").side, None);
     }
