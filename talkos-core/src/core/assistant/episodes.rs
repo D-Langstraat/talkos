@@ -128,6 +128,7 @@ impl ShowList {
                 season: Some(e.season),
                 disc: None,
                 number: Some(e.number),
+                last: None,
                 title: e.title.clone(),
                 empty_marker: false,
             })

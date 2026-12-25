@@ -106,6 +106,8 @@ pub struct Item {
     pub disc: Option<u32>,
     /// The episode, or the track.
     pub number: Option<u32>,
+    /// The last episode, when one file holds more than one.
+    pub last: Option<u32>,
     /// Empty when the name holds none.
     pub title: String,
     /// Only a marker for a song that isn't here.
@@ -306,6 +308,16 @@ fn both(word: &str) -> Option<(u32, u32)> {
     }
 }
 
+/// "S01E01E02", "s01e01-e02", "1x01-02": the last one in it.
+fn last_of(word: &str) -> Option<u32> {
+    let (_, first) = both(word)?;
+    let low = word
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    let end = low.rsplit(['e', '-', 'x']).next()?;
+    number(end).filter(|last| *last > first && *last < first + 10)
+}
+
 /// "season4", "s04", "e07", "ep7": a letter or a word with its number.
 fn after_mark(word: &str, marks: &[&str]) -> Option<u32> {
     let low = word
@@ -397,6 +409,7 @@ fn read(root: &Path, file: &Path) -> Option<Item> {
     let stem = file.file_stem()?.to_string_lossy().into_owned();
     let words = words_of(&stem);
     let mut own = numbers_in(&words);
+    let last = words.iter().find_map(|word| last_of(word));
     let folders: Vec<&Path> = file
         .parent()?
         .ancestors()
@@ -437,12 +450,12 @@ fn read(root: &Path, file: &Path) -> Option<Item> {
         true => title(&own.before),
         false => String::new(),
     };
-    let (of, also) = match named.is_empty() {
+    let (mut of, mut also) = match named.is_empty() {
         true => (folder, String::new()),
         false => (named, folder),
     };
     // A show may be spread over folders. An album is one.
-    let group = match kind {
+    let mut group = match kind {
         Kind::Video => plain(&of).join(" "),
         Kind::Audio => group.to_string_lossy().into_owned(),
     };
@@ -466,7 +479,11 @@ fn read(root: &Path, file: &Path) -> Option<Item> {
                 own.after.remove(0);
             } else if let Some(n) = number(&bare) {
                 // Songs and films can start with a number that is their name.
-                let named = own.after.len() > 1 || own.before.is_empty();
+                let apart = first.ends_with(['.', '-', ')'])
+                    || bare.starts_with('0')
+                    || own.after.get(1).is_none_or(|w| w == "-");
+                let film = kind == Kind::Video && season.is_none() && !apart;
+                let named = !film && (own.after.len() > 1 || own.before.is_empty());
                 if named {
                     let of_season = season.filter(|s| n > 100 && n / 100 == *s);
                     own.episode = Some(of_season.map_or(n, |_| n % 100));
@@ -486,6 +503,17 @@ fn read(root: &Path, file: &Path) -> Option<Item> {
         if let Some(at) = at {
             own.episode = number(&own.after[at]);
             own.after.drain(..=at);
+        }
+    }
+    // "Some Show - 12 [1080p]", with no season anywhere.
+    if own.episode.is_none() && kind == Kind::Video && season.is_none() {
+        if let [name @ .., dash, last] = own.after.as_slice() {
+            if let (false, "-", Some(n)) = (name.is_empty(), dash.as_str(), number(last)) {
+                also = std::mem::replace(&mut of, title(name));
+                group = plain(&of).join(" ");
+                own.episode = Some(n);
+                own.after.clear();
+            }
         }
     }
     let mut called = title(&own.after);
@@ -519,6 +547,7 @@ fn read(root: &Path, file: &Path) -> Option<Item> {
         season,
         disc,
         number: own.episode,
+        last,
         title: called,
         empty_marker: file
             .extension()
@@ -641,6 +670,14 @@ impl Wanted {
     }
 }
 
+fn holds(item: &Item, number: u32) -> bool {
+    let first = item.number;
+    first == Some(number)
+        || item
+            .last
+            .is_some_and(|last| first.is_some_and(|first| (first..=last).contains(&number)))
+}
+
 /// What there is for it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Match {
@@ -705,7 +742,7 @@ pub fn find(items: &[Item], wanted: &Wanted) -> Match {
             all.iter()
                 .copied()
                 .filter(|i| wanted.season.is_none_or(|s| i.season == Some(s)))
-                .filter(|i| wanted.number.is_none_or(|n| i.number == Some(n)))
+                .filter(|i| wanted.number.is_none_or(|n| holds(i, n)))
                 .collect(),
         )
     };
@@ -789,7 +826,20 @@ pub fn find(items: &[Item], wanted: &Wanted) -> Match {
         .map(|(_, item)| (*item).clone())
         .collect();
     match near.len() {
-        0 => Match::Nothing,
+        // "Moon Garden 13", when nothing is called that.
+        0 => match wanted.words.split_last() {
+            Some((last, name)) if !name.is_empty() && number(last).is_some() => {
+                let items: Vec<Item> = items.into_iter().cloned().collect();
+                let again = Wanted {
+                    words: name.to_vec(),
+                    said: name.to_vec(),
+                    number: number(last),
+                    ..wanted.clone()
+                };
+                find(&items, &again)
+            }
+            _ => Match::Nothing,
+        },
         1 => Match::One(near.into_iter().next().unwrap()),
         // The same song twice, on two albums or in two formats, is one song.
         _ if near.iter().all(|i| {
@@ -1003,6 +1053,29 @@ mod tests {
             Match::One(item) => item.in_words(),
             other => format!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn files_are_found_whatever_they_are_called() {
+        let all = include_str!("../../../tests/people/media_names.tsv");
+        let lines = || all.lines().filter(|l| !l.starts_with('#'));
+        let shelf: Vec<Item> = lines().filter(|l| !l.starts_with('?')).map(item).collect();
+        let mut wrong = Vec::new();
+        for line in lines().filter(|l| l.starts_with('?')) {
+            let parts: Vec<&str> = line.split('\t').collect();
+            let (asked, wanted) = (parts[1], parts[2]);
+            let got = match find(&shelf, &Wanted::read(asked)) {
+                Match::One(item) => item.path.to_string_lossy().into_owned(),
+                Match::All(all) => format!("all {}", all.len()),
+                Match::Show(all) => format!("show {}", all.len()),
+                Match::Several(all) => format!("several {}", all.len()),
+                Match::Nothing => "nothing".into(),
+            };
+            if !got.ends_with(wanted) {
+                wrong.push(format!("{asked}: {got}, not {wanted}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]

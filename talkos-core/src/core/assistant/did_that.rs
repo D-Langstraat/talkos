@@ -371,7 +371,7 @@ pub(super) fn asks_what_he_did(text: &str) -> Option<Asked> {
     ];
     if words.len() > 16
         || !asks
-        || !["do", "done", "change", "changed"].contains(verb)
+        || !["do", "done"].contains(verb)
         || about.iter().any(|w| long.contains(w))
     {
         return None;
@@ -784,7 +784,6 @@ mod tests {
             ("what did you just do", ""),
             ("wait what did u do??", ""),
             ("hey, what have you done to my letter?", "letter"),
-            ("what did you change", ""),
             ("what the hell did you just do to the desktop", "desktop"),
         ] {
             assert_eq!(words(text).as_deref(), Some(about), "{text}");
@@ -795,6 +794,7 @@ mod tests {
             "what can you do",
             "what do you do",
             "what did you say",
+            "what did you change",
             "what should i do",
             "what did my sister do",
         ] {
