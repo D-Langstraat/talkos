@@ -5,8 +5,10 @@
 //! local ledger before it leaves, so "what did you send?" always has a complete
 //! answer. A request that cannot be recorded is not sent.
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -211,18 +213,6 @@ impl Gate {
         if let Some(folder) = self.ledger.parent() {
             paths::create_private_dir(folder)?;
         }
-        if std::fs::metadata(&self.ledger).is_ok_and(|m| m.len() > MAX_BYTES) {
-            let text = std::fs::read_to_string(&self.ledger)?;
-            let lines: Vec<&str> = text.lines().collect();
-            std::fs::write(&self.ledger, lines[lines.len() / 2..].join("\n") + "\n")?;
-        }
-        let mut options = OpenOptions::new();
-        options.create(true).append(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
         let line = if self.no_words.load(Ordering::Relaxed) {
             serde_json::to_string(&Sent {
                 included: Vec::new(),
@@ -234,7 +224,52 @@ impl Gate {
         } else {
             serde_json::to_string(entry)?
         };
-        writeln!(options.open(&self.ledger)?, "{line}")
+        let mut ledger = self.locked()?;
+        if ledger.metadata()?.len() > MAX_BYTES {
+            ledger = self.without_the_older_half(ledger)?;
+        }
+        // In one piece, so nothing lands in the middle of it.
+        ledger.write_all(format!("{line}\n").as_bytes())
+    }
+
+    /// The ledger, for nobody else until it is closed. There may be more than
+    /// one gate, and more than one program that has one.
+    fn locked(&self) -> std::io::Result<File> {
+        loop {
+            let mut options = OpenOptions::new();
+            options.create(true).append(true).mode(0o600);
+            let file = options.open(&self.ledger)?;
+            // SAFETY: the file is open for as long as the call takes.
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // Someone may have put a new one in its place meanwhile.
+            let ours = file.metadata()?.ino();
+            if std::fs::metadata(&self.ledger).is_ok_and(|now| now.ino() == ours) {
+                return Ok(file);
+            }
+        }
+    }
+
+    /// Written beside it and then put in its place, so a full disk or a power
+    /// cut leaves the whole old one. The old one stays locked until then.
+    fn without_the_older_half(&self, old: File) -> std::io::Result<File> {
+        let text = std::fs::read_to_string(&self.ledger)?;
+        let lines: Vec<&str> = text.lines().collect();
+        let new = self.ledger.with_extension("new");
+        let _ = std::fs::remove_file(&new);
+        let mut options = OpenOptions::new();
+        options.create_new(true).append(true).mode(0o600);
+        let mut file = options.open(&new)?;
+        // SAFETY: as above. It is locked before anyone can find it.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        file.write_all((lines[lines.len() / 2..].join("\n") + "\n").as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&new, &self.ledger)?;
+        drop(old);
+        Ok(file)
     }
 
     /// Everything that has gone out, oldest first.
@@ -358,5 +393,43 @@ pub(crate) mod tests {
             .send(&cloud, question("hi"), &[], false, &mut |_| {})
             .is_err());
         assert!(fake.got.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn nothing_gets_lost_when_the_older_half_goes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = dir.path().join("cloud.jsonl");
+        let old = Sent {
+            time_utc_ms: 1,
+            host: "h".into(),
+            model: "m".into(),
+            included: Vec::new(),
+            text: "x".repeat(4000),
+        };
+        let old = serde_json::to_string(&old).unwrap() + "\n";
+        let many = MAX_BYTES as usize / old.len() + 1;
+        std::fs::write(&ledger, old.repeat(many)).unwrap();
+        // Each with a gate of its own, as the voice and the chat had.
+        std::thread::scope(|all| {
+            for one in 0..8 {
+                let gate = Gate::at(ledger.clone());
+                all.spawn(move || {
+                    for n in 0..20 {
+                        gate.aloud("h", "m", &format!("{one} says {n}")).unwrap();
+                    }
+                });
+            }
+        });
+        let kept = Gate::at(ledger.clone()).history();
+        assert_eq!(
+            std::fs::read_to_string(&ledger).unwrap().lines().count(),
+            kept.len()
+        );
+        let new = kept.iter().filter(|s| s.text.contains(" says ")).count();
+        assert_eq!(new, 160);
+        assert!(kept.len() < many);
+        let mode = std::fs::metadata(&ledger).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }
