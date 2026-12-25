@@ -161,6 +161,9 @@ export default class TalkosDesktop extends Extension {
         if (this._soon)
             GLib.source_remove(this._soon);
         this._soon = 0;
+        if (this._settling)
+            GLib.source_remove(this._settling);
+        this._settling = 0;
         this._barClock('home');
         this._strip?.destroy();
         this._strip = null;
@@ -800,6 +803,8 @@ export default class TalkosDesktop extends Extension {
                     if (menu)
                         this._placeMenu(menu);
                 };
+                if (isOurs(window))
+                    window.connectObject('size-changed', () => this._keepAtItsSideSoon(window), this);
                 if (isMenu(window) || isOurs(window)) {
                     window.connectObject(
                         'size-changed', follow, 'position-changed', follow, this);
@@ -890,6 +895,33 @@ export default class TalkosDesktop extends Extension {
             this._shown = new WeakSet([menu]);
             Main.activateWindow(menu);
         }
+    }
+
+    // Big words need a higher line than was asked for. A window that keeps its
+    // size when it gets a place isn't moved either, and at the bottom a higher
+    // one would go below the screen. So look where it really is.
+    _keepAtItsSide(window) {
+        const place = this._settings.get_string('window-place');
+        if (place === 'free' || global.display.is_grabbed?.() || window.minimized ||
+            window.fullscreen || isMaximized(window))
+            return;
+        const area = window.get_work_area_current_monitor();
+        const {x, y, width, height} = window.get_frame_rect();
+        const across = place === 'right' ? area.x + area.width - width : area.x;
+        const down = place === 'bottom' ? area.y + area.height - height : area.y;
+        if (x !== across || y !== down)
+            window.move_frame(true, across, down);
+    }
+
+    _keepAtItsSideSoon(window) {
+        if (this._settling)
+            GLib.source_remove(this._settling);
+        this._settling = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 400, () => {
+            this._settling = 0;
+            if (this._ours() === window)
+                this._keepAtItsSide(window);
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     _ours() {
@@ -989,6 +1021,7 @@ export default class TalkosDesktop extends Extension {
             place === 'right' ? area.x + area.width - width : area.x,
             place === 'bottom' ? area.y + area.height - height : area.y,
             width, height);
+        this._keepAtItsSideSoon(window);
     }
 
     // A side, "free", "middle", "bigger", "smaller", "slim", "usual", a number
@@ -1288,6 +1321,8 @@ async function changeScale(wish) {
     // screen of about 1100 lines. When it is that already, one step more.
     const suits = mode[2] / 1100;
     const usual = sizes.reduce((a, b) => Math.abs(b - suits) < Math.abs(a - suits) ? b : a);
+    if (wish === 'look')
+        return [Math.round(usual * 100), Math.round(was * 100)];
     if (wish === 'suits' && usual > was + 0.02)
         now = usual;
     else if (wish === 'bigger' || wish === 'suits')
