@@ -191,13 +191,11 @@ fn meaning(entry: &Entry, commands: &[Record]) -> Option<(bool, String)> {
     if has(&["segfault at", "dumped core", "general protection fault"]) {
         let name = match between(&entry.says, "(", ")") {
             Some(name) if says.contains("dumped core") => name.to_string(),
-            _ => entry
-                .says
-                .split('[')
-                .next()
-                .unwrap_or(t!("logs.a_program"))
-                .trim()
-                .to_string(),
+            // "mpv[4711]: segfault at 0", when the start was copied too.
+            _ => match entry.says.split_once('[') {
+                Some((name, _)) if !name.contains(' ') => name.to_string(),
+                _ => t!("logs.a_program").to_string(),
+            },
         };
         return matters(t!("logs.crashed", name = shorten(&name, 40)));
     }
