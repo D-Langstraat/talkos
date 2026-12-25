@@ -58,7 +58,7 @@ pub(super) fn for_prompt(question: &str) -> Option<String> {
         .iter()
         .find(|(name, which)| words.contains(name) && !words.iter().any(|w| which.contains(w)))?;
     let both = lang::named_in_english("same_name", name);
-    let answer = lang::english("same_name.answer_for_both");
+    let answer = lang::named_in_english("same_name", "answer for both");
     Some(format!("{both} {answer}\n"))
 }
 
