@@ -523,7 +523,13 @@ impl Assistant {
         if sense.request.eq_ignore_ascii_case(text.trim()) {
             return None;
         }
-        if self.learned.is_known_wrong(text, &sense.request) {
+        if self.learned.is_known_wrong(text, &sense.request)
+            || self.leaves_out_a_name(text, &sense.request)
+        {
+            return None;
+        }
+        if pieces::changes_it_all(&sense.request) {
+            self.hunch = Some(sense.request);
             return None;
         }
         let wants_to_see = ["show", "see", "tell", "list", "look", "check"]
@@ -692,7 +698,10 @@ impl Assistant {
 
     /// What it may have been, asked first.
     pub(super) fn offer_the_hunch(&mut self, text: &str, reply: Reply) -> Reply {
-        match self.hunch.take() {
+        let hunch = self.hunch.take();
+        // Something they named is really there, and the guess is about
+        // something else.
+        match hunch.filter(|request| !self.leaves_out_a_name(text, request)) {
             Some(request) if !reply.ok && !reply.asks => {
                 self.offered = Some((text.to_string(), request.clone()));
                 Reply::ask_back(t!("meant.did_you_mean", request = request))

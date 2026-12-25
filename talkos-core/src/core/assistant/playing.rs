@@ -16,6 +16,7 @@ use super::engine::{ask_permission, Assistant, OnProgress, Pending, Session};
 use super::episodes::{self, Paired, ShowList, SOURCE};
 use super::everyday;
 use super::reply::Reply;
+use super::suggest::in_a_sentence;
 use super::Progress;
 use crate::core::desktop::apps::{self, App};
 use crate::core::exec::plan::{quote, Plan};
@@ -524,7 +525,7 @@ fn say_for(item: &Item) -> String {
 }
 
 /// "Harbor Lights, season 4, episode 7: The Lost Kite"
-fn in_full(item: &Item) -> String {
+pub(super) fn in_full(item: &Item) -> String {
     match item.of.is_empty() || item.number.is_none() && item.kind == Kind::Video {
         true => item.in_words(),
         false => format!("{}, {}", item.of, item.in_words()),
@@ -619,7 +620,7 @@ impl Assistant {
     }
 
     /// Everything that can be played, and the places that didn't answer.
-    fn media(&self) -> (Vec<Item>, Vec<String>) {
+    pub(super) fn media(&self) -> (Vec<Item>, Vec<String>) {
         let mut roots = vec![self.parts.home.clone()];
         roots.extend(self.parts.shelf.read().places);
         let (mut items, mut away) = (Vec::new(), Vec::new());
@@ -835,8 +836,10 @@ impl Assistant {
             .map(|(group, _)| group.to_string())
             .collect();
         let video = |group: &&String| shows[group.as_str()][0].kind == Kind::Video;
+        // Who asked for a song wants no titles of episodes.
         let to_get: Vec<String> = numbered
             .iter()
+            .filter(|_| play.kind != Some(Kind::Audio))
             .filter(video)
             .filter(|group| !group.is_empty() && known(group).is_none())
             .take(MOST_SHOWS)
@@ -1143,7 +1146,8 @@ impl Assistant {
             Err((_, problem)) => return Reply::sorry(problem.meaning),
         };
         let text = format!("{text} {notes}");
-        let reply = ask_permission(text.trim_end(), &plan).details(plan.commands.join("\n"));
+        let reply = ask_permission(text.trim_end(), &plan, &self.where_i_am(session))
+            .details(plan.commands.join("\n"));
         session.pending = Some(Pending::PlayAfter(plan, Box::new(play.clone())));
         reply
     }
@@ -1229,7 +1233,12 @@ impl Assistant {
         self.start_playing(session, vec![all[at].clone()], play)
     }
 
-    fn start_playing(&mut self, session: &mut Session, items: Vec<Item>, play: &Play) -> Reply {
+    pub(super) fn start_playing(
+        &mut self,
+        session: &mut Session,
+        items: Vec<Item>,
+        play: &Play,
+    ) -> Reply {
         let (empty, items): (Vec<Item>, Vec<Item>) =
             items.into_iter().partition(|i| i.empty_marker);
         let Some(first) = items.first().cloned() else {
@@ -1270,7 +1279,9 @@ impl Assistant {
             return self.first_this(session, text, plan, play);
         }
         let name = match items.len() {
-            1 => in_full(&first),
+            // The song and the band first, and the album after them.
+            1 => in_a_sentence(&first),
+            n if items.iter().any(|i| i.of != first.of) => count(n, "song"),
             n => match first.by.is_empty() {
                 true => format!("{}, {}", first.of, count(n, "song")),
                 false => t!(

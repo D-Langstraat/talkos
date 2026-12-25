@@ -1,11 +1,13 @@
 //! "Add the task bar at the bottom", "hide the top bar", "a clean screen":
 //! the desktop, piece by piece, in anyone's own words.
 
+use super::clock;
 use super::dock;
 use super::engine::Assistant;
 use super::reply::Reply;
 use crate::core::desktop::pieces::{self, Now, Side, Wish as Change};
 use crate::core::desktop::preferences::{Ask, To};
+use crate::core::theme::{Clock, Theme};
 use crate::t;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +118,16 @@ const NAMES: &[(&str, &str)] = &[
     ("switch on", "show"),
     ("give me", "show"),
 ];
+
+/// This changes the whole desktop at once, so a guess isn't enough for it.
+pub(super) fn changes_it_all(request: &str) -> bool {
+    matches!(
+        understand(request),
+        Some(Wish::Change(
+            Change::ShowAll | Change::HideAll | Change::Ours
+        ))
+    )
+}
 
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
@@ -946,6 +958,17 @@ impl Assistant {
             return Reply::sorry(missing);
         }
         let done = pieces::change(wish, &|c| self.run_quietly(c));
+        let hides = matches!(wish, Change::Clock(false) | Change::NoClock);
+        let in_the_bar = Theme::load().clock != Clock::Gone;
+        if done.undo.is_empty() && done.failed.is_empty() {
+            // Nothing to do for that one, so it was the other.
+            if hides && in_the_bar {
+                return self.set_clock(clock::Wish::Hide);
+            }
+            if matches!(wish, Change::Clock(true) | Change::ClockHome) && !in_the_bar {
+                return self.set_clock(clock::Wish::Show);
+            }
+        }
         if done.undo.is_empty() {
             return match done.failed.first() {
                 Some(why) => Reply::sorry(t!("pieces.that_didnt_change")).details(why.clone()),
@@ -972,7 +995,10 @@ impl Assistant {
         if through_us && !self.extension_is_new() {
             says.push_str(t!("pieces.youll_see_all_of_it_once"));
         }
-        let reply = self.remember_change(&says, about(wish).to_string(), Vec::new(), done.undo);
+        let mut reply = self.remember_change(&says, about(wish).to_string(), Vec::new(), done.undo);
+        if hides && in_the_bar {
+            reply = reply.choice(t!("clock.in_the_bar_too"), clock::HIDE);
+        }
         let plain = *wish == Change::ShowAll
             && !pieces::old_wallpaper(&pieces::before(), &|c| self.look_up(c)).is_empty();
         match plain {

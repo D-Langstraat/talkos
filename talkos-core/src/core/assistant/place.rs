@@ -22,10 +22,89 @@ pub(super) enum Place {
     WorkspaceNumber(u32),
     /// So many percent of the screen, along a side if one was named.
     Size(Option<&'static str>, u32),
+    /// Bigger, or smaller, by so many percent of the screen.
+    By(bool, u32),
     /// Against the same edge as the dock, right beside it.
     AlongTheDock,
     /// On the other side of the screen.
     OppositeTheDock,
+}
+
+/// Less or more of this window is wanted, in words no rule accounts for to the
+/// last one: what to ask back about. "Compact yourself a little so my letters
+/// have some air".
+pub(super) fn roughly(text: &str) -> Option<&'static str> {
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = low
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    // Its answers, its letters and its voice have a size of their own.
+    const ELSE: &[&str] = &[
+        "how",
+        "why",
+        "what",
+        "when",
+        "who",
+        "did",
+        "was",
+        "were",
+        "don't",
+        "not",
+        "never",
+        "font",
+        "letters",
+        "text",
+        "words",
+        "icon",
+        "icons",
+        "voice",
+        "answer",
+        "answers",
+        "reply",
+        "replies",
+        "sentences",
+        "picture",
+        "photo",
+        "file",
+        "files",
+        "folder",
+        "dock",
+        "bar",
+        "clock",
+        "volume",
+        "louder",
+        "quieter",
+        "write",
+        "everything",
+    ];
+    let own = has(&[
+        "paco", "paco's", "yourself", "talkos", "talkos's", "chatbox", "chat",
+    ]) || low.contains("smart terminal")
+        || low.contains("this window")
+        || low.contains("your window");
+    // "So I can see my files" is only the reason.
+    let wish = words
+        .iter()
+        .position(|w| ["so", "because", "to"].contains(w))
+        .filter(|at| *at > 1)
+        .unwrap_or(words.len());
+    let elsewhere = words[..wish].iter().any(|w| ELSE.contains(w));
+    if !own || elsewhere || words.len() > 30 {
+        return None;
+    }
+    let less = has(&[
+        "shrink", "smaller", "compact", "reduce", "slimmer", "narrower",
+    ]);
+    let more = has(&[
+        "enlarge", "bigger", "larger", "expand", "grow", "wider", "taller",
+    ]);
+    match (less, more) {
+        (true, false) => Some("make this window smaller"),
+        (false, true) => Some("make this window bigger"),
+        _ => None,
+    }
 }
 
 pub(super) fn understand(text: &str) -> Option<Place> {
@@ -76,6 +155,9 @@ pub(super) fn understand(text: &str) -> Option<Place> {
         | "don't stay in front"
         | "never on top" => return Some(Place::To("not-above")),
         _ => {}
+    }
+    if let Some(place) = shares(low) {
+        return Some(place);
     }
     if let Some(place) = beside_the_dock(&words) {
         return Some(place);
@@ -169,6 +251,267 @@ pub(super) fn understand(text: &str) -> Option<Place> {
     }
 }
 
+/// How much of the screen is for this window, however that is said.
+pub(super) fn shares(text: &str) -> Option<Place> {
+    let low = text.trim().to_lowercase().replace('\u{2019}', "'");
+    // "Paco, ..." calls him and doesn't speak of him.
+    let low = low.trim_start_matches("paco,").trim();
+    let low = low.trim_end_matches(['.', '!', '?', ' ']);
+    more_or_less(low).or_else(|| resized(low))
+}
+
+/// "Could you shrink the chat box so I can see my work?": it is named, and a
+/// word says which way. What it is for, behind "so" or "to", only helps when
+/// the way isn't said.
+fn resized(low: &str) -> Option<Place> {
+    let words: Vec<&str> = low
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty())
+        .collect();
+    const LESS: &[&str] = &[
+        "smaller", "shrink", "reduce", "downsize", "compress", "narrower", "slimmer", "shorter",
+        "less", "decrease", "minimal", "tinier", "condense", "lower",
+    ];
+    const MORE: &[&str] = &[
+        "bigger", "larger", "enlarge", "expand", "grow", "widen", "wider", "increase", "taller",
+        "more", "stretch",
+    ];
+    const NAMES: &[&str] = &[
+        "terminal",
+        "paco",
+        "paco's",
+        "chat",
+        "assistant",
+        "assistant's",
+        "talkos",
+        "yourself",
+    ];
+    const ITS: &[&str] = &[
+        "window", "box", "pane", "panel", "size", "area", "thing", "app",
+    ];
+    const AROUND: &[&str] = &[
+        "could",
+        "can",
+        "would",
+        "will",
+        "you",
+        "please",
+        "make",
+        "the",
+        "a",
+        "an",
+        "of",
+        "smart",
+        "this",
+        "that",
+        "my",
+        "your",
+        "his",
+        "its",
+        "it",
+        "be",
+        "it's",
+        "resize",
+        "bit",
+        "little",
+        "lot",
+        "much",
+        "significantly",
+        "slightly",
+        "somewhat",
+        "take",
+        "up",
+        "down",
+        "on",
+        "screen",
+        "space",
+        "room",
+        "kind",
+        "i'd",
+        "i",
+        "want",
+        "like",
+        "to",
+        "now",
+        "just",
+        "might",
+        "if",
+        "possible",
+        "great",
+        "greatly",
+        "appreciate",
+        "is",
+        "me",
+        "get",
+        "even",
+        "some",
+        "back",
+        "by",
+        "half",
+        "currently",
+        "need",
+        "too",
+        "so",
+        "keep",
+        "try",
+        "want",
+        "hey",
+        "okay",
+        "considerably",
+        "drastically",
+        "ever",
+        "adjust",
+        "change",
+        "occupy",
+        "use",
+        "using",
+        "taking",
+        "and",
+        "going",
+        "wish",
+        "for",
+        "again",
+        "all",
+    ];
+    // The wish ends where its reason begins.
+    let reason = words.iter().enumerate().skip(2).position(|(at, w)| {
+        let next = words.get(at + 1).copied().unwrap_or_default();
+        ["because", "since", "while", "when"].contains(w)
+            || *w == "so" && ["i", "that", "my", "we", "there"].contains(&next)
+            || *w == "to"
+                && [
+                    "see", "show", "free", "display", "give", "view", "let", "reveal", "leave",
+                    "have", "fit", "allow", "clear",
+                ]
+                .contains(&next)
+            || *w == "for" && !NAMES.contains(&next)
+    });
+    let (wish, reason) = words.split_at(reason.map_or(words.len(), |at| at + 2));
+    let has = |any: &[&str]| wish.iter().any(|w| any.contains(w));
+    let known = |w: &&str| {
+        [LESS, MORE, NAMES, ITS, AROUND]
+            .iter()
+            .any(|all| all.contains(w))
+    };
+    if wish.len() > 22 || !has(NAMES) || !wish.iter().all(known) {
+        return None;
+    }
+    let bigger = match (has(LESS), has(MORE)) {
+        (true, false) => false,
+        (false, true) => true,
+        // "Resize it to free up more space": the reason says which way.
+        (false, false) if has(&["resize", "adjust", "change"]) => {
+            let more = ["more", "free", "see", "show"];
+            if !reason.iter().any(|w| more.contains(w)) {
+                return None;
+            }
+            false
+        }
+        _ => return None,
+    };
+    let points = match () {
+        _ if has(&["little", "bit", "slightly", "somewhat"]) => 10,
+        _ if has(&[
+            "lot",
+            "much",
+            "significantly",
+            "half",
+            "considerably",
+            "drastically",
+        ]) =>
+        {
+            35
+        }
+        _ => 20,
+    };
+    Some(Place::By(bigger, points))
+}
+
+/// "A little more desktop", "you take up too much of the screen", "less of
+/// you, more of my windows": how the screen is shared between us and the rest.
+fn more_or_less(low: &str) -> Option<Place> {
+    let words: Vec<&str> = low
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty())
+        .collect();
+    const REST: &[&str] = &[
+        "desktop",
+        "screen",
+        "background",
+        "wallpaper",
+        "windows",
+        "apps",
+        "programs",
+    ];
+    const ITSELF: &[&str] = &[
+        "you", "yourself", "terminal", "paco", "talkos", "window", "you're", "your", "chat",
+    ];
+    const AROUND: &[&str] = &[
+        "give", "me", "i", "want", "need", "a", "an", "the", "my", "of", "to", "see", "show",
+        "let", "can", "could", "would", "like", "please", "some", "bit", "little", "lot", "much",
+        "more", "less", "too", "take", "taking", "takes", "up", "space", "room", "for", "on",
+        "smart", "is", "are", "have", "get", "big", "small", "and", "other", "just", "way",
+        "slightly", "touch", "tad", "even", "still", "make", "behind", "i'd", "be", "this",
+        "covers", "cover", "covering", "it", "there", "so", "that", "around", "leave", "bigger",
+        "smaller", "here", "now", "area", "real", "estate", "far",
+    ];
+    let known = |w: &&str| REST.contains(w) || ITSELF.contains(w) || AROUND.contains(w);
+    if words.len() > 16 || !words.iter().all(known) {
+        return None;
+    }
+    let at = |any: &[&str]| words.iter().position(|w| any.contains(w));
+    let whose = |w: &str| match w {
+        w if REST.contains(&w) => Some(false),
+        w if ITSELF.contains(&w) => Some(true),
+        _ => None,
+    };
+    // Who is to get more of the screen: this window, or everything else.
+    let ours = if let Some(too) = at(&["too"]) {
+        let small = ["small", "little"].contains(words.get(too + 1)?);
+        let much = ["much", "big", "far"].contains(words.get(too + 1)?);
+        if !(small || much) {
+            return None;
+        }
+        // "You take up too much", else what there is too much of.
+        let who = words[..too]
+            .iter()
+            .rev()
+            .chain(&words[too..])
+            .find_map(|w| whose(w))?;
+        who == small
+    } else {
+        let (at, more) = match (at(&["more"]), at(&["less"])) {
+            (Some(at), _) => (at, true),
+            (None, Some(at)) => (at, false),
+            _ => return None,
+        };
+        let after = &words[at + 1..];
+        // "More room for my windows" is for whom it says.
+        let from = after.iter().position(|w| *w == "for").unwrap_or(0);
+        // "Give the terminal more space" says it before.
+        let before = || {
+            let gets = ["terminal", "window", "chat"];
+            words[..at].iter().any(|w| gets.contains(w)).then_some(true)
+        };
+        after[from..]
+            .iter()
+            .find_map(|w| whose(w))
+            .or_else(before)?
+            == more
+    };
+    let points = match () {
+        _ if ["little", "bit", "slightly", "touch", "tad"]
+            .iter()
+            .any(|w| words.contains(w) && !low.contains("too little")) =>
+        {
+            10
+        }
+        _ if words.contains(&"lot") || low.contains("much more") || low.contains("way") => 35,
+        _ => 20,
+    };
+    Some(Place::By(ours, points))
+}
+
 /// "The next desktop", "desk 2": one of several, and not the folder.
 fn which_desktop(words: &[&str]) -> bool {
     let before = [
@@ -186,6 +529,27 @@ fn which_desktop(words: &[&str]) -> bool {
     })
 }
 
+/// "Go back", "take me back please", and nothing about where.
+fn only_back(text: &str) -> bool {
+    let low = text.to_lowercase();
+    let mut words = low
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty())
+        .peekable();
+    let known = [
+        "go", "back", "take", "me", "return", "to", "the", "one", "before", "again", "please",
+        "where", "i", "we", "was", "were", "now", "ok", "and", "switch", "get", "bring", "can",
+        "you", "last", "previous",
+    ];
+    let mut turns = false;
+    words.peek().is_some()
+        && words.all(|w| {
+            turns |= ["back", "return"].contains(&w);
+            known.contains(&w)
+        })
+        && turns
+}
+
 /// "Next workspace", "go to workspace 2", "a new virtual desktop".
 fn another_workspace(words: &[&str]) -> Option<Place> {
     let about = words
@@ -198,8 +562,28 @@ fn another_workspace(words: &[&str]) -> Option<Place> {
     if !about || words.len() > 7 {
         return None;
     }
+    // Whatever the verb is, a desktop with a number is a workspace: "return to
+    // desktop 1". These do something with one, or with what is on it.
+    const DOES: &[&str] = &[
+        "close", "remove", "delete", "rename", "name", "call", "add", "put", "hide", "clear",
+        "clean", "what", "what's", "which", "how", "why", "is", "are", "copy", "send", "list",
+        "who", "when", "where", "did", "don't", "not",
+    ];
+    let numbered = which_desktop(words)
+        || words
+            .windows(2)
+            .any(|w| w[0] == "workspace" && w[1].parse::<u32>().is_ok());
     let mut place = None;
-    for word in words {
+    for (at, word) in words.iter().enumerate() {
+        if at == 0 && numbered && word.parse::<u32>().is_err() && !DOES.contains(word) {
+            let own = [
+                "next", "previous", "last", "other", "new", "another", "empty", "first", "second",
+                "third", "fourth", "one", "two", "three", "four",
+            ];
+            if !own.contains(word) {
+                continue;
+            }
+        }
         place = Some(match *word {
             "next" | "right" | "forward" => Place::Workspace("next"),
             "previous" | "last" | "left" | "back" => Place::Workspace("previous"),
@@ -210,9 +594,10 @@ fn another_workspace(words: &[&str]) -> Option<Place> {
             "fourth" | "four" => Place::WorkspaceNumber(4),
             "other" => Place::Workspace("other"),
             "workspace" | "workspaces" | "virtual" | "desktop" | "desktops" | "desk" | "go"
-            | "switch" | "jump" | "flip" | "bring" | "us" | "over" | "let's" | "lets"
-            | "change" | "move" | "me" | "open" | "show" | "take" | "a" | "an" | "my"
-            | "number" | "on" | "make" | "give" | "start" | "i" | "want" => continue,
+            | "switch" | "jump" | "flip" | "bring" | "us" | "over" | "return" | "get" | "head"
+            | "again" | "can" | "you" | "let's" | "lets" | "change" | "move" | "me" | "open"
+            | "show" | "take" | "a" | "an" | "my" | "number" | "on" | "make" | "give" | "start"
+            | "i" | "want" => continue,
             number => Place::WorkspaceNumber(number.parse().ok().filter(|n| (1..=36).contains(n))?),
         });
     }
@@ -312,18 +697,35 @@ fn beside_the_dock(words: &[&str]) -> Option<Place> {
 }
 
 impl Assistant {
+    /// "Go back", right after another desktop was asked for, is the one before.
+    pub(super) fn the_desktop_before(&self, text: &str) -> Option<Place> {
+        let from = self.came_from?;
+        let last = &self.before.as_ref()?.text;
+        let switched = matches!(
+            understand(last),
+            Some(Place::Workspace(_) | Place::WorkspaceNumber(_))
+        ) || only_back(last);
+        (switched && only_back(text)).then_some(Place::WorkspaceNumber(from))
+    }
+
     fn switch_workspace(&mut self, place: Place) -> Reply {
         let which = match place {
             Place::WorkspaceNumber(number) => number.to_string(),
             Place::Workspace(which) => which.to_string(),
             _ => return Reply::sorry(t!("place.i_dont_know_that_workspace")),
         };
-        let outcome = self.run_quietly(&call("Workspace", &format!(" {which}")));
         // "(uint32 2,)"
-        let now = outcome
-            .stdout
-            .rsplit(|c: char| !c.is_ascii_digit())
-            .find(|n| !n.is_empty());
+        let number = |out: &str| {
+            let mut numbers = out.rsplit(|c: char| !c.is_ascii_digit());
+            numbers.find(|n| !n.is_empty()).map(str::to_string)
+        };
+        let here = number(&self.run_quietly(&call("Workspace", " here")).stdout);
+        let outcome = self.run_quietly(&call("Workspace", &format!(" {which}")));
+        let now = number(&outcome.stdout);
+        let now = now.as_deref();
+        if now.is_some_and(|now| now != "0") && here.as_deref() != now {
+            self.came_from = here.and_then(|n| n.parse().ok()).filter(|n| *n > 0);
+        }
         match now {
             _ if !outcome.success() => Reply::sorry(t!("place.thats_up_to_the_desktop_and")),
             None | Some("0") => Reply::sorry(match which.as_str() {
@@ -367,6 +769,36 @@ impl Assistant {
                 percents = percent.to_string();
                 first = side;
                 &percents
+            }
+            Place::By(bigger, points) => {
+                let along = self.look_up("gsettings get org.talkos.desktop window-place");
+                let key = match along.stdout.trim().trim_matches('\'') {
+                    "top" | "bottom" => Some("height-share"),
+                    "left" | "right" => Some("width-share"),
+                    _ => None,
+                };
+                let now = key.and_then(|key| {
+                    let share = self.look_up(&format!("gsettings get org.talkos.desktop {key}"));
+                    share.stdout.trim().parse::<f64>().ok()
+                });
+                let now = now.map(|share| (share * 100.0).round() as u32);
+                match now {
+                    // A line is as slim as it gets.
+                    Some(0) if !bigger => {
+                        return Reply::say(t!("place.as_slim_as_it_gets"))
+                            .choice(t!("place.not_always_on_top"), "don't stay on top")
+                    }
+                    Some(now) => {
+                        percents = match bigger {
+                            true => (now + points).min(100),
+                            false => now.saturating_sub(points),
+                        }
+                        .to_string();
+                        &percents
+                    }
+                    None if bigger => "bigger",
+                    None => "smaller",
+                }
             }
             Place::To(how) => how,
             Place::AlongTheDock | Place::OppositeTheDock => {
@@ -439,6 +871,8 @@ impl Assistant {
                 _ => t!("place.just_a_line_say_it"),
             },
             "usual" => t!("place.my_usual_size_again"),
+            _ if matches!(place, Place::By(true, _)) => t!("place.bigger_ill_remember_it"),
+            _ if matches!(place, Place::By(false, _)) => t!("place.smaller_ill_remember_it"),
             _ if sized => t!("place.that_big_and_next_time_too"),
             _ => t!("place.here_and_next_time_too_unsnap"),
         };
@@ -449,6 +883,45 @@ impl Assistant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_screen_is_shared() {
+        let by = |bigger, points| Some(Place::By(bigger, points));
+        for (said, place) in [
+            ("give me a little more desktop", by(false, 10)),
+            ("I need more room for my windows", by(false, 20)),
+            ("you take up too much of the screen", by(false, 20)),
+            ("a lot more screen please", by(false, 35)),
+            ("less terminal, more desktop", by(false, 20)),
+            ("let me see a bit more of the wallpaper", by(false, 10)),
+            ("more of you", by(true, 20)),
+            ("give the smart terminal more space", by(true, 20)),
+            ("can you give me more space", None),
+            ("the window is too small", by(true, 20)),
+            ("more room for the chat", by(true, 20)),
+            (
+                "could you shrink the chat box to show my work?",
+                by(false, 20),
+            ),
+            (
+                "resize the smart terminal window to free up some space",
+                by(false, 20),
+            ),
+            ("Paco, make your window a lot bigger", None),
+            ("make paco a little smaller please", by(false, 10)),
+            // Of something else.
+            ("paco, compress the holiday pictures", None),
+            ("make paco's text bigger", None),
+            ("reduce the volume of the chat", None),
+            ("i need more space", None),
+            ("open more windows", None),
+            ("show me more files on my desktop", None),
+            ("open the desktop", None),
+            ("more desktops", None),
+        ] {
+            assert_eq!(understand(said), place, "{said}");
+        }
+    }
 
     #[test]
     fn its_own_window_and_no_other() {
@@ -463,7 +936,7 @@ mod tests {
             ("unsnap", Some("free")),
             ("make this window bigger", Some("bigger")),
             ("make it bigger", Some("bigger")),
-            ("make the smart terminal smaller", Some("smaller")),
+            ("make this window smaller", Some("smaller")),
             ("stay on top", Some("above")),
             ("don't stay on top", Some("not-above")),
             ("make the screen bigger", None),
@@ -515,6 +988,14 @@ mod tests {
                 Some(Place::Workspace("other")),
             ),
             ("back to desktop 1", Some(Place::WorkspaceNumber(1))),
+            ("return to desktop 1", Some(Place::WorkspaceNumber(1))),
+            ("beam me over to desktop 3", Some(Place::WorkspaceNumber(3))),
+            (
+                "can you return to workspace 2",
+                Some(Place::WorkspaceNumber(2)),
+            ),
+            ("rename desktop 2", None),
+            ("what is on desktop 2", None),
             ("open the desktop", None),
             ("go to the desktop", None),
             ("go to my desktop folder", None),

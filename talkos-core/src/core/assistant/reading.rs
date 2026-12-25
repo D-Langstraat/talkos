@@ -57,6 +57,9 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         true commands::understand(bare);
         false meant::about_ways(text);
         false mic_button::understand(text);
+        false clock::understand(text);
+        true suggest::understand(text);
+        true suggest::any_of(text);
         false dns::understand(text);
         false finish::understand(text);
         true news::understand(text).then_some(());
@@ -268,10 +271,10 @@ impl Assistant {
         lying: usize,
         progress: OnProgress,
     ) -> Verdict {
-        if self.learned.is_known_wrong(text, guess) {
+        if self.learned.is_known_wrong(text, guess) || self.leaves_out_a_name(text, guess) {
             return Verdict::Drop;
         }
-        let sure = match sense::writes(guess) {
+        let sure = match sense::writes(guess) || pieces::changes_it_all(guess) {
             true => Verdict::Ask,
             false => Verdict::Do,
         };
