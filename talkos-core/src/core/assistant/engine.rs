@@ -6995,7 +6995,7 @@ impl Assistant {
         if reply.ok && checks && wants_to_look(&reply.text) {
             if let Some(short) = self.general_knowledge(text) {
                 reply.text = short;
-            } else if !sure::asks_where(text) {
+            } else if self.is_about_the_world(text) {
                 reply.text = t!("sure.i_dont_know").to_string();
             }
         }

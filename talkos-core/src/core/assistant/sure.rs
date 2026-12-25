@@ -113,11 +113,6 @@ fn says_the_same(facts: &BTreeSet<String>, again: &str, question: &str) -> bool 
     })
 }
 
-/// Something of theirs can have a place too, on this computer.
-pub(super) fn asks_where(question: &str) -> bool {
-    words_of(question).first().is_some_and(|w| w == "where")
-}
-
 impl Assistant {
     /// Who painted what and how far the moon is, asked with words that also
     /// fit something on this computer. Only what the model says twice.

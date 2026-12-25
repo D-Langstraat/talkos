@@ -3281,6 +3281,9 @@ fn questions_about_this_computer_are_looked_up() {
 fn the_model_can_say_that_it_has_to_look() {
     let mut s = setup(&[
         "LOOK",
+        // Asked again without this computer around it, and what it is about.
+        "unknown",
+        "computer",
         r#"{"about":"Looks.","command":"ls Documents","finished":false}"#,
         r#"{"about":"Two of them.","command":"","finished":true}"#,
     ]);
