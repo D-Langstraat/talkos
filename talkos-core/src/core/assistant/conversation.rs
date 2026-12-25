@@ -124,6 +124,7 @@ impl Assistant {
                 &format!("the record of the system can't be kept: {e}"),
             );
         }
+        self.look_after_settings();
         if crate::core::exec::runner::gives_way() {
             return true;
         }

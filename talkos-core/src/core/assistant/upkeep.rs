@@ -357,7 +357,8 @@ impl LeftOver {
 pub(super) const WHOLE_LOG: &str =
     "zcat -f /var/log/apt/history.log* 2>/dev/null | tail -c 4000000";
 const LOG: &str = "tail -c 1000000 /var/log/apt/history.log";
-const UPDATE: &str = "sudo apt-get update && sudo apt-get upgrade -y && sudo apt-get autoremove -y";
+pub(super) const UPDATE: &str =
+    "sudo apt-get update && sudo apt-get upgrade -y && sudo apt-get autoremove -y";
 pub(super) const CLEAN_UP: &str = "sudo apt-get autoremove -y";
 
 impl Assistant {

@@ -38,8 +38,10 @@ use super::dress;
 use super::episodes;
 use super::everyday;
 use super::explain::{self, Evidence};
+use super::finish;
 use super::gate::{CloudModel, Gate, Personal, ALOUD};
 use super::get_model::{Download, Places};
+use super::housekeeping;
 use super::icon_sizes;
 use super::icons;
 use super::intent::Approval;
@@ -81,6 +83,7 @@ use super::slips;
 use super::speaking_up::{self, Topic};
 use super::speaks;
 use super::speech::{self, Speaker};
+use super::stays;
 use super::subject::Subject;
 use super::teach;
 use super::temper;
@@ -127,13 +130,15 @@ use crate::core::paths;
 use crate::core::prompt_builder::PromptBuilder;
 use crate::core::semantic_search::meaning::Embedder;
 use crate::core::semantic_search::{chat_indexer, SemanticSearchService};
-use crate::core::settings::{AiMode, CloudSettings, Keep, Settings, Showing, Typos, VoiceSettings};
+use crate::core::settings::{
+    AiMode, CloudSettings, Housekeeping, Keep, Settings, Showing, Typos, VoiceSettings,
+};
 use crate::core::stores::{self, Part};
 use crate::core::system_record::SystemRecord;
 use crate::core::text::shorten;
 use crate::core::theme::Theme;
 use crate::core::timers::{Timer, Timers};
-use crate::core::todos::Todos;
+use crate::core::todos::{Todo, Todos};
 use crate::core::undo::{Change, Done, Hand, Place, PutBack, Set, UndoLog, NEWEST};
 use crate::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
 
@@ -195,6 +200,16 @@ pub struct Parts {
     pub log: Option<RuntimeLogCapture>,
 }
 
+/// What the computer says about its own health.
+pub(super) struct Checked {
+    pub wrong: Vec<String>,
+    /// Only what really answered.
+    looked: Vec<&'static str>,
+    services: Vec<String>,
+    complaints: String,
+    restart: bool,
+}
+
 /// One place someone is talking from: a terminal or the pop-up window. The
 /// conversation is shared between them; a question waiting for a yes is not.
 #[derive(Default)]
@@ -245,6 +260,8 @@ pub(super) enum Pending {
     /// The same as a part of setting up.
     FirstModel(super::get_model::Needs),
     Power(PowerAction),
+    /// Do this first, and then the computer goes off or starts again.
+    PowerAfter(Plan, PowerAction),
     /// "Can I see your terminal?"
     SeeTerminal,
     /// Keep this many commands, or none of those there are.
@@ -375,6 +392,9 @@ pub struct Assistant {
     pub(super) opens_in: String,
     /// This sign-in was looked at.
     pub(super) signed_in: bool,
+    /// Started at the sign-in, and no window was there yet: what, why and
+    /// since when.
+    pub(super) late: Vec<(Todo, String, Instant)>,
     /// When someone said something last, and since when they were away before.
     pub(super) last_here: Option<chrono::DateTime<chrono::Local>>,
     /// Words in the window that got others, and at which question that was.
@@ -429,6 +449,8 @@ pub struct Assistant {
     pub(super) about_timers: Option<usize>,
     pub(super) last_timer: Option<i64>,
     /// What the greeting offered, until the first thing said after it.
+    /// The updates run, or did a moment ago.
+    pub(super) keeps_house: bool,
     in_the_hello: std::cell::Cell<Option<super::untouched::Offer>>,
     /// What was just said in their own words, and what I took it for. Kept
     /// for good when the next thing they say doesn't object.
@@ -513,6 +535,7 @@ impl Assistant {
             asked_about: std::cell::Cell::new(None),
             opens_in: String::new(),
             signed_in: false,
+            late: Vec::new(),
             last_here: None,
             relabelled: None,
             asked_so_far: 0,
@@ -524,6 +547,7 @@ impl Assistant {
             asked_for_the_terminal: std::cell::Cell::new(None),
             about_timers: None,
             last_timer: None,
+            keeps_house: false,
             in_the_hello: std::cell::Cell::new(None),
             took_it_for: None,
             offered: None,
@@ -691,7 +715,13 @@ impl Assistant {
         if let Some(unfinished) = self.something_unfinished() {
             return format!("{hey}{unfinished}");
         }
+        if let Some(news) = self.settings_an_update_changed() {
+            return format!("{hey}{news}");
+        }
         if let Some(news) = self.something_starts_now() {
+            return format!("{hey}{news}");
+        }
+        if let Some(news) = self.updates_that_wait() {
             return format!("{hey}{news}");
         }
         if let Some((offer, says)) = self.something_untouched() {
@@ -1258,6 +1288,14 @@ impl Assistant {
                 Some(whole) if offer.is_left_alone(whole) => {
                     return Reply::say(t!("engine.okay"));
                 }
+                Some(whole) if offer == super::untouched::Offer::Care => {
+                    let every_day = whole == offer.answers()[0];
+                    let how = match every_day {
+                        true => Housekeeping::EveryDay,
+                        false => Housekeeping::AskFirst,
+                    };
+                    return self.housekeeping(session, housekeeping::Wish::Set(how), progress);
+                }
                 Some(whole) => return self.answer(session, whole, progress),
                 None => {}
             }
@@ -1555,6 +1593,15 @@ impl Assistant {
         }
         if let Some(wish) = dns::understand(text) {
             return self.dns(wish);
+        }
+        if let Some(last) = finish::understand(text) {
+            return self.finish_up(session, last);
+        }
+        if let Some(wish) = stays::understand(text) {
+            return self.settings_that_moved(wish);
+        }
+        if let Some(wish) = housekeeping::understand(text) {
+            return self.housekeeping(session, wish, progress);
         }
         if let Some(wish) = changed::understand(text) {
             if let Some(reply) = self.what_changed(&wish, progress) {
@@ -2165,6 +2212,7 @@ impl Assistant {
             }
             Pending::GetModel(needs) | Pending::FirstModel(needs) => self.start_download(needs),
             Pending::Power(action) => self.do_power(action),
+            Pending::PowerAfter(plan, last) => self.then_power(session, &plan, last, progress),
             Pending::Send { question, private } => {
                 progress(Progress::Doing(t!("engine.asking_the_cloud").into()));
                 self.finish_answer(session, question, true, private, progress)
@@ -3821,6 +3869,20 @@ impl Assistant {
                 return self.open_page(&panel, &ask.setting);
             }
         }
+        // The desktop has it that way already, and this window doesn't: then
+        // the window is meant.
+        let already = outcome.as_ref().is_ok_and(|done| done.set.is_empty());
+        if already && ask.setting == "text size" {
+            let wanted = match &ask.to {
+                To::Exactly(percent) => percent.trim_end_matches('%').parse().ok(),
+                To::Usual => Some(100.0),
+                _ => None,
+            };
+            let mine = Theme::load().size * 100.0;
+            if let Some(wanted) = wanted.filter(|wanted: &f32| (mine - wanted).abs() > 1.0) {
+                return self.dress(dress::Wish::Size(wanted / 100.0));
+            }
+        }
         self.changed(&ask.setting, outcome)
     }
 
@@ -4235,7 +4297,7 @@ impl Assistant {
         )
     }
 
-    fn do_power(&mut self, action: PowerAction) -> Reply {
+    pub(super) fn do_power(&mut self, action: PowerAction) -> Reply {
         let Some(command) = self.parts.desktop.power_command(action) else {
             return Reply::sorry(t!(
                 "engine.i_dont_have_a_way_to_2",
@@ -4430,6 +4492,52 @@ impl Assistant {
 
     /// "Is anything wrong with my computer?", from what the system reports.
     fn health(&mut self) -> Reply {
+        let Checked {
+            wrong,
+            looked,
+            services,
+            complaints,
+            restart,
+        } = self.check_the_computer();
+        let looked = match looked.split_last() {
+            None => return Reply::sorry(t!("engine.i_couldnt_get_an_answer_from")),
+            Some((only, [])) => t!("engine.i_looked_at", only = only),
+            Some((last, rest)) => t!(
+                "engine.i_looked_at_and",
+                rest = rest.join(", "),
+                last = last
+            ),
+        };
+        let mut reply = match wrong.as_slice() {
+            [] => Reply::say(t!("engine.nothing_that_i_can_see", looked = looked)),
+            [one] => Reply::say(t!("engine.one_thing_2", one = one)),
+            many => Reply::say(t!(
+                "engine.things",
+                count = many.len(),
+                list = many.join("; ")
+            )),
+        };
+        if restart {
+            reply.text.push_str(t!("engine.an_update_is_waiting_for_a"));
+        }
+        if wrong.iter().any(|w| w.contains("% full")) {
+            reply = reply.choice(
+                t!("engine.whats_taking_up_space_2"),
+                "what's taking up space",
+            );
+        }
+        if let [one] = services.as_slice() {
+            let log = format!("$ journalctl -u {one} -b -n 30 --no-pager");
+            reply = reply.choice(t!("engine.see_s_log", one = one), log);
+        }
+        if complaints.is_empty() {
+            reply
+        } else {
+            reply.details(complaints)
+        }
+    }
+
+    pub(super) fn check_the_computer(&self) -> Checked {
         let mut wrong: Vec<String> = Vec::new();
         // Only what really answered counts as looked at.
         let mut looked: Vec<&str> = Vec::new();
@@ -4437,10 +4545,11 @@ impl Assistant {
         if failed.success() {
             looked.push("the services");
         }
-        let services: Vec<&str> = failed
+        let services: Vec<String> = failed
             .stdout
             .lines()
             .filter_map(|l| l.split_whitespace().next())
+            .map(str::to_string)
             .collect();
         match services.as_slice() {
             [] => {}
@@ -4493,41 +4602,12 @@ impl Assistant {
             wrong.push("the system log has errors about the hardware".to_string());
         }
         let restart = self.run_quietly("cat /run/reboot-required").success();
-        let looked = match looked.split_last() {
-            None => return Reply::sorry(t!("engine.i_couldnt_get_an_answer_from")),
-            Some((only, [])) => t!("engine.i_looked_at", only = only),
-            Some((last, rest)) => t!(
-                "engine.i_looked_at_and",
-                rest = rest.join(", "),
-                last = last
-            ),
-        };
-        let mut reply = match wrong.as_slice() {
-            [] => Reply::say(t!("engine.nothing_that_i_can_see", looked = looked)),
-            [one] => Reply::say(t!("engine.one_thing_2", one = one)),
-            many => Reply::say(t!(
-                "engine.things",
-                count = many.len(),
-                list = many.join("; ")
-            )),
-        };
-        if restart {
-            reply.text.push_str(t!("engine.an_update_is_waiting_for_a"));
-        }
-        if wrong.iter().any(|w| w.contains("% full")) {
-            reply = reply.choice(
-                t!("engine.whats_taking_up_space_2"),
-                "what's taking up space",
-            );
-        }
-        if let [one] = services.as_slice() {
-            let log = format!("$ journalctl -u {one} -b -n 30 --no-pager");
-            reply = reply.choice(t!("engine.see_s_log", one = one), log);
-        }
-        if complaints.is_empty() {
-            reply
-        } else {
-            reply.details(complaints)
+        Checked {
+            wrong,
+            looked,
+            services,
+            complaints,
+            restart,
         }
     }
 
@@ -7356,6 +7436,9 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || icon_sizes::understand(text).is_some()
         || dns::understand(text).is_some()
         || changed::understand(text).is_some()
+        || housekeeping::understand(text).is_some()
+        || finish::understand(text).is_some()
+        || stays::understand(text).is_some()
         || timer::understand(text, &[], false).is_some()
         || mic_button::understand(text).is_some()
         || setups::understand(text).is_some()

@@ -1226,6 +1226,9 @@ volume_of_his_voice = "Volume of his voice"
 in_front_of_other_windows = "In front of other windows"
 this_window = "This window"
 paco_brings_things_up = "Paco brings things up"
+update_and_clean_up = "Update and clean up this computer"
+ask_me_each_time = "Ask me"
+when_im_away = "When I'm away"
 when_i_ask = "When I ask"
 what_matters = "What matters"
 off = "Off"
@@ -1787,6 +1790,8 @@ i_cant_find_bluetooth_on_this = "I can't find Bluetooth on this computer."
 i_cant_find_a_setting_on = "I can't find a {name} setting on this computer."
 
 [speaking_up]
+updates_that_wait = "updates that wait"
+settings_that_change = "settings that an update changes"
 programs_that_start = "programs that begin to start by themselves"
 starts_now = "{name} starts by itself now, each time you sign in. Is that OK with you?"
 let_it = "Yes, that's OK"
@@ -2527,6 +2532,9 @@ when_you_type = "when you type \"{words}\""
 [can]
 # Each skill, named by an example of asking for it. Follows "You can".
 what_changed_on_this_computer_since_yesterday = "say what changed on this computer, and what did it"
+finish_up_and_shut_down = "install the updates, check that nothing is wrong, and then shut the computer down, with one yes"
+did_anything_change_my_settings = "say which of the settings you chose are different now, and set them back"
+take_care_of_my_computer_when_im_away = "update your apps and the system and clean up after them while you're away, once you say yes to that"
 explain_the_changes_to_my_core_files_since_last_week = "explain what is different in the files that run the system"
 encrypt_my_dns = "have the lookups for sites encrypted on this network, or put back what it chooses"
 when_i_type_1234_open_my_music = "make shortcuts: words of yours that stand for anything else you can ask"
@@ -2880,6 +2888,53 @@ network = "This computer joined a network or got a new address"
 printers = "The list of printers is kept up to date"
 clock = "The clock was set"
 housekeeping = "The computer keeps its own lists up to date"
+
+# Updates and leftovers, while nobody is there.
+[housekeeping]
+shall_i = "Want me to take care of this computer? While you're away, I'd update your apps and the system, and clear out what they leave behind and what has been in the trash for 30 days. I write everything down, so you can ask what changed. Your other files stay as they are, and I never restart by myself."
+yes_every_day = "Yes, every day"
+yes_ask_me = "Yes, but ask me each time"
+no_thanks = "No thanks"
+yes_do = "Take care of it"
+stop = "Stop that"
+let_me = "Let me start updates by myself"
+what_it_does = "While you're away, I update your apps and the system, and clear out what they leave behind and what has been in the trash for 30 days. Your password is needed once, to allow just that. I stop when you're back, and I never restart by myself."
+on = "Okay, I take care of it while you're away. Ask \"what changed?\" any time."
+off = "Okay, I leave updates to you."
+asks_first = "Okay, I tell you when updates are ready, and wait for your yes."
+not_saved = "I couldn't save that."
+not_here = "The part of me that does this isn't on this computer. Install me again, and it comes along."
+the_permission_too = "Take back the permission too"
+take_it_back = "Take back the permission to start updates"
+lacks_the_permission = "You said yes, but the permission isn't there yet, so I haven't updated anything."
+does_it = { one = "Yes, while you're away. The last time was {when}, and 1 package got newer.", other = "Yes, while you're away. The last time was {when}, and {count} packages got newer." }
+does_it_soon = "Yes, while you're away. There was nothing to update yet."
+doesnt = "No, only when you ask me to. I can do it by myself while you're away."
+updates_wait = { one = "1 update is ready. Shall I install it?", other = "{count} updates are ready. Shall I install them?" }
+i_updated = { one = "updated 1 package", other = "updated {count} packages" }
+a_restart_finishes_it = ". A restart finishes it, whenever it suits you"
+
+# "Finish up and shut down"
+[finish]
+and_shut_down = "shut down the computer"
+and_restart = "restart the computer"
+look_for_updates = "I look for updates, install them and clean up after them. Then I {goes}, without asking again. OK?"
+updates = { one = "I install 1 update and clean up after it. Then I {goes}, without asking again. OK?", other = "I install {count} updates and clean up after them. Then I {goes}, without asking again. OK?" }
+unsaved = "It looks like something isn't saved yet in {apps}."
+also_wrong = "One thing to know: {wrong}."
+only_shut_down = "Only shut down"
+only_restart = "Only restart"
+stays_on = "So I left the computer on."
+
+# What someone chose stays chosen.
+[stays]
+an_update_changed = "An update changed something you had chosen: {what}. Shall I set it back?"
+all_as_chosen = "Everything you set through me is still the way you chose it."
+some_moved = { one = "1 setting isn't the way you chose it any more.", other = "{count} settings aren't the way you chose them any more." }
+line = "{what}, chosen {when}"
+set_back = "Set them back"
+done = "Done. It's the way you chose it again: {what}."
+not_all = "I couldn't set this back: {what}."
 
 [untouched]
 the_screen_grew = "your screen is a lot bigger than last time, so everything on it got small. I can make it all bigger in one go. Should I?"

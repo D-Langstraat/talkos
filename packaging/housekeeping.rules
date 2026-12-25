@@ -1,0 +1,11 @@
+// Put here by a yes to "take care of this computer". People who may do things
+// as administrator can start and stop this one service without a password, and
+// nothing else. TalkOS removes it when asked to.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") == "talkos-housekeeping.service" &&
+        ["start", "stop"].indexOf(action.lookup("verb")) >= 0 &&
+        subject.local && subject.isInGroup("sudo")) {
+        return polkit.Result.YES;
+    }
+});

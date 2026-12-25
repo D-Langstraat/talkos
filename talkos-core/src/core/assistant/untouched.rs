@@ -10,6 +10,8 @@ use super::windows::call;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Offer {
+    /// To take care of the computer while nobody is there.
+    Care,
     /// The screen got much bigger, and with it everything on it smaller.
     Screen,
     Dns,
@@ -23,6 +25,11 @@ impl Offer {
     /// The buttons: what each says, and works as it stands.
     pub(super) fn answers(self) -> [&'static str; 3] {
         match self {
+            Self::Care => [
+                t!("housekeeping.yes_every_day"),
+                t!("housekeeping.yes_ask_me"),
+                t!("housekeeping.no_thanks"),
+            ],
             Self::Screen => [
                 t!("untouched.make_it_bigger"),
                 t!("untouched.leave_the_size"),
@@ -35,7 +42,11 @@ impl Offer {
     /// Leaving the size alone is nothing to do. Leaving DNS alone is also a
     /// thing to say on any other day.
     pub(super) fn is_left_alone(self, whole: &str) -> bool {
-        self == Self::Screen && whole == self.answers()[1]
+        match self {
+            Self::Screen => whole == self.answers()[1],
+            Self::Care => whole == self.answers()[2],
+            Self::Dns => false,
+        }
     }
 
     /// The first thing said after the hello, in full words.
@@ -45,6 +56,7 @@ impl Offer {
         }
         let more = text.to_lowercase().contains("more");
         match confirmation(text) {
+            Some(Confirmation::No) if self == Self::Care => Some(self.answers()[2]),
             Some(Confirmation::No) => Some(self.answers()[1]),
             Some(_) => Some(self.answers()[0]),
             None if more && self == Self::Dns && text.split_whitespace().count() <= 4 => {
@@ -59,6 +71,9 @@ impl Assistant {
     pub(super) fn something_untouched(&self) -> Option<(Offer, &'static str)> {
         if self.the_screen_grew() {
             return Some((Offer::Screen, t!("untouched.the_screen_grew")));
+        }
+        if self.may_i_take_care() {
+            return Some((Offer::Care, t!("housekeeping.shall_i")));
         }
         self.dns_nobody_chose().map(|says| (Offer::Dns, says))
     }

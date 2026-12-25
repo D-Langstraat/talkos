@@ -665,7 +665,7 @@ fn ran(record: &Record) -> Option<Ran> {
 }
 
 /// "cowsay, htop and 3 more"
-fn some_of(names: &[String], most: usize) -> String {
+pub(super) fn some_of(names: &[String], most: usize) -> String {
     let shown = names.get(..most.min(names.len())).unwrap_or(names);
     let more = names.len() - shown.len();
     match (shown, more) {
@@ -722,7 +722,7 @@ impl Assistant {
             .unwrap_or_else(|| Local::now() - TimeDelta::days(1))
     }
 
-    fn package_runs(&self) -> Vec<Run> {
+    pub(super) fn package_runs(&self) -> Vec<Run> {
         let log = self.run_quietly(upkeep::WHOLE_LOG).stdout;
         let mut runs = upkeep::runs(&log);
         runs.sort_by_key(|run| run.began);
@@ -1061,7 +1061,10 @@ impl Assistant {
         if let Some(what) = self.what_it_starts(path) {
             lines.push(t!("changed.it_starts", what = shorten(&what, 100)));
         }
+        // "/etc/hosts" is made while a system is set up, and no program's.
+        let of_the_system = path.parent() == Some(Path::new("/etc"));
         lines.extend(match self.brought(path) {
+            Brought::ByNobody if of_the_system => None,
             Brought::Same => Some(t!("changed.as_it_came").to_string()),
             Brought::Changed => Some(t!("changed.not_as_it_came").to_string()),
             Brought::ByNobody => Some(t!("changed.nobody_brought_it").to_string()),
@@ -1240,7 +1243,9 @@ impl Assistant {
             // What came along with a program is one line. The rest is worth
             // one each.
             if matches!(cause, Cause::Packages(_)) {
-                let names: Vec<String> = files.iter().map(|f| what_starts(f)).collect();
+                let mut names: Vec<String> = files.iter().map(|f| what_starts(f)).collect();
+                names.sort();
+                names.dedup();
                 let when = files.last().map(|f| self.at(f.when)).unwrap_or_default();
                 let name = some_of(&names, 4);
                 lines.push(t!(

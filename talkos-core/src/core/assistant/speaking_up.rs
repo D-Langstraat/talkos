@@ -14,6 +14,8 @@ use super::engine::{confirmation, Assistant, Confirmation, OnProgress, Session};
 use super::learned::Lesson;
 use super::reply::Reply;
 use super::said_at;
+use super::stays;
+use super::upkeep::Upkeep;
 use crate::core::exec::journal::Record;
 use crate::core::exec::lexer;
 use crate::core::settings::BringsUp;
@@ -34,6 +36,10 @@ pub enum Kind {
     AddOns,
     /// A program starts by itself now, and nobody asked it to.
     Startup,
+    /// Updates that wait for a yes.
+    Updates,
+    /// What an update changed that someone had chosen.
+    Settings,
 }
 
 /// One thing he may bring up.
@@ -57,6 +63,8 @@ impl Topic {
         match self.kind {
             Kind::Unfinished => "things that stopped partway".to_string(),
             Kind::AddOns => "add-ons that were switched off".to_string(),
+            Kind::Updates => t!("speaking_up.updates_that_wait").to_string(),
+            Kind::Settings => t!("speaking_up.settings_that_change").to_string(),
             Kind::Startup => t!("speaking_up.programs_that_start").to_string(),
         }
     }
@@ -482,6 +490,24 @@ impl Assistant {
     ) -> Option<Reply> {
         let topic = self.brought_up.take();
         if let Some(topic) = &topic {
+            if topic.kind == Kind::Settings {
+                match confirmation(text) {
+                    Some(Confirmation::No) => {
+                        return Some(Reply::say(t!("speaking_up.okay_ill_leave_it")))
+                    }
+                    Some(_) => return Some(self.settings_that_moved(stays::Wish::SetBack)),
+                    None => {}
+                }
+            }
+            if topic.kind == Kind::Updates {
+                match confirmation(text) {
+                    Some(Confirmation::No) => {
+                        return Some(Reply::say(t!("speaking_up.okay_ill_leave_it")))
+                    }
+                    Some(_) => return Some(self.upkeep(session, Upkeep::Update, progress)),
+                    None => {}
+                }
+            }
             if topic.kind == Kind::Startup && !topic.about.is_empty() {
                 // The question was whether it may.
                 match confirmation(text) {

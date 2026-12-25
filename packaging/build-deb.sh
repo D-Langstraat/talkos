@@ -44,6 +44,12 @@ install -D -m 644 packaging/desktop@talkos/schemas/org.talkos.desktop.gschema.xm
 # Only what a person hasn't chosen otherwise goes by this.
 install -D -m 644 packaging/20_talkos.gschema.override \
     "$stage/usr/share/glib-2.0/schemas/20_talkos.gschema.override"
+# Does nothing until someone says yes to it.
+install -D -m 644 packaging/talkos-housekeeping.service \
+    "$stage/usr/lib/systemd/system/talkos-housekeeping.service"
+for file in housekeeping.conf housekeeping.rules; do
+    install -D -m 644 "packaging/$file" "$stage/usr/share/talkos/$file"
+done
 install -D -m 644 packaging/copyright "$stage/usr/share/doc/talkos/copyright"
 
 # TalkOS can read its own code to explain itself and to propose changes.
@@ -61,7 +67,7 @@ Architecture: $arch
 Maintainer: The TalkOS authors <noreply@github.com>
 Installed-Size: $(du -sk "$stage/usr" | cut -f1)
 Depends: libc6 (>= 2.39), bash, git, rsync, dbus-user-session, libglib2.0-bin, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libxcursor1, libxi6, libxrandr2, fonts-dejavu-core | fonts-ubuntu, zstd
-Recommends: at-spi2-core, espeak-ng, gir1.2-atspi-2.0, gjs, playerctl, network-manager, command-not-found, wireplumber
+Recommends: at-spi2-core, espeak-ng, gir1.2-atspi-2.0, gjs, playerctl, network-manager, command-not-found, wireplumber, unattended-upgrades
 Suggests: cargo
 Section: utils
 Priority: optional

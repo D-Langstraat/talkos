@@ -109,6 +109,9 @@ impl CarefulRunner {
             c if c.starts_with("nmcli networking") => read(".connection"),
             c if c.contains("Desktop.Scale") && c.ends_with(" look") => read(".scale"),
             c if c.contains("resolv.conf") => read(".network"),
+            c if c.contains("IdleMonitor") => read(".untouched"),
+            c if c.contains("/proc/loadavg") => Some("0.1\n4\n2000\n".into()),
+            c if c.starts_with("systemctl is-active talkos-housekeeping") => read(".housekeeping"),
             c if c.contains("resolvectl query") => {
                 return Some(Outcome {
                     exit_code: Some(i32::from(read(".lets-through").is_none())),
@@ -2397,6 +2400,7 @@ fn to_dos_are_theirs_to_add_and_finish() {
 fn later_is_kept_and_asked_again_once() {
     let mut s = setup(&[]);
     s.say("never look at my terminal");
+    s.say("stop updating my computer by yourself");
     let ask = s.say("restart the computer");
     assert!(ask.asks, "{ask:?}");
     let reply = s.say("later");
@@ -2413,7 +2417,8 @@ fn later_is_kept_and_asked_again_once() {
         hello.contains("restart the computer") && hello.contains("Should I"),
         "{hello}"
     );
-    assert!(!s.assistant.greeting().contains("restart"), "only once");
+    let next = s.assistant.greeting();
+    assert!(!next.contains("restart the computer"), "only once: {next}");
     // A yes to coming back to it is no yes to the thing itself.
     let reply = s.say("yes");
     assert!(reply.asks, "{reply:?}");
@@ -6038,4 +6043,124 @@ fn a_program_that_begins_to_start_by_itself_is_brought_up_once() {
     let now = std::fs::read_to_string(folder.join("spotify.desktop")).unwrap();
     assert!(now.contains("Hidden=true"), "{now}");
     assert!(!s.assistant.greeting().contains("starts by itself"));
+}
+
+#[test]
+fn the_house_is_kept_while_nobody_is_there() {
+    let mut s = setup(&[]);
+    let house = |s: &Setup| -> Vec<String> {
+        let all = s.runner.pretended.lock().unwrap();
+        let wanted = all
+            .iter()
+            .filter(|c| c.contains("no-block talkos-housekeeping"));
+        wanted.cloned().collect()
+    };
+    let minutes = |n: u64| format!("(uint64 {},)\n", n * 60_000);
+    // Off until someone says yes.
+    s.write(".untouched", &minutes(30));
+    s.write(".housekeeping", "inactive\n");
+    s.assistant.keep_house();
+    assert!(house(&s).is_empty(), "{:?}", house(&s));
+
+    let reply = s.say("take care of my computer when I'm away");
+    assert!(reply.ok, "{reply:?}");
+    s.say("yes");
+    // Someone is typing.
+    s.write(".untouched", &minutes(1));
+    s.assistant.keep_house();
+    assert!(house(&s).is_empty(), "{:?}", house(&s));
+    s.write(".untouched", &minutes(11));
+    s.assistant.keep_house();
+    assert!(
+        house(&s)[0].starts_with("systemctl start"),
+        "{:?}",
+        house(&s)
+    );
+    // Back at the keyboard, so it stops, and goes on the next time.
+    s.write(".housekeeping", "activating\n");
+    s.write(".untouched", "(uint64 900,)\n");
+    s.assistant.keep_house();
+    assert!(
+        house(&s)[1].starts_with("systemctl stop"),
+        "{:?}",
+        house(&s)
+    );
+    s.write(".housekeeping", "inactive\n");
+    s.write(".untouched", &minutes(12));
+    let now = chrono::Local::now().format("%Y-%m-%d  %H:%M:%S");
+    s.write(
+        "apt-log",
+        &format!(
+            "Start-Date: {now}\nCommandline: /usr/bin/unattended-upgrade\n\
+             Upgrade: curl:amd64 (1, 2), bash:amd64 (1, 2)\nEnd-Date: {now}\n"
+        ),
+    );
+    s.assistant.keep_house();
+    assert!(
+        house(&s)[2].starts_with("systemctl start"),
+        "{:?}",
+        house(&s)
+    );
+    let reply = s.say("what did you do while I was gone?");
+    let did = reply.details.clone().unwrap_or_default();
+    assert!(did.contains("updated 2 packages"), "{reply:?}");
+    // Once a day is enough.
+    s.assistant.keep_house();
+    assert_eq!(house(&s).len(), 3, "{:?}", house(&s));
+
+    s.say("stop updating my computer by yourself");
+    assert!(house(&s)[3].starts_with("systemctl stop"));
+    let reply = s.say("do you keep my computer up to date?");
+    assert!(reply.text.starts_with("No"), "{reply:?}");
+}
+
+#[test]
+fn one_yes_updates_and_then_shuts_down() {
+    let mut s = setup(&[]);
+    let off = |s: &Setup| s.pretended().iter().any(|c| c.contains("poweroff"));
+    // An update that fails leaves the computer on, with something to read.
+    s.write("apt-says", "");
+    let reply = s.say("finish up and shut down");
+    assert!(
+        reply.asks && reply.text.contains("shut down the computer"),
+        "{reply:?}"
+    );
+    assert!(!off(&s));
+    let reply = s.say("yes");
+    assert!(reply.ok, "{reply:?}");
+    assert!(off(&s), "{:?}", s.pretended());
+    drop(s);
+
+    let mut s = setup(&[]);
+    s.say("update everything and then shut down the computer");
+    let reply = s.say("no");
+    assert!(!reply.asks, "{reply:?}");
+    assert!(!off(&s));
+}
+
+#[test]
+fn a_setting_that_someone_chose_can_be_set_back() {
+    let mut s = setup(&[]);
+    let now = |s: &Setup| s.runner.settings.lock().unwrap().clone();
+    let shade = "org.gnome.desktop.interface color-scheme".to_string();
+    s.runner
+        .settings
+        .lock()
+        .unwrap()
+        .insert(shade, "default".into());
+    s.say("turn on dark mode");
+    let reply = s.say("did anything change my settings?");
+    assert!(reply.text.contains("still the way"), "{reply:?}");
+    let chosen = now(&s);
+    let (key, dark) = chosen
+        .iter()
+        .find(|(_, value)| value.contains("prefer-dark"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .unwrap();
+    let moved = dark.replace("prefer-dark", "default");
+    s.runner.settings.lock().unwrap().insert(key.clone(), moved);
+    let reply = s.say("did anything change my settings?");
+    assert!(reply.text.contains("isn't the way you chose"), "{reply:?}");
+    s.say("set my changed settings back");
+    assert_eq!(now(&s)[&key], dark);
 }

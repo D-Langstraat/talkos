@@ -77,6 +77,21 @@ pub struct Settings {
 pub struct PacoSettings {
     /// "asked", "matters" or "everything": what he says without being asked.
     pub brings_up: BringsUp,
+    /// "off", "ask" or "every_day": whether he updates and cleans up while
+    /// nobody is there.
+    pub housekeeping: Housekeeping,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Housekeeping {
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    /// Says when there is something to update, and waits for a yes.
+    #[serde(rename = "ask")]
+    AskFirst,
+    #[serde(rename = "every_day")]
+    EveryDay,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -638,6 +653,8 @@ mod tests {
             "commands.typos",
             "commands.approved",
             "paco.brings_up",
+            // Off until someone says yes, with their password.
+            "paco.housekeeping",
             "commands.show",
             "screen.access_was_off",
             // How long the list of commands gets, and whether someone was

@@ -183,6 +183,8 @@ fn quiet_work(shared: &Shared) {
             // One at a time, so that whoever comes back doesn't wait.
             runner::quietly(|| shared.assistant().do_one_while_away());
         }
+        // Also when someone is back, so that it ends.
+        runner::quietly(|| shared.assistant().keep_house());
     }
 }
 

@@ -6,6 +6,8 @@
 //! program without any conditions goes to the desktop's own list instead, see
 //! `defaults.rs`, and "what starts by itself?" shows both.
 
+use std::time::{Duration, Instant};
+
 use chrono::{DateTime, Datelike, Local};
 
 use super::engine::{Assistant, Session};
@@ -413,6 +415,7 @@ impl Assistant {
 
     /// Once for each sign-in, and never for a restart of this program alone.
     pub fn greet_a_sign_in(&mut self) {
+        self.look_for_the_late_ones();
         if self.signed_in {
             return;
         }
@@ -443,7 +446,7 @@ impl Assistant {
     pub fn start_the_day(&mut self, now: DateTime<Local>) -> usize {
         let all = self.at_sign_in();
         let fits = |todo: &Todo| todo.repeat.as_ref().is_some_and(|when| when.is_now(now));
-        let (mut opened, mut failed) = (0, Vec::new());
+        let mut opened = 0;
         for todo in all.into_iter().filter(fits) {
             if self.is_open_already(thing_of(&todo)) {
                 continue;
@@ -456,15 +459,44 @@ impl Assistant {
                 ..todo.clone()
             };
             match ok {
-                true => self.note_run(&done, ok, ""),
-                false => self.note_run(&todo, ok, &reply.text),
-            }
-            match ok {
-                true => opened += 1,
-                false => failed.push(capital(thing_of(&todo))),
+                true => {
+                    self.note_run(&done, ok, "");
+                    opened += 1;
+                }
+                // With everything starting at once it may only be late.
+                false => {
+                    let why = reply.text.clone();
+                    self.late.push((todo.clone(), why, Instant::now()));
+                }
             }
             if let Err(e) = self.parts.todos.change(todo, State::Open, &reply.text) {
                 self.log("WARN", &format!("what came of a to-do wasn't kept: {e}"));
+            }
+        }
+        opened
+    }
+
+    /// What wasn't open right after the sign-in gets some time. Then it either
+    /// is there, or that is said.
+    pub(super) fn look_for_the_late_ones(&mut self) {
+        const PATIENCE: Duration = Duration::from_secs(75);
+        let all = std::mem::take(&mut self.late);
+        let (over, still): (Vec<_>, Vec<_>) = all
+            .into_iter()
+            .partition(|(.., since)| since.elapsed() > PATIENCE);
+        self.late = still;
+        let mut failed = Vec::new();
+        for (todo, why, _) in over {
+            let name = capital(thing_of(&todo));
+            if self.is_open_already(thing_of(&todo)) {
+                let done = Todo {
+                    text: t!("at_sign_in.opened", what = name),
+                    ..todo
+                };
+                self.note_run(&done, true, "");
+            } else {
+                self.note_run(&todo, false, &why);
+                failed.push(name);
             }
         }
         if !failed.is_empty() {
@@ -475,7 +507,6 @@ impl Assistant {
             );
             self.notify(&says, true);
         }
-        opened
     }
 
     fn is_open_already(&self, thing: &str) -> bool {

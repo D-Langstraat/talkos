@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::commands::{keep_in_words, See};
 use super::engine::{Assistant, OnProgress, Session};
 use super::reply::Reply;
-use crate::core::settings::{AiMode, BringsUp, Keep, Showing, Typos};
+use crate::core::settings::{AiMode, BringsUp, Housekeeping, Keep, Showing, Typos};
 use crate::core::theme::{self, Theme};
 
 /// What the menu shows, read at the moment it opens.
@@ -378,7 +378,7 @@ impl Assistant {
                 }),
             ),
         ];
-        let free = vec![
+        let mut free = vec![
             switch(
                 t!("menu.change_files_and_settings"),
                 "ask before you change things",
@@ -528,6 +528,25 @@ impl Assistant {
                 BringsUp::WhenAsked => 0,
                 BringsUp::WhatMatters => 1,
                 BringsUp::Everything => 2,
+            }),
+        ));
+        free.push(pick(
+            t!("menu.update_and_clean_up"),
+            &[
+                (t!("menu.never"), "stop updating my computer by yourself"),
+                (
+                    t!("menu.ask_me_each_time"),
+                    "ask me before you update my computer by yourself",
+                ),
+                (
+                    t!("menu.when_im_away"),
+                    "take care of my computer when I'm away",
+                ),
+            ],
+            Some(match set.paco.housekeeping {
+                Housekeeping::Off => 0,
+                Housekeeping::AskFirst => 1,
+                Housekeeping::EveryDay => 2,
             }),
         ));
         let kept = self.look_up("gsettings list-recursively org.talkos.desktop 2>/dev/null");
