@@ -441,6 +441,43 @@ pub(super) fn only_offers(sentence: &str) -> bool {
     }
 }
 
+/// "I'm running smoothly with no errors": a report on this computer, from a
+/// model that hasn't looked at it.
+pub(super) fn says_all_is_well(sentence: &str) -> bool {
+    let low = sentence.to_lowercase().replace('\u{2019}', "'");
+    let whose = [
+        "i'm ",
+        "i am ",
+        "everything ",
+        "your computer",
+        "this computer",
+        "the computer",
+        "your system",
+        "the system",
+        "my system",
+        "all systems",
+    ];
+    let well = [
+        "no errors",
+        "no issues",
+        "no problems",
+        "no known issues",
+        "nothing wrong",
+        "nothing is wrong",
+        "as expected",
+        "running smoothly",
+        "working properly",
+        "working normally",
+        "running normally",
+        "running fine",
+        "working fine",
+        "healthy",
+    ];
+    whose.iter().any(|w| low.contains(w))
+        && well.iter().any(|w| low.contains(w))
+        && !low.contains(" if ")
+}
+
 /// "I don't know how to center icons yet."
 pub(super) fn gives_up(sentence: &str) -> bool {
     let low = sentence.to_lowercase().replace('\u{2019}', "'");
@@ -837,6 +874,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_report_without_a_look_is_heard() {
+        for yes in [
+            "I'm running smoothly with no errors or issues.",
+            "Everything is working as expected.",
+            "Your computer looks healthy.",
+        ] {
+            assert!(says_all_is_well(yes), "{yes}");
+        }
+        for no in [
+            "I'm doing well, thanks for asking.",
+            "There are no errors in your letter.",
+            "Everything works fine if you add a little salt.",
+        ] {
+            assert!(!says_all_is_well(no), "{no}");
+        }
+    }
 
     #[test]
     fn names_of_buttons_and_menus_are_seen() {

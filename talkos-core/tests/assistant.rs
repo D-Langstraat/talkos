@@ -1889,7 +1889,11 @@ fn settings_change_step_by_step_and_all_go_back() {
     assert_eq!(s.now(TEXT), "1.5");
     s.say("use a 24 hour clock");
     assert_eq!(s.now(CLOCK), "'24h'");
-    assert_eq!(s.say("what did you change").text, "3 things, newest first.");
+    // From then on every time is written that way.
+    assert!(!s.say("what time is it").text.contains('M'));
+    let reply = s.say("what did you change");
+    assert_eq!(reply.text, "3 things, newest first.");
+    assert!(!format!("{reply:?}").contains(" AM") && !format!("{reply:?}").contains(" PM"));
 
     // The user changed the clock by hand since: that is not ours to undo.
     s.setting(CLOCK, "'12h'");
@@ -3276,6 +3280,15 @@ fn questions_about_this_computer_are_looked_up() {
     assert_eq!(reply.text, "In Documents.");
     assert!(s.pretended().iter().all(|c| !c.contains("mkdir")));
     assert!(reply.evidence.is_empty());
+}
+
+#[test]
+fn all_is_well_is_only_said_after_a_look() {
+    let mut s = setup(&["I'm running smoothly with no errors. Everything works as expected."]);
+    let reply = s.say("should i be aware of anything that bothers you right now");
+    assert!(!reply.text.contains("smoothly"), "{reply:?}");
+    assert!(reply.ok && !reply.missed, "{reply:?}");
+    assert_eq!(s.questions_to_the_model(), 1);
 }
 
 #[test]

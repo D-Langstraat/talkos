@@ -164,7 +164,7 @@ impl Assistant {
                     } else {
                         "%B %-d, %Y"
                     };
-                    t.format(how).to_string()
+                    t.format(&super::said_at::by_the_clock(how)).to_string()
                 },
             );
         Evidence::new(format!("our chat on {when}"), text)

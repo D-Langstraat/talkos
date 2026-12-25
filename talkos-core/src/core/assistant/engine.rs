@@ -558,6 +558,8 @@ impl Assistant {
         brain.is_stuck = Some(Box::new(move || super::get_model::is_stuck(&endpoint)));
         let learned = Learned::load(&parts.memory);
         let conversation = parts.memory.get_or_create_active_conversation().ok();
+        // Until the desktop is asked, by `look_at_the_clock`.
+        said_at::count_to_24(false);
         let mut assistant = Self {
             brain,
             learned,
@@ -1066,7 +1068,7 @@ impl Assistant {
         if self.conversation != chat {
             session.cwd = session.start.clone();
         }
-        let reply = self.offer_the_hunch(text, reply);
+        let reply = self.go_by_the_hunch(session, text, reply, progress);
         let mut reply = self.offer_the_model(session, text, reply);
         if let Some((said, meant)) = accepted.filter(|_| reply.ok && !reply.missed) {
             self.pick_up(&said, &meant);
@@ -2199,7 +2201,7 @@ impl Assistant {
         // For a few words, asking back is quicker than talking around it.
         if text.split_whitespace().count() <= 8 && !text.contains('?') {
             let nothing = Reply::sorry("");
-            let reply = self.offer_the_hunch(text, nothing);
+            let reply = self.go_by_the_hunch(session, text, nothing, progress);
             if reply.ok {
                 return reply;
             }
@@ -4333,6 +4335,10 @@ impl Assistant {
         if outcome.set.is_empty() {
             return Reply::say(outcome.says);
         }
+        if let Some(clock) = outcome.set.iter().find(|set| is_the_clock(set)) {
+            self.counts_to_24 = clock.after.contains("24h");
+            said_at::count_to_24(self.counts_to_24);
+        }
         self.ran
             .borrow_mut()
             .extend(outcome.set.iter().map(|set| match &set.place {
@@ -4414,7 +4420,10 @@ impl Assistant {
                 let Some(last) = open.next() else {
                     return Reply::say(t!("engine.theres_nothing_for_me_to_undo"));
                 };
-                let when = last.when.format("%A at %H:%M");
+                let when = last
+                    .when
+                    .format(&said_at::by_the_clock("%A at %-I:%M %p"))
+                    .to_string();
                 let about = last.about.clone();
                 let own_code = last.own_code;
                 // "Undo that" after something else would undo the wrong thing.
@@ -4524,6 +4533,11 @@ impl Assistant {
                 }) => {
                     beside.extend(newer);
                     change.undone = true;
+                    if let Some(clock) = change.set.iter().find(|set| is_the_clock(set)) {
+                        self.counts_to_24 =
+                            clock.before.as_ref().is_some_and(|b| b.contains("24h"));
+                        said_at::count_to_24(self.counts_to_24);
+                    }
                     any_step |= !change.undo.is_empty();
                     if others.len() < change.set.len() || !change.undo.is_empty() {
                         asked.clone_from(&change.asked);
@@ -4650,7 +4664,7 @@ impl Assistant {
             .map(|c| {
                 format!(
                     "{}  {}  (\"{}\")",
-                    c.when.format("%b %e %H:%M"),
+                    c.when.format(&said_at::by_the_clock("%b %e, %-I:%M %p")),
                     c.about,
                     c.asked
                 )
@@ -4722,7 +4736,10 @@ impl Assistant {
     fn fact(&mut self, session: &mut Session, fact: &Fact) -> Reply {
         let now = chrono::Local::now();
         match fact {
-            Fact::Time => Reply::say(now.format(t!("engine.its_i_m_p")).to_string()),
+            Fact::Time => Reply::say(
+                now.format(&said_at::by_the_clock(t!("engine.its_i_m_p")))
+                    .to_string(),
+            ),
             Fact::Date => Reply::say(now.format(t!("engine.its_a_b_d_y")).to_string()),
             Fact::Battery => {
                 let out = self.run_quietly(
@@ -6248,7 +6265,7 @@ impl Assistant {
                 let when = chrono::DateTime::from_timestamp_millis(entry.time_utc_ms)
                     .map(|t| {
                         t.with_timezone(&chrono::Local)
-                            .format("%b %-d %H:%M")
+                            .format(&said_at::by_the_clock("%b %-d, %-I:%M %p"))
                             .to_string()
                     })
                     .unwrap_or_default();
@@ -6387,6 +6404,7 @@ impl Assistant {
     pub fn look_at_the_clock(&mut self) {
         let format = self.look_up("gsettings get org.gnome.desktop.interface clock-format");
         self.counts_to_24 = format.stdout.contains("24h");
+        said_at::count_to_24(self.counts_to_24);
     }
 
     /// Let the model read what every question starts with, so the first one
@@ -6624,6 +6642,11 @@ impl Assistant {
                 ..not_done(text)
             });
         }
+        // Nobody looked, so now somebody does.
+        if all.iter().any(|s| claims::says_all_is_well(s)) {
+            self.log("WARN", "said that all is well without a look, so I looked");
+            return self.as_mended(session, "how is my computer doing", progress);
+        }
         // A command that they would have to type, though I can run it.
         let mine = match acted || wants_to_type(text) {
             true => None,
@@ -6854,7 +6877,7 @@ impl Assistant {
         let system = self.how_to_talk();
         let mut extra = format!(
             "It is {}.\n",
-            chrono::Local::now().format("%A, %B %-d, %Y, %-I:%M %p")
+            chrono::Local::now().format(&said_at::by_the_clock("%A, %B %-d, %Y, %-I:%M %p"))
         );
         let facts = self.learned.for_prompt(text);
         if self.is_private() {
@@ -7417,6 +7440,11 @@ fn asks_about_their_life(text: &str) -> bool {
         && words.iter().any(|w| theirs.contains(w))
         && !low.starts_with("how do i ")
         && !is_about_the_computer(text)
+}
+
+/// Whether a change is about how the desktop writes the time.
+fn is_the_clock(set: &Set) -> bool {
+    matches!(&set.place, Place::Setting { key, .. } if key == "clock-format")
 }
 
 /// "When did they release it", "who was the first": what happened somewhere is

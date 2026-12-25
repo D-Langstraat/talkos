@@ -611,7 +611,34 @@ impl Assistant {
         })
     }
 
-    /// What it may have been, when nothing better came.
+    /// What it may have been, when nothing better came. Something that only
+    /// shows how things are is shown right away, with what I took it for, and
+    /// for anything else I ask first.
+    pub(super) fn go_by_the_hunch(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        reply: Reply,
+        progress: OnProgress,
+    ) -> Reply {
+        let looks = self
+            .hunch
+            .clone()
+            .filter(|request| only_looks(request) && !reply.ok && !reply.asks && !self.sensing);
+        if let Some(request) = looks {
+            self.sensing = true;
+            let mut shown = self.as_mended(session, &request, progress);
+            self.sensing = false;
+            if shown.ok && !shown.missed && !shown.asks {
+                self.hunch = None;
+                shown.text = t!("meant.taken_as", request = request, answer = shown.text);
+                return shown;
+            }
+        }
+        self.offer_the_hunch(text, reply)
+    }
+
+    /// What it may have been, asked first.
     pub(super) fn offer_the_hunch(&mut self, text: &str, reply: Reply) -> Reply {
         match self.hunch.take() {
             Some(request) if !reply.ok && !reply.asks => {

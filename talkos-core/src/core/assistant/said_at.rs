@@ -3,6 +3,7 @@
 use crate::t;
 use chrono::{DateTime, Datelike, Local, TimeZone};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Something said, and what came back.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -15,6 +16,24 @@ pub struct Said {
     /// They typed a command, so it can run again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bash: bool,
+}
+
+/// How this desktop writes the time. One for the whole program, because it is
+/// one desktop.
+static COUNTS_TO_24: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn count_to_24(yes: bool) {
+    COUNTS_TO_24.store(yes, Ordering::Relaxed);
+}
+
+/// A way to write a time of day, with the clock of this desktop. The words
+/// are written for "3:05 PM", and "15:05" goes in its place.
+pub(super) fn by_the_clock(form: &str) -> String {
+    if COUNTS_TO_24.load(Ordering::Relaxed) {
+        form.replace("%-I:%M %p", "%-H:%M")
+    } else {
+        form.to_string()
+    }
 }
 
 pub fn now() -> DateTime<Local> {

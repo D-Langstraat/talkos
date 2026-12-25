@@ -15,6 +15,7 @@ use super::at_sign_in;
 use super::engine::{Assistant, Pending, Session};
 use super::private_chat::Later;
 use super::reply::Reply;
+use super::said_at;
 use crate::core::exec::plan::quote;
 use crate::core::todos::{Back, Kind, Run, State, Todo};
 
@@ -138,7 +139,7 @@ fn days_in_words(days: &[Weekday]) -> String {
 }
 
 fn clock(at: NaiveTime) -> String {
-    at.format("%-I:%M %p").to_string()
+    at.format(&said_at::by_the_clock("%-I:%M %p")).to_string()
 }
 
 fn day_name(day: Weekday) -> String {

@@ -68,7 +68,11 @@ impl Evidence {
             }
         }
         let when = chrono::DateTime::from_timestamp_millis(record.time_utc_ms)
-            .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
+            .map(|t| {
+                t.with_timezone(&chrono::Local)
+                    .format(&super::said_at::by_the_clock("%-I:%M %p"))
+                    .to_string()
+            })
             .unwrap_or_default();
         Self::new(
             format!("the command \"{}\" at {when}", shorten(&record.command, 60)),

@@ -646,7 +646,7 @@ impl Assistant {
             Near::Sure(request) | Near::Maybe(request) => {
                 self.hunch = Some(request);
                 // A question may get a better answer than one of these.
-                (!asks).then(|| self.offer_the_hunch(text, Reply::sorry("")))
+                (!asks).then(|| self.go_by_the_hunch(session, text, Reply::sorry(""), progress))
             }
         }
     }

@@ -11,6 +11,7 @@ use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
 use super::engine::{Assistant, OnProgress, Session, MANY_FILES};
 use super::reply::{Progress, Reply};
 use super::room;
+use super::said_at;
 use super::upkeep::{self, Upkeep};
 use crate::core::desktop::apps::{self, Found};
 use crate::core::exec::plan::{quote, Plan};
@@ -2061,7 +2062,10 @@ impl Assistant {
         let shown = shown.join(" ");
         match zone_of(place, &read("zone.tab"), &read("iso3166.tab")) {
             Some(Zone::One(zone)) => {
-                let told = self.look_up(&t!("everyday.tz_date__i_m_p", zone = quote(&zone)));
+                let told = self.look_up(&said_at::by_the_clock(&t!(
+                    "everyday.tz_date__i_m_p",
+                    zone = quote(&zone)
+                )));
                 let time = told.stdout.trim();
                 if told.success() && !time.is_empty() {
                     Reply::say(t!("everyday.its_in", time = time, shown = shown))

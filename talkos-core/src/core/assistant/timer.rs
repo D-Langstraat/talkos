@@ -9,6 +9,7 @@ use crate::t;
 
 use super::engine::{Assistant, Session};
 use super::reply::Reply;
+use super::said_at;
 use super::schedule::{self, Draft};
 
 /// Which one is meant.
@@ -942,7 +943,7 @@ impl Assistant {
             .take(6)
             .fold(Reply::say(lines.join("\n")), |reply, todo| {
                 let what = match (todo.text.as_str(), todo.due) {
-                    ("", Some(due)) => due.format("%-I:%M %p").to_string(),
+                    ("", Some(due)) => due.format(&said_at::by_the_clock("%-I:%M %p")).to_string(),
                     (text, _) => text.to_string(),
                 };
                 reply.choice(

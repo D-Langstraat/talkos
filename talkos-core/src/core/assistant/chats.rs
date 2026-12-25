@@ -786,7 +786,7 @@ pub(super) fn day_and_time(time: &str) -> String {
         7..=300 => "%B %-d",
         _ => "%B %-d, %Y",
     };
-    time.format(how).to_string()
+    time.format(&said_at::by_the_clock(how)).to_string()
 }
 
 #[cfg(test)]
