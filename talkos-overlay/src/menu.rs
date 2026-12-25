@@ -11,7 +11,7 @@ use super::look::{self, text};
 use super::Message;
 
 /// Narrower than this, the two halves stand below each other.
-const TWO_HALVES: f32 = 800.0;
+const TWO_HALVES: f32 = 900.0;
 const WIDE: f32 = 1000.0;
 /// What the pieces are high, to know how big the window has to be.
 const ROW: f32 = 26.0;

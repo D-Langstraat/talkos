@@ -11,6 +11,14 @@ use talkos_core::core::assistant::{Progress, Reply, Status};
 use talkos_core::core::exec::answers::Question;
 use talkos_core::core::exec::journal::Record;
 use talkos_core::core::keys::Secret;
+use talkos_core::core::timers::Timer;
+
+impl ToService {
+    /// Sent by a window that is only open. Nobody did anything.
+    pub fn is_only_a_look(&self) -> bool {
+        matches!(self, Self::Going)
+    }
+}
 
 /// From a terminal or the window to the service.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -47,6 +55,8 @@ pub enum ToService {
     Going,
     /// Stop what is running, for whoever started it. Not answered.
     Stop,
+    /// A button beside a timer. Not answered.
+    Timer(i64, OnTimer),
     /// What a running command asked for. Not answered. It goes straight to
     /// the command, and into no chat and no log.
     Answer {
@@ -54,6 +64,17 @@ pub enum ToService {
         id: u64,
         text: Secret,
     },
+}
+
+/// The buttons beside a timer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnTimer {
+    Pause,
+    GoOn,
+    Stop,
+    /// One more minute.
+    More,
 }
 
 /// Back from the service.
@@ -83,6 +104,9 @@ pub enum FromService {
         /// What the command waits for.
         #[serde(default)]
         question: Option<Question>,
+        /// What counts down, runs or rings.
+        #[serde(default)]
+        timers: Vec<Timer>,
     },
     /// How things are set now, sent just before each reply.
     Status(Status),

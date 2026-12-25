@@ -9,6 +9,7 @@ mod fences;
 mod look;
 mod menu;
 mod mic;
+mod timers;
 mod toggle;
 mod words;
 
@@ -43,6 +44,7 @@ use talkos_core::core::paths;
 use talkos_core::core::settings::AiMode;
 use talkos_service::client::{Client, Now, PrivateOver, Updated, Welcome};
 use talkos_service::off_disk::no_crash_report;
+use talkos_service::protocol::OnTimer;
 use toggle::Press;
 use words::{words, Piece, Words};
 
@@ -100,10 +102,16 @@ fn main() -> iced::Result {
     .run()
 }
 
+/// The smallest that the window gets: a line of words as big as they are now.
+/// `again` is what still has to be made bigger by that.
+fn least(again: f32) -> Size {
+    Size::new(LEAST.width / look::size() * again, LEAST.height * again)
+}
+
 fn main_window() -> window::Settings {
     window::Settings {
         size: last_size().unwrap_or(FIRST),
-        min_size: Some(LEAST),
+        min_size: Some(least(look::size())),
         ..any_window()
     }
 }
@@ -149,6 +157,8 @@ enum Message {
     Tick(Now),
     /// To what a running command asked.
     Answer(String),
+    /// A button beside a timer.
+    OnTimer(i64, OnTimer),
     /// Something that one of the windows is told, and which.
     From(window::Id, Box<Message>),
     /// This window is there.
@@ -549,7 +559,17 @@ impl App {
     fn update(&mut self, message: Message) -> Task<Message> {
         // The look may be another one by now. This only asks for the date of
         // its file.
+        let was = look::size();
         look::read();
+        let next = self.take(message);
+        // The slimmest line still has to hold the words, however big they are.
+        match self.window.filter(|_| (look::size() - was).abs() > 0.01) {
+            Some(id) => Task::batch([window::set_min_size(id, Some(least(1.0))), next]),
+            None => next,
+        }
+    }
+
+    fn take(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Connected(Ok((client, welcome))) => {
                 no_crash_report(welcome.status.private);
@@ -560,6 +580,7 @@ impl App {
                 self.no_more_questions();
                 self.greeting = welcome.greeting.clone();
                 self.suggestions = welcome.suggestions.clone();
+                self.now.timers = welcome.status.timers.clone();
                 self.status = welcome.status.clone();
                 self.show_talk(&welcome.so_far);
                 if self.landed.is_some() {
@@ -612,6 +633,19 @@ impl App {
                 Task::none()
             }
             Message::Answer(words) => self.answer(words),
+            Message::OnTimer(id, what) => {
+                let here = chrono::Local::now();
+                if let Some(timer) = self.now.timers.iter_mut().find(|t| t.id == id) {
+                    match what {
+                        OnTimer::Pause => timer.pause(here),
+                        OnTimer::GoOn => timer.go_on(here),
+                        OnTimer::More => timer.add(chrono::Duration::minutes(1), here),
+                        OnTimer::Stop => self.now.timers.retain(|t| t.id != id),
+                    }
+                }
+                std::thread::spawn(move || Client::on_timer(&paths::socket_path(), id, what));
+                Task::none()
+            }
             Message::Drag => self.window.map_or_else(Task::none, window::drag),
             Message::Pull(direction) => match self.window {
                 Some(id) => window::drag_resize(id, direction),
@@ -706,6 +740,7 @@ impl App {
                             self.said.clear();
                             no_crash_report(status.private);
                         }
+                        self.now.timers = status.timers.clone();
                         self.status = status;
                         let mut reply = *reply;
                         if let Some(talk) = reply.talk.take() {
@@ -928,6 +963,7 @@ impl App {
                 self.busy = false;
                 self.waiting.store(false, Ordering::Relaxed);
                 no_crash_report(status.private);
+                self.now.timers = status.timers.clone();
                 self.status = status;
                 // What needs a yes or a key goes on beside the line.
                 if reply.asks || reply.secret.is_some() {
@@ -1711,15 +1747,23 @@ impl App {
             });
             let going = text(going).size(12).color(look::faint());
             match height < TIME_ABOVE {
-                true => column![row![line, going, self.time()]
+                true => column![row![line, going]
+                    .push(timers::first(&self.now.timers))
+                    .push(self.time())
                     .spacing(16)
                     .align_y(iced::Center)],
                 false => column![strip, row![line, going].spacing(16).align_y(iced::Center)],
             }
         } else if self.status.newest_at_bottom {
-            column![strip, self.middle(), line].spacing(4)
+            column![strip, self.middle()]
+                .push(timers::lines(&self.now.timers))
+                .push(line)
+                .spacing(4)
         } else {
-            column![strip, line, self.middle()].spacing(4)
+            column![strip, line]
+                .push(timers::lines(&self.now.timers))
+                .push(self.middle())
+                .spacing(4)
         }
         .padding(Padding::from([4, 20]));
         let page = container(page)
@@ -2569,7 +2613,11 @@ fn watch(waiting: &AtomicBool, send: &dyn Fn(Message)) {
         let is_coming = |now: &Now| now.download.as_ref().is_some_and(|d| !d.over);
         let coming = is_coming(&now);
         // Four times a second, or every two seconds when nothing goes on.
-        let every = if someone_waits || coming { 2 } else { 16 };
+        let every = match (someone_waits || coming, now.timers.is_empty()) {
+            (true, _) => 2,
+            (_, false) => 4,
+            (_, true) => 16,
+        };
         if round.is_multiple_of(every) {
             if client.is_none() {
                 client = Client::for_typing(&paths::socket_path()).ok();
@@ -2584,7 +2632,9 @@ fn watch(waiting: &AtomicBool, send: &dyn Fn(Message)) {
             };
             // How the last download ended is only news once.
             let news = (coming || is_coming(&newer)) && newer.download != now.download
-                || newer.question != now.question;
+                || newer.question != now.question
+                || !newer.timers.is_empty()
+                || newer.timers != now.timers;
             now = newer;
             if news && !someone_waits {
                 send(Message::Tick(now.clone()));

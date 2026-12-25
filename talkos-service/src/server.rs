@@ -20,11 +20,13 @@ use talkos_core::core::exec::answers;
 use talkos_core::core::exec::runner::{self, BashRunner, Runner};
 use talkos_core::core::keys::wipe;
 use talkos_core::core::text::shorten;
+use talkos_core::core::timers::{State, Timers};
 use talkos_core::core::{paths, stores};
 
 use crate::client::Now;
 use crate::off_disk::{who_is, OffDisk};
-use crate::protocol::{FromService, ToService};
+use crate::protocol::{FromService, OnTimer, ToService};
+use crate::ring::ring;
 
 /// Quiet work starts after this long without a request.
 const QUIET_AFTER: Duration = Duration::from_secs(60);
@@ -44,6 +46,8 @@ struct Shared {
     off_disk: Mutex<OffDisk>,
     /// Not behind the assistant: typing goes on while it works.
     matcher: RwLock<Matcher>,
+    /// Not behind it either, because time doesn't wait for an answer.
+    timers: Timers,
     /// Milliseconds from `started` to the last look around, plus one.
     looked: AtomicU64,
     started: Instant,
@@ -117,6 +121,7 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
     this_time_is_over();
     assistant.note_the_version();
     let shared = Arc::new(Shared {
+        timers: assistant.kept_timers(),
         download: assistant.download(),
         assistant: Mutex::new(assistant),
         off_disk: Mutex::default(),
@@ -143,7 +148,14 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
         assistant.do_what_is_due_now();
         assistant.finish_leaving(false);
     });
-    // Neither of these may wait for the assistant, which may be what waits.
+    let rings = Arc::clone(&shared);
+    std::thread::spawn(move || {
+        ring(&rings.timers, || {
+            let assistant = rings.assistant.try_lock();
+            assistant.is_ok_and(|a| a.status().counts_to_24)
+        });
+    });
+    // None of these may wait for the assistant, which may be what waits.
     std::thread::spawn(point_out_questions);
     let update = Arc::clone(&shared);
     std::thread::spawn(move || become_the_new_version(&update));
@@ -259,7 +271,9 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
             return Ok(());
         }
         let request: ToService = serde_json::from_str(&line)?;
-        shared.touch();
+        if !request.is_only_a_look() {
+            shared.touch();
+        }
         match request {
             ToService::Hello { cwd } => {
                 session = Session::in_folder(cwd.filter(|folder| folder.is_dir()));
@@ -284,7 +298,17 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                     job: now.job,
                     download: shared.download.going(),
                     question: now.question,
+                    timers: shared.timers.all(),
                 })?;
+            }
+            ToService::Timer(id, what) => {
+                let now = chrono::Local::now();
+                shared.timers.change(id, |timer| match what {
+                    OnTimer::Pause => timer.pause(now),
+                    OnTimer::GoOn => timer.go_on(now),
+                    OnTimer::More => timer.add(chrono::Duration::minutes(1), now),
+                    OnTimer::Stop => timer.state = State::Over,
+                });
             }
             ToService::Answer { id, text } => {
                 wipe(&mut line);

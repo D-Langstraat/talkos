@@ -107,6 +107,14 @@ impl CarefulRunner {
             c if c.contains("gstreamer1.0-libav 2>") => read(".codecs"),
             c if c.contains("vmware-hgfsclient") => read(".shares"),
             c if c.starts_with("nmcli networking") => read(".connection"),
+            c if c.contains("Desktop.Scale") && c.ends_with(" look") => read(".scale"),
+            c if c.contains("resolv.conf") => read(".network"),
+            c if c.contains("resolvectl query") => {
+                return Some(Outcome {
+                    exit_code: Some(i32::from(read(".lets-through").is_none())),
+                    ..Outcome::default()
+                })
+            }
             _ => return None,
         }?;
         Some(Outcome {
@@ -147,8 +155,9 @@ impl Runner for CarefulRunner {
                 ..Outcome::default()
             };
         }
+        let network = command.contains("resolvectl");
         let python = first == "python3" && self.home.join(".has-python").exists();
-        if (REAL.contains(&first) || python) && cwd.starts_with(&self.home) {
+        if (REAL.contains(&first) && !network || python) && cwd.starts_with(&self.home) {
             // Folders really get made, and the test can still see it asked.
             if first == "mkdir" {
                 self.pretended.lock().unwrap().push(command.to_string());
@@ -492,6 +501,7 @@ fn start(
             })
         },
         todos: talkos_core::core::todos::Todos::default(),
+        timers: talkos_core::core::timers::Timers::default(),
         always: Always::at(home.join("always.json")),
         episodes_from: "http://127.0.0.1:9".into(),
         // Nothing listens there, as without a network, unless a test says.
@@ -991,6 +1001,165 @@ fn a_virtual_machine_says_that_its_hardware_is_a_stand_in() {
     s.write(".in-a-machine", "VMware");
     let reply = s.say("what graphics card is in here?");
     assert!(reply.text.contains("pretend card that VMware"), "{reply:?}");
+}
+
+#[test]
+fn a_timer_counts_down_and_is_spoken_of_in_short() {
+    let mut s = setup(&[]);
+    let left = |s: &Setup| s.assistant.kept_timers().all();
+    let reply = s.say("set a pasta timer for 8 minutes");
+    assert_eq!(reply.text, "8 minutes for the pasta, starting now.");
+    let reply = s.say("two more minutes");
+    assert!(reply.text.contains("left for the pasta"), "{reply:?}");
+    assert!(left(&s)[0].shows(chrono::Local::now()).num_seconds() > 590);
+    // It goes on after a restart.
+    s.restart();
+    assert_eq!(left(&s).len(), 1);
+    let reply = s.say("how much time is left?");
+    assert!(reply.text.ends_with("left for the pasta."), "{reply:?}");
+    s.say("set a timer for 3 minutes for the eggs");
+    let reply = s.say("pause the pasta");
+    assert!(reply.text.starts_with("Paused"), "{reply:?}");
+    // Two of them, and it isn't clear which.
+    s.say("what's 2 + 2");
+    s.say("what time is it");
+    s.say("what's 2 + 3");
+    let reply = s.say("cancel all timers");
+    assert_eq!(reply.text, "All 2 are stopped.");
+    assert!(left(&s).is_empty());
+
+    // What someone was only asked, in one more word.
+    let reply = s.say("set a timer");
+    assert!(reply.asks && reply.choices.len() == 3, "{reply:?}");
+    let reply = s.say("1");
+    assert_eq!(reply.text, "5 minutes, starting now.");
+    // "Undo" is about that, and nothing older.
+    let reply = s.say("undo");
+    assert_eq!(reply.text, "I stopped your timer.");
+
+    let reply = s.say("start a stopwatch");
+    assert_eq!(reply.text, "It's running.");
+    let reply = s.say("stop the stopwatch");
+    assert!(reply.text.starts_with("It ran for"), "{reply:?}");
+}
+
+#[test]
+fn an_alarm_is_planned_and_then_it_rings() {
+    let mut s = setup(&[]);
+    let reply = s.say("wake me at 7 every weekday");
+    assert!(
+        reply.text.contains("Monday to Friday at 7:00 AM"),
+        "{reply:?}"
+    );
+    let reply = s.say("what alarms do i have?");
+    assert!(reply.text.contains("alarm, Monday to Friday"), "{reply:?}");
+    let now = chrono::Local::now();
+    let due = (0..5)
+        .map(|days| (now + chrono::Duration::days(days)).date_naive())
+        .map(|day| day.and_hms_opt(7, 0, 0).unwrap())
+        .map(|at| at.and_local_timezone(chrono::Local).unwrap())
+        .find(|at| {
+            let day = at.format("%a").to_string();
+            *at > now && !["Sat", "Sun"].contains(&day.as_str())
+        })
+        .unwrap();
+    s.assistant
+        .do_what_is_due(due + chrono::Duration::seconds(1));
+    let ringing = s.assistant.kept_timers().all();
+    assert_eq!(ringing[0].state, talkos_core::core::timers::State::Rings);
+    assert_eq!(s.say("ok i'm up").text, "Okay, it's quiet.");
+    // Days later it is only said that it was missed.
+    s.assistant.do_what_is_due(due + chrono::Duration::days(9));
+    assert!(s.assistant.kept_timers().all().is_empty());
+    let reply = s.say("cancel my alarm");
+    assert!(reply.ok, "{reply:?}");
+    assert!(s.say("what alarms do i have?").text.starts_with("No alarm"));
+
+    let reply = s.say("set an alarm for 7");
+    assert!(reply.asks, "{reply:?}");
+    let reply = s.say("morning");
+    assert!(reply.text.contains("7:00 AM"), "{reply:?}");
+}
+
+const HOME_NETWORK: &str = "device=wlan0\nconnection=7-7\nresolver=active\n\
+    file=/run/systemd/resolve/stub-resolv.conf\nonline=full\nup=9000\nkind=802-11-wireless\n\
+    connection.dns-over-tls=-1 (default)\nipv4.dns=\nIP4.DNS[1]=192.168.1.1\n";
+
+#[test]
+fn encrypted_lookups_are_brought_up_once_and_only_where_nobody_chose() {
+    let mut s = setup(&[]);
+    s.say("call me sam");
+    s.say("never look at my terminal");
+    let offered = |s: &Setup| s.assistant.greeting().contains("nobody has chosen");
+    // Somebody set it up, a VPN is on, or they were only just online.
+    for (was, is) in [
+        ("ipv4.dns=", "ipv4.dns=10.0.0.2"),
+        ("kind=802-11", "kind=wireguard\nkind=802-11"),
+        ("up=9000", "up=600"),
+        ("online=full", "online=portal"),
+    ] {
+        s.write(".network", &HOME_NETWORK.replacen(was, is, 1));
+        assert!(!offered(&s), "{is}");
+    }
+    s.write(".network", HOME_NETWORK);
+    s.write(".in-a-machine", "VMware");
+    assert!(!offered(&s));
+    std::fs::remove_file(s.home.join(".in-a-machine")).unwrap();
+    assert!(offered(&s));
+    assert_eq!(s.assistant.suggestions()[1], "leave my DNS alone");
+    let reply = s.say("tell me more");
+    assert!(reply.text.contains("Cloudflare sees it"), "{reply:?}");
+    assert!(!offered(&s), "once is enough");
+    s.restart();
+    assert!(!offered(&s));
+
+    // By asking it always works, and what doesn't go through is put back.
+    let reply = s.say("encrypt my dns");
+    assert!(
+        !reply.ok && reply.text.contains("put everything back"),
+        "{reply:?}"
+    );
+    s.write(".lets-through", "");
+    let reply = s.say("use quad9 for my dns");
+    assert!(reply.text.contains("encrypted through Quad9"), "{reply:?}");
+    let ran = s.runner.pretended.lock().unwrap().join("\n");
+    assert!(ran.contains("9.9.9.9#dns.quad9.net"), "{ran}");
+    let reply = s.say("undo that");
+    assert!(reply.ok, "{reply:?}");
+    let ran = s.runner.pretended.lock().unwrap().join("\n");
+    assert!(ran.contains("ipv4.dns '' ipv4.ignore-auto-dns ''"), "{ran}");
+
+    // What somebody set up on purpose is only replaced after a yes.
+    s.write(
+        ".network",
+        &HOME_NETWORK.replacen("ipv4.dns=", "ipv4.dns=10.0.0.2", 1),
+    );
+    let reply = s.say("encrypt my dns");
+    assert!(reply.asks && reply.text.contains("on purpose"), "{reply:?}");
+    let reply = s.say("yes");
+    assert!(
+        reply.text.contains("encrypted through Cloudflare"),
+        "{reply:?}"
+    );
+}
+
+#[test]
+fn a_screen_that_got_much_bigger_gets_one_offer() {
+    let mut s = setup(&[]);
+    s.say("call me sam");
+    s.say("never look at my terminal");
+    s.setting("org.gnome.desktop.interface text-scaling-factor", "1.0");
+    let offered = |s: &Setup| s.assistant.greeting().contains("a lot bigger");
+    s.write(".scale", "(uint32 100, uint32 100)");
+    assert!(!offered(&s));
+    s.write(".scale", "(uint32 125, uint32 100)");
+    assert!(offered(&s));
+    let reply = s.say("yes");
+    assert!(reply.ok && reply.text.contains("125"), "{reply:?}");
+    let ran = s.runner.pretended.lock().unwrap().join("\n");
+    assert!(ran.contains(" suits"), "{ran}");
+    s.write(".scale", "(uint32 200, uint32 100)");
+    assert!(!offered(&s), "once is enough");
 }
 
 #[test]
@@ -2447,9 +2616,8 @@ fn small_everyday_things_need_no_model() {
     let reply = s.say("what's on my shopping list");
     assert_eq!(on_it(reply), "milk\neggs\nbread");
 
-    // The timer and the alarm are plans like any other.
     let reply = s.say("set a timer for 5 minutes");
-    assert!(reply.text.ends_with("your timer is up."), "{reply:?}");
+    assert_eq!(reply.text, "5 minutes, starting now.", "{reply:?}");
     let reply = s.say("wake me up at 7");
     assert!(reply.text.contains("7:00 AM"), "{reply:?}");
 

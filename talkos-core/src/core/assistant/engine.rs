@@ -32,6 +32,7 @@ use super::cloud_voice::{self, KeyFor, VoiceWish};
 use super::commands::{self, See};
 use super::copying;
 use super::diagnose::{self, Diagnosis};
+use super::dns;
 use super::dress;
 use super::episodes;
 use super::everyday;
@@ -82,6 +83,7 @@ use super::speech::{self, Speaker};
 use super::subject::Subject;
 use super::teach;
 use super::temper;
+use super::timer;
 use super::to_do;
 use super::told;
 use super::understand::{all_of_a_kind, exactly, is_a_line_of_bash, understand, EVERY_FOLDER};
@@ -128,6 +130,7 @@ use crate::core::settings::{AiMode, CloudSettings, Keep, Settings, Showing, Typo
 use crate::core::stores::{self, Part};
 use crate::core::text::shorten;
 use crate::core::theme::Theme;
+use crate::core::timers::{Timer, Timers};
 use crate::core::todos::Todos;
 use crate::core::undo::{Change, Done, Hand, Place, PutBack, Set, UndoLog, NEWEST};
 use crate::interprocess_communication::messages::{SearchOptions, SearchScope, SearchSource};
@@ -169,6 +172,7 @@ pub struct Parts {
     pub drives: Box<dyn Fn() -> Vec<PathBuf> + Send>,
     /// What happens at a set time.
     pub todos: Todos,
+    pub timers: Timers,
     /// What needs no question any more.
     pub always: Always,
     /// Where models come from.
@@ -337,6 +341,9 @@ pub struct Status {
     /// Hidden by whoever sits here.
     #[serde(default)]
     pub no_mic_button: bool,
+    /// What counts down, runs or rings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timers: Vec<Timer>,
     /// The clock of this desktop goes to 24.
     #[serde(default)]
     pub counts_to_24: bool,
@@ -414,6 +421,11 @@ pub struct Assistant {
     told_about_add_ons: std::cell::Cell<bool>,
     /// Whether the greeting asked to see the terminal, and still waits.
     asked_for_the_terminal: std::cell::Cell<Option<bool>>,
+    /// When timers were last spoken of, and which one.
+    pub(super) about_timers: Option<usize>,
+    pub(super) last_timer: Option<i64>,
+    /// What the greeting offered, until the first thing said after it.
+    in_the_hello: std::cell::Cell<Option<super::untouched::Offer>>,
     /// What was just said in their own words, and what I took it for. Kept
     /// for good when the next thing they say doesn't object.
     pub(super) took_it_for: Option<(String, String)>,
@@ -506,6 +518,9 @@ impl Assistant {
             meanings: super::nearest::Meanings::default(),
             told_about_add_ons: std::cell::Cell::new(false),
             asked_for_the_terminal: std::cell::Cell::new(None),
+            about_timers: None,
+            last_timer: None,
+            in_the_hello: std::cell::Cell::new(None),
             took_it_for: None,
             offered: None,
             cut_off: None,
@@ -569,6 +584,7 @@ impl Assistant {
             conversation: self.conversation,
             newest_at_bottom: self.settings.window.newest_at_bottom,
             no_mic_button: !self.settings.window.mic_button,
+            timers: self.parts.timers.all(),
             counts_to_24: self.counts_to_24,
             folder: None,
         }
@@ -670,6 +686,10 @@ impl Assistant {
         }
         if let Some(unfinished) = self.something_unfinished() {
             return format!("{hey}{unfinished}");
+        }
+        if let Some((offer, says)) = self.something_untouched() {
+            self.in_the_hello.set(Some(offer));
+            return format!("{hey}{says}");
         }
         let own = Theme::load();
         if let Some(greeting) = own.words.get("greeting") {
@@ -799,6 +819,9 @@ impl Assistant {
             ]
             .map(str::to_string)
             .to_vec();
+        }
+        if let Some(offer) = self.in_the_hello.get() {
+            return offer.answers().map(str::to_string).to_vec();
         }
         let failed = self
             .parts
@@ -1216,6 +1239,15 @@ impl Assistant {
                 return reply;
             }
         }
+        if let Some(offer) = self.in_the_hello.take() {
+            match offer.answered(text) {
+                Some(whole) if offer.is_left_alone(whole) => {
+                    return Reply::say(t!("engine.okay"));
+                }
+                Some(whole) => return self.answer(session, whole, progress),
+                None => {}
+            }
+        }
         if let Some(reply) = self.about_my_list(session, text, progress) {
             return reply;
         }
@@ -1401,6 +1433,9 @@ impl Assistant {
                 _ => reply,
             };
         }
+        if let Some(wish) = self.timer_wish(text) {
+            return self.timers(session, wish);
+        }
         // The greeting asked, and this is the first thing said after it.
         if asked_in_the_greeting {
             if let Some(see) = commands::answer(text) {
@@ -1503,6 +1538,9 @@ impl Assistant {
         }
         if let Some(shown) = mic_button::understand(text) {
             return self.show_mic_button(shown);
+        }
+        if let Some(wish) = dns::understand(text) {
+            return self.dns(wish);
         }
         if let Some(wish) = workspaces::understand(text) {
             return self.send_window(&wish);
@@ -7297,6 +7335,9 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || about::asks_which_version(text)
         || icons::understand(text).is_some()
         || icon_sizes::understand(text).is_some()
+        || dns::understand(text).is_some()
+        || timer::understand(text, &[], false).is_some()
+        || mic_button::understand(text).is_some()
         || setups::understand(text).is_some()
 }
 

@@ -218,7 +218,7 @@ impl Assistant {
             .filter(|reply| !reply.ok)
             .map(|reply| reply.text)
             .collect();
-        self.as_one_change(since, &t!("layouts.the_layout", name = name));
+        self.as_one_change(since, t!("layouts.the_layout"));
         let mut says = t!("layouts.is_on", name = name);
         for why in missed {
             says.push(' ');

@@ -4,6 +4,7 @@
 pub mod client;
 pub mod off_disk;
 pub mod protocol;
+mod ring;
 pub mod server;
 pub mod setup;
 pub mod terminal;
@@ -91,6 +92,7 @@ pub fn assistant() -> Result<Assistant, String> {
         setups: Setups::at(stores::at("setups.json")),
         shelf: Shelf::at(stores::at("media.json")),
         drives: Box::new(playing::connected_places),
+        timers: talkos_core::core::timers::Timers::default(),
         todos: {
             let todos = Todos::default();
             if let Err(e) = todos.bring_in(&stores::at("schedules.json")) {

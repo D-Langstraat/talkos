@@ -175,7 +175,7 @@ pub enum Unclear {
     NoTime,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Draft {
     pub request: String,
     pub remind: bool,
@@ -192,7 +192,39 @@ pub struct Draft {
     pub(super) signed_in: bool,
     from: Option<NaiveTime>,
     until: Option<NaiveTime>,
+    /// It makes a sound until someone stops it.
+    rings: bool,
     pub unclear: Option<Unclear>,
+}
+
+/// Where a plan comes from that rings when it is time.
+const ALARM: &str = "alarm";
+
+/// The time in these words, for an alarm. What else they say is its name.
+/// Nobody asks to be woken in the evening without saying so.
+pub(super) fn alarm(words: &str, wakes: bool) -> Option<Draft> {
+    let mut draft = match understand(&format!("remind me to ring {words}")) {
+        Some(draft) => draft,
+        // No time yet.
+        None if words.split_whitespace().count() <= 3 => Draft {
+            request: format!("ring {words}"),
+            remind: true,
+            unclear: Some(Unclear::NoTime),
+            ..Draft::default()
+        },
+        None => return None,
+    };
+    draft.rings = true;
+    let name = draft.request.trim_start_matches("ring").trim();
+    let name = name.trim_start_matches("to ").trim_start_matches("so ");
+    if name.split_whitespace().count() > 5 {
+        return None;
+    }
+    draft.request = name.to_string();
+    if wakes && draft.unclear == Some(Unclear::HalfOfDay) {
+        draft.settle("morning");
+    }
+    Some(draft)
 }
 
 /// "Tidy up my downloads when I'm away": the request without that.
@@ -235,6 +267,73 @@ fn for_when_away(text: &str) -> Option<String> {
     })
 }
 
+/// "At half past six" is "at 6:30", and "at seven" is "at 7".
+pub(super) fn with_digits(text: &str) -> String {
+    const HOURS: [&str; 12] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+        "twelve",
+    ];
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let plain = |word: &str| {
+        word.trim_matches(|c: char| ",.!?".contains(c))
+            .to_lowercase()
+    };
+    let hour = |i: usize| -> Option<u32> {
+        let word = plain(words.get(i)?);
+        let named = HOURS.iter().position(|h| *h == word);
+        let found = named.and_then(|i| u32::try_from(i + 1).ok());
+        found.or_else(|| word.parse().ok().filter(|h| (1..=12).contains(h)))
+    };
+    let mut said: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let after_at = said
+            .last()
+            .is_some_and(|w| ["at", "for", "by"].contains(&plain(w).as_str()));
+        let part = match plain(words[i]).as_str() {
+            "half" => Some(30),
+            "quarter" => Some(15),
+            word => HOURS[4..10]
+                .iter()
+                .position(|h| *h == word)
+                .filter(|at| [0, 5].contains(at))
+                .map(|at| if at == 0 { 5 } else { 10 })
+                .or((word == "twenty").then_some(20)),
+        };
+        let way = words.get(i + 1).map(|w| plain(w)).unwrap_or_default();
+        if let (Some(part), Some(hour)) = (part, hour(i + 2)) {
+            let time = match way.as_str() {
+                "past" | "after" => Some((hour, part)),
+                "to" | "before" if part < 30 && after_at => Some((hour + 11, 60 - part)),
+                _ => None,
+            };
+            if let Some((hour, minute)) = time {
+                if !after_at {
+                    said.push("at".to_string());
+                }
+                said.push(format!("{}:{minute:02}", (hour - 1) % 12 + 1));
+                i += 3;
+                continue;
+            }
+        }
+        let is_at = said.last().is_some_and(|w| plain(w) == "at");
+        // "At one point" is no time.
+        let next = words.get(i + 1).map(|w| plain(w)).unwrap_or_default();
+        let goes_on = [
+            "", "am", "pm", "o'clock", "to", "tomorrow", "today", "every", "tonight",
+        ];
+        let word = plain(words[i]);
+        let named =
+            HOURS.contains(&word.as_str()) && (word != "one" || goes_on.contains(&next.as_str()));
+        match hour(i).filter(|_| is_at && named) {
+            Some(hour) => said.push(hour.to_string()),
+            None => said.push(words[i].to_string()),
+        }
+        i += 1;
+    }
+    said.join(" ")
+}
+
 /// Read "do this at that time". `None` when no time is set, or it is a
 /// question.
 pub fn understand(text: &str) -> Option<Draft> {
@@ -246,6 +345,7 @@ pub fn understand(text: &str) -> Option<Draft> {
         Some(rest) if !when_away => (rest, true),
         _ => (text, false),
     };
+    let text = with_digits(&text);
     let typed: Vec<&str> = text.split_whitespace().collect();
     let low: Vec<String> = typed
         .iter()
@@ -267,6 +367,13 @@ pub fn understand(text: &str) -> Option<Draft> {
     if asks.contains(&first) && !do_this {
         return None;
     }
+    // "Remember that the dog eats at six" is something to know. Only what
+    // someone has to do is a plan.
+    let has_to = ["to", "must", "should", "gotta"];
+    let told = first == "remember" && low.get(1).is_some_and(|w| w == "that");
+    if told && !low.iter().any(|w| has_to.contains(&w.as_str())) {
+        return None;
+    }
     let mut used = vec![false; low.len()];
     let mut draft = Draft {
         request: String::new(),
@@ -280,6 +387,7 @@ pub fn understand(text: &str) -> Option<Draft> {
         signed_in,
         from: None,
         until: None,
+        rings: false,
         unclear: None,
     };
     let mut half_unknown = false;
@@ -743,6 +851,10 @@ impl Draft {
 /// What is planned, in words: "open my mail, Monday to Friday at 8:30 AM".
 pub(super) fn in_words(todo: &Todo) -> String {
     let what = match todo.kind {
+        Kind::Remind if todo.origin == ALARM && todo.text.is_empty() => {
+            t!("timer.alarm").to_string()
+        }
+        Kind::Remind if todo.origin == ALARM => t!("timer.alarm_named", name = todo.text),
         Kind::Remind => t!("schedule.remind_you", what = todo.text),
         _ => todo.text.clone(),
     };
@@ -839,6 +951,9 @@ impl Assistant {
         let now = Local::now();
         let kind = if draft.remind { Kind::Remind } else { Kind::Do };
         let mut todo = Todo::new(kind, &draft.request);
+        if draft.rings {
+            todo.origin = ALARM.to_string();
+        }
         if draft.signed_in {
             todo.repeat = Some(draft.sign_in());
         } else if !draft.when_away {
@@ -857,6 +972,7 @@ impl Assistant {
             (None, None) => t!("schedule.when_youre_away").to_string(),
         };
         let says = match kind {
+            Kind::Remind if draft.rings => t!("timer.alarm_is_set", when = when),
             Kind::Remind => t!(
                 "schedule.ill_remind_you",
                 in_words = when,
@@ -935,6 +1051,12 @@ impl Assistant {
                 request = request
             )))),
         }
+    }
+
+    pub(super) fn alarms(&self) -> Vec<Todo> {
+        let mut all = self.plans();
+        all.retain(|todo| todo.origin == ALARM);
+        all
     }
 
     /// What I do at a set time or when nobody is there.
@@ -1056,6 +1178,24 @@ impl Assistant {
             }
         };
         let (to, outcome) = match todo.kind {
+            Kind::Remind if todo.origin == ALARM && was_due.is_some_and(|due| now - due > LATE) => {
+                let missed = t!(
+                    "timer.alarm_was_missed",
+                    alarm = in_words(&Todo {
+                        due: was_due,
+                        ..todo.clone()
+                    })
+                );
+                self.notify(&missed, true);
+                (State::Done, missed)
+            }
+            Kind::Remind if todo.origin == ALARM => {
+                if let Err(e) = self.parts.timers.ring(&todo.text) {
+                    self.log("WARN", &format!("an alarm can't ring: {e}"));
+                    self.notify(t!("timer.its_time"), true);
+                }
+                (State::Done, String::new())
+            }
             Kind::Remind => {
                 self.notify(&todo.text, true);
                 (State::Done, String::new())

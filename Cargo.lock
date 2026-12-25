@@ -3587,6 +3587,7 @@ dependencies = [
 name = "talkos-overlay"
 version = "0.5.3"
 dependencies = [
+ "chrono",
  "iced",
  "talkos-core",
  "talkos-service",
@@ -3596,6 +3597,7 @@ dependencies = [
 name = "talkos-service"
 version = "0.5.3"
 dependencies = [
+ "chrono",
  "libc",
  "serde",
  "serde_json",

@@ -14,7 +14,8 @@ use talkos_core::core::exec::answers::{self, Question};
 use talkos_core::core::exec::runner;
 use talkos_core::core::keys::{wipe, Secret};
 
-use crate::protocol::{FromService, ToService};
+use crate::protocol::{FromService, OnTimer, ToService};
+use talkos_core::core::timers::Timer;
 
 /// A line to the assistant: the running service, or one of our own when the
 /// service isn't there.
@@ -39,6 +40,8 @@ pub struct Now {
     pub download: Option<Going>,
     /// What the command waits for.
     pub question: Option<Question>,
+    /// What counts down, runs or rings.
+    pub timers: Vec<Timer>,
 }
 
 impl Now {
@@ -54,6 +57,7 @@ impl Now {
             }),
             download: None,
             question: answers::question(),
+            timers: Vec::new(),
         }
     }
 }
@@ -204,10 +208,12 @@ impl Client {
                 job,
                 download,
                 question,
+                timers,
             } => Ok(Now {
                 job,
                 download,
                 question,
+                timers,
             }),
             _ => Err(std::io::Error::other("the service gave an odd answer")),
         }
@@ -219,6 +225,15 @@ impl Client {
         runner::stop();
         if let Ok(mut stream) = UnixStream::connect(socket) {
             let line = serde_json::to_string(&ToService::Stop).unwrap_or_default();
+            let _ = stream.write_all(format!("{line}\n").as_bytes());
+        }
+    }
+
+    /// A button beside a timer. Over a line of its own too, so that it works
+    /// while an answer is on its way.
+    pub fn on_timer(socket: &Path, id: i64, what: OnTimer) {
+        if let Ok(mut stream) = UnixStream::connect(socket) {
+            let line = serde_json::to_string(&ToService::Timer(id, what)).unwrap_or_default();
             let _ = stream.write_all(format!("{line}\n").as_bytes());
         }
     }

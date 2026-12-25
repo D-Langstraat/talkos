@@ -80,6 +80,9 @@ struct Kept {
     /// What was offered already, and isn't a second time.
     #[serde(default)]
     offered: Vec<String>,
+    /// How big things usually are on the screen that was there last, in percent.
+    #[serde(default)]
+    usual_scale: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +100,17 @@ impl Shelf {
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default()
+    }
+
+    /// Keeps how big things usually are on this screen, and says what that was
+    /// the last time.
+    pub(super) fn usual_scale(&self, now: u32) -> Option<u32> {
+        let mut kept = self.read();
+        let before = kept.usual_scale.replace(now);
+        if before != Some(now) {
+            let _ = self.save(&kept);
+        }
+        before
     }
 
     fn save(&self, kept: &Kept) -> Result<(), String> {

@@ -1107,93 +1107,36 @@ fn all_of_it(said: &Said) -> Option<Zoom> {
         || said.has("things") && said.has_any(&["are", "look", "make", "all"])
         || said.has("all") && said.has_any(&["it", "it's", "its", "that's", "looks"]);
     let asks = [
-        "what", "why", "how", "which", "where", "who", "find", "delete", "move",
+        "what", "why", "how", "which", "where", "who", "find", "delete", "move", "is", "are",
     ];
     if !all || said.low.len() > 10 || said.low.first().is_some_and(|w| asks.contains(&w.as_str())) {
         return None;
     }
-    let small = [
-        "tiny",
-        "small",
-        "little",
-        "teeny",
-        "minuscule",
-        "miniscule",
-        "microscopic",
-        "itty",
-    ];
-    let big = [
-        "big", "huge", "giant", "enormous", "gigantic", "large", "massive",
-    ];
-    let known = [
-        "everything",
-        "things",
-        "all",
-        "it",
-        "it's",
-        "its",
-        "that's",
-        "is",
-        "are",
-        "looks",
-        "look",
-        "too",
-        "to",
-        "so",
-        "way",
-        "very",
-        "really",
-        "much",
-        "now",
-        "just",
-        "here",
-        "on",
-        "this",
-        "the",
-        "my",
-        "computer",
-        "desktop",
-        "screen",
-        "make",
-        "a",
-        "bit",
-        "lot",
-        "got",
-        "went",
-        "became",
-        "become",
-        "suddenly",
-        "please",
-        "can",
-        "you",
-        "i",
-        "can't",
-        "read",
-        "see",
-        "anything",
-        "oh",
-        "no",
-        "ugh",
-        "still",
-        "gone",
-        "bigger",
-        "larger",
-        "smaller",
-        "and",
-    ];
-    let plain = said.low.iter().all(|w| {
-        let w = w.as_str();
-        known.contains(&w) || small.contains(&w) || big.contains(&w)
-    });
+    // Any other word means something in particular.
+    const SMALL: &str = "tiny small little teeny minuscule miniscule microscopic itty right";
+    const BIG: &str = "big huge giant enormous gigantic large massive";
+    const AROUND: &str =
+        "everything things all it it's its that's is are looks look too to so way \
+                          very really much now just here on this the my computer desktop screen \
+                          make a bit lot got went became become suddenly please can you i can't \
+                          read see anything oh no ugh still gone bigger larger smaller and size \
+                          fit fits";
+    let one_of = |list: &str, word: &str| list.split_whitespace().any(|w| w == word);
+    let has = |list: &str| said.low.iter().any(|w| one_of(list, w));
+    let known = [SMALL, BIG, AROUND];
+    let plain = said
+        .low
+        .iter()
+        .all(|w| known.iter().any(|list| one_of(list, w)));
     if !plain {
         return None;
     }
     if said.has_any(&["bigger", "larger"]) {
         Some(Zoom::More)
-    } else if said.has("smaller") || said.has_any(&big) {
+    } else if said.has("smaller") || has(BIG) {
         Some(Zoom::Less)
     } else {
-        said.has_any(&small).then_some(Zoom::Suits)
+        has(SMALL).then_some(Zoom::Suits)
     }
 }
 
@@ -3199,6 +3142,8 @@ mod tests {
             ("it's all too tiny now", Some(Zoom::Suits)),
             ("its all to tiny now", Some(Zoom::Suits)),
             ("everything got so small", Some(Zoom::Suits)),
+            ("make everything the right size", Some(Zoom::Suits)),
+            ("is it all right", None),
             ("everything is way too big", Some(Zoom::Less)),
             ("make everything a bit bigger", Some(Zoom::More)),
             ("is it all too much", None),
