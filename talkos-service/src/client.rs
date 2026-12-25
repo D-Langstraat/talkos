@@ -119,6 +119,23 @@ pub struct Welcome {
     pub news: bool,
 }
 
+/// Start the service of this person, when it isn't running. Everything works
+/// without it, except for what happens by itself.
+fn wake() -> bool {
+    let one_of_its_own = ["TALKOS_SOCKET", "TALKOS_DATA_DIR"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+    if one_of_its_own || !Path::new("/usr/bin/talkosd").exists() {
+        return false;
+    }
+    std::process::Command::new("systemctl")
+        .args(["--user", "--quiet", "start", "talkosd.service"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 impl Client {
     /// Connect to the service at `socket`, and show what it says.
     pub fn connect(socket: &Path, cwd: Option<PathBuf>) -> std::io::Result<(Self, Welcome)> {
@@ -187,6 +204,15 @@ impl Client {
             }
             if !socket.exists() {
                 break;
+            }
+        }
+        if wake() {
+            // It reads what it knows before it listens.
+            for _ in 0..50 {
+                if let Ok(connected) = Self::greet(socket, cwd.clone(), in_passing) {
+                    return Ok(connected);
+                }
+                std::thread::sleep(Duration::from_millis(100));
             }
         }
         let assistant = crate::assistant()?;

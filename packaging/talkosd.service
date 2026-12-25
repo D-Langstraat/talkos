@@ -8,7 +8,8 @@ After=graphical-session.target
 # The login screen is an account of its own, with nobody there to help yet.
 ExecCondition=/bin/sh -c 'case "$HOME" in /run/*|/var/*) exit 1 ;; esac'
 ExecStart=/usr/bin/talkosd
-Restart=on-failure
+# Reminders, backups and updates count on it, whatever ended it.
+Restart=always
 RestartSec=2
 # Applications TalkOS opens are the user's; a restart must not close them.
 KillMode=process

@@ -728,7 +728,8 @@ impl Assistant {
         }
         match same {
             Some(name) => Reply::say(t!("backup.it_is_the_same", name = name)),
-            None => Reply::missed(t!("backup.not_in_it", name = name))
+            // A model can't know better.
+            None => Reply::sorry(t!("backup.not_in_it", name = name))
                 .choice(t!("backup.open_it"), "show my backup"),
         }
     }

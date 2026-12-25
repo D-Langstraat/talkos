@@ -6729,7 +6729,7 @@ fn an_update_says_hello_once() {
     assert_eq!(s.assistant.suggestions()[0], "what's new?");
     assert!(!s.assistant.greeting().contains("I got an update"));
     let reply = s.say("what's new?");
-    assert!(reply.details.unwrap().contains("when I'm away"));
+    assert!(reply.details.unwrap().contains("Back up everything"));
     let reply = s.say("what did i ask you first?");
     assert!(
         reply.text.contains("never look at my terminal"),
