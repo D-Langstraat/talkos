@@ -240,6 +240,11 @@ const SERVICE_CHANGES: &[&str] = &[
     "daemon-reload",
 ];
 
+/// The same with one part changed, where it is plain which part that is.
+fn with_one_changed(command: &str, from: &str, to: &str) -> Option<String> {
+    (command.matches(from).count() == 1).then(|| command.replacen(from, to, 1))
+}
+
 fn service(
     command: &str,
     one: &Command,
@@ -259,7 +264,7 @@ fn service(
     if user && uses_sudo(one) {
         return Some(Problem::fixed(
             t!("preflight.your_own_services_dont_need_administrator"),
-            command.replacen("sudo ", "", 1),
+            with_one_changed(command, "sudo ", "")?,
         ));
     }
     let mut plain = words[1..].iter().filter(|w| !w.starts_with('-'));
@@ -285,15 +290,16 @@ fn service(
         return Some(if user {
             Problem::fixed(
                 t!("preflight.belongs_to_the_system_not_to", name = name),
-                command.replacen("--user ", "", 1),
+                with_one_changed(command, "--user ", "")?,
             )
         } else {
-            Problem::fixed(
-                t!("preflight.is_one_of_your_own_services", name = name),
-                command
-                    .replacen("sudo ", "", 1)
-                    .replacen("systemctl ", "systemctl --user ", 1),
-            )
+            Problem::fixed(t!("preflight.is_one_of_your_own_services", name = name), {
+                let bare = match uses_sudo(one) {
+                    true => with_one_changed(command, "sudo ", "")?,
+                    false => command.to_string(),
+                };
+                with_one_changed(&bare, "systemctl ", "systemctl --user ")?
+            })
         });
     }
     let close = known
@@ -308,7 +314,7 @@ fn service(
                 name = name,
                 meant = meant
             ),
-            command.replacen(name, meant, 1),
+            with_one_changed(command, name, meant)?,
         ),
         None => Problem::stuck(t!(
             "preflight.theres_no_service_called_on_this",
@@ -748,6 +754,9 @@ mod tests {
             normal("systemctl status getty@tty1").as_deref(),
             Ok("systemctl status getty@tty1")
         );
+        // Only the command itself changes, never words that look like it.
+        let twice = "echo 'sudo systemctl' && sudo systemctl restart talkosd";
+        assert_eq!(normal(twice).as_deref(), Ok(twice));
         assert!(normal("systemctl restart nothing-like-it")
             .unwrap_err()
             .contains("no service"));

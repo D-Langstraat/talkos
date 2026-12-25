@@ -25,7 +25,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::safety::{Assessment, Risk};
+use super::safety::{self, Assessment, Risk};
 
 /// How often the user wants to be asked, within the second layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -56,15 +56,20 @@ impl Approved {
     /// `after_reading` says that a model read what somebody wrote before it
     /// came up with this. `safe` says that all of it can come back.
     pub fn covers(&self, rating: &Assessment, after_reading: bool, safe: bool) -> bool {
-        if after_reading || rating.leaves || rating.unsure || rating.is_forbidden() {
+        // Administrator rights reach everything there is.
+        if after_reading || rating.leaves || rating.unsure || rating.sudo || rating.is_forbidden() {
             return false;
         }
-        let only_deletes = || {
-            let worst = rating.reasons.first();
-            worst.is_some_and(|why| why.starts_with("it deletes files"))
-        };
+        // Each reason counts, and not only the first: `rm a && shutdown now`.
+        let grave = &rating.reasons[..rating.grave.min(rating.reasons.len())];
+        let the_rest = rating.grave == rating.reasons.len() || self.changes;
+        let only_deletes = || grave.iter().all(|why| why.starts_with("it deletes files"));
+        let turns_off = || grave.iter().any(|why| why == safety::TURNS_OFF);
         match rating.is_destructive() {
-            true => self.for_good || self.deletes && safe && only_deletes(),
+            true => {
+                let goes = self.for_good && !turns_off() || self.deletes && safe && only_deletes();
+                goes && the_rest
+            }
             false => self.changes && (safe || self.for_good),
         }
     }

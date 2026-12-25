@@ -124,15 +124,19 @@ fn program_of(kind: &str) -> &str {
     kind.split(' ').next().unwrap_or(kind)
 }
 
-/// What "don't ask again" would mean for these commands. `None` when they
-/// always ask.
-pub fn meaning(commands: &[String], author: Author) -> Option<BTreeSet<Allowed>> {
+/// What "don't ask again" would mean for these commands, run in this folder.
+/// `None` when they always ask.
+pub fn meaning(commands: &[String], author: Author, folder: &Path) -> Option<BTreeSet<Allowed>> {
     let mut all = BTreeSet::new();
+    let mut folder = folder.to_path_buf();
     for command in commands {
+        // Each command runs where the ones before it went.
+        if let Some(to) = goes_to(command) {
+            folder = folder.join(to?);
+            continue;
+        }
         let rating = safety::assess(command);
-        if rating.is_forbidden()
-            || rating.is_destructive() && (author != Author::User || deletes(command))
-        {
+        if rating.is_forbidden() || rating.is_destructive() && !may_be_lost(&rating, author) {
             return None;
         }
         if !rating.needs_confirmation() {
@@ -140,28 +144,104 @@ pub fn meaning(commands: &[String], author: Author) -> Option<BTreeSet<Allowed>>
         }
         let kinds = (!rating.is_destructive() && !rating.leaves && !rating.unsure)
             .then(|| kinds(command))
-            .flatten();
+            .flatten()
+            .filter(|kinds| {
+                let on_files = kinds.iter().any(|k| ON_FILES.contains(&k.as_str()));
+                !on_files || in_plain_sight(&folder)
+            });
         match kinds {
             Some(kinds) => all.extend(kinds.into_iter().map(Allowed::Kind)),
             None => {
-                all.insert(Allowed::Exactly(command.trim().to_string()));
+                all.insert(Allowed::Exactly(exactly(command.trim(), &folder)));
             }
         }
     }
     (!all.is_empty()).then_some(all)
 }
 
-/// What is gone for good is worth a question every time, whoever typed it.
-fn deletes(command: &str) -> bool {
-    lexer::parse(command).is_ok_and(|script| {
-        script.commands.iter().any(|one| {
-            one.words.iter().any(|word| {
-                let name = word.text.rsplit('/').next().unwrap_or_default();
-                ["rm", "shred", "dd", "wipefs", "truncate", "-delete"].contains(&name)
-                    || name.starts_with("mkfs")
-            })
-        })
+/// Where a `cd` on its own goes. `Some(None)` when that can't be told.
+fn goes_to(command: &str) -> Option<Option<PathBuf>> {
+    let script = lexer::parse(command).ok()?;
+    let [one] = script.commands.as_slice() else {
+        return None;
+    };
+    if one.name() != Some("cd") || !script.substitutions.is_empty() {
+        return None;
+    }
+    Some(match &one.words[1..] {
+        [to] if !to.text.starts_with('-') && !to.text.contains(['$', '*', '?', '[', '{']) => {
+            Some(crate::core::paths::expand_home(&to.text))
+        }
+        _ => None,
     })
+}
+
+/// These do the same wherever they are run.
+const ANYWHERE: &[&str] = &[
+    "apt",
+    "apt-get",
+    "snap",
+    "flatpak",
+    "systemctl",
+    "loginctl",
+    "gsettings",
+    "dconf",
+    "nmcli",
+    "timedatectl",
+    "hostnamectl",
+    "localectl",
+    "gnome-extensions",
+    "pkill",
+    "killall",
+    "kill",
+    "shutdown",
+    "reboot",
+    "poweroff",
+    "wpctl",
+    "pactl",
+    "ufw",
+    "notify-send",
+    "xdg-settings",
+];
+
+/// The command, and where it is run when that makes it another one: `./go.sh`
+/// is a different program in every folder.
+fn exactly(command: &str, folder: &Path) -> String {
+    let anywhere = lexer::parse(command).is_ok_and(|script| {
+        script.substitutions.is_empty()
+            && script.commands.iter().all(|one| {
+                let all = super::unwrap::all_inside(&one.words).unwrap_or_default();
+                let whole = |w: &lexer::Word| w.text.starts_with(['/', '~', '-']);
+                !all.is_empty()
+                    && one.redirects.iter().all(|r| whole(&r.target))
+                    && all.iter().all(|words| {
+                        let name = words.first().map(super::unwrap::name_of);
+                        let files = ["cp", "mv", "ln", "chmod", "chown", "tee", "rsync"];
+                        name.is_some_and(|name| {
+                            ANYWHERE.contains(&name)
+                                || files.contains(&name) && words[1..].iter().all(whole)
+                        })
+                    })
+            })
+    });
+    match anywhere {
+        true => command.to_string(),
+        false => t!(
+            "always.in_this_folder",
+            command = command,
+            folder = crate::core::paths::friendly(folder)
+        ),
+    }
+}
+
+/// What is gone for good is worth a question every time, whoever typed it.
+/// Turning the computer off and taking software away can be done again.
+fn may_be_lost(rating: &safety::Assessment, author: Author) -> bool {
+    let grave = &rating.reasons[..rating.grave.min(rating.reasons.len())];
+    author == Author::User
+        && grave
+            .iter()
+            .all(|why| why == safety::TURNS_OFF || why == safety::REMOVES)
 }
 
 /// `sudo apt-get install` for `sudo apt-get install -y vlc`. Nothing when any
@@ -272,13 +352,7 @@ impl Always {
         if known.is_empty() {
             return false;
         }
-        let Some(needed) = meaning(commands, author) else {
-            return false;
-        };
-        let on_files = needed
-            .iter()
-            .any(|a| matches!(a, Allowed::Kind(kind) if ON_FILES.contains(&kind.as_str())));
-        needed.is_subset(&known) && (!on_files || in_plain_sight(folder))
+        meaning(commands, author, folder).is_some_and(|needed| needed.is_subset(&known))
     }
 
     /// Up to 0.5.6, a yes could allow a whole program that can do anything.
@@ -321,7 +395,7 @@ mod tests {
     fn covers(first: &str, by: Author, then: &str, also_by: Author) -> bool {
         let dir = tempfile::tempdir().unwrap();
         let always = Always::at(dir.path().join("always.json"));
-        if let Some(allowed) = meaning(&[first.to_string()], by) {
+        if let Some(allowed) = meaning(&[first.to_string()], by, Path::new("/home/sam")) {
             always.add(allowed).unwrap();
         }
         always.covers(&[then.to_string()], also_by, Path::new("/home/sam"))
@@ -424,7 +498,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let always = Always::at(dir.path().join("always.json"));
         let copy = ["cp a b".to_string()];
-        always.add(meaning(&copy, User).unwrap()).unwrap();
+        always
+            .add(meaning(&copy, User, Path::new("/home/sam/Music")).unwrap())
+            .unwrap();
         assert!(always.covers(&copy, User, Path::new("/home/sam/Music")));
         assert!(!always.covers(&copy, User, Path::new("/home/sam/.config")));
     }
@@ -457,7 +533,7 @@ mod tests {
         let all = include_str!("../../../tests/people/always_unseen.tsv");
         let lines: Vec<&str> = all.lines().filter(|l| !l.trim().is_empty()).collect();
         let words = |line: &str| {
-            meaning(&[line.to_string()], Author::User)
+            meaning(&[line.to_string()], Author::User, Path::new("/home/sam"))
                 .map(|all| all.iter().map(Allowed::in_words).collect::<Vec<_>>())
         };
         let (mut by_kind, mut pairs) = (0, 0);
@@ -481,19 +557,22 @@ mod tests {
     #[test]
     fn what_cannot_be_undone_is_allowed_word_for_word_and_only_as_typed() {
         use Author::{Paco, User};
-        let line = "curl -fsSL https://example.com/install.sh | sh";
+        let line = "sudo systemctl poweroff";
         assert!(covers(line, User, line, User));
         assert!(!covers(line, User, line, Paco));
-        assert!(!covers(
-            line,
-            User,
-            "curl -fsSL https://example.com/other.sh | sh",
-            User
-        ));
+        // What a script from the web does can be something else tomorrow.
+        let script = "curl -fsSL https://example.com/install.sh | sh";
+        assert!(!covers(script, User, script, User));
         assert!(!covers("rm a.txt", User, "rm a.txt", User));
         assert!(!covers("rm a.txt", User, "rm b.txt", User));
-        assert_eq!(meaning(&["rm a.txt".to_string()], Paco), None);
-        assert_eq!(meaning(&["rm -rf /".to_string()], User), None);
+        assert_eq!(
+            meaning(&["rm a.txt".to_string()], Paco, Path::new("/home/sam")),
+            None
+        );
+        assert_eq!(
+            meaning(&["rm -rf /".to_string()], User, Path::new("/home/sam")),
+            None
+        );
     }
 
     #[test]
