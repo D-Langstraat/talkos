@@ -19,7 +19,9 @@
 // who confirms a command gets that command, with their own permissions.
 // ============================================================================
 
+use super::harmless;
 use super::lexer::{parse, Command, Redirect, Word};
+use super::unwrap::{self, Inside, SHELLS};
 use crate::t;
 
 /// How risky a command is. Ordered from harmless to never.
@@ -39,6 +41,11 @@ pub enum Risk {
     Forbidden,
 }
 
+/// Nobody loses a file by it, and it is still not theirs to do unasked.
+pub const TURNS_OFF: &str = "it turns off or restarts the computer";
+
+pub const REMOVES: &str = "it removes software";
+
 /// The verdict on one piece of bash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assessment {
@@ -51,6 +58,8 @@ pub struct Assessment {
     pub unsure: bool,
     /// Plain-language reasons, most serious first, without repeats.
     pub reasons: Vec<String>,
+    /// How many of those are about losing something for good.
+    pub grave: usize,
 }
 
 impl Assessment {
@@ -111,8 +120,10 @@ pub fn assess(command: &str) -> Assessment {
         .unwrap_or(Risk::ReadOnly);
     findings.items.sort_by_key(|item| std::cmp::Reverse(item.0));
     let mut reasons: Vec<String> = Vec::new();
-    for (_, reason) in findings.items {
+    let mut grave = 0;
+    for (risk, reason) in findings.items {
         if !reasons.contains(&reason) {
+            grave += usize::from(risk >= Risk::Destructive);
             reasons.push(reason);
         }
     }
@@ -122,6 +133,7 @@ pub fn assess(command: &str) -> Assessment {
         leaves: findings.leaves,
         unsure: findings.unsure,
         reasons,
+        grave,
     }
 }
 
@@ -153,6 +165,19 @@ fn assess_into(command: &str, depth: usize, out: &mut Findings) {
         assess_into(inner, depth + 1, out);
     }
 
+    // Bash itself, and what it starts, go by names like PATH.
+    let around = |name: &String| name.chars().any(|c| c.is_ascii_uppercase());
+    if let Some(name) = script.sets.iter().find(|name| around(name)) {
+        out.unsure(t!("safety.it_changes_the_environment", name = name));
+    }
+    for word in &script.reads {
+        if word.text.contains("/dev/tcp/") || word.text.contains("/dev/udp/") {
+            out.leaves("it talks to the internet");
+        } else if word.expands && depends(&word.text) {
+            out.unsure(t!("safety.what_it_reads_depends"));
+        }
+    }
+
     for (i, cmd) in script.commands.iter().enumerate() {
         if cmd.background {
             out.add(Risk::Modify, "it keeps running in the background");
@@ -181,6 +206,14 @@ fn assess_into(command: &str, depth: usize, out: &mut Findings) {
         }
         assess_words(&cmd.words, depth, out);
     }
+}
+
+/// On a variable that could be anything. The home folder is known.
+fn depends(text: &str) -> bool {
+    ["$HOME", "${HOME}"]
+        .iter()
+        .fold(text.to_string(), |text, home| text.replace(home, ""))
+        .contains(['$', '`'])
 }
 
 /// `~/notes.txt`: Bash fills in the home folder, and nothing else.
@@ -214,18 +247,36 @@ fn assess_redirect(redirect: &Redirect, out: &mut Findings) {
 
 /// Shells and interpreters: feeding text into one of these runs that text.
 fn is_code_runner(cmd: &Command) -> bool {
-    let mut words = cmd.words.iter().map(|w| base_name(&w.text));
-    let mut first = words.next().unwrap_or("");
-    while matches!(first, "sudo" | "env" | "nohup" | "command") {
-        first = match words.find(|w| !w.starts_with('-') && !w.contains('=')) {
-            Some(w) => w,
-            None => return false,
-        };
-    }
-    SHELLS.contains(&first) || matches!(first, "python" | "python3" | "perl" | "ruby" | "node")
+    let runs = |words: &Vec<Word>| {
+        let first = words.first().map(unwrap::name_of).unwrap_or_default();
+        SHELLS.contains(&first) || matches!(first, "python" | "python3" | "perl" | "ruby" | "node")
+    };
+    unwrap::all_inside(&cmd.words).is_none_or(|all| all.iter().any(runs))
 }
 
-const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish"];
+/// What `sudo`, `env` and the like start.
+fn assess_inside(off: unwrap::Off, depth: usize, out: &mut Findings) {
+    match off.by.as_str() {
+        "sudo" | "doas" | "pkexec" => {
+            out.sudo = true;
+            out.add(Risk::Modify, "it asks for administrator rights");
+        }
+        "nohup" | "setsid" | "systemd-run" => {
+            out.add(Risk::Modify, "it keeps running in the background")
+        }
+        _ => {}
+    }
+    if off.sets {
+        out.unsure("it changes the environment");
+    }
+    if off.strange {
+        out.unsure(t!("safety.an_unknown_option", name = off.by));
+    }
+    match off.inside {
+        Inside::Words(words) => assess_words(&words, depth, out),
+        Inside::Text(line) => assess_into(&line, depth + 1, out),
+    }
+}
 
 /// Classify one simple command, looking through wrappers like `sudo`.
 fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
@@ -249,44 +300,23 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
     let args = &words[1..];
     let texts: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
     let has = |flag: &str| texts.contains(&flag);
+    // Asking any program for its version or help is harmless.
+    if texts.len() == 1 && matches!(texts[0], "--version" | "--help") {
+        return;
+    }
+    // `command -v rm` only asks where it is. `command rm -v x` deletes.
+    if name == "command" && matches!(texts.first(), Some(&("-v" | "-V"))) {
+        return;
+    }
+    // --- Wrappers: judge what is inside -------------------------------------
+    if let Some(off) = unwrap::off(words) {
+        return assess_inside(off, depth, out);
+    }
 
     match name {
-        // --- Wrappers: judge what is inside ---------------------------------
-        "sudo" | "doas" | "pkexec" => {
-            out.sudo = true;
-            out.add(Risk::Modify, "it asks for administrator rights");
-            assess_words(
-                skip_options(args, &["-u", "-g", "-h", "-p", "-C", "-T"]),
-                depth,
-                out,
-            );
-        }
         "su" => {
             out.sudo = true;
             out.unsure("it switches to another user");
-        }
-        "command" if texts.iter().any(|t| matches!(*t, "-v" | "-V")) => {}
-        "command" | "builtin" | "time" | "nice" | "ionice" | "stdbuf" | "setsid" | "nohup" => {
-            if name == "nohup" || name == "setsid" {
-                out.add(Risk::Modify, "it keeps running in the background");
-            }
-            assess_words(skip_options(args, &["-n", "-c", "-p"]), depth, out);
-        }
-        "timeout" => {
-            let rest = skip_options(args, &["-s", "-k"]);
-            assess_words(rest.get(1..).unwrap_or(&[]), depth, out);
-        }
-        "env" => {
-            let rest = skip_options(args, &["-u", "-C", "-S"]);
-            let set = rest.iter().take_while(|w| w.text.contains('=')).count();
-            if set > 0 || rest.len() != args.len() {
-                out.unsure("it changes the environment");
-            }
-            assess_words(&rest[set..], depth, out);
-        }
-        "xargs" => {
-            let rest = skip_options(args, &["-I", "-n", "-P", "-L", "-d", "-a", "-s", "-E"]);
-            assess_words(rest, depth, out);
         }
         "eval" => {
             if args.iter().any(|w| w.expands) {
@@ -294,15 +324,14 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
             }
             assess_into(&texts.join(" "), depth + 1, out)
         }
-        shell if SHELLS.contains(&shell) => match texts.iter().position(|t| is_dash_c(t)) {
-            Some(i) if i + 1 < args.len() => {
-                if args[i + 1].expands {
+        shell if SHELLS.contains(&shell) => match unwrap::line_for_a_shell(args) {
+            Some(line) => {
+                if line.expands {
                     out.unsure("the command it runs depends on a variable");
                 }
-                assess_into(texts[i + 1], depth + 1, out);
+                assess_into(&line.text, depth + 1, out);
             }
-            _ if has("--version") => {}
-            _ => out.unsure("it starts another shell or script"),
+            None => out.unsure("it starts another shell or script"),
         },
 
         // --- Deleting and overwriting ----------------------------------------
@@ -365,18 +394,6 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
                 );
             }
         }
-        "gsettings"
-            if matches!(
-                texts.first(),
-                Some(
-                    &("get"
-                        | "list-schemas"
-                        | "list-keys"
-                        | "list-recursively"
-                        | "range"
-                        | "describe")
-                )
-            ) => {}
         "gsettings" if matches!(texts.first(), Some(&("set" | "reset"))) => {
             out.add(Risk::Modify, "it changes a desktop setting")
         }
@@ -395,15 +412,13 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
         }
 
         // --- The machine itself -----------------------------------------------
-        "shutdown" | "reboot" | "poweroff" | "halt" => {
-            out.add(Risk::Destructive, "it turns off or restarts the computer")
-        }
-        "systemctl" | "loginctl" => assess_systemctl(&texts, out),
+        "shutdown" | "reboot" | "poweroff" | "halt" => out.add(Risk::Destructive, TURNS_OFF),
+        "systemctl" => assess_systemctl(args, &texts, out),
         "kill" | "pkill" | "killall" => out.add(Risk::Modify, "it stops running programs"),
 
         // --- Commands that are read-only only in some forms --------------------
         "find" => assess_find(args, depth, out),
-        "git" => assess_git(&texts, out),
+        "git" => assess_git(args, &texts, out),
         "cargo" => assess_cargo(&texts, out),
         "sed" => {
             let in_place = texts
@@ -411,15 +426,12 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
                 .any(|t| t.starts_with("--in-place") || short_flag(t, 'i'));
             if in_place {
                 out.add(Risk::Modify, "it edits files in place");
-            } else if !texts.iter().all(|t| is_plain_sed(t)) {
+            } else if harmless::only_looks(name, args) != Some(true) {
                 out.unsure("it uses a sed script I can't fully check");
             }
         }
         "awk" | "gawk" | "mawk" => {
-            let risky = texts.iter().any(|t| {
-                t.contains("system(") || t.contains('>') || t.contains('|') || t.contains("getline")
-            });
-            if risky || has("-i") || has("-f") {
+            if harmless::only_looks(name, args) != Some(true) {
                 out.unsure("it uses an awk script that can write or run things");
             }
         }
@@ -428,8 +440,10 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
                 let t = t.trim_start_matches('-');
                 t.starts_with('t') && t.chars().all(|c| "tvzjJf".contains(c))
             });
-            if !list {
+            if !list && !has("--list") {
                 out.add(Risk::Modify, "it packs or unpacks files");
+            } else if harmless::only_looks(name, args) != Some(true) {
+                out.unsure(t!("safety.an_unknown_option", name = name));
             }
         }
         "date"
@@ -439,81 +453,6 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
         {
             out.add(Risk::Modify, "it changes the system clock")
         }
-        "hostnamectl" | "timedatectl" | "localectl" | "resolvectl"
-            if texts.iter().all(|t| {
-                t.starts_with('-')
-                    || matches!(*t, "status" | "show" | "statistics" | "query")
-                    || t.starts_with("list-")
-            }) => {}
-        "xrandr"
-            if texts
-                .iter()
-                .all(|t| matches!(*t, "--current" | "--query" | "-q")) => {}
-        "nmcli"
-            if !texts.iter().any(|t| {
-                matches!(
-                    *t,
-                    "up" | "down"
-                        | "add"
-                        | "modify"
-                        | "edit"
-                        | "delete"
-                        | "connect"
-                        | "disconnect"
-                        | "on"
-                        | "off"
-                        | "set"
-                        | "reapply"
-                        | "import"
-                        | "clone"
-                        | "load"
-                        | "reload"
-                        | "rescan"
-                        | "hotspot"
-                        | "hostname"
-                        | "agent"
-                )
-            }) => {}
-        "apt-mark" if texts.first().is_some_and(|t| t.starts_with("show")) => {}
-        "ufw" if texts.first() == Some(&"status") => {}
-        "gnome-extensions" | "ollama"
-            if matches!(texts.first(), Some(&("list" | "info" | "show" | "ps"))) => {}
-        "xdg-settings" if matches!(texts.first(), Some(&("get" | "check" | "--list"))) => {}
-        "xdg-mime" if texts.first() == Some(&"query") => {}
-        "update-alternatives"
-            if matches!(
-                texts.first(),
-                Some(&("--display" | "--list" | "--query" | "--get-selections"))
-            ) => {}
-        "xrandr" | "mount" | "swapon"
-            if texts
-                .iter()
-                .all(|t| matches!(*t, "--show" | "--query" | "-q" | "-l")) => {}
-        "sysctl"
-            if !texts.iter().any(|t| {
-                t.contains('=')
-                    || short_flag(t, 'w')
-                    || short_flag(t, 'p')
-                    || matches!(*t, "--write" | "--load" | "--system")
-            }) => {}
-        "dmesg"
-            if !texts.iter().any(|t| {
-                short_flag(t, 'c')
-                    || short_flag(t, 'C')
-                    || short_flag(t, 'D')
-                    || short_flag(t, 'E')
-                    || short_flag(t, 'n')
-                    || t.starts_with("--clear")
-                    || t.starts_with("--read-clear")
-                    || t.starts_with("--console")
-            }) => {}
-        "upower"
-            if texts.iter().all(|t| {
-                t.starts_with("-e")
-                    || t.starts_with("-d")
-                    || t.starts_with("-i")
-                    || t.starts_with('/')
-            }) => {}
         "hostname" if !texts.iter().all(|t| t.starts_with('-')) => {
             out.add(Risk::Modify, "it renames this computer")
         }
@@ -527,10 +466,10 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
             out.add(Risk::Modify, "it writes its result to a file")
         }
         "tree" if has("-o") => out.add(Risk::Modify, "it writes its result to a file"),
-        "uniq" if texts.iter().filter(|t| !t.starts_with('-')).count() > 1 => {
-            out.add(Risk::Modify, "it writes its result to a file")
-        }
-        "rg" if texts.iter().any(|t| t.starts_with("--pre")) => {
+        "rg" if texts
+            .iter()
+            .any(|t| *t == "--pre" || t.starts_with("--pre=")) =>
+        {
             out.unsure("it runs another program on each file")
         }
         "journalctl"
@@ -559,12 +498,11 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
             out.leaves("it looks up a name that depends on a variable")
         }
         "crontab" if has("-r") => out.add(Risk::Destructive, "it deletes your scheduled jobs"),
-        "crontab" if has("-l") => {}
         "apt" | "apt-get" | "apt-cache" | "dpkg" | "snap" | "flatpak" => {
-            assess_packages(name, &texts, out)
+            assess_packages(name, args, &texts, out)
         }
+        "docker" | "podman" if harmless::only_looks(name, args) == Some(true) => {}
         "docker" | "podman" => match texts.first() {
-            Some(&("ps" | "images" | "logs" | "inspect" | "version" | "info")) => {}
             Some(&("rm" | "rmi" | "prune" | "system" | "volume")) => {
                 out.add(Risk::Destructive, "it can delete containers or their data")
             }
@@ -576,110 +514,15 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
             out.leaves("it talks to another computer")
         }
 
-        n if READ_ONLY.contains(&n) => {}
-        // Asking any program for its version or help is harmless.
-        _ if texts.len() == 1 && matches!(texts[0], "--version" | "--help") => {}
-        other => out.unsure(t!("safety.i_dont_know_what_does", other = other)),
+        // Everything that is left either only looks, as far as that is known
+        // for this program, or it asks.
+        other => match harmless::only_looks(other, args) {
+            Some(true) => {}
+            Some(false) => out.unsure(t!("safety.an_unknown_option", name = other)),
+            None => out.unsure(t!("safety.i_dont_know_what_does", other = other)),
+        },
     }
 }
-
-/// Commands that only read, in every form not handled above.
-const READ_ONLY: &[&str] = &[
-    ":",
-    "[",
-    "arch",
-    "basename",
-    "cal",
-    "cat",
-    "cd",
-    "cksum",
-    "cmp",
-    "column",
-    "comm",
-    "cut",
-    "date",
-    "df",
-    "diff",
-    "dirname",
-    "du",
-    "echo",
-    "egrep",
-    "expr",
-    "dpkg-query",
-    "false",
-    "fgrep",
-    "file",
-    "fold",
-    "free",
-    "getent",
-    "grep",
-    "groups",
-    "head",
-    "hostname",
-    "id",
-    "ip",
-    "findmnt",
-    "fc-list",
-    "getconf",
-    "last",
-    "lastlog",
-    "lsb_release",
-    "lshw",
-    "netstat",
-    "sensors",
-    "systemd-analyze",
-    "join",
-    "journalctl",
-    "locale",
-    "ls",
-    "lsblk",
-    "lscpu",
-    "lsmod",
-    "lsof",
-    "lspci",
-    "lsusb",
-    "md5sum",
-    "mountpoint",
-    "nl",
-    "nproc",
-    "paste",
-    "pgrep",
-    "ping",
-    "printenv",
-    "printf",
-    "ps",
-    "pwd",
-    "readlink",
-    "realpath",
-    "rev",
-    "rg",
-    "seq",
-    "sha1sum",
-    "sha256sum",
-    "sleep",
-    "sort",
-    "ss",
-    "stat",
-    "strings",
-    "tac",
-    "tail",
-    "test",
-    "tr",
-    "tree",
-    "true",
-    "type",
-    "uname",
-    "uniq",
-    "uptime",
-    "users",
-    "vmstat",
-    "w",
-    "wc",
-    "whereis",
-    "which",
-    "who",
-    "whoami",
-];
 
 // ============================================================================
 // Per-command rules
@@ -727,11 +570,15 @@ fn assess_find(args: &[Word], depth: usize, out: &mut Findings) {
         match w.text.as_str() {
             "-delete" => out.add(Risk::Destructive, "it deletes every file it finds"),
             "-exec" | "-execdir" | "-ok" | "-okdir" => {
-                let inner: Vec<Word> = args[i + 1..]
-                    .iter()
-                    .take_while(|w| w.text != ";" && w.text != "+")
-                    .cloned()
-                    .collect();
+                // A "+" ends it only right after the names.
+                let rest = &args[i + 1..];
+                let ends = |at: usize| match rest[at].text.as_str() {
+                    ";" => true,
+                    "+" => at > 0 && rest[at - 1].text == "{}",
+                    _ => false,
+                };
+                let end = (0..rest.len()).find(|at| ends(*at)).unwrap_or(rest.len());
+                let inner = rest[..end].to_vec();
                 assess_words(&inner, depth, out);
             }
             t if t.starts_with("-fprint") || t == "-fls" => {
@@ -740,9 +587,21 @@ fn assess_find(args: &[Word], depth: usize, out: &mut Findings) {
             _ => {}
         }
     }
+    let known = ["-delete", "-fls"];
+    let others: Vec<Word> = args
+        .iter()
+        .filter(|w| !known.contains(&w.text.as_str()) && !w.text.starts_with("-fprint"))
+        .cloned()
+        .collect();
+    if harmless::only_looks("find", &others) != Some(true) {
+        out.unsure(t!("safety.an_unknown_option", name = "find"));
+    }
 }
 
-fn assess_git(texts: &[&str], out: &mut Findings) {
+fn assess_git(args: &[Word], texts: &[&str], out: &mut Findings) {
+    if harmless::only_looks("git", args) == Some(true) {
+        return;
+    }
     // `git -c key=value` and friends can make git run other programs.
     let Some((&sub, rest)) = texts.split_first() else {
         return;
@@ -754,16 +613,12 @@ fn assess_git(texts: &[&str], out: &mut Findings) {
         return;
     }
     let has = |flag: &str| rest.contains(&flag);
-    let only_flags = rest.iter().all(|t| t.starts_with('-'));
     match sub {
         "status" | "log" | "diff" | "show" | "blame" | "shortlog" | "describe" | "rev-parse"
-        | "ls-files" | "ls-tree" | "cat-file" | "reflog"
-            if !rest.iter().any(|t| {
-                t.starts_with("--output") || *t == "--ext-diff" || matches!(*t, "expire" | "delete")
-            }) => {}
-        "branch" | "remote" | "tag"
-            if only_flags && !has("-D") && !has("-d") && !has("--delete") => {}
-        "stash" if rest == ["list"] => {}
+        | "ls-files" | "ls-tree" | "cat-file" => {
+            out.unsure(t!("safety.an_unknown_option", name = "git"))
+        }
+        "reflog" => out.add(Risk::Destructive, "it can throw away uncommitted work"),
         "reset" if has("--hard") => out.add(Risk::Destructive, "it throws away uncommitted work"),
         "clean" => out.add(Risk::Destructive, "it deletes files git isn't tracking"),
         "checkout" | "restore" if has("--") || has(".") || sub == "restore" => {
@@ -800,11 +655,10 @@ fn assess_cargo(texts: &[&str], out: &mut Findings) {
     }
     let has = |flag: &str| texts.contains(&flag);
     match texts.first() {
-        Some(&("--version" | "-V" | "--list" | "tree" | "metadata" | "version")) => {}
+        Some(&("--version" | "-V" | "--list" | "version")) if texts.len() == 1 => {}
+        Some(&"tree") if texts.len() == 1 => {}
         Some(&("build" | "b" | "check" | "c" | "test" | "t" | "clippy" | "bench" | "doc"))
-            if !texts
-                .iter()
-                .any(|t| t.starts_with("--config") || *t == "--fix") =>
+            if only_builds(&texts[1..]) =>
         {
             out.add(Risk::Build, "it builds the project")
         }
@@ -814,32 +668,92 @@ fn assess_cargo(texts: &[&str], out: &mut Findings) {
     }
 }
 
-fn assess_systemctl(texts: &[&str], out: &mut Findings) {
+/// Options that choose what is built. Another place to build in, or other
+/// settings for it, isn't the project any more.
+fn only_builds(texts: &[&str]) -> bool {
+    const ALONE: &[&str] = &[
+        "--release",
+        "-r",
+        "--workspace",
+        "--all",
+        "--all-targets",
+        "--all-features",
+        "--no-default-features",
+        "--lib",
+        "--bins",
+        "--tests",
+        "--examples",
+        "--benches",
+        "--locked",
+        "--offline",
+        "--frozen",
+        "--verbose",
+        "-v",
+        "-vv",
+        "-q",
+        "--quiet",
+        "--keep-going",
+        "--no-run",
+        "--no-fail-fast",
+        "--no-deps",
+        "--doc",
+    ];
+    const VALUED: &[&str] = &[
+        "-p",
+        "--package",
+        "--bin",
+        "--test",
+        "--example",
+        "--bench",
+        "--features",
+        "-F",
+        "-j",
+        "--jobs",
+        "--exclude",
+        "--message-format",
+        "--profile",
+        "--color",
+    ];
+    let mut texts = texts.iter();
+    while let Some(text) = texts.next() {
+        if *text == "--" {
+            return true;
+        }
+        let name = text.split_once('=').map_or(*text, |(name, _)| name);
+        if VALUED.contains(&name) {
+            if name == *text {
+                texts.next();
+            }
+        } else if text.starts_with('-') && !ALONE.contains(text) {
+            return false;
+        }
+    }
+    true
+}
+
+fn assess_systemctl(args: &[Word], texts: &[&str], out: &mut Findings) {
+    if harmless::only_looks("systemctl", args) == Some(true) {
+        return;
+    }
     let verb = texts.iter().find(|t| !t.starts_with('-')).copied();
     match verb {
-        None | Some("status" | "show" | "cat" | "is-active" | "is-enabled" | "is-failed") => {}
-        Some(v) if v.starts_with("list-") => {}
         Some(
             "poweroff" | "reboot" | "halt" | "kexec" | "suspend" | "hibernate" | "hybrid-sleep"
             | "soft-reboot" | "rescue" | "emergency",
-        ) => out.add(Risk::Destructive, "it turns off or restarts the computer"),
-        Some(_) => out.add(Risk::Modify, "it changes system services"),
+        ) => out.add(Risk::Destructive, TURNS_OFF),
+        // Another computer is asked with `-H`.
+        _ if texts
+            .iter()
+            .any(|t| short_flag(t, 'H') || t.starts_with("--h")) =>
+        {
+            out.leaves("it talks to another computer")
+        }
+        _ => out.add(Risk::Modify, "it changes system services"),
     }
 }
 
-fn assess_packages(tool: &str, texts: &[&str], out: &mut Findings) {
-    let read_only = match texts.first() {
-        None => true,
-        Some(first) => match tool {
-            "apt-cache" => true,
-            "dpkg" => matches!(*first, "-l" | "-L" | "-s" | "-S" | "--list" | "--status"),
-            _ => matches!(
-                *first,
-                "list" | "search" | "show" | "policy" | "info" | "find"
-            ),
-        },
-    };
-    if read_only {
+fn assess_packages(tool: &str, args: &[Word], texts: &[&str], out: &mut Findings) {
+    if texts.is_empty() || harmless::only_looks(tool, args) == Some(true) {
         return;
     }
     let removes = texts.iter().any(|t| {
@@ -849,7 +763,7 @@ fn assess_packages(tool: &str, texts: &[&str], out: &mut Findings) {
         )
     });
     if removes {
-        out.add(Risk::Destructive, "it removes software");
+        out.add(Risk::Destructive, REMOVES);
     } else {
         out.add(Risk::Modify, "it changes what's installed");
     }
@@ -875,57 +789,6 @@ fn in_system_bin(path: &str) -> bool {
 /// True for `-x`, and for `-x` inside a group such as `-rf`.
 fn short_flag(text: &str, flag: char) -> bool {
     text.starts_with('-') && !text.starts_with("--") && text[1..].contains(flag)
-}
-
-fn is_dash_c(text: &str) -> bool {
-    short_flag(text, 'c')
-}
-
-/// Drop leading options, and the values of those listed in `with_value`.
-pub(super) fn skip_options<'a>(words: &'a [Word], with_value: &[&str]) -> &'a [Word] {
-    let mut i = 0;
-    while i < words.len() && words[i].text.starts_with('-') {
-        if words[i].text == "--" {
-            return &words[i + 1..];
-        }
-        i += if with_value.contains(&words[i].text.as_str()) {
-            2
-        } else {
-            1
-        };
-    }
-    &words[i.min(words.len())..]
-}
-
-/// Sed arguments we can vouch for: flags, file names, print ranges and plain
-/// substitutions without the `w` (write) and `e` (execute) modifiers.
-fn is_plain_sed(text: &str) -> bool {
-    if matches!(text, "-n" | "-e" | "-E" | "-r" | "-u" | "-z" | "-s") {
-        return true;
-    }
-    if text.starts_with('-') || text.contains('\n') || text.contains(';') {
-        return false;
-    }
-    let range = text.trim_end_matches(['p', 'd', 'q']);
-    if !range.is_empty()
-        && range
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == ',' || c == '$')
-    {
-        return true;
-    }
-    if let Some(rest) = text.strip_prefix('s') {
-        let Some(sep) = rest.chars().next().filter(|c| !c.is_alphanumeric()) else {
-            return true; // a file name that starts with s
-        };
-        let flags = rest.rsplit(sep).next().unwrap_or("");
-        return flags
-            .chars()
-            .all(|c| c == 'g' || c == 'p' || c == 'I' || c.is_ascii_digit());
-    }
-    // Otherwise only accept something that looks like a path.
-    text.chars()
-        .all(|c| c.is_alphanumeric() || "./_-~*".contains(c))
 }
 
 fn is_disk_device(path: &str) -> bool {

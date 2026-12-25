@@ -111,6 +111,7 @@ impl Plan {
             leaves: false,
             unsure: false,
             reasons: Vec::new(),
+            grave: 0,
         };
         for command in &self.commands {
             let one = safety::assess(command);
@@ -118,9 +119,17 @@ impl Plan {
             total.sudo |= one.sudo;
             total.leaves |= one.leaves;
             total.unsure |= one.unsure;
-            for reason in one.reasons {
-                if !total.reasons.contains(&reason) {
-                    total.reasons.push(reason);
+            // The worst of all of them stay in front.
+            for (at, reason) in one.reasons.into_iter().enumerate() {
+                if total.reasons.contains(&reason) {
+                    continue;
+                }
+                match at < one.grave {
+                    true => {
+                        total.reasons.insert(total.grave, reason);
+                        total.grave += 1;
+                    }
+                    false => total.reasons.push(reason),
                 }
             }
         }

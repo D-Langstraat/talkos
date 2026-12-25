@@ -61,6 +61,11 @@ pub struct Script {
     /// The text inside every `$(...)`, `` `...` ``, `<(...)` and `>(...)`.
     pub substitutions: Vec<String>,
     pub defines_function: bool,
+    /// The names that get a value on their own (`x=1;`) or in a loop, for
+    /// everything that comes after.
+    pub sets: Vec<String>,
+    /// What stands after a `<`.
+    pub reads: Vec<Word>,
 }
 
 /// Words that introduce a command rather than being one.
@@ -76,6 +81,7 @@ pub fn parse(input: &str) -> Result<Script, &'static str> {
         script: Script::default(),
         current: Command::default(),
         loop_header: false,
+        loop_named: false,
     }
     .run()
 }
@@ -87,6 +93,8 @@ struct Lexer {
     current: Command,
     /// Inside `for x in a b c`, where the words are data and not a command.
     loop_header: bool,
+    /// The first word after `for` was read: the name.
+    loop_named: bool,
 }
 
 impl Lexer {
@@ -102,6 +110,9 @@ impl Lexer {
         let done = std::mem::take(&mut self.current);
         self.loop_header = false;
         self.current.piped_into = next_is_piped;
+        if done.words.is_empty() {
+            self.script.sets.extend(done.assignments.iter().cloned());
+        }
         if !done.is_empty() {
             self.script.commands.push(done);
         }
@@ -215,7 +226,11 @@ impl Lexer {
                 self.pos += 2;
                 Ok(())
             }
-            _ => self.redirect_target().map(|_| ()),
+            _ => {
+                let word = self.redirect_target()?;
+                self.script.reads.push(word);
+                Ok(())
+            }
         }
     }
 
@@ -234,6 +249,10 @@ impl Lexer {
     fn word(&mut self) -> Result<(), &'static str> {
         let (word, quoted) = self.read_word()?;
         if self.loop_header {
+            if !self.loop_named {
+                self.script.sets.push(word.text);
+                self.loop_named = true;
+            }
             return Ok(());
         }
         // `2>` — the digit belongs to the redirect that follows.
@@ -248,6 +267,7 @@ impl Lexer {
             match word.text.as_str() {
                 "for" | "select" => {
                     self.loop_header = true;
+                    self.loop_named = false;
                     return Ok(());
                 }
                 "case" => return Err("it uses a case statement"),
@@ -402,6 +422,9 @@ impl Lexer {
                 if inner.contains('(') || inner.contains('`') {
                     return Err("it runs a command inside a variable");
                 }
+                if works_something_out(&inner) {
+                    return Err("it works something out inside a variable");
+                }
                 self.pos += 1;
                 text.push('$');
                 text.push_str(&inner);
@@ -499,6 +522,37 @@ impl Lexer {
 }
 
 /// `NAME=value` or `NAME+=value` gives `NAME`.
+/// Bash goes on from what is in a name here, and that may be a command:
+/// `${x@P}`, `${!x}`, `${x:y}` and `${x[y]}`. Cutting a text, a value for when
+/// there is none, and numbers are fine.
+fn works_something_out(inner: &str) -> bool {
+    let inner = inner.trim_start_matches('{').trim_end_matches('}');
+    let inner = inner.strip_prefix('#').unwrap_or(inner);
+    let end = inner
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(inner.len());
+    let (name, rest) = inner.split_at(end);
+    if name.is_empty() {
+        // `${@}`, `${*}`, `${?}`
+        return !["@", "*", "?", "$", ""].contains(&rest);
+    }
+    match rest.chars().next() {
+        None | Some('%' | '#' | '/' | '^' | ',' | '-' | '+' | '=' | '?') => false,
+        Some(':') => {
+            let after = &rest[1..];
+            let or = after.starts_with(['-', '+', '=', '?']);
+            !or && !after
+                .chars()
+                .all(|c| c.is_ascii_digit() || " :-".contains(c))
+        }
+        Some('[') => {
+            let index = rest[1..].split(']').next().unwrap_or_default();
+            !(index == "@" || index == "*" || index.chars().all(|c| c.is_ascii_digit()))
+        }
+        _ => true,
+    }
+}
+
 fn assignment_name(text: &str) -> Option<&str> {
     let (name, _) = text.split_once('=')?;
     let name = name.strip_suffix('+').unwrap_or(name);
