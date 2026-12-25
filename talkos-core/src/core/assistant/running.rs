@@ -3,6 +3,10 @@
 //! One program is many processes, so they are added up. And a computer that
 //! speaks has to know itself: what thinks for Paco is Paco.
 
+use std::time::Duration;
+
+use chrono::{Local, TimeDelta};
+
 use super::engine::{Assistant, Session};
 use super::reply::Reply;
 use crate::core::desktop::apps::App;
@@ -74,7 +78,7 @@ fn read(out: &str, apps: &[App]) -> (Vec<Using>, u64) {
 }
 
 /// The app that a process belongs to, and whether that is me.
-fn whose(group: &str, program: &str, apps: &[App]) -> (String, bool) {
+pub(super) fn whose(group: &str, program: &str, apps: &[App]) -> (String, bool) {
     let unit = group.rsplit('/').next().unwrap_or(group);
     let mine = [
         "talkosd",
@@ -127,14 +131,14 @@ fn whose(group: &str, program: &str, apps: &[App]) -> (String, bool) {
     (name.to_string(), false)
 }
 
-fn size(kb: u64) -> String {
+pub(super) fn size(kb: u64) -> String {
     match kb as f64 / 1_048_576.0 {
         gb if gb >= 0.95 => t!("running.gb", gb = format!("{:.1}", gb)),
         gb => t!("running.mb", gb = format!("{:.0}", gb * 1024.0)),
     }
 }
 
-fn first_up(text: &str) -> String {
+pub(super) fn first_up(text: &str) -> String {
     let mut letters = text.chars();
     letters
         .next()
@@ -143,57 +147,119 @@ fn first_up(text: &str) -> String {
 }
 
 impl Assistant {
-    pub(super) fn what_takes_the_most(&mut self, session: &mut Session, memory: bool) -> Reply {
-        let out = self.run_quietly(ALL).stdout;
-        let (mut all, total) = read(&out, &(self.parts.apps)());
-        all.sort_by(|a, b| match memory {
-            true => b.kb.cmp(&a.kb),
-            false => b.work.total_cmp(&a.work),
-        });
+    /// "What is slowing the computer down?": who works hard at this moment, not
+    /// on average since it was opened.
+    pub(super) fn what_works_the_hardest(&mut self, session: &mut Session) -> Reply {
+        let before = self.parts.system.look_at_work();
+        std::thread::sleep(A_MOMENT);
+        let now = self.parts.system.look_at_work();
+        let apps = (self.parts.apps)();
+        let mut all: Vec<Using> = Vec::new();
+        for share in now.since(&before) {
+            let (name, me) = whose(&share.unit, &share.program, &apps);
+            let work = share.cores / now.cores() * 100.0;
+            match all.iter_mut().find(|one| one.name == name) {
+                Some(one) => {
+                    one.kb += share.kb;
+                    one.work += work;
+                }
+                None => all.push(Using {
+                    name,
+                    me,
+                    kb: share.kb,
+                    work,
+                }),
+            }
+        }
+        all.sort_by(|a, b| b.work.total_cmp(&a.work));
         let [first, rest @ ..] = all.as_slice() else {
             return Reply::sorry(t!("running.i_couldnt_see_whats_running"));
         };
-        let next = rest.first();
-        let text = match (memory, first.me) {
-            (true, true) => t!(
+        session.behind = Some(listed(&all));
+        let part = |one: &Using| format!("{:.0}", one.work);
+        let hard = first.work >= HARD;
+        let mut text = match (hard, first.me) {
+            (false, _) => t!("running.nothing_works_hard").to_string(),
+            (true, true) => t!("running.thats_me_thinking_is_the_hardest").to_string(),
+            (true, false) => t!(
+                "running.works_the_hardest_right_now",
+                name = first_up(&first.name),
+                part = part(first)
+            ),
+        };
+        let next = rest.first().filter(|next| hard && next.work >= HARD);
+        if let Some(next) = next {
+            let name = match next.me {
+                true => t!("running.i_come_next").to_string(),
+                false => t!("running.comes_next", name = first_up(&next.name)),
+            };
+            text.push_str(&t!("running.with_part", name = name, part = part(next)));
+        }
+        let reply = Reply::say(text).choice(t!("running.show_me"), SHOW);
+        // It may be over by the time someone asks.
+        let today = Local::now() - TimeDelta::hours(6);
+        match !hard
+            && !self
+                .parts
+                .system
+                .busy_between(today, Local::now())
+                .is_empty()
+        {
+            true => reply.choice(t!("running.and_earlier"), EARLIER),
+            false => reply,
+        }
+    }
+
+    pub(super) fn what_takes_the_most(&mut self, session: &mut Session) -> Reply {
+        let out = self.run_quietly(ALL).stdout;
+        let (mut all, total) = read(&out, &(self.parts.apps)());
+        all.sort_by_key(|one| std::cmp::Reverse(one.kb));
+        let [first, rest @ ..] = all.as_slice() else {
+            return Reply::sorry(t!("running.i_couldnt_see_whats_running"));
+        };
+        let text = match first.me {
+            true => t!(
                 "running.thats_me_with_of_the_there",
                 kb = size(first.kb),
                 total = size(total)
             ),
-            (true, false) => t!(
+            false => t!(
                 "running.uses_the_most_memory_of_the",
                 name = first_up(&first.name),
                 kb = size(first.kb),
                 total = size(total)
             ),
-            (false, true) => t!("running.thats_me_thinking_is_the_hardest").to_string(),
-            (false, false) => t!(
-                "running.works_the_hardest_right_now",
-                name = first_up(&first.name)
-            ),
         };
-        let then = next.map_or(String::new(), |next| {
+        let then = rest.first().map_or(String::new(), |next| {
             let name = match next.me {
                 true => t!("running.i_come_next").to_string(),
                 false => t!("running.comes_next", name = first_up(&next.name)),
             };
-            match memory {
-                true => t!("running.with", name = name, kb = size(next.kb)),
-                false => format!(" {name}."),
-            }
+            t!("running.with", name = name, kb = size(next.kb))
         });
-        let table: Vec<String> = all
-            .iter()
-            .take(10)
-            .map(|one| {
-                let name = if one.me { "me (Paco)" } else { &one.name };
-                format!("{name:<28} {:>8} {:>6.0}%", size(one.kb), one.work)
-            })
-            .collect();
-        session.behind = Some(table.join("\n"));
+        session.behind = Some(listed(&all));
         Reply::say(format!("{text}{then}")).choice(t!("running.show_me"), SHOW)
     }
 }
+
+fn listed(all: &[Using]) -> String {
+    let lines: Vec<String> = all
+        .iter()
+        .take(10)
+        .map(|one| {
+            let name = if one.me { "me (Paco)" } else { &one.name };
+            format!("{name:<28} {:>8} {:>6.0}%", size(one.kb), one.work)
+        })
+        .collect();
+    lines.join("\n")
+}
+
+/// The same question about the last hours.
+const EARLIER: &str = "what was using the processor earlier";
+/// Long enough to tell who works now.
+const A_MOMENT: Duration = Duration::from_millis(900);
+/// From this much of the whole processor on, someone may notice.
+const HARD: f64 = 8.0;
 
 /// Behind an answer that said it in words.
 pub(super) const SHOW: &str = "show me the list";

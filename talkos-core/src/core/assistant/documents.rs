@@ -421,6 +421,82 @@ pub(super) fn named(text: &str) -> Option<String> {
     (reads || into).then(|| clean(words[at]))
 }
 
+/// What a paper can be, which its name often leaves out.
+const SORTS: &[&str] = &[
+    "letter", "letters", "document", "doc", "file", "paper", "papers", "note", "notes", "pdf",
+    "text", "essay", "list", "contract", "email", "report",
+];
+
+/// "What did I write in my letter to the landlord?": the words that say which
+/// one, the most telling first. A file has to fit them before it counts.
+pub(super) fn described(text: &str) -> Vec<Vec<String>> {
+    let words = words_of(text);
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(&w.as_str()));
+    let joined = format!(" {} ", words.join(" "));
+    let asks = text.trim_end().ends_with('?')
+        || has(&["what", "what's", "whats", "who", "when", "how", "which"])
+        || has(&["summarize", "summarise", "summary", "gist", "tldr"]);
+    let reads = has(&[
+        "say",
+        "says",
+        "said",
+        "wrote",
+        "put",
+        "written",
+        "write",
+        "mention",
+        "mentions",
+        "summarize",
+        "summarise",
+        "summary",
+        "gist",
+        "tldr",
+        "states",
+    ]) || ["in it", "read me", "according to"]
+        .iter()
+        .any(|part| joined.contains(&format!(" {part} ")));
+    // Something to be done, or something that Paco or the computer said.
+    let other = has(&[
+        "open", "delete", "move", "copy", "rename", "find", "print", "send", "make", "create",
+        "new", "edit", "you", "your", "u", "computer", "screen", "error", "folder", "called",
+        "calendar", "clock", "weather", "terminal", "log", "chat", "song",
+    ]);
+    if !asks || !reads || other || words.len() > 25 {
+        return Vec::new();
+    }
+    // With "what does it say", only what was named before counts. Otherwise it
+    // is the one they are on already.
+    let it = words.windows(2).position(|two| {
+        ["does", "did"].contains(&two[0].as_str())
+            && ["it", "this", "that"].contains(&two[1].as_str())
+    });
+    let words = &words[..it.unwrap_or(words.len())];
+    let mut all: Vec<Vec<String>> = Vec::new();
+    for (at, _) in words
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| ["my", "the", "our"].contains(&w.as_str()))
+    {
+        let mut named: Vec<String> = words[at + 1..]
+            .iter()
+            .skip_while(|w| SORTS.contains(&w.as_str()))
+            .skip_while(|w| ["to", "from", "for", "about", "of", "the", "my"].contains(&w.as_str()))
+            .take_while(|w| !SMALL.contains(&w.as_str()) || SORTS.contains(&w.as_str()))
+            .take(4)
+            .filter(|w| !SORTS.contains(&w.as_str()))
+            .cloned()
+            .collect();
+        // "The heating one" and "the lease about pets" start with what counts.
+        while !named.is_empty() {
+            if !all.contains(&named) && named.iter().any(|w| w.len() > 2) {
+                all.push(named.clone());
+            }
+            named.pop();
+        }
+    }
+    all
+}
+
 /// The parts that fit a question best, in their order, with a mark where
 /// something was left out. `None` when nothing in it fits.
 fn that_fit(text: &str, ask: &str, room: usize) -> Option<String> {
@@ -532,15 +608,48 @@ fn only_about_it(answer: &str, read: &str) -> String {
         "talkos",
         "ubuntu",
     ];
+    let mut said = false;
     answer
         .split_inclusive(['\n', '.', '!', '?'])
         .filter(|sentence| {
             let low = sentence.to_lowercase();
-            !strange.iter().any(|w| low.contains(w) && !read.contains(w))
+            // What isn't in it is an answer. After an answer, it's only noise.
+            let keep = !strange.iter().any(|w| low.contains(w) && !read.contains(w))
+                && !(said && says_what_is_missing(&low));
+            said |= keep && low.split_whitespace().count() > 2;
+            keep
         })
         .collect::<String>()
         .trim()
         .to_string()
+}
+
+/// "The letter does not mention any other dates."
+fn says_what_is_missing(low: &str) -> bool {
+    let low = low.trim_start();
+    let of_it = ["the ", "it ", "this ", "there ", "no other ", "no further "]
+        .iter()
+        .any(|start| low.starts_with(start));
+    let none = ["no other ", "no further ", "no additional "]
+        .iter()
+        .any(|part| low.contains(part));
+    let missing = [
+        "does not ",
+        "doesn't ",
+        "do not ",
+        "is no ",
+        "are no ",
+        "isn't any ",
+    ]
+    .iter()
+    .any(|part| low.contains(part));
+    let telling = [
+        "mention", "list", "state", "say", "include", "contain", "ask", "specify", "provide",
+        "give",
+    ]
+    .iter()
+    .any(|verb| low.contains(verb));
+    of_it && (none || missing && telling)
 }
 
 fn question(system: String, prompt: String, evidence: &[Evidence]) -> Question {
@@ -584,15 +693,22 @@ impl Assistant {
         evidence: Vec<Evidence>,
         progress: OnProgress,
     ) -> Reply {
-        // "What does lease.txt say?" is "what does it say?".
+        // "What does lease.txt say?" is "what does it say?", and so is "what
+        // does my lease say?".
+        let names: Vec<String> = evidence
+            .iter()
+            .flat_map(|one| words_of(one.name()))
+            .collect();
+        let in_the_name = |word: &str| word.len() > 3 && names.contains(&word.to_lowercase());
         let bare: Vec<&str> = ask
             .split_whitespace()
-            .map(
-                |word| match is_a_paper(word.trim_matches(|c: char| !c.is_alphanumeric())) {
+            .map(|word| {
+                let bare = word.trim_matches(|c: char| !c.is_alphanumeric());
+                match is_a_paper(bare) || in_the_name(bare) {
                     true => "it",
                     false => word,
-                },
-            )
+                }
+            })
             .collect();
         let about = about(&bare.join(" "));
         if let (About::TheText, [one]) = (about, evidence.as_slice()) {
@@ -857,5 +973,48 @@ mod tests {
             "your computer is ready",
         );
         assert!(!kept.is_empty());
+    }
+
+    #[test]
+    fn what_is_not_in_it_is_said_only_when_that_is_the_answer() {
+        let said = "The heating broke on Monday. The letter does not mention any other dates. \
+                    No other information is in it. Pay by Friday.";
+        assert_eq!(
+            only_about_it(said, "since Monday"),
+            "The heating broke on Monday. Pay by Friday."
+        );
+        let answer = "The lease does not mention pets.";
+        assert_eq!(only_about_it(answer, "rent"), answer);
+        let rule = "Rent is due on the 1st. The tenant may not sublet.";
+        assert_eq!(only_about_it(rule, "rent"), rule);
+    }
+
+    #[test]
+    fn the_words_that_say_which_paper() {
+        for (text, first) in [
+            ("my heating letter, what did i write in it", "heating"),
+            ("what did I put on the groceries list", "groceries"),
+            ("what does the letter to my landlord say?", "landlord"),
+            ("what does our lease say about pets", "lease"),
+            ("my heating letter, what does it say?", "heating"),
+            ("summarize my acoustics essay", "acoustics"),
+        ] {
+            let found = described(text);
+            assert!(
+                found.iter().any(|words| words[0] == first),
+                "{text}: {found:?}"
+            );
+        }
+        for text in [
+            "what does it say about the rent",
+            "what did you say about my sister",
+            "write a letter to my landlord",
+            "open my heating letter",
+            "what's on my calendar",
+            "what does the error say",
+            "how do you say good morning in the morning",
+        ] {
+            assert!(described(text).is_empty(), "{text}");
+        }
     }
 }

@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde_json::json;
 
+use super::about;
 use super::brain::{json_in, Question, Task};
 use super::engine::{asks_how_it_is, is_writing, Assistant, OnProgress, Session};
 use super::my_data::{self, Wants, What};
@@ -156,6 +157,12 @@ const NEAR_ENOUGH: f32 = 0.5;
 /// requests of made-up people 1 in 100 comes this close, and of their
 /// questions about their data 9 in 10.
 const ABOUT_DATA: f32 = 0.63;
+/// From here on, a question is about TalkOS or Paco.
+const ABOUT_HIM: f32 = 0.66;
+/// What follows the code says more than a principle that lies as near. With
+/// this, 53 of 58 questions of made-up people have their fact among the first
+/// six, and 40 without.
+const HOW_FIRST: f32 = 0.08;
 const SHOWN: usize = 12;
 const LONGEST: usize = 45;
 
@@ -169,6 +176,8 @@ pub(super) enum Near {
     Look(&'static str),
     /// A question about what TalkOS sees or keeps.
     Data(What, Wants),
+    /// A question that the canon answers.
+    Canon,
 }
 
 /// The model that read the texts which every TalkOS has, when it was built.
@@ -266,6 +275,40 @@ fn asks_in_general(text: &str) -> bool {
     ]) || (no_one_here && begins(&["what is ", "what's ", "whats "]))
 }
 
+/// The facts whose ways lie closest, each once.
+fn closest_facts(
+    own: &[f32],
+    ways: &[about::Way],
+    read: &HashMap<String, Vec<f32>>,
+) -> Vec<String> {
+    let mut order: Vec<(f32, &String)> = ways
+        .iter()
+        .filter_map(|way| {
+            let near = likeness(own, read.get(&way.text)?);
+            Some((near + if way.how { HOW_FIRST } else { 0.0 }, &way.fact))
+        })
+        .collect();
+    order.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut facts: Vec<String> = Vec::new();
+    for (_, fact) in order {
+        if facts.len() < about::FACTS && !facts.contains(fact) {
+            facts.push(fact.clone());
+        }
+    }
+    facts
+}
+
+/// Whether it sounds like a question at all.
+fn is_asked(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    let first = first.to_lowercase().replace('\u{2019}', "'");
+    let asking = [
+        "who", "what", "when", "where", "how", "why", "which", "can", "could", "do", "does", "is",
+        "are", "and", "so", "for", "will", "would",
+    ];
+    text.contains('?') || asking.contains(&first.trim_end_matches("'s"))
+}
+
 fn starts_a_question(text: &str) -> bool {
     let first = text.split_whitespace().next().unwrap_or_default();
     let first = first.to_lowercase().replace('\u{2019}', "'");
@@ -296,6 +339,8 @@ impl Assistant {
         let mut texts: Vec<String> = all.iter().map(|(said, _)| said.clone()).collect();
         texts.extend(super::machine::ways_to_ask().map(|(ask, _)| ask.to_string()));
         texts.extend(my_data::ways_to_ask().map(|(ask, _, _)| ask));
+        let facts = self.ways_to_ask_the_canon(true);
+        texts.extend(facts.iter().map(|way| way.text.clone()));
         texts.push(text.to_string());
         self.read_meanings(&texts)?;
         let own = self.meanings.0.get(text)?.clone();
@@ -321,8 +366,15 @@ impl Assistant {
             }
         }
         let farthest = closest.max(place.map_or(0.0, |(near, _)| near));
-        if let Some(asked) = self.about_data(&own, text, farthest) {
+        let fact = facts
+            .iter()
+            .filter_map(|way| Some(likeness(&own, self.meanings.0.get(&way.text)?)))
+            .fold(0.0, f32::max);
+        if let Some(asked) = self.about_data(&own, text, farthest.max(fact)) {
             return Some(asked);
+        }
+        if is_asked(text) && fact >= ABOUT_HIM && fact > farthest {
+            return Some(Near::Canon);
         }
         if closest < CLOSE {
             return None;
@@ -382,16 +434,28 @@ impl Assistant {
         })
     }
 
+    /// The same, when it is known that they ask about TalkOS.
+    pub(super) fn data_near(&mut self, text: &str) -> Option<Near> {
+        let facts = self.ways_to_ask_the_canon(true);
+        let mut texts: Vec<String> = my_data::ways_to_ask().map(|(ask, _, _)| ask).collect();
+        texts.extend(facts.iter().map(|way| way.text.clone()));
+        texts.push(text.to_string());
+        self.read_meanings(&texts)?;
+        let own = self.meanings.0.get(text)?.clone();
+        if !texts[..texts.len() - 1].iter().any(|t| t == text) {
+            self.meanings.0.remove(text);
+        }
+        let fact = facts
+            .iter()
+            .filter_map(|way| Some(likeness(&own, self.meanings.0.get(&way.text)?)))
+            .fold(0.0, f32::max);
+        self.about_data(&own, text, fact)
+    }
+
     /// A question about what TalkOS sees or keeps, when that is closer than
     /// anything else.
     fn about_data(&self, own: &[f32], text: &str, others: f32) -> Option<Near> {
-        let first = text.split_whitespace().next()?.to_lowercase();
-        let asks = text.contains('?')
-            || [
-                "who", "what", "when", "where", "how", "why", "can", "could", "do", "does", "is",
-                "are", "and", "so", "for",
-            ]
-            .contains(&first.as_str());
+        let asks = is_asked(text);
         let short = text.split_whitespace().count() <= 14;
         let before = self.data_before.filter(|_| short);
         let (near, what, wants) = my_data::ways_to_ask()
@@ -403,7 +467,41 @@ impl Assistant {
                 ))
             })
             .max_by(|a, b| a.0.total_cmp(&b.0))?;
+        let wants = match wants {
+            Wants::Sees if my_data::is_about_others(text) => Wants::Who,
+            wants => wants,
+        };
         (asks && near >= ABOUT_DATA && near > others).then_some(Near::Data(what, wants))
+    }
+
+    /// What leads to the facts of both canons. For the question whether it is
+    /// about them at all, only other questions count.
+    fn ways_to_ask_the_canon(&self, only_asks: bool) -> Vec<about::Way> {
+        let character = self.parts.memory.load_character_settings().ok();
+        let character = character.and_then(|now| self.characters.get(&now.active_character));
+        character.map_or(Vec::new(), |character| {
+            let mut ways = about::ways(&self.canon, character.character_canon());
+            ways.retain(|way| way.asks || !only_asks);
+            ways
+        })
+    }
+
+    /// The facts of the canon that lie closest to a question, the closest
+    /// first.
+    pub(super) fn facts_near(&mut self, text: &str) -> Vec<String> {
+        let ways = self.ways_to_ask_the_canon(false);
+        let mut texts: Vec<String> = ways.iter().map(|way| way.text.clone()).collect();
+        texts.push(text.to_string());
+        if self.read_meanings(&texts).is_none() {
+            return Vec::new();
+        }
+        let Some(own) = self.meanings.0.get(text).cloned() else {
+            return Vec::new();
+        };
+        if !ways.iter().any(|way| way.text == text) {
+            self.meanings.0.remove(text);
+        }
+        closest_facts(&own, &ways, &self.meanings.0)
     }
 
     /// The request with what they said in place of the examples, and whether
@@ -505,6 +603,7 @@ impl Assistant {
                 self.data_subject = Some(what);
                 Some(Reply::say(self.about_their_data((what, wants))).for_anyone())
             }
+            Near::Canon => Some(self.chat_about(session, text, progress)),
             Near::Look(title) => {
                 Some(self.work_on(session, Job::question(text).looking_at(title), progress))
             }
@@ -535,6 +634,9 @@ pub(super) fn only_looks(request: &str) -> bool {
 mod tests {
     use super::*;
     use crate::core::assistant::engine::is_built_in;
+    use crate::core::canon::character_canon_paco::initialize_paco_canon;
+    use crate::core::canon::matcher::normalize;
+    use crate::core::canon::resolver::CanonResolver;
 
     #[test]
     fn every_request_is_one_i_know() {
@@ -589,10 +691,15 @@ mod tests {
     fn every_text() -> Vec<String> {
         let requests = REQUESTS.iter().map(|r| without_braces(r));
         let ways = crate::core::assistant::machine::ways_to_ask();
-        requests
+        let canon = about::ways(&CanonResolver::new(), &initialize_paco_canon());
+        let mut all: Vec<String> = requests
             .chain(ways.map(|(ask, _)| ask.to_string()))
             .chain(my_data::ways_to_ask().map(|(ask, _, _)| ask))
-            .collect()
+            .chain(canon.into_iter().map(|way| way.text))
+            .collect();
+        let mut there = std::collections::HashSet::new();
+        all.retain(|text| there.insert(text.clone()));
+        all
     }
 
     #[test]
@@ -653,6 +760,41 @@ mod tests {
             "/src/core/assistant/near_meanings.txt"
         );
         std::fs::write(to, file).unwrap();
+    }
+
+    /// With a real Ollama, how many questions about TalkOS have the fact that
+    /// answers them among those that a model gets to see.
+    /// `TALKOS_OLLAMA=http://127.0.0.1:11434 cargo test the_facts_by_meaning -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a real Ollama"]
+    fn the_facts_by_meaning() {
+        let place = std::env::var("TALKOS_OLLAMA").unwrap();
+        let read = read_before().collect();
+        let ways = about::ways(&CanonResolver::new(), &initialize_paco_canon());
+        for name in ["canon", "canon_unseen"] {
+            let file = format!("{}/tests/people/{name}.tsv", env!("CARGO_MANIFEST_DIR"));
+            let all = std::fs::read_to_string(file).unwrap();
+            let rows: Vec<(String, &str)> = all
+                .lines()
+                .filter_map(|l| l.split_once('\t'))
+                .map(|(fact, asked)| (normalize(&fact.replace('_', " ")), asked))
+                .collect();
+            let asked: Vec<&str> = rows.iter().map(|(_, asked)| *asked).collect();
+            let ask = json!({ "model": READ_BY, "input": asked }).to_string();
+            let answer = std::process::Command::new("curl")
+                .args(["-s", "--noproxy", "*", "-d", &ask])
+                .arg(format!("{place}/api/embed"))
+                .output()
+                .unwrap();
+            let answer: serde_json::Value = serde_json::from_slice(&answer.stdout).unwrap();
+            let mut there = 0;
+            for ((fact, _), own) in rows.iter().zip(answer["embeddings"].as_array().unwrap()) {
+                let own: Vec<f32> = serde_json::from_value(own.clone()).unwrap();
+                there += usize::from(closest_facts(&own, &ways, &read).contains(fact));
+            }
+            println!("{name}: {there} of {} have their fact", rows.len());
+            assert!(there * 10 >= rows.len() * 7);
+        }
     }
 
     /// With a real Ollama, how many of the questions that nobody looks at

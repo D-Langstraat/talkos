@@ -126,7 +126,7 @@ impl CanonResolver {
         let character = character_canon
             .entries()
             .map(|(question, answer, others)| (question, answer, others, "", false, false));
-        let mut found: Vec<(Vec<bool>, Related)> = system
+        let mut found: Vec<(Vec<bool>, usize, Related)> = system
             .chain(character)
             .map(|(question, answer, others, said, how, system)| {
                 let has: Vec<bool> = words
@@ -147,24 +147,30 @@ impl CanonResolver {
                     score: 0.0,
                     covers: has.iter().filter(|h| **h).count(),
                 };
-                (has, fact)
+                // Its own question says more about it than words that go along.
+                let asked = words
+                    .iter()
+                    .filter(|word| question.split_whitespace().any(|own| same_word(own, word)))
+                    .count();
+                (has, asked, fact)
             })
             .collect();
         let shared: Vec<usize> = (0..words.len())
-            .map(|i| found.iter().filter(|(has, _)| has[i]).count())
+            .map(|i| found.iter().filter(|(has, _, _)| has[i]).count())
             .collect();
         let all = found.len() as f32;
-        for (has, fact) in &mut found {
-            fact.score = has
+        for (has, asked, fact) in &mut found {
+            let words: f32 = has
                 .iter()
                 .zip(&shared)
                 .filter(|(has, _)| **has)
                 .map(|(_, shared)| (all / *shared as f32).ln())
                 .sum();
+            fact.score = words + *asked as f32 * 0.5;
         }
         let mut found: Vec<Related> = found
             .into_iter()
-            .map(|(_, fact)| fact)
+            .map(|(_, _, fact)| fact)
             .filter(|fact| fact.covers > 0)
             .collect();
         // The question itself last, because a map has no order of its own.

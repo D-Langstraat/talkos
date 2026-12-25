@@ -63,6 +63,7 @@ use super::menu;
 use super::mic_button;
 use super::my_data;
 use super::names;
+use super::nearest::Near;
 use super::news;
 use super::old_chats;
 use super::open_key;
@@ -106,6 +107,7 @@ use super::to_do;
 use super::told;
 use super::understand::{all_of_a_kind, exactly, is_a_line_of_bash, understand, EVERY_FOLDER};
 use super::voice;
+use super::was_busy;
 use super::whereis;
 use super::why;
 use super::wifi_password;
@@ -1738,6 +1740,10 @@ impl Assistant {
                 Err(reply) => *reply,
             };
         }
+        if let Some(one) = self.a_paper_they_mean(text) {
+            session.results = vec![one.clone()];
+            return self.read_documents(session, text, vec![one], progress);
+        }
         if let Some(which) = said_before::understand(text) {
             return self.said_before(which);
         }
@@ -1775,6 +1781,9 @@ impl Assistant {
         }
         if let Some(wish) = housekeeping::understand(text) {
             return self.housekeeping(session, wish, progress);
+        }
+        if let Some(when) = was_busy::understand(text) {
+            return self.what_was_busy(&when);
         }
         if let Some(wish) = changed::understand(text) {
             if let Some(reply) = self.what_changed(&wish, progress) {
@@ -2070,7 +2079,14 @@ impl Assistant {
             Some(About::WithCanon(_)) if my_data::asks_about_keeping(text) => {
                 return self.what_i_do_know(text)
             }
-            Some(About::WithCanon(_)) => return self.chat(session, text, progress),
+            Some(About::WithCanon(_)) => {
+                // "Can my boss read our chats" has an answer of its own.
+                if let Some(Near::Data(what, wants)) = self.data_near(text) {
+                    self.data_subject = Some(what);
+                    return Reply::say(self.about_their_data((what, wants))).for_anyone();
+                }
+                return self.chat_about(session, text, progress);
+            }
             None => {}
         }
         if let Some((name, _)) = whereis::asked(text) {
@@ -3610,6 +3626,26 @@ impl Assistant {
         }
     }
 
+    /// The paper that a question describes, when there is one. Of several the
+    /// one changed last, and the answer says which it is.
+    pub(super) fn a_paper_they_mean(&self, text: &str) -> Option<Evidence> {
+        documents::described(text).into_iter().find_map(|words| {
+            let query = Query {
+                words,
+                ..Query::default()
+            };
+            let paper = |hit: &find::Hit| {
+                let name = hit.path.file_name().map(|n| n.to_string_lossy());
+                !hit.is_folder && name.is_some_and(|n| documents::is_a_paper(&n))
+            };
+            let hit = find::search(&self.parts.home, &query, 5)
+                .into_iter()
+                .find(paper)?;
+            let words = self.words_in(&hit.path)?;
+            Some(Evidence::new(paths::friendly(&hit.path), words))
+        })
+    }
+
     pub(super) fn ask_to_send(
         &mut self,
         session: &mut Session,
@@ -4743,8 +4779,8 @@ impl Assistant {
                     _ => Reply::sorry(t!("engine.i_couldnt_read_the_memory_use")),
                 }
             }
-            Fact::Hungry => self.what_takes_the_most(session, true),
-            Fact::Busy => self.what_takes_the_most(session, false),
+            Fact::Hungry => self.what_takes_the_most(session),
+            Fact::Busy => self.what_works_the_hardest(session),
             Fact::Network => {
                 let out = self.run_quietly(
                     "nmcli -t -f NAME,TYPE connection show --active 2>/dev/null | grep -v loopback | head -3; \
@@ -6593,6 +6629,53 @@ impl Assistant {
     }
 
     fn chat(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
+        let about = self.about(text);
+        self.chat_with(session, text, about, progress)
+    }
+
+    /// The same, about TalkOS or Paco, whatever words were used.
+    pub(super) fn chat_about(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Reply {
+        let near = self.facts_near(text);
+        let by_word = match self.about(text) {
+            Some(About::WithCanon(facts)) => facts,
+            _ => String::new(),
+        };
+        let mut facts = self.facts_shown(&near);
+        for fact in by_word.lines().take(3) {
+            if !facts.iter().any(|f| f == fact) {
+                facts.push(fact.to_string());
+            }
+        }
+        facts.sort_by_key(|fact| !fact.starts_with("[system]"));
+        let about = (!facts.is_empty()).then(|| About::WithCanon(facts.join("\n")));
+        self.chat_with(session, text, about, progress)
+    }
+
+    fn facts_shown(&self, facts: &[String]) -> Vec<String> {
+        let character = self.parts.memory.load_character_settings().ok();
+        let character = character.and_then(|now| self.characters.get(&now.active_character));
+        character.map_or(Vec::new(), |character| {
+            about::shown(
+                facts,
+                &self.canon,
+                character.character_canon(),
+                &self.settings,
+            )
+        })
+    }
+
+    fn chat_with(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        about: Option<About>,
+        progress: OnProgress,
+    ) -> Reply {
         progress(Progress::Doing("Thinking".into()));
         if let Some(reply) = self.does_not_know(text) {
             return reply;
@@ -6600,7 +6683,6 @@ impl Assistant {
         // What never changes comes first, because the model reads that once.
         // What is only for this question goes in front of the question.
         let system = self.how_to_talk();
-        let about = self.about(text);
         let mut extra = format!(
             "It is {}.\n",
             chrono::Local::now().format("%A, %B %-d, %Y, %-I:%M %p")
@@ -7791,6 +7873,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || icons::understand(text).is_some()
         || icon_sizes::understand(text).is_some()
         || dns::understand(text).is_some()
+        || was_busy::understand(text).is_some()
         || changed::understand(text).is_some()
         || backup::understand(text).is_some()
         || snapshots::understand(text).is_some()

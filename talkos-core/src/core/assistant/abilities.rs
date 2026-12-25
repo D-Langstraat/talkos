@@ -77,6 +77,7 @@ const ABILITIES: &[Ability] = &[
     can(FILES, "backup restore bring back get file from external drive", "get letter.txt back from the backup"),
     can(MACHINE, "go back undo update revert roll snapshot restore broke broken", "go back to before the update"),
     can(MACHINE, "changed changes different new since happened update installed week", "what changed on this computer since yesterday"),
+    can(MACHINE, "slow was earlier morning yesterday busy fan loud hot froze program processor", "why was my computer slow this morning"),
     can(MACHINE, "core system files changes explain etc config changed", "explain the changes to my core files since last week"),
     can(MACHINE, "dns lookup lookups encrypted private provider cloudflare", "encrypt my DNS"),
     can(MYSELF, "update upgrade talkos newest version install installer deb file shared folder yourself", "update TalkOS from the shared folder"),

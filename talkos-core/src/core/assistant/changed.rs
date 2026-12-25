@@ -300,6 +300,14 @@ fn since(words: &[String], now: DateTime<Local>) -> Option<(From, std::ops::Rang
     None
 }
 
+/// The moment that "since Tuesday" or "yesterday" begins with.
+pub(super) fn from_in(words: &[String], now: DateTime<Local>) -> Option<DateTime<Local>> {
+    match since(words, now)?.0 {
+        From::At(from) => Some(from),
+        _ => None,
+    }
+}
+
 /// Since when, in a sentence about something else.
 pub(super) fn times_in(text: &str) -> Option<From> {
     let words = words_of(&text.replace(" to ", " from "));
@@ -800,7 +808,7 @@ impl Assistant {
     }
 
     /// Fits inside a sentence: "yesterday at 7:42 AM", "on Dec 21, 9:06 PM".
-    fn at_in_a_sentence(&self, when: DateTime<Local>) -> String {
+    pub(super) fn at_in_a_sentence(&self, when: DateTime<Local>) -> String {
         commands::in_a_sentence(&self.at(when))
     }
 

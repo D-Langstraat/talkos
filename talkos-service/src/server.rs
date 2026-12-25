@@ -19,6 +19,7 @@ use talkos_core::core::desktop::apps;
 use talkos_core::core::exec::answers;
 use talkos_core::core::exec::runner::{self, BashRunner, Runner};
 use talkos_core::core::keys::wipe;
+use talkos_core::core::system_record::SystemRecord;
 use talkos_core::core::text::shorten;
 use talkos_core::core::timers::{State, Timers};
 use talkos_core::core::{paths, stores};
@@ -157,6 +158,7 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
     });
     // None of these may wait for the assistant, which may be what waits.
     std::thread::spawn(point_out_questions);
+    std::thread::spawn(note_what_is_busy);
     let update = Arc::clone(&shared);
     std::thread::spawn(move || become_the_new_version(&update));
     for stream in listener.incoming().flatten() {
@@ -193,6 +195,19 @@ fn notify(text: &str) {
     // The key that opens the window is how to get there.
     let command = notification(text, false);
     BashRunner.run(&command, Path::new("/"), Duration::from_secs(10));
+}
+
+/// So that "why was it so slow this morning?" has an answer.
+fn note_what_is_busy() {
+    let record = SystemRecord::open_default(&paths::home_dir());
+    let mut before = record.look_at_work();
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
+        let now = record.look_at_work();
+        // Without a place to write there is nothing to say about it either.
+        let _ = record.note_busy(&before, &now);
+        before = now;
+    }
 }
 
 /// A command may wait for an answer while no window is open that shows it.

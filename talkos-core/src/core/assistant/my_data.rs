@@ -531,6 +531,22 @@ pub(super) fn ways_to_ask() -> impl Iterator<Item = (String, Option<What>, Wants
     })
 }
 
+/// "Can my boss read our chats?" asks about someone else, not about Paco.
+pub(super) fn is_about_others(text: &str) -> bool {
+    let (_, words) = words_of(text);
+    let someone = [
+        "my", "the", "other", "others", "another", "anyone", "anybody", "someone", "somebody",
+        "people", "every", "everyone", "he", "she", "they", "his", "her",
+    ];
+    let starts = [
+        "can", "could", "does", "do", "will", "would", "is", "are", "if", "may",
+    ];
+    !words.iter().any(|w| HIM.contains(&w.as_str()))
+        && words
+            .windows(2)
+            .any(|two| starts.contains(&two[0].as_str()) && someone.contains(&two[1].as_str()))
+}
+
 /// Whether it asks what TalkOS sees, keeps or passes on, in words that
 /// `understand` can't place.
 pub(super) fn asks_about_keeping(text: &str) -> bool {
@@ -971,6 +987,27 @@ fn of_its_own(what: What, wants: Wants, now: &Now) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn someone_else_is_not_him() {
+        for others in [
+            "can my boss read our chats",
+            "could anyone see what i typed?",
+            "does the landlord get my letters",
+            "can other people on this pc open my chats",
+        ] {
+            assert!(is_about_others(others), "{others}");
+        }
+        for him in [
+            "can you read my chats",
+            "does the assistant see my screen",
+            "can u read em?",
+            "can it read it?",
+            "do you let my boss read this",
+        ] {
+            assert!(!is_about_others(him), "{him}");
+        }
+    }
     use crate::core::assistant::engine::is_built_in;
     use std::collections::BTreeSet;
 

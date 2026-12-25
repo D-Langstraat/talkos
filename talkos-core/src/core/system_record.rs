@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Local, TimeZone};
 use rusqlite::{params, Connection, OptionalExtension};
 
+use super::busy::{self, Look, Minute};
 use super::exec::journal::redact;
 use super::{paths, stores};
 
@@ -36,6 +37,7 @@ const TABLE: &str = "
         gone INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS files_by_path ON files (path, seen_ms);
+    CREATE TABLE IF NOT EXISTS watching (since_ms INTEGER NOT NULL);
 ";
 
 /// One file as it was at some moment.
@@ -228,7 +230,45 @@ impl SystemRecord {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "secure_delete", true)?;
         conn.execute_batch(TABLE)?;
+        conn.execute_batch(busy::TABLE)?;
         Ok(conn)
+    }
+
+    /// Everything that runs right now.
+    pub fn look_at_work(&self) -> Look {
+        Look::take(&self.root.join("proc"))
+    }
+
+    /// Write down which programs were busy since an earlier look, if any were
+    /// worth it. How many that is.
+    pub fn note_busy(&self, before: &Look, now: &Look) -> Result<usize, String> {
+        let note = || {
+            let conn = self.open()?;
+            let at = Local::now();
+            conn.execute(
+                "INSERT INTO watching SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM watching)",
+                params![at.timestamp_millis()],
+            )?;
+            busy::write(&conn, at, now, &now.since(before))
+        };
+        note().map_err(|e: rusqlite::Error| e.to_string())
+    }
+
+    /// Since when busy minutes are written down.
+    pub fn busy_since(&self) -> Option<DateTime<Local>> {
+        let conn = self.db.exists().then(|| self.open().ok())??;
+        let since = conn.query_row("SELECT since_ms FROM watching", [], |row| row.get(0));
+        since.ok().map(local)
+    }
+
+    /// The busy minutes between two moments, the oldest first.
+    pub fn busy_between(&self, from: DateTime<Local>, to: DateTime<Local>) -> Vec<Minute> {
+        if !self.db.exists() {
+            return Vec::new();
+        }
+        let conn = self.open();
+        conn.and_then(|conn| busy::between(&conn, from, to))
+            .unwrap_or_default()
     }
 
     /// Everything the record is about, as it is now.

@@ -6458,6 +6458,11 @@ fn a_paper_is_read_as_a_paper() {
     s.write("Documents/note.txt", "Back at four. M.");
     let reply = s.say("what does note.txt say?");
     assert_eq!(reply.text, "note.txt says: \"Back at four. M.\"");
+
+    // Nobody knows by heart what a file is called.
+    s.write("Documents/heating.txt", "It is cold since Monday.");
+    let reply = s.say("my heating letter, what does it say");
+    assert_eq!(reply.text, "heating.txt says: \"It is cold since Monday.\"");
 }
 
 #[test]
@@ -7124,4 +7129,58 @@ fn a_setting_that_someone_chose_can_be_set_back() {
     assert!(reply.text.contains("isn't the way you chose"), "{reply:?}");
     s.say("set my changed settings back");
     assert_eq!(now(&s)[&key], dark);
+}
+
+/// "Why was it so slow?" is answered from the minutes that were written down.
+#[test]
+fn what_kept_the_computer_busy_is_known_later() {
+    let mut s = setup(&[]);
+    let near = s.home.parent().unwrap().to_path_buf();
+    let system = talkos_core::core::system_record::SystemRecord::at(
+        near.join("data/system.db"),
+        near.join("system"),
+        &s.home,
+    );
+    let reply = s.say("why was my computer so slow just now?");
+    assert!(reply.text.contains("only began"), "{reply:?}");
+
+    let proc = near.join("system/proc");
+    let runs = |ticks: u32| {
+        let at = proc.join("77");
+        std::fs::create_dir_all(&at).unwrap();
+        let zeros = "0 ".repeat(10);
+        let stat = format!("77 (blender) S {zeros}{ticks} 0 0 0 20 0 1 0 5 1 1");
+        std::fs::write(at.join("stat"), stat).unwrap();
+        std::fs::write(at.join("statm"), "1 25600 1").unwrap();
+        std::fs::write(at.join("cgroup"), "0::/user.slice/x.slice\n").unwrap();
+        std::fs::write(proc.join("stat"), "cpu 1\ncpu0 1\ncpu1 1\n").unwrap();
+        std::fs::write(
+            proc.join("meminfo"),
+            "MemTotal: 800 kB\nMemAvailable: 700 kB\n",
+        )
+        .unwrap();
+    };
+    runs(0);
+    let idle = system.look_at_work();
+    assert_eq!(system.note_busy(&idle, &system.look_at_work()), Ok(0));
+    let reply = s.say("why was my computer so slow just now?");
+    assert!(reply.text.starts_with("Nothing kept"), "{reply:?}");
+
+    runs(9_000);
+    assert_eq!(system.note_busy(&idle, &system.look_at_work()), Ok(1));
+    let reply = s.say("why was my computer so slow just now?");
+    assert!(
+        reply.text.starts_with("That was mostly Blender."),
+        "{reply:?}"
+    );
+    assert!(
+        reply.text.contains("% of the processor around "),
+        "{reply:?}"
+    );
+    // And right now it is quiet again.
+    let reply = s.say("what's slowing the computer down?");
+    assert_eq!(reply.text, "Nothing works hard right now.");
+    let earlier = reply.choices[1].say.clone();
+    let reply = s.say(&earlier);
+    assert!(reply.text.contains("Blender"), "{reply:?}");
 }

@@ -643,6 +643,9 @@ impl Assistant {
             let there = |p: &PathBuf| Some(documents::answers(&self.words_in(p)?, text));
             (goes_on && files.iter().filter_map(there).any(|yes| yes)).then_some(Deed::Read)
         });
+        // "My heating letter, what does it say" names another one.
+        let deed =
+            deed.filter(|deed| *deed != Deed::Read || self.a_paper_they_mean(text).is_none());
         // Something else came up since, and "it" is that, as far as it can be.
         let other = self
             .subject

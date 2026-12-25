@@ -179,10 +179,11 @@ pub mod capture;
 /// Where TalkOS keeps its files.
 pub mod paths;
 
+/// What the files that run this computer looked like.
+pub mod busy;
 /// User settings.
 pub mod settings;
 pub mod stores;
-/// What the files that run this computer looked like.
 pub mod system_record;
 
 /// Running commands: safety checks, plans, the runner and its journal.
