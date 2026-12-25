@@ -96,11 +96,19 @@ fn understand_at(text: &str, now: DateTime<Local>) -> Option<When> {
         &["loud", "crazy", "noisy", "spinning", "roaring", "wild"],
     ) || near(
         machine,
-        &["hot", "busy", "overheating", "overheated", "roaring"],
+        &[
+            "hot",
+            "warm",
+            "busy",
+            "overheating",
+            "overheated",
+            "roaring",
+        ],
     );
     let which = has(&["what", "which", "who", "anything", "something"]);
     let used = which
-        && has(&["cpu", "processor", "memory", "ram"])
+        && (has(&["cpu", "processor", "memory", "ram"])
+            || near(&["program", "app"], &["power", "resources", "energy"]))
         && has(&[
             "used", "using", "ate", "eating", "hogging", "hogged", "took", "taking",
         ]);
@@ -132,6 +140,9 @@ fn understand_at(text: &str, now: DateTime<Local>) -> Option<When> {
         "was", "were", "did", "got", "went", "had", "been", "used", "ate", "froze", "made",
     ]);
     let when = when_at(&words, now);
+    // "Why is it so slow this morning" is about more than this moment.
+    let at_this_moment = has(&["now", "rn", "currently"]) && !has(&["just"]);
+    let past = past || when.is_some() && !at_this_moment;
     if !asks || !past || when.is_none() && !has(&["earlier", "before", "then"]) {
         return None;
     }
@@ -190,7 +201,10 @@ fn when_at(words: &[String], now: DateTime<Local>) -> Option<When> {
         return Some(around(at, wide));
     }
     let yesterday = u64::from(has(&["yesterday"]));
-    let part = if has(&["morning"]) {
+    let this_am = words
+        .windows(2)
+        .any(|two| two[0] == "this" && two[1] == "am");
+    let part = if this_am || has(&["morning"]) {
         Some((5, 12))
     } else if has(&["afternoon"]) {
         Some((12, 18))
@@ -218,8 +232,10 @@ fn when_at(words: &[String], now: DateTime<Local>) -> Option<When> {
         };
         let half = half.or(next);
         let (hour, minute) = bare.split_once(':').unwrap_or((bare, "0"));
-        let (hour, minute) = (hour.parse::<u32>().ok()?, minute.parse::<u32>().ok()?);
-        let sure = opens || half.is_some() || bare.contains(':');
+        let (hour, minute) = (commands::number(hour)?, minute.parse::<u32>().ok()?);
+        let oclock = word(i + 1).starts_with("o'clock") || word(i + 1) == "oclock";
+        let digits = bare.starts_with(|c: char| c.is_ascii_digit());
+        let sure = opens && digits || oclock || half.is_some() || bare.contains(':');
         (sure && hour < 24 && minute < 60).then_some((hour, minute, half))
     });
     if let Some((hour, minute, half)) = clock {
@@ -449,6 +465,30 @@ mod tests {
         ] {
             assert_eq!(hours(text), Some(window), "{text}");
         }
+    }
+
+    fn understood(all: &str) -> (usize, usize) {
+        let all: Vec<&str> = all.lines().filter(|l| !l.starts_with('#')).collect();
+        let right = all
+            .iter()
+            .filter(|text| understand_at(text, friday()).is_some())
+            .count();
+        (right, all.len())
+    }
+
+    #[test]
+    fn it_is_asked_in_many_ways() {
+        let (right, many) = understood(include_str!("../../../tests/people/was_busy.tsv"));
+        assert_eq!(right, many);
+    }
+
+    /// Never looked at one by one.
+    #[test]
+    fn ways_to_say_it_that_nobody_looked_at() {
+        let all = include_str!("../../../tests/people/was_busy_unseen.tsv");
+        let (right, many) = understood(all);
+        println!("{right} of {many} right");
+        assert!(right * 3 >= many * 2, "only {right}");
     }
 
     #[test]

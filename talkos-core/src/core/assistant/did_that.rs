@@ -331,6 +331,81 @@ pub(super) fn understand(text: &str) -> Option<Asked> {
     Some(Asked { words, not })
 }
 
+/// "What did you just do?", "what have you done to my letter?"
+pub(super) fn asks_what_he_did(text: &str) -> Option<Asked> {
+    let low = plain(text.split_inclusive(['?', '\n']).next()?);
+    let words: Vec<&str> = low.split_whitespace().collect();
+    let what = words.iter().position(|w| ["what", "wat"].contains(w))?;
+    let rest = &words[what + 1..];
+    let he = rest
+        .iter()
+        .position(|w| ["you", "u", "ya", "paco"].contains(w))?;
+    let asks = rest[..he].iter().all(|w| {
+        [
+            "did", "have", "just", "the", "hell", "heck", "exactly", "on", "earth",
+        ]
+        .contains(w)
+    }) && rest[..he].iter().any(|w| ["did", "have"].contains(w));
+    let after: Vec<&str> = rest[he + 1..]
+        .iter()
+        .copied()
+        .skip_while(|w| ["just", "even", "actually"].contains(w))
+        .collect();
+    let (verb, about) = after.split_first()?;
+    // Over a longer time, or in someone's absence, it is another question.
+    let long = [
+        "while",
+        "since",
+        "yesterday",
+        "today",
+        "last",
+        "week",
+        "gone",
+        "away",
+        "before",
+        "all",
+        "day",
+        "for",
+        "say",
+        "mean",
+    ];
+    if words.len() > 16
+        || !asks
+        || !["do", "done", "change", "changed"].contains(verb)
+        || about.iter().any(|w| long.contains(w))
+    {
+        return None;
+    }
+    let words = about
+        .iter()
+        .filter(|w| !SMALL.contains(w) && !["there", "exactly", "to", "with"].contains(w))
+        .map(|w| w.to_string())
+        .collect();
+    Some(Asked { words, not: false })
+}
+
+/// The request only opens or shows something, and what was said moves,
+/// renames, copies or deletes. Then the request isn't what was meant.
+pub(super) fn only_shows_what_was_to_be_done(said: &str, request: &str) -> bool {
+    const DELETES: usize = 0;
+    const SHOWS: usize = 1;
+    const MOVES: usize = 4;
+    const RENAMES: usize = 5;
+    let kinds_in = |text: &str| -> Vec<usize> {
+        let words = plain(text);
+        words
+            .split_whitespace()
+            .flat_map(|word| kinds(&stem(word)))
+            .collect()
+    };
+    let (theirs, its) = (kinds_in(said), kinds_in(request));
+    let does = [DELETES, MOVES, RENAMES];
+    its.contains(&SHOWS)
+        && !its.iter().any(|kind| does.contains(kind))
+        && theirs.iter().any(|kind| does.contains(kind))
+        && !theirs.contains(&SHOWS)
+}
+
 fn is_past(verb: &str) -> bool {
     [
         "made", "put", "took", "sent", "said", "told", "went", "gave", "ran", "got", "chose",
@@ -526,6 +601,15 @@ impl Assistant {
         let newest = self.parts.undo.all().pop();
         let now = said_at::now();
         let change = newest.filter(|c| (now - c.when).num_seconds() < 90 && !c.undone);
+        // Each change belongs to the words that made it, and not to the "ok"
+        // after it.
+        let noted = |about: &String| {
+            let before = self.deeds.iter().rev().take(5);
+            before
+                .filter_map(|d| d.about.as_ref())
+                .any(|had| had == about)
+        };
+        let change = change.filter(|c| !noted(&c.about) || c.asked == asked);
         self.deeds.push(Deed {
             asked: asked.to_string(),
             answered: reply.text.clone(),
@@ -582,6 +666,26 @@ impl Assistant {
             }
         }
         all
+    }
+
+    /// "What did you just do?" is about the last thing he did, and not about
+    /// what was only said since.
+    pub(super) fn what_i_just_did(&mut self, asked: &Asked) -> Reply {
+        if asked.words.is_empty() {
+            let newest = self.deeds.iter().rev().take(4);
+            let deed = newest
+                .filter(|d| d.about.is_some())
+                .map(|d| &d.asked)
+                .next();
+            if let Some(asked) = deed.cloned() {
+                let words = plain(&asked)
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect();
+                return self.why_i_did_that(&Asked { words, not: false });
+            }
+        }
+        self.why_i_did_that(asked)
     }
 
     /// "Why did you ...?", from what is on record.
@@ -671,6 +775,57 @@ mod tests {
     fn the_right_deed_is_found() {
         let (_, wrong) = right_of(include_str!("../../../tests/people/did_that.tsv"));
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn what_he_just_did_is_asked_in_many_ways() {
+        let words = |text: &str| asks_what_he_did(text).map(|asked| asked.words.join(" "));
+        for (text, about) in [
+            ("what did you just do", ""),
+            ("wait what did u do??", ""),
+            ("hey, what have you done to my letter?", "letter"),
+            ("what did you change", ""),
+            ("what the hell did you just do to the desktop", "desktop"),
+        ] {
+            assert_eq!(words(text).as_deref(), Some(about), "{text}");
+        }
+        for text in [
+            "what did you do while I was gone?",
+            "what did you do today",
+            "what can you do",
+            "what do you do",
+            "what did you say",
+            "what should i do",
+            "what did my sister do",
+        ] {
+            assert_eq!(words(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn opening_is_not_moving() {
+        for (said, request) in [
+            (
+                "put everything older than a week in the trash",
+                "open my downloads folder",
+            ),
+            (
+                "put my groceries on the desktop as an icon",
+                "show the dock",
+            ),
+            ("rename the lake pictures", "open my pictures folder"),
+        ] {
+            assert!(only_shows_what_was_to_be_done(said, request), "{said}");
+        }
+        for (said, request) in [
+            ("bring up my photos", "open my pictures folder"),
+            ("kill the lights", "make everything dark"),
+            ("turn it down pls", "make the volume quieter"),
+            ("get rid of the dock", "hide the dock"),
+            ("throw out the trash", "empty the trash"),
+        ] {
+            assert!(!only_shows_what_was_to_be_done(said, request), "{said}");
+        }
     }
 
     /// Written before the code had seen them, and never looked at one by one.

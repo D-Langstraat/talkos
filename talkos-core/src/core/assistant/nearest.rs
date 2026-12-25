@@ -15,6 +15,7 @@ use serde_json::json;
 
 use super::about;
 use super::brain::{json_in, Question, Task};
+use super::did_that;
 use super::engine::{asks_how_it_is, is_writing, Assistant, OnProgress, Session};
 use super::my_data::{self, Wants, What};
 use super::reply::Reply;
@@ -425,6 +426,9 @@ impl Assistant {
             if near > *far && starts_a_question(text) && !asks_in_general(text) {
                 return Some(Near::Look(title));
             }
+        }
+        if did_that::only_shows_what_was_to_be_done(text, request) {
+            return None;
         }
         let request = request.to_string();
         let (whole, guessed) = self.in_their_words(&request, text)?;

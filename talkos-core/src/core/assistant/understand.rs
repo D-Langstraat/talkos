@@ -1846,7 +1846,32 @@ fn arithmetic(text: &str) -> Option<String> {
 
 fn file_changes(said: &Said) -> Option<Intent> {
     let change = |change| Some(Intent::Files(change));
-    if let Some(rest) = said.after_any(&["copy", "back up", "backup"]) {
+    let made = said.after_any(&[
+        "make a copy of",
+        "create a copy of",
+        "make a duplicate of",
+        "duplicate",
+        "copy",
+    ]);
+    if let Some(rest) = &made {
+        let named = rest.split_at_last_any(&["called", "named", "under the name"]);
+        if let Some((what, name)) = named {
+            return change(FileChange::Duplicate {
+                from: what.file_name()?,
+                name: Some(name.file_name()?),
+            });
+        }
+        let bare = rest
+            .split_at_any(&["to", "into", "onto", "in", "as"])
+            .is_none();
+        if bare && said.after_any(&["copy"]).is_none() {
+            return change(FileChange::Duplicate {
+                from: rest.file_name()?,
+                name: None,
+            });
+        }
+    }
+    if let Some(rest) = made.or_else(|| said.after_any(&["back up", "backup"])) {
         let (what, place) = rest.split_at_any(&["to", "into", "onto"])?;
         let (place, except) =
             match place.split_at_any(&["except", "excluding", "without", "but not", "skipping"]) {
@@ -1889,7 +1914,22 @@ fn file_changes(said: &Said) -> Option<Intent> {
             to: if is_a_name { to } else { format!("{to}/") },
         });
     }
-    if let Some(rest) = said.after_any(&["put"]) {
+    // "Put everything older than a week in the trash" deletes it.
+    let thrown = said
+        .after_any(&["put", "throw", "toss", "send", "drop", "chuck", "dump"])
+        .and_then(|rest| rest.split_at_last_any(&["in", "into", "to"]))
+        .filter(|(_, place)| {
+            place
+                .without_article()
+                .is_any(&["trash", "bin", "garbage", "trash can", "recycle bin"])
+        })
+        .map(|(what, _)| what);
+    if let Some(what) = &thrown {
+        if what.is_any(&["it", "that", "this", "them", "these", "those"]) {
+            return None;
+        }
+    }
+    if let Some(rest) = said.after_any(&["put"]).filter(|_| thrown.is_none()) {
         // "put a.txt in the taxes folder", never "put the dock on the left".
         let (what, place) = rest.split_at_any(&["in", "into", "inside"])?;
         let name = what.file_name()?;
@@ -1905,7 +1945,8 @@ fn file_changes(said: &Said) -> Option<Intent> {
             to: format!("{}/", place.file_name()?.trim_end_matches('/')),
         });
     }
-    if let Some(rest) = said.after_any(&["delete", "remove", "trash", "throw away", "get rid of"]) {
+    let deleted = || said.after_any(&["delete", "remove", "trash", "throw away", "get rid of"]);
+    if let Some(rest) = thrown.or_else(deleted) {
         if rest.has_any(&[
             "chat",
             "chats",
@@ -1919,11 +1960,16 @@ fn file_changes(said: &Said) -> Option<Intent> {
         ]) {
             return None;
         }
-        let (rest, older_than_days) =
-            match rest.split_at_any(&["older than", "that are older than"]) {
-                Some((rest, age)) => (rest, Some(age.days()?)),
-                None => (rest, None),
-            };
+        let (rest, older_than_days) = match rest.split_at_any(&[
+            "older than",
+            "that are older than",
+            "that is older than",
+            "that's older than",
+            "thats older than",
+        ]) {
+            Some((rest, age)) => (rest, Some(age.days()?)),
+            None => (rest, None),
+        };
         let (what, folder) = match rest.split_at_last_any(&["in", "from", "inside"]) {
             Some((what, folder)) => (what, folder.folder_name()),
             None => (rest, None),
@@ -2928,7 +2974,7 @@ pub(super) fn all_of_a_kind(what: &str) -> Option<(Kind, bool)> {
     })
 }
 
-fn kind_of(word: &str) -> Option<Kind> {
+pub(super) fn kind_of(word: &str) -> Option<Kind> {
     Some(match word {
         "picture" | "pictures" | "photo" | "photos" | "image" | "images" | "pics"
         | "screenshots" | "screenshot" => Kind::Picture,
@@ -3320,6 +3366,46 @@ mod tests {
         for text in ["2", "2026-12-25", "and/or", "well-known", "24/7 support"] {
             assert!(!matches!(u(text), Some(Intent::Calculate(_))), "{text}");
         }
+    }
+
+    #[test]
+    fn files_are_thrown_away_and_doubled_in_other_words() {
+        let trash = |what: &str, folder: Option<&str>, days| {
+            Some(Intent::Files(FileChange::Trash {
+                what: what.into(),
+                folder: folder.map(str::to_string),
+                older_than_days: days,
+            }))
+        };
+        for (text, wanted) in [
+            (
+                "put everything from downloads thats older than a week in the trash",
+                trash("everything", Some("downloads"), Some(7)),
+            ),
+            (
+                "throw notes.txt in the trash",
+                trash("notes.txt", None, None),
+            ),
+        ] {
+            assert_eq!(u(text), wanted, "{text}");
+        }
+        let double = |from: &str, name: Option<&str>| {
+            Some(Intent::Files(FileChange::Duplicate {
+                from: from.into(),
+                name: name.map(str::to_string),
+            }))
+        };
+        for (text, wanted) in [
+            (
+                "make a copy of the lake pictures called lake backup",
+                double("lake pictures", Some("lake backup")),
+            ),
+            ("duplicate notes.txt", double("notes.txt", None)),
+        ] {
+            assert_eq!(u(text), wanted, "{text}");
+        }
+        assert_eq!(u("put it in the trash"), None);
+        assert!(!matches!(u("copy that"), Some(Intent::Files(_))));
     }
 
     #[test]

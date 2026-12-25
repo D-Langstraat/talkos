@@ -7184,3 +7184,40 @@ fn what_kept_the_computer_busy_is_known_later() {
     let reply = s.say(&earlier);
     assert!(reply.text.contains("Blender"), "{reply:?}");
 }
+
+/// Nobody calls a folder "Lake" when they mean the pictures in it.
+#[test]
+fn the_pictures_from_the_lake_are_a_folder() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("Pictures/Lake")).unwrap();
+    for name in ["1.jpg", "2.jpg", "notes.txt"] {
+        s.write(&format!("Pictures/Lake/{name}"), "x");
+    }
+    let reply = s.say("make a copy of the lake pictures called lake backup");
+    let asked = format!("{reply:?}{:?}", s.pretended());
+    assert!(asked.contains("Pictures/lake backup"), "{asked}");
+    let reply = s.say("copy the lake songs to documents");
+    assert!(!reply.text.contains("Copied"), "{reply:?}");
+
+    // Beside the first one, with its ending, and never in place of another.
+    s.write("Documents/notes.txt", "x");
+    s.write("Documents/notes copy.txt", "y");
+    let reply = s.say("duplicate ~/Documents/notes.txt");
+    let asked = format!("{reply:?}{:?}", s.pretended());
+    assert!(asked.contains("notes copy 2.txt"), "{asked}");
+}
+
+/// The record says what was done, and an "ok" after it did nothing.
+#[test]
+fn what_he_just_did_is_the_last_thing_he_did() {
+    let mut s = setup(&[]);
+    s.write("Downloads/old.iso", "x");
+    s.say("make a folder called Trips");
+    s.say("ok");
+    let reply = s.say("what did you just do?");
+    assert!(
+        reply.text.contains("make a folder called Trips"),
+        "{reply:?}"
+    );
+    assert!(reply.text.contains("made "), "{reply:?}");
+}

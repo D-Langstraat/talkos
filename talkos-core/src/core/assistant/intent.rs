@@ -187,6 +187,11 @@ pub enum FileChange {
         to: String,
         except: Option<String>,
     },
+    /// A copy beside the first one, under another name.
+    Duplicate {
+        from: String,
+        name: Option<String>,
+    },
     Move {
         from: String,
         to: String,

@@ -377,6 +377,7 @@ fn worth_keeping(last: &str) -> bool {
                     FileChange::Trash { .. }
                         | FileChange::Move { .. }
                         | FileChange::Copy { .. }
+                        | FileChange::Duplicate { .. }
                         | FileChange::MakeFolder { .. }
                 ) | Intent::Command(_)
                     | Intent::Several(_)
@@ -607,9 +608,11 @@ impl Assistant {
             Intent::Open(target) => there(&target),
             Intent::Files(FileChange::List(folder)) => self.folder(&folder).is_some(),
             Intent::Files(FileChange::Trash { what, .. }) => there(&what),
-            Intent::Files(FileChange::Move { from, .. } | FileChange::Copy { from, .. }) => {
-                there(&from)
-            }
+            Intent::Files(
+                FileChange::Move { from, .. }
+                | FileChange::Copy { from, .. }
+                | FileChange::Duplicate { from, .. },
+            ) => there(&from),
             // Which windows are open isn't looked up for a guess.
             Intent::Windows(_) | Intent::ToWindow(_) => slips::likeliest(way).is_none(),
             _ => true,

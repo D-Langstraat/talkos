@@ -105,7 +105,9 @@ use super::temper;
 use super::timer;
 use super::to_do;
 use super::told;
-use super::understand::{all_of_a_kind, exactly, is_a_line_of_bash, understand, EVERY_FOLDER};
+use super::understand::{
+    all_of_a_kind, exactly, is_a_line_of_bash, kind_of, understand, EVERY_FOLDER,
+};
 use super::voice;
 use super::was_busy;
 use super::whereis;
@@ -1300,6 +1302,10 @@ impl Assistant {
         let as_meant = || slips::likeliest(text).and_then(|t| did_that::understand(&t));
         if let Some(asked) = did_that::understand(text).or_else(as_meant) {
             let reply = self.why_i_did_that(&asked);
+            return self.still_asking(session, reply);
+        }
+        if let Some(asked) = did_that::asks_what_he_did(text) {
+            let reply = self.what_i_just_did(&asked);
             return self.still_asking(session, reply);
         }
         if answers_a_question && did_that::asks_what_for(text) {
@@ -5225,53 +5231,15 @@ impl Assistant {
                     Err(reply) => return *reply,
                 };
                 let target = self.destination(session, &to);
-                let shown = (paths::friendly(&source), paths::friendly(&target));
-                let clash = target.is_dir()
-                    && source
-                        .file_name()
-                        .is_some_and(|name| target.join(name).exists());
-                let mut summary = t!("engine.copy_to", source = shown.0, target = shown.1);
-                let command = match &except {
-                    Some(name) => {
-                        summary.push_str(&format!(", leaving out {name}"));
-                        format!(
-                            "rsync -a --exclude {} {} {}/",
-                            quote(name),
-                            quote(&source.to_string_lossy()),
-                            quote(&target.to_string_lossy())
-                        )
-                    }
-                    None => format!(
-                        "cp -a -- {} {}",
-                        quote(&source.to_string_lossy()),
-                        quote(&target.to_string_lossy())
-                    ),
+                self.copy_file(session, &source, &target, except)
+            }
+            FileChange::Duplicate { from, name } => {
+                let source = match self.one_file(session, &from) {
+                    Ok(path) => path,
+                    Err(reply) => return *reply,
                 };
-                let mut plan = Plan::new(summary.clone(), vec![command]);
-                // A copy to a place where nothing was is taken back by
-                // throwing the copy away.
-                let copy = match (target.is_dir(), source.file_name()) {
-                    (true, Some(name)) => target.join(name),
-                    _ => target.clone(),
-                };
-                if except.is_none() && !copy.exists() {
-                    plan = plan.with_undo(
-                        t!(
-                            "engine.copied_to",
-                            shown = shown.0,
-                            copy = paths::friendly(&copy)
-                        ),
-                        vec![format!(
-                            "if [ -e {0} ]; then gio trash -- {0}; fi",
-                            quote(&copy.to_string_lossy())
-                        )],
-                    );
-                }
-                if clash {
-                    summary.push_str(". There's already one there, and files with the same name will be replaced. Go on");
-                }
-                plan.summary = summary;
-                self.propose(session, plan, &mut |_| {})
+                let target = beside(&source, name.as_deref());
+                self.copy_file(session, &source, &target, None)
             }
             FileChange::Move { from, to } => {
                 let source = match self.one_file(session, &from) {
@@ -5534,10 +5502,9 @@ impl Assistant {
         };
         let mut hits = find::search(root.unwrap_or(&self.parts.home), &query, 4);
         match hits.len() {
-            0 => Err(Box::new(Reply::missed(t!(
-                "engine.i_cant_find_2",
-                said = said
-            )))),
+            0 => self
+                .folder_full_of(said)
+                .ok_or_else(|| Box::new(Reply::missed(t!("engine.i_cant_find_2", said = said)))),
             1 => Ok(hits.remove(0).path),
             _ => {
                 let list: Vec<String> = hits.iter().map(|h| paths::friendly(&h.path)).collect();
@@ -5547,6 +5514,98 @@ impl Assistant {
                 ))
             }
         }
+    }
+
+    /// "The lake pictures" are in a folder called Lake, and most of what is in
+    /// it are pictures.
+    fn folder_full_of(&self, said: &str) -> Option<PathBuf> {
+        let (kinds, words): (Vec<&str>, Vec<&str>) = said
+            .split_whitespace()
+            .partition(|word| kind_of(&word.to_lowercase()).is_some());
+        let kind = kind_of(&kinds.first()?.to_lowercase())?;
+        let words: Vec<String> = words
+            .into_iter()
+            .filter(|w| !["from", "of", "the", "my", "at", "in"].contains(w))
+            .map(str::to_string)
+            .collect();
+        if words.is_empty() {
+            return None;
+        }
+        let query = Query {
+            words,
+            kind: Some(Kind::Folder),
+            ..Query::default()
+        };
+        let full = |folder: &PathBuf| {
+            let inside = std::fs::read_dir(folder).into_iter().flatten().flatten();
+            let (fit, other): (Vec<_>, Vec<_>) =
+                inside.map(|e| e.path()).partition(|path| kind.fits(path));
+            !fit.is_empty() && fit.len() > other.len()
+        };
+        let mut hits = find::search(&self.parts.home, &query, 6)
+            .into_iter()
+            .map(|hit| hit.path)
+            .filter(full);
+        let first = hits.next()?;
+        hits.next().is_none().then_some(first)
+    }
+
+    fn copy_file(
+        &mut self,
+        session: &mut Session,
+        source: &Path,
+        target: &Path,
+        except: Option<String>,
+    ) -> Reply {
+        let shown = (paths::friendly(source), paths::friendly(target));
+        let clash = target.is_dir()
+            && source
+                .file_name()
+                .is_some_and(|name| target.join(name).exists());
+        let mut summary = t!("engine.copy_to", source = shown.0, target = shown.1);
+        let command = match &except {
+            Some(name) => {
+                summary.push_str(&format!(", leaving out {name}"));
+                format!(
+                    "rsync -a --exclude {} {} {}/",
+                    quote(name),
+                    quote(&source.to_string_lossy()),
+                    quote(&target.to_string_lossy())
+                )
+            }
+            None => format!(
+                "cp -a -- {} {}",
+                quote(&source.to_string_lossy()),
+                quote(&target.to_string_lossy())
+            ),
+        };
+        let mut plan = Plan::new(summary.clone(), vec![command]);
+        // A copy to a place where nothing was is taken back by
+        // throwing the copy away.
+        let copy = match (target.is_dir(), source.file_name()) {
+            (true, Some(name)) => target.join(name),
+            _ => target.to_path_buf(),
+        };
+        if except.is_none() && !copy.exists() {
+            plan = plan.with_undo(
+                t!(
+                    "engine.copied_to",
+                    shown = shown.0,
+                    copy = paths::friendly(&copy)
+                ),
+                vec![format!(
+                    "if [ -e {0} ]; then gio trash -- {0}; fi",
+                    quote(&copy.to_string_lossy())
+                )],
+            );
+        }
+        if clash {
+            summary.push_str(
+                ". There's already one there, and files with the same name will be replaced. Go on",
+            );
+        }
+        plan.summary = summary;
+        self.propose(session, plan, &mut |_| {})
     }
 
     fn destination(&self, session: &Session, said: &str) -> PathBuf {
@@ -6352,7 +6411,9 @@ impl Assistant {
             t!("engine.working_out_what_you_mean").into(),
         ));
         let (intent, clean) = self.ask_for_an_action(text)?;
-        let clean = clean.filter(|clean| !clean.eq_ignore_ascii_case(text) && self.knows(clean));
+        let clean = clean.filter(|clean| {
+            !clean.eq_ignore_ascii_case(text) && self.knows(clean) && !forgets_the_name(text, clean)
+        });
         let changes = |request: &str| {
             matches!(
                 exactly(request),
@@ -8244,6 +8305,49 @@ fn which_version() -> String {
 }
 
 /// Named like something that holds a password or a key.
+/// "Copy that", made of "make a copy of the lake pictures": what they named is
+/// gone, and "that" would be something else.
+fn forgets_the_name(said: &str, request: &str) -> bool {
+    let points = |text: &str| {
+        text.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| ["that", "this", "it", "them", "these", "those"].contains(&w))
+    };
+    points(request) && !points(said) && said.split_whitespace().count() > 4
+}
+
+/// Where a copy with this name goes, next to the first one. It keeps the
+/// ending, and never the name of something that is there.
+fn beside(source: &Path, name: Option<&str>) -> PathBuf {
+    let own = |part: Option<&std::ffi::OsStr>| {
+        part.map_or(String::new(), |part| part.to_string_lossy().into_owned())
+    };
+    let ending = match source.is_dir() {
+        true => String::new(),
+        false => own(source.extension()),
+    };
+    let stem = match source.is_dir() {
+        true => own(source.file_name()),
+        false => own(source.file_stem()),
+    };
+    let name = name.map_or(t!("engine.a_copy_of", name = stem), str::to_string);
+    let called = |count: usize| {
+        let has_one = Path::new(&name).extension().is_some_and(|e| *e == *ending);
+        let number = match count {
+            1 => String::new(),
+            n => format!(" {n}"),
+        };
+        match ending.is_empty() || has_one && count == 1 {
+            true => format!("{name}{number}"),
+            false => format!("{name}{number}.{ending}"),
+        }
+    };
+    (1..100)
+        .map(|count| source.with_file_name(called(count)))
+        .find(|path| !path.exists())
+        .unwrap_or_else(|| source.with_file_name(called(100)))
+}
+
 pub(super) fn looks_secret(path: &Path) -> bool {
     const SECRET: &[&str] = &[
         "password",
