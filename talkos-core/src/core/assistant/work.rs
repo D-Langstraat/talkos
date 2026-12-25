@@ -999,7 +999,8 @@ impl Assistant {
                 ..Reply::say(about.clone())
             };
             if command.is_empty() {
-                return Some(reply);
+                // A flat tire takes steps, and those are told in a talk.
+                return None;
             }
             let wrong = self.wont_work(session, &command).or_else(|| {
                 let plan = Plan::new(about, vec![command.clone()]);

@@ -17,8 +17,8 @@ use super::about;
 use super::brain::{json_in, Question, Task};
 use super::did_that;
 use super::engine::{
-    asks_how_it_is, asks_what_was, is_about_the_computer, is_writing, Assistant, OnProgress,
-    Session,
+    asks_how, asks_how_it_is, asks_what_was, is_about_the_computer, is_writing, Assistant,
+    OnProgress, Session,
 };
 use super::my_data::{self, Wants, What};
 use super::reply::Reply;
@@ -604,7 +604,7 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Option<Reply> {
-        let asks = text.contains('?') || asks_how_it_is(text) || self.only_asks;
+        let asks = text.contains('?') || asks_how_it_is(text) || asks_how(text) || self.only_asks;
         let near = match self.nearest(text, progress)? {
             Near::Sure(request) | Near::Maybe(request)
                 if self.learned.is_known_wrong(text, &request)

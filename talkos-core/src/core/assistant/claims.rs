@@ -151,22 +151,30 @@ const FINITE: &[&str] = &[
 ];
 
 pub(super) fn sentences(text: &str) -> Vec<&str> {
-    let mut all = Vec::new();
+    let mut all: Vec<(usize, usize)> = Vec::new();
     let mut from = 0;
     let bytes = text.as_bytes();
+    // What stands between two of them, a new line above all, goes with the
+    // first, so that put together again they read as they did.
+    let mut keep = |from: usize, to: usize| match all.last_mut() {
+        Some(last) if text[from..to].trim().is_empty() => last.1 = to,
+        _ => all.push((from, to)),
+    };
     for (at, c) in text.char_indices() {
         let end = at + c.len_utf8();
         let stops = matches!(c, '.' | '!' | '?')
             && bytes.get(end).is_none_or(|b| b.is_ascii_whitespace())
             || c == '\n';
         if stops {
-            all.push(&text[from..end]);
+            keep(from, end);
             from = end;
         }
     }
-    all.push(&text[from..]);
-    all.retain(|s| !s.trim().is_empty());
-    all
+    keep(from, text.len());
+    all.into_iter()
+        .map(|(from, to)| &text[from..to])
+        .filter(|s| !s.trim().is_empty())
+        .collect()
 }
 
 fn plain(sentence: &str) -> String {
@@ -802,6 +810,16 @@ pub(super) fn without(answer: &str, wrong: impl Fn(&str) -> bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_list_stays_a_list() {
+        let list = "Some ideas.\n\n- Rice with beans.\n- Fried rice.\n- I looked. Soup.";
+        assert_eq!(without(list, |_| false), list);
+        assert_eq!(
+            without(list, |s| s.contains("looked")),
+            "Some ideas.\n\n- Rice with beans.\n- Fried rice.\n Soup."
+        );
+    }
+
     #[test]
     fn a_change_is_not_a_look() {
         for said in [

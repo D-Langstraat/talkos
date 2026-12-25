@@ -127,12 +127,56 @@ pub(super) fn of(text: &str) -> Option<Shape> {
     several.then_some(Shape::List(number))
 }
 
+/// "Give me a list of bash commands" is answered in words. "A list of the files
+/// in my documents" is out there to be looked at, and "make a list called
+/// packing" is to be kept.
+pub(super) fn is_only_words(text: &str) -> bool {
+    const REAL: &[&str] = &[
+        "my",
+        "our",
+        "the",
+        "this",
+        "these",
+        "those",
+        "that",
+        "here",
+        "installed",
+        "running",
+        "open",
+        "file",
+        "folder",
+        "called",
+        "named",
+        "save",
+        "put",
+        "add",
+        "document",
+        "spreadsheet",
+        "desktop",
+    ];
+    of(text).is_some()
+        && !text
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric() && c != '\'')
+            .any(|w| REAL.contains(&w))
+}
+
 /// What the model is told, right at the question.
 pub(super) fn for_prompt(text: &str) -> String {
     match of(text) {
         Some(Shape::List(number)) => {
             let many = number.map_or(t!("shape.eight_to_ten").to_string(), |n| n.to_string());
-            format!("{}\n", t!("shape.a_list", many = many))
+            let mut told = t!("shape.a_list", many = many);
+            // Told of commands, a small model packs a suitcase with them.
+            let low = text.to_lowercase();
+            if ["command", "bash", "terminal", "shell"]
+                .iter()
+                .any(|word| low.contains(word))
+            {
+                told.push(' ');
+                told.push_str(t!("shape.commands"));
+            }
+            told + "\n"
         }
         Some(Shape::Steps) => format!("{}\n", t!("shape.steps")),
         None => String::new(),
@@ -142,6 +186,25 @@ pub(super) fn for_prompt(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_out_there_is_looked_at() {
+        for ask in [
+            "give me a list of practical bash commands",
+            "how do I change a bike tire?",
+            "i need some ideas for dinner",
+        ] {
+            assert!(is_only_words(ask), "{ask}");
+        }
+        for ask in [
+            "give me a list of my photos",
+            "make a list called packing",
+            "list the files in Downloads",
+            "what programs are running",
+        ] {
+            assert!(!is_only_words(ask), "{ask}");
+        }
+    }
 
     #[test]
     fn the_shape_follows_the_question() {

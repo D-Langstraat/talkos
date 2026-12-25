@@ -163,7 +163,7 @@ impl Brain {
     }
 
     /// The model on this computer for a kind of work.
-    fn model_for(&self, task: Task) -> &str {
+    pub(super) fn model_for(&self, task: Task) -> &str {
         let special = match task {
             Task::Chat => "",
             Task::Understand => &self.models.understand_model,
