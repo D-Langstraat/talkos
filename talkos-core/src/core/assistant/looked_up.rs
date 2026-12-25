@@ -391,8 +391,20 @@ pub(super) fn words_for(question: &str, theirs: &[String]) -> Option<String> {
         return None;
     }
     // An address, a path or a long number is nobody's business.
+    // "nas:8080" is a computer, "10:30" a time.
+    let port = |w: &str| {
+        w.trim_end_matches(['?', '.', '!', ',', ')'])
+            .rsplit_once(':')
+            .is_some_and(|(host, port)| {
+                !port.is_empty()
+                    && port.chars().all(|c| c.is_ascii_digit())
+                    && host.chars().any(|c| !c.is_ascii_digit() && c != '(')
+            })
+    };
     let secret = |w: &str| {
         w.contains(['@', '/', '\\', '~'])
+            || w.contains("::")
+            || port(w)
             || w.chars().filter(char::is_ascii_digit).count() > 4
             || w.trim_end_matches(['?', '.', '!', ',']).contains('.')
                 && w.trim_end_matches(['?', '.', '!', ',']).len() > 5
@@ -580,15 +592,18 @@ impl Assistant {
 
     fn site(&self) -> String {
         let own = self.settings.web.site.trim().trim_end_matches('/');
-        match own.starts_with("http") {
-            true => own.to_string(),
-            false => self.parts.reads_from.clone(),
+        // One that can't be asked is said to give no answer. The words never
+        // go to another one instead.
+        match own {
+            "" => self.parts.reads_from.clone(),
+            own if own.contains("://") => own.to_string(),
+            own => format!("https://{own}"),
         }
     }
 
     /// How it is called.
     fn source(&self) -> String {
-        encyclopedia::name_of(&self.site()).to_string()
+        encyclopedia::name_of(&self.site())
     }
 
     /// What could be searched for, for a question that nobody here can answer.
@@ -1030,6 +1045,14 @@ mod tests {
             ("who called from 5551234567", None),
             ("what is plan.txt about", None),
             ("who is it", None),
+            // A computer and its door. A time and a title aren't one.
+            ("who runs nas:8080", None),
+            ("what answers at (attic:22)?", None),
+            ("who is fe80::1", None),
+            (
+                "what happened in Oslo at 10:30",
+                Some("happened Oslo 10:30"),
+            ),
         ] {
             assert_eq!(words_for(question, &theirs).as_deref(), words, "{question}");
         }

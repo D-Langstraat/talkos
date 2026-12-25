@@ -5,6 +5,7 @@
 //! The site is Wikipedia. Any site that runs the same software can stand in
 //! for it, so the address is given from outside.
 
+use std::io::Read;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -13,15 +14,47 @@ pub const SITE: &str = "https://en.wikipedia.org";
 /// How the source is called when I speak of it.
 pub const SOURCE: &str = "Wikipedia";
 /// How a site is called when I speak of it.
-pub fn name_of(site: &str) -> &str {
-    let host = site.split("://").last().unwrap_or(site);
-    let host = host.split(['/', ':']).next().unwrap_or(host);
-    match host.ends_with("wikipedia.org") || host.starts_with("127.") {
-        true => SOURCE,
+pub fn name_of(site: &str) -> String {
+    let url = reqwest::Url::parse(site).ok();
+    // A copy on this computer is still the same encyclopedia.
+    if url.as_ref().is_some_and(is_here) {
+        return SOURCE.into();
+    }
+    let host = url
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_else(|| site.to_string());
+    match host == "wikipedia.org" || host.ends_with(".wikipedia.org") {
+        true => SOURCE.into(),
         false => host,
     }
 }
 
+/// Whether anything may be asked at this address: over a line nobody else
+/// reads, or on this computer itself.
+pub fn may_ask(site: &str) -> bool {
+    reqwest::Url::parse(site).is_ok_and(|url| safe(&url))
+}
+
+fn safe(url: &reqwest::Url) -> bool {
+    match url.scheme() {
+        "https" => url.host_str().is_some(),
+        "http" => is_here(url),
+        _ => false,
+    }
+}
+
+fn is_here(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        let host = host.trim_matches(['[', ']']);
+        host == "localhost"
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    })
+}
+
+/// More than any answer is long. Without an end, one could fill the memory.
+const MOST_BYTES: u64 = 2 * 1024 * 1024;
 /// As much of a page as a small model reads in a reasonable time.
 const READ: usize = 24_000;
 const HITS: usize = 5;
@@ -93,10 +126,25 @@ struct Text {
 
 fn get(address: &str, query: &[(&str, &str)]) -> Result<String, Trouble> {
     let away = |e: reqwest::Error| Trouble::Unreachable(e.without_url().to_string());
+    if !may_ask(address) {
+        return Err(Trouble::Refused("the line there is open to others".into()));
+    }
+    // The words go to the site that was named, and to no other one.
+    let stays = reqwest::redirect::Policy::custom(|next| {
+        let same = next.previous().first().is_some_and(|first| {
+            first.host_str() == next.url().host_str()
+                && first.port_or_known_default() == next.url().port_or_known_default()
+        });
+        match same && safe(next.url()) && next.previous().len() < 5 {
+            true => next.follow(),
+            false => next.stop(),
+        }
+    });
     let client = reqwest::blocking::Client::builder()
         .user_agent(concat!("TalkOS/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(6))
         .timeout(Duration::from_secs(20))
+        .redirect(stays)
         .build()
         .map_err(away)?;
     let answer = client.get(address).query(query).send().map_err(away)?;
@@ -104,7 +152,15 @@ fn get(address: &str, query: &[(&str, &str)]) -> Result<String, Trouble> {
     if !status.is_success() {
         return Err(Trouble::Refused(format!("it answered {status}")));
     }
-    answer.text().map_err(away)
+    let mut text = Vec::new();
+    answer
+        .take(MOST_BYTES + 1)
+        .read_to_end(&mut text)
+        .map_err(|e| Trouble::Unreachable(e.to_string()))?;
+    if text.len() as u64 > MOST_BYTES {
+        return Err(Trouble::Refused("it answered with too much".into()));
+    }
+    String::from_utf8(text).map_err(|e| Trouble::Refused(e.to_string()))
 }
 
 /// The pages that these words lead to, the likeliest first.
@@ -273,5 +329,84 @@ mod tests {
             "{read}"
         );
         assert!(!page.only_lists_names());
+    }
+
+    #[test]
+    fn a_site_is_called_by_its_own_name() {
+        for (site, name) in [
+            (SITE, SOURCE),
+            ("https://de.wikipedia.org", SOURCE),
+            ("http://127.0.0.1:8080", SOURCE),
+            ("https://notwikipedia.org", "notwikipedia.org"),
+            (
+                "https://wikipedia.org.example.com",
+                "wikipedia.org.example.com",
+            ),
+            ("https://127.example.com", "127.example.com"),
+            ("https://wikipedia.org@example.com/", "example.com"),
+        ] {
+            assert_eq!(name_of(site), name, "{site}");
+        }
+    }
+
+    #[test]
+    fn nothing_goes_over_an_open_line() {
+        for (site, may) in [
+            (SITE, true),
+            ("http://127.0.0.1:9", true),
+            ("http://[::1]:9", true),
+            ("http://localhost:9", true),
+            ("http://en.wikipedia.org", false),
+            ("http://127.example.com", false),
+            ("httpfoo", false),
+            ("file:///etc/passwd", false),
+        ] {
+            assert_eq!(may_ask(site), may, "{site}");
+        }
+        let open = search("http://en.wikipedia.org", "tin roofs");
+        assert!(matches!(open, Err(Trouble::Refused(_))), "{open:?}");
+    }
+
+    /// Answers once with this, and says what was asked.
+    fn answers(with: String) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::Write;
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", door.local_addr().unwrap());
+        let asked = std::thread::spawn(move || {
+            let (mut line, _) = door.accept().unwrap();
+            let mut asked = [0; 2048];
+            let n = line.read(&mut asked).unwrap();
+            // It may hang up before it has heard everything.
+            let _ = line.write_all(with.as_bytes());
+            String::from_utf8_lossy(&asked[..n]).into_owned()
+        });
+        (site, asked)
+    }
+
+    #[test]
+    fn the_words_stay_with_the_site_that_was_named() {
+        // Another port is somebody else.
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        other.set_nonblocking(true).unwrap();
+        let place = other.local_addr().unwrap();
+        let (site, asked) = answers(format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://{place}/?q=tin+roofs\r\nContent-Length: 0\r\n\r\n"
+        ));
+        let got = search(&site, "tin roofs");
+        assert!(matches!(got, Err(Trouble::Refused(_))), "{got:?}");
+        assert!(asked.join().unwrap().contains("tin"));
+        assert!(other.accept().is_err(), "someone else was asked");
+    }
+
+    #[test]
+    fn an_answer_has_an_end() {
+        let body = "x".repeat(MOST_BYTES as usize + 10);
+        let (site, asked) = answers(format!("HTTP/1.1 200 OK\r\n\r\n{body}"));
+        let got = search(&site, "tin roofs");
+        assert_eq!(
+            got,
+            Err(Trouble::Refused("it answered with too much".into()))
+        );
+        asked.join().unwrap();
     }
 }
