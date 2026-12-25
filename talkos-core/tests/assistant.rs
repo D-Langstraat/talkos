@@ -7221,3 +7221,81 @@ fn what_he_just_did_is_the_last_thing_he_did() {
     );
     assert!(reply.text.contains("made "), "{reply:?}");
 }
+
+#[test]
+fn a_slip_of_the_tongue_is_put_right() {
+    let mut s = setup(&[]);
+    s.write("Documents/groceries.txt", "milk");
+    s.write("Documents/heating.txt", "warm");
+    std::fs::create_dir_all(s.home.join("heating")).unwrap();
+    // Which of the two, by what sort of thing it is.
+    let reply = s.say("open heating");
+    assert!(reply.text.contains("Which one"), "{reply:?}");
+    let reply = s.say("i meant the letter");
+    assert!(reply.text.contains("heating.txt"), "{reply:?}");
+    // A list with its own name, and "it" is that list.
+    let reply = s.say("make a list called garden");
+    assert!(reply.text.contains("garden"), "{reply:?}");
+    s.say("put tomatoes and beans on it");
+    let reply = s.say("not beans, i meant beets");
+    let there = reply.details.clone().unwrap_or_default();
+    assert!(
+        there.contains("beets") && there.contains("tomatoes") && !there.contains("beans"),
+        "{reply:?}"
+    );
+    let reply = s.say("no, not beets, leeks");
+    let there = reply.details.clone().unwrap_or_default();
+    assert!(
+        there.contains("leeks") && !there.contains("beets"),
+        "{reply:?}"
+    );
+    s.say("i meant beets, not leeks");
+    let reply = s.say("whats on it");
+    let there = reply.details.clone().unwrap_or_default();
+    assert!(there.contains("beets"), "{reply:?}");
+    // A time for a time, and nobody means six by five from now on.
+    s.say("remind me to call mum at 5");
+    s.say("evening");
+    let reply = s.say("i meant 6");
+    assert!(reply.text.contains('6'), "{reply:?}");
+    assert!(!reply.text.contains("From now on"), "{reply:?}");
+    s.say("evening");
+    // Once more, and still only one of them is there.
+    s.say("no i meant 7 pm");
+    let reply = s.say("what reminders do i have");
+    let all = format!("{} {:?}", reply.text, reply.details);
+    assert!(
+        all.matches("call mum").count() == 1 && all.contains('7'),
+        "{all}"
+    );
+    s.say("set a timer for 10 minutes");
+    let reply = s.say("no i meant 15");
+    assert!(reply.text.contains("15"), "{reply:?}");
+    let reply = s.say("how much time is left");
+    assert!(!reply.text.contains("9 minutes"), "{reply:?}");
+    // Asked what they meant, people also go on with something else.
+    s.say("the other one");
+    // The new name was wrong, and not the file.
+    s.say("rename groceries to shopping");
+    s.say("sorry i meant food");
+    assert!(s.home.join("Documents/food.txt").exists());
+    assert!(!s.home.join("Documents/shopping.txt").exists());
+    // The other one of that name, and the first is back.
+    let reply = s.say("delete the heating folder");
+    assert!(
+        reply.text.contains("~/heating ") || reply.text.contains("/heating to"),
+        "{reply:?}"
+    );
+    let reply = s.say("no, the file");
+    assert!(reply.text.contains("heating.txt"), "{reply:?}");
+    // Two of one name, and what they pick gets done and not opened.
+    s.write("Documents/house plan.txt", "walls");
+    s.write("Downloads/house plan.png", "");
+    let reply = s.say("delete house plan");
+    assert!(reply.asks && reply.choices.len() == 2, "{reply:?}");
+    let reply = s.say("the letter");
+    assert!(
+        reply.text.contains("house plan.txt") && reply.text.contains("trash"),
+        "{reply:?}"
+    );
+}

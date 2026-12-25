@@ -11,8 +11,9 @@ use super::engine::{
     confirmation, is_built_in, is_known_exactly, might_be_an_order, Assistant, Confirmation,
     OnProgress, Pending, Session,
 };
-use super::everyday;
+use super::everyday::{self, Everyday};
 use super::icons;
+use super::instead::{self, Instead};
 use super::intent::{FileChange, Intent};
 use super::learned::Lesson;
 use super::manner;
@@ -24,10 +25,13 @@ use super::open_parts;
 use super::pieces;
 use super::place;
 use super::reply::Reply;
+use super::schedule;
 use super::sense;
 use super::slips;
+use super::to_do::{self, Ask};
 use super::understand::{exactly, understand as built_in};
 use super::whereis;
+use super::which_one;
 use crate::core::desktop::apps::{self, Found};
 use crate::core::files::find::{self, Query};
 use crate::core::paths;
@@ -65,6 +69,13 @@ pub(super) fn about_ways(text: &str) -> Option<bool> {
     has(&["show", "list", "what", "see", "learned", "know"]).then_some(false)
 }
 
+/// Something new that a request started, and that a correction ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Made {
+    Plan(i64),
+    Timer(i64),
+}
+
 /// What was asked last, for "I meant the other one".
 #[derive(Debug, Clone, Default)]
 pub(super) struct Before {
@@ -72,12 +83,15 @@ pub(super) struct Before {
     pub missed: bool,
     /// It changed something that can be put back.
     pub changed: bool,
+    pub made: Option<Made>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Correction {
     /// "I meant the folder."
     Meant(String),
+    /// "Not beans, I meant beets."
+    Instead(Instead),
     /// "Not that." What then, isn't said.
     NotThat,
     /// Don't keep what was just learned.
@@ -123,6 +137,9 @@ pub(super) fn correction(text: &str) -> Option<Correction> {
     .contains(&bare)
     {
         return Some(Correction::NotThat);
+    }
+    if let Some(instead) = instead::read(text) {
+        return Some(Correction::Instead(instead));
     }
     for start in ["i meant ", "i mean ", "i was talking about ", "i wanted "] {
         let Some(at) = low.find(start) else {
@@ -339,6 +356,18 @@ fn put_right(last: &str, meant: &str) -> Option<String> {
     }
     let old = target(last)?;
     let kind = bare.trim().to_lowercase();
+    // Only the thing was wrong, and not what should happen to it.
+    let deletes = matches!(
+        built_in(last),
+        Some(Intent::Files(FileChange::Trash { .. }))
+    );
+    if deletes {
+        match kind.as_str() {
+            "folder" | "directory" => return Some(format!("delete the {old} folder")),
+            "file" | "document" | "letter" => return Some(format!("delete the file {old}")),
+            _ => {}
+        }
+    }
     match kind.as_str() {
         "folder" | "directory" => return Some(format!("open the {old} folder")),
         "app" | "program" | "application" => return Some(format!("open the {old} app")),
@@ -364,12 +393,26 @@ fn put_right(last: &str, meant: &str) -> Option<String> {
     Some(format!("{head}{meant}{tail}"))
 }
 
+/// A reminder, or something for a list: next time it's about something else.
+fn happens_once(text: &str) -> bool {
+    schedule::understand(text).is_some()
+        || matches!(
+            everyday::understand(text),
+            Some(Everyday::AddToList { .. } | Everyday::OffTheList { .. })
+        )
+        || matches!(
+            to_do::understand(text),
+            Some(Ask::Add(_) | Ask::Finished(_))
+        )
+}
+
 /// Something that is worth learning a word for. Making and deleting happen
 /// once, with a name that was only right that time.
 const LONGEST_KEPT: usize = 25;
 
 fn worth_keeping(last: &str) -> bool {
     last.split_whitespace().count() <= LONGEST_KEPT
+        && !happens_once(last)
         && !matches!(
             built_in(last),
             Some(
@@ -504,7 +547,7 @@ impl Assistant {
     pub(super) fn what_it_meant(&mut self, text: &str) -> Option<(String, String)> {
         let offered = self.offered.take();
         let low = text.trim().to_lowercase();
-        let objects = correction(text).is_some()
+        let objects = self.corrects(text)
             || confirmation(text) == Some(Confirmation::No)
             || again::understand(text).is_some()
             || ["no", "not", "wrong", "stop", "undo", "wait", "don't"]
@@ -568,7 +611,7 @@ impl Assistant {
 
     /// Whether this is a request as it stands, or in other words for it.
     pub(super) fn knows(&self, text: &str) -> bool {
-        correction(text).is_some()
+        self.corrects(text)
             || again::understand(text).is_some()
             || open_parts::read(text, &(self.parts.apps)()).is_some()
             || names::folder_named(text).is_some()
@@ -633,6 +676,11 @@ impl Assistant {
         hits.next().is_none().then_some(one.path)
     }
 
+    /// Files and folders with these words in their own name.
+    pub(super) fn files_with_words(&self, name: &str) -> Vec<find::Hit> {
+        self.hits_for(without_kind(name).0)
+    }
+
     fn hits_for(&self, name: &str) -> Vec<find::Hit> {
         let query = Query {
             words: name.split_whitespace().map(str::to_string).collect(),
@@ -659,9 +707,25 @@ impl Assistant {
             }
             _ => self.before.clone()?,
         };
-        let Correction::Meant(meant) = what else {
-            return Some(self.which_then(session, &before));
+        let meant = match what {
+            Correction::Meant(meant) => meant,
+            Correction::Instead(part) => {
+                let whole = part.in_request(&before.text)?;
+                return Some(self.done_right(session, &before, &whole, progress));
+            }
+            _ => return Some(self.which_then(session, &before)),
         };
+        // What is on offer comes first: "I meant the letter" picks it.
+        if let Some(say) = which_one::among(&meant, &session.choices) {
+            session.choices.clear();
+            return Some(self.do_what_was_meant(session, &before, &say, true, progress));
+        }
+        // Five isn't another word for six: that is put right and not learned.
+        let slip = instead::same_sort(&before.text, &meant)
+            .or_else(|| self.other_name(&before.text, &meant));
+        if let Some(whole) = slip {
+            return Some(self.done_right(session, &before, &whole, progress));
+        }
         let whole = put_right(&before.text, &meant)
             .or_else(|| self.put_right_by_model(&before.text, &meant));
         let Some(whole) = whole else {
@@ -671,7 +735,71 @@ impl Assistant {
         Some(self.do_what_was_meant(session, &before, &whole, true, progress))
     }
 
-    /// Take back what was wrong, do what was meant, and learn it.
+    /// Whether they put right what was asked last.
+    pub(super) fn corrects(&self, text: &str) -> bool {
+        match correction(text) {
+            Some(Correction::Instead(part)) => {
+                let last = self.before.as_ref();
+                last.is_some_and(|before| part.in_request(&before.text).is_some())
+            }
+            other => other.is_some(),
+        }
+    }
+
+    /// "I meant food", after something got a new name or another place. What is
+    /// there under that name was meant to get it, and otherwise it is the name.
+    fn other_name(&self, last: &str, meant: &str) -> Option<String> {
+        let Some(Intent::Files(FileChange::Move { from, to })) = built_in(last) else {
+            return None;
+        };
+        let (name, kind) = without_kind(meant);
+        let words = name.split_whitespace().count();
+        if words > 4 || might_be_an_order(meant) {
+            return None;
+        }
+        let moves = to.ends_with('/');
+        let place = moves && (kind == Some(find::Kind::Folder) || self.folder(name).is_some());
+        if !place && self.one_called(name).is_some() {
+            return match moves {
+                true => Some(format!("move {name} to {}", to.trim_end_matches('/'))),
+                false => Some(format!("rename {name} to {to}")),
+            };
+        }
+        match moves {
+            true => place.then(|| format!("move {from} to {name}")),
+            false => Some(format!("rename {from} to {name}")),
+        }
+    }
+
+    /// Take back what was wrong, and do what was meant.
+    fn done_right(
+        &mut self,
+        session: &mut Session,
+        before: &Before,
+        whole: &str,
+        progress: OnProgress,
+    ) -> Reply {
+        let undone = match before.made {
+            Some(Made::Plan(plan)) => self.cancel_plans(&schedule::Which::Number(plan)).ok,
+            Some(Made::Timer(timer)) => self.parts.timers.stop(timer).is_some(),
+            None => before.changed && self.do_put_back(1, None).ok,
+        };
+        let changes = self.open_changes();
+        let mut reply = self.answer(session, whole, progress);
+        // What they put right next is this one.
+        self.before = Some(Before {
+            text: whole.to_string(),
+            missed: reply.missed,
+            changed: self.open_changes() > changes,
+            made: None,
+        });
+        if undone {
+            reply.text = t!("meant.i_took_the_first_one_back", text = reply.text);
+        }
+        reply
+    }
+
+    /// That, and learn it.
     pub(super) fn do_what_was_meant(
         &mut self,
         session: &mut Session,
@@ -680,11 +808,7 @@ impl Assistant {
         surely: bool,
         progress: OnProgress,
     ) -> Reply {
-        let undone = before.changed && self.do_put_back(1, None).ok;
-        let mut reply = self.answer(session, whole, progress);
-        if undone {
-            reply.text = t!("meant.i_took_the_first_one_back", text = reply.text);
-        }
+        let mut reply = self.done_right(session, before, whole, progress);
         // Asked "what did you mean?", people also move on to something else.
         let about_it = surely
             || before.missed

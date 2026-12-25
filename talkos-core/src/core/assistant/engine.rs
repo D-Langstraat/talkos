@@ -111,6 +111,7 @@ use super::understand::{
 use super::voice;
 use super::was_busy;
 use super::whereis;
+use super::which_one;
 use super::why;
 use super::wifi_password;
 use super::windows::{self, Move};
@@ -476,6 +477,8 @@ pub struct Assistant {
     /// When timers were last spoken of, and which one.
     pub(super) about_timers: Option<usize>,
     pub(super) last_timer: Option<i64>,
+    /// The plan or the timer that this turn made, in case it was a slip.
+    pub(super) made: Option<super::meant::Made>,
     /// The updates run, or did a moment ago.
     pub(super) keeps_house: bool,
     /// The hello said that there is a new version.
@@ -586,6 +589,7 @@ impl Assistant {
             asked_for_the_terminal: std::cell::Cell::new(None),
             about_timers: None,
             last_timer: None,
+            made: None,
             keeps_house: false,
             said_its_new: std::cell::Cell::new(false),
             needs_a_new_sign_in: std::cell::Cell::new(false),
@@ -1021,17 +1025,18 @@ impl Assistant {
             self.ran.borrow_mut().clear();
         }
         // A yes, a number or a correction is about what was asked before it.
+        let corrects = self.corrects(text) || matches!(session.pending, Some(Pending::Meant(_)));
         let of_its_own = self.kept_request
             && confirmation(text).is_none()
             && pick(text, &session.choices).is_none()
-            && meant::correction(text).is_none()
-            && !matches!(session.pending, Some(Pending::Meant(_)));
+            && !corrects;
         let was_asked = session.pending.is_some() || session.asked_to_pick;
         let theirs = match pick(text, &session.choices).filter(|_| !was_asked) {
             Some(offer) => offer,
             None => text.to_string(),
         };
         let changes = self.open_changes();
+        self.made = None;
         let came_up = self.at_hand.came_up;
         self.stood_for = None;
         self.hunch = None;
@@ -1083,7 +1088,14 @@ impl Assistant {
                 text: whole,
                 missed: reply.missed,
                 changed: now > changes,
+                made: None,
             });
+        } else if let Some(before) = self.before.as_mut().filter(|_| !corrects) {
+            // The answer to a question finished it, or it was taken back.
+            before.changed = (before.changed || now > changes) && now >= changes;
+        }
+        if let Some((made, before)) = self.made.take().zip(self.before.as_mut()) {
+            before.made = Some(made);
         }
         if !matches!(understand(text), Some(Intent::WhatYouRan)) {
             reply = self.show_or_hide_commands(session, reply);
@@ -1183,7 +1195,7 @@ impl Assistant {
         }
     }
 
-    fn open_changes(&self) -> usize {
+    pub(super) fn open_changes(&self) -> usize {
         let all = self.parts.undo.all();
         all.iter().filter(|change| !change.undone).count()
     }
@@ -1954,7 +1966,19 @@ impl Assistant {
         let planned = session.just_planned.take();
         match schedule::about_plans(text) {
             Some(schedule::Asks::Show) => return self.show_plans(),
-            Some(schedule::Asks::Cancel(which)) => return self.cancel_plans(&which),
+            Some(schedule::Asks::Cancel(which)) => {
+                // "Delete house plan" can be about a drawing.
+                let a_file = matches!(which, schedule::Which::About(_))
+                    && !self.has_a_plan(&which)
+                    && matches!(
+                        understand(text),
+                        Some(Intent::Files(FileChange::Trash { what, .. }))
+                            if !self.files_with_words(&what).is_empty()
+                    );
+                if !a_file {
+                    return self.cancel_plans(&which);
+                }
+            }
             None => {}
         }
         // "Remind me to call Ann at 5" has a time, so it is a plan.
@@ -5228,7 +5252,10 @@ impl Assistant {
             FileChange::Copy { from, to, except } => {
                 let source = match self.one_file(session, &from) {
                     Ok(path) => path,
-                    Err(reply) => return *reply,
+                    Err(reply) => {
+                        let but = except.map_or(String::new(), |e| format!(" except {e}"));
+                        return for_each(*reply, |path| format!("copy {path} to {to}{but}"));
+                    }
                 };
                 let target = self.destination(session, &to);
                 self.copy_file(session, &source, &target, except)
@@ -5236,7 +5263,12 @@ impl Assistant {
             FileChange::Duplicate { from, name } => {
                 let source = match self.one_file(session, &from) {
                     Ok(path) => path,
-                    Err(reply) => return *reply,
+                    Err(reply) => {
+                        return for_each(*reply, |path| match &name {
+                            Some(name) => format!("make a copy of {path} called {name}"),
+                            None => format!("make a copy of {path}"),
+                        })
+                    }
                 };
                 let target = beside(&source, name.as_deref());
                 self.copy_file(session, &source, &target, None)
@@ -5244,7 +5276,13 @@ impl Assistant {
             FileChange::Move { from, to } => {
                 let source = match self.one_file(session, &from) {
                     Ok(path) => path,
-                    Err(reply) => return *reply,
+                    Err(reply) => {
+                        let (verb, to) = match to.strip_suffix('/') {
+                            Some(folder) => ("move", folder),
+                            None => ("rename", to.as_str()),
+                        };
+                        return for_each(*reply, |path| [verb, path, "to", to].join(" "));
+                    }
                 };
                 // "rename a to b" stays in the same folder.
                 let into = to.strip_suffix('/').filter(|name| !name.contains('/'));
@@ -5414,7 +5452,7 @@ impl Assistant {
             }
             None => match self.one_file_in(session, what, folder.map(|_| root.as_path())) {
                 Ok(path) => vec![path],
-                Err(reply) => return *reply,
+                Err(reply) => return for_each(*reply, |path| format!("delete {path}")),
             },
         };
         let files: Vec<PathBuf> = files.into_iter().filter(|p| old_enough(p)).collect();
@@ -5485,14 +5523,21 @@ impl Assistant {
         }
         // "The folder Cars" is called Cars.
         let (name, kind) = meant::without_kind(said);
+        let low = said.to_lowercase();
+        let is_a_file = ["file ", "document "]
+            .iter()
+            .any(|word| low.trim_start_matches("the ").starts_with(word));
         if name != said {
             let direct = cwd.join(paths::expand_home(name));
-            if direct.is_dir() || kind.is_none() && direct.exists() {
+            if direct.is_dir() && !is_a_file || kind.is_none() && direct.is_file() {
                 return Ok(direct);
             }
         }
         let said = name;
-        if let Some(folder) = self.known_folder(&said.to_lowercase()) {
+        if let Some(folder) = self
+            .known_folder(&said.to_lowercase())
+            .filter(|_| !is_a_file)
+        {
             return Ok(folder);
         }
         let query = Query {
@@ -5501,17 +5546,20 @@ impl Assistant {
             ..Query::default()
         };
         let mut hits = find::search(root.unwrap_or(&self.parts.home), &query, 4);
+        if is_a_file {
+            hits.retain(|hit| !hit.is_folder);
+        }
         match hits.len() {
             0 => self
                 .folder_full_of(said)
                 .ok_or_else(|| Box::new(Reply::missed(t!("engine.i_cant_find_2", said = said)))),
             1 => Ok(hits.remove(0).path),
             _ => {
-                let list: Vec<String> = hits.iter().map(|h| paths::friendly(&h.path)).collect();
-                Err(Box::new(
-                    Reply::sorry(t!("engine.more_than_one_thing_is_called", said = said))
-                        .details(list.join("\n")),
-                ))
+                let ask = Reply::ask_back(t!("engine.more_than_one_thing_is_called", said = said));
+                Err(Box::new(hits.iter().fold(ask, |ask, hit| {
+                    let path = paths::friendly(&hit.path);
+                    ask.choice(path.clone(), path)
+                })))
             }
         }
     }
@@ -7108,6 +7156,16 @@ pub(super) fn confirmation(text: &str) -> Option<Confirmation> {
     yes.then_some(Confirmation::Yes)
 }
 
+/// The same request for each of the files on offer, by their whole names.
+fn for_each(mut reply: Reply, whole: impl Fn(&str) -> String) -> Reply {
+    for choice in &mut reply.choices {
+        if choice.label == choice.say {
+            choice.say = whole(&choice.label);
+        }
+    }
+    reply
+}
+
 /// "2" or "the second one", when there is a list to pick from.
 pub(super) fn pick(text: &str, choices: &[Choice]) -> Option<String> {
     let lower = text.trim().trim_end_matches('.').to_lowercase();
@@ -7126,7 +7184,10 @@ pub(super) fn pick(text: &str, choices: &[Choice]) -> Option<String> {
         "fourth" => 3,
         "fifth" => 4,
         "last" => choices.len().checked_sub(1)?,
-        number => number.parse::<usize>().ok()?.checked_sub(1)?,
+        number => match number.parse::<usize>() {
+            Ok(number) => number.checked_sub(1)?,
+            Err(_) => return which_one::among(text, choices),
+        },
     };
     choices.get(index).map(|c| c.say.clone())
 }

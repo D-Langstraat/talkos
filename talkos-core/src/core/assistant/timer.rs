@@ -843,6 +843,7 @@ impl Assistant {
             Err(e) => return Reply::sorry(t!("timer.i_couldnt_start_it", e = e)),
         };
         self.last_timer = Some(timer.id);
+        self.made = Some(super::meant::Made::Timer(timer.id));
         let id = timer.id;
         let says = match (kind, name) {
             (Kind::Stopwatch, _) => t!("timer.the_stopwatch_runs").to_string(),

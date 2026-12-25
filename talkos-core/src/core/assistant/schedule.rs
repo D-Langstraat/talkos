@@ -985,6 +985,7 @@ impl Assistant {
             Err(e) => return Reply::sorry(t!("schedule.i_couldnt_write_that_down", e = e)),
         };
         session.just_planned = Some(todo.id);
+        self.made = Some(super::meant::Made::Plan(todo.id));
         let cancel = format!("cancel plan {}", todo.id);
         let reply = Reply::say(says).choice(t!("schedule.cancel_it"), cancel);
         match todo.repeat {
@@ -1106,9 +1107,12 @@ impl Assistant {
         )
     }
 
-    /// Drop one by number, the ones with these words, or all of them.
-    pub(super) fn cancel_plans(&mut self, which: &Which) -> Reply {
-        let gone: Vec<Todo> = match which {
+    pub(super) fn has_a_plan(&self, which: &Which) -> bool {
+        !self.plans_of(which).is_empty()
+    }
+
+    fn plans_of(&self, which: &Which) -> Vec<Todo> {
+        match which {
             Which::All => self.plans(),
             Which::Number(id) => {
                 let one = self.parts.todos.get(*id);
@@ -1122,7 +1126,12 @@ impl Assistant {
                 };
                 self.plans().into_iter().filter(fits).collect()
             }
-        };
+        }
+    }
+
+    /// Drop one by number, the ones with these words, or all of them.
+    pub(super) fn cancel_plans(&mut self, which: &Which) -> Reply {
+        let gone = self.plans_of(which);
         if gone.is_empty() {
             return Reply::say(t!("schedule.i_have_no_plan_like_that"))
                 .choice(t!("schedule.whats_planned"), "what's planned");

@@ -1706,7 +1706,7 @@ fn lists(text: &str) -> Option<Everyday> {
             .trim_start_matches("the ")
             .trim_start_matches("a ")
             .trim();
-        let fine = (1..=2).contains(&name.split_whitespace().count())
+        let fine = (1..=LONGEST_LIST_NAME).contains(&name.split_whitespace().count())
             && name
                 .chars()
                 .all(|c| c.is_alphanumeric() || c == ' ' || c == '-')
@@ -1770,7 +1770,24 @@ fn lists(text: &str) -> Option<Everyday> {
     )?;
     let making = making
         .strip_prefix("a ")
-        .or_else(|| making.strip_prefix("my "))?;
+        .or_else(|| making.strip_prefix("my "))
+        .or_else(|| making.strip_prefix("another "))?;
+    let making = making.strip_prefix("new ").unwrap_or(making);
+    // With a name of its own: "a list called garden, with tomatoes and beans".
+    if let Some(rest) = making.strip_prefix("list ") {
+        let rest = ["called ", "named ", "and call it ", "with the name "]
+            .iter()
+            .find_map(|link| rest.strip_prefix(link))?;
+        let (name, items) = [" with ", ": "]
+            .iter()
+            .find_map(|link| rest.split_once(link))
+            .unwrap_or((rest, ""));
+        return Some(Everyday::AddToList {
+            list: named(name.trim_end_matches(',').trim_end_matches(" list"))?,
+            items: items_in(&typed(items)),
+            new: true,
+        });
+    }
     let (list, items) = match making.split_once(" list") {
         Some((list, rest)) => (list, rest.trim_start_matches(':').trim()),
         None => return None,
@@ -1801,6 +1818,8 @@ fn lists(text: &str) -> Option<Everyday> {
         new: true,
     })
 }
+
+const LONGEST_LIST_NAME: usize = 3;
 
 fn items_in(said: &str) -> Vec<String> {
     said.replace(" and ", ",")

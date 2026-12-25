@@ -114,6 +114,15 @@ const PAST: &[&str] = &[
     "undid", "undone", "went", "written", "wrote",
 ];
 
+/// Past forms that can't be read as an order, as "put" and "set" can.
+const FINISHED: &[&str] = &["sent", "wrote", "took", "threw"];
+
+/// What is done to files, lists and settings.
+const ON_A_COMPUTER: &[&str] = &[
+    "add", "clos", "copi", "creat", "delet", "download", "empti", "install", "mov", "mut", "open",
+    "renam", "remov", "sav", "switch", "turn", "updat",
+];
+
 /// Words in "-ing" that name a thing or start something else.
 const NOT_VERBS: &[&str] = &[
     "anything",
@@ -364,6 +373,20 @@ pub(super) fn reports_an_act(sentence: &str) -> bool {
                 && !no_act(verb)
                 && words.len() <= 14
                 && !words.iter().any(|w| FINITE.contains(w))
+        }
+        // "Renamed notes.txt to plan.txt.", and not "Founded in 1912" or
+        // "Grilled chicken with rice".
+        [verb, next, ..] if FINISHED.contains(verb) || verb.ends_with("ed") && !no_act(verb) => {
+            let points = [
+                "the", "your", "it", "a", "an", "all", "this", "that", "these", "those", "them",
+            ]
+            .contains(next)
+                || next.contains(['/', '.', '"', '_'])
+                || next.starts_with(|c: char| c.is_ascii_digit());
+            let to_a_thing = !["in", "on", "by", "from", "as", "to", "with", "for", "and"]
+                .contains(next)
+                && ON_A_COMPUTER.iter().any(|start| verb.starts_with(start));
+            (points || to_a_thing) && words.len() <= 14 && !words.iter().any(|w| FINITE.contains(w))
         }
         _ => {
             // Something was done to something here: "Your folder has been moved."
@@ -877,6 +900,11 @@ mod tests {
             "It's been deleted.",
             "Playing music.",
             "All set!",
+            "Renamed ~/Documents/groceries.txt to shopping.txt.",
+            "Moved the file to your desktop.",
+            "Deleted 3 files.",
+            "Okay, added milk to your list.",
+            "Created folder Trips.",
         ] {
             assert!(sentences(said).iter().any(|s| reports_an_act(s)), "{said}");
         }
@@ -885,6 +913,10 @@ mod tests {
     #[test]
     fn talk_is_not_a_report() {
         for said in [
+            "Founded in 1912 by two brothers.",
+            "Grilled chicken with rice.",
+            "Set the oven to 180 degrees.",
+            "Used the right way, it is safe.",
             "Deleting a branch keeps its commits.",
             "Opening a window lets in fresh air.",
             "I've always liked that song.",

@@ -239,7 +239,7 @@ fn list_in(low: &str) -> Option<String> {
         .iter()
         .filter_map(|whose| before.rfind(whose).map(|at| &before[at + whose.len()..]))
         .min_by_key(|name| name.len())?;
-    let fine = (1..=2).contains(&name.split_whitespace().count())
+    let fine = (1..=3).contains(&name.split_whitespace().count())
         && name
             .chars()
             .all(|c| c.is_alphanumeric() || " -".contains(c));

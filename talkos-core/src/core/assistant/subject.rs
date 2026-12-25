@@ -14,10 +14,12 @@ use std::time::{Duration, Instant};
 use super::again::{CHATTER, IT};
 use super::brain::Source;
 use super::engine::{Assistant, OnProgress, Session};
+use super::everyday::{self, Everyday};
 use super::intent::{FileChange, Intent};
 use super::pieces;
 use super::playing;
 use super::reply::Reply;
+use super::to_do;
 use super::understand::understand;
 use super::windows::{Order, Which};
 use crate::core::desktop::preferences::{self, Ask, To};
@@ -38,6 +40,8 @@ pub(super) enum Kind {
     Window,
     File,
     Music,
+    /// A list of theirs.
+    List,
 }
 
 /// The thing the last words were about.
@@ -249,6 +253,112 @@ fn with_the_name(text: &str, about: &str) -> Option<String> {
             .unwrap_or(0);
         format!("move {about} to {}", words[start..].join(" "))
     })
+}
+
+/// The list that a request names.
+fn list_in(whole: &str) -> Option<String> {
+    match everyday::understand(whole) {
+        Some(
+            Everyday::AddToList { list, .. }
+            | Everyday::OffTheList { list, .. }
+            | Everyday::ShowList(list),
+        ) => Some(list),
+        _ => match to_do::understand(whole) {
+            Some(to_do::Ask::Clear(list) | to_do::Ask::AsFile(list)) => Some(list),
+            _ => None,
+        },
+    }
+}
+
+/// "Put beans on it", "what's on it", "cross the milk off", "add eggs": what
+/// is done with a list, without its name. The things keep their commas.
+fn of_a_list(text: &str, about: &str) -> Option<String> {
+    let text = text.trim().trim_end_matches(['.', '!', '?', ' ']);
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    if low.len() != text.len() || text.lines().count() > 1 {
+        return None;
+    }
+    let mut start = 0;
+    while let Some((first, _)) = low[start..].split_once(' ') {
+        if !CHATTER.contains(&first.trim_matches(',')) && first != "also" {
+            break;
+        }
+        start += first.len() + 1;
+    }
+    let (text, low) = (&text[start..], &low[start..]);
+    let shows = [
+        "what's on",
+        "whats on",
+        "what is on",
+        "what's in",
+        "whats in",
+        "what all is on",
+        "show me",
+        "show",
+        "read me",
+        "read",
+        "let me see",
+        "see",
+        "open",
+    ];
+    let its = [
+        "it",
+        "that",
+        "there",
+        "the list",
+        "my list",
+        "that list",
+        "this list",
+    ];
+    let shown = shows.iter().any(|verb| {
+        low.strip_prefix(verb)
+            .is_some_and(|rest| its.contains(&rest.trim()))
+    });
+    if shown {
+        return Some(format!("what's on {about}"));
+    }
+    // Where "on it" starts, and nothing comes behind it.
+    let ends = |links: &[&str]| {
+        links.iter().find_map(|link| {
+            its.iter()
+                .find_map(|it| low.strip_suffix(&[" ", link, " ", it].concat()))
+                .map(str::len)
+        })
+    };
+    let (verb, rest) = low.split_once(' ')?;
+    let from = verb.len() + 1;
+    let things = |end: usize| {
+        let things = text.get(from..end)?.trim().trim_end_matches(',');
+        let one = things.to_lowercase();
+        let fine = !things.is_empty() && !IT.contains(&one.as_str());
+        fine.then_some(things)
+    };
+    if ["add", "put", "write", "stick", "throw", "get"].contains(&verb) {
+        // "add eggs" says enough, and "put eggs" doesn't.
+        let bare = verb == "add"
+            && !rest
+                .split(' ')
+                .any(|w| ["to", "on", "in", "into", "onto", "for", "a", "an", "new"].contains(&w));
+        let end = ends(&["on", "onto", "to", "in"]).or(bare.then_some(low.len()))?;
+        return Some(format!("add {} to {about}", things(end)?));
+    }
+    if [
+        "take", "cross", "remove", "strike", "scratch", "delete", "check",
+    ]
+    .contains(&verb)
+    {
+        let end = ends(&["off", "from", "off of"])
+            .or_else(|| rest.strip_suffix(" off").map(|r| from + r.len()))?;
+        return Some(format!("take {} off {about}", things(end)?));
+    }
+    let clears = ["clear", "empty"].contains(&verb) && its.contains(&rest);
+    if clears {
+        return Some(format!("clear {about}"));
+    }
+    let saves = ["as a file", "to a file", "in a file"];
+    let kept = saves.iter().find_map(|end| rest.strip_suffix(end));
+    (verb == "save" && kept.is_some_and(|it| its.contains(&it.trim())))
+        .then(|| format!("save {about} as a file"))
 }
 
 /// "Half the screen on the right", "full size now", "shut it": what is done
@@ -493,6 +603,10 @@ impl Assistant {
         }
         let new = shown
             .map(|name| Subject::new(Kind::File, name))
+            .or_else(|| {
+                let list = list_in(whole).filter(|_| reply.ok)?;
+                Some(Subject::new(Kind::List, format!("my {list} list")))
+            })
             .or_else(|| pieces::moved(whole).map(|p| Subject::new(Kind::Piece, format!("the {p}"))))
             .or_else(|| intent.as_ref().and_then(|intent| of(intent, whole)))
             .or_else(|| named_in(whole));
@@ -544,6 +658,11 @@ impl Assistant {
         if subject.kind == Kind::File && gets_rid(text) {
             return self.about_this(session, "delete that", progress);
         }
+        if subject.kind == Kind::List && !other {
+            let whole = of_a_list(text, about)?;
+            self.stood_for = Some(whole.clone());
+            return Some(self.answer(session, &whole, progress));
+        }
         let whole = if other {
             let at = low.find("the other")?;
             format!("{}{about}", &low[..at])
@@ -583,6 +702,7 @@ impl Assistant {
             ),
             // What they point at has rules of its own, for "there" and "it".
             Kind::File => false,
+            Kind::List => list_in(&whole).is_some(),
             Kind::Control | Kind::Music => {
                 understand(&whole).is_some() || pieces::thing_and_place(&whole).is_some()
             }
@@ -632,6 +752,38 @@ mod tests {
             ("show my documents", None),
         ] {
             let got = with_the_name(text, "the clock");
+            assert_eq!(got.as_deref(), wanted, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_list_goes_on_without_its_name() {
+        for (text, wanted) in [
+            (
+                "put Tomatoes, beans and corn on it",
+                Some("add Tomatoes, beans and corn to my garden list"),
+            ),
+            ("also add beets", Some("add beets to my garden list")),
+            ("whats on it", Some("what's on my garden list")),
+            ("ok show me the list", Some("what's on my garden list")),
+            (
+                "take the beans off it",
+                Some("take the beans off my garden list"),
+            ),
+            (
+                "cross the corn off",
+                Some("take the corn off my garden list"),
+            ),
+            ("clear it", Some("clear my garden list")),
+            ("save it as a file", Some("save my garden list as a file")),
+            ("add a new user", None),
+            ("add milk to my shopping list", None),
+            ("put it on the desktop", None),
+            ("take it off", None),
+            ("what is it", None),
+            ("open firefox", None),
+        ] {
+            let got = of_a_list(text, "my garden list");
             assert_eq!(got.as_deref(), wanted, "{text}");
         }
     }
