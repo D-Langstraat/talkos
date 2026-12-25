@@ -343,6 +343,11 @@ fn open_again(words: Option<String>) {
     eprintln!("talkos-overlay: can't open the new version: {error}");
 }
 
+/// "Yes", or "keep" for something that is there already to be looked at.
+fn is_a_yes(choice: &talkos_core::core::assistant::Choice) -> bool {
+    ["yes", "keep"].contains(&choice.say.as_str())
+}
+
 /// Written down when the window closes, however that happens.
 #[derive(Default)]
 struct KeptSize {
@@ -1381,8 +1386,8 @@ impl App {
     fn button_of(&self, typed: &str) -> Option<String> {
         let reply = self.reply.as_ref()?;
         // No key starts with a number, so a number there is a button as well.
-        let permission = reply.secret.is_some()
-            || reply.asks && reply.choices.first().is_some_and(|c| c.say == "yes");
+        let permission =
+            reply.secret.is_some() || reply.asks && reply.choices.first().is_some_and(is_a_yes);
         if !permission || !self.input.is_empty() || self.busy || typed.len() != 1 {
             return None;
         }
@@ -2064,10 +2069,12 @@ impl App {
         };
 
         let answer = self.answered(&reply.text, place, 17.0);
-        let buttons = (!reply.choices.is_empty()).then(|| {
+        // A timer has its buttons on its own line, right above.
+        let there = timers::has_these_buttons(&self.now.timers, &reply.choices);
+        let buttons = (!reply.choices.is_empty() && !there).then(|| {
             column(reply.choices.iter().enumerate().map(|(i, choice)| {
                 let label = format!("{}  {}", i + 1, choice.label);
-                let main = reply.asks && !reply.careful && choice.say == "yes";
+                let main = reply.asks && !reply.careful && is_a_yes(choice);
                 button(text(label).size(14))
                     .padding(Padding::from([7, 14]))
                     .on_press(Message::Say(choice.say.clone()))

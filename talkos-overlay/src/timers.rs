@@ -4,6 +4,7 @@
 use chrono::{DateTime, Local};
 use iced::widget::{button, container, row, space, Column};
 use iced::{border, Background, Color, Element, Fill, Padding};
+use talkos_core::core::assistant::Choice;
 use talkos_core::core::timers::{Kind, State, Timer};
 use talkos_core::t;
 use talkos_service::protocol::OnTimer;
@@ -79,9 +80,25 @@ fn line(timer: &Timer, now: DateTime<Local>) -> Element<'_, Message> {
         .into()
 }
 
+/// More than these don't get a line each.
+const MOST: usize = 4;
+
+/// Whether these buttons are on the line of one timer already, like "pause
+/// timer 3". Buttons that ask which timer stay.
+pub fn has_these_buttons(timers: &[Timer], choices: &[Choice]) -> bool {
+    let of = |choice: &Choice| -> Option<i64> {
+        let (_, id) = choice.say.rsplit_once(" timer ")?;
+        id.parse().ok()
+    };
+    let Some(id) = choices.first().and_then(of) else {
+        return false;
+    };
+    choices.iter().all(|choice| of(choice) == Some(id))
+        && timers.iter().take(MOST).any(|timer| timer.id == id)
+}
+
 /// Each on a line, what ends first on top.
 pub fn lines(timers: &[Timer]) -> Option<Element<'_, Message>> {
-    const MOST: usize = 4;
     let now = Local::now();
     let all = timers.iter().take(MOST).map(|timer| line(timer, now));
     (!timers.is_empty()).then(|| {
@@ -132,5 +149,22 @@ mod tests {
         assert_eq!(face(&long, now), "1:05:09");
         let watch = Timer::new(Kind::Stopwatch, "", Duration::zero());
         assert_eq!(face(&watch, now + Duration::milliseconds(61_900)), "1:01");
+    }
+    #[test]
+    fn the_buttons_of_a_timer_are_there_once() {
+        let mut timer = Timer::new(Kind::Timer, "", Duration::minutes(5));
+        timer.id = 3;
+        let all = [timer];
+        let buttons = |says: &[&str]| -> Vec<Choice> {
+            says.iter().map(|says| Choice::new("x", *says)).collect()
+        };
+        let set = ["pause timer 3", "add 1 minute to timer 3", "stop timer 3"];
+        assert!(has_these_buttons(&all, &buttons(&set)));
+        assert!(!has_these_buttons(&[], &buttons(&set)));
+        // "Which one?" needs its answers.
+        let which = ["pause timer 3", "pause timer 4"];
+        assert!(!has_these_buttons(&all, &buttons(&which)));
+        assert!(!has_these_buttons(&all, &buttons(&["undo that"])));
+        assert!(!has_these_buttons(&all, &[]));
     }
 }
