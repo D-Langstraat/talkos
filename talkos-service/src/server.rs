@@ -112,7 +112,12 @@ pub fn listen(path: &Path) -> std::io::Result<UnixListener> {
         }
         std::fs::remove_file(path)?;
     }
-    let listener = UnixListener::bind(path)?;
+    // SAFETY: only changes which rights new files of this process get.
+    let before = unsafe { libc::umask(0o177) };
+    let listener = UnixListener::bind(path);
+    // SAFETY: as above.
+    unsafe { libc::umask(before) };
+    let listener = listener?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     Ok(listener)
 }
@@ -292,6 +297,10 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
         if !request.is_only_a_look() {
             shared.touch();
         }
+        // What must not be seen stays nowhere it was read into.
+        if matches!(request, ToService::Answer { .. } | ToService::Secret(_)) {
+            wipe(&mut line);
+        }
         match request {
             ToService::Hello { cwd, in_passing } => {
                 session = Session::in_folder(cwd.filter(|folder| folder.is_dir()));
@@ -337,7 +346,6 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 });
             }
             ToService::Answer { id, text } => {
-                wipe(&mut line);
                 answers::answer(id, &text);
             }
             ToService::Typing(text) => {

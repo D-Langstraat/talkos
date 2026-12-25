@@ -74,7 +74,7 @@ const PLACES: &[Place] = &[
         asks: &["what graphics card is in here", "what resolution is my screen"],
         words: "graphics gpu video card driver nvidia amd intel screen resolution monitor display \
                 hardware specs",
-        command: "for kind in 0300 0302 0380; do lspci -k -d ::$kind 2>/dev/null; done; \
+        command: "lspci -k -d ::0300 2>/dev/null; lspci -k -d ::0302 2>/dev/null; lspci -k -d ::0380 2>/dev/null; \
                   grep -H . /sys/class/drm/*/modes 2>/dev/null | sort -u -t: -k1,1 | head -n 4; \
                   xrandr --current 2>/dev/null | grep '[*]'",
     },

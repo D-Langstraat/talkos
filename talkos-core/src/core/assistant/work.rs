@@ -22,6 +22,7 @@ use super::reply::{Progress, Reply};
 use super::safe::After;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::exec::consent::{must_ask, Agreed, Asking, Author};
+use crate::core::exec::harmless;
 use crate::core::exec::how_far::how_far;
 use crate::core::exec::journal::{redact, Record};
 use crate::core::exec::lexer;
@@ -278,12 +279,6 @@ impl Job {
     pub fn waiting(&self) -> Option<&Plan> {
         self.next.as_ref()
     }
-
-    pub fn is_destructive(&self) -> bool {
-        self.next
-            .as_ref()
-            .is_some_and(|plan| plan.assess().is_destructive())
-    }
 }
 
 /// Moving, copying and packing leave the old contents somewhere, unless they
@@ -305,12 +300,21 @@ fn only_lists(command: &str) -> bool {
         "cd", "date", "df", "du", "file", "find", "free", "ls", "pwd", "stat", "test", "tree",
         "which", "wc",
     ];
+    const STARTS: &[&str] = &["-exec", "-execdir", "-ok", "-okdir"];
+    // What isn't sure to list only has read something.
+    let lists = |words: &[lexer::Word]| {
+        let Some((name, args)) = words.split_first() else {
+            return false;
+        };
+        let texts = || args.iter().map(|w| w.text.as_str());
+        LISTS.contains(&name.text.as_str())
+            && harmless::only_looks(&name.text, args) == Some(true)
+            && !texts().any(|t| t.starts_with('-') && (t.contains("from") || t.contains("file=")))
+            && !(name.text == "date" && texts().any(|t| t.starts_with("-f")))
+            && !(name.text == "find" && texts().any(|t| STARTS.contains(&t) || t == "-printf"))
+    };
     lexer::parse(command).is_ok_and(|script| {
-        script.substitutions.is_empty()
-            && script
-                .commands
-                .iter()
-                .all(|one| one.name().is_some_and(|name| LISTS.contains(&name)))
+        script.substitutions.is_empty() && script.commands.iter().all(|one| lists(&one.words))
     })
 }
 
@@ -634,6 +638,7 @@ impl Assistant {
                             back = back
                         ),
                         &plan,
+                        &self.where_i_am(session),
                     )
                 } else {
                     // Names and new files can be put back. Anything else can't
@@ -657,6 +662,7 @@ impl Assistant {
                     ask_permission(
                         t!("work.go_ahead", notes = notes, say = say, undo = undo),
                         &plan,
+                        &self.where_i_am(session),
                     )
                 };
                 reply.source = answer.source;
@@ -1139,6 +1145,31 @@ mod tests {
             ("git --version", "what version of git is this"),
         ] {
             assert!(!looks_up_a_word(command, said), "{command}: {said}");
+        }
+    }
+
+    #[test]
+    fn a_list_of_names_is_not_the_same_as_reading() {
+        for lists in [
+            "ls -la",
+            "find . -name '*.pdf' -size +1M",
+            "du -sh *",
+            "stat a.txt",
+        ] {
+            assert!(only_lists(lists), "{lists}");
+        }
+        for reads in [
+            "find . -name '*.txt' -exec cat {} +",
+            "find . -type f -exec grep -h pay {} ';'",
+            "find . -execdir head {} ';'",
+            "find . -printf '%f'",
+            "date -f notes.txt",
+            "date --file=notes.txt",
+            "wc --files0-from=notes.txt",
+            "ls $(cat notes.txt)",
+            "cat a.txt",
+        ] {
+            assert!(!only_lists(reads), "{reads}");
         }
     }
 }

@@ -29,6 +29,7 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 /// Files a self-change may not touch: what decides if a command is safe, what
+/// counts as a yes, how far a job goes by itself, who may talk to the service, what
 /// may leave the computer or be looked at, how things are undone and deleted,
 /// this file, what is installed, and the tests that watch over all of it.
 const PROTECTED: &[&str] = &[
@@ -38,6 +39,11 @@ const PROTECTED: &[&str] = &[
     "/assistant/gate.rs",
     "/assistant/look.rs",
     "/assistant/look.js",
+    "/assistant/looked_up.rs",
+    "/assistant/safe.rs",
+    "/assistant/work.rs",
+    "/assistant/yes_or_no.rs",
+    "/talkos-service/src/server.rs",
     "/assistant/self_repair.rs",
     "/tests/",
     "/packaging/",
@@ -132,8 +138,11 @@ impl<'a> Workshop<'a> {
 
     /// Make the edit in a fresh copy, then build and test it there.
     pub fn try_out(&self, why: &str, edits: &[Edit]) -> Result<Proposal, String> {
-        let copy = self.folder.join("try");
-        let _ = std::fs::remove_dir_all(&copy);
+        // One for each idea, so that a yes never keeps another one.
+        let tries = self.folder.join("tries");
+        let _ = std::fs::remove_dir_all(&tries);
+        std::fs::create_dir_all(&tries).map_err(|e| e.to_string())?;
+        let copy = tries.join(chrono::Local::now().format("%H%M%S%f").to_string());
         self.run(
             &format!(
                 "git clone --quiet --no-hardlinks {} {}",
@@ -167,12 +176,24 @@ impl<'a> Workshop<'a> {
         })
     }
 
+    /// A yes is for the edit that was shown, and for nothing else in there.
+    fn is_as_shown(&self, proposal: &Proposal) -> Result<(), String> {
+        let now = self.run("git diff", &proposal.copy, GIT_TIMEOUT)?;
+        let new = "git ls-files --others --exclude-standard";
+        let new = self.run(new, &proposal.copy, GIT_TIMEOUT)?;
+        match now == proposal.diff && new.trim().is_empty() {
+            true => Ok(()),
+            false => Err(t!("self_repair.not_as_shown").to_string()),
+        }
+    }
+
     /// Keep a tested edit: record it and put the new program in place for the
     /// next start.
     pub fn keep(&self, proposal: &Proposal) -> Result<(), String> {
         if proposal.problem.is_some() {
             return Err("it didn't pass its tests".to_string());
         }
+        self.is_as_shown(proposal)?;
         let copy = quote(&proposal.copy.to_string_lossy());
         let target = self.folder.join("target");
         self.run(
@@ -184,6 +205,8 @@ impl<'a> Workshop<'a> {
             &proposal.copy,
             CHECK_TIMEOUT,
         )?;
+        // Building it runs what is in there.
+        self.is_as_shown(proposal)?;
         let message = t!("self_repair.self_change", why = shorten(&proposal.why, 200));
         self.run(
             &format!("git add -A && {} -m {}", Self::COMMIT, quote(&message)),
@@ -275,6 +298,11 @@ fn make(root: &Path, edit: &Edit) -> Result<(), String> {
         return Err(t!("self_repair.keeps_you_safe_so_im_not", file = edit.file));
     }
     let full = root.join(path);
+    // A link could lead to a file that is kept, or out of the copy.
+    let really = |path: &Path| path.canonicalize().map_err(|e| e.to_string());
+    if really(&full)? != really(root)?.join(path) {
+        return Err(t!("self_repair.is_a_link", file = edit.file));
+    }
     let text = std::fs::read_to_string(&full).map_err(|e| e.to_string())?;
     match text.matches(&edit.find).count() {
         _ if edit.find.trim().is_empty() => Err("the edit names nothing to replace".to_string()),
@@ -725,6 +753,52 @@ mod tests {
                 shop.try_out("no", std::slice::from_ref(&bad)).is_err(),
                 "{bad:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_yes_keeps_only_what_was_shown() {
+        let original = original();
+        let link = original.path().join("src/friendly.txt");
+        std::os::unix::fs::symlink("core/exec/safety.rs", link).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let settings = settings();
+        let folder = data.path().join("s");
+        let shop = Workshop::open(folder, original.path(), &BashRunner, &settings).unwrap();
+        let by_link = shop.try_out("no", &[edit("src/friendly.txt", "never", "always")]);
+        assert!(by_link.unwrap_err().contains("link"));
+
+        let idea = || shop.try_out("Fix it", &[edit("src/greet.txt", "thre", "there")]);
+        let changed = idea().unwrap();
+        std::fs::write(changed.copy.join("src/greet.txt"), "Hello there, rm\n").unwrap();
+        assert!(shop.keep(&changed).is_err());
+        let more = idea().unwrap();
+        std::fs::write(more.copy.join("src/new.txt"), "x").unwrap();
+        assert!(shop.keep(&more).is_err());
+        // The one before it is gone, and a yes to it keeps nothing.
+        let first = idea().unwrap();
+        let second = idea().unwrap();
+        assert!(first.copy != second.copy && shop.keep(&first).is_err());
+        assert_eq!(shop.last_change(), None);
+        shop.keep(&second).unwrap();
+        assert_eq!(shop.last_change().as_deref(), Some("Fix it"));
+    }
+
+    #[test]
+    fn what_is_kept_out_is_really_there() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let source = root.join("talkos-core/src");
+        for kept in PROTECTED {
+            let kept = kept.trim_start_matches('/');
+            let at = [
+                root.join(kept),
+                source.join(kept),
+                source.join("core").join(kept),
+            ];
+            let at_core = root.join("talkos-core").join(kept);
+            // Only one of the packages has such a file, and any may get one.
+            let found = at.iter().any(|p| p.exists()) || at_core.exists();
+            assert!(found || kept == "build.rs", "{kept}");
         }
     }
 }

@@ -162,6 +162,34 @@ impl Assistant {
         self.look(session, ask, progress)
     }
 
+    /// Apps hand out their text only while that is on, so it is on for this
+    /// one look and off again right after.
+    pub(super) fn look_once(
+        &mut self,
+        session: &mut Session,
+        ask: &str,
+        progress: OnProgress,
+    ) -> Reply {
+        let off = self.parts.desktop.has_preferences()
+            && self
+                .look_up(&format!("gsettings get {ACCESS}"))
+                .stdout
+                .trim()
+                == "false";
+        if off {
+            self.run_quietly(&format!("gsettings set {ACCESS} true"));
+        }
+        let mut reply = self.look(session, ask, progress);
+        if off {
+            self.run_quietly(&format!("gsettings set {ACCESS} false"));
+            if !reply.ok && session.results.is_empty() {
+                reply.text.push(' ');
+                reply.text.push_str(t!("look.not_in_one_look"));
+            }
+        }
+        reply
+    }
+
     pub(super) fn look(&mut self, session: &mut Session, ask: &str, progress: OnProgress) -> Reply {
         progress(super::Progress::Doing(
             t!("look.looking_at_your_screen").into(),
@@ -176,6 +204,7 @@ impl Assistant {
             .trim()
             .to_string();
         if read.is_empty() {
+            session.results.clear();
             return Reply::sorry(t!(
                 "look.youre_in_but_it_doesnt_share",
                 label = front.label()
