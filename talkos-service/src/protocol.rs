@@ -25,6 +25,9 @@ pub enum ToService {
     /// The run button beside a command that was typed before. Answered like
     /// something said.
     Again(String),
+    /// Files and folders that were let go over TalkOS, by where they are.
+    /// Answered like something said.
+    Here(Vec<String>),
     /// Typed into a hidden box. Answered like something said, and kept out of
     /// the chat and the logs.
     Secret(Secret),

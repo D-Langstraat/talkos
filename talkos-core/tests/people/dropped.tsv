@@ -1,0 +1,51 @@
+# What is said after something was dropped on the taco, what it asks for, and the place, name or app.
+# NONE is about something else.
+move it to documents	MOVE	documents
+move it to my Taxes folder	MOVE	my Taxes folder
+put them in pictures	MOVE	pictures
+stick these on the desktop please	MOVE	the desktop
+move it	MOVE	
+copy this to downloads	COPY	downloads
+make a copy of it	COPY	
+call it Lease 2026	RENAME	Lease 2026
+rename it to holiday plans	RENAME	holiday plans
+rename it	RENAME	
+change its name to Budget	RENAME	Budget
+delete it	TRASH	
+throw this away	TRASH	
+get rid of them	TRASH	
+put them in the trash	TRASH	
+open it	OPEN	
+open	OPEN	
+open this in gimp	OPEN	gimp
+open them with the text editor	OPEN	the text editor
+zip them	PACK	
+make a zip of these	PACK	
+unzip it	UNPACK	
+unpack this	UNPACK	
+how big is it?	DETAILS	
+what kind of file is it?	DETAILS	
+where is this from and when was it changed	DETAILS	
+make it my wallpaper	WALLPAPER	
+use this as my background	WALLPAPER	
+what does it say?	READ	
+summarize this	READ	
+summarize	READ	
+explain this to me	READ	
+who signed it?	READ	
+is there a date in this?	READ	
+translate this into Spanish	READ	
+never mind	NOTHING	
+leave it alone	NOTHING	
+turn it into a pdf	ELSE	
+rotate this picture to the left	ELSE	
+make them half as big	ELSE	
+remove the background from this picture	ELSE	
+open firefox	NONE	
+play some music	NONE	
+turn the volume down	NONE	
+what's the weather	NONE	
+make a folder called Trips	NONE	
+delete old files in downloads	NONE	
+how much space is left on my computer	NONE	
+remind me to call the bank	NONE	

@@ -301,7 +301,11 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 let menu = shared.assistant().menu();
                 send(&FromService::Menu(menu))?;
             }
-            ToService::Say(_) | ToService::Again(_) | ToService::Secret(_) | ToService::Pick(_) => {
+            ToService::Say(_)
+            | ToService::Again(_)
+            | ToService::Here(_)
+            | ToService::Secret(_)
+            | ToService::Pick(_) => {
                 let mut gone = false;
                 let mut assistant = shared.assistant();
                 let mut on_progress = |progress| {
@@ -315,6 +319,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                     ToService::Again(text) => {
                         assistant.run_again(&mut session, text, &mut on_progress)
                     }
+                    ToService::Here(files) => assistant.is_here(&mut session, files),
                     ToService::Pick(say) => {
                         assistant.picked_in_the_menu(&mut session, say, &mut on_progress)
                     }

@@ -29,6 +29,7 @@ use iced::{
 use look::text;
 use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::chats::ChatLine;
+use talkos_core::core::assistant::dropped;
 use talkos_core::core::assistant::matches::{Match, Matches};
 use talkos_core::core::assistant::menu::Menu;
 use talkos_core::core::assistant::said_at::{self, Said};
@@ -74,17 +75,18 @@ const SHOWN: usize = 60;
 fn main() -> iced::Result {
     let press = match std::env::args().nth(1).as_deref() {
         Some("--settings") => Press::Settings,
+        Some("--here") => Press::Here(std::env::args().skip(2).collect()),
         Some("--restart") if !toggle::start_over() => return Ok(()),
         _ => Press::Key,
     };
     // A second press of the quick key closes the window that is open.
-    let Some(presses) = toggle::first_or_tell(press) else {
+    let Some(presses) = toggle::first_or_tell(&press) else {
         return Ok(());
     };
     let presses = Arc::new(Mutex::new(Some(presses)));
     look::read();
     iced::daemon(
-        move || App::new(Arc::clone(&presses), press == Press::Settings),
+        move || App::new(Arc::clone(&presses), &press),
         App::update,
         App::view,
     )
@@ -185,6 +187,8 @@ enum Message {
     Settings,
     /// From the list of apps: opens it, and never closes it.
     OnlySettings,
+    /// Files that were let go over TalkOS.
+    Here(Vec<String>),
     SettingsAre(Result<Menu, String>),
     /// While the menu is open: something may have changed elsewhere.
     LookAgain,
@@ -281,6 +285,8 @@ struct App {
     said: Vec<String>,
     /// Said while the window was still opening. It goes first.
     early: Option<String>,
+    /// Let go over TalkOS before it could take it.
+    landed: Option<Vec<String>>,
     /// Opened from "TalkOS settings".
     settings_first: bool,
     /// How far back the up arrow has gone.
@@ -404,7 +410,7 @@ fn typed_or_moved(event: Event, status: event::Status) -> Option<Message> {
 impl App {
     fn new(
         presses: Arc<Mutex<Option<mpsc::UnboundedReceiver<Press>>>>,
-        settings_first: bool,
+        press: &Press,
     ) -> (Self, Task<Message>) {
         let connect = in_background(|send| {
             let client = Client::open(&paths::socket_path(), Some(paths::home_dir()));
@@ -441,6 +447,7 @@ impl App {
             Task::stream(presses).map(|press| match press {
                 Press::Key => Message::Close,
                 Press::Settings => Message::OnlySettings,
+                Press::Here(files) => Message::Here(files),
             })
         });
         // From the window before the update, which couldn't do it any more.
@@ -451,7 +458,11 @@ impl App {
             window: Some(window),
             greeting: t!("window.one_moment").to_string(),
             early,
-            settings_first,
+            settings_first: *press == Press::Settings,
+            landed: match press {
+                Press::Here(files) => Some(files.clone()),
+                _ => None,
+            },
             typing: Some(typing),
             waiting,
             ..Self::default()
@@ -546,6 +557,9 @@ impl App {
                 self.suggestions = welcome.suggestions.clone();
                 self.status = welcome.status.clone();
                 self.show_talk(&welcome.so_far);
+                if self.landed.is_some() {
+                    return Task::batch([self.show_newest(), self.take_what_landed()]);
+                }
                 match self.early.take() {
                     Some(words) => self.say(words),
                     None if std::mem::take(&mut self.settings_first) => {
@@ -714,7 +728,14 @@ impl App {
                 let copy = reply.copy.take().map_or_else(Task::none, to_the_clipboard);
                 self.reply = Some(reply);
                 self.news = self.away > NEAR;
-                Task::batch([operation::focus(INPUT), copy, open, ask_for_the_side()])
+                let landed = self.take_what_landed();
+                Task::batch([
+                    operation::focus(INPUT),
+                    copy,
+                    open,
+                    ask_for_the_side(),
+                    landed,
+                ])
             }
             Message::Outdated(words) => {
                 self.busy = false;
@@ -845,6 +866,10 @@ impl App {
             Message::NoMenu => {
                 self.menu = None;
                 Task::none()
+            }
+            Message::Here(files) => {
+                self.landed = Some(files);
+                self.take_what_landed()
             }
             Message::Settings if self.settings.is_some() => self.close_the_settings(),
             Message::Settings if self.menu_closed.is_some_and(|at| at.elapsed() < SAME_PRESS) => {
@@ -1459,6 +1484,20 @@ impl App {
             None,
             move |client, progress| client.secret(secret, progress),
         )
+    }
+
+    /// What was let go over TalkOS, once nothing else is going on.
+    fn take_what_landed(&mut self) -> Task<Message> {
+        if self.busy || self.client.is_none() {
+            return Task::none();
+        }
+        let Some(files) = self.landed.take() else {
+            return Task::none();
+        };
+        let shown = dropped::shown(&files);
+        self.send(shown, None, move |client, progress| {
+            client.is_here(files, progress)
+        })
     }
 
     fn send(

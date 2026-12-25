@@ -18,22 +18,29 @@ pub fn make_room() {
 }
 
 /// What the window is called for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Press {
     /// The quick key.
     Key,
     /// "TalkOS settings" in the list of apps.
     Settings,
+    /// Files that were let go over the window or over the taco in the dock.
+    Here(Vec<String>),
 }
 
 /// If a window is open, tell it what is wanted and return `None`: it closes
 /// for the key when it can be typed in. Otherwise become the window, and hear
 /// about later presses.
-pub fn first_or_tell(press: Press) -> Option<mpsc::UnboundedReceiver<Press>> {
+pub fn first_or_tell(press: &Press) -> Option<mpsc::UnboundedReceiver<Press>> {
     let path = paths::socket_path().with_file_name("talkos-overlay.sock");
-    if press == Press::Settings {
+    let tells = match press {
+        Press::Key => None,
+        Press::Settings => Some(SETTINGS.to_string()),
+        Press::Here(files) => Some(format!("{HERE}\n{}", files.join("\n"))),
+    };
+    if let Some(tells) = tells {
         if let Ok(mut open) = UnixStream::connect(&path) {
-            let _ = open.write_all(SETTINGS);
+            let _ = open.write_all(tells.as_bytes());
             to_the_front();
             return None;
         }
@@ -148,18 +155,23 @@ fn anyway(what: &str) -> bool {
     said_by("notify-send", &with).trim() == "yes"
 }
 
-const SETTINGS: &[u8] = b"settings";
+const SETTINGS: &str = "settings";
+const HERE: &str = "here";
+/// Names of files, and no more of them than anyone drops.
+const MOST: u64 = 2_000_000;
 
 fn wanted(caller: std::io::Result<UnixStream>) -> Press {
     let mut said = Vec::new();
     if let Ok(caller) = caller {
         // Nobody holds the window up.
         let _ = caller.set_read_timeout(Some(std::time::Duration::from_millis(300)));
-        let _ = caller.take(16).read_to_end(&mut said);
+        let _ = caller.take(MOST).read_to_end(&mut said);
     }
-    if said == SETTINGS {
-        Press::Settings
-    } else {
-        Press::Key
+    let said = String::from_utf8_lossy(&said);
+    let mut lines = said.lines();
+    match lines.next() {
+        Some(SETTINGS) => Press::Settings,
+        Some(HERE) => Press::Here(lines.map(str::to_string).collect()),
+        _ => Press::Key,
     }
 }

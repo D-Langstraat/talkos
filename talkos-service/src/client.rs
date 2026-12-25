@@ -267,6 +267,20 @@ impl Client {
         self.wait_for_answer(ToService::Again(text.to_string()), on_progress)
     }
 
+    /// Something was let go over the window or the taco.
+    pub fn is_here(
+        &mut self,
+        files: Vec<String>,
+        on_progress: &mut dyn FnMut(Progress),
+    ) -> std::io::Result<(Reply, Status)> {
+        if let Client::Own(own) = self {
+            let (assistant, session) = own.as_mut();
+            let reply = assistant.is_here(session, &files);
+            return Ok((reply, assistant.status()));
+        }
+        self.wait_for_answer(ToService::Here(files), on_progress)
+    }
+
     /// What can be set, and how it is now.
     pub fn menu(&mut self) -> std::io::Result<Menu> {
         if let Client::Own(own) = self {

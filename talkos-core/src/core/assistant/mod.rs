@@ -22,6 +22,7 @@ pub mod defaults;
 mod diagnose;
 mod dock;
 mod dress;
+pub mod dropped;
 mod elsewhere;
 pub mod engine;
 pub mod episodes;

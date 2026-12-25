@@ -86,6 +86,10 @@ const NAME_LINE = 20;
 const TIGHT = 8;
 // What an icon on Ubuntu's desktop takes, with its name under it.
 const ICON = {width: 120, height: 106, gap: 2};
+const OUR_APP = 'talkos.desktop';
+// What a file is dragged as, and more names than anyone drops.
+const FILES = 'text/uri-list';
+const MOST_NAMES = 200000;
 const DOCK_SCHEMA = 'org.gnome.shell.extensions.dash-to-dock';
 
 // Dropped this near to a side, by share of the screen, a window belongs to it.
@@ -134,10 +138,13 @@ export default class TalkosDesktop extends Extension {
         this._placeOurs();
         this._dockMenu();
         this._appIcons();
+        this._takeDrops();
     }
 
     disable() {
         this._appIcons(USUAL_ICONS);
+        this._dragEnds();
+        global.display.get_selection().disconnectObject(this);
         this._injected?.clear();
         this._injected = null;
         this._settings.disconnectObject(this);
@@ -225,9 +232,10 @@ export default class TalkosDesktop extends Extension {
         this._superTabIsOurs = ours;
     }
 
-    _openTalkos() {
+    // With `files`, addresses of what was dropped on us.
+    _openTalkos(files = null) {
         // A window that is open and can't be typed in right now comes here.
-        if (this._toFront())
+        if (this._toFront() && !files)
             return;
         Main.overview.hide();
         try {
@@ -235,7 +243,7 @@ export default class TalkosDesktop extends Extension {
             const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
             launcher.setenv('XDG_ACTIVATION_TOKEN',
                 context.get_startup_notify_id(null, []) ?? '', true);
-            const process = launcher.spawnv([PROGRAM]);
+            const process = launcher.spawnv(files ? [PROGRAM, '--here', ...files] : [PROGRAM]);
             process.wait_check_async(null, (_, result) => {
                 try {
                     process.wait_check_finish(result);
@@ -269,6 +277,97 @@ export default class TalkosDesktop extends Extension {
                 }
                 return original.apply(this, args);
             });
+    }
+
+    // Files that are let go over our icon in the dock, on any desktop, or over
+    // our own window. Wayland tells only the window under the pointer about a
+    // drag, and our icon is none, but the shell knows that one is going on. It
+    // is the names that are taken, and only when they are dropped here.
+    _takeDrops() {
+        const selection = global.display.get_selection();
+        const kind = Meta.SelectionType.SELECTION_DND;
+        selection.connectObject('owner-changed', (_, type, source) => {
+            if (type !== kind)
+                return;
+            const drag = this._dragEnds();
+            if (!source) {
+                const [x, y, held] = global.get_pointer();
+                // Still held means that it was given up with Escape.
+                if (drag && !(held & Clutter.ModifierType.BUTTON1_MASK) && this._isOverUs(x, y))
+                    this._openTalkos(drag.files);
+                return;
+            }
+            if (!selection.get_mimetypes(kind).includes(FILES))
+                return;
+            const now = {files: [], over: null};
+            this._drag = now;
+            const names = Gio.MemoryOutputStream.new_resizable();
+            selection.transfer_async(kind, FILES, MOST_NAMES, names, null, (_from, result) => {
+                try {
+                    selection.transfer_finish(result);
+                    names.close(null);
+                    const said = new TextDecoder().decode(names.steal_as_bytes().get_data());
+                    now.files = said.split(/\r?\n/).filter(l => l && !l.startsWith('#')).slice(0, 500);
+                } catch {
+                    // Let go before it said what it is.
+                }
+            });
+            now.follow = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 60, () => {
+                const [x, y] = global.get_pointer();
+                this._showsItTakes(now, this._iconAt(x, y));
+                return GLib.SOURCE_CONTINUE;
+            });
+        }, this);
+    }
+
+    _dragEnds() {
+        const drag = this._drag;
+        this._drag = null;
+        if (drag) {
+            GLib.source_remove(drag.follow);
+            this._showsItTakes(drag, null);
+        }
+        return drag;
+    }
+
+    // The taco opens up a bit for what is held over it.
+    _showsItTakes(drag, icon) {
+        if (drag.over === icon)
+            return;
+        for (const [one, scale] of [[drag.over, 1], [icon, 1.25]]) {
+            one?.set_pivot_point(0.5, 0.5);
+            one?.ease({scale_x: scale, scale_y: scale, duration: 120});
+        }
+        icon?.connect('destroy', () => {
+            drag.over = null;
+        });
+        drag.over = icon;
+    }
+
+    _isOverUs(x, y) {
+        if (this._iconAt(x, y))
+            return true;
+        const here = global.workspace_manager.get_active_workspace();
+        const shown = here.list_windows().filter(w => !w.minimized);
+        const top = global.display.sort_windows_by_stacking(shown).reverse()
+            .find(w => holds(w.get_frame_rect(), x, y));
+        return !!top && isOurs(top);
+    }
+
+    // Our icon in the dock, or in each of them on several screens.
+    _iconAt(x, y) {
+        for (const dock of Main.layoutManager.uiGroup.get_children()) {
+            if (dock.get_name() !== DOCK_NAME || !dock.mapped)
+                continue;
+            const ours = dock.dash?.getAppIcons?.().find(icon => icon.app?.get_id() === OUR_APP);
+            if (!ours?.mapped)
+                continue;
+            const [left, top] = ours.get_transformed_position();
+            const [width, height] = ours.get_transformed_size();
+            if (holds({x: left, y: top, width, height}, x, y))
+                return ours;
+        }
+        return null;
     }
 
     // -- the screen -------------------------------------------------------
@@ -1116,7 +1215,7 @@ export default class TalkosDesktop extends Extension {
 
 function onlyRestart(menu) {
     const app = menu.sourceActor?.app;
-    if (app?.get_id?.() !== 'talkos.desktop' || typeof menu._rebuildMenu !== 'function')
+    if (app?.get_id?.() !== OUR_APP || typeof menu._rebuildMenu !== 'function')
         return;
     const info = app.get_app_info();
     if (!info?.list_actions().includes('restart'))
@@ -1136,6 +1235,10 @@ function inside(area, {x, y, width, height}) {
         width: w,
         height: h,
     };
+}
+
+function holds(area, x, y) {
+    return x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height;
 }
 
 function shareOf(size, whole) {

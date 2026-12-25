@@ -400,6 +400,8 @@ pub struct Assistant {
     pub(super) hunch: Option<String>,
     /// Files and folders they have in front of them.
     pub(super) at_hand: super::at_hand::AtHand,
+    /// What was let go over the window or the taco.
+    pub(super) dropped: Option<super::dropped::Dropped>,
     /// How requests were read for their meaning.
     pub(super) meanings: super::nearest::Meanings,
     /// That Ubuntu runs without add-ons was said since the start.
@@ -485,6 +487,7 @@ impl Assistant {
             sensing: false,
             hunch: None,
             at_hand: super::at_hand::AtHand::default(),
+            dropped: None,
             asked_about: std::cell::Cell::new(None),
             opens_in: String::new(),
             signed_in: false,
@@ -1402,6 +1405,9 @@ impl Assistant {
         }
         // Undo goes back through everything, one step at a time.
         if !is_plain_undo(text) {
+            if let Some(reply) = self.about_what_was_dropped(session, text, progress) {
+                return reply;
+            }
             if let Some(reply) = self.about_the_subject(session, text, progress) {
                 return reply;
             }
@@ -3876,9 +3882,17 @@ impl Assistant {
                 let about = last.about.clone();
                 let own_code = last.own_code;
                 // "Undo that" after something else would undo the wrong thing.
-                let since = self.parts.journal.last().filter(|record| {
+                // What was undone in the meantime is nothing else.
+                let gone_again = |record: &Record| {
+                    all.iter().filter(|change| change.undone).any(|change| {
+                        let after = change.when.timestamp_millis() - record.time_utc_ms;
+                        (0..5_000).contains(&after)
+                    })
+                };
+                let since = self.parts.journal.read().into_iter().rev().find(|record| {
                     record.time_utc_ms > last.when.timestamp_millis()
                         && safety::assess(&record.command).needs_confirmation()
+                        && !gone_again(record)
                 });
                 let old = chrono::Local::now() - last.when > chrono::Duration::minutes(30);
                 if since.is_some() || old {
@@ -7528,7 +7542,7 @@ pub(super) fn out_of_the_trash(path: &Path) -> String {
 }
 
 /// Move something back, unless something else has taken its old place.
-fn back_again(from: &Path, to: &Path) -> String {
+pub(super) fn back_again(from: &Path, to: &Path) -> String {
     format!(
         "[ -e {0} ] || {{ [ -e {1} ] && exit 0; echo \"It isn't there any more.\" >&2; exit 1; }}; \
          [ ! -e {1} ] || {{ echo \"Something else has its old place now.\" >&2; exit 1; }}; \
@@ -7603,8 +7617,8 @@ fn which_version() -> String {
     }
 }
 
-/// A file's text, unless it is too big, not text, or looks like a secret.
-pub(super) fn readable(path: &Path) -> Option<String> {
+/// Named like something that holds a password or a key.
+pub(super) fn looks_secret(path: &Path) -> bool {
     const SECRET: &[&str] = &[
         "password",
         "secret",
@@ -7620,8 +7634,13 @@ pub(super) fn readable(path: &Path) -> Option<String> {
         "wallet",
     ];
     let lower = path.to_string_lossy().to_lowercase();
+    SECRET.iter().any(|s| lower.contains(s))
+}
+
+/// A file's text, unless it is too big, not text, or looks like a secret.
+pub(super) fn readable(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok()?;
-    if SECRET.iter().any(|s| lower.contains(s)) || !meta.is_file() || meta.len() > 1_000_000 {
+    if looks_secret(path) || !meta.is_file() || meta.len() > 1_000_000 {
         return None;
     }
     String::from_utf8(std::fs::read(path).ok()?)
