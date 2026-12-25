@@ -189,6 +189,21 @@ impl Runner for CarefulRunner {
                 ..Outcome::default()
             };
         }
+        // Three desktops, and which one it is.
+        if let Some((_, which)) = command.split_once("Desktop.Workspace \"$key\" ") {
+            let mut settings = self.settings.lock().unwrap();
+            let here = settings.entry("workspace".into()).or_insert("1".into());
+            let known = ["1", "2", "3"].contains(&which);
+            if known {
+                *here = which.into();
+            }
+            let now = if known || which == "here" { here } else { "0" };
+            return Outcome {
+                exit_code: Some(0),
+                stdout: format!("(uint32 {now},)\n"),
+                ..Outcome::default()
+            };
+        }
         let network = command.contains("resolvectl");
         let python = first == "python3" && self.home.join(".has-python").exists();
         if (REAL.contains(&first) && !network || python) && cwd.starts_with(&self.home) {
@@ -928,7 +943,7 @@ fn a_folder_goes_on_the_list_with_a_yes_and_off_without_a_trace() {
     // From the question on, the yes also gets what was asked for.
     s.may_read("downloads");
     let reply = s.may_read("documents");
-    assert!(reply.text.contains("1 file"), "{reply:?}");
+    assert!(reply.text.contains("one file"), "{reply:?}");
     let shown = s.say("which folders do you read?").details.unwrap();
     let first = shown.lines().next().unwrap();
     assert!(
@@ -2471,6 +2486,28 @@ fn the_whole_desktop_never_comes_back_on_a_guess() {
             .any(|c| c.contains("gsettings set") || c.contains("dconf"));
         assert!(!changed, "{said}: {} {:?}", reply.text, s.pretended());
     }
+}
+
+#[test]
+fn back_is_the_desktop_before() {
+    let mut s = setup(&[]);
+    for (said, now) in [
+        ("go to desktop 2", "2"),
+        ("go back", "1"),
+        ("I need desktop 3", "3"),
+        ("take me back please", "1"),
+        ("put me on desktop two now, thanks", "2"),
+        ("return to desktop 1", "1"),
+        ("switch to 3", "3"),
+    ] {
+        let reply = s.say(said);
+        assert!(reply.ok, "{said}: {}", reply.text);
+        assert_eq!(s.now("workspace"), now, "{said}: {}", reply.text);
+    }
+    // Later on, "back" is about something else.
+    s.say("what time is it");
+    s.say("go back");
+    assert_eq!(s.now("workspace"), "3");
 }
 
 #[test]

@@ -40,6 +40,17 @@ pub(super) fn roughly(text: &str) -> Option<&'static str> {
         .filter(|w| !w.is_empty())
         .collect();
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    if let Some((number, _)) = goes_to_a_desktop(&low) {
+        const DESKTOPS: &[&str] = &[
+            "go to desktop 1",
+            "go to desktop 2",
+            "go to desktop 3",
+            "go to desktop 4",
+            "go to desktop 5",
+            "go to desktop 6",
+        ];
+        return DESKTOPS.get(number as usize - 1).copied();
+    }
     // Its answers, its letters and its voice have a size of their own.
     const ELSE: &[&str] = &[
         "how",
@@ -164,6 +175,9 @@ pub(super) fn understand(text: &str) -> Option<Place> {
     }
     if let Some(place) = another_workspace(&words) {
         return Some(place);
+    }
+    if let Some((number, true)) = goes_to_a_desktop(low) {
+        return Some(Place::WorkspaceNumber(number));
     }
     if let Some(place) = as_big_as(&words) {
         return Some(place);
@@ -550,6 +564,132 @@ fn only_back(text: &str) -> bool {
         && turns
 }
 
+/// A desktop with a number, in a sentence about where someone wants to be:
+/// "please guide me to desktop two". `true` when it is them who go there, in
+/// so many words. Anything else on the way there is another wish.
+pub(super) fn goes_to_a_desktop(low: &str) -> Option<(u32, bool)> {
+    const NUMBERS: &[&str] = &["one", "two", "three", "four", "five", "six"];
+    // They are about something that is there, or about what isn't wanted.
+    const ELSE: &[&str] = &[
+        "what",
+        "what's",
+        "which",
+        "how",
+        "why",
+        "who",
+        "when",
+        "where",
+        "did",
+        "was",
+        "were",
+        "is",
+        "are",
+        "don't",
+        "dont",
+        "never",
+        "close",
+        "remove",
+        "delete",
+        "rename",
+        "name",
+        "add",
+        "hide",
+        "clear",
+        "clean",
+        "copy",
+        "list",
+        "tell",
+        "remind",
+        "it",
+        "this",
+        "that",
+        "them",
+        "these",
+        "those",
+        "window",
+        "windows",
+        "app",
+        "apps",
+        "file",
+        "files",
+        "folder",
+        "everything",
+        "or",
+        "from",
+        "color",
+        "background",
+        "wallpaper",
+    ];
+    const GOING: &[&str] = &[
+        "go", "going", "switch", "jump", "move", "hop", "get", "be", "head", "change", "over",
+        "flip", "return", "transfer", "send", "take", "bring", "put", "work",
+    ];
+    let words: Vec<&str> = low
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let number = |word: &str| -> Option<u32> {
+        let spelled = NUMBERS
+            .iter()
+            .position(|n| *n == word)
+            .map(|at| at as u32 + 1);
+        spelled.or_else(|| word.parse().ok().filter(|n| (1..=6).contains(n)))
+    };
+    // What isn't wanted stands behind "instead of".
+    let end = words
+        .iter()
+        .position(|w| *w == "instead")
+        .unwrap_or(words.len());
+    let words = &words[..end];
+    let is_one = |w: &str| ["desktop", "desk", "workspace"].contains(&w);
+    let named = words.iter().enumerate().find_map(|(at, w)| {
+        let next = words.get(at + 1).filter(|w| !["number", "no"].contains(w));
+        let next = next.or_else(|| words.get(at + 2))?;
+        is_one(w).then(|| number(next)).flatten().map(|n| (at, n))
+    });
+    if words.len() > 20 || words.iter().any(|w| ELSE.contains(w)) {
+        return None;
+    }
+    let Some((at, wanted)) = named else {
+        // "Switch to 1", "send me to 3": nothing else goes by a number alone.
+        let plain: Vec<&str> = words
+            .iter()
+            .filter(|w| !["please", "me", "us", "now", "back", "over", "can", "you"].contains(w))
+            .copied()
+            .collect();
+        return match plain.as_slice() {
+            [verb, "to", last] if GOING.contains(verb) && *verb != "change" => {
+                number(last).map(|n| (n, true))
+            }
+            _ => None,
+        };
+    };
+    let before = &words[..at];
+    let carried = before.windows(2).any(|pair| {
+        ["me", "us"].contains(&pair[1])
+            && ![
+                "for", "with", "to", "show", "give", "help", "let", "of", "ask", "call",
+            ]
+            .contains(&pair[0])
+    });
+    let small = [
+        "i", "i'd", "i'm", "we", "need", "want", "would", "like", "to", "wanna", "please", "the",
+        "on", "at", "my", "hey", "there", "just", "now", "ready", "for", "can", "could", "you",
+        "should", "let's", "lets", "gotta", "have", "got", "rather", "ok", "okay", "paco", "hi",
+        "back", "again",
+    ];
+    let theirs = before
+        .iter()
+        .any(|w| ["i", "i'd", "we", "let's", "lets"].contains(w));
+    let only_them = theirs
+        && before
+            .iter()
+            .all(|w| small.contains(w) || GOING.contains(w));
+    // "And" may bring something else with it, so that is asked.
+    let sure = (carried || only_them) && !words.contains(&"and");
+    Some((wanted, sure))
+}
+
 /// "Next workspace", "go to workspace 2", "a new virtual desktop".
 fn another_workspace(words: &[&str]) -> Option<Place> {
     let about = words
@@ -699,13 +839,9 @@ fn beside_the_dock(words: &[&str]) -> Option<Place> {
 impl Assistant {
     /// "Go back", right after another desktop was asked for, is the one before.
     pub(super) fn the_desktop_before(&self, text: &str) -> Option<Place> {
-        let from = self.came_from?;
-        let last = &self.before.as_ref()?.text;
-        let switched = matches!(
-            understand(last),
-            Some(Place::Workspace(_) | Place::WorkspaceNumber(_))
-        ) || only_back(last);
-        (switched && only_back(text)).then_some(Place::WorkspaceNumber(from))
+        let (from, asked) = self.came_from?;
+        let right_after = asked + 1 == self.asked_so_far;
+        (right_after && only_back(text)).then_some(Place::WorkspaceNumber(from))
     }
 
     fn switch_workspace(&mut self, place: Place) -> Reply {
@@ -724,7 +860,8 @@ impl Assistant {
         let now = number(&outcome.stdout);
         let now = now.as_deref();
         if now.is_some_and(|now| now != "0") && here.as_deref() != now {
-            self.came_from = here.and_then(|n| n.parse().ok()).filter(|n| *n > 0);
+            let from = here.and_then(|n| n.parse().ok()).filter(|n| *n > 0);
+            self.came_from = from.map(|from| (from, self.asked_so_far));
         }
         match now {
             _ if !outcome.success() => Reply::sorry(t!("place.thats_up_to_the_desktop_and")),
@@ -994,6 +1131,28 @@ mod tests {
                 "can you return to workspace 2",
                 Some(Place::WorkspaceNumber(2)),
             ),
+            ("would you guide me gently over to desktop two and", None),
+            (
+                "carry me to desktop two if you would",
+                Some(Place::WorkspaceNumber(2)),
+            ),
+            (
+                "I need to be on workspace 3 for a bit",
+                Some(Place::WorkspaceNumber(3)),
+            ),
+            ("i want desktop 2", Some(Place::WorkspaceNumber(2))),
+            (
+                "get us to workspace two instead of one",
+                Some(Place::WorkspaceNumber(2)),
+            ),
+            ("hop over to 3", Some(Place::WorkspaceNumber(3))),
+            ("send me to 2", Some(Place::WorkspaceNumber(2))),
+            ("put my browser on desktop 2", None),
+            ("i want firefox on desktop 2", None),
+            ("remind me to tidy desktop 2", None),
+            ("i was on desktop 2", None),
+            ("turn it up to 3", None),
+            ("take me to desktop one or two", None),
             ("rename desktop 2", None),
             ("what is on desktop 2", None),
             ("open the desktop", None),

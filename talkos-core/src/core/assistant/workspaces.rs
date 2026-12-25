@@ -66,6 +66,10 @@ fn number(word: &str) -> Option<u32> {
 
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
+    // They want to be there themselves.
+    if super::place::goes_to_a_desktop(&low).is_some_and(|(_, sure)| sure) {
+        return None;
+    }
     // "Desktop2" is a desktop with a number too.
     let apart: Vec<String> = low.split_whitespace().map(with_its_number).collect();
     let words: Vec<&str> = apart

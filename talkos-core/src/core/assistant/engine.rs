@@ -529,7 +529,7 @@ pub struct Assistant {
     /// When talk ended with a question of its own, by how much was said.
     asked_in_talk: Option<usize>,
     /// The desktop that was left for another one last.
-    pub(super) came_from: Option<u32>,
+    pub(super) came_from: Option<(u32, usize)>,
     /// What became of a command that was stopped.
     pub(super) cut_off: Option<String>,
     /// Whether a program can have a place of its own, once that was tried.
