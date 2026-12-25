@@ -139,12 +139,12 @@ use crate::core::exec::how_far::how_far;
 use crate::core::exec::packages::{without_noise, Updated};
 use crate::core::exec::plan::{quote, Plan, PlanResult};
 use crate::core::exec::preflight::{self, Problem, World};
-use crate::core::exec::runner;
 use crate::core::exec::runner::{Outcome, Runner};
 use crate::core::exec::safety::{self, Risk};
 use crate::core::exec::situation::Situation;
 use crate::core::exec::syntax;
 use crate::core::exec::whole_screen;
+use crate::core::exec::{one_job, runner};
 use crate::core::files::find::{self, Hit, Kind, Query};
 use crate::core::files::index::FileIndex;
 use crate::core::keys::{self, Secret};
@@ -469,6 +469,8 @@ pub struct Assistant {
     pub(super) stood_for: Option<String>,
     /// What we are talking about, and what we were before that.
     pub(super) subject: Option<Subject>,
+    /// The answer that is being given is about one of the backups.
+    pub(super) kept_now: std::cell::Cell<Option<super::kept::Kept>>,
     pub(super) subject_before: Option<Subject>,
     /// A request is being tried by what its words stand for.
     pub(super) sensing: bool,
@@ -590,6 +592,7 @@ impl Assistant {
             told_why: false,
             stood_for: None,
             subject: None,
+            kept_now: std::cell::Cell::new(None),
             subject_before: None,
             sensing: false,
             hunch: None,
@@ -1018,6 +1021,10 @@ impl Assistant {
 
     /// Answer what someone said.
     pub fn handle(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
+        one_job::as_one_job(|| self.handle_it(session, text, progress))
+    }
+
+    fn handle_it(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
         let started = Instant::now();
         let text = text.trim();
         let was_private = self.is_private();
@@ -1711,6 +1718,9 @@ impl Assistant {
             if let Some(reply) = self.about_what_was_dropped(session, text, progress) {
                 return reply;
             }
+            if let Some(reply) = self.about_what_is_kept(session, text) {
+                return reply;
+            }
             if let Some(reply) = self.about_the_subject(session, text, progress) {
                 return reply;
             }
@@ -1853,6 +1863,14 @@ impl Assistant {
         }
         if let Some(wish) = housekeeping::understand(text) {
             return self.housekeeping(session, wish, progress);
+        }
+        // "My car is slow" is no question for here.
+        let slow = super::slow::understand(text).filter(|wish| match wish {
+            super::slow::Wish::App(name) => self.is_an_app(name) || self.runs_by_name(name),
+            _ => true,
+        });
+        if let Some(wish) = slow {
+            return self.about_being_slow(session, &wish);
         }
         if let Some(when) = was_busy::understand(text) {
             return self.what_was_busy(&when);
@@ -2240,7 +2258,7 @@ impl Assistant {
             && !is_writing(text);
         let may_do =
             short || might_be_an_order(text) || likely.as_deref().is_some_and(might_be_an_order);
-        if may_do && !self.only_asks {
+        if may_do && !self.only_asks && !shape::is_only_words(text) {
             if let Some(reply) = self.as_understood_by_model(session, text, progress) {
                 return reply;
             }
@@ -2590,12 +2608,29 @@ impl Assistant {
     fn bash(&mut self, session: &mut Session, script: &str, progress: OnProgress) -> Reply {
         let as_text = whole_screen::as_text(script);
         let script = as_text.as_deref().unwrap_or(script);
+        let early = syntax::stops_early(script);
         let Some(wrong) = syntax::check(script) else {
+            // Bash would run the half that is there.
+            if let Some(last) = early {
+                let mut plan = Plan::new(t!("syntax.run_it_anyway"), vec![script.to_string()]);
+                plan.typed = true;
+                if plan.assess().is_forbidden() {
+                    return self.propose_command(session, script, progress);
+                }
+                session.pending = Some(Pending::Plan(plan));
+                let mut reply = Reply::ask(t!("syntax.looks_cut_off", last = last), "yes");
+                reply.careful = true;
+                return reply.details(script.to_string());
+            }
             if let Some(reply) = self.on_a_whole_screen(session, script, progress) {
                 return reply;
             }
             return self.propose_command(session, script, progress);
         };
+        // Of several lines, nobody knows what the missing ones said.
+        if let Some(last) = early.filter(|_| script.lines().count() > 1) {
+            return Reply::sorry(t!("syntax.was_cut_off", last = last));
+        }
         let nothing_ran = Reply::sorry(t!("engine.nothing_has_run", meaning = wrong.meaning));
         let Some(repaired) = wrong.repaired else {
             return nothing_ran;
@@ -3020,7 +3055,14 @@ impl Assistant {
         if let (true, Err(why)) = (comes_back && !plan.typed, self.parts.undo.can_write()) {
             return Reply::sorry(t!("floor.not_without_a_way_back", why = why));
         }
-        let result = self.run_noted(plan, &mut cwd);
+        let what_for = match plan.typed {
+            true => t!(
+                "engine.password_for",
+                command = shorten(&plan.commands.join("; "), 60)
+            ),
+            false => t!("engine.password_to", what = mid_sentence(&plan.summary)),
+        };
+        let result = one_job::what_for(&what_for, || self.run_noted(plan, &mut cwd));
         if plan.undo.is_some() {
             self.parts.undo.happened_now();
         }
@@ -8395,7 +8437,7 @@ pub(super) fn unwrapped(text: &str) -> Option<(String, bool)> {
     (found && !rest.is_empty()).then(|| (rest.to_string(), only_asks))
 }
 
-fn asks_how(text: &str) -> bool {
+pub(super) fn asks_how(text: &str) -> bool {
     let lower = text.trim().to_lowercase();
     [
         "how do i ",

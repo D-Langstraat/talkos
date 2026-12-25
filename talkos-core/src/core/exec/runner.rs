@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use super::answers::{is_changing_packages, Conversation, Terminal};
 use super::answers::{From, Screen};
 use super::floor;
+#[cfg(unix)]
+use super::one_job;
 use super::packages::without_noise;
 
 /// Output beyond this is dropped, so a runaway command cannot fill memory.
@@ -196,8 +198,11 @@ impl Runner for BashRunner {
 
     #[cfg(unix)]
     fn run_for_someone(&self, command: &str, cwd: &Path, timeout: Duration) -> Outcome {
+        if let Some(session) = one_job::session_for(command) {
+            return run(command, cwd, timeout, Some(Ends::Shared(session)));
+        }
         match Terminal::open() {
-            Ok((terminal, theirs)) => run(command, cwd, timeout, Some((terminal, theirs))),
+            Ok((terminal, theirs)) => run(command, cwd, timeout, Some(Ends::Own(terminal, theirs))),
             Err(e) => {
                 log::warn!("no terminal for a command: {e}");
                 self.run(command, cwd, timeout)
@@ -206,10 +211,53 @@ impl Runner for BashRunner {
     }
 }
 
+/// The terminal that a command is given.
 #[cfg(unix)]
-type Ends = (Terminal, std::os::fd::OwnedFd);
+enum Ends {
+    /// Ours, and the end that the command gets.
+    Own(Terminal, std::os::fd::OwnedFd),
+    /// With the rest of its job.
+    Shared(Arc<one_job::Session>),
+}
 #[cfg(not(unix))]
 type Ends = std::convert::Infallible;
+
+/// The Bash that runs a command.
+enum Bash {
+    Own(std::process::Child),
+    #[cfg(unix)]
+    Shared(one_job::Started),
+}
+
+impl Bash {
+    fn id(&self) -> u32 {
+        match self {
+            Bash::Own(child) => child.id(),
+            #[cfg(unix)]
+            Bash::Shared(started) => started.pid,
+        }
+    }
+
+    /// Its exit code, once it ended. There is none when it was killed.
+    fn ended(&mut self) -> std::io::Result<Option<Option<i32>>> {
+        match self {
+            Bash::Own(child) => Ok(child.try_wait()?.map(|status| status.code())),
+            #[cfg(unix)]
+            Bash::Shared(started) => Ok(started.ended()),
+        }
+    }
+
+    fn kill(&mut self) {
+        match self {
+            Bash::Own(child) => {
+                kill_group(child);
+                let _ = child.wait();
+            }
+            #[cfg(unix)]
+            Bash::Shared(started) => started.kill(),
+        }
+    }
+}
 
 /// Bash writes down here what it starts.
 const TRACE: i32 = 9;
@@ -218,15 +266,14 @@ const TO_END: Duration = Duration::from_secs(2);
 /// How long a question may stay open that no window shows.
 const UNSEEN: Duration = Duration::from_secs(15 * 60);
 
+/// The Bash, where it says what it started, and the terminal it has.
+#[cfg(unix)]
+type Begun = (Bash, Option<std::io::PipeReader>, Option<Terminal>);
+#[cfg(not(unix))]
+type Begun = (Bash, Option<std::fs::File>, Option<Ends>);
+
 #[cfg_attr(not(unix), allow(unused_variables))]
-fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outcome {
-    if !OVER_THE_FLOOR.get() {
-        if let Some(fallen) = floor::under(command, cwd, &crate::core::paths::home_dir()) {
-            log::warn!("refused: it takes {} away", fallen.path.display());
-            return floor::refused(&fallen);
-        }
-    }
-    let started = Instant::now();
+fn start(command: &str, cwd: &Path, ends: Option<Ends>) -> std::io::Result<Begun> {
     let mut bash = Command::new("bash");
     bash.args(["--noprofile", "--norc", "-o", "pipefail", "-c"])
         .current_dir(cwd)
@@ -243,12 +290,17 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
                 bash.arg(command).stdin(Stdio::null()).process_group(0);
                 (None, None)
             }
-            Some((terminal, theirs)) => {
+            Some(Ends::Shared(session)) => {
+                let command = traced(command);
+                let started = session.start(&command, cwd)?;
+                return Ok((Bash::Shared(started), None, None));
+            }
+            Some(Ends::Own(terminal, theirs)) => {
                 let trace = std::io::pipe().ok();
                 let writes = trace.as_ref().map(|(_, writes)| writes.as_raw_fd());
                 match writes {
                     // On the same line, so an error still names line 1.
-                    Some(_) => bash.arg(format!("BASH_XTRACEFD={TRACE}; set -x; {command}")),
+                    Some(_) => bash.arg(traced(command)),
                     None => bash.arg(command),
                 };
                 // The output isn't a terminal, and nothing should act as if
@@ -285,17 +337,38 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
     #[cfg(not(unix))]
     bash.arg(command).stdin(Stdio::null());
 
-    let mut child = match bash.spawn() {
-        Ok(child) => child,
-        Err(e) => {
-            return Outcome {
-                stderr: format!("could not start bash: {e}"),
-                ..Outcome::default()
-            }
-        }
-    };
+    let child = bash.spawn()?;
     // Holds the other end of the terminal until now.
     drop(bash);
+    #[cfg(unix)]
+    return Ok((Bash::Own(child), trace.map(|(reads, _)| reads), terminal));
+    #[cfg(not(unix))]
+    Ok((Bash::Own(child), None, None))
+}
+
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outcome {
+    if !OVER_THE_FLOOR.get() {
+        if let Some(fallen) = floor::under(command, cwd, &crate::core::paths::home_dir()) {
+            log::warn!("refused: it takes {} away", fallen.path.display());
+            return floor::refused(&fallen);
+        }
+    }
+    let started = Instant::now();
+    let failed = |e: std::io::Error| Outcome {
+        stderr: format!("could not start bash: {e}"),
+        ..Outcome::default()
+    };
+    #[cfg(unix)]
+    let shared = match &ends {
+        Some(Ends::Shared(session)) => Some(Arc::clone(session)),
+        _ => None,
+    };
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    let (mut bash, trace, own) = match start(command, cwd, ends) {
+        Ok(started) => started,
+        Err(e) => return failed(e),
+    };
     let screen = Arc::new(Mutex::new(Screen::default()));
     let watched = !ON_MY_OWN.get() && !UNSHOWN.get();
     if watched {
@@ -311,18 +384,39 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
             from,
         })
     };
-    let stdout = collect(child.stdout.take(), shown(From::Output));
-    let stderr = collect(child.stderr.take(), shown(From::Errors));
+    // Only for the window. Programs show at the terminal what belongs on no
+    // paper.
     #[cfg(unix)]
-    let trace = trace.map(|(reads, writes)| {
-        drop(writes);
-        collect(Some(reads), None)
-    });
-    #[cfg(unix)]
-    if let Some(reader) = terminal.as_ref().and_then(|t| t.reader().ok()) {
-        // Only for the window. Programs show here what belongs on no paper.
-        drop(collect_all(reader, shown(From::Terminal)));
-    }
+    let terminal = match (&own, &shared) {
+        (Some(terminal), _) => {
+            if let Ok(reader) = terminal.reader() {
+                drop(collect_all(reader, shown(From::Terminal)));
+            }
+            Some(terminal)
+        }
+        (None, Some(session)) => {
+            session.show(Some(Arc::clone(&screen)));
+            Some(&session.terminal)
+        }
+        (None, None) => None,
+    };
+    #[cfg_attr(not(unix), allow(irrefutable_let_patterns))]
+    let (stdout, stderr, trace) = match &mut bash {
+        Bash::Own(child) => (
+            collect(child.stdout.take(), shown(From::Output)),
+            collect(child.stderr.take(), shown(From::Errors)),
+            trace.map(|trace| collect(Some(trace), None)),
+        ),
+        #[cfg(unix)]
+        Bash::Shared(started) => {
+            let [out, err, trace] = &mut started.pipes;
+            (
+                collect(Some(out.take()), shown(From::Output)),
+                collect(Some(err.take()), shown(From::Errors)),
+                Some(collect(Some(trace.take()), None)),
+            )
+        }
+    };
     #[cfg(unix)]
     let mut talk = Conversation::new();
 
@@ -332,22 +426,22 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
     let mut stopped = false;
     let mut waited_for_password = false;
     let (exit_code, timed_out) = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
+        match bash.ended() {
+            Ok(Some(code)) => {
                 // sudo itself gives up when nobody answers.
                 #[cfg(unix)]
-                if !status.success() {
+                if code != Some(0) {
                     waited_for_password |= talk.is_at_the_password();
                 }
-                break (status.code(), false);
+                break (code, false);
             }
             Ok(None) => {}
             Err(_) => break (None, false),
         }
         let late = Instant::now() >= deadline;
         #[cfg(unix)]
-        if let Some(terminal) = &terminal {
-            talk.go_on(terminal, &screen, child.id());
+        if let Some(terminal) = terminal {
+            talk.go_on(terminal, &screen, bash.id());
             stopped |= stopping() || super::answers::unseen_for().is_some_and(|(_, t)| t > UNSEEN);
             if stopped || late {
                 waited_for_password |= talk.is_at_the_password();
@@ -361,10 +455,9 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
                     }
                     Some(at) if at.elapsed() < TO_END => {}
                     // Half a package is worse than waiting a little longer.
-                    Some(_) if is_changing_packages(child.id()) => {}
+                    Some(_) if is_changing_packages(bash.id()) => {}
                     Some(_) => {
-                        kill_group(&mut child);
-                        let _ = child.wait();
+                        bash.kill();
                         break (None, late);
                     }
                 }
@@ -374,14 +467,17 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
         }
         if late || stopping() {
             stopped = !late;
-            kill_group(&mut child);
-            let _ = child.wait();
+            bash.kill();
             break (None, late);
         }
         std::thread::sleep(pause);
         pause = (pause * 2).min(Duration::from_millis(50));
     };
     let _ = interrupted;
+    #[cfg(unix)]
+    if let Some(session) = &shared {
+        session.show(None);
+    }
 
     if watched {
         set_live(None);
@@ -546,6 +642,11 @@ impl Runner for DryRunner {
     }
 }
 
+/// Bash says each command that it runs, on a pipe of its own.
+fn traced(command: &str) -> String {
+    format!("BASH_XTRACEFD={TRACE}; set -x; {command}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -670,6 +771,117 @@ mod tests {
         assert_eq!(asked[0].text, "Your password");
         assert!(out.stdout.contains("right"), "{out:?}");
         assert!(!format!("{out:?}").contains("sesame"), "{out:?}");
+    }
+
+    /// A pretend `sudo` that remembers like the real one: for this terminal,
+    /// this session and the one who began it.
+    #[cfg(unix)]
+    const SUDO: &str = r#"#!/bin/bash
+mark="$HOME/tickets/$(ps -o tty=,sid= -p $$ | tr -d ' /')"
+mkdir -p "$HOME/tickets"
+case "$1" in
+  -k) rm -f "$mark"; exit 0;;
+  -n) [ -e "$mark" ]; exit;;
+esac
+for try in 1 2 3; do
+  [ -e "$mark" ] && exec "$@"
+  read -rsp '[sudo] password for sam: ' p < /dev/tty 2> /dev/tty; echo > /dev/tty
+  [ "$p" = sesame ] && touch "$mark" || echo 'Sorry, try again.' > /dev/tty
+done
+exit 1
+"#;
+
+    /// Runs these one after the other as one job, or each on its own.
+    #[cfg(unix)]
+    fn a_job(together: bool, commands: &[&str], given: &[&str]) -> (Vec<Outcome>, usize, usize) {
+        use super::super::answers::{answer, question};
+        use crate::core::keys::Secret;
+        use std::os::unix::fs::PermissionsExt;
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let sudo = home.path().join("sudo");
+        std::fs::write(&sudo, SUDO).unwrap();
+        std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = format!(
+            "export HOME={0} PATH={0}:$PATH; ",
+            home.path().to_string_lossy()
+        );
+        let pretend = home.path().to_path_buf();
+        let commands: Vec<String> = commands.iter().map(|c| format!("{start}{c}")).collect();
+        let work = std::thread::spawn(move || {
+            on_my_own();
+            super::super::one_job::PRETEND.set(Some(pretend));
+            let all = || -> Vec<Outcome> {
+                let run = |c: &String| {
+                    let long = Duration::from_secs(20);
+                    BashRunner.run_for_someone(c, Path::new("/tmp"), long)
+                };
+                commands.iter().map(run).collect()
+            };
+            match together {
+                true => super::super::one_job::as_one_job(all),
+                false => all(),
+            }
+        });
+        let (mut asked, mut given) = (0, given.iter());
+        while !work.is_finished() {
+            if let Some(q) = question() {
+                asked += 1;
+                assert!(answer(
+                    q.id,
+                    &Secret::new(*given.next().expect("asked once more"))
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let outcomes = work.join().unwrap();
+        // What the job leaves behind for whoever comes later.
+        let left = std::fs::read_dir(home.path().join("tickets")).map_or(0, Iterator::count);
+        (outcomes, asked, left)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_job_asks_for_the_password_once() {
+        let steps = [
+            "sudo echo one",
+            "sudo echo two >&2; exit 3",
+            "cd /usr && sudo pwd",
+        ];
+        let (out, asked, _) = a_job(false, &steps, &["sesame"; 3]);
+        assert_eq!((out.len(), asked), (3, 3), "each on its own");
+        let (out, asked, left) = a_job(true, &steps, &["sesame"]);
+        assert_eq!((asked, left), (1, 0), "{out:?}");
+        assert_eq!(out[0].stdout, "one\n");
+        assert_eq!(out[1].stderr, "two\n");
+        assert_eq!(out[1].exit_code, Some(3));
+        assert_eq!(out[2].stdout, "/usr\n");
+        assert!(out[2].trace.contains(&"sudo pwd".to_string()), "{out:?}");
+        assert!(!format!("{out:?}").contains("sesame"), "{out:?}");
+        // A wrong one is asked for again, and the right one still counts.
+        let (out, asked, left) = a_job(true, &steps[..1], &["simsim", "sesame"]);
+        assert_eq!((asked, left, out[0].success()), (2, 0, true), "{out:?}");
+    }
+
+    /// One that is stopped ends its job, and the next one still works.
+    #[cfg(unix)]
+    #[test]
+    fn a_job_that_runs_too_long_is_ended_whole() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let work = std::thread::spawn(|| {
+            on_my_own();
+            super::super::one_job::as_one_job(|| {
+                let run = |c: &str, ms| {
+                    BashRunner.run_for_someone(c, Path::new("/tmp"), Duration::from_millis(ms))
+                };
+                let first = run(": sudo; trap : INT; sleep 60; sleep 60", 500);
+                let then = run(": sudo; echo still here", 5000);
+                (first, then)
+            })
+        });
+        let (first, then) = work.join().unwrap();
+        assert!(first.timed_out && !first.success(), "{first:?}");
+        assert_eq!(then.stdout, "still here\n", "{then:?}");
     }
 
     #[cfg(unix)]

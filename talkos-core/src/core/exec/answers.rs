@@ -30,6 +30,9 @@ pub struct Question {
     pub hidden: bool,
     /// The user's own password, asked by `sudo`.
     pub password: bool,
+    /// What the command is for, in a few words.
+    #[serde(default)]
+    pub what_for: Option<String>,
     /// The answers to press, with what each one types. Empty for free text.
     pub choices: Vec<(String, String)>,
 }
@@ -310,6 +313,7 @@ fn in_words(line: &str, hidden: bool, again: bool) -> Question {
     };
     Question {
         id: NUMBER.fetch_add(1, Ordering::Relaxed),
+        what_for: None,
         text,
         hidden,
         password,
@@ -531,7 +535,8 @@ mod terminal {
             if !waits || asked().is_some() {
                 return;
             }
-            let question = in_words(&line, hidden, self.passwords > 0);
+            let mut question = in_words(&line, hidden, self.passwords > 0);
+            question.what_for = crate::core::exec::one_job::is_for();
             if question.password {
                 self.passwords += 1;
             }

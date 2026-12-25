@@ -24,11 +24,39 @@ pub fn check(script: &str) -> Option<Unreadable> {
     })
 }
 
+/// Whether the end of it is likely missing: half of something that was copied
+/// is easily pasted, and half of a script may do harm. The last line comes
+/// back, to see where it stops.
+pub fn stops_early(script: &str) -> Option<String> {
+    let script = script.trim_end();
+    let last = script.lines().last()?.trim();
+    let hangs = ["\\", "=", " --", "|", "&&", "||", ",", "("]
+        .iter()
+        .any(|end| last.ends_with(end));
+    // "Done" with one line that was typed: the smallest repair helps more.
+    let several = script.lines().count() > 1;
+    let said = asked(script).map(|(said, _)| said).unwrap_or_default();
+    let at_the_end = [
+        "unexpected end of file",
+        "looking for matching",
+        "end-of-file",
+    ]
+    .iter()
+    .any(|says| said.contains(says));
+    (hangs || several && at_the_end).then(|| last.to_string())
+}
+
 fn reads(script: &str) -> bool {
     complaint(script).is_none()
 }
 
 fn complaint(script: &str) -> Option<String> {
+    let (said, fine) = asked(script)?;
+    (!fine && !said.trim().is_empty()).then_some(said)
+}
+
+/// What Bash says about it, and whether it would run it.
+fn asked(script: &str) -> Option<(String, bool)> {
     let done = Command::new("bash")
         .args(["-n", "-c", script])
         .env("LC_ALL", "C")
@@ -36,7 +64,7 @@ fn complaint(script: &str) -> Option<String> {
         .output()
         .ok()?;
     let said = String::from_utf8_lossy(&done.stderr).into_owned();
-    (!done.status.success() && !said.trim().is_empty()).then_some(said)
+    Some((said, done.status.success()))
 }
 
 fn in_words(said: &str, script: &str) -> String {
@@ -145,6 +173,30 @@ fn repairs(script: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_of_a_paste_is_noticed() {
+        for script in [
+            "cd /tmp\nif [ -d old ]; then\n  rm -r old",
+            "mkdir -p a\ncat > a/b.conf <<END\nname = x",
+            "sudo apt install -y \\\n  curl \\",
+            "echo one\necho \"two",
+            "rsync -a one/ two/ &&",
+            "tar --exclude=",
+        ] {
+            assert!(stops_early(script).is_some(), "{script}");
+        }
+        for script in [
+            "ls -la",
+            "cd /tmp\nls",
+            "for i in 1 2; do\n  echo $i\ndone",
+            "cat <<E\nhi\nE",
+            "echo \"hello",
+            "cat a | sort -",
+        ] {
+            assert_eq!(stops_early(script), None, "{script}");
+        }
+    }
 
     #[test]
     fn a_script_that_reads_is_left_alone() {

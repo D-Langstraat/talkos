@@ -21,6 +21,19 @@ pub mod how_far;
 pub mod journal;
 pub mod lexer;
 pub mod mistakes;
+#[cfg(unix)]
+pub mod one_job;
+/// Where nothing asks for a password at a terminal.
+#[cfg(not(unix))]
+pub mod one_job {
+    pub fn as_one_job<T>(work: impl FnOnce() -> T) -> T {
+        work()
+    }
+
+    pub fn what_for<T>(_: &str, work: impl FnOnce() -> T) -> T {
+        work()
+    }
+}
 pub mod packages;
 pub mod plan;
 pub mod preflight;

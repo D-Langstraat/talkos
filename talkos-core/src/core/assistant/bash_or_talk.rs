@@ -91,6 +91,14 @@ pub(super) fn read_here(text: &str, apps: &[App]) -> Read {
     )
 }
 
+/// For a window that shows it the way it will be read.
+pub fn is_bash(text: &str) -> bool {
+    matches!(
+        read_here(text, &[]),
+        Read::Bash { .. } | Read::Without { .. }
+    )
+}
+
 /// Which of these are commands. The programs are looked up once for all.
 pub(super) fn mark(talk: &mut [Said], apps: &[App]) {
     let programs = diagnose::programs();
