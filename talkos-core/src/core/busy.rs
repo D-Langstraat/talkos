@@ -142,6 +142,10 @@ impl Look {
         }
     }
 
+    pub fn free_kb(&self) -> u64 {
+        self.free_kb
+    }
+
     pub fn total_kb(&self) -> u64 {
         self.total_kb
     }

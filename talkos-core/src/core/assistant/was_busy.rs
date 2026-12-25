@@ -340,6 +340,30 @@ fn stretches(all: &[Minute], name_of: impl Fn(&Minute) -> (String, bool)) -> Vec
 }
 
 impl Assistant {
+    /// Who worked the hardest in these minutes, and when.
+    pub(super) fn the_busiest(&self, minutes: &[Minute]) -> Option<String> {
+        let apps = (self.parts.apps)();
+        let all = stretches(minutes, |minute| {
+            running::whose(&minute.share.unit, &minute.share.program, &apps)
+        });
+        let first = all.first()?;
+        let (from, to) = first
+            .stretches
+            .iter()
+            .max_by_key(|(from, to)| *to - *from)?;
+        let name = match first.me {
+            true => t!("slow.i_was").to_string(),
+            false => t!("slow.it_was", name = running::first_up(&first.name)),
+        };
+        Some(t!(
+            "slow.earlier",
+            who = name,
+            part = format!("{:.0}", first.most_of_all * 100.0),
+            from = self.at_in_a_sentence(*from),
+            count = (*to - *from).num_minutes().max(1)
+        ))
+    }
+
     pub(super) fn what_was_busy(&mut self, when: &When) -> Reply {
         let now = Local::now();
         let minutes = self.parts.system.busy_between(when.from, when.to);
@@ -359,7 +383,7 @@ impl Assistant {
                 }
                 None => t!("was_busy.only_from_now_on").to_string(),
             };
-            return Reply::say(text).choice(
+            return self.and_what_else(text, false).choice(
                 t!("was_busy.what_does_now"),
                 "what is slowing the computer down",
             );
