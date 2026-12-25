@@ -59,7 +59,7 @@ const SHOWN: usize = 10;
 const LONGEST: usize = 100;
 
 /// "20", "2,000", "2k", "fifty".
-fn number(word: &str) -> Option<u32> {
+pub(super) fn number(word: &str) -> Option<u32> {
     let digits = word.replace([',', '.'], "");
     if let Some(thousands) = digits.strip_suffix('k') {
         return thousands.parse::<u32>().ok()?.checked_mul(1000);
@@ -742,12 +742,16 @@ impl Assistant {
     }
 
     pub(super) fn when_in_a_sentence(&self, record: &Record) -> String {
-        let when = self.when(record);
-        match when.strip_prefix("Yesterday, ") {
-            Some(clock) => format!("yesterday at {clock}"),
-            None if when.contains(',') => format!("on {when}"),
-            None => format!("today at {when}"),
-        }
+        in_a_sentence(&self.when(record))
+    }
+}
+
+/// "today at 9:06 AM" for "9:06 AM", and so on.
+pub(super) fn in_a_sentence(when: &str) -> String {
+    match when.strip_prefix("Yesterday, ") {
+        Some(clock) => format!("yesterday at {clock}"),
+        None if when.contains(',') => format!("on {when}"),
+        None => format!("today at {when}"),
     }
 }
 

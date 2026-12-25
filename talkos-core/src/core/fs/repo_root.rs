@@ -253,9 +253,17 @@ mod tests {
     use super::*;
     use std::env;
     use std::fs;
+    use std::sync::{Mutex, MutexGuard};
+
+    /// The place is one for the whole program, so these take turns.
+    fn alone() -> MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     #[test]
     fn test_env_override() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         // Create temp directory
@@ -276,6 +284,7 @@ mod tests {
 
     #[test]
     fn test_env_override_invalid() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         // Set invalid env var
@@ -294,6 +303,7 @@ mod tests {
 
     #[test]
     fn test_find_git() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         // Create temp directory structure
@@ -314,6 +324,7 @@ mod tests {
 
     #[test]
     fn test_find_cargo_toml() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         // Create temp directory structure
@@ -334,6 +345,7 @@ mod tests {
 
     #[test]
     fn test_fallback_to_start() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         // Create temp directory with NO .git or Cargo.toml
@@ -349,6 +361,7 @@ mod tests {
 
     #[test]
     fn test_reject_absolute() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         let result = resolve_repo_path(None, "/etc/passwd");
@@ -359,6 +372,7 @@ mod tests {
 
     #[test]
     fn test_reject_parent_dir() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         let result = resolve_repo_path(None, "../evil");
@@ -369,6 +383,7 @@ mod tests {
 
     #[test]
     fn test_reject_parent_middle() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         let result = resolve_repo_path(None, "a/../b");
@@ -379,6 +394,7 @@ mod tests {
 
     #[test]
     fn test_reject_workspace_separator() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         let result = resolve_repo_path(Some("a/b"), "file.rs");
@@ -389,6 +405,7 @@ mod tests {
 
     #[test]
     fn test_reject_workspace_parent() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         let result = resolve_repo_path(Some(".."), "file.rs");
@@ -399,6 +416,7 @@ mod tests {
 
     #[test]
     fn test_valid_with_workspace() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         // Use actual repo root for this test
@@ -413,6 +431,7 @@ mod tests {
 
     #[test]
     fn test_double_workspace_prefix() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         // Use actual repo root for this test

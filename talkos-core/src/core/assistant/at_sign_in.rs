@@ -520,7 +520,7 @@ impl Assistant {
 
     /// The desktop's own list, without what belongs to the desktop itself:
     /// the name of each program.
-    fn started_by_the_desktop(&self) -> Vec<String> {
+    pub(super) fn started_by_the_desktop(&self) -> Vec<String> {
         let own = quote(&self.parts.home.join(".config/autostart").to_string_lossy());
         let looked = self.look_up(&format!(
             "for f in {own}/*.desktop /etc/xdg/autostart/*.desktop; do \

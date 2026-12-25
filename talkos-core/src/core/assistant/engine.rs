@@ -26,6 +26,7 @@ use super::bash_or_talk::{self, Read};
 use super::bookmarks;
 use super::brain::{Brain, NoAnswer, Question, Source, StillDown, Task, Trouble};
 use super::browser;
+use super::changed;
 use super::chats;
 use super::claims;
 use super::cloud_voice::{self, KeyFor, VoiceWish};
@@ -128,6 +129,7 @@ use crate::core::semantic_search::meaning::Embedder;
 use crate::core::semantic_search::{chat_indexer, SemanticSearchService};
 use crate::core::settings::{AiMode, CloudSettings, Keep, Settings, Showing, Typos, VoiceSettings};
 use crate::core::stores::{self, Part};
+use crate::core::system_record::SystemRecord;
 use crate::core::text::shorten;
 use crate::core::theme::Theme;
 use crate::core::timers::{Timer, Timers};
@@ -173,6 +175,8 @@ pub struct Parts {
     /// What happens at a set time.
     pub todos: Todos,
     pub timers: Timers,
+    /// How the files that run this computer looked.
+    pub system: SystemRecord,
     /// What needs no question any more.
     pub always: Always,
     /// Where models come from.
@@ -687,6 +691,9 @@ impl Assistant {
         if let Some(unfinished) = self.something_unfinished() {
             return format!("{hey}{unfinished}");
         }
+        if let Some(news) = self.something_starts_now() {
+            return format!("{hey}{news}");
+        }
         if let Some((offer, says)) = self.something_untouched() {
             self.in_the_hello.set(Some(offer));
             return format!("{hey}{says}");
@@ -819,6 +826,13 @@ impl Assistant {
             ]
             .map(str::to_string)
             .to_vec();
+        }
+        if let Some(name) = self.starts_since_lately() {
+            return vec![
+                t!("speaking_up.let_it").to_string(),
+                t!("speaking_up.stop_it", name = name),
+                t!("at_sign_in.what_starts").to_string(),
+            ];
         }
         if let Some(offer) = self.in_the_hello.get() {
             return offer.answers().map(str::to_string).to_vec();
@@ -1541,6 +1555,11 @@ impl Assistant {
         }
         if let Some(wish) = dns::understand(text) {
             return self.dns(wish);
+        }
+        if let Some(wish) = changed::understand(text) {
+            if let Some(reply) = self.what_changed(&wish, progress) {
+                return reply;
+            }
         }
         if let Some(wish) = workspaces::understand(text) {
             return self.send_window(&wish);
@@ -7336,6 +7355,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || icons::understand(text).is_some()
         || icon_sizes::understand(text).is_some()
         || dns::understand(text).is_some()
+        || changed::understand(text).is_some()
         || timer::understand(text, &[], false).is_some()
         || mic_button::understand(text).is_some()
         || setups::understand(text).is_some()

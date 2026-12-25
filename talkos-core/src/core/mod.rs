@@ -182,6 +182,8 @@ pub mod paths;
 /// User settings.
 pub mod settings;
 pub mod stores;
+/// What the files that run this computer looked like.
+pub mod system_record;
 
 /// Running commands: safety checks, plans, the runner and its journal.
 pub mod exec;

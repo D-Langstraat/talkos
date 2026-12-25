@@ -118,6 +118,12 @@ impl Assistant {
             }
         }
         self.index_own_code();
+        if let Err(e) = self.parts.system.look_now_and_then() {
+            self.log(
+                "WARN",
+                &format!("the record of the system can't be kept: {e}"),
+            );
+        }
         if crate::core::exec::runner::gives_way() {
             return true;
         }

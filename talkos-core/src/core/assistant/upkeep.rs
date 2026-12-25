@@ -5,7 +5,7 @@
 //! and files of people stay, and so does the running kernel.
 
 use crate::t;
-use chrono::{Local, NaiveDateTime, TimeZone};
+use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 
 use super::chats;
 use super::engine::{Assistant, OnProgress, Session};
@@ -192,27 +192,87 @@ pub fn understand(said: &str) -> Option<Upkeep> {
         .then_some(Upkeep::Update)
 }
 
+/// What happened to a package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Act {
+    New,
+    Newer,
+    Gone,
+}
+
+/// "2026-12-24  22:40:30", with two spaces.
+fn time_in(value: &str) -> Option<NaiveDateTime> {
+    let time = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    NaiveDateTime::parse_from_str(&time, "%Y-%m-%d %H:%M:%S").ok()
+}
+
 /// One run of the package tools, from Ubuntu's own log.
 #[derive(Debug, Clone, PartialEq, Default)]
-struct Run {
+pub(super) struct Run {
     command: String,
-    began: Option<NaiveDateTime>,
+    pub(super) began: Option<NaiveDateTime>,
+    over: Option<NaiveDateTime>,
     ended: bool,
     newer: usize,
     removed: usize,
     error: Option<String>,
+    /// The names, and whether it only came along because another one needs it.
+    packages: Vec<(String, Act, bool)>,
 }
 
-fn runs(log: &str) -> Vec<Run> {
+fn local(time: NaiveDateTime) -> Option<DateTime<Local>> {
+    Local.from_local_datetime(&time).earliest()
+}
+
+impl Run {
+    pub fn when(&self) -> Option<DateTime<Local>> {
+        self.began.and_then(local)
+    }
+
+    pub fn over(&self) -> Option<DateTime<Local>> {
+        self.over.and_then(local)
+    }
+
+    /// The updates that come without anyone asking.
+    pub fn by_itself(&self) -> bool {
+        self.command.contains("unattended-upgrade")
+    }
+
+    pub fn count(&self, act: Act) -> usize {
+        self.packages.iter().filter(|(_, a, _)| *a == act).count()
+    }
+
+    /// The names of those that someone wanted.
+    pub fn named(&self, act: Act) -> Vec<String> {
+        let fits = self
+            .packages
+            .iter()
+            .filter(|(_, a, along)| *a == act && !along);
+        fits.map(|(name, ..)| name.clone()).collect()
+    }
+}
+
+/// "name:amd64 (1, 2), other:amd64 (3, automatic)"
+fn packages(value: &str, act: Act) -> Vec<(String, Act, bool)> {
+    value
+        .split("), ")
+        .filter_map(|one| {
+            let (name, how) = one.split_once(" (")?;
+            let name = name.split(':').next()?.trim();
+            Some((name.to_string(), act, how.contains("automatic")))
+        })
+        .collect()
+}
+
+pub(super) fn runs(log: &str) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     for line in log.lines() {
         let Some((key, value)) = line.split_once(": ") else {
             continue;
         };
         if key == "Start-Date" {
-            let began = value.split_whitespace().collect::<Vec<_>>().join(" ");
             runs.push(Run {
-                began: NaiveDateTime::parse_from_str(&began, "%Y-%m-%d %H:%M:%S").ok(),
+                began: time_in(value),
                 ..Run::default()
             });
             continue;
@@ -220,11 +280,31 @@ fn runs(log: &str) -> Vec<Run> {
         let Some(run) = runs.last_mut() else {
             continue;
         };
+        let act = match key {
+            "Install" => Some(Act::New),
+            "Upgrade" => Some(Act::Newer),
+            "Remove" | "Purge" => Some(Act::Gone),
+            _ => None,
+        };
+        if let Some(act) = act {
+            // What goes and isn't in the command is only left over.
+            let left_over = |name: &str| {
+                act == Act::Gone && !run.command.is_empty() && !run.command.contains(name)
+            };
+            let all = packages(value, act).into_iter();
+            let all: Vec<_> = all
+                .map(|(name, act, along)| (name.clone(), act, along || left_over(&name)))
+                .collect();
+            run.packages.extend(all);
+        }
         // "name:amd64 (1, 2), other:amd64 (3, 4)"
         let count = value.matches(" (").count();
         match key {
             "Commandline" => run.command = value.to_string(),
-            "End-Date" => run.ended = true,
+            "End-Date" => {
+                run.ended = true;
+                run.over = time_in(value);
+            }
             "Upgrade" => run.newer = count,
             "Remove" | "Purge" => run.removed += count,
             "Error" => run.error = Some(value.to_string()),
@@ -273,6 +353,9 @@ impl LeftOver {
     }
 }
 
+/// With the months before, which are packed.
+pub(super) const WHOLE_LOG: &str =
+    "zcat -f /var/log/apt/history.log* 2>/dev/null | tail -c 4000000";
 const LOG: &str = "tail -c 1000000 /var/log/apt/history.log";
 const UPDATE: &str = "sudo apt-get update && sudo apt-get upgrade -y && sudo apt-get autoremove -y";
 pub(super) const CLEAN_UP: &str = "sudo apt-get autoremove -y";

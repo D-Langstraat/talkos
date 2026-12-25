@@ -34,6 +34,7 @@ use talkos_core::core::paths;
 use talkos_core::core::semantic_search::meaning::Embedder;
 use talkos_core::core::settings::{CloudSettings, Settings};
 use talkos_core::core::stores;
+use talkos_core::core::system_record::SystemRecord;
 use talkos_core::core::undo::UndoLog;
 use talkos_llm_cloud::CloudClient;
 use talkos_llm_ollama::{OllamaClient, OllamaEmbedder};
@@ -93,6 +94,7 @@ pub fn assistant() -> Result<Assistant, String> {
         shelf: Shelf::at(stores::at("media.json")),
         drives: Box::new(playing::connected_places),
         timers: talkos_core::core::timers::Timers::default(),
+        system: SystemRecord::open_default(&paths::home_dir()),
         todos: {
             let todos = Todos::default();
             if let Err(e) = todos.bring_in(&stores::at("schedules.json")) {

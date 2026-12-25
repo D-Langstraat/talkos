@@ -502,6 +502,11 @@ fn start(
         },
         todos: talkos_core::core::todos::Todos::default(),
         timers: talkos_core::core::timers::Timers::default(),
+        system: talkos_core::core::system_record::SystemRecord::at(
+            home.join("../data/system.db"),
+            home.parent().unwrap().join("system"),
+            home,
+        ),
         always: Always::at(home.join("always.json")),
         episodes_from: "http://127.0.0.1:9".into(),
         // Nothing listens there, as without a network, unless a test says.
@@ -5956,4 +5961,81 @@ fn a_window_goes_to_another_desktop() {
     let reply = s.say("send zebra to the other workspace");
     assert!(!reply.ok, "{reply:?}");
     assert_eq!(s.questions_to_the_model(), 0);
+}
+
+#[test]
+fn what_changed_is_told_with_who_did_it() {
+    let mut s = setup(&[]);
+    let etc = s.home.join("../system/etc");
+    std::fs::create_dir_all(&etc).unwrap();
+    std::fs::write(etc.join("hosts"), "127.0.0.1 localhost\n").unwrap();
+    std::fs::write(etc.join("fstab"), "UUID=1 / ext4\n").unwrap();
+    s.assistant.quiet_work();
+    let ago = |hours: i64| {
+        let time = chrono::Local::now() - chrono::TimeDelta::hours(hours);
+        time.format("%Y-%m-%d  %H:%M:%S").to_string()
+    };
+    let log = [
+        "Start-Date: ",
+        &ago(30),
+        "\nCommandline: apt install cowsay\nInstall: cowsay:amd64 (3), libtext:all (1, automatic)",
+        "\nEnd-Date: ",
+        &ago(30),
+        "\n\nStart-Date: ",
+        &ago(29),
+        "\nCommandline: apt upgrade\nUpgrade: curl:amd64 (1, 2), bash:amd64 (1, 2)\nEnd-Date: ",
+        &ago(29),
+        "\n",
+    ];
+    s.write("apt-log", &log.concat());
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    std::fs::write(etc.join("hosts"), "127.0.0.1 localhost\n10.0.0.5 nas\n").unwrap();
+
+    let reply = s.say("what changed on this computer since last week?");
+    let details = reply.details.clone().unwrap();
+    assert!(reply.text.contains("1 update"), "{reply:?}");
+    assert!(reply.text.contains("1 new program"), "{reply:?}");
+    assert!(details.contains("cowsay"), "{details}");
+    assert!(!details.contains("libtext"), "{details}");
+    assert!(details.contains("/etc/hosts"), "{details}");
+
+    let reply = s.say("explain the changes to my core files since last week");
+    let details = reply.details.clone().unwrap();
+    assert!(
+        details.contains("which names lead to which computer"),
+        "{details}"
+    );
+    assert!(details.contains("+ 10.0.0.5 nas"), "{details}");
+
+    let reply = s.say("who changed the hosts file?");
+    assert!(reply.text.contains("I can't tell who did it"), "{reply:?}");
+    let reply = s.say("which programs were installed since last week?");
+    assert!(reply.details.unwrap().contains("cowsay"));
+    // A file that isn't one of these is left to the rest of what I can do.
+    let reply = s.say("who changed the budget file?");
+    assert!(!reply.text.contains("/etc"), "{reply:?}");
+}
+
+#[test]
+fn a_program_that_begins_to_start_by_itself_is_brought_up_once() {
+    let mut s = setup(&[]);
+    s.say("never look at my terminal");
+    let folder = s.home.join(".config/autostart");
+    std::fs::create_dir_all(&folder).unwrap();
+    let entry = |name: &str| format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true\n");
+    std::fs::write(folder.join("old.desktop"), entry("Old One")).unwrap();
+    // What was there before me is nobody's news.
+    let first = s.assistant.greeting();
+    assert!(!first.contains("starts by itself"), "{first}");
+
+    std::fs::write(folder.join("spotify.desktop"), entry("Spotify")).unwrap();
+    let news = s.assistant.greeting();
+    assert!(news.contains("Spotify starts by itself now"), "{news}");
+    let buttons = s.assistant.suggestions();
+    assert_eq!(buttons[1], "Stop Spotify from starting by itself");
+    let reply = s.say(&buttons[1]);
+    assert!(reply.text.contains("Spotify no longer starts"), "{reply:?}");
+    let now = std::fs::read_to_string(folder.join("spotify.desktop")).unwrap();
+    assert!(now.contains("Hidden=true"), "{now}");
+    assert!(!s.assistant.greeting().contains("starts by itself"));
 }

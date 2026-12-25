@@ -57,6 +57,8 @@ const ABILITIES: &[Ability] = &[
     can(EVERYDAY, "away idle later alone while gone free time", "tidy up my downloads when I'm away"),
     can(APPS, "start open sign log in turn on computer morning automatically day work", "open my mail and firefox when I sign in"),
     can(APPS, "starts startup autostart itself automatically login", "what starts by itself"),
+    can(MACHINE, "changed changes different new since happened update installed week", "what changed on this computer since yesterday"),
+    can(MACHINE, "core system files changes explain etc config changed", "explain the changes to my core files since last week"),
     can(MACHINE, "dns lookup lookups encrypted private provider cloudflare", "encrypt my DNS"),
     can(MYSELF, "working busy doing now list plans", "what are you working on"),
     can(MYSELF, "gone away asleep did done alone while", "what did you do while I was gone"),

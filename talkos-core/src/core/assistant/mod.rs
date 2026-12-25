@@ -11,6 +11,7 @@ mod bash_or_talk;
 mod bookmarks;
 pub mod brain;
 mod browser;
+mod changed;
 pub mod chats;
 mod claims;
 pub mod cloud_voice;

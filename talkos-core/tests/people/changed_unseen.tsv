@@ -1,0 +1,28 @@
+all	has anyone been fiddling with my computer since thursday
+all	can you tell me whats been changed on here over the past two weeks
+all	i was gone all weekend, did something change on the machine?
+all	give me a rundown of changes on this pc from the last month
+all	what is not the same on my laptop as it was on monday
+all	anything changed since this morning
+all	what happened to this computer since saturday
+all	list all changes since dec 12
+all	my kid was on the computer yesterday what did he change
+core	were any important system files touched in the last 5 days
+core	tell me about changes in etc since wednesday
+core	have my operating system files been modified this month
+core	go through the system file changes of the past week and say what they mean
+programs	what software was added this month
+programs	which apps were removed since last week
+programs	what got updated yesterday
+programs	did a new program show up in the last few days
+startup	what was added to my startup programs lately
+startup	are there new things that launch at boot since last week
+file	why is /etc/passwd different
+file	who touched the fstab file
+file	what was changed in /etc/default/grub and when
+no	did the weather change since yesterday
+no	what has changed in the law since last year
+no	i need to change my password
+no	remind me on monday to change the oil
+no	what changed your mind
+no	show me files i changed yesterday

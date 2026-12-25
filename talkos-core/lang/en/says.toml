@@ -1787,6 +1787,10 @@ i_cant_find_bluetooth_on_this = "I can't find Bluetooth on this computer."
 i_cant_find_a_setting_on = "I can't find a {name} setting on this computer."
 
 [speaking_up]
+programs_that_start = "programs that begin to start by themselves"
+starts_now = "{name} starts by itself now, each time you sign in. Is that OK with you?"
+let_it = "Yes, that's OK"
+stop_it = "Stop {name} from starting by itself"
 stopped_partway = "{goal} stopped partway {when}{why}."
 the_update = "The update"
 installing = "Installing {what}"
@@ -2522,6 +2526,8 @@ when_you_type = "when you type \"{words}\""
 
 [can]
 # Each skill, named by an example of asking for it. Follows "You can".
+what_changed_on_this_computer_since_yesterday = "say what changed on this computer, and what did it"
+explain_the_changes_to_my_core_files_since_last_week = "explain what is different in the files that run the system"
 encrypt_my_dns = "have the lookups for sites encrypted on this network, or put back what it chooses"
 when_i_type_1234_open_my_music = "make shortcuts: words of yours that stand for anything else you can ask"
 what_are_my_shortcuts = "list your shortcuts"
@@ -2624,6 +2630,7 @@ myself_in_short = "my window, my key, my voice, my model"
 memory_db = "our chats, what you've told me, your lists and plans, and the commands that ran"
 semantic_index = "the index I search chats, logs and code with"
 files_db = "the text of files in folders you let me read"
+system_db = "how the settings files of this computer looked, to say what changed"
 logs = "errors, and every word that went to the cloud"
 history = "what you typed in the old shell"
 self = "changes I made to my own code"
@@ -2761,6 +2768,118 @@ stopwatch_paused = "The stopwatch is paused at {shown}."
 stopwatch_runs = "{shown} so far."
 paused_with = "Paused, with {shown} left{named}."
 left = "{shown} left{named}."
+
+# "What changed on this computer since Tuesday?"
+[changed]
+looking = "Looking what changed"
+and = "{some} and {last}"
+and_more = "{some} and {more} more"
+since = "Since {when}"
+since_today = "Since this morning"
+since_yesterday = "Since yesterday"
+updates = { one = "1 update", other = "{count} updates" }
+new_programs = { one = "1 new program", other = "{count} new programs" }
+gone_programs = { one = "1 program that went", other = "{count} programs that went" }
+newer_programs = { one = "1 newer one", other = "{count} newer ones" }
+snaps = { one = "1 app that updated itself", other = "{count} apps that updated themselves" }
+through_me = { one = "1 change through me", other = "{count} changes through me" }
+files_unknown = { one = "1 system file where I can't tell who changed it", other = "{count} system files where I can't tell who changed them" }
+all = "{since}: {what}."
+only_commands = "{since}, only what commands did."
+nothing = "{since}, nothing changed that I can see: no updates, no new programs and no system files."
+no_core_file = "{since}, no system file changed."
+no_programs = "{since}, no program came, went or got newer."
+no_startup = "{since}, nothing new starts by itself."
+startup = { one = "{since}, 1 thing changed in what starts by itself.", other = "{since}, {count} things changed in what starts by itself." }
+record_began = "I keep a record since {when}. For what changed before, I know when, but not what it said."
+line_unknown = "Can't tell who:  {file}  ({when})"
+line_more_files = { one = "and 1 more file", other = "and {count} more files" }
+line_updates = { one = "Updates:  1 package, {when}", other = "Updates:  {count} packages, the last {when}" }
+line_came = "New programs:  {names}"
+line_went = "Gone:  {names}"
+line_newer = "Newer:  {names}"
+line_snaps = "Updated themselves:  {names}"
+line_command = "By command:  {command}  ({when}) changed {files}"
+line_through_me = "Through me:  {asked}"
+line_startup = "{name}  ({when}), {why}"
+startup_gone = "{name} is gone"
+why_unknown = "I can't tell who did it"
+why_command = "by \"{command}\""
+why_packages = "came with {names}"
+explain_the_files = "Explain the files"
+file_is = "{path}, {what}"
+core_all_known = { one = "{since}, 1 system file changed, and I know why.", other = "{since}, {count} system files changed, and I know why for each." }
+core_none_known = { one = "{since}, 1 system file changed, and I can't tell who did it.", other = "{since}, {count} system files changed, and I can't tell who did it." }
+core_some_unknown = "{since}, {count} system files changed. For {unknown} of them I can't tell who did it, so those come first."
+i_cant_trace = { one = "I can't tell who changed this one. No update and no command I know of fits the time.", other = "I can't tell who changed these. No update and no command I know of fits the time." }
+one = "{file}  ({when})"
+one_new = "New: {file}  ({when})"
+one_gone = "Gone: {file}  ({when})"
+more_lines = { one = "and 1 more line", other = "and {count} more lines" }
+as_before = { one = "1 more file has a newer date and says the same as when its program brought it.", other = "{count} more files have a newer date and say the same as when their programs brought them." }
+it_starts = "It starts: {what}"
+nobody_brought_it = "No program brought this file, so someone made it."
+as_it_came = "It says the same as when its program brought it."
+not_as_it_came = "It isn't how its program brought it any more, so someone or something changed what it says."
+by_command = "\"{command}\" ran, {when}."
+by_snap = { one = "{app} updated itself. That's normal: 1 file says where its new version is.", other = "{app} updated itself. That's normal: {count} files say where its new version is." }
+by_itself = "{why}: {files}. That's normal."
+by_packages = { one = "{when}, {what}: 1 file.", other = "{when}, {what}: {count} files." }
+run_other = "the package tools ran"
+run_new = "{names} came"
+run_gone = "{names} went"
+run_newer = { one = "an update of {names}", other = "an update of {count} packages ({names})" }
+run_by_itself = { one = "an update that came by itself, 1 package", other = "an update that came by itself, {count} packages" }
+worth_knowing = " Worth knowing: {files}."
+why_file_unknown = "I can't tell who did it: no update and no command I know of fits the time."
+why_file_command = "\"{command}\" did it."
+why_file_packages = "That came with {names}."
+why_file_itself = "The computer did that by itself: {why}."
+it_is = " It holds {what}."
+file_changed = "{path} last changed {when}."
+file_gone = "{path} is gone since {when}."
+no_such_file = "I can't find {path}, and I have no record of it."
+
+# What the files that run the system are for. Follows "It holds".
+[file_is]
+hosts = "which names lead to which computer"
+fstab = "which drives are connected at the start"
+sudoers = "who may do things as administrator"
+passwd = "the accounts on this computer"
+shadow = "the scrambled passwords of the accounts"
+group = "which account belongs to which group"
+pam = "how signing in works"
+ssh = "how someone can sign in from another computer"
+apt = "where programs and updates come from"
+firewall = "what may come in from the network"
+certificates = "which sites and programs are trusted"
+cron = "what runs at set times"
+services = "what runs in the background"
+autostart = "what opens when you sign in"
+drivers = "which drivers are loaded"
+grub = "how the computer starts"
+shell = "how each terminal starts"
+preload = "code that is put into every program"
+sysctl = "fine settings of the system"
+network = "the networks this computer knows"
+dns = "who looks up the addresses of sites"
+printers = "the printers"
+clock = "the time zone and the clock"
+hostname = "the name of this computer"
+keyboard = "the layout of the keyboard"
+language = "the language and the format of dates"
+fonts = "the fonts"
+display = "how the screen starts"
+nanorc = "how the nano editor behaves"
+boot = "what the computer starts from"
+
+# What the computer does all the time. Stands before the files, or after "by
+# itself".
+[by_itself]
+network = "This computer joined a network or got a new address"
+printers = "The list of printers is kept up to date"
+clock = "The clock was set"
+housekeeping = "The computer keeps its own lists up to date"
 
 [untouched]
 the_screen_grew = "your screen is a lot bigger than last time, so everything on it got small. I can make it all bigger in one go. Should I?"

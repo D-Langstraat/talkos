@@ -32,6 +32,8 @@ pub enum Kind {
     Unfinished,
     /// The desktop switched the add-ons off.
     AddOns,
+    /// A program starts by itself now, and nobody asked it to.
+    Startup,
 }
 
 /// One thing he may bring up.
@@ -55,6 +57,7 @@ impl Topic {
         match self.kind {
             Kind::Unfinished => "things that stopped partway".to_string(),
             Kind::AddOns => "add-ons that were switched off".to_string(),
+            Kind::Startup => t!("speaking_up.programs_that_start").to_string(),
         }
     }
 
@@ -410,6 +413,66 @@ impl Assistant {
         ))
     }
 
+    /// A program that starts by itself since a while and that nobody asked to:
+    /// said once with the hello. The first look only takes down what is there.
+    pub(super) fn something_starts_now(&self) -> Option<String> {
+        const KEY: &str = "starts by itself";
+        let topic = Topic::all(Kind::Startup);
+        if self.is_private() || !self.may_bring_up(&topic, true) {
+            return None;
+        }
+        let there = self.started_by_the_desktop();
+        let known = self.parts.memory.get_value(KEY).ok()?;
+        let known: Option<Vec<String>> = known.and_then(|k| serde_json::from_str(&k).ok());
+        // What went is forgotten, so it counts as new when it comes back.
+        let keep = |names: &[String]| {
+            let names = serde_json::to_string(names).unwrap_or_default();
+            self.parts.memory.set(KEY, &names).is_ok()
+        };
+        let Some(known) = known else {
+            keep(&there);
+            return None;
+        };
+        if there == known {
+            return None;
+        }
+        // What was switched on through me was asked for.
+        let all = self.parts.undo.all();
+        let asked_for = |name: &str| {
+            let about = ["the start of ", name].concat();
+            all.iter()
+                .any(|change| !change.undone && change.about == about)
+        };
+        let new = there
+            .iter()
+            .find(|name| !known.contains(name) && !asked_for(name));
+        // One at a time. The next one waits for the next hello.
+        let mut now: Vec<String> = there
+            .iter()
+            .filter(|name| known.contains(name) || Some(*name) == new || asked_for(name))
+            .cloned()
+            .collect();
+        now.dedup();
+        if !keep(&now) {
+            return None;
+        }
+        let name = new?.clone();
+        let says = t!("speaking_up.starts_now", name = name);
+        let topic = Topic {
+            about: name,
+            ..topic
+        };
+        self.brought_up.replace(Some(topic));
+        Some(says)
+    }
+
+    /// The program that the hello was about.
+    pub(super) fn starts_since_lately(&self) -> Option<String> {
+        let topic = self.brought_up.borrow();
+        let topic = topic.as_ref().filter(|t| t.kind == Kind::Startup)?;
+        Some(topic.about.clone())
+    }
+
     /// An answer to what he brought up a moment ago.
     pub(super) fn about_what_came_up(
         &mut self,
@@ -419,6 +482,16 @@ impl Assistant {
     ) -> Option<Reply> {
         let topic = self.brought_up.take();
         if let Some(topic) = &topic {
+            if topic.kind == Kind::Startup && !topic.about.is_empty() {
+                // The question was whether it may.
+                match confirmation(text) {
+                    Some(Confirmation::No) => {
+                        return Some(self.start_at_login(&topic.about, false))
+                    }
+                    Some(_) => return Some(Reply::say(t!("engine.okay"))),
+                    None => {}
+                }
+            }
             if topic.kind == Kind::Unfinished {
                 match confirmation(text) {
                     Some(Confirmation::No) => {

@@ -58,6 +58,10 @@ pub const STORES: &[Store] = &[
         part: Part::Records,
     },
     Store {
+        name: "system.db",
+        part: Part::Records,
+    },
+    Store {
         name: "history",
         part: Part::Records,
     },
