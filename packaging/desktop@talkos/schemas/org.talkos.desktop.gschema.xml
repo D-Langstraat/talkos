@@ -13,6 +13,10 @@
     <value nick="left" value="3"/>
     <value nick="right" value="4"/>
   </enum>
+  <enum id="org.talkos.desktop.TaskBar">
+    <value nick="opposite" value="0"/>
+    <value nick="placed" value="1"/>
+  </enum>
   <schema id="org.talkos.desktop" path="/org/talkos/desktop/">
     <key name="super-key" type="b">
       <default>true</default>
@@ -41,6 +45,10 @@
     <key name="window-place" enum="org.talkos.desktop.Place">
       <default>'top'</default>
       <summary>The side that the TalkOS window sits against</summary>
+    </key>
+    <key name="task-bar" enum="org.talkos.desktop.TaskBar">
+      <default>'opposite'</default>
+      <summary>The dock sits across from the TalkOS window, or where someone put it</summary>
     </key>
     <key name="height-share" type="d">
       <range min="0" max="1"/>

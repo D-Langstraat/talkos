@@ -83,6 +83,12 @@ impl FileIndex {
                 )
             })
             .map_err(|e| e.to_string())?;
+        // Words that were taken out shouldn't stay in the file. An older
+        // SQLite doesn't know this, and there `wipe` does it.
+        let _ = db.execute(
+            "INSERT INTO texts(texts, rank) VALUES('secure-delete', 1)",
+            [],
+        );
         Ok(Self { db })
     }
 
@@ -139,6 +145,40 @@ impl FileIndex {
         }
         tx.commit()?;
         Ok(stats)
+    }
+
+    /// After a folder was taken off: write the file new, so that nothing of
+    /// what was in it is left between the lines.
+    pub fn wipe(&self) -> Result<(), String> {
+        self.db
+            .execute_batch(
+                "INSERT INTO texts(texts) VALUES('optimize');
+                 VACUUM;
+                 PRAGMA wal_checkpoint(TRUNCATE);",
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    fn paths_in(&self, folder: &Path) -> Vec<PathBuf> {
+        let read = || -> rusqlite::Result<Vec<String>> {
+            let mut rows = self.db.prepare("SELECT path FROM files")?;
+            let rows = rows.query_map([], |r| r.get(0))?.collect();
+            rows
+        };
+        let all = read().unwrap_or_default().into_iter().map(PathBuf::from);
+        all.filter(|path| path.starts_with(folder)).collect()
+    }
+
+    /// How many files of this folder are in here.
+    pub fn count_in(&self, folder: &Path) -> usize {
+        self.paths_in(folder).len()
+    }
+
+    /// What the files of this folder are called.
+    pub fn names_in(&self, folder: &Path) -> Vec<String> {
+        let all = self.paths_in(folder);
+        let names = all.iter().filter_map(|path| path.file_name());
+        names.map(|n| n.to_string_lossy().into_owned()).collect()
     }
 
     /// Files that contain the words, best first.

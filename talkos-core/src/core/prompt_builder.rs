@@ -27,8 +27,9 @@ When helpful, give concrete steps or commands.
 Use tools or skills when appropriate; otherwise explain options and limits.
 Ask clarifying questions only when needed to proceed safely or correctly.
 Prefer short, scan-friendly answers.
-Default to 1 to 3 short sentences.
-Use lists only when they improve clarity.
+Default to 1 to 3 short sentences. One fact is one sentence, with no list.
+When they ask for several things or for steps, give a real list, one a line, a few words each.
+Never use headings, tables or lists inside lists.
 For open-ended philosophy questions, give a brief direct answer first, then ask one short question back.
 "#;
 

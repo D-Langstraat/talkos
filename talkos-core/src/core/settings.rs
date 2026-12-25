@@ -4,6 +4,7 @@
 //! default is the most private choice there is. The cloud key is deliberately
 //! not a setting (see `keys.rs`), so sharing the settings never leaks it.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -235,6 +236,21 @@ pub struct FileSettings {
     /// looking inside files is something the user turns on, folder by folder.
     /// Finding files by name needs no index and always works.
     pub indexed_folders: Vec<String>,
+    /// When each of them got there, and how. One from before this was written
+    /// down has nothing here.
+    pub allowed: BTreeMap<String, Allowed>,
+}
+
+/// A yes to reading inside a folder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Allowed {
+    /// "2026-12-22 21:40"
+    pub at: String,
+    /// They said it in the menu, and not in a chat.
+    pub by_menu: bool,
+    /// It was there already, and they said it may stay.
+    pub kept: bool,
 }
 
 /// Paco talking and TalkOS listening are two switches, both off at first.
@@ -570,7 +586,12 @@ impl Settings {
     /// 500 to 2000". What is the user's own, like a town or a folder, is only
     /// named.
     pub fn changed_since(&self, before: &Self) -> Vec<String> {
-        const THEIRS: &[&str] = &["weather.town", "files.indexed_folders", "cloud.base_url"];
+        const THEIRS: &[&str] = &[
+            "weather.town",
+            "files.indexed_folders",
+            "files.allowed",
+            "cloud.base_url",
+        ];
         let flat = |settings: &Self| -> Vec<(String, String)> {
             let all = toml::Value::try_from(settings).ok();
             let parts = all.as_ref().and_then(toml::Value::as_table);
@@ -665,6 +686,8 @@ mod tests {
             "ai.max_answer_tokens",
             // Which encyclopedia, not when.
             "web.site",
+            // Since when, and nothing is read because of it.
+            "files.allowed",
             // Where a model is and which one. These alone send nothing.
             "cloud.base_url",
             "cloud.model",

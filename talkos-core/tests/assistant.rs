@@ -17,7 +17,7 @@ use talkos_core::core::ai_router::{LlmClient, LlmError, LlmRequest, LlmResponse}
 use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::gate::{CloudModel, Gate, Permit};
 use talkos_core::core::assistant::get_model::Places;
-use talkos_core::core::assistant::menu::Picture;
+use talkos_core::core::assistant::menu::{Kind, Picture, Tab};
 use talkos_core::core::assistant::playing::Shelf;
 use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::voice;
@@ -655,6 +655,26 @@ impl Setup {
         std::fs::write(self.home.join(path), text).unwrap();
     }
 
+    /// Ask to read inside a folder, and say yes to the question.
+    fn may_read(&mut self, folder: &str) -> Reply {
+        let reply = self.say(&format!("read my {folder} folder"));
+        assert!(reply.asks, "{reply:?}");
+        self.say("yes")
+    }
+
+    /// Whether this word stands anywhere in the index of the files.
+    fn is_indexed(&self, word: &str) -> bool {
+        let kept = talkos_core::core::stores::at("files.db");
+        ["", "-wal"].iter().any(|end| {
+            let mut path = kept.clone().into_os_string();
+            path.push(end);
+            let bytes = std::fs::read(path).unwrap_or_default();
+            bytes
+                .windows(word.len())
+                .any(|w| w.eq_ignore_ascii_case(word.as_bytes()))
+        })
+    }
+
     /// What ran, without what TalkOS only asks for itself.
     fn pretended(&self) -> Vec<String> {
         let all = self.runner.pretended.lock().unwrap();
@@ -868,7 +888,7 @@ fn reads_inside_files_only_where_allowed() {
     let reply = s.say("find notes about the ferry");
     assert!(!reply.ok, "nothing may be read before the user says so");
 
-    s.say("read my documents folder");
+    s.may_read("documents");
     let reply = s.say("find notes about the ferry");
     assert!(reply.details.unwrap().contains("trip.md"));
     assert_eq!(reply.choices.len(), 1);
@@ -877,11 +897,95 @@ fn reads_inside_files_only_where_allowed() {
     assert!(!s.say("find notes about the ferry").ok);
 }
 
+/// A folder is only read after a yes to a question that says what it means,
+/// however it was asked for, and it's gone when it's taken off, words and all.
+#[test]
+fn a_folder_goes_on_the_list_with_a_yes_and_off_without_a_trace() {
+    let mut s = setup(&[]);
+    s.write("Documents/trip.md", "The zeppelin leaves at seven");
+    s.write("Downloads/boat.txt", "The catamaran is blue");
+    let on_the_list = || Settings::load().unwrap().files.indexed_folders;
+    // Asking for a list of them adds nothing, and neither does a no.
+    let reply = s.say("can we add a folder to the allowed list you can see?");
+    let offered: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();
+    assert!(
+        offered.contains(&"Documents") && offered.contains(&"Downloads"),
+        "{reply:?}"
+    );
+    let reply = s.say("read my documents folder");
+    assert!(
+        reply.asks && reply.text.contains("index on this computer"),
+        "{reply:?}"
+    );
+    assert!(on_the_list().is_empty());
+    s.say("no");
+    assert!(on_the_list().is_empty());
+    assert!(!s.say("find notes about the zeppelin").ok);
+
+    // From the question on, the yes also gets what was asked for.
+    s.may_read("downloads");
+    let reply = s.may_read("documents");
+    assert!(reply.text.contains("1 file"), "{reply:?}");
+    let shown = s.say("which folders do you read?").details.unwrap();
+    let first = shown.lines().next().unwrap();
+    assert!(
+        first.starts_with("~/Documents") && first.contains("new"),
+        "{shown}"
+    );
+    let reply = s.say("when did I let you read my documents?");
+    assert!(
+        reply.text.contains("said yes") && reply.text.contains("chat"),
+        "{reply:?}"
+    );
+
+    // It went somewhere else, and can still be taken off.
+    assert!(s.is_indexed("zeppelin"));
+    std::fs::rename(s.home.join("Documents"), s.home.join("Papers")).unwrap();
+    let reply = s.say("stop reading ~/Documents");
+    assert_eq!(reply.text, "Gone. I kept nothing from Documents.");
+    assert_eq!(on_the_list(), ["~/Downloads"]);
+    assert!(
+        !s.is_indexed("zeppelin"),
+        "its words are still in the index file"
+    );
+    assert!(s.is_indexed("catamaran"));
+    s.restart();
+    let reply = s.say("find notes about the zeppelin");
+    assert!(!format!("{reply:?}").contains("trip.md"), "{reply:?}");
+    assert!(s
+        .say("find notes about the catamaran")
+        .details
+        .unwrap()
+        .contains("boat.txt"));
+}
+
+/// What was allowed before anyone wrote down when is asked about once.
+#[test]
+fn a_folder_from_before_is_told_about_once() {
+    let mut s = lived_in(&[]);
+    s.may_read("documents");
+    let mut settings = Settings::load().unwrap();
+    settings.files.allowed.clear();
+    settings.save().unwrap();
+    s.restart();
+    let hello = s.assistant.greeting();
+    assert!(hello.contains("Documents"), "{hello}");
+    let offered = s.assistant.suggestions();
+    assert!(
+        offered.iter().any(|o| o == "stop reading ~/Documents"),
+        "{offered:?}"
+    );
+    s.say(&offered[0].clone());
+    assert_eq!(Settings::load().unwrap().files.allowed.len(), 1);
+    s.restart();
+    assert!(!s.assistant.greeting().contains("Documents"));
+}
+
 #[test]
 fn explains_a_numbered_result_from_its_text() {
     let mut s = setup(&["It says when the ferry leaves."]);
     s.write("Documents/trip.md", "The ferry leaves at seven");
-    s.say("read my documents folder");
+    s.may_read("documents");
     s.say("find notes about the ferry");
     let reply = s.say("explain 1");
     assert_eq!(reply.text, "It says when the ferry leaves.");
@@ -1755,7 +1859,7 @@ fn the_desktop_is_put_together_piece_by_piece() {
     assert_eq!((s.now(bar), s.now(&hidden)), ("true".into(), "true".into()));
     // Asked for on a clean screen, the dock comes into sight and nothing else.
     let reply = s.say("add the ubuntu task bar to the bottom");
-    assert_eq!(reply.text, "The dock is at the bottom now.");
+    assert_eq!(reply.text, "The task bar is at the bottom now.");
     assert_eq!(
         (s.now(&hidden), s.now(&side)),
         ("false".into(), "'BOTTOM'".into())
@@ -1778,7 +1882,7 @@ fn the_desktop_is_put_together_piece_by_piece() {
     assert!(
         labels
             .iter()
-            .any(|l| l.contains("dock is in sight, at the left")),
+            .any(|l| l.contains("task bar is in sight, at the left")),
         "{labels:?}"
     );
     for choice in reply.choices {
@@ -4518,7 +4622,7 @@ fn apps_go_on_and_off_the_dock() {
     let mut s = lived_in(&[]);
     s.setting(APPS, "['firefox.desktop', 'yelp.desktop']");
     let reply = s.say("pin spotify and terminal to the taskbar");
-    assert_eq!(reply.text, "Spotify and Terminal are on the dock now.");
+    assert_eq!(reply.text, "Spotify and Terminal are on the task bar now.");
     assert_eq!(
         s.now(APPS),
         "['firefox.desktop', 'yelp.desktop', 'spotify.desktop', 'org.gnome.Terminal.desktop']"
@@ -5290,7 +5394,7 @@ fn every_choice_in_the_menu_does_what_it_says() {
     let names = ["chats", "paco", "look", "terminal", "permission", "privacy"];
     let menu = s.assistant.menu();
     let tabs: Vec<&str> = menu.tabs.iter().map(|tab| tab.name.as_str()).collect();
-    assert_eq!(tabs, [&names[..], &["os"]].concat());
+    assert_eq!(tabs, [&names[..], &["os", "folders"]].concat());
     // The settings of the computer itself are Ubuntu's own.
     assert_eq!(menu.tabs[6].leads.as_deref(), Some("open settings"));
     let mut missed = Vec::new();
@@ -5298,10 +5402,19 @@ fn every_choice_in_the_menu_does_what_it_says() {
     for (t, tab) in menu.tabs.iter().enumerate().skip(1) {
         for (i, section) in tab.sections.iter().enumerate() {
             // Where the window is, only a desktop knows.
-            if section.title == "This window" {
+            if section.title == "Where things sit" {
                 continue;
             }
             for (j, row) in section.rows.iter().enumerate() {
+                // Leads to a page behind the tab, and does nothing else.
+                if row.kind == Kind::Opens {
+                    let page = |tab: &&Tab| tab.name == row.choices[0].say;
+                    assert!(menu
+                        .tabs
+                        .iter()
+                        .any(|tab| page(&tab) && tab.inside.is_some()));
+                    continue;
+                }
                 for (k, choice) in row.choices.iter().enumerate().rev() {
                     let mut reply =
                         s.assistant
@@ -5545,9 +5658,9 @@ fn asking_for_a_setting_opens_the_menu_there() {
         ("open your settings", "", "behind the time"),
         ("open the look tab", "look", "under Look"),
         (
-            "where is your setting for typos",
+            "where is your setting for commands i mistype",
             "terminal",
-            "under Terminal",
+            "under Smart Terminal",
         ),
         ("paco settings", "paco", "under Paco"),
     ] {
@@ -6826,15 +6939,49 @@ fn a_whole_layout_goes_on_and_off_in_one_go() {
     let mut s = lived_in(&[]);
     let side = "org.gnome.shell.extensions.dash-to-dock dock-position";
     let before = s.now(side);
+    s.setting("org.talkos.desktop task-bar", "'opposite'");
     let reply = s.say("use the side layout");
     assert!(
         reply.ok && reply.text.starts_with("Side layout is on"),
         "{reply:?}"
     );
     assert_eq!(s.now(side), "'RIGHT'");
+    let bar = "org.talkos.desktop task-bar";
+    assert_eq!(s.now(bar), "'opposite'");
     assert_eq!(s.now("org.gnome.shell.extensions.ding show-home"), "true");
     // One change, however many pieces.
     s.say("undo that");
+    assert_eq!(s.now(side), before);
+    // A side of its own ends going along, and "opposite" begins it again.
+    for (ask, now) in [
+        ("put the task bar on the left", "'placed'"),
+        ("task bar opposite the smart terminal", "'opposite'"),
+        ("put the task bar at the top", "'placed'"),
+    ] {
+        let reply = s.say(ask);
+        assert!(reply.ok, "{ask}: {reply:?}");
+        assert_eq!(s.now(bar), now, "{ask}");
+        let row = |s: &Setup| {
+            let menu = s.assistant.menu();
+            let rows = menu
+                .tabs
+                .iter()
+                .flat_map(|tab| &tab.sections)
+                .flat_map(|s| &s.rows);
+            rows.clone()
+                .find(|row| row.label == "Task bar")
+                .unwrap()
+                .now
+        };
+        let shown = [
+            "put the task bar on the left",
+            "put the task bar at the top",
+        ]
+        .iter()
+        .position(|a| *a == ask);
+        assert_eq!(row(&s), Some(shown.map_or(0, |at| [2, 1][at])), "{ask}");
+        s.say("undo that");
+    }
     assert_eq!(s.now(side), before);
     let reply = s.say("undo that");
     assert!(!reply.text.contains("layout"), "{reply:?}");

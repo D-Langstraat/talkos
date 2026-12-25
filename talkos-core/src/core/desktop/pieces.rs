@@ -19,6 +19,7 @@ pub enum Side {
     Left,
     Right,
     Bottom,
+    Top,
 }
 
 impl Side {
@@ -27,6 +28,7 @@ impl Side {
             Side::Left => "left",
             Side::Right => "right",
             Side::Bottom => "bottom",
+            Side::Top => "top",
         }
     }
 }
@@ -35,8 +37,10 @@ impl Side {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wish {
     Dock(bool),
-    /// At a side, and in sight.
+    /// At a side, and in sight. There it stays, wherever the window goes.
     DockAt(Side),
+    /// Always across from the window of TalkOS.
+    DockOpposite,
     /// The icons in the middle of the dock, or at its start.
     Centered(bool),
     /// The dock along the whole side, or as long as its icons.
@@ -71,6 +75,8 @@ enum Step {
 pub struct Now {
     /// None when there is no dock to speak of.
     pub dock: Option<(bool, Side)>,
+    /// It goes along to the side across from the window.
+    pub opposite: bool,
     /// The icons are in the middle of it.
     pub centered: bool,
     /// It goes along the whole side.
@@ -119,6 +125,7 @@ pub fn now(run: Run<'_>) -> Now {
         let side = match read(run, DOCK, "dock-position").as_deref() {
             Some("'RIGHT'") => Side::Right,
             Some("'BOTTOM'") => Side::Bottom,
+            Some("'TOP'") => Side::Top,
             _ => Side::Left,
         };
         (hidden != "true", side)
@@ -126,6 +133,7 @@ pub fn now(run: Run<'_>) -> Now {
     let ours = |key: &str| read(run, OURS, key).unwrap_or_default();
     Now {
         dock,
+        opposite: ours("task-bar") == "'opposite'",
         centered: read(run, DOCK, "always-center-icons").as_deref() == Some("true"),
         long: read(run, DOCK, "extend-height").as_deref() != Some("false"),
         top_bar: ours("hide-top-bar") != "true",
@@ -149,11 +157,17 @@ fn steps(wish: &Wish) -> Vec<Step> {
         ],
         Wish::Dock(false) => vec![set(DOCK, "manualhide", "true")],
         Wish::DockAt(side) => vec![
+            set(OURS, "task-bar", "'placed'"),
             set(
                 DOCK,
                 "dock-position",
                 &format!("'{}'", side.name().to_uppercase()),
             ),
+            set(DOCK, "manualhide", "false"),
+        ],
+        // The extension takes it there.
+        Wish::DockOpposite => vec![
+            set(OURS, "task-bar", "'opposite'"),
             set(DOCK, "manualhide", "false"),
         ],
         // One as short as its icons has them in the middle anyway.
@@ -204,6 +218,7 @@ fn steps(wish: &Wish) -> Vec<Step> {
                 "height-share",
                 "width-share",
                 "window-place",
+                "task-bar",
             ];
             let dock = [
                 "manualhide",

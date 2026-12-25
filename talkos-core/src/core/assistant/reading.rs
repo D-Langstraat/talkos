@@ -65,6 +65,7 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         true menu::understand(text);
         false setup_screen::understand(text).then_some(());
         true firmware::understand(text).then_some(());
+        true read_in::understand(text);
         true in_use::understand(text);
         true sends::understand(text);
         true stays::understand(text);
@@ -283,7 +284,13 @@ impl Assistant {
         ));
         let worth_asking = close.is_some_and(|close| close >= WORTH_ASKING);
         match self.what_they_want(text) {
-            Some('A') if close.is_none_or(|close| close >= NEAR_ENOUGH) => sure,
+            // "A loud noise might wake you" orders nothing by its form.
+            Some('A') if close.is_none_or(|close| close >= NEAR_ENOUGH) => {
+                match might_be_an_order(text) || !begins_with_a_thing(text) {
+                    true => sure,
+                    false => Verdict::Ask,
+                }
+            }
             Some('A') => Verdict::AnotherJob,
             Some(_) if worth_asking => Verdict::Ask,
             Some('B') => Verdict::Answer,
@@ -321,6 +328,15 @@ impl Assistant {
         let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
         json_in(&answer.text)["is"].as_str()?.chars().next()
     }
+}
+
+/// "The street", "a loud noise": a thing comes first, and no person who wants
+/// something.
+fn begins_with_a_thing(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    ["the", "a", "an", "there", "this", "that", "these", "those"]
+        .iter()
+        .any(|word| first.eq_ignore_ascii_case(word))
 }
 
 /// What the rule heard, as a request that can be shown: the usual words for

@@ -4,6 +4,7 @@
 //! menu and asking are one thing and can't drift apart, and a test says every
 //! one of these sentences and looks whether the menu shows it.
 
+use crate::core::desktop::pieces::{self, Side};
 use crate::core::lang;
 use crate::t;
 use serde::{Deserialize, Serialize};
@@ -69,6 +70,9 @@ pub struct Tab {
     /// There is nothing under it: a press goes somewhere else.
     #[serde(default)]
     pub leads: Option<String>,
+    /// A page behind a line of this tab, which has no name of its own above.
+    #[serde(default)]
+    pub inside: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +91,9 @@ pub struct Row {
     /// A small button in front of it, like "Mute" for a slider.
     #[serde(default)]
     pub beside: Option<Choice>,
+    /// What it means the way it is set now, in a few words under it.
+    #[serde(default)]
+    pub about: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +113,10 @@ pub enum Kind {
     Deeds,
     /// A chat from before: to open, and to delete.
     Chat,
+    /// Goes to a page behind this tab, whose name is what is said.
+    Opens,
+    /// Buttons at the end of a line, each with an answer to show right there.
+    Shows,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +125,9 @@ pub struct Choice {
     /// The same thing in words.
     pub say: String,
 }
+
+/// The page with the folders he reads inside.
+const FOLDERS: &str = "folders";
 
 /// How many chats from before the menu has. The rest is one press further.
 const CHATS: usize = 12;
@@ -214,6 +228,14 @@ fn row(label: &str, kind: Kind, choices: &[(&str, &str)], now: Option<usize>) ->
             .collect(),
         now,
         beside: None,
+        about: None,
+    }
+}
+
+impl Row {
+    fn about(mut self, says: &str) -> Self {
+        self.about = Some(says.to_string());
+        self
     }
 }
 
@@ -238,7 +260,7 @@ fn commands_to_keep(keep: Keep) -> Row {
         });
     }
     Row {
-        label: t!("menu.commands_to_keep").to_string(),
+        label: t!("menu.terminal_history").to_string(),
         kind: Kind::Slide,
         now: amounts.iter().position(|one| *one == keep),
         choices: amounts
@@ -252,6 +274,7 @@ fn commands_to_keep(keep: Keep) -> Row {
             })
             .collect(),
         beside: None,
+        about: None,
     }
 }
 
@@ -274,6 +297,7 @@ fn percents(label: &str, now: Option<u8>, say: impl Fn(u8) -> String) -> Row {
             })
             .collect(),
         beside: None,
+        about: None,
     }
 }
 
@@ -349,6 +373,26 @@ const SIDES: &[(&str, &str, &str)] = &[
     ("free", "menu.free", "unsnap"),
 ];
 
+const BARS: [(Option<Side>, &str, &str); 5] = [
+    (None, "menu.opposite", "keep the task bar across from you"),
+    (Some(Side::Top), "menu.top", "put the task bar at the top"),
+    (
+        Some(Side::Left),
+        "menu.left",
+        "put the task bar on the left",
+    ),
+    (
+        Some(Side::Right),
+        "menu.right",
+        "put the task bar on the right",
+    ),
+    (
+        Some(Side::Bottom),
+        "menu.bottom",
+        "put the task bar at the bottom",
+    ),
+];
+
 const SIZES: [(&str, &str); 3] = [
     ("menu.slim", "make this window a slim line"),
     ("menu.60", "make this window 60% of the screen"),
@@ -384,23 +428,28 @@ impl Window {
         }
     }
 
-    fn section(&self) -> Section {
+    fn section(&self, dock: Option<(bool, Side)>, opposite: bool) -> Section {
         let sides: Vec<(&str, &str)> = SIDES
             .iter()
             .map(|(_, name, say)| (lang::text(name), *say))
             .collect();
-        let layouts = [
-            (t!("menu.top"), "use the top layout"),
-            (t!("menu.left"), "use the side layout"),
-        ];
-        let mut rows = vec![
-            pick(t!("menu.layout"), &layouts, None),
-            pick(t!("menu.place"), &sides, self.side),
-        ];
+        let mut rows = vec![pick(t!("menu.smart_terminal"), &sides, self.side)
+            .about(t!("menu.this_window_drag_it"))];
         // A loose one is as big as it was pulled.
         if self.side.is_some_and(|side| SIDES[side].0 != "free") {
             let sizes = SIZES.map(|(name, say)| (lang::text(name), say));
-            rows.push(pick(t!("menu.size"), &sizes, self.size()));
+            rows.push(pick(t!("menu.its_size"), &sizes, self.size()));
+        }
+        if let Some((_, side)) = dock {
+            let bars = BARS.map(|(_, name, say)| (lang::text(name), say));
+            let now = match opposite {
+                true => Some(0),
+                false => BARS.iter().position(|(at, _, _)| *at == Some(side)),
+            };
+            rows.push(pick(t!("menu.task_bar"), &bars, now).about(match opposite {
+                true => t!("menu.it_goes_across"),
+                false => t!("menu.the_bar_with_your_apps"),
+            }));
         }
         rows.push(switch(
             t!("menu.in_front_of_other_windows"),
@@ -408,7 +457,7 @@ impl Window {
             "stay on top",
             self.above,
         ));
-        section(t!("menu.this_window"), rows)
+        section(t!("menu.where_things_sit"), rows)
     }
 }
 
@@ -422,6 +471,7 @@ fn tab(name: &str, title: &str, sections: Vec<Section>) -> Tab {
         title: title.to_string(),
         sections,
         leads: None,
+        inside: None,
     }
 }
 
@@ -568,65 +618,20 @@ impl Assistant {
         vec![section("", vec![start]), section("", before)]
     }
 
-    pub fn menu(&self) -> Menu {
+    /// Where he thinks and where he speaks are two things that look alike, so
+    /// they stand together and say it in the same words.
+    fn about_paco(&self) -> Vec<Row> {
         let set = &self.settings;
-        let sees = match self.how_it_sees_the_terminal() {
-            None => None,
-            Some(See::Always) => Some(0),
-            Some(See::ThisTime) => Some(1),
-            Some(See::Never) => Some(2),
-        };
-        let mut terminal = vec![
-            pick(
-                t!("menu.paco_can_see_it"),
-                &[
-                    (t!("menu.always"), "always watch my terminal"),
-                    (t!("menu.just_this_time"), "see my terminal just this time"),
-                    (t!("menu.never"), "never look at my terminal"),
-                ],
-                sees,
-            ),
-            commands_to_keep(set.terminal.keep),
-            pick(
-                t!("menu.typos_in_commands"),
-                &[
-                    (t!("menu.ask_first"), "always ask before you fix a typo"),
-                    (
-                        t!("menu.ask_before_changes"),
-                        "ask about a typo only before changes",
-                    ),
-                    (t!("menu.just_fix"), "fix my typos without asking"),
-                ],
-                Some(match set.commands.typos {
-                    Typos::Ask => 0,
-                    Typos::Looks => 1,
-                    Typos::Always => 2,
-                }),
-            ),
-        ];
-        let free = vec![
-            switch(
-                t!("menu.change_files_and_settings"),
-                "ask before you change things",
-                "always approve changes",
-                set.commands.approved.changes,
-            ),
-            switch(
-                t!("menu.delete_with_a_way_back"),
-                "ask before you delete",
-                "always approve deletes",
-                set.commands.approved.deletes,
-            ),
-            switch(
-                t!("menu.what_cant_come_back"),
-                "ask before what can't come back",
-                "always approve what can't come back",
-                set.commands.approved.for_good,
-            ),
-        ];
-        // Where he thinks and where he speaks are two things that look alike,
-        // so they stand together and say it in the same words.
-        let mut paco = vec![
+        let mode = self.status().mode;
+        let voice = pick(
+            t!("menu.he_speaks"),
+            &[
+                (t!("menu.on_this_computer"), "use the local voice"),
+                (t!("menu.in_the_cloud"), "use the cloud voice"),
+            ],
+            Some(usize::from(set.voice.cloud)),
+        );
+        vec![
             pick(
                 t!("menu.he_thinks"),
                 &[
@@ -634,20 +639,21 @@ impl Assistant {
                     (t!("menu.here_first"), "local first"),
                     (t!("menu.in_the_cloud"), "use the cloud"),
                 ],
-                Some(match self.status().mode {
+                Some(match mode {
                     AiMode::Local => 0,
                     AiMode::Auto => 1,
                     AiMode::Cloud => 2,
                 }),
-            ),
-            pick(
-                t!("menu.he_speaks"),
-                &[
-                    (t!("menu.on_this_computer"), "use the local voice"),
-                    (t!("menu.in_the_cloud"), "use the cloud voice"),
-                ],
-                Some(usize::from(set.voice.cloud)),
-            ),
+            )
+            .about(match mode {
+                AiMode::Local => t!("menu.nothing_leaves"),
+                AiMode::Auto => t!("menu.here_and_then_there"),
+                AiMode::Cloud => t!("menu.questions_go_out"),
+            }),
+            match set.voice.cloud {
+                true => voice.about(t!("menu.its_maker_gets_the_words")),
+                false => voice,
+            },
             his_volume(set.voice.volume),
             switch(
                 t!("menu.paco_speaks_out_loud"),
@@ -661,31 +667,261 @@ impl Assistant {
                 "microphone on",
                 set.voice.listen,
             ),
-        ];
-        let folders = &set.files.indexed_folders;
-        let inside = match folders.as_slice() {
-            [] => (t!("menu.no_folders_yet"), "read my documents folder"),
-            [one] => (one.as_str(), "which folders do you read"),
-            _ => (
-                t!("menu.the_folders_you_chose"),
-                "which folders do you read",
-            ),
+            pick(
+                t!("menu.paco_brings_things_up"),
+                &[
+                    (t!("menu.never"), "only bring things up when I ask"),
+                    (t!("menu.what_matters"), "only bring up what matters"),
+                    (t!("menu.always"), "bring up everything you notice"),
+                ],
+                Some(match set.paco.brings_up {
+                    BringsUp::WhenAsked => 0,
+                    BringsUp::WhatMatters => 1,
+                    BringsUp::Everything => 2,
+                }),
+            )
+            .about(t!("menu.like_a_full_disk")),
+        ]
+    }
+
+    /// What he can see and what he keeps of it.
+    fn about_privacy(&self) -> Vec<Row> {
+        let set = &self.settings;
+        let count = set.files.indexed_folders.len();
+        let many = match count {
+            0 => t!("menu.no_folder").to_string(),
+            count => t!("menu.folders", count = count),
         };
-        let known = vec![
+        let sees = self.how_it_sees_the_terminal();
+        let mut history = commands_to_keep(set.terminal.keep);
+        history.about = Some(
+            match sees {
+                Some(See::Always) => t!("menu.what_ran_in_both"),
+                _ => t!("menu.what_ran_here"),
+            }
+            .to_string(),
+        );
+        vec![
             row(
-                t!("menu.what_do_you_know_about_me"),
-                Kind::Link,
-                &[(t!("menu.show_it"), "what do you know about me")],
+                t!("menu.inside_your_files"),
+                Kind::Opens,
+                &[(&many, FOLDERS)],
                 None,
-            ),
-            row(t!("menu.inside_your_files"), Kind::Link, &[inside], None),
+            )
+            .about(t!("menu.he_finds_things_there")),
             switch(
                 t!("menu.the_window_in_front_when_you"),
                 "don't look at my screen",
                 "look at my screen when I ask",
                 set.screen.look,
+            )
+            .about(t!("menu.only_when_you_ask")),
+            pick(
+                t!("menu.system_terminal"),
+                &[
+                    (t!("menu.always"), "always watch my terminal"),
+                    (t!("menu.until_i_log_out"), "see my terminal just this time"),
+                    (t!("menu.never"), "never look at my terminal"),
+                ],
+                sees.map(|sees| match sees {
+                    See::Always => 0,
+                    See::ThisTime => 1,
+                    See::Never => 2,
+                }),
+            )
+            .about(match sees {
+                Some(See::Always) => t!("menu.he_sees_and_writes"),
+                Some(See::ThisTime) => t!("menu.he_sees_until_you_log_out"),
+                _ => t!("menu.he_doesnt_see_it"),
+            }),
+            history,
+            row(
+                "",
+                Kind::Shows,
+                &[
+                    (t!("menu.see_them"), "show my terminal history"),
+                    (t!("menu.delete_them"), "delete my command history"),
+                ],
+                None,
             ),
-        ];
+            row(
+                t!("menu.paco_knows"),
+                Kind::Shows,
+                &[(t!("menu.show_it"), "what do you know about me")],
+                None,
+            ),
+        ]
+    }
+
+    /// Each folder with its own way off, the newest on top, and one more.
+    fn folders_he_reads(&self) -> Vec<Section> {
+        let folders = self.read_folders();
+        let title = match folders.is_empty() {
+            true => t!("menu.he_reads_none"),
+            false => t!("menu.he_reads_nothing_else"),
+        };
+        let lines = folders.into_iter().map(|(folder, says)| {
+            let off = format!("stop reading {folder}");
+            let choices = [(t!("menu.remove"), off.as_str())];
+            row(&folder, Kind::Shows, &choices, None).about(&says)
+        });
+        let more = self.which_to_add();
+        let more: Vec<(&str, &str)> = more
+            .choices
+            .iter()
+            .map(|choice| (choice.label.as_str(), choice.say.as_str()))
+            .collect();
+        vec![
+            section(title, lines.collect()),
+            section(t!("menu.new_one"), vec![row("", Kind::Shows, &more, None)]),
+        ]
+    }
+
+    fn about_commands(&self) -> Vec<Row> {
+        let set = &self.settings;
+        vec![
+            pick(
+                t!("menu.newest"),
+                &[
+                    (t!("menu.on_top"), "newest at the top"),
+                    (t!("menu.at_the_bottom"), "newest at the bottom"),
+                ],
+                Some(usize::from(set.window.newest_at_bottom)),
+            ),
+            pick(
+                t!("menu.when_i_mistype"),
+                &[
+                    (t!("menu.always_ask"), "always ask before you fix a typo"),
+                    (
+                        t!("menu.ask_if_it_changes"),
+                        "ask about a typo only before changes",
+                    ),
+                    (t!("menu.just_fix_it"), "fix my typos without asking"),
+                ],
+                Some(match set.commands.typos {
+                    Typos::Ask => 0,
+                    Typos::Looks => 1,
+                    Typos::Always => 2,
+                }),
+            )
+            .about(t!("menu.grpe_becomes_grep")),
+            pick(
+                t!("menu.show_the_commands_behind_it"),
+                &[
+                    (t!("menu.when_i_ask"), "show the commands when i ask"),
+                    (t!("menu.always"), "always show the commands"),
+                    (t!("menu.never"), "never show the commands"),
+                ],
+                Some(match set.commands.show {
+                    Showing::Asked => 0,
+                    Showing::Always => 1,
+                    Showing::Never => 2,
+                }),
+            ),
+            switch(
+                t!("menu.mic_button"),
+                "hide the mic button",
+                "show the mic button",
+                set.window.mic_button,
+            )
+            .about(t!("menu.talking_isnt_ready")),
+        ]
+    }
+
+    fn without_asking(&self) -> Vec<Row> {
+        let approved = &self.settings.commands.approved;
+        vec![
+            switch(
+                t!("menu.change_files_and_settings"),
+                "ask before you change things",
+                "always approve changes",
+                approved.changes,
+            )
+            .about(t!("menu.you_can_undo_it")),
+            switch(
+                t!("menu.delete_with_a_way_back"),
+                "ask before you delete",
+                "always approve deletes",
+                approved.deletes,
+            )
+            .about(t!("menu.you_get_them_back")),
+            switch(
+                t!("menu.what_cant_come_back"),
+                "ask before what can't come back",
+                "always approve what can't come back",
+                approved.for_good,
+            )
+            .about(t!("menu.like_emptying_the_trash")),
+        ]
+    }
+
+    fn by_himself(&self) -> Vec<Row> {
+        let set = &self.settings;
+        let mut rows = vec![pick(
+            t!("menu.update_and_clean_up"),
+            &[
+                (t!("menu.never"), "stop updating my computer by yourself"),
+                (
+                    t!("menu.ask_me_each_time"),
+                    "ask me before you update my computer by yourself",
+                ),
+                (
+                    t!("menu.when_im_away"),
+                    "take care of my computer when I'm away",
+                ),
+            ],
+            Some(match set.paco.housekeeping {
+                Housekeeping::Off => 0,
+                Housekeeping::AskFirst => 1,
+                Housekeeping::EveryDay => 2,
+            }),
+        )
+        .about(t!("menu.nobody_uses_it"))];
+        let snapshots = self.snapshot_state();
+        if snapshots.helper {
+            let mut row = pick(
+                t!("menu.snapshots"),
+                &[
+                    (t!("menu.never"), "stop making snapshots before updates"),
+                    (
+                        t!("menu.before_every_update"),
+                        "make a snapshot before every update",
+                    ),
+                ],
+                Some(usize::from(snapshots.on)),
+            )
+            .about(t!("menu.not_your_files"));
+            // Nobody should feel safe while nothing makes one.
+            if snapshots.on && !snapshots.can() {
+                row.about = Some(t!("menu.needs_timeshift").to_string());
+                row.beside = Some(Choice {
+                    label: t!("menu.get_it").to_string(),
+                    say: "make a snapshot before every update".to_string(),
+                });
+            }
+            rows.push(row);
+        }
+        // Only where there was one. Without another drive nobody is nagged.
+        if set.paco.backs_up || stores::at("backup").exists() {
+            rows.push(
+                pick(
+                    t!("menu.backup"),
+                    &[
+                        (t!("menu.never"), "stop backing up by yourself"),
+                        (
+                            t!("menu.when_the_drive_is_here"),
+                            "back up by yourself when the drive is here",
+                        ),
+                    ],
+                    Some(usize::from(set.paco.backs_up)),
+                )
+                .about(t!("menu.onto_the_drive")),
+            );
+        }
+        rows
+    }
+
+    pub fn menu(&self) -> Menu {
         let look = Theme::load();
         let looks: Vec<(String, String)> = theme::names()
             .iter()
@@ -725,117 +961,45 @@ impl Assistant {
                 size,
             ),
         ];
-        let talk = vec![
-            pick(
-                t!("menu.newest"),
-                &[
-                    (t!("menu.on_top"), "newest at the top"),
-                    (t!("menu.at_the_bottom"), "newest at the bottom"),
-                ],
-                Some(usize::from(set.window.newest_at_bottom)),
-            ),
-            switch(
-                t!("menu.mic_button"),
-                "hide the mic button",
-                "show the mic button",
-                set.window.mic_button,
-            ),
-        ];
-        terminal.push(pick(
-            t!("menu.show_the_commands_behind_it"),
-            &[
-                (t!("menu.when_i_ask"), "show the commands when i ask"),
-                (t!("menu.always"), "always show the commands"),
-                (t!("menu.never"), "never show the commands"),
-            ],
-            Some(match set.commands.show {
-                Showing::Asked => 0,
-                Showing::Always => 1,
-                Showing::Never => 2,
-            }),
-        ));
-        paco.push(pick(
-            t!("menu.paco_brings_things_up"),
-            &[
-                (t!("menu.when_i_ask"), "only bring things up when I ask"),
-                (t!("menu.what_matters"), "only bring up what matters"),
-                (t!("menu.everything"), "bring up everything you notice"),
-            ],
-            Some(match set.paco.brings_up {
-                BringsUp::WhenAsked => 0,
-                BringsUp::WhatMatters => 1,
-                BringsUp::Everything => 2,
-            }),
-        ));
-        let mut by_itself = vec![pick(
-            t!("menu.update_and_clean_up"),
-            &[
-                (t!("menu.never"), "stop updating my computer by yourself"),
-                (
-                    t!("menu.ask_me_each_time"),
-                    "ask me before you update my computer by yourself",
-                ),
-                (
-                    t!("menu.when_im_away"),
-                    "take care of my computer when I'm away",
-                ),
-            ],
-            Some(match set.paco.housekeeping {
-                Housekeeping::Off => 0,
-                Housekeeping::AskFirst => 1,
-                Housekeeping::EveryDay => 2,
-            }),
-        )];
-        let snapshots = self.snapshot_state();
-        if snapshots.helper {
-            by_itself.push(pick(
-                t!("menu.snapshots"),
-                &[
-                    (t!("menu.never"), "stop making snapshots before updates"),
-                    (
-                        t!("menu.before_every_update"),
-                        "make a snapshot before every update",
-                    ),
-                ],
-                Some(usize::from(snapshots.on)),
-            ));
-        }
-        // Only where there was one. Without another drive nobody is nagged.
-        if set.paco.backs_up || stores::at("backup").exists() {
-            by_itself.push(pick(
-                t!("menu.backup"),
-                &[
-                    (t!("menu.never"), "stop backing up by yourself"),
-                    (
-                        t!("menu.when_the_drive_is_here"),
-                        "back up by yourself when the drive is here",
-                    ),
-                ],
-                Some(usize::from(set.paco.backs_up)),
-            ));
-        }
         let kept = self.look_up("gsettings list-recursively org.talkos.desktop 2>/dev/null");
-        let look = vec![
-            section("", looks),
-            Window::read(&kept.stdout).section(),
-            section(t!("menu.the_conversation"), talk),
-        ];
+        let desktop = pieces::now(&|c| self.look_up(c));
+        let sits = Window::read(&kept.stdout).section(desktop.dock, desktop.opposite);
         let permission = vec![
-            section(t!("menu.without_asking_first"), free),
-            section(t!("menu.by_itself"), by_itself),
+            section(t!("menu.without_asking_first"), self.without_asking()),
+            section(t!("menu.by_itself"), self.by_himself()),
         ];
         Menu {
             icons: self.the_computer(),
             tabs: vec![
                 tab("chats", t!("menu.chats"), self.chats_to_open()),
-                tab("paco", t!("menu.paco"), vec![section("", paco)]),
-                tab("look", t!("menu.look"), look),
-                tab("terminal", t!("menu.terminal"), vec![section("", terminal)]),
+                tab(
+                    "paco",
+                    t!("menu.paco"),
+                    vec![section("", self.about_paco())],
+                ),
+                tab("look", t!("menu.look"), vec![section("", looks), sits]),
+                tab(
+                    "terminal",
+                    t!("menu.terminal"),
+                    vec![section("", self.about_commands())],
+                ),
                 tab("permission", t!("menu.permission"), permission),
-                tab("privacy", t!("menu.privacy"), vec![section("", known)]),
+                tab(
+                    "privacy",
+                    t!("menu.privacy"),
+                    vec![section("", self.about_privacy())],
+                ),
                 Tab {
                     leads: Some("open settings".to_string()),
                     ..tab("os", t!("menu.os_settings"), Vec::new())
+                },
+                Tab {
+                    inside: Some("privacy".to_string()),
+                    ..tab(
+                        FOLDERS,
+                        t!("menu.inside_your_files"),
+                        self.folders_he_reads(),
+                    )
                 },
             ],
         }
@@ -932,7 +1096,8 @@ mod tests {
                 tabs("paco", "Paco", "Mic button"),
                 tabs("look", "Look", "Colors"),
                 tabs("look", "Look", "Text size"),
-                tabs("terminal", "Terminal", "Typos in commands"),
+                tabs("terminal", "Smart Terminal", "When I mistype a command"),
+                tabs("terminal", "Smart Terminal", "Typos"),
                 tabs("permission", "Permission", "Snapshots of the system"),
             ],
         };

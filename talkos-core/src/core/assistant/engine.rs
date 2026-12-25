@@ -76,6 +76,7 @@ use super::place;
 use super::places;
 use super::playing;
 use super::private_chat::{self, Later};
+use super::read_in;
 use super::recipes;
 use super::relabel;
 use super::removing;
@@ -94,6 +95,7 @@ use super::set_now;
 use super::settings;
 use super::setup_screen;
 use super::setups::{self, Item, Setups, Thing, Wish};
+use super::shape;
 use super::slips;
 use super::snapshots;
 use super::speaking_up::{self, Topic};
@@ -107,9 +109,7 @@ use super::temper;
 use super::timer;
 use super::to_do;
 use super::told;
-use super::understand::{
-    all_of_a_kind, exactly, is_a_line_of_bash, kind_of, understand, EVERY_FOLDER,
-};
+use super::understand::{all_of_a_kind, exactly, is_a_line_of_bash, kind_of, understand};
 use super::voice;
 use super::was_busy;
 use super::whereis;
@@ -295,6 +295,8 @@ pub(super) enum Pending {
     Size,
     /// "Can I see your terminal?"
     SeeTerminal,
+    /// Read inside this folder, and then answer what they were after.
+    ReadIn(PathBuf, Option<String>),
     /// Keep this many commands, or none of those there are.
     Commands(Option<Keep>),
     /// The hidden box is open, for a key.
@@ -495,6 +497,8 @@ pub struct Assistant {
     pub(super) keeps_house: bool,
     /// The hello said that there is a new version.
     pub(super) said_its_new: std::cell::Cell<bool>,
+    /// The hello told which folders he reads, from before that was asked.
+    pub(super) says_what_he_reads: std::cell::Cell<bool>,
     /// The version that is offered brings another desktop part.
     pub(super) needs_a_new_sign_in: std::cell::Cell<bool>,
     /// The hello said that the system went back.
@@ -611,6 +615,7 @@ impl Assistant {
             may_look_up: None,
             keeps_house: false,
             said_its_new: std::cell::Cell::new(false),
+            says_what_he_reads: std::cell::Cell::new(false),
             needs_a_new_sign_in: std::cell::Cell::new(false),
             says_its_back: std::cell::Cell::new(false),
             only_small_talk: std::cell::Cell::new(false),
@@ -788,6 +793,9 @@ impl Assistant {
             return format!("{hey}{news}");
         }
         if let Some(news) = self.trouble_to_tell() {
+            return format!("{hey}{news}");
+        }
+        if let Some(news) = self.folders_from_before() {
             return format!("{hey}{news}");
         }
         if let Some(news) = self.is_new_since_the_update() {
@@ -970,6 +978,12 @@ impl Assistant {
                 t!("speaking_up.stop_it", name = name),
                 t!("at_sign_in.what_starts").to_string(),
             ];
+        }
+        if self.says_what_he_reads.get() {
+            let mut answers = vec![t!("read_in.keep_it_so").to_string()];
+            let folders = &self.settings.files.indexed_folders;
+            answers.extend(folders.iter().take(3).map(|f| format!("stop reading {f}")));
+            return answers;
         }
         if let Some(offer) = self.in_the_hello.get() {
             return offer.answers().map(str::to_string).to_vec();
@@ -1441,6 +1455,7 @@ impl Assistant {
             }
         }
         self.said_its_new.set(false);
+        self.says_what_he_reads.set(false);
         self.says_its_back.set(false);
         if let Some(offer) = self.in_the_hello.take() {
             match offer.answered(text) {
@@ -1809,6 +1824,9 @@ impl Assistant {
         }
         if firmware::understand(text) {
             return self.newer_firmware();
+        }
+        if let Some(wish) = read_in::understand(text) {
+            return self.folders_to_read(session, wish, progress);
         }
         if let Some(wish) = in_use::understand(text) {
             return self.who_uses(wish);
@@ -2370,8 +2388,8 @@ impl Assistant {
             }
             Intent::Listen(on) => self.set_voice(|v| v.listen = on, voice::microphone(on)),
             Intent::WhatWasSent => self.what_was_sent(),
-            Intent::ReadFolder(folder) => self.read_folder(&folder, progress),
-            Intent::ForgetFolder(folder) => self.forget_folder(&folder),
+            Intent::ReadFolder(folder) => self.read_folder(session, &folder, None),
+            Intent::ForgetFolder(folder) => self.forget_folder(session, &folder, progress),
             Intent::Calculate(expression) => calculate(&expression),
             Intent::Weather(place) => self.weather(session, place),
             Intent::Play(wish) => self.playing(session, wish, progress),
@@ -2440,6 +2458,7 @@ impl Assistant {
         }
         match pending {
             Pending::SeeTerminal => self.see_the_terminal(See::Always),
+            Pending::ReadIn(path, then) => self.read_in_after_yes(session, &path, then, progress),
             Pending::Commands(keep) => self.keep_commands(keep),
             Pending::Key(what_for) => match answer {
                 Confirmation::No => Reply::say(t!("engine.okay_then_i_stay_with_whats")),
@@ -5250,8 +5269,9 @@ impl Assistant {
     fn search_in_files(&mut self, session: &mut Session, topic: &str) -> Reply {
         let folders = self.settings.files.indexed_folders.clone();
         let Some(index) = self.parts.files.as_mut().filter(|_| !folders.is_empty()) else {
-            return Reply::sorry(t!("engine.i_only_read_inside_folders_youve"))
-                .choice(t!("engine.my_documents"), "read my documents folder");
+            let mut reply = Reply::sorry(t!("engine.i_only_read_inside_folders_youve"));
+            reply.choices = self.which_to_add().choices;
+            return reply;
         };
         let roots: Vec<PathBuf> = folders.iter().map(|f| paths::expand_home(f)).collect();
         if let Err(e) = index.update(&roots) {
@@ -5845,52 +5865,6 @@ impl Assistant {
         }
         self.known_folder(&low)
             .unwrap_or_else(|| self.cwd(session).join(paths::expand_home(said)))
-    }
-
-    fn read_folder(&mut self, said: &str, progress: OnProgress) -> Reply {
-        let Some(path) = self.folder(said) else {
-            return Reply::missed(t!("engine.i_cant_find_a_folder_called_2", said = said));
-        };
-        let shown = paths::friendly(&path);
-        if path == self.parts.home {
-            return Reply::sorry(t!("engine.thats_your_whole_home_folder_pick"));
-        }
-        if !self.settings.files.indexed_folders.contains(&shown) {
-            self.settings.files.indexed_folders.push(shown.clone());
-            if let Err(e) = self.settings.save() {
-                return Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
-            }
-        }
-        progress(Progress::Doing(t!("engine.reading", shown = shown)));
-        match self.update_files() {
-            Ok(count) => Reply::say(t!(
-                "engine.i_can_look_inside_now_thats",
-                shown = shown,
-                count = count
-            )),
-            Err(e) => Reply::sorry(t!("engine.i_couldnt_read_it", e = e)),
-        }
-    }
-
-    fn forget_folder(&mut self, said: &str) -> Reply {
-        let shown = self.folder(said).map(|p| paths::friendly(&p));
-        let folders = &mut self.settings.files.indexed_folders;
-        let before = folders.len();
-        let all = said == EVERY_FOLDER;
-        folders.retain(|f| !all && Some(f) != shown.as_ref() && !f.eq_ignore_ascii_case(said));
-        if folders.len() == before {
-            return Reply::say(match all {
-                true => t!("engine.i_wasnt_reading_any_of_your"),
-                false => t!("engine.i_wasnt_reading_that_folder"),
-            });
-        }
-        if let Err(e) = self.settings.save() {
-            return Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
-        }
-        match self.update_files() {
-            Ok(_) => Reply::say(t!("engine.done_ive_stopped_reading_it_and")),
-            Err(e) => Reply::sorry(t!("engine.i_couldnt_drop_what_i_had", e = e)),
-        }
     }
 
     pub(super) fn update_files(&mut self) -> Result<usize, String> {
@@ -6998,6 +6972,9 @@ impl Assistant {
         }
         extra.push_str(&abilities::for_prompt(text));
         extra.push_str(&same_name::for_prompt(text).unwrap_or_default());
+        if about.is_none() && self.learned.brief() != Some(true) {
+            extra.push_str(&shape::for_prompt(text));
+        }
         if let Some(About::WithCanon(facts)) = &about {
             extra.push_str(&format!(
                 "This may be about TalkOS, the system you are part of, or about you. These facts \
@@ -8328,6 +8305,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || news::understand(text)
         || wifi_password::understand(text)
         || in_use::understand(text).is_some()
+        || read_in::understand(text).is_some()
         || sends::understand(text).is_some()
         || stays::understand(text).is_some()
         || timer::understand(text, &[], false).is_some()

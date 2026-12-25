@@ -193,6 +193,7 @@ impl Assistant {
                     self.place(Place::Size(Some("left"), 80)),
                     self.newest_goes(true),
                     self.pieces(super::pieces::Wish::Change(Piece::DockAt(Side::Right))),
+                    self.pieces(super::pieces::Wish::Change(Piece::DockOpposite)),
                     self.pieces(super::pieces::Wish::Change(Piece::Long(false))),
                     self.pieces(super::pieces::Wish::Change(Piece::NoClock)),
                 ];

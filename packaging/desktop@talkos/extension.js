@@ -106,6 +106,7 @@ const OUR_APP = 'talkos.desktop';
 const FILES = 'text/uri-list';
 const MOST_NAMES = 200000;
 const DOCK_SCHEMA = 'org.gnome.shell.extensions.dash-to-dock';
+const ACROSS = {top: 'BOTTOM', bottom: 'TOP', left: 'RIGHT', right: 'LEFT'};
 const DOCK_MARKS = 'show-icons-emblems';
 
 // Dropped this near to a side, by share of the screen, a window belongs to it.
@@ -460,9 +461,35 @@ export default class TalkosDesktop extends Extension {
             this._dock = new Gio.Settings({schema_id: DOCK_SCHEMA});
             this._dock.connectObject('changed', soon, this);
             this._keepTheDockWhole();
+            this._dockAcross();
         }
         soon();
         apply();
+    }
+
+    // The dock sits across from our window and goes along when that moves,
+    // until someone gives it a side of its own, here or in the settings.
+    _dockAcross() {
+        const follow = () => {
+            const across = ACROSS[this._settings.get_string('window-place')];
+            if (across && this._settings.get_string('task-bar') === 'opposite' &&
+                this._dock.get_string('dock-position') !== across)
+                this._dock.set_string('dock-position', across);
+        };
+        const placed = () => {
+            const across = ACROSS[this._settings.get_string('window-place')];
+            if (across && this._settings.get_string('task-bar') === 'opposite' &&
+                this._dock.get_string('dock-position') !== across)
+                this._settings.set_string('task-bar', 'placed');
+        };
+        // From before this was a choice: a side that someone picked stays.
+        if (this._settings.get_user_value('task-bar') === null &&
+            this._dock.get_user_value('dock-position') !== null)
+            placed();
+        this._settings.connectObject(
+            'changed::window-place', follow, 'changed::task-bar', follow, this);
+        this._dock.connectObject('changed::dock-position', placed, this);
+        follow();
     }
 
     // Ubuntu's dock loses its icons when notifications were off as it started
@@ -1092,6 +1119,14 @@ export default class TalkosDesktop extends Extension {
         const window = this._ours();
         if (how === 'front')
             return this._toFront();
+        // Something that was picked there moved a window, and that took the
+        // keys. False when the menu isn't there any more.
+        if (how === 'menu') {
+            const menu = global.display.list_all_windows().find(isMenu);
+            if (menu && !menu.has_focus())
+                Main.activateWindow(menu);
+            return !!menu;
+        }
         if (how === 'overview') {
             Main.overview.show();
             return true;

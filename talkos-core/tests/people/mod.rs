@@ -536,6 +536,27 @@ fn talk_changes_nothing() {
     assert!(score.wrong <= 1, "{score}");
 }
 
+/// The same with a real model, for every fourth of them: REAL_MODEL=...
+/// cargo test --test assistant talk_with_a_model -- --ignored --nocapture
+#[test]
+#[ignore = "needs a running Ollama and some minutes"]
+fn talk_with_a_model() {
+    let some = |lines: &str| -> String {
+        let lines: Vec<&str> = lines.lines().step_by(4).collect();
+        lines.join("\n")
+    };
+    for (lines, tell) in [
+        (include_str!("talk.tsv"), true),
+        (include_str!("talk_unseen.tsv"), false),
+    ] {
+        let score = talked_past(&some(lines), tell);
+        println!(
+            "with a model: {} left alone, {} asked, {} did something",
+            score.right, score.offered, score.wrong
+        );
+    }
+}
+
 /// To look at any lines: LINES=file cargo test what_becomes_of -- --nocapture
 #[test]
 fn what_becomes_of_lines() {

@@ -95,7 +95,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         .to_lowercase()
         .replace('\u{2019}', "'")
         .replace("command line", "terminal");
-    if low.contains("smart terminal") || text.trim_start().starts_with('$') {
+    let history = low.contains("terminal history");
+    if low.contains("smart terminal") && !history || text.trim_start().starts_with('$') {
         return None;
     }
     let words: Vec<&str> = low

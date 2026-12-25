@@ -36,6 +36,7 @@ use talkos_core::core::assistant::chats::ChatLine;
 use talkos_core::core::assistant::dropped;
 use talkos_core::core::assistant::matches::{Match, Matches};
 use talkos_core::core::assistant::menu::Menu;
+use talkos_core::core::assistant::read_in;
 use talkos_core::core::assistant::said_at::{self, Said};
 use talkos_core::core::assistant::schedule::notification;
 use talkos_core::core::assistant::{windows, Progress, Reply, Status};
@@ -64,6 +65,7 @@ const EDGE: f32 = 6.0;
 /// The edge that faces the rest of the screen, which is the one to pull.
 const GRIP: f32 = 10.0;
 const INPUT: &str = "say";
+const MENU_LINE: &str = "asked in the menu";
 /// Nothing has this name, so giving it the keys takes them from the line.
 const NOWHERE: &str = "nowhere";
 const TALK: &str = "talk";
@@ -226,8 +228,19 @@ enum Message {
     /// One of its sentences, to be done right there.
     Pick(String),
     Picked(Result<(Box<Reply>, Status, Menu), String>),
-    /// One that leads out of the menu, to an answer.
+    /// The same, and the answer is read right there.
+    Show(String),
+    /// Said in the chat, which is behind the menu.
     FromMenu(String),
+    /// A page behind one of its tabs.
+    Page(String),
+    /// From an answer or a page to where it was opened.
+    Back,
+    CloseSettings,
+    /// The keys went somewhere else a moment ago.
+    StillAway(u32),
+    /// A folder that was chosen in the desktop's own box, if one was.
+    Chosen(Option<String>, bool),
     /// One of the names in the menu was pressed.
     Tab(usize),
     /// One of the small pictures in its corner.
@@ -307,8 +320,13 @@ struct App {
     last_tab: String,
     /// Counts what the wheel does over the volume.
     scrolled_at: u32,
-    /// What was picked there, until it is done.
-    picking: String,
+    /// The answer to what was picked is shown there.
+    shows: bool,
+    /// Until then the menu stays, wherever the keys are: what was picked there
+    /// moves or opens windows.
+    menu_stays: Option<Instant>,
+    /// Counts how often the keys left the menu.
+    left: u32,
     /// The time has the keys, so Enter opens the settings.
     on_the_time: bool,
     /// Several pasted lines, which wait beside the line until Enter.
@@ -690,8 +708,25 @@ impl App {
             }
             Message::Opened => Task::none(),
             Message::From(id, told) if self.menu_window == Some(id) => match *told {
+                Message::Gone => {
+                    self.menu_closed = Some(Instant::now());
+                    self.close_the_settings()
+                }
+                Message::Focused(true) => {
+                    self.left = self.left.wrapping_add(1);
+                    Task::none()
+                }
+                // What was picked here moved a window, and that took the keys.
+                Message::Focused(false) if self.menu_has_to_stay() => {
+                    self.left = self.left.wrapping_add(1);
+                    let now = self.left;
+                    in_background(move |send| {
+                        std::thread::sleep(Duration::from_millis(400));
+                        send(Message::StillAway(now));
+                    })
+                }
                 // Pressed anywhere else.
-                Message::Focused(false) | Message::Gone => {
+                Message::Focused(false) => {
                     self.menu_closed = Some(Instant::now());
                     self.close_the_settings()
                 }
@@ -1074,29 +1109,63 @@ impl App {
                 }
                 Task::none()
             }
-            Message::Pick(say) => self.pick(say),
+            Message::StillAway(at) if at != self.left || self.settings.is_none() => Task::none(),
+            // The extension gives them back.
+            Message::StillAway(_) => in_background(|_| place("menu")),
+            Message::Pick(say) => self.pick(say, false),
+            Message::Show(say) => self.pick(say, true),
+            Message::Page(name) => {
+                if let Some(open) = &mut self.settings {
+                    open.to(&name);
+                }
+                Task::none()
+            }
+            Message::Back => {
+                let does = self.settings.as_mut().map(menu::Open::back);
+                self.does(does.unwrap_or(menu::Does::Nothing))
+            }
+            Message::CloseSettings => self.close_the_settings(),
+            Message::Chosen(folder, in_the_menu) => {
+                self.menu_stays = Some(Instant::now());
+                let Some(folder) = folder else {
+                    return Task::none();
+                };
+                let say = format!("read my folder {folder}");
+                match in_the_menu {
+                    true => self.pick(say, true),
+                    false => self.say(say),
+                }
+            }
             Message::Picked(Ok((reply, status, menu))) => {
                 self.busy = false;
                 self.waiting.store(false, Ordering::Relaxed);
                 no_crash_report(status.private);
                 self.now.timers = status.timers.clone();
                 self.status = status;
-                // What needs a yes or a key goes on beside the line.
-                if reply.asks || reply.secret.is_some() {
-                    let hide = self.hide_the_menu();
-                    let said = std::mem::take(&mut self.picking);
-                    self.make_room_for(said);
-                    self.reply = Some(*reply);
-                    return Task::batch([hide, operation::focus(INPUT), self.show_newest()]);
-                }
+                self.menu_stays = Some(Instant::now());
+                let shows = std::mem::take(&mut self.shows);
+                self.no_more_questions();
                 // The settings of the computer opened, or the screen is locked.
                 if reply.step_aside {
                     return self.hide_the_menu();
                 }
+                let types = reply.secret.is_some();
                 if let Some(open) = &mut self.settings {
                     open.menu = menu;
                     open.held = None;
-                    open.says = Some(reply.text);
+                    let more = reply.details.is_some() || !reply.choices.is_empty() || !reply.ok;
+                    // After a question, what came of it is a line below.
+                    if reply.asks || types || shows && (more || open.page.is_none()) {
+                        open.read(*reply);
+                    } else {
+                        open.page = None;
+                        open.at = menu::At::Tabs;
+                        open.says = Some(reply.text);
+                    }
+                }
+                if types {
+                    self.input.clear();
+                    return Task::batch([self.show_the_menu(), operation::focus(MENU_LINE)]);
                 }
                 // The letters may have another size now.
                 Task::batch([self.show_the_menu(), ask_for_the_side()])
@@ -1108,14 +1177,15 @@ impl App {
                 self.hide_the_menu()
             }
             Message::FromMenu(say) => {
-                Task::batch([self.hide_the_menu(), operation::focus(INPUT), self.say(say)])
+                self.menu_stays = Some(Instant::now());
+                self.say(say)
             }
             Message::Tab(tab) => {
                 let Some(open) = &mut self.settings else {
                     return Task::none();
                 };
                 if let Some(say) = open.leads(tab).map(str::to_string) {
-                    return self.update(Message::FromMenu(say));
+                    return self.does(menu::Does::Leave(say));
                 }
                 open.show(tab);
                 self.last_tab = open.name().to_string();
@@ -1153,7 +1223,20 @@ impl App {
             }
             Message::SlideDone => {
                 let say = self.settings.as_ref().and_then(menu::Open::slid);
-                say.map_or_else(Task::none, |say| self.pick(say))
+                say.map_or_else(Task::none, |say| self.pick(say, false))
+            }
+            // Typing a password into the menu, where only Esc is a key.
+            Message::Key(keyboard::Key::Named(key::Named::Escape))
+                if self.settings.is_some() && self.question.is_some() =>
+            {
+                self.no_more_questions();
+                in_background(|_| Client::stop(&paths::socket_path()))
+            }
+            Message::Key(keyboard::Key::Named(named))
+                if self.settings.is_some()
+                    && (self.types_in_the_menu() && named != key::Named::Escape) =>
+            {
+                Task::none()
             }
             Message::Key(keyboard::Key::Named(named)) if self.settings.is_some() => {
                 let Some(open) = &mut self.settings else {
@@ -1164,8 +1247,12 @@ impl App {
                     key::Named::ArrowUp => open.step(false),
                     key::Named::ArrowLeft => open.along(false),
                     key::Named::ArrowRight => open.along(true),
-                    key::Named::Escape if open.up() => {}
-                    key::Named::Escape => return self.close_the_settings(),
+                    key::Named::Escape => {
+                        return match open.up() {
+                            Some(does) => self.does(does),
+                            None => self.close_the_settings(),
+                        }
+                    }
                     key::Named::Enter | key::Named::Space => {
                         let does = open.enter();
                         return self.does(does);
@@ -1282,6 +1369,16 @@ impl App {
     }
 
     fn close_the_settings(&mut self) -> Task<Message> {
+        // A question that was left there got no yes.
+        if self.settings.as_ref().is_some_and(menu::Open::asks) && !self.busy {
+            if let Some(client) = self.client.clone() {
+                std::thread::spawn(move || {
+                    if let Ok(mut client) = client.0.lock() {
+                        let _ = client.pick("no");
+                    }
+                });
+            }
+        }
         Task::batch([
             self.hide_the_menu(),
             operation::focus(INPUT),
@@ -1293,21 +1390,72 @@ impl App {
     fn does(&mut self, does: menu::Does) -> Task<Message> {
         match does {
             menu::Does::Nothing => Task::none(),
-            menu::Does::Pick(say) => self.pick(say),
-            menu::Does::Leave(say) => self.update(Message::FromMenu(say)),
+            menu::Does::Pick(say) => self.pick(say, false),
+            menu::Does::Show(say) => self.pick(say, true),
+            menu::Does::Say(say) => self.update(Message::FromMenu(say)),
+            menu::Does::Leave(say) => {
+                Task::batch([self.hide_the_menu(), operation::focus(INPUT), self.say(say)])
+            }
+            // Going back from a question is a no, so that a yes to something
+            // else can't be taken for one to this.
+            menu::Does::Back(true) => self.pick("no".to_string(), false),
+            menu::Does::Back(false) => Task::none(),
         }
     }
 
+    /// For as long as something from the menu is at work, and a moment longer.
+    fn menu_has_to_stay(&self) -> bool {
+        const MOMENT: Duration = Duration::from_millis(1500);
+        self.busy
+            || self.question.is_some()
+            || self.menu_stays.is_some_and(|at| at.elapsed() < MOMENT)
+    }
+
+    /// The menu has a line of its own while a password or a key is needed.
+    fn types_in_the_menu(&self) -> bool {
+        self.settings.is_some()
+            && (self.question.is_some() || self.after_a_secret || self.hidden().is_some())
+    }
+
+    /// Let someone point at a folder, in the box that the desktop has for it.
+    fn choose_a_folder(&mut self, in_the_menu: bool) -> Task<Message> {
+        self.menu_stays = Some(Instant::now() + Duration::from_secs(600));
+        in_background(move |send| {
+            let chosen = std::process::Command::new("zenity")
+                .args(["--file-selection", "--directory", "--title"])
+                .arg(t!("window.which_folder"))
+                .output();
+            let chosen = chosen.ok().filter(|out| out.status.success());
+            let folder = chosen.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
+            send(Message::Chosen(
+                folder.filter(|f| !f.is_empty()),
+                in_the_menu,
+            ));
+        })
+    }
+
     /// Change one thing, and read again how everything is set.
-    fn pick(&mut self, say: String) -> Task<Message> {
+    fn pick(&mut self, say: String, shows: bool) -> Task<Message> {
+        if say == read_in::CHOOSE {
+            return self.choose_a_folder(self.settings.is_some());
+        }
+        self.pick_with(shows, move |client| client.pick(&say))
+    }
+
+    fn pick_with(
+        &mut self,
+        shows: bool,
+        ask: impl FnOnce(&mut Client) -> std::io::Result<(Reply, Status)> + Send + 'static,
+    ) -> Task<Message> {
         let Some(client) = self.client.clone().filter(|_| !self.busy) else {
             return Task::none();
         };
         self.busy = true;
-        self.picking.clone_from(&say);
+        self.shows = shows;
+        self.waiting.store(true, Ordering::Relaxed);
         in_background(move |send| {
             let done = match client.0.lock() {
-                Ok(mut client) => client.pick(&say).and_then(|(reply, status)| {
+                Ok(mut client) => ask(&mut client).and_then(|(reply, status)| {
                     // A window needs a moment to be where it was sent.
                     std::thread::sleep(Duration::from_millis(120));
                     Ok((Box::new(reply), status, client.menu()?))
@@ -1480,6 +1628,9 @@ impl App {
             false if password => in_background(|_| to_front()),
             false => in_background(|_| point_out()),
         };
+        if self.settings.is_some() {
+            return operation::focus(MENU_LINE);
+        }
         let open = self.open_for_an_answer();
         Task::batch([operation::focus(INPUT), self.show_newest(), front, open])
     }
@@ -1732,9 +1883,9 @@ impl App {
 
     /// What the hidden box asks for, while it is open.
     fn hidden(&self) -> Option<&str> {
-        self.reply
-            .as_ref()
-            .and_then(|reply| reply.secret.as_deref())
+        let page = self.settings.as_ref().and_then(|open| open.page.as_deref());
+        let page = page.and_then(|page| page.secret.as_deref());
+        page.or_else(|| self.reply.as_ref()?.secret.as_deref())
     }
 
     /// Whether this is a key, or on its way to be one.
@@ -1779,6 +1930,9 @@ impl App {
             self.early = Some(words);
             return Task::none();
         }
+        if words == read_in::CHOOSE {
+            return self.choose_a_folder(false);
+        }
         self.said.push(words.clone());
         // An update ends a private chat, and its words don't go into another.
         let kept = (!self.status.private).then(|| words.clone());
@@ -1795,6 +1949,9 @@ impl App {
             return Task::none();
         }
         let secret = Secret::new(std::mem::take(&mut self.input));
+        if self.settings.is_some() {
+            return self.pick_with(true, move |client| client.secret(secret, &mut |_| {}));
+        }
         self.send(
             "••••••••".to_string(),
             None,
@@ -1888,7 +2045,10 @@ impl App {
         if self.menu_window == Some(id) {
             let date = said_at::now().format("%A, %B %-d").to_string();
             return match &self.settings {
-                Some(open) => stack![open.view(date), self.size_shown()].into(),
+                Some(open) => {
+                    let asks = self.types_in_the_menu().then(|| self.asks_in_the_menu());
+                    stack![open.view(date, asks), self.size_shown()].into()
+                }
                 None => space().into(),
             };
         }
@@ -2409,6 +2569,42 @@ impl App {
             .width(Fill)
             .style(inset)
             .into()
+    }
+
+    /// The same in the menu, for something that was picked there.
+    fn asks_in_the_menu(&self) -> Element<'_, Message> {
+        let all = match (&self.question, self.settings.as_ref()) {
+            (Some((question, _)), _) => self.asking(column![].spacing(14), question),
+            (None, Some(open)) => {
+                let says = open
+                    .page
+                    .as_deref()
+                    .map(|page| text(look::word(&page.text)).size(15));
+                column![].spacing(14).push(says)
+            }
+            _ => column![],
+        };
+        let hidden = self
+            .question
+            .as_ref()
+            .is_none_or(|(question, _)| question.hidden);
+        let field = text_input("", &self.input)
+            .secure(hidden)
+            .font(look::font())
+            .id(MENU_LINE)
+            .on_input(Message::Typed)
+            .on_submit(Message::Send)
+            .size(18)
+            .padding(Padding::from([8, 12]))
+            .style(|_, _| text_input::Style {
+                background: Background::Color(look::field()),
+                border: border::rounded(10).width(2).color(look::cloud()),
+                icon: look::faint(),
+                placeholder: look::faint(),
+                value: look::ink(),
+                selection: look::accent(),
+            });
+        all.push(field).into()
     }
 
     /// The command waits, and says for what.

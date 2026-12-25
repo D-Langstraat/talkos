@@ -340,6 +340,11 @@ impl State {
         state
     }
 
+    /// The program that makes them is here.
+    pub fn can(&self) -> bool {
+        self.tool
+    }
+
     fn pick(&self, which: &Which, updated: Option<DateTime<Local>>) -> Option<&Snapshot> {
         let last_before = |time: DateTime<Local>| self.all.iter().rfind(|s| s.at <= time);
         let made = |why: &str| self.all.iter().rfind(|s| s.why.as_deref() == Some(why));

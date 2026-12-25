@@ -16,8 +16,6 @@ pub(super) enum Wish {
     Before,
     /// "Move the dock", without a place.
     WhichSide,
-    /// A bar at the top is the top bar. The dock can't go there.
-    DockOnTop,
     /// The one that the bare screen of version 0.2 took away.
     OldWallpaper,
     NoWallpaper,
@@ -47,6 +45,7 @@ pub(super) fn of_setting(ask: &Ask) -> Option<Change> {
         ("dock", _, "left") => Some(Change::DockAt(Side::Left)),
         ("dock", _, "right") => Some(Change::DockAt(Side::Right)),
         ("dock", _, "bottom") => Some(Change::DockAt(Side::Bottom)),
+        ("dock", _, "top") => Some(Change::DockAt(Side::Top)),
         ("dock in sight", Some(shown), _) => Some(Change::Dock(shown)),
         ("centered dock icons", Some(on), _) => Some(Change::Centered(on)),
         ("long dock", Some(on), _) => Some(Change::Long(on)),
@@ -246,6 +245,9 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     if let Some(wish) = about_the_clock(&words) {
         return Some(wish);
     }
+    if goes_across(&words) {
+        return Some(Wish::Change(Change::DockOpposite));
+    }
     if let Some(wish) = dock::understand(&words, desktop) {
         return Some(Wish::OnTheDock(wish));
     }
@@ -337,7 +339,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
                 ["left"] => Wish::Change(Change::DockAt(Side::Left)),
                 ["right"] => Wish::Change(Change::DockAt(Side::Right)),
                 ["bottom"] => Wish::Change(Change::DockAt(Side::Bottom)),
-                ["top"] => Wish::DockOnTop,
+                ["top"] => Wish::Change(Change::DockAt(Side::Top)),
                 // "Down there."
                 [] if has(&["down"]) => Wish::Change(Change::DockAt(Side::Bottom)),
                 [] if has(SHOWS) || has(&["put"]) => Wish::Change(Change::Dock(true)),
@@ -437,6 +439,77 @@ fn on_and_off(words: &mut Vec<&str>) -> bool {
         .any(|w| ["hide", "remove", "delete", "disable", "lose", "no"].contains(w))
 }
 
+/// "Keep the task bar across from you", "the dock goes opposite the smart
+/// terminal". The other way round is about the window: "sit across from the
+/// dock".
+fn goes_across(words: &[&str]) -> bool {
+    const ACROSS: &[&str] = &["opposite", "across", "facing", "follow", "follows"];
+    const AROUND: &[&str] = &[
+        "the",
+        "my",
+        "to",
+        "from",
+        "of",
+        "you",
+        "your",
+        "smart",
+        "terminal",
+        "talkos",
+        "paco",
+        "window",
+        "side",
+        "always",
+        "keep",
+        "put",
+        "move",
+        "place",
+        "have",
+        "want",
+        "i",
+        "i'd",
+        "like",
+        "make",
+        "let",
+        "should",
+        "be",
+        "go",
+        "goes",
+        "sit",
+        "please",
+        "can",
+        "could",
+        "it",
+        "on",
+        "at",
+        "task",
+        "bar",
+        "dock",
+        "taskbar",
+        "launcher",
+        "by",
+        "itself",
+        "and",
+        "wherever",
+        "are",
+        "is",
+        "set",
+        "again",
+        "stay",
+        "whichever",
+    ];
+    let across = words.iter().position(|w| ACROSS.contains(w));
+    let dock = words
+        .iter()
+        .position(|w| ["dock", "taskbar", "bar", "launcher"].contains(w));
+    let other = words.iter().any(|w| ["other", "side"].contains(w));
+    across
+        .zip(dock)
+        .is_some_and(|(across, dock)| dock < across || !other && dock == across + 1)
+        && words
+            .iter()
+            .all(|w| ACROSS.contains(w) || AROUND.contains(w))
+}
+
 /// "Hide the time": nothing else is in it, so it can't be a time to set.
 fn only_the_time(words: &[&str]) -> bool {
     const AROUND: &[&str] = &[
@@ -498,7 +571,7 @@ fn only_the_time(words: &[&str]) -> bool {
 pub(super) fn moved(text: &str) -> Option<&'static str> {
     match understand(text)? {
         Wish::ClockTo(..) | Wish::Change(Change::ClockAt(_) | Change::ClockHome) => Some("clock"),
-        Wish::Change(Change::DockAt(_)) => Some("dock"),
+        Wish::Change(Change::DockAt(_) | Change::DockOpposite) => Some("dock"),
         _ => None,
     }
 }
@@ -748,10 +821,6 @@ impl Assistant {
                 .choice(t!("pieces.left"), "put the dock on the left")
                 .choice(t!("pieces.bottom"), "put the dock at the bottom")
                 .choice(t!("pieces.right"), "put the dock on the right"),
-            Wish::DockOnTop => Reply::sorry(t!("pieces.the_dock_cant_go_to_the"))
-                .choice(t!("pieces.left"), "put the dock on the left")
-                .choice(t!("pieces.bottom"), "put the dock at the bottom")
-                .choice(t!("pieces.right"), "put the dock on the right"),
             // The engine answers with the time while a clock shows.
             Wish::TimeOrClock => self.change_piece(&Change::Clock(true)),
             Wish::NoWallpaper => self.plain_background("black", "#000000"),
@@ -793,7 +862,7 @@ impl Assistant {
             "the dock" => match now.dock? {
                 (_, Side::Left) => Some("put the dock on the right".to_string()),
                 (_, Side::Right) => Some("put the dock on the left".to_string()),
-                (_, Side::Bottom) => Some("move the dock".to_string()),
+                (_, Side::Bottom | Side::Top) => Some("move the dock".to_string()),
             },
             "the clock" => {
                 let (row, side) = now.corner.split_once(' ').filter(|_| now.clock)?;
@@ -859,7 +928,11 @@ impl Assistant {
             other => other.clone(),
         };
         let missing = match wish {
-            Change::Dock(_) | Change::DockAt(_) | Change::Centered(_) | Change::Long(_)
+            Change::Dock(_)
+            | Change::DockAt(_)
+            | Change::DockOpposite
+            | Change::Centered(_)
+            | Change::Long(_)
                 if before.dock.is_none() =>
             {
                 Some(t!("pieces.this_desktop_has_no_dock_that"))
@@ -888,6 +961,7 @@ impl Assistant {
                 | Change::ClockAt(_)
                 | Change::ClockHome
                 | Change::NoClock
+                | Change::DockOpposite
                 | Change::HideAll
                 | Change::ShowAll
                 | Change::Ours
@@ -927,7 +1001,7 @@ impl Assistant {
                 let next = match side {
                     Side::Left => Side::Bottom,
                     Side::Bottom => Side::Right,
-                    Side::Right => Side::Left,
+                    Side::Right | Side::Top => Side::Left,
                 };
                 reply
                     .choice(
@@ -993,7 +1067,11 @@ const ALL_ABOUT: &[&str] = &[
 
 fn about(wish: &Change) -> &'static str {
     match wish {
-        Change::Dock(_) | Change::DockAt(_) | Change::Centered(_) | Change::Long(_) => ALL_ABOUT[0],
+        Change::Dock(_)
+        | Change::DockAt(_)
+        | Change::DockOpposite
+        | Change::Centered(_)
+        | Change::Long(_) => ALL_ABOUT[0],
         Change::TopBar(_) => ALL_ABOUT[1],
         Change::Clock(_) | Change::ClockAt(_) | Change::ClockHome | Change::NoClock => ALL_ABOUT[2],
         Change::Icons(_) => ALL_ABOUT[3],
@@ -1006,6 +1084,7 @@ fn at(side: Side) -> &'static str {
         Side::Left => "on the left",
         Side::Right => "on the right",
         Side::Bottom => "at the bottom",
+        Side::Top => "at the top",
     }
 }
 
@@ -1015,6 +1094,7 @@ fn says(wish: &Change, before: &Now) -> String {
         Change::Dock(true) => t!("pieces.the_dock_is_back_2", side = at(side)),
         Change::Dock(false) => t!("pieces.the_dock_is_hidden").into(),
         Change::DockAt(side) => t!("pieces.the_dock_is_now", side = at(*side)),
+        Change::DockOpposite => t!("pieces.the_task_bar_goes_along").into(),
         Change::Centered(true) => t!("pieces.the_icons_are_in_the_middle").into(),
         Change::Centered(false) if side == Side::Bottom => {
             t!("pieces.the_icons_start_at_the_left").into()
@@ -1049,6 +1129,7 @@ fn already(wish: &Change, now: &Now) -> String {
             t!("pieces.the_dock_is_there_already", side = at(side))
         }
         Change::DockAt(side) => t!("pieces.the_dock_is_already", side = at(*side)),
+        Change::DockOpposite => t!("pieces.the_task_bar_goes_along_already").into(),
         Change::Centered(true) if !now.long => t!("pieces.the_dock_is_only_as_long_2").into(),
         Change::Centered(true) => t!("pieces.the_icons_are_in_the_middle_2").into(),
         _ => t!("pieces.its_like_that_already").into(),
@@ -1090,7 +1171,16 @@ mod tests {
             ("get rid of the ubuntu bar", change(Change::Dock(false))),
             ("i don't want the dock", change(Change::Dock(false))),
             ("move the dock", Some(Wish::WhichSide)),
-            ("put the dock at the top", Some(Wish::DockOnTop)),
+            ("put the dock at the top", change(Change::DockAt(Side::Top))),
+            (
+                "put the task bar opposite the smart terminal",
+                change(Change::DockOpposite),
+            ),
+            (
+                "keep the dock across from you",
+                change(Change::DockOpposite),
+            ),
+            ("dock opposite", change(Change::DockOpposite)),
             ("hide the top bar", change(Change::TopBar(false))),
             (
                 "show the bar at the top again",

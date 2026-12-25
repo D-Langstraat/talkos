@@ -36,6 +36,13 @@ pub(super) fn by_the_clock(form: &str) -> String {
     }
 }
 
+/// "15:05" the way this desktop writes it.
+pub(super) fn time_in_words(time: &str) -> String {
+    let read = chrono::NaiveTime::parse_from_str(time, "%H:%M");
+    let form = by_the_clock("%-I:%M %p");
+    read.map_or(time.to_string(), |time| time.format(&form).to_string())
+}
+
 pub fn now() -> DateTime<Local> {
     Local::now()
 }
