@@ -455,10 +455,12 @@ pub struct Assistant {
     /// When timers were last spoken of, and which one.
     pub(super) about_timers: Option<usize>,
     pub(super) last_timer: Option<i64>,
-    /// What the greeting offered, until the first thing said after it.
     /// The updates run, or did a moment ago.
     pub(super) keeps_house: bool,
-    in_the_hello: std::cell::Cell<Option<super::untouched::Offer>>,
+    /// The hello said that there is a new version.
+    pub(super) said_its_new: std::cell::Cell<bool>,
+    /// What the greeting offered, until the first thing said after it.
+    pub(super) in_the_hello: std::cell::Cell<Option<super::untouched::Offer>>,
     /// What was just said in their own words, and what I took it for. Kept
     /// for good when the next thing they say doesn't object.
     pub(super) took_it_for: Option<(String, String)>,
@@ -555,6 +557,7 @@ impl Assistant {
             about_timers: None,
             last_timer: None,
             keeps_house: false,
+            said_its_new: std::cell::Cell::new(false),
             in_the_hello: std::cell::Cell::new(None),
             took_it_for: None,
             offered: None,
@@ -887,7 +890,9 @@ impl Assistant {
             .journal
             .last()
             .is_some_and(|record| record.failed());
-        let first = if failed {
+        let first = if self.said_its_new.get() {
+            t!("news.whats_new")
+        } else if failed {
             t!("engine.what_went_wrong")
         } else if self.add_ons_are_off() {
             "fix the windows key"
@@ -1298,6 +1303,7 @@ impl Assistant {
                 return reply;
             }
         }
+        self.said_its_new.set(false);
         if let Some(offer) = self.in_the_hello.take() {
             match offer.answered(text) {
                 Some(whole) if offer.is_left_alone(whole) => {

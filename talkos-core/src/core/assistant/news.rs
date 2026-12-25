@@ -76,6 +76,8 @@ impl Assistant {
         if known || self.is_private() || !self.said_hello_with_this_version() {
             return None;
         }
+        self.said_its_new.set(true);
+        self.in_the_hello.set(None);
         Some(t!("news.i_am_new", version = VERSION))
     }
 

@@ -262,6 +262,8 @@ struct App {
     /// it, which has its own size however slim the first one is.
     window: Option<window::Id>,
     menu_window: Option<window::Id>,
+    /// How big the menu was asked to be, and with which size of the letters.
+    menu_size: Option<(iced::Size, f32)>,
     menu_closed: Option<Instant>,
     /// What can be set, while that is open.
     settings: Option<menu::Open>,
@@ -343,11 +345,29 @@ fn open_again(words: Option<String>) {
 
 /// Written down when the window closes, however that happens.
 #[derive(Default)]
-struct KeptSize(Option<Size>);
+struct KeptSize {
+    was: Option<Size>,
+    /// The size of the letters then. With another one the window holds more or
+    /// less, and nobody says so.
+    letters: f32,
+}
+
+impl KeptSize {
+    fn keep(&mut self, size: Size) {
+        self.was = Some(size);
+        self.letters = look::size();
+    }
+
+    fn now(&self) -> Option<Size> {
+        let by = self.letters / look::size();
+        self.was
+            .map(|size| Size::new(size.width * by, size.height * by))
+    }
+}
 
 impl Drop for KeptSize {
     fn drop(&mut self) {
-        if let Some(size) = self.0 {
+        if let Some(size) = self.now() {
             keep_size(size);
         }
     }
@@ -501,7 +521,7 @@ impl App {
     fn title(&self, id: window::Id) -> String {
         match self.menu_window == Some(id) {
             true => {
-                let size = self.size.0.unwrap_or(FIRST);
+                let size = self.size.now().unwrap_or(FIRST);
                 // In a slim window the time is at the end of the line.
                 let (across, below) = match size.height {
                     high if high < TIME_ABOVE => (size.width - 52.0, high),
@@ -652,7 +672,7 @@ impl App {
                 None => Task::none(),
             },
             Message::Resized(size) => {
-                self.size.0 = Some(size);
+                self.size.keep(size);
                 Task::none()
             }
             // It belongs to the command that waits, and to nothing else.
@@ -1225,7 +1245,7 @@ impl App {
     }
 
     fn height(&self) -> f32 {
-        self.size.0.map_or(FIRST.height, |size| size.height)
+        self.size.now().map_or(FIRST.height, |size| size.height)
     }
 
     /// A window that is only a line has no room for an answer.
@@ -1244,8 +1264,14 @@ impl App {
             return Task::none();
         };
         let size = open.size();
+        // Asking again for what it has makes the desktop place it again, and
+        // the picture gets stretched when two changes follow each other.
+        let same = self.menu_size.replace((size, look::size())) == Some((size, look::size()));
         if let Some(id) = self.menu_window {
-            return window::resize(id, size);
+            return match same {
+                true => Task::none(),
+                false => window::resize(id, size),
+            };
         }
         let (id, opening) = window::open(window::Settings {
             size,
@@ -1804,7 +1830,7 @@ impl App {
             ..container::Style::default()
         });
         // Kept inside the window.
-        let size = self.size.0.unwrap_or(FIRST);
+        let size = self.size.now().unwrap_or(FIRST);
         let x = at.x.min(size.width - 196.0).max(0.0);
         let y = at.y.min(size.height - 120.0).max(0.0);
         let away =

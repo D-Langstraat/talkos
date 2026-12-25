@@ -91,6 +91,7 @@ const OUR_APP = 'talkos.desktop';
 const FILES = 'text/uri-list';
 const MOST_NAMES = 200000;
 const DOCK_SCHEMA = 'org.gnome.shell.extensions.dash-to-dock';
+const DOCK_MARKS = 'show-icons-emblems';
 
 // Dropped this near to a side, by share of the screen, a window belongs to it.
 const CLOSE = 0.02;
@@ -158,6 +159,11 @@ export default class TalkosDesktop extends Extension {
         Main.layoutManager.uiGroup.disconnectObject(this);
         this._dock?.disconnectObject(this);
         this._dock = null;
+        this._banners?.disconnectObject(this);
+        this._banners = null;
+        if (this._waking)
+            GLib.source_remove(this._waking);
+        this._waking = 0;
         if (this._soon)
             GLib.source_remove(this._soon);
         this._soon = 0;
@@ -435,9 +441,39 @@ export default class TalkosDesktop extends Extension {
         if (Gio.SettingsSchemaSource.get_default().lookup(DOCK_SCHEMA, true)) {
             this._dock = new Gio.Settings({schema_id: DOCK_SCHEMA});
             this._dock.connectObject('changed', soon, this);
+            this._keepTheDockWhole();
         }
         soon();
         apply();
+    }
+
+    // Ubuntu's dock loses its icons when notifications were off as it started
+    // and are switched on later. It then asks for a part that it only makes
+    // when the setting for the marks on its icons changes, so that is changed
+    // and put back.
+    _keepTheDockWhole() {
+        if (!this._dock.settings_schema.has_key(DOCK_MARKS))
+            return;
+        this._banners = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
+        let offSinceTheStart = !this._banners.get_boolean('show-banners');
+        this._banners.connectObject('changed::show-banners', () => {
+            if (!offSinceTheStart || !this._banners.get_boolean('show-banners'))
+                return;
+            offSinceTheStart = false;
+            // After the dock has heard of it too.
+            this._waking = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                this._waking = 0;
+                if (this._dock.get_boolean(DOCK_MARKS)) {
+                    const own = this._dock.get_user_value(DOCK_MARKS);
+                    this._dock.set_boolean(DOCK_MARKS, false);
+                    if (own)
+                        this._dock.set_value(DOCK_MARKS, own);
+                    else
+                        this._dock.reset(DOCK_MARKS);
+                }
+                return GLib.SOURCE_REMOVE;
+            });
+        }, this);
     }
 
     _topBar(shown) {
@@ -1133,8 +1169,12 @@ export default class TalkosDesktop extends Extension {
             space();
             // It only counts again when a page has another size.
             layout._childrenMaxSize = -1;
-            layout.adaptToSize(layout._pageWidth, layout._pageHeight - 1);
-            layout.adaptToSize(layout._pageWidth, layout._pageHeight + 1);
+            // Right after signing in no page has a size yet. Counting then
+            // gives room for no icon at all, and some would get lost.
+            if (layout._pageWidth > 0 && layout._pageHeight > 1) {
+                layout.adaptToSize(layout._pageWidth, layout._pageHeight - 1);
+                layout.adaptToSize(layout._pageWidth, layout._pageHeight + 1);
+            }
             grid.queue_relayout();
         };
         grid.disconnectObject(this);

@@ -6113,6 +6113,7 @@ fn an_update_says_hello_once() {
     memory.set("version that said hello", "0.1.0").unwrap();
     let hello = s.assistant.greeting();
     assert!(hello.contains(env!("CARGO_PKG_VERSION")), "{hello}");
+    assert_eq!(s.assistant.suggestions()[0], "what's new?");
     assert!(!s.assistant.greeting().contains("I got an update"));
     let reply = s.say("what's new?");
     assert!(reply.details.unwrap().contains("when I'm away"));
