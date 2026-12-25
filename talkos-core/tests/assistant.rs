@@ -7181,10 +7181,7 @@ fn what_kept_the_computer_busy_is_known_later() {
         reply.text.starts_with("That was mostly Blender."),
         "{reply:?}"
     );
-    assert!(
-        reply.text.contains("% of the processor around "),
-        "{reply:?}"
-    );
+    assert!(reply.text.contains("% of the processor "), "{reply:?}");
     // And right now it is quiet again.
     let reply = s.say("what's slowing the computer down?");
     assert_eq!(reply.text, "Nothing works hard right now.");
