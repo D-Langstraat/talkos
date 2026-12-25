@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 use super::answers::{is_changing_packages, Conversation, Terminal};
 use super::answers::{From, Screen};
+use super::floor;
 use super::packages::without_noise;
 
 /// Output beyond this is dropped, so a runaway command cannot fill memory.
@@ -90,12 +91,22 @@ thread_local! {
     static ON_MY_OWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static QUIETLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static UNSHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static OVER_THE_FLOOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// This thread works in the background, so stopping what the user is waiting
 /// for leaves it alone.
 pub fn on_my_own() {
     ON_MY_OWN.set(true);
+}
+
+/// They typed a command that takes a folder away which everything needs, and
+/// said yes to that. Nothing else gets past [`floor`].
+pub(super) fn over_the_floor<T>(yes: bool, run: impl FnOnce() -> T) -> T {
+    let before = OVER_THE_FLOOR.replace(yes);
+    let outcome = run();
+    OVER_THE_FLOOR.set(before);
+    outcome
 }
 
 /// Looks something up without showing it to whoever waits. Esc still ends it.
@@ -209,6 +220,12 @@ const UNSEEN: Duration = Duration::from_secs(15 * 60);
 
 #[cfg_attr(not(unix), allow(unused_variables))]
 fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outcome {
+    if !OVER_THE_FLOOR.get() {
+        if let Some(fallen) = floor::under(command, cwd, &crate::core::paths::home_dir()) {
+            log::warn!("refused: it takes {} away", fallen.path.display());
+            return floor::refused(&fallen);
+        }
+    }
     let started = Instant::now();
     let mut bash = Command::new("bash");
     bash.args(["--noprofile", "--norc", "-o", "pipefail", "-c"])

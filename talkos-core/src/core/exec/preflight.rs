@@ -311,6 +311,23 @@ fn service(
     })
 }
 
+/// Whether administrator rights were added to a command that changes files.
+/// Doing it at all is another thing than doing it as the administrator.
+pub fn raised_for_files(before: &str, after: &str) -> bool {
+    let read = |command: &str| lexer::parse(command).ok().map(|script| script.commands);
+    let count = |command: &str| {
+        let commands = read(command).unwrap_or_default();
+        commands.iter().filter(|one| uses_sudo(one)).count()
+    };
+    let files = read(before).unwrap_or_default().iter().any(|one| {
+        let words = past_sudo(one);
+        let name = words.first().map(|w| w.rsplit('/').next().unwrap_or(w));
+        !one.redirects.is_empty()
+            || name.is_some_and(|name| CHANGES_ALL.contains(&name) || CHANGES_LAST.contains(&name))
+    });
+    files && count(after) > count(before)
+}
+
 /// Programs that change every file they are given.
 const CHANGES_ALL: &[&str] = &["rm", "rmdir", "mkdir", "touch", "chmod", "tee", "truncate"];
 /// Programs that change only the last one.

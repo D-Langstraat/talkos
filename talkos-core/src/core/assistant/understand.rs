@@ -10,6 +10,7 @@
 //! ("shutdwon the computre"), as in `slips.rs`, and it is tried again.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::time::Duration;
 
 use super::abilities;
@@ -23,6 +24,7 @@ use super::recipes::recipe;
 use super::slips;
 use super::weather;
 use super::windows::{Move, Order, Which};
+use super::workspaces;
 use crate::core::desktop::preferences;
 use crate::core::desktop::{Level, PowerAction, SystemAction};
 use crate::core::exec::consent::Asking;
@@ -1863,16 +1865,28 @@ fn file_changes(said: &Said) -> Option<Intent> {
             except,
         });
     }
-    if let Some(rest) = said.after_any(&["move", "rename"]) {
+    if let Some(rest) = said.after_any(&["move", "rename", "change the name of"]) {
         let (what, place) = rest.split_at_any(&["to", "into"])?;
         // Many at once, by their ending: "all the txt files".
         let many = what.has_any(&["all", "every", "each"]) || what.has("files");
         if many && all_of_a_kind(&what.text()).is_none() {
             return None;
         }
+        let from = what.file_name()?;
+        let to = place.file_name()?;
+        if said.after_any(&["move"]).is_none() {
+            return change(FileChange::Move { from, to });
+        }
+        // Windows go to a desktop with a number, and nothing on the disk does.
+        if workspaces::is_one(&place.text()) {
+            return None;
+        }
+        // Where something goes is a place that is there, and never a new name.
+        // "Move a.txt to b.txt" gives the whole name.
+        let is_a_name = to.contains('/') || Path::new(&to).extension().is_some();
         return change(FileChange::Move {
-            from: what.file_name()?,
-            to: place.file_name()?,
+            from,
+            to: if is_a_name { to } else { format!("{to}/") },
         });
     }
     if let Some(rest) = said.after_any(&["put"]) {

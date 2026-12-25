@@ -55,6 +55,13 @@ pub(super) struct Before {
     copy: Option<String>,
 }
 
+impl Before {
+    /// Something was noted or kept to take it back with.
+    pub(super) fn comes_back(&self) -> bool {
+        self.witness.is_some() || self.copy.is_some()
+    }
+}
+
 /// What happened, and the commands that take it back, first one first.
 #[derive(Debug, Default)]
 pub(super) struct After {

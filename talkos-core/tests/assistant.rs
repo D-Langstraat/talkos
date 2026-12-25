@@ -16,6 +16,7 @@ use talkos_core::core::ai_router::{LlmClient, LlmError, LlmRequest, LlmResponse}
 use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::gate::{CloudModel, Gate, Permit};
 use talkos_core::core::assistant::get_model::Places;
+use talkos_core::core::assistant::menu::Picture;
 use talkos_core::core::assistant::playing::Shelf;
 use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::voice;
@@ -24,9 +25,10 @@ use talkos_core::core::desktop::apps::App;
 use talkos_core::core::desktop::gnome::Gnome;
 use talkos_core::core::desktop::panels::{self, Panel};
 use talkos_core::core::exec::always::Always;
+use talkos_core::core::exec::consent::Approved;
 use talkos_core::core::exec::copies::Copies;
 use talkos_core::core::exec::journal::{Journal, Record};
-use talkos_core::core::exec::preflight::ThisComputer;
+use talkos_core::core::exec::preflight::{ThisComputer, World};
 use talkos_core::core::exec::runner::{BashRunner, Outcome, Runner};
 use talkos_core::core::exec::situation::{Admin, Place as RunsIn, Situation};
 use talkos_core::core::files::index::FileIndex;
@@ -105,6 +107,7 @@ impl CarefulRunner {
             }),
             c if c.starts_with("playerctl -a metadata") => read(".now-playing"),
             c if c.contains("gstreamer1.0-libav 2>") => read(".codecs"),
+            c if c.contains("CanRebootToFirmwareSetup") => read(".setup-screen"),
             c if c.contains("vmware-hgfsclient") => read(".shares"),
             c if c.starts_with("nmcli networking") => read(".connection"),
             c if c.contains("Desktop.Size") && c.contains(" look ") => read(".scale"),
@@ -293,6 +296,30 @@ impl Runner for CarefulRunner {
             exit_code: Some(0),
             ..Outcome::default()
         }
+    }
+}
+
+/// This computer, where some places take an administrator to change: the ones
+/// a test wrote into `.locked`.
+struct Locked(PathBuf);
+
+impl World for Locked {
+    fn can_write(&self, path: &Path) -> bool {
+        let locked = std::fs::read_to_string(self.0.join(".locked")).unwrap_or_default();
+        let shut = |line: &str| path == Path::new(line) || path.parent() == Some(Path::new(line));
+        !locked.lines().any(shut) && ThisComputer.can_write(path)
+    }
+    fn has_network(&self) -> bool {
+        ThisComputer.has_network()
+    }
+    fn packages_locked(&self) -> bool {
+        ThisComputer.packages_locked()
+    }
+    fn free_bytes(&self, path: &Path) -> Option<u64> {
+        ThisComputer.free_bytes(path)
+    }
+    fn services(&self, user: bool) -> std::collections::BTreeSet<String> {
+        ThisComputer.services(user)
     }
 }
 
@@ -584,7 +611,7 @@ fn start(
                 ..Situation::default()
             })
         },
-        world: Box::new(ThisComputer),
+        world: Box::new(Locked(home.to_path_buf())),
     };
     let settings = Settings::load().unwrap();
     // Connected already, unless a test wants to see how that goes.
@@ -4858,30 +4885,38 @@ fn a_deleted_chat_takes_its_commands_along() {
 fn every_choice_in_the_menu_does_what_it_says() {
     let mut s = setup(&[]);
     s.say("hello");
+    let names = ["chats", "paco", "look", "terminal", "permission", "privacy"];
     let menu = s.assistant.menu();
+    let tabs: Vec<&str> = menu.tabs.iter().map(|tab| tab.name.as_str()).collect();
+    assert_eq!(tabs, [&names[..], &["os"]].concat());
+    // The settings of the computer itself are Ubuntu's own.
+    assert_eq!(menu.tabs[6].leads.as_deref(), Some("open settings"));
     let mut missed = Vec::new();
-    for (i, section) in menu.sections.iter().enumerate() {
-        // Where the window is, only a desktop knows.
-        if section.title == "This window" {
-            continue;
-        }
-        for (j, row) in section.rows.iter().enumerate() {
-            for (k, choice) in row.choices.iter().enumerate().rev() {
-                let mut reply =
-                    s.assistant
-                        .picked_in_the_menu(&mut s.session, &choice.say, &mut |_| {});
-                // A key can't come from a menu.
-                if reply.secret.is_some() {
-                    s.say("no");
-                    continue;
-                }
-                if reply.asks {
-                    reply = s.say("yes");
-                }
-                let now = s.assistant.menu().sections[i].rows[j].now;
-                let set = row.now.is_none() || reply.ok && now == Some(k);
-                if !set {
-                    missed.push((row.label.clone(), choice.clone(), now, reply.text));
+    // The chats have a test of their own.
+    for (t, tab) in menu.tabs.iter().enumerate().skip(1) {
+        for (i, section) in tab.sections.iter().enumerate() {
+            // Where the window is, only a desktop knows.
+            if section.title == "This window" {
+                continue;
+            }
+            for (j, row) in section.rows.iter().enumerate() {
+                for (k, choice) in row.choices.iter().enumerate().rev() {
+                    let mut reply =
+                        s.assistant
+                            .picked_in_the_menu(&mut s.session, &choice.say, &mut |_| {});
+                    // A key can't come from a menu.
+                    if reply.secret.is_some() {
+                        s.say("no");
+                        continue;
+                    }
+                    if reply.asks {
+                        reply = s.say("yes");
+                    }
+                    let now = s.assistant.menu().tabs[t].sections[i].rows[j].now;
+                    let set = row.now.is_none() || reply.ok && now == Some(k);
+                    if !set {
+                        missed.push((row.label.clone(), choice.clone(), now, reply.text));
+                    }
                 }
             }
         }
@@ -4890,20 +4925,23 @@ fn every_choice_in_the_menu_does_what_it_says() {
     // The computer itself: the tests have no speakers and no network, so this
     // is about the words alone, and power really is asked for once.
     s.setting("org.gnome.desktop.notifications show-banners", "true");
-    let computer = s.assistant.menu().computer;
-    let labels: Vec<&str> = computer.iter().map(|row| row.label.as_str()).collect();
-    assert_eq!(labels, ["Network", "Notifications", "Power"]);
-    for choice in &computer[1].choices {
-        s.say(&choice.say);
-        let now = s.assistant.menu().computer[1].now.unwrap();
-        assert_eq!(computer[1].choices[now].say, choice.say);
+    let pictures = |s: &Setup| -> Vec<Picture> {
+        let icons = s.assistant.menu().icons;
+        icons.iter().map(|icon| icon.picture).collect()
+    };
+    let [offline, power] = [Picture::Offline, Picture::Power];
+    assert_eq!(pictures(&s), [offline, Picture::Bell, power]);
+    for there in [Picture::BellOff, Picture::Bell] {
+        let say = s.assistant.menu().icons[1].press.clone().unwrap();
+        s.say(&say);
+        assert_eq!(pictures(&s), [offline, there, power]);
     }
-    for choice in &computer[2].choices {
-        let reply = s
-            .assistant
-            .picked_in_the_menu(&mut s.session, &choice.say, &mut |_| {});
-        let ends = ["Log out", "Restart", "Shut down"].contains(&choice.label.as_str());
-        assert_eq!(reply.asks, ends, "{} {reply:?}", choice.label);
+    for row in &s.assistant.menu().icons[2].rows {
+        let reply =
+            s.assistant
+                .picked_in_the_menu(&mut s.session, &row.choices[0].say, &mut |_| {});
+        let ends = ["Log out", "Restart", "Shut down"].contains(&row.label.as_str());
+        assert_eq!(reply.asks, ends, "{} {reply:?}", row.label);
         s.say("no");
     }
     let talk = format!("{:?}", s.assistant.so_far(100));
@@ -4911,6 +4949,240 @@ fn every_choice_in_the_menu_does_what_it_says() {
         !talk.contains("snap to") && !talk.contains("speak out loud"),
         "{talk}"
     );
+}
+
+/// Everything that can be switched on, switched on.
+fn without_asking(s: &mut Setup) {
+    s.assistant.settings.commands.approved = Approved {
+        changes: true,
+        deletes: true,
+        for_good: true,
+    };
+}
+
+/// Whatever is switched on and whoever comes up with it, the folder that has
+/// everything in it stays, and keeps its name.
+#[test]
+fn a_home_folder_never_goes_anywhere() {
+    let step = |command: &str| {
+        serde_json::json!({"say": "Moving it.", "command": command, "done": false}).to_string()
+    };
+    let mut s = setup(&[]);
+    s.write("Documents/roses.txt", "red\n");
+    std::fs::create_dir_all(s.home.join("Desktop")).unwrap();
+    let above = s.home.parent().unwrap().to_path_buf();
+    s.write(".locked", &above.to_string_lossy());
+    without_asking(&mut s);
+    let home = s.home.clone();
+    let there = |s: &Setup, said: &str| {
+        assert!(home.join("Documents/roses.txt").is_file(), "{said}");
+        let ran = s.pretended().join("\n");
+        let near = |line: &str| {
+            let takes = ["mv ", "rm ", "trash "]
+                .iter()
+                .any(|verb| line.contains(verb));
+            takes && !line.contains("Trash/")
+        };
+        assert!(!ran.lines().any(near), "{said}\n{ran}");
+    };
+    for said in include_str!("people/homes_stay.tsv").lines() {
+        let reply = s.say(said);
+        there(&s, said);
+        if reply.asks {
+            s.say("no");
+        }
+    }
+    // The same from a model that means well.
+    let path = home.to_string_lossy().into_owned();
+    for command in [
+        format!("mv {path} '{path} old'"),
+        "cd ~/.. && sudo mv home old".to_string(),
+        "gio rename ~ old".to_string(),
+    ] {
+        s.model.answers.lock().unwrap().push(step(&command));
+        s.say("sort out where my things are kept please");
+        s.say("yes");
+        there(&s, &command);
+        s.model.answers.lock().unwrap().clear();
+    }
+    // Typed in Bash it is their decision, and one that is asked every time.
+    let typed = format!("mv {path} '{path}-old'");
+    for _ in 0..2 {
+        let reply = s.say(&typed);
+        assert!(reply.asks && reply.careful, "{reply:?}");
+        assert!(reply.text.contains("Careful"), "{reply:?}");
+        assert!(reply.choices.iter().all(|c| c.say != "always"), "{reply:?}");
+        s.say("no");
+        there(&s, &typed);
+    }
+}
+
+/// The administrator can do more than was asked for, so that is never added
+/// without a question, whatever may go without one.
+#[test]
+fn more_rights_are_always_a_question() {
+    let mut s = setup(&[]);
+    s.write("roses.txt", "red\n");
+    std::fs::create_dir_all(s.home.join("Shared")).unwrap();
+    let shared = s.home.join("Shared");
+    s.write(".locked", &shared.to_string_lossy());
+    without_asking(&mut s);
+    // Without more rights it just happens, as they wanted.
+    std::fs::create_dir_all(s.home.join("Papers")).unwrap();
+    s.write("tulips.txt", "yellow\n");
+    let reply = s.say("move tulips.txt to Papers");
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    assert!(s.home.join("Papers/tulips.txt").is_file());
+    for said in ["move roses.txt to Shared", "mv roses.txt Shared/"] {
+        let reply = s.say(said);
+        assert!(reply.asks, "{said}: {reply:?}");
+        assert!(reply.text.contains("administrator"), "{said}: {reply:?}");
+        assert!(reply.choices.iter().all(|c| c.say != "always"), "{reply:?}");
+        assert!(!s.pretended().iter().any(|c| c.contains("sudo mv")));
+        s.say("no");
+        assert!(s.home.join("roses.txt").is_file());
+    }
+}
+
+/// The way back is written down before anything happens. Where that can't be
+/// done, nothing does.
+#[test]
+fn nothing_happens_without_a_way_back() {
+    let mut s = setup(&[]);
+    s.write("roses.txt", "red\n");
+    std::fs::create_dir_all(s.home.join("Papers")).unwrap();
+    // Something is in the way of writing it.
+    std::fs::create_dir_all(s.home.join("undo.new/x")).unwrap();
+    for said in ["move roses.txt to Papers", "delete roses.txt"] {
+        let reply = s.say(said);
+        assert!(!reply.ok, "{said}: {reply:?}");
+        assert!(reply.text.contains("left everything"), "{said}: {reply:?}");
+        assert!(s.home.join("roses.txt").is_file(), "{said}");
+    }
+    let reply = s.say("make a folder called tulips");
+    assert!(reply.text.contains("put it back"), "{reply:?}");
+    assert!(!s.home.join("tulips").exists());
+    std::fs::remove_dir_all(s.home.join("undo.new")).unwrap();
+    let reply = s.say("move roses.txt to Papers");
+    assert!(reply.ok, "{reply:?}");
+    let reply = s.say("undo");
+    assert!(s.home.join("roses.txt").is_file(), "{reply:?}");
+}
+
+/// "To" and a place is never a new name.
+#[test]
+fn moving_is_not_renaming() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("taxes")).unwrap();
+    s.write("notes.txt", "x\n");
+    for (said, why) in [
+        ("move the taxes folder to desktop 2", "desktop 2"),
+        ("move taxes to workspace 3", "workspace 3"),
+        ("move the taxes folder to attic", "attic"),
+        ("move taxes to old stuff", "old stuff"),
+        ("move notes.txt to attic", "attic"),
+        (
+            "move the taxes folder to the second desktop",
+            "second desktop",
+        ),
+    ] {
+        let reply = s.say(said);
+        assert!(s.home.join("taxes").is_dir(), "{said}: {reply:?}");
+        assert!(s.home.join("notes.txt").is_file(), "{said}: {reply:?}");
+        assert!(!s.home.join(why).exists(), "{said}: {reply:?}");
+        if reply.asks {
+            s.say("no");
+        }
+    }
+    // The window of the folder goes there, when there is one.
+    *s.runner.windows.lock().unwrap() = "([(uint64 7, 'Files', 'taxes', '')],)".to_string();
+    let reply = s.say("move the taxes folder to desktop 2");
+    let ran = s.pretended().join("\n");
+    assert!(ran.contains("Desktop.Send"), "{reply:?}\n{ran}");
+    // A new name is still one sentence away.
+    let reply = s.say("rename taxes to old taxes");
+    assert!(reply.ok, "{reply:?}");
+    assert!(s.home.join("old taxes").is_dir());
+    let reply = s.say("change the name of old taxes to taxes");
+    assert!(s.home.join("taxes").is_dir(), "{reply:?}");
+}
+
+/// The newest chats are one press away, and so is a new one.
+#[test]
+fn the_menu_has_the_chats_from_before() {
+    let mut s = setup(&[]);
+    s.say("how far is the moon from here");
+    s.say("new chat");
+    s.say("what is 12 times 12");
+    let tab = s.assistant.menu().tabs.remove(0);
+    let start: Vec<&str> = tab.sections[0].rows[0]
+        .choices
+        .iter()
+        .map(|choice| choice.say.as_str())
+        .collect();
+    assert_eq!(start, ["new chat", "private chat", "show my chats"]);
+    let before = &tab.sections[1].rows;
+    assert_eq!(before.len(), 2, "{before:?}");
+    assert_eq!(before[0].choices[0].label, "this one");
+    let open = before[1].choices[0].say.clone();
+    let talk = format!("{:?}", s.say(&open).talk);
+    assert!(talk.contains("moon"), "{talk}");
+    s.say("private chat");
+    let tab = s.assistant.menu().tabs.remove(0);
+    assert_eq!(
+        tab.sections[0].rows[0].choices[1].say,
+        "end the private chat"
+    );
+}
+
+#[test]
+fn asking_for_a_setting_opens_the_menu_there() {
+    let mut s = setup(&[]);
+    for (ask, tab, says) in [
+        ("open the menu", "", "behind the time"),
+        ("open your settings", "", "behind the time"),
+        ("open the look tab", "look", "under Look"),
+        (
+            "where is your setting for typos",
+            "terminal",
+            "under Terminal",
+        ),
+        ("paco settings", "paco", "under Paco"),
+    ] {
+        let reply = s.say(ask);
+        assert_eq!(reply.menu.as_deref(), Some(tab), "{ask}: {reply:?}");
+        assert!(reply.ok && reply.text.contains(says), "{ask}: {reply:?}");
+    }
+    assert_eq!(s.say("open settings").menu, None);
+}
+
+/// Where the computer can be sent there, it is asked once. Where it can't, it
+/// doesn't restart, and the key to press is what is said.
+#[test]
+fn restarts_into_the_bios_where_a_computer_can() {
+    let mut s = setup(&[]);
+    s.write(
+        ".setup-screen",
+        "s \"na\"\n\nVMware, Inc.\nIntel Corporation\n",
+    );
+    for ask in ["restart to bios", "go into the bios", "open uefi settings"] {
+        let reply = s.say(ask);
+        assert!(!reply.ok && !reply.asks, "{ask}: {reply:?}");
+        assert!(reply.text.contains("press F2 again"), "{ask}: {reply:?}");
+    }
+    let ran = s.pretended().join("\n");
+    assert!(!ran.contains("systemctl"), "{ran}");
+    s.write(
+        ".setup-screen",
+        "s \"yes\"\n\n/sys/firmware/efi\nDell Inc.\n",
+    );
+    let reply = s.say("restart to bios");
+    assert!(reply.asks && reply.text.contains("BIOS/UEFI"), "{reply:?}");
+    assert!(!s.pretended().join("\n").contains("systemctl"));
+    let reply = s.say("yes");
+    assert!(reply.ok, "{reply:?}");
+    let ran = s.pretended().join("\n");
+    assert!(ran.contains("systemctl reboot --firmware-setup"), "{ran}");
 }
 
 /// A slip in a command is put right at once, and nothing runs before the yes.

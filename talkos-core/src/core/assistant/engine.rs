@@ -56,6 +56,7 @@ use super::logs;
 use super::look;
 use super::make::{self, Making, NewPaper, Tree};
 use super::meant::{self, Before};
+use super::menu;
 use super::mic_button;
 use super::my_data;
 use super::names;
@@ -86,6 +87,7 @@ use super::sends;
 use super::sense;
 use super::set_now;
 use super::settings;
+use super::setup_screen;
 use super::setups::{self, Item, Setups, Thing, Wish};
 use super::slips;
 use super::snapshots;
@@ -122,6 +124,7 @@ use crate::core::exec::copies::{Copies, Without};
 use crate::core::exec::journal::{self, Journal, Record};
 use crate::core::exec::mistakes::{better_form, known_mistake};
 
+use crate::core::exec::floor::{Fallen, Floor};
 use crate::core::exec::how_far::how_far;
 use crate::core::exec::packages::{without_noise, Updated};
 use crate::core::exec::plan::{quote, Plan, PlanResult};
@@ -987,6 +990,12 @@ impl Assistant {
         self.hunch = None;
         self.cut_off = None;
         self.brain.answered = None;
+        // What went wrong in the background has nothing to do with this one.
+        *self
+            .brain
+            .still_down
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         let chat = self.conversation;
         let reply = self.answer(session, text, progress);
         if self.conversation != chat {
@@ -1663,6 +1672,12 @@ impl Assistant {
         }
         if let Some(which) = said_before::understand(text) {
             return self.said_before(which);
+        }
+        if let Some(wanted) = menu::understand(text) {
+            return self.show_the_menu(&wanted);
+        }
+        if setup_screen::understand(text) {
+            return self.go_to_the_setup_screen(session);
         }
         if firmware::understand(text) {
             return self.newer_firmware();
@@ -2465,6 +2480,9 @@ impl Assistant {
         plan.typed = true;
         plan.instead_of = Some(typed.to_string());
         let (mut plan, _) = self.fit(session, plan).ok()?;
+        if plan.raised || self.under_the_floor(session, &plan).is_some() {
+            return None;
+        }
         plan.typed = true;
         let mut reply = self.run_plan(session, &plan, &mut |_| {});
         reply.ran = Some(command.clone());
@@ -2533,6 +2551,7 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         let typed = plan.commands.clone();
+        let by_hand = plan.typed;
         let (mut plan, notes) = match self.fit(session, plan) {
             Ok(fitted) => fitted,
             Err((command, problem)) => return Reply::sorry(problem.meaning).details(command),
@@ -2547,6 +2566,22 @@ impl Assistant {
                     .map_or("it could wreck the system", |r| r)
             ))
             .details(plan.commands.join("\n"));
+        }
+        // Below everything that can be switched on or agreed to.
+        if let Some(fallen) = self.under_the_floor(session, &plan) {
+            let shown = plan.commands.join("\n");
+            if !by_hand {
+                return Reply::sorry(fallen.why()).details(shown);
+            }
+            // Their own words in Bash are their decision, told loudly.
+            plan.over_the_floor = true;
+            let text = t!("floor.run_it_anyway", why = fallen.why());
+            session.pending = Some(Pending::Plan(plan));
+            return Reply {
+                careful: true,
+                ..Reply::ask(text, "yes")
+            }
+            .details(shown);
         }
         // A command changed to fit this computer is no longer what was typed.
         plan.typed &= plan.commands == typed;
@@ -2577,8 +2612,12 @@ impl Assistant {
                 return self.run_plan(session, &trash, progress);
             }
         }
-        let always = self.parts.always.covers(&plan.commands, author)
-            || approved.covers(&rating, false, cover.is_safe());
+        // More rights than there were in it is a new question, whatever may go
+        // without one.
+        let ask = ask || plan.raised;
+        let always = !plan.raised
+            && (self.parts.always.covers(&plan.commands, author)
+                || approved.covers(&rating, false, cover.is_safe()));
         if always || (!ask && !plan.show_first) {
             let mut reply = self.run_plan(session, &plan, progress);
             reply.text.insert_str(0, &notes);
@@ -2627,6 +2666,7 @@ impl Assistant {
         for (i, command) in plan.commands.iter_mut().enumerate() {
             match preflight::prepare(command, &cwd, &situation, self.parts.world.as_ref()) {
                 Ok((better, why)) => {
+                    plan.raised |= preflight::raised_for_files(command, &better);
                     *command = better;
                     for note in why {
                         if !notes.contains(&note) {
@@ -2640,7 +2680,16 @@ impl Assistant {
                 Err(_) => {}
             }
         }
+        if plan.raised {
+            // The way back was made for an ordinary account.
+            plan.undo = None;
+        }
         Ok((plan, notes))
+    }
+
+    /// A folder that everything else needs, which this plan would take away.
+    pub(super) fn under_the_floor(&self, session: &Session, plan: &Plan) -> Option<Fallen> {
+        Floor::here(&self.parts.home).under_all(&plan.commands, &self.cwd(session))
     }
 
     /// A command that only went to another folder.
@@ -2656,7 +2705,8 @@ impl Assistant {
         if answer != Confirmation::Always {
             return String::new();
         }
-        let Some(allowed) = always::meaning(&plan.commands, plan.author()) else {
+        let allowed = always::meaning(&plan.commands, plan.author());
+        let Some(allowed) = allowed.filter(|_| !plan.over_the_floor && !plan.raised) else {
             return t!("engine.ill_keep_asking_for_this_one").into();
         };
         let what = in_words(&allowed);
@@ -2722,21 +2772,34 @@ impl Assistant {
                 return self.run_plan(session, &then, progress);
             }
         }
+        // The way back is written down first. Without it, nothing happens.
+        if let Some(undo) = &plan.undo {
+            let about = mid_sentence(undo.done.trim_end_matches('.'));
+            let written = self.write_down(about, Vec::new(), undo.commands.clone());
+            if let Err((why, _)) = written {
+                return Reply::sorry(t!("floor.not_without_a_way_back", why = why));
+            }
+        }
         progress(Progress::Doing(plan.summary.clone()));
         let mut cwd = self.cwd(session);
         self.ran.borrow_mut().extend(plan.commands.iter().cloned());
         let before = (plan.undo.is_none() && !plan.for_good)
             .then(|| self.look_first(&plan.commands, &cwd, &plan.assess()));
+        let comes_back = before.as_ref().is_some_and(super::safe::Before::comes_back);
+        if let (true, Err(why)) = (comes_back && !plan.typed, self.parts.undo.can_write()) {
+            return Reply::sorry(t!("floor.not_without_a_way_back", why = why));
+        }
         let result = self.run_noted(plan, &mut cwd);
+        if plan.undo.is_some() {
+            self.parts.undo.happened_now();
+        }
         let after = before.map(|before| self.look_after(before));
         session.cwd = Some(cwd);
         // What it printed is what "that" means now, and no older list.
         session.results.clear();
         let mut reply = self.report(session, plan, &result);
         // Part of it may have happened. The way back skips what didn't.
-        if let (Some(undo), false) = (&plan.undo, result.success()) {
-            let about = mid_sentence(&plan.summary);
-            self.remember_change("", about, Vec::new(), undo.commands.clone());
+        if plan.undo.is_some() && !result.success() {
             reply.text.push_str(t!("engine.if_part_of_it_went_through"));
         }
         if let Some(after) = after.filter(|a| !a.lost && !a.back.is_empty()) {
@@ -2761,9 +2824,7 @@ impl Assistant {
                 return reply.details(output);
             }
             if let Some(undo) = &plan.undo {
-                let text = undo.done.clone();
-                let about = mid_sentence(undo.done.trim_end_matches('.'));
-                return self.remember_change(&text, about, Vec::new(), undo.commands.clone());
+                return Reply::say(undo.done.clone()).choice(t!("engine.undo"), "undo that");
             }
             if let [command] = plan.commands.as_slice() {
                 if let Some(name) = one_word_after(command, "sudo apt-get install -y ") {
@@ -4109,13 +4170,40 @@ impl Assistant {
         set: Vec<Set>,
         undo: Vec<String>,
     ) -> Reply {
+        match self.write_down(about.clone(), set.clone(), undo.clone()) {
+            Ok(()) => Reply::say(says).choice(t!("engine.undo"), "undo that"),
+            // Something that can't be taken back later is taken back now.
+            Err((why, change)) => {
+                self.log("WARN", &format!("change not written down: {why}"));
+                let hand = Hand {
+                    runner: self.parts.runner.as_ref(),
+                    home: &self.parts.home,
+                    copies: &self.parts.copies,
+                };
+                match hand.put_back(&change) {
+                    Ok(done) if done.left.is_empty() => {
+                        Reply::sorry(t!("engine.i_put_it_back_because", why = why))
+                    }
+                    _ => Reply::say(t!("engine.i_couldnt_write_down_how_it", says = says)),
+                }
+            }
+        }
+    }
+
+    /// How something was, on the disk, before or right after it changes.
+    fn write_down(
+        &mut self,
+        about: String,
+        set: Vec<Set>,
+        undo: Vec<String>,
+    ) -> Result<(), (String, Box<Change>)> {
         // "Do that again" is written down as what it stood for.
         let typed = self.turns.iter().rev().find(|turn| turn.role == "user");
         let asked = match &self.stood_for {
             Some(whole) => whole.clone(),
             None => typed.map(|turn| turn.text.clone()).unwrap_or_default(),
         };
-        let saved = self.parts.undo.add(Change {
+        let change = Change {
             asked,
             when: chrono::Local::now(),
             about,
@@ -4124,14 +4212,9 @@ impl Assistant {
             own_code: false,
             undone: false,
             unwritten: false,
-        });
-        match saved {
-            Ok(()) => Reply::say(says).choice(t!("engine.undo"), "undo that"),
-            Err(e) => {
-                self.log("WARN", &format!("change not written down: {e}"));
-                Reply::say(t!("engine.i_couldnt_write_down_how_it", says = says))
-            }
-        }
+        };
+        let saved = self.parts.undo.add(change.clone());
+        saved.map_err(|why| (why, Box::new(change)))
     }
 
     pub(super) fn put_back(&mut self, session: &mut Session, what: &PutBack) -> Reply {
@@ -4402,7 +4485,14 @@ impl Assistant {
         if !action.needs_confirmation() {
             return self.do_power(action);
         }
+        if action == PowerAction::RestartToFirmware {
+            return self.go_to_the_setup_screen(session);
+        }
         session.pending = Some(Pending::Power(action));
+        self.ask_about_power(action)
+    }
+
+    pub(super) fn ask_about_power(&self, action: PowerAction) -> Reply {
         let private = match self.is_private() {
             true => t!("engine.this_private_chat_goes_too"),
             false => "",
@@ -5068,7 +5158,9 @@ impl Assistant {
                         .choice(t!("engine.make_it"), format!("make a folder called {name}"));
                 }
                 let to = into.unwrap_or(&to).to_string();
-                let target = match self.folder(&to).filter(|_| !to.contains('.')) {
+                // "Rename old taxes to taxes" finds the folder itself by that.
+                let there = self.folder(&to).filter(|folder| *folder != source);
+                let target = match there.filter(|_| !to.contains('.')) {
                     Some(folder) => folder,
                     None if to.contains('/') => self.cwd(session).join(paths::expand_home(&to)),
                     // It stays the kind of file it is.
@@ -5087,6 +5179,11 @@ impl Assistant {
                         "engine.theres_already_a",
                         target = paths::friendly(&target)
                     ));
+                }
+                // A path to a folder that isn't there is a place as well.
+                if to.contains('/') && !target.exists() && target.extension().is_none() {
+                    let name = paths::friendly(&target);
+                    return Reply::missed(t!("engine.i_cant_find_a_folder_called_3", name = name));
                 }
                 let plan = Plan::new(
                     t!(
@@ -6664,7 +6761,8 @@ pub(super) enum Confirmation {
 /// A question with a button for each answer. Pressing its number is enough.
 pub(super) fn ask_permission(text: impl Into<String>, plan: &Plan) -> Reply {
     let mut reply = Reply::ask(text, "yes");
-    if let Some(allowed) = always::meaning(&plan.commands, plan.author()) {
+    let allowed = always::meaning(&plan.commands, plan.author()).filter(|_| !plan.raised);
+    if let Some(allowed) = allowed {
         let label = t!(
             "engine.yes_and_dont_ask_again_for",
             allowed = in_words(&allowed)
@@ -7596,6 +7694,8 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || housekeeping::understand(text).is_some()
         || finish::understand(text).is_some()
         || firmware::understand(text)
+        || setup_screen::understand(text)
+        || menu::understand(text).is_some()
         || said_before::understand(text).is_some()
         || news::understand(text)
         || wifi_password::understand(text)

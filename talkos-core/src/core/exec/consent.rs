@@ -90,7 +90,7 @@ impl Agreed {
         self.commands.insert(command.trim().to_string());
     }
 
-    fn covers(&self, command: &str) -> bool {
+    pub fn covers(&self, command: &str) -> bool {
         self.commands.contains(command.trim())
     }
 }

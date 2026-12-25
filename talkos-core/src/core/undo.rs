@@ -16,6 +16,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::core::exec::copies::Copies;
+use crate::core::exec::floor;
 use crate::core::exec::plan::quote;
 use crate::core::exec::runner::Runner;
 use crate::core::theme::Theme;
@@ -162,7 +163,35 @@ impl UndoLog {
         if let Some(folder) = self.path.parent() {
             crate::core::paths::create_private_dir(folder).map_err(|e| e.to_string())?;
         }
-        std::fs::write(&self.path, text).map_err(|e| e.to_string())
+        // Never half of it, whatever happens in between.
+        let new = self.path.with_extension("new");
+        std::fs::write(&new, text)
+            .and_then(|()| std::fs::rename(&new, &self.path))
+            .map_err(|e| e.to_string())
+    }
+
+    /// The newest one was written down before it happened, and now it has.
+    pub fn happened_now(&self) {
+        let mut all = self.all();
+        if let Some(last) = all.last_mut() {
+            last.when = chrono::Local::now();
+            if let Err(e) = self.save(all) {
+                log::warn!("the time of a change wasn't written down: {e}");
+            }
+        }
+    }
+
+    /// Whether a change could be written down right now.
+    pub fn can_write(&self) -> Result<(), String> {
+        if self.unwritten.is_some() {
+            return Ok(());
+        }
+        let folder = self.path.parent().unwrap_or(Path::new("/"));
+        let trial = self.path.with_extension("new");
+        crate::core::paths::create_private_dir(folder)
+            .and_then(|()| std::fs::write(&trial, " "))
+            .and_then(|()| std::fs::remove_file(&trial))
+            .map_err(|e| e.to_string())
     }
 
     /// What was said in a chat that is deleted goes from here too. The change
@@ -291,6 +320,9 @@ impl Hand<'_> {
             if let Some(name) = command.strip_prefix(COPY) {
                 done.beside.extend(self.copies.put_back(name)?.beside);
                 continue;
+            }
+            if let Some(fallen) = floor::under(command, self.home, self.home) {
+                return Err(fallen.why());
             }
             let outcome = self
                 .runner

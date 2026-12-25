@@ -8,7 +8,7 @@ use crate::t;
 
 use super::engine::Assistant;
 use super::reply::Reply;
-use super::windows::call;
+use super::windows::{call, Window};
 use crate::core::exec::plan::quote;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +28,15 @@ pub(super) struct Wish {
     pub to: To,
     /// They said screen, which can be a monitor.
     pub a_screen: bool,
+    /// The window of a folder, or the icon of something.
+    pub what: What,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum What {
+    Window,
+    Folder,
+    Icon,
 }
 
 const PLACES: &[&str] = &[
@@ -57,8 +66,11 @@ fn number(word: &str) -> Option<u32> {
 
 pub(super) fn understand(text: &str) -> Option<Wish> {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
-    let words: Vec<&str> = low
-        .split_whitespace()
+    // "Desktop2" is a desktop with a number too.
+    let apart: Vec<String> = low.split_whitespace().map(with_its_number).collect();
+    let words: Vec<&str> = apart
+        .iter()
+        .flat_map(|w| w.split(' '))
         .map(|w| w.trim_matches([',', '.', '!', '?']))
         .filter(|w| !["", "please", "just", "number", "virtual"].contains(w))
         .collect();
@@ -89,24 +101,40 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         .copied()
         .filter(|w| !["window", "windows", "app", "the", "my", "over", "back"].contains(w))
         .collect();
-    // Files and icons go to the desktop, which is a folder.
+    // A desktop with a number is a workspace, and never the name of something.
+    // What goes there is the window of a folder. "Here" can be a folder.
+    let has = |any: &[&str]| what.iter().any(|w| any.contains(w));
+    let kind = match () {
+        () if has(&["icon", "icons", "shortcut"]) => What::Icon,
+        () if has(&["folder", "folders", "directory"]) => What::Folder,
+        () => What::Window,
+    };
+    if kind != What::Window && to == To::Here {
+        return None;
+    }
+    let what: Vec<&str> = what
+        .iter()
+        .copied()
+        .filter(|w| {
+            ![
+                "icon",
+                "icons",
+                "shortcut",
+                "folder",
+                "folders",
+                "directory",
+            ]
+            .contains(w)
+        })
+        .collect();
     let not_a_window = [
-        "icon",
-        "icons",
         "file",
-        "folder",
-        "shortcut",
         "dock",
+        "taskbar",
         "clock",
         "bar",
-        "photo",
-        "photos",
-        "picture",
-        "pictures",
         "wallpaper",
         "background",
-        "document",
-        "documents",
         "yourself",
         "talkos",
     ];
@@ -135,7 +163,26 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         window,
         to,
         a_screen,
+        what: kind,
     })
+}
+
+fn with_its_number(word: &str) -> String {
+    let at = word.find(|c: char| c.is_ascii_digit()).unwrap_or(0);
+    match PLACES.contains(&&word[..at]) {
+        true => format!("{} {}", &word[..at], &word[at..]),
+        false => word.to_string(),
+    }
+}
+
+/// "Desktop 2", "the other workspace": a place for windows, and for nothing
+/// that is on the disk.
+pub(super) fn is_one(place: &str) -> bool {
+    let low = place.trim().to_lowercase();
+    let apart: Vec<String> = low.split_whitespace().map(with_its_number).collect();
+    let words: Vec<&str> = apart.iter().flat_map(|w| w.split(' ')).collect();
+    let words: Vec<&str> = words.into_iter().filter(|w| *w != "number").collect();
+    where_to(&words, None).is_some_and(|(at, to, _)| at == 0 && to != To::Here)
 }
 
 /// Where the words for the place begin, and which one it is.
@@ -202,10 +249,28 @@ impl Assistant {
     pub(super) fn send_window(&mut self, wish: &Wish) -> Reply {
         let open = self.windows();
         let window = match &wish.window {
+            Some(said) if wish.what != What::Window => {
+                // The window of a folder has its name, and nothing else.
+                let own = |w: &&Window| w.title.trim().eq_ignore_ascii_case(said);
+                open.iter().find(own)
+            }
             Some(said) => self.named(&open, said).into_iter().next(),
             None => open.first(),
         };
         let Some(window) = window else {
+            if let (Some(said), To::Number(n), false) = (&wish.window, &wish.to, wish.a_screen) {
+                if let Some(folder) = self.folder(said) {
+                    let shown = crate::core::paths::friendly(&folder);
+                    let text = match wish.what {
+                        What::Icon => t!("workspaces.icons_are_on_all", n = n),
+                        _ => t!("workspaces.not_open_yet", said = said),
+                    };
+                    return Reply::sorry(text).choice(
+                        t!("workspaces.open_it_there", n = n),
+                        format!("go to workspace {n} and open {shown}"),
+                    );
+                }
+            }
             return Reply::sorry(match &wish.window {
                 Some(said) => t!("windows.i_see_no_open_window_for", said = said),
                 None => t!("windows.no_windows_are_open").to_string(),
@@ -304,6 +369,11 @@ mod tests {
             "../../../tests/people/to_a_workspace_unseen.tsv"
         ));
         println!("{} of {all} that nobody looked at", all - wrong.len());
+        let (files, off) = right_of(include_str!(
+            "../../../tests/people/folders_and_desktops_unseen.tsv"
+        ));
+        println!("{} of {files} with folders", files - off.len());
+        assert!((files - off.len()) * 4 >= files * 3);
         assert!(
             (all - wrong.len()) * 4 >= all * 3,
             "{} of {all}",

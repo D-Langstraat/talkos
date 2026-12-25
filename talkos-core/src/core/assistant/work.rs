@@ -593,6 +593,9 @@ impl Assistant {
             if self.reaches_the_copies(session, &plan) {
                 return Reply::sorry(t!("safe.never_the_copies")).details(command);
             }
+            if let Some(fallen) = self.under_the_floor(session, &plan) {
+                return Reply::sorry(fallen.why()).details(command);
+            }
             // It was misunderstood once already, so a change is shown first.
             let asking = if job.miss.is_some() {
                 Asking::More
@@ -608,10 +611,10 @@ impl Assistant {
                     .commands
                     .approved
                     .covers(&rating, read_something, cover.is_safe());
-            if must_ask(&command, &rating, Author::Paco, asking, &job.allowed)
+            let ask = must_ask(&command, &rating, Author::Paco, asking, &job.allowed)
                 && !approved
-                && !self.parts.always.covers(&plan.commands, Author::Paco)
-            {
+                && !self.parts.always.covers(&plan.commands, Author::Paco);
+            if ask || plan.raised && !job.allowed.covers(&command) {
                 job.next = Some(plan.clone());
                 session.pending = Some(Pending::Job(Box::new(job)));
                 let mut reply = if rating.is_destructive() {
@@ -1005,7 +1008,9 @@ impl Assistant {
                 self.fit(session, plan).err().map(|(_, p)| p.meaning)
             });
             let Some(wrong) = wrong else {
-                let forbidden = Plan::new("", vec![command.clone()]).assess().is_forbidden();
+                let plan = Plan::new("", vec![command.clone()]);
+                let forbidden =
+                    plan.assess().is_forbidden() || self.under_the_floor(session, &plan).is_some();
                 let reply = reply.details(command.clone());
                 return Some(if forbidden {
                     reply

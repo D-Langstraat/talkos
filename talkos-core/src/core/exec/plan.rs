@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::consent::Author;
+use super::floor;
 use super::journal::{Journal, Record};
 use super::packages::without_noise;
-use super::runner::{Outcome, Runner};
+use super::runner::{self, Outcome, Runner};
 use super::safety::{self, Assessment, Risk};
 
 /// Long enough for a big copy, short enough that a stuck command ends.
@@ -27,6 +28,11 @@ pub struct Plan {
     pub for_good: bool,
     /// What the user typed, when this is the same with a slip put right.
     pub instead_of: Option<String>,
+    /// Administrator rights were added for it to work on these files. That is
+    /// more than what was asked for, so it is always a question.
+    pub raised: bool,
+    /// They typed it, were told which folder goes, and said yes.
+    pub over_the_floor: bool,
 }
 
 /// The way back from a plan. A plan that has one needs no question first.
@@ -75,6 +81,8 @@ impl Plan {
             for_good: false,
             instead_of: None,
             typed: false,
+            raised: false,
+            over_the_floor: false,
         }
     }
 
@@ -137,7 +145,13 @@ impl Plan {
                     stderr: message,
                     ..Outcome::default()
                 },
-                None => runner.run_for_someone(command, cwd, STEP_TIMEOUT),
+                // The last look, whichever way it came here.
+                None => match floor::under(command, cwd, &crate::core::paths::home_dir()) {
+                    Some(fallen) if !self.over_the_floor => floor::refused(&fallen),
+                    _ => runner::over_the_floor(self.over_the_floor, || {
+                        runner.run_for_someone(command, cwd, STEP_TIMEOUT)
+                    }),
+                },
             };
             journal.append(&Record {
                 typed: self.instead_of.clone(),

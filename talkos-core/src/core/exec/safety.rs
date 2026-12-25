@@ -882,7 +882,7 @@ fn is_dash_c(text: &str) -> bool {
 }
 
 /// Drop leading options, and the values of those listed in `with_value`.
-fn skip_options<'a>(words: &'a [Word], with_value: &[&str]) -> &'a [Word] {
+pub(super) fn skip_options<'a>(words: &'a [Word], with_value: &[&str]) -> &'a [Word] {
     let mut i = 0;
     while i < words.len() && words[i].text.starts_with('-') {
         if words[i].text == "--" {

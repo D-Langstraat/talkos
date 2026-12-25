@@ -395,6 +395,8 @@ impl Assistant {
         // The name of a file stays as it is written.
         let capital = match capital.starts_with("a ") {
             true => everyday::capital(&capital),
+            // A page of the settings is no name.
+            false if name.ends_with(" settings") => everyday::capital(&capital),
             false => capital,
         };
         match seen {
