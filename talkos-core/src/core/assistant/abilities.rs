@@ -58,6 +58,8 @@ const ABILITIES: &[Ability] = &[
     can(APPS, "start open sign log in turn on computer morning automatically day work", "open my mail and firefox when I sign in"),
     can(APPS, "starts startup autostart itself automatically login", "what starts by itself"),
     can(MACHINE, "finish wrap up done night update shut down off restart then", "finish up and shut down"),
+    can(MACHINE, "send sends sending tracking tracks spying spy telemetry private data collect phone home firefox", "what does this computer send out about me"),
+    can(MACHINE, "camera webcam microphone mic using watching listening recording on now", "which app is using my camera or mic"),
     can(MACHINE, "settings changed moved reset update chosen stay same back", "did anything change my settings"),
     can(MACHINE, "care look after maintain maintenance update updates automatic automatically housekeeping away", "take care of my computer when I'm away"),
     can(MACHINE, "changed changes different new since happened update installed week", "what changed on this computer since yesterday"),

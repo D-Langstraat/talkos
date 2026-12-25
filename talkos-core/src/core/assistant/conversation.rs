@@ -125,6 +125,8 @@ impl Assistant {
             );
         }
         self.look_after_settings();
+        self.tidy_after_firefox();
+        self.look_for_trouble();
         if crate::core::exec::runner::gives_way() {
             return true;
         }

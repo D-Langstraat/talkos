@@ -40,6 +40,8 @@ pub enum Kind {
     Updates,
     /// What an update changed that someone had chosen.
     Settings,
+    /// A drive that fails or fills up.
+    Trouble,
 }
 
 /// One thing he may bring up.
@@ -66,6 +68,7 @@ impl Topic {
             Kind::Updates => t!("speaking_up.updates_that_wait").to_string(),
             Kind::Settings => t!("speaking_up.settings_that_change").to_string(),
             Kind::Startup => t!("speaking_up.programs_that_start").to_string(),
+            Kind::Trouble => t!("trouble.in_words").to_string(),
         }
     }
 
@@ -496,6 +499,15 @@ impl Assistant {
                         return Some(Reply::say(t!("speaking_up.okay_ill_leave_it")))
                     }
                     Some(_) => return Some(self.settings_that_moved(stays::Wish::SetBack)),
+                    None => {}
+                }
+            }
+            if topic.kind == Kind::Trouble && topic.about == "full" {
+                match confirmation(text) {
+                    Some(Confirmation::No) => {
+                        return Some(Reply::say(t!("speaking_up.okay_ill_leave_it")))
+                    }
+                    Some(_) => return Some(self.make_room(session, None, progress)),
                     None => {}
                 }
             }

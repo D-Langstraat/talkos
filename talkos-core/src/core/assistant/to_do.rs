@@ -952,7 +952,7 @@ impl Assistant {
             .unwrap_or_else(|| Local::now() - Duration::hours(12));
         let runs = self.parts.todos.runs_since(since).unwrap_or_default();
         let now = Local::now();
-        let lines: Vec<String> = runs
+        let mut lines: Vec<String> = runs
             .iter()
             .map(|run| {
                 let at = said_at::beside(run.at.timestamp(), now, self.counts_to_24);
@@ -970,7 +970,13 @@ impl Assistant {
         if lines.is_empty() {
             return Reply::say(t!("to_do.i_did_nothing_alone"));
         }
-        Reply::say(t!("to_do.i_did_alone", count = lines.len())).details(lines.join("\n"))
+        // The newest is what someone comes back to.
+        lines.reverse();
+        if lines.len() == 1 {
+            return Reply::say(lines.remove(0));
+        }
+        let says = t!("to_do.i_did_alone", count = lines.len(), last = lines[0]);
+        Reply::say(says).details(lines[1..].join("\n"))
     }
 
     /// Someone is here. After a while without a word they were away.

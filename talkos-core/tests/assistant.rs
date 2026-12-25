@@ -112,6 +112,9 @@ impl CarefulRunner {
             c if c.contains("IdleMonitor") => read(".untouched"),
             c if c.contains("/proc/loadavg") => Some("0.1\n4\n2000\n".into()),
             c if c.starts_with("systemctl is-active talkos-housekeeping") => read(".housekeeping"),
+            c if c.starts_with("busctl --json=short call org.freedesktop.UDisks2") => {
+                read(".drives")
+            }
             c if c.starts_with("pkcheck") => {
                 return Some(Outcome {
                     exit_code: Some(i32::from(read(".may-not").is_some())),
@@ -2452,7 +2455,7 @@ fn does_what_it_was_told_to_do_while_they_are_away() {
     assert!(s.home.join("Trips").exists());
     assert!(!s.assistant.do_one_while_away());
     let reply = s.say("what did you do while I was gone?");
-    assert!(reply.details.unwrap().contains("Trips"));
+    assert!(reply.text.contains("Trips"), "{reply:?}");
     // A plan is dropped by what it is about.
     s.say("open firefox every weekday at 8:42am");
     let reply = s.say("cancel the firefox plan");
@@ -6052,6 +6055,85 @@ fn a_program_that_begins_to_start_by_itself_is_brought_up_once() {
 }
 
 #[test]
+fn a_failing_drive_is_brought_up_and_the_rest_waits() {
+    let mut s = setup(&[]);
+    let drives = r#"{"data":[{"/d/Old": {
+        "org.freedesktop.UDisks2.Drive": {"Model": {"data": "Rust 2000"}},
+        "org.freedesktop.UDisks2.Drive.Ata": {
+            "SmartEnabled": {"data": true}, "SmartFailing": {"data": true}}}}]}"#;
+    s.assistant.quiet_work();
+    assert!(!s.assistant.greeting().contains("failing"));
+    s.write(".drives", drives);
+    let reply = s.say("how is my computer doing?");
+    assert!(
+        reply
+            .text
+            .contains("the drive Rust 2000 says it is failing"),
+        "{reply:?}"
+    );
+    // The next look is hours away, so this is another day.
+    let later = |_: &Setup| {
+        let memory = MemoryCache::new().unwrap();
+        memory.set("trouble on this computer", "").unwrap();
+    };
+    let shown = |s: &Setup| {
+        let all = s.runner.pretended.lock().unwrap();
+        all.iter()
+            .filter(|c| c.contains("Notify") && c.contains("Rust 2000"))
+            .count()
+    };
+    s.assistant.quiet_work();
+    assert_eq!(shown(&s), 0);
+    later(&s);
+    s.assistant.quiet_work();
+    assert_eq!(shown(&s), 1);
+    assert!(s.assistant.greeting().contains("Copy what matters"));
+    // Said, and not with every hello.
+    assert!(!s.assistant.greeting().contains("Copy what matters"));
+    // Who only wants answers doesn't get told.
+    s.say("only bring things up when I ask");
+    later(&s);
+    s.assistant.quiet_work();
+    assert_eq!(shown(&s), 1);
+    assert!(!s.assistant.greeting().contains("Copy what matters"));
+}
+
+#[test]
+fn what_goes_out_by_itself_is_seen_and_switched_off() {
+    let mut s = setup(&[]);
+    let reply = s.say("what does this computer send out about me?");
+    assert!(reply.text.starts_with("Nothing here"), "{reply:?}");
+    assert!(reply.choices.is_empty(), "{reply:?}");
+
+    let person = "snap/firefox/common/.mozilla/firefox/x1.default";
+    for folder in [person, ".config/ubuntu-insights"] {
+        std::fs::create_dir_all(s.home.join(folder)).unwrap();
+    }
+    s.write(&format!("{person}/prefs.js"), "// Mozilla\n");
+    s.write(
+        ".config/ubuntu-insights/linux-consent.toml",
+        "consent_state = false\n",
+    );
+    let reply = s.say("is anything tracking me on this computer?");
+    assert!(reply.text.contains("One thing"), "{reply:?}");
+    assert!(reply.text.contains("Firefox"), "{reply:?}");
+    let details = reply.details.clone().unwrap();
+    assert!(details.contains("Off already: the weekly"), "{details}");
+    let reply = s.say(&reply.choices[0].say);
+    assert!(reply.text.contains("next start"), "{reply:?}");
+    let chosen = std::fs::read_to_string(s.home.join(person).join("user.js")).unwrap();
+    assert!(
+        chosen.contains("user_pref(\"datareporting.healthreport.uploadEnabled\", false);"),
+        "{chosen}"
+    );
+    let reply = s.say("is anything tracking me on this computer?");
+    assert!(reply.text.starts_with("Nothing here"), "{reply:?}");
+    s.say("undo that");
+    let reply = s.say("is anything tracking me on this computer?");
+    assert!(reply.text.contains("Firefox"), "{reply:?}");
+}
+
+#[test]
 fn the_house_is_kept_while_nobody_is_there() {
     let mut s = setup(&[]);
     let house = |s: &Setup| -> Vec<String> {
@@ -6102,8 +6184,7 @@ fn the_house_is_kept_while_nobody_is_there() {
     s.assistant.keep_house();
     assert!(house(&s)[2].contains(" start "), "{:?}", house(&s));
     let reply = s.say("what did you do while I was gone?");
-    let did = reply.details.clone().unwrap_or_default();
-    assert!(did.contains("updated 2 packages"), "{reply:?}");
+    assert!(reply.text.contains("updated bash and curl"), "{reply:?}");
     // Once a day is enough.
     s.assistant.keep_house();
     assert_eq!(house(&s).len(), 3, "{:?}", house(&s));

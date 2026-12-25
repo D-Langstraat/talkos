@@ -33,6 +33,7 @@ const AWAY: Duration = Duration::from_secs(10 * 60);
 const BACK: Duration = Duration::from_secs(60);
 const APART: i64 = 20;
 const LAST: &str = "housekeeping began";
+const NOTED: &str = "housekeeping told";
 const OFFERED: &str = "taking care of the computer";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -407,7 +408,12 @@ impl Assistant {
 
     /// For "what did you do while I was gone?" and the hello.
     fn note_the_housekeeping(&self) {
-        let since = Local::now() - TimeDelta::hours(6);
+        // Only what came since the last time this was said.
+        let earliest = Local::now() - TimeDelta::hours(6);
+        let kept = self.parts.memory.get_value(NOTED).ok().flatten();
+        let since = kept
+            .and_then(|kept| DateTime::parse_from_rfc3339(&kept).ok())
+            .map_or(earliest, |last| last.with_timezone(&Local).max(earliest));
         let mut names: Vec<String> = Vec::new();
         for run in self.package_runs() {
             if run.by_itself() && run.when().is_some_and(|when| when > since) {
@@ -420,12 +426,14 @@ impl Assistant {
             return;
         }
         let restart = self.look_up("test -f /var/run/reboot-required").success();
-        let mut outcome = super::changed::some_of(&names, 6);
-        if restart {
-            outcome.push_str(t!("housekeeping.a_restart_finishes_it"));
-        }
-        let did = t!("housekeeping.i_updated", count = names.len());
-        self.note_run(&Todo::new(Kind::Do, &did), true, &outcome);
+        let outcome = match restart {
+            true => t!("housekeeping.a_restart_finishes_it"),
+            false => "",
+        };
+        let names = super::changed::some_of(&names, 6);
+        let did = t!("housekeeping.i_updated", names = names);
+        self.note_run(&Todo::new(Kind::Do, &did), true, outcome);
+        let _ = self.parts.memory.set(NOTED, &Local::now().to_rfc3339());
     }
 }
 

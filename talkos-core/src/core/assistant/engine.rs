@@ -44,6 +44,7 @@ use super::get_model::{Download, Places};
 use super::housekeeping;
 use super::icon_sizes;
 use super::icons;
+use super::in_use;
 use super::intent::Approval;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
 use super::launch;
@@ -75,6 +76,7 @@ use super::safe::Cover;
 use super::said_at::{self, Said};
 use super::schedule;
 use super::searching;
+use super::sends;
 use super::sense;
 use super::set_now;
 use super::settings;
@@ -695,6 +697,9 @@ impl Assistant {
                 .journal
                 .note("The desktop switched all add-ons off, the TalkOS one too");
             return t!("engine.the_desktop_crashed_and_switched_all", hey = hey);
+        }
+        if let Some(news) = self.trouble_to_tell() {
+            return format!("{hey}{news}");
         }
         // Until there is an answer, once after each start.
         let asked = self.asked_for_the_terminal.get();
@@ -1596,6 +1601,12 @@ impl Assistant {
         }
         if let Some(last) = finish::understand(text) {
             return self.finish_up(session, last);
+        }
+        if let Some(wish) = in_use::understand(text) {
+            return self.who_uses(wish);
+        }
+        if let Some(wish) = sends::understand(text) {
+            return self.what_is_sent(session, wish, progress);
         }
         if let Some(wish) = stays::understand(text) {
             return self.settings_that_moved(wish);
@@ -4570,7 +4581,8 @@ impl Assistant {
             if let [_, _, _, _, used, place, ..] = words.as_slice() {
                 let full: u32 = used.trim_end_matches('%').parse().unwrap_or(0);
                 if full >= 90 {
-                    wrong.push(format!("the disk at {place} is {full}% full"));
+                    let full = t!("trouble.the_disk_is_full", place = place, full = full);
+                    wrong.push(full);
                 }
             }
         }
@@ -4585,7 +4597,7 @@ impl Assistant {
         if let (Some(total), Some(free)) = (kb("MemTotal:"), kb("MemAvailable:")) {
             looked.push("the memory");
             if free * 20 < total {
-                wrong.push("memory is almost full".to_string());
+                wrong.push(t!("trouble.the_memory_is_full").to_string());
             }
         }
         // The kernel's own complaints about disks and memory are rare, and
@@ -4599,7 +4611,10 @@ impl Assistant {
         );
         let complaints = kernel.stdout.trim().to_string();
         if !complaints.is_empty() {
-            wrong.push("the system log has errors about the hardware".to_string());
+            wrong.push(t!("trouble.the_log_has_errors").to_string());
+        }
+        for trouble in self.trouble_with_drives() {
+            wrong.insert(0, trouble.in_short());
         }
         let restart = self.run_quietly("cat /run/reboot-required").success();
         Checked {
@@ -7438,6 +7453,8 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || changed::understand(text).is_some()
         || housekeeping::understand(text).is_some()
         || finish::understand(text).is_some()
+        || in_use::understand(text).is_some()
+        || sends::understand(text).is_some()
         || stays::understand(text).is_some()
         || timer::understand(text, &[], false).is_some()
         || mic_button::understand(text).is_some()
