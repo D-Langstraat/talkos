@@ -869,6 +869,12 @@ export default class TalkosDesktop extends Extension {
                 // A new window has no answer to show yet.
                 this._open = false;
                 this._applyPlace(window);
+                // After a slow start the desktop doesn't know any more that it
+                // was asked for, and leaves the keys with another window. That
+                // is only right for someone who is typing there.
+                const waits = global.backend.get_core_idle_monitor().get_idletime() > 700;
+                if (waits && !window.has_focus())
+                    Main.activateWindow(window);
             }, this);
         }, this);
         global.display.connectObject('grab-op-end', (_, window) => {

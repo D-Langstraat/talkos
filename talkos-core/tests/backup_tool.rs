@@ -153,6 +153,34 @@ fn coming_back_writes_over_nothing() {
     assert!(p.at("home/Documents/two words.txt").is_file());
 }
 
+/// Says that there is room only for as many older ones.
+const FULL: &str = r#"#!/bin/bash
+n=$(ls "$(dirname "$0")"/../drives/*/*/*/Older 2>/dev/null | wc -l)
+echo header; echo "x 1 1 $((n > 1 ? 1000 : 900000)) 1%"
+"#;
+
+#[test]
+fn older_ones_make_room_the_oldest_first() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Pretend::new();
+    p.run(&["make", &p.drive()]);
+    let older = p.base().join("Older");
+    fs::remove_dir_all(&older).unwrap();
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    for (day, much) in [("00.01", 210), ("00.02", 10)] {
+        let name = older.join(format!("{today} {day}"));
+        fs::create_dir_all(&name).unwrap();
+        fs::write(name.join("film"), vec![1; much << 20]).unwrap();
+    }
+    p.write("bin/df", FULL);
+    let everyone = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(p.at("bin/df"), everyone).unwrap();
+    let made = p.run(&["make", &p.drive()]);
+    assert!(made.status.success(), "{made:?}");
+    assert!(!older.join(format!("{today} 00.01")).exists());
+    assert!(older.join(format!("{today} 00.02")).exists());
+}
+
 /// The real one, on a drive that doesn't take a name with a colon.
 const PICKY: &str = r#"#!/bin/bash
 case "$*" in

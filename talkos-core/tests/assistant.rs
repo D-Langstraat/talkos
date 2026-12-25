@@ -6996,6 +6996,9 @@ fn the_files_go_to_another_drive_and_come_back() {
     assert!(reply.text.contains("a: b.txt and c?.txt"), "{reply:?}");
     assert!(reply.text.contains("another name"), "{reply:?}");
 
+    // The next one needs no yes, because the drive was chosen.
+    assert!(!s.say("back up my files").asks);
+
     // Once a day is one press away, and stops as easily.
     let daily = reply.choices[0].say.clone();
     assert!(s.say(&daily).text.contains("once a day"));
@@ -7028,6 +7031,22 @@ fn the_files_go_to_another_drive_and_come_back() {
     assert!(reply.text.contains("back where it was"), "{reply:?}");
     let aunt = s.home.join("Documents/Letters/aunt.txt");
     assert_eq!(std::fs::read_to_string(&aunt).unwrap(), "dear");
+    // The same as in the backup, but there is one from before that.
+    let older = files.with_file_name("Older").join("2026-12-20 09.30");
+    std::fs::create_dir_all(older.join("Documents/Letters")).unwrap();
+    std::fs::write(older.join("Documents/Letters/aunt.txt"), "dear old aunt").unwrap();
+    std::fs::write(older.join("Documents/gone.txt"), "still here").unwrap();
+    let reply = s.say("get aunt.txt from the backup");
+    assert!(reply.text.contains("is the same"), "{reply:?}");
+    let reply = s.say(&reply.choices[0].say.clone());
+    assert!(
+        reply.text.contains("aunt (from the backup).txt"),
+        "{reply:?}"
+    );
+    // Deleted before the last backup, so only among the older ones.
+    let reply = s.say("get gone.txt back from the backup");
+    assert!(reply.text.contains("before"), "{reply:?}");
+    assert!(s.home.join("Documents/gone.txt").is_file());
     let reply = s.say("get nothing.txt from the backup");
     assert!(reply.text.contains("don't see nothing.txt"), "{reply:?}");
     let reply = s.say("restore everything from the backup");

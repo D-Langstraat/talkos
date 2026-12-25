@@ -47,15 +47,14 @@ pub(super) fn understand(text: &str) -> bool {
 impl Assistant {
     pub(super) fn whats_new(&self) -> Reply {
         let lines = [
+            t!("news.size"),
+            t!("news.why"),
+            t!("news.paper"),
+            t!("news.backup"),
+            t!("news.snapshots"),
             t!("news.stays"),
             t!("news.menu"),
             t!("news.update"),
-            t!("news.screen"),
-            t!("news.bios"),
-            t!("news.desktops"),
-            t!("news.away"),
-            t!("news.changed"),
-            t!("news.dropped"),
         ];
         Reply::say(t!("news.in_this_version", version = VERSION))
             .details(lines.join("\n"))
@@ -63,10 +62,7 @@ impl Assistant {
                 t!("news.try_changed"),
                 "what changed on this computer since yesterday",
             )
-            .choice(
-                t!("news.try_sends"),
-                "what does this computer send out about me",
-            )
+            .choice(t!("news.try_backup"), "do I have a backup?")
     }
 
     /// For the hello, once after an update.

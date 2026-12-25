@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Local, TimeDelta};
+use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, TimeZone};
 
 use super::chats::on_day_and_time;
 use super::engine::{Assistant, OnProgress, Session};
@@ -319,6 +319,8 @@ struct State {
     at: Option<PathBuf>,
     /// Files that couldn't be read.
     skipped: usize,
+    /// Not in there either: what programs keep for themselves.
+    hidden: usize,
     /// The first few of them, from the home folder on.
     missed: Vec<String>,
     /// That kind of drive doesn't take every name.
@@ -353,6 +355,7 @@ impl State {
                 }
                 "at" => state.at = Some(value.into()),
                 "skipped" => state.skipped = value.parse().unwrap_or(0),
+                "hidden" => state.hidden = value.parse().unwrap_or(0),
                 "missed" => state.missed.push(value.to_string()),
                 "names" => state.names = true,
                 "failed" => state.failed = Some(value.to_string()),
@@ -415,11 +418,63 @@ impl State {
         Some(text)
     }
 
-    /// Where the files are, in the backup of this computer.
-    fn files(&self) -> Option<PathBuf> {
-        let files = self.with_one()?.place.join(&self.own).join("Files");
-        files.is_dir().then_some(files)
+    /// Where the files are, in the backup of this computer: the way they are
+    /// now, then what was changed or deleted, the newest first.
+    fn places(&self) -> Vec<PathBuf> {
+        let Some(drive) = self.with_one() else {
+            return Vec::new();
+        };
+        let base = drive.place.join(&self.own);
+        let files = base.join("Files");
+        if !files.is_dir() {
+            return Vec::new();
+        }
+        let older = std::fs::read_dir(base.join("Older"));
+        let mut all: Vec<PathBuf> = older
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|one| one.path())
+            .filter(|one| one.is_dir())
+            .collect();
+        all.sort_by(|a, b| b.cmp(a));
+        all.insert(0, files);
+        all
     }
+}
+
+/// What has that name there, or has all of its words in the name.
+fn called(place: &Path, name: &str) -> Vec<PathBuf> {
+    let query = Query {
+        words: name.split_whitespace().map(str::to_string).collect(),
+        ..Query::default()
+    };
+    let hits = search(place, &query, 60);
+    let exact = hits.iter().any(|hit| hit.is_called(name));
+    let found: Vec<PathBuf> = hits
+        .into_iter()
+        .filter(|hit| !exact || hit.is_called(name))
+        .map(|hit| hit.path)
+        .collect();
+    // What is in a folder that is there itself comes along with it.
+    let inside = |one: &PathBuf| found.iter().any(|f| one != f && one.starts_with(f));
+    found.iter().filter(|one| !inside(one)).cloned().collect()
+}
+
+/// When a version was the last one: "2026-12-24 18.05" is the backup that put
+/// it aside.
+fn until(place: &Path) -> String {
+    let name = name_of(place);
+    let time = NaiveDateTime::parse_from_str(&name, "%Y-%m-%d %H.%M").ok();
+    let time = time.and_then(|t| Local.from_local_datetime(&t).earliest());
+    time.map_or(name, on_day_and_time)
+}
+
+fn is_a_program(file: &Path) -> bool {
+    use std::io::Read;
+    let mut start = [0; 4];
+    let read = std::fs::File::open(file).and_then(|mut f| f.read(&mut start));
+    read.is_ok() && (start.starts_with(b"#!") || start.starts_with(b"\x7fELF"))
 }
 
 fn make(place: &Path) -> String {
@@ -544,11 +599,14 @@ impl Assistant {
         let name = drive.name();
         let summary = t!("backup.back_up_to", drive = name);
         let mut plan = Plan::new(summary, vec![make(&drive.place)]);
+        // They chose this drive for it before, and ask for it now.
+        if drive.has_one {
+            return self.run_plan(session, &plan, progress);
+        }
         // The first time it says what goes there and what doesn't.
-        plan.show_first = !drive.has_one;
-        let first = plan.show_first;
+        plan.show_first = true;
         let mut reply = self.propose(session, plan, progress);
-        if first && reply.asks {
+        if reply.asks {
             let about = t!(
                 "backup.what_goes_there",
                 drive = name,
@@ -576,6 +634,10 @@ impl Assistant {
         if let Some(left_out) = state.left_out() {
             text.push(' ');
             text.push_str(&left_out);
+        }
+        if state.hidden > 0 {
+            text.push(' ');
+            text.push_str(&t!("backup.hidden_ones", count = state.hidden));
         }
         if let Some(why) = &state.failed {
             text.push(' ');
@@ -625,54 +687,65 @@ impl Assistant {
         name: &str,
         progress: OnProgress,
     ) -> Reply {
-        let Some(files) = state.files() else {
+        let places = state.places();
+        if places.is_empty() {
             return self.not_here(state);
-        };
-        let exact = Path::new(name).is_absolute().then(|| PathBuf::from(name));
-        let mut found: Vec<PathBuf> = match exact.filter(|p| p.starts_with(&files) && p.exists()) {
-            Some(one) => vec![one],
-            None => {
-                let words = name.split_whitespace().map(str::to_string).collect();
-                let query = Query {
-                    words,
-                    ..Query::default()
-                };
-                let hits = search(&files, &query, 60);
-                let called: Vec<_> = hits.iter().filter(|h| h.is_called(name)).collect();
-                match called.is_empty() {
-                    true => hits.iter().map(|h| h.path.clone()).collect(),
-                    false => called.iter().map(|h| h.path.clone()).collect(),
-                }
-            }
-        };
-        // What is in a folder that is there itself comes along with it.
-        let folders = found.clone();
-        found.retain(|one| !folders.iter().any(|f| one != f && one.starts_with(f)));
-        match found.as_slice() {
-            [] => Reply::missed(t!("backup.not_in_it", name = name))
-                .choice(t!("backup.open_it"), "show my backup"),
-            [one] => self.bring_from_the_backup(session, &files, one, progress),
-            many => {
-                let text = Reply::say(t!("backup.which_of_them", name = name));
-                many.iter().take(6).fold(text, |all, one| {
-                    let inside = one.strip_prefix(&files).unwrap_or(one);
-                    all.choice(
-                        inside.display().to_string(),
-                        format!("get {} from the backup", one.display()),
-                    )
-                })
+        }
+        let exact = Path::new(name);
+        if let Some(place) = places.iter().find(|p| exact.starts_with(p)) {
+            if exact.exists() {
+                return self.bring_from_the_backup(session, place, exact, progress);
             }
         }
+        // How it is now first, then the versions from before, newest first.
+        let mut same = None;
+        for place in &places {
+            let found = called(place, name);
+            match found.as_slice() {
+                [] => {}
+                [one] if one.is_file() && self.has_the_same(place, one) => {
+                    same = same.or(Some(name_of(one)));
+                }
+                [one] => {
+                    let Some(name) = same else {
+                        return self.bring_from_the_backup(session, place, one, progress);
+                    };
+                    let say = format!("get {} from the backup", one.display());
+                    return Reply::say(t!("backup.it_is_the_same", name = name))
+                        .choice(t!("backup.an_older_one", when = until(place)), say);
+                }
+                many => {
+                    let text = Reply::say(t!("backup.which_of_them", name = name));
+                    return many.iter().take(6).fold(text, |all, one| {
+                        let inside = one.strip_prefix(place).unwrap_or(one);
+                        all.choice(
+                            inside.display().to_string(),
+                            format!("get {} from the backup", one.display()),
+                        )
+                    });
+                }
+            }
+        }
+        match same {
+            Some(name) => Reply::say(t!("backup.it_is_the_same", name = name)),
+            None => Reply::missed(t!("backup.not_in_it", name = name))
+                .choice(t!("backup.open_it"), "show my backup"),
+        }
+    }
+
+    fn has_the_same(&self, place: &Path, one: &Path) -> bool {
+        let inside = one.strip_prefix(place).unwrap_or(one);
+        is_the_same(one, &self.parts.home.join(inside))
     }
 
     fn bring_from_the_backup(
         &mut self,
         session: &mut Session,
-        files: &Path,
+        place: &Path,
         one: &Path,
         progress: OnProgress,
     ) -> Reply {
-        let inside = one.strip_prefix(files).unwrap_or(one);
+        let inside = one.strip_prefix(place).unwrap_or(one);
         let shown = name_of(one);
         let mut target = self.parts.home.join(inside);
         let there = target.exists();
@@ -695,7 +768,7 @@ impl Assistant {
             return self.propose(session, plan, progress);
         }
         if there {
-            if is_the_same(one, &target) {
+            if self.has_the_same(place, one) {
                 return Reply::say(t!("backup.it_is_the_same", name = shown));
             }
             let stem = one.file_stem().unwrap_or_default().to_string_lossy();
@@ -705,11 +778,17 @@ impl Assistant {
         }
         let done = match there {
             true => t!("backup.is_beside_it", name = name_of(&target), old = shown),
-            false => t!("backup.is_back", name = shown),
+            false if place.ends_with("Files") => t!("backup.is_back", name = shown),
+            false => t!("backup.is_back_from", name = shown, when = until(place)),
         };
         let to = quote(&target.to_string_lossy());
         let above = target.parent().unwrap_or(&self.parts.home);
-        let mut commands = vec![format!("cp -n --preserve=timestamps {from} {to}")];
+        // On a drive from Windows every file looks like a program.
+        let mode = match is_a_program(one) {
+            true => "",
+            false => " --no-preserve=mode",
+        };
+        let mut commands = vec![format!("cp -n --preserve=timestamps{mode} {from} {to}")];
         if !above.is_dir() {
             commands.insert(0, format!("mkdir -p {}", quote(&above.to_string_lossy())));
         }
@@ -809,7 +888,7 @@ impl Assistant {
         // everything else that wants the computer.
         self.look_up(&format!(
             "systemd-run --user --collect --quiet --unit=talkos-backup --nice=19 \
-             -p IOSchedulingClass=idle {}",
+             -p IOSchedulingClass=idle -p StandardOutput=null {}",
             make(&drive.place)
         ));
     }

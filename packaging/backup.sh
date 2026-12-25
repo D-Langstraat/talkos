@@ -29,9 +29,8 @@ say() {
     (umask 077 && printf '%s\n' "$1" > "$state.new") && mv "$state.new" "$state"
 }
 
-# How far it is, for whoever looks. Nothing reads along when it runs by itself.
+# How far it is, for whoever looks.
 percent() {
-    [ -t 1 ] || { cat > /dev/null && return; }
     stdbuf -o0 tr '\r' '\n' | sed -unE 's/.* ([0-9]+)% .*/\1%/p' |
         while read -r now; do printf '\r%s' "$now"; done
     echo
@@ -40,7 +39,7 @@ percent() {
 # The last one that worked stays known.
 fail() {
     local kept
-    kept=$(grep -E '^(done|at|skipped|missed|names)=' "$state" 2>/dev/null)
+    kept=$(grep -E '^(done|at|skipped|hidden|missed|names)=' "$state" 2>/dev/null)
     say "$(printf '%s\n' "$kept" "failed=$1" | sed '/^$/d')"
     echo "$1" >&2
     exit 1
@@ -85,17 +84,43 @@ look() {
 
 # Drives from Windows and cameras know no rights and no links.
 how_to_copy() {
-    case $(stat -f -c %T "$1") in
-    msdos | exfat | fuseblk | ntfs* | vfat | smb* | cifs | 0x2011bab0)
-        keep=(-rt --modify-window=2 --no-links)
+    case $(findmnt -nro FSTYPE -T "$1" 2>/dev/null | tail -n 1) in
+    msdos | exfat | fuseblk | ntfs* | vfat | smb* | cifs | fuse.exfat* | fuse.ntfs*)
+        keep=(-rt --modify-window=2 --no-links --info=nonreg0)
+        # Every file looks like a program there.
+        plain=(--chmod=D755,F644)
         ;;
-    *) keep=(-a --no-devices --no-specials) ;;
+    *) keep=(-a --no-devices --no-specials) plain=() ;;
     esac
+}
+
+room_on() {
+    df -Pk "$1" | awk 'NR == 2 { print $4 }'
+}
+
+# "350 MB" for KiB.
+in_words() {
+    numfmt --from-unit=1024 --to=si --format=%.0f "$1" | sed -E 's/([kKMGT])$/ \1B/'
+}
+
+# Older versions go when the new ones need their place, the oldest first, and
+# none at all when even that isn't enough.
+make_room() {
+    local drive=$1 older=$2 need=$3 all old
+    [ "$need" -le "$(room_on "$drive")" ] && return
+    all=$(du -sk "$older" 2>/dev/null | cut -f1)
+    [ "$need" -le $(($(room_on "$drive") + ${all:-0})) ] || return 1
+    for old in "$older"/????-??-??\ ??.??; do
+        [ -d "$old" ] || continue
+        rm -rf -- "$old"
+        [ "$need" -le "$(room_on "$drive")" ] && return
+    done
+    return 1
 }
 
 make() {
     local drive=$1 base files now need free how skipped
-    local -a keep
+    local -a keep plain
     [ -d "$drive" ] || fail "The drive isn't there."
     is_another "$drive" || fail "That's on the same drive as your files, so it would go down with them."
     [ -w "$drive" ] || fail "I may not write to that drive."
@@ -130,9 +155,11 @@ make() {
     )
     need=$(rsync "${keep[@]}" "${out[@]}" --dry-run --stats "$home/" "$files/" 2>/dev/null |
         sed -nE 's/^Total transferred file size: ([0-9,.]+).*/\1/p' | tr -d ',.')
-    free=$(df -Pk "$drive" | awk 'NR == 2 { print $4 }')
-    [ $((${need:-0} / 1024 + spare)) -le "$free" ] ||
-        fail "There isn't enough room on the drive: it takes $((${need:-0} / 1000000000 + 1)) GB more, and $((free / 1000000)) GB are free."
+    need=$((${need:-0} / 1024 + spare))
+    make_room "$drive" "$base/Older" "$need" || {
+        free=$(room_on "$drive")
+        fail "There isn't enough room on the drive: it takes $(in_words $((need - spare))), and $(in_words "$free") are free."
+    }
 
     local errors
     errors=$(mktemp) || fail "I couldn't write to the disk of this computer."
@@ -152,6 +179,10 @@ make() {
         missed=$(rsync "${keep[@]}" "${out[@]}" --dry-run --out-format=%n "$home/" "$files/" 2>/dev/null |
             grep -v '/$')
     fi
+    # What programs keep for themselves is counted, and nobody knows its names.
+    local hidden
+    hidden=$(grep -c '^\.' <<<"$missed")
+    missed=$(grep -v '^\.' <<<"$missed")
 
     apt-mark showmanual > "$base/Programs/from Ubuntu.txt" 2>/dev/null
     snap list > "$base/Programs/from the App Center.txt" 2>/dev/null
@@ -169,7 +200,8 @@ make() {
     mkdir -p "$data"
     umask 077
     {
-        printf 'done=%s\nskipped=%s\nat=%s\n' "$(date -Iseconds)" "$skipped" "$drive"
+        printf 'done=%s\nskipped=%s\nhidden=%s\nat=%s\n' \
+            "$(date -Iseconds)" "$skipped" "$hidden" "$drive"
         [ -z "$missed" ] || head -n 3 <<<"$missed" | sed 's/^/missed=/'
         # Those drives don't take every name.
         [ "${keep[0]}" = -a ] || ! grep -q '[:?*"<>|\\]' <<<"$missed" || echo names=yes
@@ -181,11 +213,11 @@ make() {
 # Nothing that is here gets changed, so there is nothing to lose by it.
 bring_back() {
     local drive=$1 files said how
-    local -a keep
+    local -a keep plain
     files=$drive/$own/Files
     [ -n "$(ls -A "$files" 2>/dev/null)" ] || { echo "There is no backup of this computer on that drive." >&2 && exit 1; }
     how_to_copy "$drive"
-    said=$(rsync "${keep[@]}" --ignore-existing --stats "$files/" "$home/" 2>&1)
+    said=$(rsync "${keep[@]}" "${plain[@]}" --ignore-existing --stats "$files/" "$home/" 2>&1)
     how=$?
     case $how in
     0 | 23 | 24) ;;
