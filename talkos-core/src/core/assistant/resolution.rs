@@ -324,7 +324,29 @@ impl Assistant {
         reply
     }
 
-    pub(super) fn resolution(&mut self, session: &mut Session, wish: &Wish) -> Reply {
+    /// None when the desktop can't tell: the computer itself knows too, only
+    /// slower.
+    fn which_resolutions(&mut self) -> Option<Reply> {
+        let Tried::Said(said) = self.tried("modes") else {
+            return None;
+        };
+        let now = in_words(&said.resolution);
+        let mut reply = Reply::say(t!("windows.it_can_do", now = now));
+        let others = said.other.split_whitespace();
+        for one in others.filter(|one| *one != said.resolution).take(8) {
+            reply = reply.choice(in_words(one), format!("set the screen to {one}"));
+        }
+        Some(reply)
+    }
+
+    pub(super) fn resolution(&mut self, session: &mut Session, wish: &Wish) -> Option<Reply> {
+        if *wish == Wish::Which {
+            return self.which_resolutions();
+        }
+        Some(self.another_resolution(session, wish))
+    }
+
+    fn another_resolution(&mut self, session: &mut Session, wish: &Wish) -> Reply {
         let word = match wish {
             Wish::Set(across, down) => format!("{across}x{down}"),
             Wish::Normal => "normal".to_string(),
@@ -341,14 +363,6 @@ impl Assistant {
             }
         };
         let now = in_words(&said.resolution);
-        if *wish == Wish::Which {
-            let mut reply = Reply::say(t!("windows.it_can_do", now = now));
-            let others = said.other.split_whitespace();
-            for one in others.filter(|one| *one != said.resolution).take(8) {
-                reply = reply.choice(in_words(one), format!("set the screen to {one}"));
-            }
-            return reply;
-        }
         if said.now != said.was || !said.other.is_empty() && self.is_another(wish, &said) {
             return self.keep_it(session, &said);
         }

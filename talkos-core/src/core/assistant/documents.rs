@@ -782,7 +782,7 @@ fn unread(why: &str, evidence: &[Evidence]) -> Reply {
 mod tests {
     use super::*;
 
-    const LEASE: &str = include_str!("../../../tests/people/lease.txt");
+    const LEASE: &str = include_str!("../../../tests/people/lease.md");
     const NOTE: &str = "Back at four, soup is in the fridge. M.";
 
     fn right_of(all: &str) -> (usize, Vec<String>) {

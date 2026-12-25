@@ -6422,7 +6422,7 @@ fn a_paper_is_read_as_a_paper() {
         "It's about a flat with two rooms.",
     ]);
     s.write(".has-python", "");
-    s.write("Downloads/lease.txt", include_str!("people/lease.txt"));
+    s.write("Downloads/lease.txt", include_str!("people/lease.md"));
     let file = format!("file://{}/Downloads/lease.txt", s.home.display());
     s.assistant.is_here(&mut s.session, &[file]);
 

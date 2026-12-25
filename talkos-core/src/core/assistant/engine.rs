@@ -1733,7 +1733,9 @@ impl Assistant {
             return self.settings_that_moved(wish);
         }
         if let Some(wish) = resolution::understand(text) {
-            return self.resolution(session, &wish);
+            if let Some(reply) = self.resolution(session, &wish) {
+                return reply;
+            }
         }
         if let Some(wish) = installers::understand(text) {
             return self.installers(session, &wish, text, progress);
