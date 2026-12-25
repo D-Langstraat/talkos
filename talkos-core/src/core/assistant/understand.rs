@@ -230,6 +230,11 @@ fn about_approval(said: &Said) -> Option<(Approval, bool)> {
     let asks = said.has_phrase("ask before")
         || said.has_phrase("ask me before")
         || said.has_phrase("ask first before");
+    // "Never delete anything without asking" is the opposite of "delete without
+    // asking".
+    if said.has_phrase("without asking") && stops {
+        return Some((kind, false));
+    }
     match (approves && always || no_question, asks) {
         (true, false) if approves && stops => Some((kind, false)),
         (true, false) => Some((kind, true)),
@@ -3102,6 +3107,32 @@ mod tests {
 
     fn powers(text: &str, action: PowerAction) {
         assert_eq!(u(text), Some(Intent::Power(action)), "{text}");
+    }
+
+    #[test]
+    fn never_without_asking_is_no_permission() {
+        let read = |text: &str| understand(text);
+        for text in [
+            "never delete anything without asking",
+            "don't delete files without asking me",
+            "you may not change files without asking",
+            "never do what can't be undone without asking",
+            "stop deleting things without asking",
+        ] {
+            assert!(
+                !matches!(read(text), Some(Intent::Approve(_, true))),
+                "{text}"
+            );
+        }
+        for text in [
+            "you can delete files without asking",
+            "always approve changes",
+        ] {
+            assert!(
+                matches!(read(text), Some(Intent::Approve(_, true))),
+                "{text}"
+            );
+        }
     }
 
     #[test]

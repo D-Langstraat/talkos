@@ -178,10 +178,16 @@ pub(super) fn keeps_the_size(text: &str) -> Option<bool> {
         return None;
     }
     let not = has(&["dont", "not", "no", "nope", "never"]);
-    if has(&[
-        "back", "undo", "revert", "original", "before", "hate", "worse", "awful", "cancel",
-    ]) {
-        return Some(false);
+    const BACK: &[&str] = &[
+        "back", "undo", "revert", "original", "before", "old", "previous", "earlier", "hate",
+        "worse", "awful", "cancel",
+    ];
+    if let Some(at) = words.iter().position(|w| BACK.contains(w)) {
+        // "Don't put it back" keeps it, and "no, put it back" doesn't.
+        let kept = words[..at]
+            .iter()
+            .any(|w| ["dont", "not", "never"].contains(w));
+        return Some(kept);
     }
     if has(&[
         "keep", "keeps", "stay", "stays", "leave", "perfect", "good", "great", "better", "fine",

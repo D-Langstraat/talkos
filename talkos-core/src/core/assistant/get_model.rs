@@ -24,10 +24,11 @@ use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_RANGE, LOCATION, RANGE};
 use serde::{Deserialize, Serialize};
 
 use super::brain::{StillDown, Trouble};
-use super::engine::{confirmation, Assistant, Confirmation, OnProgress, Pending, Session};
+use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::everyday::together;
 use super::reply::{Choice, Progress, Reply};
 use super::schedule::notification;
+use super::yes_or_no::{self, Heard};
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::exec::runner::{self, Runner};
 use crate::core::files::find::human_size;
@@ -1002,17 +1003,19 @@ impl Assistant {
             .collect();
         let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
         let short = words.len() <= 7;
-        let not_now = has(&[
-            "later", "no", "nope", "not", "skip", "tomorrow", "don", "dont",
-        ]);
+        let not_now = has(&["later", "tomorrow"]) || yes_or_no::has_a_no(text);
         if short && not_now {
             self.the_model_waits();
             return Some(self.then_the_terminal(session, Reply::say(t!("get_model.until_then"))));
         }
+        // "Get it", "download the model": nothing else is in it.
         let yes = matches!(
-            confirmation(text),
-            Some(Confirmation::Yes | Confirmation::Always)
-        ) || has(&["download", "get", "go", "sure"]);
+            yes_or_no::heard(text, "download get the model go"),
+            Heard::Yes | Heard::Always
+        ) || has(&["download", "get"])
+            && words
+                .iter()
+                .all(|w| ["download", "get", "it", "that", "the", "model", "now"].contains(w));
         if short && yes {
             let reply = self.start_download(needs);
             return Some(match reply.ok {

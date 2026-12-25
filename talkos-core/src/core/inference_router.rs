@@ -521,35 +521,24 @@ impl InferenceRouter {
 
     /// Detects if the input is a confirmation for a pending action.
     fn detect_confirmation(&self, text: &str) -> ConfirmationResult {
-        let lower = text.trim().to_lowercase();
+        let lower = text.trim().trim_end_matches(['.', '!']).to_lowercase();
 
-        // Explicit confirmation phrases
+        // A no is read first, wherever it stands.
+        if crate::core::assistant::has_a_no(&lower) || lower.starts_with("never mind") {
+            return ConfirmationResult::Cancelled;
+        }
         let confirmations = [
             "confirm delete",
             "confirm",
             "yes delete",
             "yes",
+            "yes please",
             "proceed",
             "do it",
+            "delete",
         ];
-
-        // Cancellation phrases
-        let cancellations = ["cancel", "no", "nevermind", "never mind", "stop", "abort"];
-
-        if lower == "delete" {
+        if confirmations.contains(&lower.as_str()) {
             return ConfirmationResult::Confirmed;
-        }
-
-        for conf in &confirmations {
-            if lower.contains(conf) || lower == *conf {
-                return ConfirmationResult::Confirmed;
-            }
-        }
-
-        for cancel in &cancellations {
-            if lower.starts_with(cancel) || lower == *cancel {
-                return ConfirmationResult::Cancelled;
-            }
         }
 
         ConfirmationResult::Neither

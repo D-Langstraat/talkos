@@ -2,13 +2,12 @@
 //! that". They are done in order, each with a line of its own, and one that
 //! needs a yes waits for it before the rest goes on.
 
-use super::engine::{
-    confirmation, is_built_in, pick, Assistant, Confirmation, OnProgress, Session,
-};
+use super::engine::{is_built_in, pick, Assistant, OnProgress, Session};
 use super::intent::Intent;
 use super::reply::Reply;
 use super::to_do;
 use super::understand::understand;
+use super::yes_or_no;
 use super::{browser, everyday, make, schedule, setups};
 use crate::core::desktop::apps::App;
 use crate::t;
@@ -175,7 +174,7 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         let answer = pick(answer, &session.choices).unwrap_or_else(|| answer.to_string());
-        let no = confirmation(&answer) == Some(Confirmation::No);
+        let no = yes_or_no::has_a_no(&answer);
         if reply.asks {
             session.later = later;
             return reply;

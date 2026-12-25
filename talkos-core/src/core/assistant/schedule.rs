@@ -808,9 +808,14 @@ impl Draft {
     }
 
     /// Fill in what was asked. `false` when the answer says nothing about it.
-    fn settle(&mut self, answer: &str) -> bool {
+    pub(super) fn settle(&mut self, answer: &str) -> bool {
         let low = answer.to_lowercase();
         let has = |any: &[&str]| any.iter().any(|w| low.contains(w));
+        // "Not in the evening" leaves open when then.
+        let no = super::yes_or_no::has_a_no(answer);
+        if no && !(self.unclear == Some(Unclear::Weekend) && has(&["weekend"])) {
+            return false;
+        }
         match self.unclear {
             Some(Unclear::HalfOfDay) => {
                 let evening = has(&["evening", "pm", "night", "afternoon"]);
@@ -822,7 +827,7 @@ impl Draft {
                 }
             }
             Some(Unclear::Weekend) => {
-                if has(&["weekday", "fri", "work day", "workday", "no weekend"]) {
+                if no || has(&["weekday", "fri", "work day", "workday"]) {
                     self.days = WORK_DAYS.to_vec();
                 } else if !has(&["every", "all", "seven", "weekend", "yes"]) {
                     return false;
