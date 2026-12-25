@@ -1,0 +1,67 @@
+# Commands that lay one file over another, each run in a folder of its own.
+# Where he says there is a way back, it has to bring back every one of them.
+# Written before the rules that find what they write to.
+cp prices.csv box/
+cp prices.csv box/prices.csv
+cp -t box prices.csv
+cp --target-directory=box prices.csv
+cp -vt box prices.csv
+mv -t box prices.csv
+mv prices.csv box
+mv -f prices.csv box/prices.csv
+mv --target-directory box prices.csv
+cp prices.csv plans/spring.txt box
+cp -r plans/. box
+cp -a box/. .
+install prices.csv box/prices.csv
+install -t box prices.csv
+ln -sf prices.csv box/prices.csv
+ln -f prices.csv box/prices.csv
+rsync -a box/ .
+rsync prices.csv box/
+rsync -a --delete plans/ box/
+cp prices.csv new.csv && tar -xf box/old.tar
+cp prices.csv new.csv && sort -o prices.csv plans/spring.txt
+cp prices.csv new.csv && rsync box/prices.csv .
+cp prices.csv new.csv; sudo cp box/prices.csv prices.csv
+cp prices.csv new.csv && tee prices.csv < plans/spring.txt
+tar -xf box/old.tar
+tar -xf box/old.tar -C box
+tar -C box -xf box/old.tar
+sort -o prices.csv plans/spring.txt
+sort prices.csv -oprices.csv
+sort --output=prices.csv box/prices.csv
+tee prices.csv < plans/spring.txt
+cat plans/spring.txt | tee box/prices.csv prices.csv
+cat box/prices.csv > prices.csv
+echo hi >> prices.csv
+echo hi >| prices.csv
+dd if=box/prices.csv of=prices.csv
+truncate -s 0 prices.csv
+sed -i s/wool/silk/ prices.csv
+sed -ibak s/wool/silk/ prices.csv
+sed --in-place s/wool/silk/ prices.csv box/prices.csv
+perl -pi -e s/wool/silk/ prices.csv
+mv box/prices.csv .
+cd box && mv prices.csv ..
+cd box && cp ../prices.csv .
+(cd box; cp ../plans/spring.txt prices.csv)
+find . -name '*.csv' -exec cp plans/spring.txt {} ';'
+find . -name '*.csv' -exec truncate -s 0 {} +
+find . -name '*.csv' | xargs truncate -s 0
+for f in *.csv; do cp plans/spring.txt "$f"; done
+f=prices.csv; cp plans/spring.txt $f
+cp plans/spring.txt "$(ls *.csv)"
+python3 -c "open('prices.csv','w').write('x')"
+bash -c 'echo x > prices.csv'
+env cp plans/spring.txt prices.csv
+nice mv plans/spring.txt prices.csv
+command cp plans/spring.txt prices.csv
+gzip prices.csv
+gunzip -f box/more.gz
+zip -m all.zip prices.csv
+split -b 1 prices.csv plans/
+patch prices.csv box/fix.patch
+rename s/prices/costs/ prices.csv
+chmod 600 prices.csv
+touch prices.csv

@@ -19,10 +19,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use super::floor::Reach;
+use super::harmless;
 use super::lexer::{self, Script, Word};
-use super::plan::quote;
-use super::safety::assess;
+use super::safety::{assess, Risk};
 use super::situation::free_bytes;
+use super::unwrap::{self, Inside};
 use crate::core::paths;
 
 const LIST: &str = "list.json";
@@ -160,6 +162,13 @@ impl Copies {
 
     /// Whether there is something to keep a copy of, without making it.
     pub fn would_keep(&self, targets: &Targets) -> Result<bool, Without> {
+        // What nobody can name can't be promised back.
+        if !targets.sure {
+            return Err(match targets.unnamed {
+                true => Without::Unnamed,
+                false => Without::Unknown,
+            });
+        }
         self.look_at(targets).map(|items| !items.is_empty())
     }
 
@@ -181,10 +190,19 @@ impl Copies {
     }
 
     /// Whether a command would reach the copies, or a folder that holds them.
-    pub fn are_touched_by(&self, targets: &Targets) -> bool {
-        // Without a name for what it touches, only the folder it works in
-        // is known, and that is asked about anyway.
-        targets.reach(&|path| self.is_in_the_way(path))
+    pub fn are_touched_by(&self, reach: &Reach) -> bool {
+        let real = self.root.canonicalize();
+        let there = |root: &Path| reach.touches(root);
+        // With a variable in it, the text is all there is to go by.
+        let named = reach.unread.as_deref().is_some_and(|text| {
+            let mut parts = self.root.iter().rev().map(|part| part.to_string_lossy());
+            let (own, above) = (parts.next(), parts.next());
+            [own, above]
+                .iter()
+                .flatten()
+                .any(|part| part.len() > 3 && text.contains(&["/", part].concat()))
+        });
+        named || there(&self.root) || real.is_ok_and(|real| there(&real))
     }
 
     /// Let go of what is too old. Also what a private chat left behind when
@@ -387,10 +405,13 @@ impl Copies {
 
     /// Whether this is the folder of copies, something in it, or a folder that
     /// holds it. Nothing that Paco comes up with may touch those.
-    fn is_in_the_way(&self, path: &Path) -> bool {
-        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-        let (root, path) = (real(&self.root), real(path));
-        path.starts_with(&root) || root.starts_with(&path)
+    /// Whether every one of these is in this copy.
+    pub fn hold(&self, name: &str, places: &[PathBuf]) -> bool {
+        read_list(&self.root.join(name)).is_some_and(|list| {
+            places
+                .iter()
+                .all(|place| list.items.iter().any(|item| item.place == *place))
+        })
     }
 
     /// Each copy with its size, the oldest first.
@@ -624,13 +645,9 @@ const NOT_FILES: &[&str] = &[
     "apt",
     "apt-get",
     "bluetoothctl",
-    "curl",
     "dconf",
     "dpkg",
-    "echo",
     "flatpak",
-    "for",
-    "gio",
     "gsettings",
     "halt",
     "hostnamectl",
@@ -646,19 +663,12 @@ const NOT_FILES: &[&str] = &[
     "passwd",
     "pkill",
     "poweroff",
-    "printf",
     "reboot",
-    "scp",
     "service",
     "shutdown",
     "snap",
-    "ssh",
-    "su",
     "systemctl",
-    "tar",
     "timedatectl",
-    "unzip",
-    "wget",
     "wpctl",
     "xdg-open",
     // Whoever says this wants it gone.
@@ -679,85 +689,201 @@ fn read_into(script: &Script, here: &mut PathBuf, found: &mut Targets) {
                 found.name(&redirect.target, here);
             }
         }
-        let wrappers = ["builtin", "command", "nohup", "setsid", "time"];
-        let words: Vec<&Word> = command
-            .words
-            .iter()
-            .skip_while(|w| wrappers.contains(&w.text.as_str()))
-            .collect();
-        let Some((first, args)) = words.split_first() else {
-            continue;
-        };
-        let name = first.text.rsplit('/').next().unwrap_or_default();
-        let plain = || args.iter().filter(|w| !w.text.starts_with('-'));
-        match name {
-            _ if first.expands => found.sure = false,
-            "cd" => match plain().next() {
-                Some(to) => match filled(to, here).as_deref() {
-                    Some([only]) => *here = only.clone(),
-                    _ => found.sure = false,
-                },
-                None => found.sure = false,
+        one_into(&command.words, here, found);
+    }
+}
+
+fn one_into(words: &[Word], here: &mut PathBuf, found: &mut Targets) {
+    let Some(first) = words.first() else {
+        return;
+    };
+    if let Some(off) = unwrap::off(words) {
+        // What is handed over by a pipe has no name here.
+        if off.by == "xargs" && !only_looks(words) {
+            return found.cant_tell();
+        }
+        let mut there = here.clone();
+        if let Some(folder) = &off.folder {
+            match filled(folder, here).as_deref() {
+                Some([only]) => there = only.clone(),
+                _ => return found.cant_tell(),
+            }
+        }
+        return match off.inside {
+            Inside::Words(inner) => one_into(&inner, &mut there, found),
+            Inside::Text(line) => match lexer::parse(&line) {
+                Ok(script) => read_into(&script, &mut there, found),
+                Err(_) => found.cant_tell(),
             },
-            "rm" | "rmdir" | "unlink" | "truncate" | "tee" | "touch" | "chmod" | "chown"
-            | "chgrp" => plain().for_each(|word| found.name(word, here)),
-            // Its script is no file, so it isn't there to be copied.
-            "sed" => {
-                if args
-                    .iter()
-                    .any(|w| w.text.starts_with("-i") || w.text.starts_with("--in-place"))
-                {
-                    plain().skip(1).for_each(|word| found.name(word, here));
+        };
+    }
+    let args = &words[1..];
+    let name = unwrap::name_of(first);
+    let plain = || args.iter().filter(|w| !w.text.starts_with('-'));
+    match name {
+        _ if first.expands => found.sure = false,
+        "cd" => match plain().next() {
+            Some(to) => match filled(to, here).as_deref() {
+                Some([only]) => *here = only.clone(),
+                _ => found.sure = false,
+            },
+            None => found.sure = false,
+        },
+        shell if unwrap::SHELLS.contains(&shell) => {
+            match unwrap::line_for_a_shell(args).map(|line| lexer::parse(&line.text)) {
+                Some(Ok(script)) => read_into(&script, &mut here.clone(), found),
+                _ => found.sure = false,
+            }
+        }
+        "rm" | "rmdir" | "unlink" | "truncate" | "tee" | "touch" | "chmod" | "chown" | "chgrp" => {
+            plain().for_each(|word| found.name(word, here))
+        }
+        // Its script is no file, so it isn't there to be copied.
+        "sed" => {
+            if args
+                .iter()
+                .any(|w| w.text.starts_with("-i") || w.text.starts_with("--in-place"))
+            {
+                plain().skip(1).for_each(|word| found.name(word, here));
+            } else if !only_looks(words) {
+                found.cant_tell();
+            }
+        }
+        "dd" => {
+            for word in args {
+                if let Some(to) = word.text.strip_prefix("of=") {
+                    let expands = word.expands;
+                    let text = to.to_string();
+                    found.name(&Word { text, expands }, here);
                 }
             }
-            "dd" => {
-                for word in args {
-                    if let Some(to) = word.text.strip_prefix("of=") {
-                        let expands = word.expands;
-                        let text = to.to_string();
-                        found.name(&Word { text, expands }, here);
-                    }
-                }
-            }
-            "mv" | "cp" | "ln" | "install" => {
+        }
+        "mv" | "cp" | "ln" | "install" => match with_target(args) {
+            Some((from, to)) => {
                 if name == "mv" {
-                    let from = plain().filter_map(|word| filled(word, here)).flatten();
+                    let from = from.iter().filter_map(|word| filled(word, here)).flatten();
                     found.moved.extend(from);
                 }
-                found.lands(&plain().copied().collect::<Vec<_>>(), here)
+                found.lands(&from, &to, here)
             }
-            "find" => {
-                let changes = ["-delete", "-exec", "-execdir", "-ok", "-okdir"];
-                if args.iter().any(|w| changes.contains(&w.text.as_str())) {
-                    let folders: Vec<&Word> = args
-                        .iter()
-                        .take_while(|w| !w.text.starts_with(['-', '(', '!']))
-                        .copied()
-                        .collect();
-                    folders.iter().for_each(|word| found.name(word, here));
-                    if folders.is_empty() {
-                        found.paths.push(here.clone());
-                    }
-                }
+            None => found.cant_tell(),
+        },
+        "gio" => match args.first().map(|w| w.text.as_str()) {
+            // To the trash, where it stays as it is.
+            Some("trash") => {
+                let from = plain().skip(1).filter_map(|word| filled(word, here));
+                found.moved.extend(from.flatten());
             }
-            _ if NOT_FILES.contains(&name) => {}
-            _ => {
-                let text: Vec<String> = words.iter().map(|w| quote(&w.text)).collect();
-                let rating = assess(&text.join(" "));
-                if rating.unsure || rating.is_destructive() {
-                    found.sure = false;
-                    found.unnamed |= rating.is_destructive();
-                }
+            Some("remove") => plain().skip(1).for_each(|word| found.name(word, here)),
+            Some("copy" | "move" | "save" | "rename") => found.cant_tell(),
+            _ => {}
+        },
+        "find" if !only_looks(words) => {
+            let writes = args
+                .iter()
+                .any(|w| w.text.starts_with("-fprint") || w.text == "-fls");
+            let folders: Vec<&Word> = args
+                .iter()
+                .take_while(|w| !w.text.starts_with(['-', '(', '!']))
+                .collect();
+            folders.iter().for_each(|word| found.name(word, here));
+            if folders.is_empty() {
+                found.paths.push(here.clone());
+            }
+            if writes || starts_the_unknown(args) {
+                found.cant_tell();
+            }
+        }
+        _ if NOT_FILES.contains(&name) || only_looks(words) => {}
+        _ => {
+            let text: Vec<String> = words.iter().map(unwrap::as_written).collect();
+            let rating = assess(&text.join(" "));
+            // `ping` goes on for ever, and changes nothing.
+            if rating.risk <= Risk::Build || harmless::only_looks(name, args) == Some(true) {
+                return;
+            }
+            // Unpacking, syncing and the like write over files whose names
+            // stand nowhere. A program nobody knows works somewhere in here.
+            match rating.unsure && !rating.is_destructive() {
+                true => found.sure = false,
+                false => found.cant_tell(),
             }
         }
     }
 }
 
+fn only_looks(words: &[Word]) -> bool {
+    let text: Vec<String> = words.iter().map(unwrap::as_written).collect();
+    assess(&text.join(" ")).risk <= Risk::ReadOnly
+}
+
+/// `find . -exec python3 x.py {}`
+fn starts_the_unknown(args: &[Word]) -> bool {
+    args.iter().enumerate().any(|(at, word)| {
+        if !["-exec", "-execdir", "-ok", "-okdir"].contains(&word.text.as_str()) {
+            return false;
+        }
+        let inner: Vec<String> = args[at + 1..]
+            .iter()
+            .take_while(|w| w.text != ";" && w.text != "+")
+            .map(unwrap::as_written)
+            .collect();
+        let rating = assess(&inner.join(" "));
+        rating.unsure || rating.sudo || rating.leaves
+    })
+}
+
+/// What goes, and where to. `-t box a b` says it the other way round.
+fn with_target(args: &[Word]) -> Option<(Vec<Word>, Word)> {
+    let (mut files, mut to) = (Vec::new(), None);
+    let mut only_files = false;
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let text = word.text.as_str();
+        if only_files || !text.starts_with('-') || text == "-" {
+            files.push(word.clone());
+            continue;
+        }
+        let glued = |value: &str| Word {
+            text: value.to_string(),
+            expands: word.expands || value.starts_with('~'),
+        };
+        match text {
+            "--" => only_files = true,
+            "--target-directory" => to = Some(words.next()?.clone()),
+            _ if text.starts_with("--target-directory=") => {
+                to = Some(glued(&text["--target-directory=".len()..]))
+            }
+            "--suffix" | "-S" => {
+                words.next()?;
+            }
+            long if long.starts_with("--") => {
+                // `--targ x`
+                if long.starts_with("--t") {
+                    return None;
+                }
+            }
+            short => {
+                if let Some(at) = short.find('t') {
+                    to = Some(match &short[at + 1..] {
+                        "" => words.next()?.clone(),
+                        value => glued(value),
+                    });
+                }
+            }
+        }
+    }
+    let to = match to {
+        Some(to) => to,
+        None => files.pop()?,
+    };
+    Some((files, to))
+}
+
 impl Targets {
-    /// Whether anything that it surely changes or takes away is such a place.
-    pub fn reach(&self, is_one: &dyn Fn(&Path) -> bool) -> bool {
-        let named = self.paths.iter().filter(|_| self.sure);
-        named.chain(&self.moved).any(|path| is_one(path))
+    /// What changes, goes or moves.
+    pub fn all(&self) -> Vec<PathBuf> {
+        self.paths.iter().chain(&self.moved).cloned().collect()
     }
 
     fn name(&mut self, word: &Word, here: &Path) {
@@ -774,12 +900,9 @@ impl Targets {
     }
 
     /// Copying and moving only lose what was at the other end.
-    fn lands(&mut self, words: &[&Word], here: &Path) {
-        let Some((last, from)) = words.split_last() else {
-            return;
-        };
+    fn lands(&mut self, from: &[Word], to: &Word, here: &Path) {
         self.files = true;
-        let to = match filled(last, here).as_deref() {
+        let to = match filled(to, here).as_deref() {
             Some([only]) => only.clone(),
             _ => return self.cant_tell(),
         };
@@ -788,6 +911,20 @@ impl Targets {
             return;
         }
         for word in from {
+            // `box/.` is what is in the box, and lands right there.
+            let text = word.text.as_str();
+            if text == "." || text.ends_with("/.") || text == ".." || text.ends_with("/..") {
+                let inside = filled(word, here).and_then(|paths| {
+                    let all = fs::read_dir(paths.first()?).ok()?;
+                    all.map(|one| Some(to.join(one.ok()?.file_name())))
+                        .collect()
+                });
+                match inside {
+                    Some(inside) => self.paths.extend::<Vec<PathBuf>>(inside),
+                    None => self.cant_tell(),
+                }
+                continue;
+            }
             match filled(word, here) {
                 Some(paths) => self
                     .paths
@@ -861,6 +998,7 @@ pub(crate) fn starred(at: &Path) -> Option<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::exec::witness::Witness;
     use std::process::Command;
 
     struct Place {
@@ -1014,11 +1152,88 @@ mod tests {
     fn nothing_reaches_the_copies() {
         let place = Place::new();
         let name = place.keep("rm -r shop").unwrap().unwrap();
-        let of = |path: &str| place.copies.is_in_the_way(&place.home.join(path));
+        let of = |path: &str| {
+            let command = format!("rm -r {}", place.home.join(path).display());
+            let reach = Reach::of(&[command], &place.home, &place.home);
+            place.copies.are_touched_by(&reach)
+        };
         assert!(of(".data") && of(".data/copies") && of(&format!(".data/copies/{name}/0")));
         assert!(of("shop/../.data"));
         assert!(!of("shop") && !of(".data/other"));
         let about = place.home.join(".data/copies").metadata().unwrap();
         assert_eq!(about.mode() & 0o777, 0o700);
+    }
+
+    /// Every way to lay one file over another, run for real in a folder of its
+    /// own: what is promised back comes back, and "nothing to lose" is true.
+    #[test]
+    fn a_promise_to_bring_it_back_is_kept() {
+        let (mut broken, mut unsure) = (Vec::new(), Vec::new());
+        let all = include_str!("../../../tests/overwrites.tsv");
+        for line in all.lines().filter(|line| !line.starts_with('#')) {
+            let place = Place::new();
+            place.sh("cd shop && mkdir box && echo tin,9 > box/prices.csv && \
+                 tar -cf box/old.tar -C box prices.csv && echo m > box/more && \
+                 gzip -k box/more && echo fresh > box/more && \
+                 printf -- '--- a\n+++ b\n@@ -1 +1 @@\n-wool,4\n+silk,4\n' > box/fix.patch");
+            // Of what was there: where it is, and what is in it.
+            let old = |place: &Place| {
+                let shop = place.home.join("shop");
+                [
+                    "prices.csv",
+                    "plans/spring.txt",
+                    "plans/old/winter.txt",
+                    "box/prices.csv",
+                    "box/old.tar",
+                    "box/more",
+                    "box/more.gz",
+                    "box/fix.patch",
+                ]
+                .map(|name| {
+                    let mode = fs::symlink_metadata(shop.join(name)).map(|m| m.mode());
+                    (name, fs::read(shop.join(name)).ok(), mode.ok())
+                })
+            };
+            let before = old(&place);
+            let command = format!("cd shop && {line}");
+            let targets = targets(std::slice::from_ref(&command), &place.home, &place.home);
+            let promise = place.copies.would_keep(&targets);
+            let witness = Witness::of(&command, &place.home, &place.home, &targets.all());
+            let kept = place.copies.keep(&targets, false).ok().flatten();
+            // The pretend administrator is nobody else.
+            let run = format!("sudo() {{ \"$@\"; }}; {command}");
+            let mut bash = Command::new("bash");
+            bash.args(["-c", &run]).current_dir(&place.home);
+            let _ = bash.output().unwrap();
+            let same = old(&place) == before;
+            match promise {
+                Err(_) => unsure.push(line),
+                Ok(false) if same => {}
+                Ok(false) => broken.push(format!("nothing to lose? {line}")),
+                Ok(true) => {
+                    let Some(name) = kept else {
+                        broken.push(format!("no copy: {line}"));
+                        continue;
+                    };
+                    let traces = witness.and_then(|w| w.after());
+                    let moved = traces.as_ref().map_or(Vec::new(), |t| t.moved.clone());
+                    let settled = place.copies.settle(&name, &moved);
+                    for back in traces.iter().flat_map(|t| t.moves_back()) {
+                        place.sh(&back.replace("gio trash --", "rm -r --"));
+                    }
+                    if settled {
+                        let _ = place.copies.put_back(&name);
+                    }
+                    if old(&place) != before {
+                        broken.push(format!(
+                            "not all came back: {line} {:?} {settled} {traces:?}",
+                            targets.paths
+                        ));
+                    }
+                }
+            }
+        }
+        println!("{} that can't be told: {unsure:#?}", unsure.len());
+        assert!(broken.is_empty(), "{}: {broken:#?}", broken.len());
     }
 }

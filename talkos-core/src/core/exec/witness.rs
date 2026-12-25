@@ -4,7 +4,7 @@
 //! are read before and after. A file is known by its number on the disk, which
 //! stays the same when it gets a new name or place.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -30,6 +30,8 @@ struct Seen {
 #[derive(Debug)]
 pub struct Witness {
     roots: Vec<PathBuf>,
+    /// The home folder, where only what stands in it itself is looked at.
+    shallow: Option<PathBuf>,
     /// TalkOS writes in its own folder all the time, and never for a command.
     not: Option<PathBuf>,
     before: BTreeMap<PathBuf, Seen>,
@@ -48,35 +50,74 @@ pub struct Traces {
 impl Witness {
     /// `None` when the command names nothing in the home folder, or too much.
     pub fn before(command: &str, cwd: &Path, home: &Path) -> Option<Self> {
-        Self::without(command, cwd, home, &paths::data_dir())
+        Self::without(command, cwd, home, &[], &paths::data_dir())
     }
 
-    fn without(command: &str, cwd: &Path, home: &Path, own: &Path) -> Option<Self> {
+    /// The same, with the files it is known to be about.
+    pub fn of(command: &str, cwd: &Path, home: &Path, files: &[PathBuf]) -> Option<Self> {
+        Self::without(command, cwd, home, files, &paths::data_dir())
+    }
+
+    fn without(
+        command: &str,
+        cwd: &Path,
+        home: &Path,
+        files: &[PathBuf],
+        own: &Path,
+    ) -> Option<Self> {
         let home = home.canonicalize().ok()?;
         let not = own.canonicalize().ok().filter(|own| !home.starts_with(own));
         let mut roots: Vec<PathBuf> = Vec::new();
-        for folder in folders_in(command, cwd) {
+        let mut straight_in_home = false;
+        let theirs = files
+            .iter()
+            .filter_map(|file| file.parent()?.canonicalize().ok());
+        for folder in folders_in(command, cwd).into_iter().chain(theirs) {
+            // All of the home folder is too much to look at. What stands in it
+            // itself isn't.
+            if folder == home {
+                straight_in_home = true;
+            }
             let inside = folder.starts_with(&home) && folder != home;
             if inside && !roots.iter().any(|r| folder.starts_with(r)) {
                 roots.retain(|r| !r.starts_with(&folder));
                 roots.push(folder);
             }
         }
+        if straight_in_home {
+            roots.push(home.clone());
+        }
         if roots.is_empty() {
             return None;
         }
-        let before = read(&roots, not.as_deref())?;
-        Some(Self { roots, not, before })
+        let shallow = straight_in_home.then_some(home);
+        let before = read(&roots, shallow.as_deref(), not.as_deref())?;
+        Some(Self {
+            roots,
+            shallow,
+            not,
+            before,
+        })
     }
 
     pub fn after(&self) -> Option<Traces> {
-        let after = read(&self.roots, self.not.as_deref())?;
+        let after = read(&self.roots, self.shallow.as_deref(), self.not.as_deref())?;
         let places: HashMap<Id, &PathBuf> = after.iter().map(|(p, s)| (s.id, p)).collect();
-        let known: HashMap<Id, &PathBuf> = self.before.iter().map(|(p, s)| (s.id, p)).collect();
+        let mut known: HashSet<&Path> = HashSet::new();
         let mut traces = Traces::default();
         let mut carried: HashMap<&Path, &Path> = HashMap::new();
         for (old, was) in &self.before {
-            let Some(new) = places.get(&was.id) else {
+            // A second name for a file doesn't take it from its place.
+            let stays = after.get(old).is_some_and(|now| now.id == was.id);
+            // The number of a file that is gone can be given to the next one,
+            // so it has to look the same to be the one that moved.
+            let same = |place: &&&PathBuf| {
+                let now = after[**place];
+                now.folder == was.folder
+                    && (was.folder || (now.size, now.changed) == (was.size, was.changed))
+            };
+            let moved = || places.get(&was.id).filter(same);
+            let Some(new) = stays.then_some(&old).or_else(moved) else {
                 traces.lost.push(old.clone());
                 continue;
             };
@@ -93,14 +134,15 @@ impl Witness {
                     traces.moved.push((old.clone(), (*new).clone()));
                 }
             }
+            known.insert(new);
             let now = after[*new];
             if !was.folder && (now.size, now.changed) != (was.size, was.changed) {
                 traces.lost.push(old.clone());
             }
         }
-        for (path, now) in &after {
+        for path in after.keys() {
             let inside_new = traces.made.iter().any(|m| path.starts_with(m));
-            if !known.contains_key(&now.id) && !inside_new {
+            if !known.contains(path.as_path()) && !inside_new {
                 traces.made.push(path.clone());
             }
         }
@@ -116,6 +158,11 @@ impl Traces {
         }
         let shown = |p: &Path| quote(&p.to_string_lossy());
         let mut back: Vec<String> = Vec::new();
+        // Something new stands where a file came from: `sed -i.old`.
+        let in_the_way = |path: &&PathBuf| self.moved.iter().any(|(old, _)| old == *path);
+        for path in self.made.iter().rev().filter(in_the_way) {
+            back.push(format!("gio trash -- {}", shown(path)));
+        }
         for (old, new) in self.moved.iter().rev() {
             back.push(format!(
                 "[ ! -e {0} ] && mv -n -- {1} {0}",
@@ -123,7 +170,7 @@ impl Traces {
                 shown(new)
             ));
         }
-        for path in self.made.iter().rev() {
+        for path in self.made.iter().rev().filter(|path| !in_the_way(path)) {
             back.push(format!("gio trash -- {}", shown(path)));
         }
         Some(back)
@@ -195,19 +242,28 @@ fn folders_in(command: &str, cwd: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn read(roots: &[PathBuf], not: Option<&Path>) -> Option<BTreeMap<PathBuf, Seen>> {
+fn read(
+    roots: &[PathBuf],
+    shallow: Option<&Path>,
+    not: Option<&Path>,
+) -> Option<BTreeMap<PathBuf, Seen>> {
     let mut all = BTreeMap::new();
     let mut waiting: Vec<(PathBuf, usize)> = roots.iter().map(|r| (r.clone(), 0)).collect();
     while let Some((folder, depth)) = waiting.pop() {
         for entry in std::fs::read_dir(&folder).ok()?.flatten() {
             let path = entry.path();
+            // Programs write their own things there all the time.
+            let is_shallow = shallow == Some(&*folder);
+            if is_shallow && entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
             if not.is_some_and(|own| path.starts_with(own)) {
                 continue;
             }
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            if meta.is_dir() && depth < DEEPEST {
+            if meta.is_dir() && depth < DEEPEST && !is_shallow {
                 waiting.push((path.clone(), depth + 1));
             }
             all.insert(
@@ -265,7 +321,7 @@ mod tests {
         let own = home.path().join(".local/share/talkos");
         std::fs::create_dir_all(own.join("index")).unwrap();
         let look = "python3 -c \"print(open('.local/share/talkos/index/x.sqlite'))\" d/1.txt";
-        let witness = Witness::without(look, home.path(), home.path(), &own).unwrap();
+        let witness = Witness::without(look, home.path(), home.path(), &[], &own).unwrap();
         std::fs::write(own.join("index/x.sqlite-shm"), "x").unwrap();
         assert_eq!(witness.after().unwrap(), Traces::default());
         run("touch d/new.txt", home.path());
@@ -311,6 +367,11 @@ mod tests {
     fn looks_only_inside_the_home_folder() {
         let home = home();
         assert!(Witness::before("ls /etc", Path::new("/"), home.path()).is_none());
-        assert!(Witness::before("ls", home.path(), home.path()).is_none());
+        // In the home folder itself, only what stands there is looked at.
+        let straight = Witness::before("ls", home.path(), home.path()).unwrap();
+        assert!(straight
+            .before
+            .keys()
+            .all(|p| p.parent() == Some(&*straight.roots[0])));
     }
 }
