@@ -3148,7 +3148,8 @@ home = "Your home folder stays where it is and keeps its name. Everything of you
 someones_home = "{path} is somebody's home folder. It stays where it is and keeps its name, or they can't sign in any more."
 system = "{path} stays where it is. This computer can't run without it."
 memory = "{path} holds your chats and what I know about you, so it stays where it is. To delete that, say \"nuke\"."
-run_it_anyway = "Careful, this would move, rename or delete a folder that everything else needs. {why} Run it anyway?"
+its_your_home_folder = "your home folder"
+run_it_anyway = "Careful, this would move, rename or delete {what}, and a lot stops working without it. Run it anyway?"
 in_the_way = "I left it alone: {why}"
 
 # The BIOS or UEFI of the computer.

@@ -35,6 +35,13 @@ pub enum Kind {
 }
 
 impl Fallen {
+    pub fn what(&self) -> String {
+        match self.kind {
+            Kind::Home => t!("floor.its_your_home_folder").to_string(),
+            _ => paths::friendly(&self.path),
+        }
+    }
+
     /// Why it stays, in plain words.
     pub fn why(&self) -> String {
         let path = paths::friendly(&self.path);

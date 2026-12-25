@@ -2575,7 +2575,7 @@ impl Assistant {
             }
             // Their own words in Bash are their decision, told loudly.
             plan.over_the_floor = true;
-            let text = t!("floor.run_it_anyway", why = fallen.why());
+            let text = t!("floor.run_it_anyway", what = fallen.what());
             session.pending = Some(Pending::Plan(plan));
             return Reply {
                 careful: true,
