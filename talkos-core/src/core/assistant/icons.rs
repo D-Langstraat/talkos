@@ -191,7 +191,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         !ICON.contains(w)
             && ![
                 "a", "an", "the", "my", "for", "to", "me", "off", "desktop", "app", "of", "it",
-                "sit", "be", "go", "stay", "with", "in", "on",
+                "sit", "be", "go", "stay", "with", "in", "on", "as",
             ]
             .contains(w)
     });
@@ -363,12 +363,23 @@ impl Assistant {
         if !wish.shortcut && !(is_folder && !wish.place.is_empty()) {
             // It is there, and only has to go somewhere else on it.
             let there = desktop.join(&wish.what);
-            if wish.place.is_empty() || !there.exists() {
+            if !wish.place.is_empty() && there.exists() {
+                return Some(self.move_icon(&wish.what, &there, &wish.place));
+            }
+            // "Put my groceries on the desktop" is about something to see
+            // there. A whole name with its ending moves that file.
+            let one = self.one_called(&wish.what);
+            if wish.what.contains('.')
+                || wish.one_more
+                || one.is_none_or(|p| p.starts_with(&desktop))
+            {
                 return None;
             }
-            return Some(self.move_icon(&wish.what, &there, &wish.place));
         }
-        let target = self.thing(&wish.what)?;
+        let Some(target) = self.thing(&wish.what) else {
+            let missed = Reply::sorry(t!("engine.i_cant_find_2", said = wish.what));
+            return wish.shortcut.then_some(missed);
+        };
         let name = target.file_name()?.to_string_lossy().into_owned();
         let place = desktop.join(&name);
         if place.symlink_metadata().is_ok() {

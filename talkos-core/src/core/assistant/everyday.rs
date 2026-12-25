@@ -888,6 +888,10 @@ pub(super) fn name_of_color(code: &str) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
+pub(super) fn is_a_color(name: &str) -> bool {
+    COLORS.iter().any(|(known, _)| *known == name)
+}
+
 const COLORS: &[(&str, &str)] = &[
     ("black", "#000000"),
     ("white", "#ffffff"),

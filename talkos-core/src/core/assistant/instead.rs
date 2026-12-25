@@ -5,6 +5,8 @@
 //! what was said to be wrong, or by being the same sort of thing as what is
 //! right: a time stands for a time, and a day for a day.
 
+use super::everyday::is_a_color;
+
 /// Around one part of a request there are only so many words.
 const PART: usize = 4;
 
@@ -135,13 +137,15 @@ pub(super) fn only_a_value(text: &str) -> Option<String> {
         .map(|w| bare(w))
         .any(|w| !["it", "that", "i", "paco"].contains(&w.as_str()));
     let value = &words[start..words.len() - end];
-    let around = [
-        "at", "on", "the", "for", "to", "in", "am", "pm", "percent", "minutes",
-    ];
-    let fits = value
-        .iter()
-        .all(|w| sort_of(w).is_some() || around.contains(&bare(w).as_str()));
-    (clear && fits && value.iter().any(|w| sort_of(w).is_some())).then(|| value.join(" "))
+    let color = color_at(value) == value.len();
+    let fits = value.iter().all(|w| {
+        let word = bare(w);
+        let word = word.as_str();
+        let half = ["am", "pm"].contains(&word);
+        sort_of(w).is_some() || half || AROUND.contains(&word) || UNITS.contains(&word)
+    });
+    let says = fits && value.iter().any(|w| sort_of(w).is_some());
+    (clear && (color || says)).then(|| value.join(" "))
 }
 
 impl Instead {
@@ -215,23 +219,61 @@ fn sort_of(word: &str) -> Option<Sort> {
     .map(|(_, sort)| sort)
 }
 
+const AROUND: &[&str] = &["at", "on", "the", "in", "to", "for", "percent", "all"];
+const UNITS: &[&str] = &[
+    "second", "seconds", "minute", "minutes", "min", "mins", "hour", "hours", "day", "days",
+    "week", "weeks", "percent",
+];
+
+/// How many words name a color from here on: "dark blue" is one color.
+fn color_at(words: &[&str]) -> usize {
+    [2, 1]
+        .into_iter()
+        .find(|count| {
+            let name: Vec<String> = words.iter().take(*count).map(|w| bare(w)).collect();
+            name.len() == *count && is_a_color(&name.join(" "))
+        })
+        .unwrap_or(0)
+}
+
+/// The one color in the request, in another.
+fn another_color(words: &[&str], told: &[&str]) -> Option<String> {
+    if told.is_empty() || color_at(told) != told.len() {
+        return None;
+    }
+    let at = (0..words.len()).find(|at| color_at(&words[*at..]) > 0)?;
+    let count = color_at(&words[at..]);
+    let more = (at + count..words.len()).any(|at| color_at(&words[at..]) > 0);
+    let new: Vec<String> = told.iter().map(|w| bare(w)).collect();
+    (!more).then(|| put(words, at, count, &new.join(" ")))
+}
+
 /// "I meant 6" after "remind me at 5": the one thing of that sort in the
 /// request. With two of them it could be either.
 pub(super) fn same_sort(last: &str, meant: &str) -> Option<String> {
-    let around = [
-        "at", "on", "the", "in", "to", "for", "percent", "minutes", "minute",
-    ];
+    let words: Vec<&str> = last.split_whitespace().collect();
     let told: Vec<&str> = meant
         .split_whitespace()
-        .filter(|w| !around.contains(&bare(w).as_str()))
+        .filter(|w| !AROUND.contains(&bare(w).as_str()))
         .collect();
+    if let Some(whole) = another_color(&words, &told) {
+        return Some(whole);
+    }
+    // "2 hours" and then "1 hour" or "90 minutes".
+    if let [number, unit] = told.as_slice() {
+        let is_unit = |w: &str| UNITS.contains(&bare(w).as_str());
+        if sort_of(number) == Some(Sort::Number) && is_unit(unit) {
+            let at = (1..words.len())
+                .find(|at| is_unit(words[*at]) && sort_of(words[*at - 1]) == Some(Sort::Number))?;
+            return Some(put(&words, at - 1, 2, &told.join(" ")));
+        }
+    }
     let half = |w: &str| ["am", "pm"].contains(&bare(w).as_str());
     let (new, sort) = match told.as_slice() {
         [one] => (bare(one), sort_of(one)?),
         [one, two] if half(two) => (format!("{} {}", bare(one), bare(two)), sort_of(one)?),
         _ => return None,
     };
-    let words: Vec<&str> = last.split_whitespace().collect();
     let mut found = (0..words.len()).filter(|at| sort_of(words[*at]) == Some(sort));
     let at = found.next()?;
     if found.next().is_some() {
@@ -307,6 +349,8 @@ mod tests {
             ("sorry, 25", Some("25")),
             ("no, Tuesday", Some("Tuesday")),
             ("make that 7 pm", Some("7 pm")),
+            ("sorry, 1 hour", Some("1 hour")),
+            ("no, dark blue", Some("dark blue")),
             ("25 I mean", Some("25")),
             ("no wait, at 6:30", Some("at 6:30")),
             ("25", None),
@@ -352,6 +396,14 @@ mod tests {
         ] {
             assert_eq!(same_sort(last, meant).as_deref(), Some(whole), "{last}");
         }
+        assert_eq!(
+            same_sort("change the background to all black", "dark blue").as_deref(),
+            Some("change the background to all dark blue")
+        );
+        assert_eq!(
+            same_sort("update screen lock to 2 hours", "1 hour").as_deref(),
+            Some("update screen lock to 1 hour")
+        );
         assert_eq!(same_sort("wake me at 6 and at 7", "8"), None);
         assert_eq!(same_sort("open taxes", "2024"), None);
     }

@@ -830,12 +830,15 @@ impl Assistant {
         surely: bool,
         progress: OnProgress,
     ) -> Reply {
-        let mut reply = self.done_right(session, before, whole, progress);
         // Asked "what did you mean?", people also move on to something else.
         let about_it = surely
             || before.missed
             || target(&before.text)
                 .is_some_and(|name| whole.to_lowercase().contains(&name.to_lowercase()));
+        // Then what they had stays as it is.
+        let new = Before::default();
+        let wrong = if about_it { before } else { &new };
+        let mut reply = self.done_right(session, wrong, whole, progress);
         let learns = about_it
             && reply.ok
             && !reply.missed

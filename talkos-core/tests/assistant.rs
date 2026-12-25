@@ -3961,6 +3961,14 @@ fn what_was_wrong_is_taken_back_first() {
     assert!(s.home.join("Trips").is_dir() && !s.home.join("Trps").exists());
     // A name is only right once, so there is nothing to learn from it.
     assert!(!reply.text.contains("From now on"));
+    // Something else, said after a correction that led nowhere, is new.
+    let reply = s.say("i meant florble");
+    s.say("make a folder called Garden");
+    assert!(
+        s.home.join("Trips").exists() || s.home.join("florble").exists(),
+        "{reply:?}"
+    );
+    assert!(s.home.join("Garden").exists());
 }
 
 #[test]
@@ -7307,4 +7315,27 @@ fn a_slip_of_the_tongue_is_put_right() {
         reply.text.contains("house plan.txt") && reply.text.contains("trash"),
         "{reply:?}"
     );
+}
+
+#[test]
+fn a_file_gets_an_icon_on_the_desktop() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("Desktop")).unwrap();
+    s.write("Documents/groceries.txt", "milk");
+    s.write("Documents/plan.txt", "walls");
+    for ask in [
+        "put my groceries on the desktop as an icon",
+        "put the plan on the desktop",
+    ] {
+        let reply = s.say(ask);
+        assert!(
+            reply.ok && reply.text.contains("on the desktop"),
+            "{ask}: {reply:?}"
+        );
+    }
+    assert!(s.home.join("Documents/plan.txt").exists());
+    let reply = s.say("put a xylophone icon on the desktop");
+    assert!(reply.text.contains("can't find"), "{reply:?}");
+    let reply = s.say("can my boss read our chats");
+    assert!(reply.text.starts_with("Only you"), "{reply:?}");
 }

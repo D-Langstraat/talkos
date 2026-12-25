@@ -693,7 +693,8 @@ pub(super) fn understand(text: &str, before: Option<What>) -> Option<(What, Want
             "somebody else",
             "other people",
             "others",
-        ]))
+        ])
+        || is_about_others(text))
         && (has(&[
             "see", "sees", "read", "reads", "access", "look", "get", "gets", "open", "seen",
         ]) || loose)
