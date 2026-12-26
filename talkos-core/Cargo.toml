@@ -16,8 +16,9 @@
 
 [package]
 name = "talkos-core"
-version = "0.1.0"
+version = "0.5.10"
 edition = "2021"
+rust-version.workspace = true
 
 # ----------------------------------------------------------------------------
 # PACKAGE METADATA
@@ -35,6 +36,11 @@ categories = ["command-line-utilities", "os", "ai"]
 # ----------------------------------------------------------------------------
 [features]
 default = []
+# Helpers for the tests of other crates, such as a scripted HTTP server.
+testing = []
+# Microphone input and Whisper speech-to-text. Needs ALSA headers and a C++
+# compiler, so the service, the command line and the desktop build without it.
+voice = ["dep:cpal", "dep:whisper-rs", "dep:rubato"]
 
 # ----------------------------------------------------------------------------
 # LIBRARY TARGET
@@ -43,17 +49,11 @@ default = []
 name = "talkos_core"
 path = "src/lib.rs"
 
-# ----------------------------------------------------------------------------
-# BINARY TARGET
-# ----------------------------------------------------------------------------
-[[bin]]
-name = "talkos-core"
-path = "src/main.rs"
-
 # ============================================================================
 # DEPENDENCIES
 # ============================================================================
 [dependencies]
+tempfile = "3.10"
 
 # ----------------------------------------------------------------------------
 # CORE DEPENDENCIES
@@ -68,9 +68,9 @@ uuid = { version = "1", features = ["v4"] }
 # ----------------------------------------------------------------------------
 # VOICE INPUT/OUTPUT
 # ----------------------------------------------------------------------------
-cpal = "0.15"
-whisper-rs = "0.12"
-rubato = "0.15"
+cpal = { version = "0.15", optional = true }
+whisper-rs = { version = "0.16", optional = true }
+rubato = { version = "0.15", optional = true }
 rand = "0.8"
 libc = "0.2"
 
@@ -78,19 +78,25 @@ libc = "0.2"
 # WEATHER API + HTTP CLIENT
 # ----------------------------------------------------------------------------
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+# The cloud voice speaks over a WebSocket.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+base64 = "0.22"
 
 # ----------------------------------------------------------------------------
 # LOCAL CRATE-SPECIFIC DEPENDENCIES
 # ----------------------------------------------------------------------------
 rusqlite = { version = "0.31", features = ["bundled"] }
 dirs = "5.0"
+toml = "0.8"
+log = "0.4"
 blake3 = "1.5"
 hex = "0.4"
 tree-sitter = "0.20"
 tree-sitter-rust = "0.20"
 
 [dev-dependencies]
-tempfile = "3.10"
+# This crate itself, with the helpers its own integration tests need.
+talkos-core = { path = ".", features = ["testing"] }
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3", features = ["processenv", "handleapi", "winbase", "fileapi", "winnt"] }

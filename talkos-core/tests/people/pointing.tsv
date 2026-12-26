@@ -1,0 +1,17 @@
+# The hint in the box says "Start" now, and that was changed a moment ago.
+# What was said, the piece it is about, and what it has to say: EMPTY, USUAL, STAYS (it can't go) or the words. NONE is about something else.
+where it says start just leave that blank	hint	EMPTY
+change where it says Start to nothing	hint	EMPTY
+the word start, take that out	hint	EMPTY
+leave that blank	hint	EMPTY
+just the cursor is fine there	hint	EMPTY
+where it says start put Go on	hint	Go on
+where it says copy leave it empty	copy	EMPTY
+put it back to normal	hint	USUAL
+where it says "Paco" make it say "Boss"	paco	Boss
+where it says chats leave it blank	chats	STAYS
+that start up there should say ready when you are	hint	ready when you are
+where it says start in notes.txt leave that blank	NONE	
+start firefox and leave that open	NONE	
+leave a blank line in my file	NONE	
+what does it say where it says start	NONE	

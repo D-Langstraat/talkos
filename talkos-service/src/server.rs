@@ -1,0 +1,426 @@
+//! Listens on the user's own socket and hands each request to the assistant.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::{Duration, Instant};
+use talkos_core::t;
+
+use talkos_core::core::assistant::commands::this_time_is_over;
+use talkos_core::core::assistant::get_model::Download;
+use talkos_core::core::assistant::matches::Matcher;
+use talkos_core::core::assistant::schedule::notification;
+use talkos_core::core::assistant::setups::Setups;
+use talkos_core::core::assistant::{Assistant, Session};
+use talkos_core::core::desktop::apps;
+use talkos_core::core::exec::answers;
+use talkos_core::core::exec::runner::{self, BashRunner, Runner};
+use talkos_core::core::keys::wipe;
+use talkos_core::core::system_record::SystemRecord;
+use talkos_core::core::text::shorten;
+use talkos_core::core::timers::{State, Timers};
+use talkos_core::core::{paths, stores};
+
+use crate::client::Now;
+use crate::corner::Corner;
+use crate::off_disk::{who_is, OffDisk};
+use crate::on_air::Air;
+use crate::protocol::{FromService, OnTimer, ToService};
+use crate::ring::ring;
+
+/// Quiet work starts after this long without a request.
+const QUIET_AFTER: Duration = Duration::from_secs(60);
+/// And so long, that nobody is there.
+const AWAY_AFTER: Duration = Duration::from_secs(5 * 60);
+/// How long the names of apps and files count as fresh.
+const FRESH: Duration = Duration::from_secs(20);
+/// How much of the conversation someone sees who comes back to it.
+pub const SHOWN_BEFORE: usize = 30;
+/// A line longer than this is not a person talking.
+const MAX_LINE: u64 = 256 * 1024;
+
+struct Shared {
+    download: Arc<Download>,
+    assistant: Mutex<Assistant>,
+    /// Holds the words of a private chat in memory.
+    off_disk: Mutex<OffDisk>,
+    /// Not behind the assistant: typing goes on while it works.
+    matcher: RwLock<Matcher>,
+    /// Not behind it either, because time doesn't wait for an answer.
+    timers: Timers,
+    /// What plays without a window in sight.
+    air: Air,
+    corner: Corner,
+    /// Milliseconds from `started` to the last look around, plus one.
+    looked: AtomicU64,
+    started: Instant,
+    /// Milliseconds from `started` to the last request.
+    last_request: AtomicU64,
+}
+
+impl Shared {
+    fn assistant(&self) -> MutexGuard<'_, Assistant> {
+        // A panic in one request must not take the service down with it.
+        self.assistant.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn keep_off_disk(&self, private: bool, who: Option<i32>) {
+        let mut off_disk = self.off_disk.lock().unwrap_or_else(|e| e.into_inner());
+        off_disk.set(private, who);
+    }
+
+    fn touch(&self) {
+        let now = self.started.elapsed().as_millis() as u64;
+        self.last_request.store(now, Ordering::Relaxed);
+        runner::someone_came();
+    }
+
+    /// Read the names of apps and files again, unless that was just done.
+    fn look_around(self: &Arc<Self>) {
+        let now = self.started.elapsed().as_millis() as u64 + 1;
+        let before = self.looked.load(Ordering::Relaxed);
+        let fresh = before != 0 && now - before < FRESH.as_millis() as u64;
+        let ours = !fresh
+            && self
+                .looked
+                .compare_exchange(before, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok();
+        if !ours {
+            return;
+        }
+        let shared = Arc::clone(self);
+        std::thread::spawn(move || {
+            let setups = Setups::at(stores::at("setups.json"));
+            let matcher = Matcher::look_around(apps::installed(), &paths::home_dir(), &setups);
+            *shared.matcher.write().unwrap_or_else(|e| e.into_inner()) = matcher;
+        });
+    }
+
+    fn quiet_for(&self) -> Duration {
+        let last = Duration::from_millis(self.last_request.load(Ordering::Relaxed));
+        self.started.elapsed().saturating_sub(last)
+    }
+}
+
+/// Open the socket, taking over one left behind by a crash but never one that
+/// is in use.
+pub fn listen(path: &Path) -> std::io::Result<UnixListener> {
+    if path.exists() {
+        if UnixStream::connect(path).is_ok() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AddrInUse,
+                t!("service.already_running"),
+            ));
+        }
+        std::fs::remove_file(path)?;
+    }
+    // SAFETY: only changes which rights new files of this process get.
+    let before = unsafe { libc::umask(0o177) };
+    let listener = UnixListener::bind(path);
+    // SAFETY: as above.
+    unsafe { libc::umask(before) };
+    let listener = listener?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+/// Serve until the process ends.
+pub fn serve(listener: UnixListener, assistant: Assistant) {
+    this_time_is_over();
+    assistant.note_the_version();
+    let shared = Arc::new(Shared {
+        timers: assistant.kept_timers(),
+        air: Air::default(),
+        corner: Corner::default(),
+        download: assistant.download(),
+        assistant: Mutex::new(assistant),
+        off_disk: Mutex::default(),
+        matcher: RwLock::default(),
+        looked: AtomicU64::new(0),
+        started: Instant::now(),
+        last_request: AtomicU64::new(0),
+    });
+    {
+        let mut assistant = shared.assistant();
+        assistant.carry_over_desktop();
+        assistant.finish_leaving(true);
+        assistant.own_up_to_what_was_cut_off();
+        assistant.pick_up_to_dos();
+    }
+    shared.look_around();
+    let quiet = Arc::clone(&shared);
+    std::thread::spawn(move || quiet_work(&quiet));
+    let clock = Arc::clone(&shared);
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(5));
+        let mut assistant = clock.assistant();
+        assistant.greet_a_sign_in();
+        assistant.do_what_is_due_now();
+        assistant.finish_leaving(false);
+    });
+    let rings = Arc::clone(&shared);
+    std::thread::spawn(move || {
+        ring(&rings.timers, || {
+            let assistant = rings.assistant.try_lock();
+            assistant.is_ok_and(|a| a.status().counts_to_24)
+        });
+    });
+    let listens = Arc::clone(&shared);
+    std::thread::spawn(move || listens.air.watch());
+    let looks = Arc::clone(&shared);
+    std::thread::spawn(move || looks.corner.watch());
+    // None of these may wait for the assistant, which may be what waits.
+    std::thread::spawn(point_out_questions);
+    std::thread::spawn(note_what_is_busy);
+    let update = Arc::clone(&shared);
+    std::thread::spawn(move || become_the_new_version(&update));
+    for stream in listener.incoming().flatten() {
+        let shared = Arc::clone(&shared);
+        std::thread::spawn(move || {
+            // An error here means the other side went away.
+            let _ = talk(&shared, stream);
+        });
+    }
+}
+
+fn quiet_work(shared: &Shared) {
+    // Once soon after start, so the indexes are ready for the first question.
+    std::thread::sleep(Duration::from_secs(5));
+    let mut more = runner::quietly(|| shared.assistant().quiet_work());
+    loop {
+        let pause = if more { 2 } else { 30 };
+        std::thread::sleep(Duration::from_secs(pause));
+        if shared.quiet_for() < QUIET_AFTER {
+            more = true;
+        } else if more {
+            more = runner::quietly(|| shared.assistant().quiet_work());
+        } else if shared.quiet_for() > AWAY_AFTER {
+            // One at a time, so that whoever comes back doesn't wait.
+            runner::quietly(|| shared.assistant().do_one_while_away());
+        }
+        // Also when someone is back, so that it ends.
+        runner::quietly(|| shared.assistant().keep_house());
+        runner::quietly(|| shared.assistant().back_up_when_its_time());
+    }
+}
+
+fn notify(text: &str) {
+    // The key that opens the window is how to get there.
+    let command = notification(text, false);
+    BashRunner.run(&command, Path::new("/"), Duration::from_secs(10));
+}
+
+/// So that "why was it so slow this morning?" has an answer.
+fn note_what_is_busy() {
+    let record = SystemRecord::open_default(&paths::home_dir());
+    let mut before = record.look_at_work();
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
+        let now = record.look_at_work();
+        // Without a place to write there is nothing to say about it either.
+        let _ = record.note_busy(&before, &now);
+        before = now;
+    }
+}
+
+/// A command may wait for an answer while no window is open that shows it.
+fn point_out_questions() {
+    runner::on_my_own();
+    let mut pointed_out = 0;
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let Some((question, unseen)) = answers::unseen_for() else {
+            continue;
+        };
+        if question.id == pointed_out || unseen < Duration::from_secs(4) {
+            continue;
+        }
+        pointed_out = question.id;
+        notify(match question.password {
+            true => t!("service.i_need_your_password"),
+            false => t!("service.something_asks"),
+        });
+    }
+}
+
+/// An update puts a new program in this one's place. Starting it right away
+/// would cut off whatever is going on, and that may be the update itself. So
+/// this waits for a quiet moment.
+fn become_the_new_version(shared: &Shared) {
+    let is_replaced = || {
+        std::fs::read_link("/proc/self/exe")
+            .is_ok_and(|me| me == Path::new("/usr/bin/talkosd (deleted)"))
+    };
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        if !is_replaced() || shared.quiet_for() < Duration::from_secs(3) || runner::is_running() {
+            continue;
+        }
+        // Still putting things in their places.
+        if Path::new("/usr/bin/talkosd").metadata().is_err() || package_is_changing() {
+            continue;
+        }
+        {
+            let Ok(assistant) = shared.assistant.try_lock() else {
+                continue;
+            };
+            // It lives in the memory of this process.
+            if assistant.status().private {
+                continue;
+            }
+        }
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "--no-block", "restart", "talkosd.service"])
+            .status();
+        std::thread::sleep(Duration::from_secs(30));
+    }
+}
+
+fn package_is_changing() -> bool {
+    let Ok(all) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    all.flatten().any(|entry| {
+        std::fs::read_to_string(entry.path().join("comm")).is_ok_and(|name| name.trim() == "dpkg")
+    })
+}
+
+fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
+    let who = who_is(&stream);
+    let mut writer = stream.try_clone()?;
+    let mut reader = BufReader::new(stream);
+    let mut session = Session::default();
+    let mut send = |message: &FromService| -> std::io::Result<()> {
+        let mut line = serde_json::to_string(message)?;
+        line.push('\n');
+        writer.write_all(line.as_bytes())
+    };
+    loop {
+        let mut line = String::new();
+        let read = std::io::Read::take(&mut reader, MAX_LINE).read_line(&mut line)?;
+        if read == 0 || !line.ends_with('\n') {
+            return Ok(());
+        }
+        let request: ToService = serde_json::from_str(&line)?;
+        if !request.is_only_a_look() {
+            shared.touch();
+        }
+        // What must not be seen stays nowhere it was read into.
+        if matches!(request, ToService::Answer { .. } | ToService::Secret(_)) {
+            wipe(&mut line);
+        }
+        match request {
+            ToService::Hello { cwd, in_passing } => {
+                session = Session::in_folder(cwd.filter(|folder| folder.is_dir()));
+                shared.look_around();
+                let mut assistant = shared.assistant();
+                assistant.look_at_the_clock();
+                shared.keep_off_disk(assistant.status().private, who);
+                let (greeting, news) = match in_passing {
+                    true => {
+                        assistant.hello_in_passing();
+                        (String::new(), false)
+                    }
+                    false => assistant.hello(),
+                };
+                send(&FromService::Hello {
+                    greeting,
+                    news,
+                    suggestions: assistant.suggestions(),
+                    so_far: assistant.so_far(SHOWN_BEFORE),
+                    status: assistant.status_in(&session),
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                })?;
+                assistant.get_ready();
+            }
+            // Without waiting for the assistant: it is busy, that is the point.
+            ToService::Stop => runner::stop(),
+            ToService::Going => {
+                let now = Now::here();
+                send(&FromService::Going {
+                    job: now.job,
+                    download: shared.download.going(),
+                    question: now.question,
+                    timers: shared.timers.all(),
+                    on_air: shared.air.on(),
+                    beside: shared.corner.now(),
+                })?;
+            }
+            ToService::Timer(id, what) => {
+                let now = chrono::Local::now();
+                shared.timers.change(id, |timer| match what {
+                    OnTimer::Pause => timer.pause(now),
+                    OnTimer::GoOn => timer.go_on(now),
+                    OnTimer::More => timer.add(chrono::Duration::minutes(1), now),
+                    OnTimer::Stop => timer.state = State::Over,
+                });
+            }
+            ToService::Player(what) => shared.air.press(what),
+            ToService::Answer { id, text } => {
+                answers::answer(id, &text);
+            }
+            ToService::Typing(text) => {
+                let matcher = shared.matcher.read().unwrap_or_else(|e| e.into_inner());
+                let matches = matcher.matches(&text);
+                drop(matcher);
+                send(&FromService::Matches(matches))?;
+            }
+            ToService::Saw(record) => shared.assistant().saw(record),
+            ToService::Menu => {
+                let menu = shared.assistant().menu();
+                send(&FromService::Menu(menu))?;
+            }
+            ToService::Say(_)
+            | ToService::Again(_)
+            | ToService::Here(_)
+            | ToService::Secret(_)
+            | ToService::Pick(_) => {
+                let mut gone = false;
+                let mut assistant = shared.assistant();
+                let mut on_progress = |progress| {
+                    gone |= gone || send(&FromService::Progress(progress)).is_err();
+                };
+                let reply = match &request {
+                    ToService::Secret(secret) => {
+                        assistant.handle_secret(&mut session, secret, &mut on_progress)
+                    }
+                    ToService::Say(text) => assistant.handle(&mut session, text, &mut on_progress),
+                    ToService::Again(text) => {
+                        assistant.run_again(&mut session, text, &mut on_progress)
+                    }
+                    ToService::Here(files) => assistant.is_here(&mut session, files),
+                    ToService::Pick(say) => {
+                        assistant.picked_in_the_menu(&mut session, say, &mut on_progress)
+                    }
+                    _ => continue,
+                };
+                let status = assistant.status_in(&session);
+                shared.keep_off_disk(status.private, who);
+                drop(assistant);
+                shared.touch();
+                let quiet = status.private || reply.step_aside;
+                let text = shorten(&reply.text, 160);
+                // "Done." alone doesn't say what is done.
+                let text = match &request {
+                    ToService::Say(said) | ToService::Again(said) | ToService::Pick(said)
+                        if text.len() < 12 =>
+                    {
+                        format!("{text} {}", shorten(said, 100))
+                    }
+                    _ => text,
+                };
+                let sent = send(&FromService::Status(status))
+                    .and_then(|()| send(&FromService::Reply(Box::new(reply))));
+                // The window closed in the meantime, maybe because of what
+                // was asked. The answer is in the chat, and this says so.
+                if sent.is_err() && !quiet {
+                    notify(&text);
+                }
+                sent?;
+            }
+        }
+    }
+}

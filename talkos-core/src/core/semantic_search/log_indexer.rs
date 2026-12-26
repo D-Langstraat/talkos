@@ -47,11 +47,11 @@ impl std::error::Error for IndexError {}
 /// Format: blake3(source|subtype|path|byte_start|byte_end|CHUNKER_VERSION_LOG)
 /// path = repo-relative (e.g., ".talkos/logs/build/build_2026-01-06_14-00.log")
 pub fn generate_log_chunk_id(
-    source: &SearchSource,  // Use source.db_str() for DB convention
-    source_subtype: &str,   // "runtime" or "build"
-    path: &str,             // Repo-relative path
-    byte_start: u64,        // Start byte offset in file
-    byte_end: u64,          // End byte offset in file
+    source: &SearchSource, // Use source.db_str() for DB convention
+    source_subtype: &str,  // "runtime" or "build"
+    path: &str,            // Repo-relative path
+    byte_start: u64,       // Start byte offset in file
+    byte_end: u64,         // End byte offset in file
 ) -> String {
     let input = format!(
         "{}|{}|{}|{}|{}|{}",
@@ -64,22 +64,23 @@ pub fn generate_log_chunk_id(
     );
 
     let hash = blake3::hash(input.as_bytes());
-    hex::encode(hash.as_bytes())  // Returns 64-character hex string
+    hex::encode(hash.as_bytes()) // Returns 64-character hex string
 }
 
 /// Build a Chunk struct with required schema v4 metadata for log chunks.
 ///
 /// CRITICAL: The `id` field is the PRIMARY IDENTITY for chunks.
 /// It is deterministic (same byte range → same ID) and stable across re-indexing.
+#[allow(clippy::too_many_arguments)]
 pub fn build_log_chunk(
     chunk_text: &str,
-    path_rel: &Path,  // MUST be repo-relative (".talkos/<path>")
-    subtype: &str,    // "runtime" | "build"
+    path_rel: &Path, // MUST be repo-relative (".talkos/<path>")
+    subtype: &str,   // "runtime" | "build"
     byte_start: u64,
     byte_end: u64,
     time_start_utc_ms: i64,
     time_end_utc_ms: i64,
-    now_utc_ms: u64,  // index-time (not event-time)
+    now_utc_ms: u64, // index-time (not event-time)
 ) -> Result<Chunk, IndexError> {
     let source = SearchSource::Logs;
     let path = path_rel.to_string_lossy().to_string();

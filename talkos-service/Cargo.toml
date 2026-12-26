@@ -1,0 +1,32 @@
+[package]
+name = "talkos-service"
+version = "0.5.10"
+edition = "2021"
+rust-version.workspace = true
+description = "The TalkOS service and its command line"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "talkos_service"
+
+[[bin]]
+name = "talkosd"
+path = "src/bin/talkosd.rs"
+
+[[bin]]
+name = "talkos"
+path = "src/bin/talkos.rs"
+
+[dependencies]
+talkos-core = { path = "../talkos-core" }
+talkos-llm-ollama = { path = "../llm/ollama" }
+talkos-llm-cloud = { path = "../llm/cloud" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+chrono = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3.10"
+talkos-core = { path = "../talkos-core", features = ["testing"] }

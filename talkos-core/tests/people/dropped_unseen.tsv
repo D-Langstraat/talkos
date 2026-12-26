@@ -1,0 +1,51 @@
+# The same, written before the code was tried on them and not looked at one by one.
+can you put this with my documents	MOVE	my documents
+toss it into the music folder	MOVE	the music folder
+i want these in my videos	MOVE	my videos
+this belongs in downloads	MOVE	downloads
+save it to the desktop	MOVE	the desktop
+shove them over to pictures	MOVE	pictures
+duplicate it	COPY	
+copy them onto the usb stick	COPY	the usb stick
+i'd like a copy of this in documents	COPY	documents
+name it Grandma's recipe	RENAME	Grandma's recipe
+could you rename this file to invoice march	RENAME	invoice march
+this should be called Trip 2027	RENAME	Trip 2027
+i don't need this anymore, trash it	TRASH	
+bin it	TRASH	
+please get rid of this file	TRASH	
+chuck these in the bin	TRASH	
+show it to me	OPEN	
+let me see it	OPEN	
+pull it up	OPEN	
+play it	OPEN	
+view this with vlc	OPEN	vlc
+compress these into one file	PACK	
+put them all in a zip file	PACK	
+extract it here	UNPACK	
+how old is this file	DETAILS	
+what size are these	DETAILS	
+when was this last changed	DETAILS	
+set this as my desktop background	WALLPAPER	
+what's this about?	READ	
+give me the short version of this	READ	
+tl;dr	READ	
+read it to me	READ	
+what are the main points	READ	
+does it mention a deadline?	READ	
+what is this?	READ	
+is this a scam?	READ	
+tell me about this	READ	
+nothing, wrong file	NOTHING	
+forget it	NOTHING	
+convert this to mp3	ELSE	
+make this smaller so i can mail it	ELSE	
+add a border around this photo	ELSE	
+sort the lines in this file	ELSE	
+split it into two files	ELSE	
+open the calculator	NONE	
+what's the time	NONE	
+new chat	NONE	
+lock the screen	NONE	
+find my resume	NONE	
+what did we talk about yesterday	NONE	

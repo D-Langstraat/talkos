@@ -98,22 +98,20 @@ fn expand_contractions(text: &str) -> String {
         ("that's", "that is"),
         ("thats", "that is"),
         ("it's", "it is"),
-        ("its", "it is"),  // Note: also possessive, but in questions usually contraction
+        ("its", "it is"), // Note: also possessive, but in questions usually contraction
         ("there's", "there is"),
         ("theres", "there is"),
         ("here's", "here is"),
         ("heres", "here is"),
-
         // Pronouns with verbs
         ("you're", "you are"),
         ("youre", "you are"),
         ("we're", "we are"),
-        ("were", "we are"),  // Ambiguous, but in questions usually contraction
+        ("were", "we are"), // Ambiguous, but in questions usually contraction
         ("they're", "they are"),
         ("theyre", "they are"),
         ("i'm", "i am"),
         ("im", "i am"),
-
         // Negatives
         ("don't", "do not"),
         ("dont", "do not"),
@@ -145,7 +143,6 @@ fn expand_contractions(text: &str) -> String {
         ("havent", "have not"),
         ("hadn't", "had not"),
         ("hadnt", "had not"),
-
         // Will/would/have contractions
         ("i'll", "i will"),
         ("ill", "i will"),
@@ -184,15 +181,18 @@ fn expand_contractions(text: &str) -> String {
     // Replace contractions with proper word boundary checking
     // We need to split by whitespace, check each word, and reassemble
     let words: Vec<&str> = result.split_whitespace().collect();
-    let expanded_words: Vec<String> = words.iter().map(|word| {
-        // Check if this word matches any contraction exactly
-        for (contraction, expansion) in &contractions {
-            if word == contraction {
-                return expansion.to_string();
+    let expanded_words: Vec<String> = words
+        .iter()
+        .map(|word| {
+            // Check if this word matches any contraction exactly
+            for (contraction, expansion) in &contractions {
+                if word == contraction {
+                    return expansion.to_string();
+                }
             }
-        }
-        (*word).to_string()
-    }).collect();
+            (*word).to_string()
+        })
+        .collect();
     result = expanded_words.join(" ");
 
     result
@@ -229,7 +229,6 @@ fn strip_leading_filler(text: &str) -> String {
         "i need to know ",
         "just curious ",
         "quick question ",
-
         // Question markers that add no semantic value
         "let me ask you ",
         "i was wondering ",
@@ -245,7 +244,9 @@ fn strip_leading_filler(text: &str) -> String {
     while changed {
         changed = false;
         for filler in &filler_phrases {
-            if result.starts_with(filler) {
+            // "Everything" alone doesn't ask whether I know everything.
+            let rest = result.strip_prefix(filler);
+            if rest.is_some_and(|rest| *filler != "do you know " || rest.contains(' ')) {
                 result = result[filler.len()..].to_string();
                 changed = true;
                 break;
@@ -258,12 +259,7 @@ fn strip_leading_filler(text: &str) -> String {
 
 /// Strip trailing conversational filler
 fn strip_trailing_filler(text: &str) -> String {
-    let filler_phrases = [
-        " right",
-        " please",
-        " thanks",
-        " thank you",
-    ];
+    let filler_phrases = [" right", " please", " thanks", " thank you"];
 
     let mut result = text.to_string();
 
@@ -322,6 +318,15 @@ impl AliasMatcher {
             normalized
         }
     }
+
+    /// The other phrasings of a question.
+    pub fn leading_to(&self, canonical: &str) -> Vec<&str> {
+        self.aliases
+            .iter()
+            .filter(|(_, to)| *to == canonical)
+            .map(|(alias, _)| alias.as_str())
+            .collect()
+    }
 }
 
 impl Default for AliasMatcher {
@@ -348,7 +353,10 @@ mod tests {
     fn test_normalize_punctuation() {
         assert_eq!(normalize("Who invented TalkOS?"), "who invented talkos");
         assert_eq!(normalize("What's TalkOS?"), "what is talkos");
-        assert_eq!(normalize("What is TalkOS, exactly?"), "what is talkos exactly");
+        assert_eq!(
+            normalize("What is TalkOS, exactly?"),
+            "what is talkos exactly"
+        );
     }
 
     #[test]
@@ -367,8 +375,14 @@ mod tests {
 
     #[test]
     fn test_normalize_leading_filler() {
-        assert_eq!(normalize("tell me who invented talkos"), "who invented talkos");
-        assert_eq!(normalize("can you tell me what talkos is"), "what talkos is");
+        assert_eq!(
+            normalize("tell me who invented talkos"),
+            "who invented talkos"
+        );
+        assert_eq!(
+            normalize("can you tell me what talkos is"),
+            "what talkos is"
+        );
         assert_eq!(normalize("please explain talkos"), "explain talkos");
         assert_eq!(normalize("i want to know what this is"), "what this is");
         assert_eq!(normalize("hey what's talkos"), "what is talkos");
@@ -376,13 +390,19 @@ mod tests {
 
     #[test]
     fn test_normalize_trailing_filler() {
-        assert_eq!(normalize("who invented talkos right"), "who invented talkos");
+        assert_eq!(
+            normalize("who invented talkos right"),
+            "who invented talkos"
+        );
         assert_eq!(normalize("what is talkos please"), "what is talkos");
     }
 
     #[test]
     fn test_normalize_multiple_fillers() {
-        assert_eq!(normalize("hey can you tell me what talkos is please"), "what talkos is");
+        assert_eq!(
+            normalize("hey can you tell me what talkos is please"),
+            "what talkos is"
+        );
         assert_eq!(normalize("okay so tell me who made this"), "who made this");
     }
 
@@ -400,21 +420,12 @@ mod tests {
         );
 
         // Alias resolution
-        assert_eq!(
-            matcher.resolve("who made talkos"),
-            "who invented talkos"
-        );
+        assert_eq!(matcher.resolve("who made talkos"), "who invented talkos");
 
-        assert_eq!(
-            matcher.resolve("who created talkos"),
-            "who invented talkos"
-        );
+        assert_eq!(matcher.resolve("who created talkos"), "who invented talkos");
 
         // Unknown text (normalized but not aliased)
-        assert_eq!(
-            matcher.resolve("something else"),
-            "something else"
-        );
+        assert_eq!(matcher.resolve("something else"), "something else");
     }
 
     #[test]
@@ -438,9 +449,15 @@ mod tests {
     fn test_comprehensive_normalization() {
         // Real voice input examples
         assert_eq!(normalize("Tell me, what's TalkOS?"), "what is talkos");
-        assert_eq!(normalize("Can you explain what talk os does?"), "explain what talkos does");
+        assert_eq!(
+            normalize("Can you explain what talk os does?"),
+            "explain what talkos does"
+        );
         assert_eq!(normalize("Hey, who's the creator?"), "who is the creator");
-        assert_eq!(normalize("I wanna know if you're a chatbot"), "if you are a chatbot");
+        assert_eq!(
+            normalize("I wanna know if you're a chatbot"),
+            "if you are a chatbot"
+        );
     }
 }
 

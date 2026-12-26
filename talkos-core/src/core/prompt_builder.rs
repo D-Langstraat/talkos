@@ -15,21 +15,21 @@
 // actual conversation.
 // ============================================================================
 
-use super::characters::{Character, CharacterSettings, prompt_guardrails::PROMPT_GUARDRAILS};
+use super::characters::{prompt_guardrails::PROMPT_GUARDRAILS, Character, CharacterSettings};
 
 // ----------------------------------------------------------------------------
 // Product Behavior Layer (Layer 2)
 // ----------------------------------------------------------------------------
 // llm prompt layer 2 : This layer ensures TalkOS behaves itself.
-const PRODUCT_BEHAVIOR: &str =
-r#"
+const PRODUCT_BEHAVIOR: &str = r#"
 Optimize for successful task completion.
 When helpful, give concrete steps or commands.
 Use tools or skills when appropriate; otherwise explain options and limits.
 Ask clarifying questions only when needed to proceed safely or correctly.
 Prefer short, scan-friendly answers.
-Default to 1 to 3 short sentences.
-Use lists only when they improve clarity.
+Default to 1 to 3 short sentences. One fact is one sentence, with no list.
+When they ask for several things or for steps, give a real list, one a line, a few words each.
+Never use headings, tables or lists inside lists.
 For open-ended philosophy questions, give a brief direct answer first, then ask one short question back.
 "#;
 
@@ -37,7 +37,10 @@ For open-ended philosophy questions, give a brief direct answer first, then ask 
 // Default is off unless TALKOS_PROMPT_USER_LAYER is set to 1/true/yes/on.
 fn user_layer_enabled() -> bool {
     match std::env::var("TALKOS_PROMPT_USER_LAYER") {
-        Ok(value) => matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON"),
+        Ok(value) => matches!(
+            value.as_str(),
+            "1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON"
+        ),
         Err(_) => false,
     }
 }
@@ -111,7 +114,7 @@ impl<'a> PromptBuilder<'a> {
             "- Proactivity: {}/5\n",
             self.settings.effective_proactivity(self.character)
         ));
-        layer.push_str("\n");
+        layer.push('\n');
 
         // Mode flags
         if self.settings.no_jokes || self.settings.serious_mode {
@@ -120,9 +123,11 @@ impl<'a> PromptBuilder<'a> {
                 layer.push_str("- **NO JOKES MODE**: Disable all humor\n");
             }
             if self.settings.serious_mode {
-                layer.push_str("- **SERIOUS MODE**: Minimize personality, maximize professionalism\n");
+                layer.push_str(
+                    "- **SERIOUS MODE**: Minimize personality, maximize professionalism\n",
+                );
             }
-            layer.push_str("\n");
+            layer.push('\n');
         }
 
         // Temporary instructions
@@ -144,7 +149,7 @@ impl<'a> PromptBuilder<'a> {
     /// Uses the same ~4 chars/token heuristic as ConversationHistory.
     pub fn estimate_tokens(&self) -> usize {
         let prompt = self.build();
-        (prompt.len() + 3) / 4
+        prompt.len().div_ceil(4)
     }
 }
 

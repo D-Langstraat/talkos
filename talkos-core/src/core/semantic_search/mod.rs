@@ -17,42 +17,32 @@
 // ============================================================================
 
 pub mod ast_chunker;
+pub mod chat_indexer;
 pub mod chunker;
 pub mod database;
 pub mod history_chunker;
 pub mod history_discovery;
 pub mod history_indexer;
 pub mod history_ingestion;
+pub mod hnsw;
 pub mod indexer;
 pub mod log_chunker;
 pub mod log_discovery;
 pub mod log_indexer;
 pub mod log_ingestion;
+pub mod meaning;
 pub mod reindex;
 pub mod service;
 pub mod tokenizer;
 pub mod vectorizer;
 
-pub use indexer::{
-    IndexConfig,
-    FileWalkResult,
-    SkipStats,
-    SkipReason,
-    walk_index_roots,
-    get_index_dir,
-    INDEX_DIR_NAME,
-};
+pub use indexer::{walk_index_roots, FileWalkResult, IndexConfig, SkipReason, SkipStats};
 
 pub use chunker::{chunk_file, verify_chunk_lines, Chunk};
 pub use history_indexer::index_history;
-pub use service::{SemanticSearchService, format_snippet};
+pub use service::{format_snippet, SemanticSearchService};
 pub use tokenizer::tokenize;
 pub use vectorizer::{
-    vectorize_tokens,
-    vectorize_text,
-    cosine,
-    serialize_f32_le,
-    deserialize_f32_le,
-    VECTOR_DIMS,
+    cosine, deserialize_f32_le, serialize_f32_le, vectorize_text, vectorize_tokens, VECTOR_DIMS,
     VECTOR_VERSION,
 };

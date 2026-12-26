@@ -112,6 +112,7 @@ pub trait VoiceInputBackend {
 //   - Router and shell testing
 //   - CI pipelines without audio drivers
 //
+#[derive(Default)]
 pub struct StubVoiceInputBackend {
     active: std::sync::atomic::AtomicBool,
 }
@@ -136,7 +137,8 @@ impl VoiceInputBackend for StubVoiceInputBackend {
     }
 
     fn stop_capture(&self) -> Result<(), VoiceInputError> {
-        self.active.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.active
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 
@@ -146,10 +148,12 @@ impl VoiceInputBackend for StubVoiceInputBackend {
 }
 
 // Backend implementations
+#[cfg(feature = "voice")]
 pub mod cpal_backend;
 
 // Re-export for convenience (used by talkos-shell)
 #[allow(unused_imports)]
+#[cfg(feature = "voice")]
 pub use cpal_backend::CpalAudioBackend;
 
 // ============================================================================

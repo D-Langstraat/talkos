@@ -1,0 +1,19 @@
+# Nothing around the windows from the first login, for every account.
+[org.gnome.shell]
+enabled-extensions=['ubuntu-dock@ubuntu.com', 'desktop@talkos']
+disabled-extensions=['ding@rastersoft.com']
+start-in-overview=false
+
+[org.gnome.shell:ubuntu]
+enabled-extensions=['ubuntu-dock@ubuntu.com', 'desktop@talkos']
+disabled-extensions=['ding@rastersoft.com']
+start-in-overview=false
+
+[org.gnome.shell.extensions.dash-to-dock]
+manualhide=true
+
+[org.talkos.desktop]
+hide-top-bar=true
+show-clock=true
+skip-overview=true
+icons-hidden=true

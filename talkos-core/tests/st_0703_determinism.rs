@@ -18,4 +18,3 @@ fn st_0703_verify_determinism() {
         }
     }
 }
-

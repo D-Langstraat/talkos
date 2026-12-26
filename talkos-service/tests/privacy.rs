@@ -1,0 +1,104 @@
+//! Keeps the promise in the README true: code that can reach another computer
+//! lives in a handful of named files, and a new one has to be added here on
+//! purpose, where a reviewer will see it.
+
+use std::path::Path;
+
+/// Who may open connections, and why.
+const MAY_CONNECT: &[(&str, &str)] = &[
+    (
+        "talkos-core/tests/people/mod.rs",
+        "a test that asks the model on this computer",
+    ),
+    ("llm/ollama/src/lib.rs", "the model on this computer"),
+    (
+        "llm/cloud/src/lib.rs",
+        "the cloud model, only with a permit from the gate",
+    ),
+    (
+        "talkos-core/src/core/assistant/get_model.rs",
+        "the model and the program that runs it, after a yes",
+    ),
+    (
+        "talkos-core/src/core/assistant/episodes.rs",
+        "the episodes of a show, after a yes",
+    ),
+    (
+        "talkos-core/src/core/encyclopedia.rs",
+        "a page of an encyclopedia, after a yes or a standing one",
+    ),
+    (
+        "talkos-core/src/core/skills/builtin/system_weather.rs",
+        "the weather, when asked for it",
+    ),
+    (
+        "talkos-core/src/core/tts/openai_backend.rs",
+        "the cloud voice, when switched on",
+    ),
+    ("talkos-core/src/testing.rs", "a fake server for tests"),
+    (
+        "talkos-core/tests/people/meanings.rs",
+        "a test that asks the Ollama on this computer, when there is one",
+    ),
+];
+
+fn rust_files(folder: &Path, found: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(folder).unwrap().flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() && name != "target" && !name.starts_with('.') {
+            rust_files(&path, found);
+        } else if name.ends_with(".rs") {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn only_named_files_can_reach_the_network() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut files = Vec::new();
+    rust_files(root, &mut files);
+    assert!(files.len() > 50);
+    let ways_out = [
+        "reqwest",
+        "TcpStream",
+        "UdpSocket",
+        "TcpListener",
+        "hyper::",
+        "ureq",
+        "tungstenite",
+    ];
+    for file in files {
+        let name = file
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if name == "talkos-service/tests/privacy.rs" || MAY_CONNECT.iter().any(|(f, _)| *f == name)
+        {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        for way in ways_out {
+            assert!(
+                !text.contains(way),
+                "{name} uses {way}, and it isn't on the list"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_permit_is_only_made_in_the_gate() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut files = Vec::new();
+    rust_files(root, &mut files);
+    let makers: Vec<_> = files
+        .iter()
+        .filter(|f| !f.ends_with("tests/privacy.rs"))
+        .filter(|f| std::fs::read_to_string(f).unwrap().contains("Permit(())"))
+        .collect();
+    assert_eq!(makers.len(), 1);
+    assert!(makers[0].ends_with("assistant/gate.rs"));
+}

@@ -14,15 +14,15 @@
 //   - UTF-8 validation (handled at ingestion level)
 // ============================================================================
 
-use crate::core::fs::repo_root::repo_root;
-use std::path::{Path, PathBuf};
+use crate::core::stores;
 use std::fs;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Configuration for log discovery
 pub struct LogDiscoveryConfig {
-    pub max_files_per_source: usize,    // Default: 100 (per subtype)
+    pub max_files_per_source: usize,     // Default: 100 (per subtype)
     pub max_total_bytes_per_source: u64, // Default: 100 MB (per subtype)
     pub max_age_days: u32,               // Default: 30
     pub max_file_size_bytes: u64,        // Default: 10 MB
@@ -32,18 +32,18 @@ impl Default for LogDiscoveryConfig {
     fn default() -> Self {
         Self {
             max_files_per_source: 100,
-            max_total_bytes_per_source: 100 * 1024 * 1024,  // 100 MB
+            max_total_bytes_per_source: 100 * 1024 * 1024, // 100 MB
             max_age_days: 30,
-            max_file_size_bytes: 10 * 1024 * 1024,  // 10 MB
+            max_file_size_bytes: 10 * 1024 * 1024, // 10 MB
         }
     }
 }
 
 /// Discovered log file metadata
 pub struct DiscoveredLog {
-    pub abs_path: PathBuf,   // Absolute path for reading
-    pub rel_path: String,    // Repo-relative (".talkos/<path>"), forward slashes
-    pub subtype: String,     // "runtime" or "build"
+    pub abs_path: PathBuf, // Absolute path for reading
+    pub rel_path: String,  // Repo-relative (".talkos/<path>"), forward slashes
+    pub subtype: String,   // "runtime" or "build"
     pub mtime_ms: i64,
     pub size_bytes: u64,
 }
@@ -56,13 +56,13 @@ pub fn discover_logs(config: &LogDiscoveryConfig) -> io::Result<Vec<DiscoveredLo
     let mut discovered = Vec::new();
 
     // Discover runtime logs (separate budget)
-    let runtime_root = repo_root().join(".talkos/logs/runtime");
+    let runtime_root = stores::at("logs").join("runtime");
     if runtime_root.exists() {
         discovered.extend(discover_subtype(&runtime_root, "runtime", config)?);
     }
 
     // Discover build logs (separate budget)
-    let build_root = repo_root().join(".talkos/logs/build");
+    let build_root = stores::at("logs").join("build");
     if build_root.exists() {
         discovered.extend(discover_subtype(&build_root, "build", config)?);
     }
@@ -79,12 +79,14 @@ fn discover_subtype(
     config: &LogDiscoveryConfig,
 ) -> io::Result<Vec<DiscoveredLog>> {
     let mut candidates = Vec::new();
-    let repo_root_path = repo_root();
+    // Paths are shown relative to the folder that holds the logs.
+    let logs = stores::at("logs");
+    let state_root = logs.parent().unwrap_or(&logs).to_path_buf();
 
     // Shallow scan (one level, non-recursive)
     for entry in fs::read_dir(root)? {
         let entry = entry?;
-        let path = entry.path();  // absolute
+        let path = entry.path(); // absolute
 
         // Skip directories
         if path.is_dir() {
@@ -96,8 +98,12 @@ fn discover_subtype(
         // - Filename matches rotation pattern *.log.<digits>, OR
         // - No extension
         let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        let ext_ok = path.extension().map(|e| e == "log" || e == "txt").unwrap_or(false);
-        let rotation_ok = file_name.rsplit_once('.')
+        let ext_ok = path
+            .extension()
+            .map(|e| e == "log" || e == "txt")
+            .unwrap_or(false);
+        let rotation_ok = file_name
+            .rsplit_once('.')
             .and_then(|(base, suf)| suf.parse::<u64>().ok().map(|_| base))
             .map(|base| base.ends_with(".log"))
             .unwrap_or(false);
@@ -121,8 +127,8 @@ fn discover_subtype(
 
     // Sort by mtime DESC, then path ASC (deterministic ordering)
     candidates.sort_by(|a, b| {
-        b.1.cmp(&a.1)  // mtime DESC
-            .then_with(|| a.0.cmp(&b.0))  // path ASC
+        b.1.cmp(&a.1) // mtime DESC
+            .then_with(|| a.0.cmp(&b.0)) // path ASC
     });
 
     // Apply per-subtype scan limits
@@ -155,8 +161,8 @@ fn discover_subtype(
         }
 
         // Compute repo-relative path (LOCKED: skip deterministically if outside repo)
-        let rel_path: String = match path.strip_prefix(&repo_root_path) {
-            Ok(rel) => rel.to_string_lossy().replace('\\', "/"), // normalize to forward slashes
+        let rel_path: String = match path.strip_prefix(&state_root) {
+            Ok(rel) => format!(".talkos/{}", rel.to_string_lossy().replace('\\', "/")),
             Err(_) => {
                 // Skip files outside repo root (increment counter deterministically)
                 continue;

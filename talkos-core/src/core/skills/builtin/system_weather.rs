@@ -53,8 +53,8 @@ const DEFAULT_LOCATION: &str = "Denver, CO";
 const HTTP_CONNECT_TIMEOUT_SECS: u64 = 4;
 const HTTP_TOTAL_TIMEOUT_SECS: u64 = 10;
 
-// We only need today + tomorrow for "today/tomorrow" queries.
-const FORECAST_DAYS: i32 = 2;
+/// How many days the service knows, today included.
+pub const AHEAD: u64 = 16;
 
 // ----------------------------------------------------------------------------
 // Skill Implementation
@@ -179,6 +179,116 @@ impl SkillBackend for WeatherSkill {
 }
 
 // ----------------------------------------------------------------------------
+// Everything at once, for whoever puts it into words
+// ----------------------------------------------------------------------------
+
+/// The weather now and in the days to come.
+#[derive(Debug, Clone)]
+pub struct Outlook {
+    pub place: String,
+    /// Celsius and km/h, not Fahrenheit and mph.
+    pub metric: bool,
+    pub now: Now,
+    /// Today first.
+    pub days: Vec<Day>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Now {
+    pub degrees: f64,
+    pub conditions: String,
+    pub humidity: f64,
+    pub wind: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Day {
+    pub date: chrono::NaiveDate,
+    pub conditions: String,
+    pub low: f64,
+    pub high: f64,
+    /// Of rain or snow, in percent.
+    pub chance: Option<i32>,
+    pub wind: f64,
+}
+
+impl Outlook {
+    pub fn speed(&self) -> &'static str {
+        if self.metric {
+            "km/h"
+        } else {
+            "mph"
+        }
+    }
+
+    /// From here on the wind is worth a word.
+    pub fn strong_wind(&self) -> f64 {
+        if self.metric {
+            40.0
+        } else {
+            25.0
+        }
+    }
+}
+
+/// What the service knows about a town. An error is something to say.
+pub fn outlook(town: &str, metric: bool) -> Result<Outlook, String> {
+    let unit = if metric {
+        TempUnit::Celsius
+    } else {
+        TempUnit::Fahrenheit
+    };
+    let silent = |_| "The weather service doesn't answer. Is the internet on?".to_string();
+    let client = build_http_client().map_err(silent)?;
+    let place = geocode_location(&client, town).map_err(|e| {
+        if e.starts_with("no geocoding") {
+            format!("I don't know a town called {town}. Say it with the state or country?")
+        } else {
+            silent(e)
+        }
+    })?;
+    let seen = fetch_forecast(&client, place.latitude, place.longitude, &unit).map_err(silent)?;
+    let odd = || "The weather service sent something I can't read.".to_string();
+    let now = seen.current.ok_or_else(odd)?;
+    let daily = seen.daily.ok_or_else(odd)?;
+    let days = daily
+        .time
+        .iter()
+        .enumerate()
+        .map_while(|(i, date)| {
+            Some(Day {
+                date: date.parse().ok()?,
+                // The last days can be empty.
+                conditions: weather_code_to_text((*daily.weather_code.get(i)?)?).to_string(),
+                low: (*daily.temperature_2m_min.get(i)?)?,
+                high: (*daily.temperature_2m_max.get(i)?)?,
+                chance: daily
+                    .precipitation_probability_max
+                    .as_ref()
+                    .and_then(|p| *p.get(i)?),
+                wind: daily
+                    .wind_speed_10m_max
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .unwrap_or_default(),
+            })
+        })
+        .collect();
+    Ok(Outlook {
+        place: place.display_name,
+        metric,
+        now: Now {
+            degrees: now.temperature_2m,
+            conditions: weather_code_to_text(now.weather_code).to_string(),
+            humidity: now.relative_humidity_2m,
+            wind: now.wind_speed_10m,
+        },
+        days,
+    })
+}
+
+// ----------------------------------------------------------------------------
 // Query-only argument support
 // ----------------------------------------------------------------------------
 
@@ -228,7 +338,11 @@ fn infer_location_from_query(query: &str) -> Option<String> {
             loc = strip_trailing_location_hints(&loc);
 
             // Strip trailing punctuation that users type.
-            while loc.ends_with('?') || loc.ends_with('!') || loc.ends_with('.') || loc.ends_with(',') {
+            while loc.ends_with('?')
+                || loc.ends_with('!')
+                || loc.ends_with('.')
+                || loc.ends_with(',')
+            {
                 loc.pop();
                 loc = loc.trim().to_string();
             }
@@ -389,7 +503,11 @@ fn contains_wordish(hay: &str, needle: &str) -> bool {
 
     for i in 0..=(h.len() - n.len()) {
         if &h[i..i + n.len()] == n {
-            let before_ok = if i == 0 { true } else { !is_ascii_alnum(h[i - 1]) };
+            let before_ok = if i == 0 {
+                true
+            } else {
+                !is_ascii_alnum(h[i - 1])
+            };
             let after_ok = if i + n.len() == h.len() {
                 true
             } else {
@@ -414,7 +532,7 @@ fn contains_hint_token(hay: &str, hint: &str) -> bool {
 }
 
 fn is_ascii_alnum(b: u8) -> bool {
-    (b'0' <= b && b <= b'9') || (b'a' <= b && b <= b'z') || (b'A' <= b && b <= b'Z')
+    b.is_ascii_digit() || b.is_ascii_lowercase() || b.is_ascii_uppercase()
 }
 
 // ----------------------------------------------------------------------------
@@ -519,7 +637,10 @@ struct ResolvedLocation {
 // Geocoding with fallbacks
 // ----------------------------------------------------------------------------
 
-fn geocode_location(client: &reqwest::blocking::Client, name: &str) -> Result<ResolvedLocation, String> {
+fn geocode_location(
+    client: &reqwest::blocking::Client,
+    name: &str,
+) -> Result<ResolvedLocation, String> {
     let candidates = build_geocode_candidates(name);
 
     let mut last_err: Option<String> = None;
@@ -699,7 +820,7 @@ fn na_state_full_name(code: &str) -> Option<&'static str> {
         "WI" => Some("Wisconsin"),
         "WY" => Some("Wyoming"),
         "DC" => Some("District of Columbia"),
-        
+
         // Canada (10 provinces + 3 territories)
         "AB" => Some("Alberta"),
         "BC" => Some("British Columbia"),
@@ -714,7 +835,7 @@ fn na_state_full_name(code: &str) -> Option<&'static str> {
         "NT" => Some("Northwest Territories"),
         "NU" => Some("Nunavut"),
         "YT" => Some("Yukon"),
-        
+
         _ => None,
     }
 }
@@ -755,11 +876,11 @@ struct CurrentWeather {
 #[derive(Debug, Deserialize)]
 struct DailyWeather {
     time: Vec<String>,
-    weather_code: Vec<i32>,
-    temperature_2m_max: Vec<f64>,
-    temperature_2m_min: Vec<f64>,
-    wind_speed_10m_max: Vec<f64>,
-    precipitation_probability_max: Option<Vec<i32>>,
+    weather_code: Vec<Option<i32>>,
+    temperature_2m_max: Vec<Option<f64>>,
+    temperature_2m_min: Vec<Option<f64>>,
+    wind_speed_10m_max: Vec<Option<f64>>,
+    precipitation_probability_max: Option<Vec<Option<i32>>>,
 }
 
 fn fetch_forecast(
@@ -796,7 +917,7 @@ fn fetch_forecast(
             ("temperature_unit", temp_unit.to_string()),
             ("wind_speed_unit", wind_unit.to_string()),
             ("timezone", "auto".to_string()),
-            ("forecast_days", FORECAST_DAYS.to_string()),
+            ("forecast_days", AHEAD.to_string()),
         ])
         .send()
         .map_err(|e| format!("forecast request failed: {}", e))?;
@@ -848,12 +969,12 @@ fn daily_response(
     let day_label = if day_index == 0 { "today" } else { "tomorrow" };
     let date = &daily.time[day_index];
 
-    let code = daily.weather_code[day_index];
+    let code = daily.weather_code[day_index].unwrap_or(-1);
     let conditions = weather_code_to_text(code);
 
-    let hi = daily.temperature_2m_max[day_index];
-    let lo = daily.temperature_2m_min[day_index];
-    let wind_max = daily.wind_speed_10m_max[day_index];
+    let hi = daily.temperature_2m_max[day_index].unwrap_or_default();
+    let lo = daily.temperature_2m_min[day_index].unwrap_or_default();
+    let wind_max = daily.wind_speed_10m_max[day_index].unwrap_or_default();
 
     let unit_label = unit_label_short(unit);
     let wind_unit = wind_unit_short(unit);
@@ -862,7 +983,7 @@ fn daily_response(
     let precip_prob = daily
         .precipitation_probability_max
         .as_ref()
-        .and_then(|p| p.get(day_index).copied());
+        .and_then(|p| p.get(day_index).copied().flatten());
 
     let speech_text = if let Some(prob) = precip_prob {
         format!(
@@ -924,11 +1045,8 @@ fn soft_fail_location_not_found(location: &str, detail: &str) -> SkillResult {
         "I couldn't find a location called {}. Try being more specific, like Denver comma Colorado, or Toronto comma Ontario.",
         location
     );
-    
-    SkillResult::error_with_speech(
-        format!("Location not found: {}", detail),
-        speech
-    )
+
+    SkillResult::error_with_speech(format!("Location not found: {}", detail), speech)
 }
 
 fn soft_fail_network(location: &str, detail: &str) -> SkillResult {
@@ -936,11 +1054,8 @@ fn soft_fail_network(location: &str, detail: &str) -> SkillResult {
         "I'm having trouble connecting to the weather service for {}. Please try again in a moment.",
         location
     );
-    
-    SkillResult::error_with_speech(
-        format!("Network error: {}", detail),
-        speech
-    )
+
+    SkillResult::error_with_speech(format!("Network error: {}", detail), speech)
 }
 
 fn soft_fail_api_error(location: &str, detail: &str) -> SkillResult {
@@ -948,11 +1063,8 @@ fn soft_fail_api_error(location: &str, detail: &str) -> SkillResult {
         "Sorry, I couldn't get weather information for {} right now. The weather service may be temporarily unavailable.",
         location
     );
-    
-    SkillResult::error_with_speech(
-        format!("API error: {}", detail),
-        speech
-    )
+
+    SkillResult::error_with_speech(format!("API error: {}", detail), speech)
 }
 
 // ----------------------------------------------------------------------------

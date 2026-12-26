@@ -17,24 +17,26 @@
 //   - Relevant (only Rust code and docs)
 // ============================================================================
 
-use std::path::{Path, PathBuf};
-use std::fs;
-use crate::interprocess_communication::messages::SearchSource;
 use crate::core::fs::repo_root::repo_root;
+use crate::interprocess_communication::messages::SearchSource;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 // ============================================================================
 // Constants (MVP Defaults)
 // ============================================================================
 
-/// Directory name for semantic search index (relative to repository root)
-/// Example: /home/user/dev/talkos/.talkos/semantic_index/
-pub const INDEX_DIR_NAME: &str = ".talkos/semantic_index";
-
 /// Maximum file size to index (1 MB)
 const MAX_FILE_SIZE_BYTES: u64 = 1_000_000;
 
 /// Roots to index (relative to repository root)
-const DEFAULT_ROOTS: &[&str] = &["talkos-core", "talkos-shell"];
+const DEFAULT_ROOTS: &[&str] = &[
+    "talkos-core",
+    "talkos-shell",
+    "talkos-service",
+    "talkos-overlay",
+    "llm",
+];
 
 /// File extensions to include
 const INCLUDE_EXTENSIONS: &[&str] = &["rs", "md"];
@@ -55,26 +57,16 @@ const EXCLUDE_DIRS: &[&str] = &[
 /// File extensions to exclude
 const EXCLUDE_EXTENSIONS: &[&str] = &[
     // Images
-    "png", "jpg", "jpeg", "gif", "webp",
-    // Audio
-    "mp3", "wav", "flac",
-    // Video
-    "mp4", "mkv",
-    // Archives
-    "zip", "tar", "gz", "7z",
-    // Binaries
-    "exe", "dll", "so", "dylib", "bin", "dat",
-    // Docs (non-MVP)
+    "png", "jpg", "jpeg", "gif", "webp", // Audio
+    "mp3", "wav", "flac", // Video
+    "mp4", "mkv", // Archives
+    "zip", "tar", "gz", "7z", // Binaries
+    "exe", "dll", "so", "dylib", "bin", "dat", // Docs (non-MVP)
     "pdf",
 ];
 
 /// Secret/sensitive filename patterns (case-insensitive)
-const SECRET_PATTERNS: &[&str] = &[
-    "token",
-    "apikey",
-    "api_key",
-    "secret",
-];
+const SECRET_PATTERNS: &[&str] = &["token", "apikey", "api_key", "secret"];
 
 // ============================================================================
 // Configuration
@@ -101,7 +93,7 @@ impl IndexConfig {
     /// Create MVP default configuration
     pub fn default_mvp() -> Self {
         Self {
-            roots: DEFAULT_ROOTS.iter().map(|s| PathBuf::from(s)).collect(),
+            roots: DEFAULT_ROOTS.iter().map(PathBuf::from).collect(),
             include_extensions: INCLUDE_EXTENSIONS.iter().map(|s| s.to_string()).collect(),
             exclude_dirs: EXCLUDE_DIRS.iter().map(|s| s.to_string()).collect(),
             exclude_extensions: EXCLUDE_EXTENSIONS.iter().map(|s| s.to_string()).collect(),
@@ -195,20 +187,6 @@ pub struct FileWalkResult {
 // Index Directory Helpers
 // ============================================================================
 
-/// Get the semantic search index directory path for a repository
-///
-/// Returns: <repo_root>/.talkos/semantic_index/
-///
-/// Example:
-/// ```ignore
-/// let repo_root = PathBuf::from("/home/user/dev/talkos");
-/// let index_dir = get_index_dir(&repo_root);
-/// // index_dir = /home/user/dev/talkos/.talkos/semantic_index
-/// ```
-pub fn get_index_dir(repo_root: &Path) -> PathBuf {
-    repo_root.join(INDEX_DIR_NAME)
-}
-
 // ============================================================================
 // File Walker
 // ============================================================================
@@ -230,7 +208,7 @@ pub fn walk_index_roots(config: &IndexConfig) -> Result<FileWalkResult, String> 
         let root_path = repo_root_path.join(root);
 
         if !root_path.exists() {
-            eprintln!("[WARN] Root does not exist: {}", root_path.display());
+            log::debug!("no {} here", root_path.display());
             continue;
         }
 
@@ -306,9 +284,7 @@ fn walk_directory(
         .map_err(|e| format!("Failed to read directory entry: {}", e))?;
 
     // Sort entries for deterministic ordering (filesystem order may vary)
-    entries.sort_by(|a, b| {
-        a.file_name().cmp(&b.file_name())
-    });
+    entries.sort_by_key(|a| a.file_name());
 
     for entry in entries {
         let path = entry.path();
@@ -330,8 +306,9 @@ fn walk_directory(
             match should_index_file(&path, config) {
                 Ok(true) => {
                     // Get file metadata
-                    let metadata = fs::metadata(&path)
-                        .map_err(|e| format!("Failed to get metadata for {}: {}", path.display(), e))?;
+                    let metadata = fs::metadata(&path).map_err(|e| {
+                        format!("Failed to get metadata for {}: {}", path.display(), e)
+                    })?;
 
                     // Get file extension and map to SearchSource
                     let extension = path
@@ -353,7 +330,13 @@ fn walk_directory(
                     // Compute repo-relative path (normalized with `/` separators)
                     let path_rel = path
                         .strip_prefix(repo_root)
-                        .map_err(|_| format!("Path {} is not under repo root {}", path.display(), repo_root.display()))?
+                        .map_err(|_| {
+                            format!(
+                                "Path {} is not under repo root {}",
+                                path.display(),
+                                repo_root.display()
+                            )
+                        })?
                         .to_string_lossy()
                         .replace('\\', "/"); // Normalize to forward slashes
 
@@ -398,9 +381,10 @@ fn walk_directory(
 
 /// Check if a directory should be excluded
 fn should_exclude_dir(dir_name: &str, config: &IndexConfig) -> bool {
-    config.exclude_dirs.iter().any(|excluded| {
-        dir_name.eq_ignore_ascii_case(excluded)
-    })
+    config
+        .exclude_dirs
+        .iter()
+        .any(|excluded| dir_name.eq_ignore_ascii_case(excluded))
 }
 
 /// Check if a file should be indexed
@@ -420,7 +404,11 @@ fn should_index_file(path: &Path, config: &IndexConfig) -> Result<bool, SkipReas
         if filename_lower.contains(&pattern.to_lowercase()) {
             // Allow .rs and .md files even if they contain secret words
             // (e.g., token_manager.rs is OK, but something.token is not)
-            if let Some(ext) = path.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()) {
+            if let Some(ext) = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_lowercase())
+            {
                 if config.include_extensions.iter().any(|inc| inc == &ext) {
                     // It's an included extension, allow it
                     continue;
@@ -438,18 +426,25 @@ fn should_index_file(path: &Path, config: &IndexConfig) -> Result<bool, SkipReas
         .ok_or(SkipReason::WrongExtension)?;
 
     // Check if extension is excluded (binary) - also normalize exclude extensions for comparison
-    if config.exclude_extensions.iter().any(|exc| exc.to_lowercase() == extension) {
+    if config
+        .exclude_extensions
+        .iter()
+        .any(|exc| exc.to_lowercase() == extension)
+    {
         return Err(SkipReason::Binary);
     }
 
     // Check if extension is included
-    if !config.include_extensions.iter().any(|inc| inc == &extension) {
+    if !config
+        .include_extensions
+        .iter()
+        .any(|inc| inc == &extension)
+    {
         return Err(SkipReason::WrongExtension);
     }
 
     // Check file size
-    let metadata = fs::metadata(path)
-        .map_err(|_| SkipReason::WrongExtension)?;
+    let metadata = fs::metadata(path).map_err(|_| SkipReason::WrongExtension)?;
 
     if metadata.len() > config.max_file_size_bytes {
         return Err(SkipReason::TooLarge);
@@ -460,8 +455,8 @@ fn should_index_file(path: &Path, config: &IndexConfig) -> Result<bool, SkipReas
 
 /// Find repository root by walking up to find .git directory
 pub fn find_repo_root() -> Result<PathBuf, String> {
-    let current_dir = std::env::current_dir()
-        .map_err(|e| format!("Failed to get current directory: {}", e))?;
+    let current_dir =
+        std::env::current_dir().map_err(|e| format!("Failed to get current directory: {}", e))?;
 
     let mut path = current_dir.as_path();
 
@@ -556,13 +551,14 @@ mod tests {
 
         // Verify "token" pattern doesn't exclude .rs files
         let filename = "token_manager.rs";
-        let has_secret_pattern = config.secret_patterns.iter()
+        let has_secret_pattern = config
+            .secret_patterns
+            .iter()
             .any(|p| filename.to_lowercase().contains(&p.to_lowercase()));
         assert!(has_secret_pattern); // Should match "token" pattern
 
         // But .rs extension should be allowed despite the pattern
-        let is_included_ext = config.include_extensions.iter()
-            .any(|e| e == "rs");
+        let is_included_ext = config.include_extensions.iter().any(|e| e == "rs");
         assert!(is_included_ext); // .rs is in include list, so it's allowed
     }
 
@@ -630,8 +626,16 @@ mod tests {
         );
 
         // Assert same ordered list of path_rel values
-        let paths1: Vec<&str> = result1.files_to_index.iter().map(|f| f.path_rel.as_str()).collect();
-        let paths2: Vec<&str> = result2.files_to_index.iter().map(|f| f.path_rel.as_str()).collect();
+        let paths1: Vec<&str> = result1
+            .files_to_index
+            .iter()
+            .map(|f| f.path_rel.as_str())
+            .collect();
+        let paths2: Vec<&str> = result2
+            .files_to_index
+            .iter()
+            .map(|f| f.path_rel.as_str())
+            .collect();
 
         assert_eq!(
             paths1, paths2,
@@ -717,7 +721,8 @@ mod tests {
             );
 
             // Verify source mapping
-            let ext = file.abs_path
+            let ext = file
+                .abs_path
                 .extension()
                 .and_then(|e| e.to_str())
                 .unwrap_or("");

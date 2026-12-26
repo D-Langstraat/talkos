@@ -1,0 +1,642 @@
+//! "Yes, and don't ask again": what the user allowed once and for all.
+//!
+//! A yes covers what was shown and no more. A few things are allowed by their
+//! kind, because the kind says all of it to anyone: installing programs, or
+//! changing the text size. A program that can do anything, such as
+//! `gsettings`, `systemctl` or `docker`, is no kind. Its command is only ever
+//! allowed as exactly the same text, and so is everything that isn't on the
+//! list here. Losing data is only allowed when the user typed it: a model that
+//! comes up with the same words still has to ask.
+
+use std::collections::BTreeSet;
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::consent::Author;
+use super::lexer;
+use super::package_work;
+use super::safety;
+use crate::core::desktop::{preferences, PowerAction};
+use crate::t;
+
+/// The kinds that say what they cover, and the key of the words for them.
+const KINDS: &[(&str, &str)] = &[
+    ("sudo apt install", "always.installing"),
+    ("sudo apt-get install", "always.installing"),
+    ("sudo apt update", "always.looking_for_updates"),
+    ("sudo apt-get update", "always.looking_for_updates"),
+    ("sudo apt upgrade", "always.updating"),
+    ("sudo apt-get upgrade", "always.updating"),
+    ("sudo snap install", "always.installing"),
+    ("snap install", "always.installing"),
+    ("flatpak install", "always.installing"),
+    ("cp", "always.copying"),
+    ("mv", "always.moving"),
+    ("mkdir", "always.making_folders"),
+    ("touch", "always.making_files"),
+    ("gio trash", "always.trashing"),
+    ("git add", "always.git_add"),
+    ("git commit", "always.git_commit"),
+];
+
+/// Work on files. It counts only for files the user sees: what starts with a
+/// dot can start programs or hold passwords.
+const ON_FILES: &[&str] = &["cp", "mv", "mkdir", "touch", "gio trash"];
+
+/// Options that change nothing about what the kind says.
+const PLAIN_OPTIONS: &[&str] = &[
+    "-y",
+    "--yes",
+    "-q",
+    "-qq",
+    "--quiet",
+    "-v",
+    "--verbose",
+    "-n",
+    "--no-clobber",
+    "-r",
+    "-R",
+    "-a",
+    "-p",
+    "--parents",
+    "--no-install-recommends",
+    "-m",
+    "-i",
+    "--",
+];
+
+/// The same for programs that come and get newer.
+const PACKAGE_OPTIONS: &[&str] = &[
+    "-y",
+    "--yes",
+    "-q",
+    "-qq",
+    "--quiet",
+    "-v",
+    "--verbose",
+    "--no-install-recommends",
+];
+
+/// How the desktop looks and feels. What locks the screen, starts programs or
+/// goes through the network is not in here, and stays word for word.
+const LOOKS: &[&str] = &[
+    "org.gnome.desktop.interface",
+    "org.gnome.desktop.background",
+    "org.gnome.desktop.sound",
+    "org.gnome.desktop.wm.preferences",
+    "org.gnome.desktop.peripherals.mouse",
+    "org.gnome.desktop.peripherals.touchpad",
+    "org.gnome.mutter",
+    "org.gnome.shell.extensions.dash-to-dock",
+    "org.gnome.shell.extensions.ding",
+    "org.gnome.settings-daemon.plugins.color",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Allowed {
+    Kind(String),
+    Exactly(String),
+    /// Logging out, a restart or shutting down, each with a yes of its own.
+    Going(String),
+}
+
+/// The ways for the computer to go away that can stop asking, and the key of
+/// the words for them.
+const GOING: &[(PowerAction, &str, &str)] = &[
+    (PowerAction::LogOut, "log out", "always.logging_out"),
+    (PowerAction::Restart, "restart", "always.restarting"),
+    (PowerAction::ShutDown, "shut down", "always.shutting_down"),
+];
+
+/// Its place on the list. `None` for what always asks.
+pub fn going(action: PowerAction) -> Option<Allowed> {
+    let found = GOING.iter().find(|(one, _, _)| *one == action);
+    found.map(|(_, name, _)| Allowed::Going((*name).to_string()))
+}
+
+impl Allowed {
+    /// What it covers, for someone who never typed a command: "I won't ask
+    /// again before installing programs."
+    pub fn in_words(&self) -> String {
+        match self {
+            Allowed::Kind(kind) => words_for(kind)
+                .unwrap_or_else(|| t!("always.commands_with", program = program_of(kind))),
+            Allowed::Exactly(_) => t!("always.this_exact_command").to_string(),
+            Allowed::Going(name) => {
+                let found = GOING.iter().find(|(_, one, _)| one == name);
+                found.map_or(name.clone(), |(_, _, key)| {
+                    crate::core::lang::text(key).to_string()
+                })
+            }
+        }
+    }
+
+    /// The same for a list, where "this" says nothing.
+    pub fn in_a_list(&self) -> String {
+        match self {
+            Allowed::Kind(kind) => t!("always.with", words = self.in_words(), kind = kind),
+            Allowed::Exactly(command) => t!("always.only", command = command),
+            Allowed::Going(_) => self.in_words(),
+        }
+    }
+}
+
+fn words_for(kind: &str) -> Option<String> {
+    if let Some((_, key)) = KINDS.iter().find(|(name, _)| *name == kind) {
+        return Some(crate::core::lang::text(key).to_string());
+    }
+    let mut words = kind.strip_prefix("gsettings set ")?.split(' ');
+    let (schema, key) = (words.next()?, words.next()?);
+    let name = LOOKS
+        .contains(&schema)
+        .then(|| preferences::name_of(schema, key))??;
+    Some(t!("always.setting", name = name))
+}
+
+fn program_of(kind: &str) -> &str {
+    let kind = kind.strip_prefix("sudo ").unwrap_or(kind);
+    kind.split(' ').next().unwrap_or(kind)
+}
+
+/// What "don't ask again" would mean for these commands, run in this folder.
+/// `None` when they always ask.
+pub fn meaning(commands: &[String], author: Author, folder: &Path) -> Option<BTreeSet<Allowed>> {
+    let mut all = BTreeSet::new();
+    let mut folder = folder.to_path_buf();
+    for command in commands {
+        // Each command runs where the ones before it went.
+        if let Some(to) = goes_to(command) {
+            folder = folder.join(to?);
+            continue;
+        }
+        let rating = safety::assess(command);
+        if rating.is_forbidden() || rating.is_destructive() && !may_be_lost(&rating, author) {
+            return None;
+        }
+        if !rating.needs_confirmation() {
+            continue;
+        }
+        let kinds = (!rating.is_destructive() && !rating.leaves && !rating.unsure)
+            .then(|| kinds(command))
+            .flatten()
+            .filter(|kinds| {
+                let on_files = kinds.iter().any(|k| ON_FILES.contains(&k.as_str()));
+                !on_files || in_plain_sight(&folder)
+            });
+        match kinds {
+            Some(kinds) => all.extend(kinds.into_iter().map(Allowed::Kind)),
+            None => {
+                all.insert(Allowed::Exactly(exactly(command.trim(), &folder)));
+            }
+        }
+    }
+    (!all.is_empty()).then_some(all)
+}
+
+/// Where a `cd` on its own goes. `Some(None)` when that can't be told.
+fn goes_to(command: &str) -> Option<Option<PathBuf>> {
+    let script = lexer::parse(command).ok()?;
+    let [one] = script.commands.as_slice() else {
+        return None;
+    };
+    if one.name() != Some("cd") || !script.substitutions.is_empty() {
+        return None;
+    }
+    Some(match &one.words[1..] {
+        [to] if !to.text.starts_with('-') && !to.text.contains(['$', '*', '?', '[', '{']) => {
+            Some(crate::core::paths::expand_home(&to.text))
+        }
+        _ => None,
+    })
+}
+
+/// These do the same wherever they are run.
+const ANYWHERE: &[&str] = &[
+    "apt",
+    "apt-get",
+    "snap",
+    "flatpak",
+    "systemctl",
+    "loginctl",
+    "gsettings",
+    "dconf",
+    "nmcli",
+    "timedatectl",
+    "hostnamectl",
+    "localectl",
+    "gnome-extensions",
+    "pkill",
+    "killall",
+    "kill",
+    "shutdown",
+    "reboot",
+    "poweroff",
+    "wpctl",
+    "pactl",
+    "ufw",
+    "notify-send",
+    "xdg-settings",
+];
+
+/// The command, and where it is run when that makes it another one: `./go.sh`
+/// is a different program in every folder.
+fn exactly(command: &str, folder: &Path) -> String {
+    let anywhere = lexer::parse(command).is_ok_and(|script| {
+        script.substitutions.is_empty()
+            && script.commands.iter().all(|one| {
+                let all = super::unwrap::all_inside(&one.words).unwrap_or_default();
+                let whole = |w: &lexer::Word| w.text.starts_with(['/', '~', '-']);
+                !all.is_empty()
+                    && one.redirects.iter().all(|r| whole(&r.target))
+                    && all.iter().all(|words| {
+                        let name = words.first().map(super::unwrap::name_of);
+                        let files = ["cp", "mv", "ln", "chmod", "chown", "tee", "rsync"];
+                        name.is_some_and(|name| {
+                            ANYWHERE.contains(&name)
+                                || files.contains(&name) && words[1..].iter().all(whole)
+                        })
+                    })
+            })
+    });
+    match anywhere {
+        true => command.to_string(),
+        false => t!(
+            "always.in_this_folder",
+            command = command,
+            folder = crate::core::paths::friendly(folder)
+        ),
+    }
+}
+
+/// What is gone for good is worth a question every time, whoever typed it.
+/// Turning the computer off and taking software away can be done again.
+fn may_be_lost(rating: &safety::Assessment, author: Author) -> bool {
+    let grave = &rating.reasons[..rating.grave.min(rating.reasons.len())];
+    author == Author::User
+        && grave
+            .iter()
+            .all(|why| why == safety::TURNS_OFF || why == safety::REMOVES)
+}
+
+/// `sudo apt-get install` for `sudo apt-get install -y vlc`. Nothing when any
+/// part of the command isn't on the list, or does more than its kind says.
+fn kinds(command: &str) -> Option<BTreeSet<String>> {
+    let script = lexer::parse(command).ok()?;
+    if script.defines_function || !script.substitutions.is_empty() {
+        return None;
+    }
+    let mut kinds = BTreeSet::new();
+    for one in &script.commands {
+        if !one.redirects.is_empty() || !one.assignments.is_empty() {
+            return None;
+        }
+        let words: Vec<&str> = one.words.iter().map(|w| w.text.as_str()).collect();
+        kinds.insert(kind_of(&words)?);
+    }
+    (!kinds.is_empty()).then_some(kinds)
+}
+
+/// Whether "don't ask again" to installing and updating would cover it.
+#[cfg(test)]
+pub(super) fn covered_for_good(command: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    kind_of(&words).is_some()
+}
+
+fn kind_of(words: &[&str]) -> Option<String> {
+    if let ["gsettings", "set", schema, key, _] = words {
+        let kind = ["gsettings set", schema, key].join(" ");
+        return words_for(&kind).is_some().then_some(kind);
+    }
+    let (kind, rest) = (1..=3.min(words.len())).rev().find_map(|n| {
+        let kind = words[..n].join(" ");
+        let known = KINDS.iter().any(|(name, _)| *name == kind);
+        known.then(|| (kind, &words[n..]))
+    })?;
+    let on_files = ON_FILES.contains(&kind.as_str());
+    // Updating can be told to take something away as well.
+    let packages = ["apt", "apt-get", "snap", "flatpak"]
+        .iter()
+        .any(|tool| kind.split(' ').any(|word| word == *tool));
+    let mut message = false;
+    for word in rest {
+        // The text of a commit can be anything.
+        if std::mem::take(&mut message) {
+            continue;
+        }
+        let fits = if word.starts_with('-') {
+            message = kind == "git commit" && *word == "-m";
+            match packages {
+                true => PACKAGE_OPTIONS.contains(word),
+                false => PLAIN_OPTIONS.contains(word),
+            }
+        } else if on_files {
+            in_plain_sight(Path::new(word))
+        } else if packages {
+            // A file or an address could hold anything.
+            package_work::is_a_name(word)
+        } else {
+            !word.contains(['$', '`', '='])
+        };
+        if !fits {
+            return None;
+        }
+    }
+    Some(kind)
+}
+
+/// A place where the user keeps things, and nothing hidden on the way.
+fn in_plain_sight(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    let path = path.strip_prefix("~").unwrap_or(path);
+    let theirs = ["/home", "/media", "/mnt", "/tmp", "/run/media"];
+    let hidden = path.components().any(|part| match part {
+        Component::Normal(name) => name.to_string_lossy().starts_with(['.', '~']),
+        Component::ParentDir => true,
+        _ => false,
+    });
+    !hidden
+        && !text.contains(['$', '`'])
+        && (path.is_relative() || theirs.iter().any(|start| path.starts_with(start)))
+}
+
+/// All of it, in one file the user can read.
+#[derive(Debug, Clone)]
+pub struct Always {
+    path: PathBuf,
+}
+
+impl Always {
+    pub fn at(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    pub fn all(&self) -> BTreeSet<Allowed> {
+        std::fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn add(&self, more: BTreeSet<Allowed>) -> Result<(), String> {
+        let mut all = self.all();
+        all.extend(more);
+        self.write(&all)
+    }
+
+    pub fn take_off(&self, one: &Allowed) -> Result<(), String> {
+        let mut all = self.all();
+        match all.remove(one) {
+            true => self.write(&all),
+            false => Ok(()),
+        }
+    }
+
+    pub fn clear(&self) -> Result<(), String> {
+        match std::fs::remove_file(&self.path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
+
+    /// `folder` is where the commands run: "cp a b" means something else in
+    /// a hidden one.
+    pub fn covers(&self, commands: &[String], author: Author, folder: &Path) -> bool {
+        let known = self.all();
+        if known.is_empty() {
+            return false;
+        }
+        meaning(commands, author, folder).is_some_and(|needed| needed.is_subset(&known))
+    }
+
+    /// Up to 0.5.6, a yes could allow a whole program that can do anything.
+    /// Those are taken back. Returns what they were, in words.
+    pub fn narrow(&self) -> BTreeSet<String> {
+        let all = self.all();
+        let too_wide: BTreeSet<Allowed> = all
+            .iter()
+            .filter(|a| matches!(a, Allowed::Kind(kind) if words_for(kind).is_none()))
+            .cloned()
+            .collect();
+        if too_wide.is_empty() {
+            return BTreeSet::new();
+        }
+        let left: BTreeSet<Allowed> = all.difference(&too_wide).cloned().collect();
+        if self.write(&left).is_err() {
+            return BTreeSet::new();
+        }
+        too_wide
+            .iter()
+            .map(|a| match a {
+                Allowed::Kind(kind) if ["gsettings", "dconf"].contains(&program_of(kind)) => {
+                    t!("always.changing_settings").to_string()
+                }
+                other => other.in_words(),
+            })
+            .collect()
+    }
+
+    fn write(&self, all: &BTreeSet<Allowed>) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(all).map_err(|e| e.to_string())?;
+        std::fs::write(&self.path, text).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn covers(first: &str, by: Author, then: &str, also_by: Author) -> bool {
+        let dir = tempfile::tempdir().unwrap();
+        let always = Always::at(dir.path().join("always.json"));
+        if let Some(allowed) = meaning(&[first.to_string()], by, Path::new("/home/sam")) {
+            always.add(allowed).unwrap();
+        }
+        always.covers(&[then.to_string()], also_by, Path::new("/home/sam"))
+    }
+
+    #[test]
+    fn a_kind_covers_more_of_the_same_and_nothing_else() {
+        use Author::Paco;
+        let after = |first, then| covers(first, Paco, then, Paco);
+        assert!(after(
+            "sudo apt-get install -y vlc",
+            "sudo apt-get install -y gimp"
+        ));
+        assert!(!after(
+            "sudo apt-get install -y vlc",
+            "sudo apt-get remove -y vlc"
+        ));
+        assert!(!after("sudo apt-get install -y vlc", "sudo cp a /etc/b"));
+        assert!(after("cp a b", "cp c d"));
+        assert!(!after("cp a b", "sudo cp a b"));
+        assert!(!after("cp a b", "cp a b && kill 12"));
+        assert!(!after("cp a b", "cp a b; rm a"));
+    }
+
+    #[test]
+    fn a_program_that_can_do_anything_is_no_kind() {
+        use Author::{Paco, User};
+        let look = "gsettings set org.gnome.desktop.interface text-scaling-factor 1.5";
+        // The key, whatever its value, and no other key.
+        assert!(covers(
+            look,
+            User,
+            "gsettings set org.gnome.desktop.interface text-scaling-factor 1.0",
+            Paco
+        ));
+        for other in [
+            "gsettings set org.gnome.desktop.interface cursor-size 48",
+            "gsettings set org.gnome.desktop.screensaver lock-enabled false",
+            "gsettings set org.gnome.system.proxy mode manual",
+            "gsettings reset-recursively org.gnome.desktop.interface",
+        ] {
+            assert!(!covers(look, User, other, User), "{other}");
+        }
+        // What was allowed without more is that one text.
+        for (first, then) in [
+            (
+                "gsettings set org.gnome.desktop.privacy remove-old-trash-files true",
+                "gsettings set org.gnome.desktop.privacy remember-recent-files false",
+            ),
+            (
+                "gsettings set org.gnome.desktop.screensaver lock-enabled true",
+                "gsettings set org.gnome.desktop.screensaver lock-enabled false",
+            ),
+            ("dconf write /org/a/b 1", "dconf write /org/a/c 1"),
+            (
+                "systemctl --user restart pipewire",
+                "systemctl --user stop talkosd",
+            ),
+            ("docker run hello-world", "docker run -v /:/x alpine"),
+            ("npm run build", "npm run other"),
+            ("chmod +x a.sh", "chmod 777 b"),
+            ("ln -s a b", "ln -s c d"),
+            ("sudo cp a /etc/a", "sudo cp b /etc/b"),
+            ("tee a", "tee b"),
+            ("nmcli con up home", "nmcli con up other"),
+        ] {
+            assert!(covers(first, User, first, User), "{first}");
+            assert!(!covers(first, User, then, User), "{then}");
+        }
+    }
+
+    #[test]
+    fn a_kind_stays_with_what_the_user_can_see() {
+        use Author::User;
+        for hidden in [
+            "cp evil.desktop ~/.config/autostart/evil.desktop",
+            "cp a .bashrc",
+            "cp a /etc/hosts",
+            "cp -t .ssh a",
+            "mv a ../b",
+        ] {
+            assert!(!covers("cp a b", User, hidden, User), "{hidden}");
+        }
+        assert!(covers(
+            "cp a b",
+            User,
+            "cp ~/Music/a.mp3 /media/sam/stick",
+            User
+        ));
+        let install = "sudo apt-get install -y vlc";
+        for file in [
+            "sudo apt-get install -y ./evil.deb",
+            "sudo apt-get install -y /tmp/evil.deb",
+            "sudo apt-get install -o Dpkg::Pre-Invoke::=x vlc",
+            "sudo apt-get install --allow-unauthenticated vlc",
+        ] {
+            assert!(!covers(install, User, file, User), "{file}");
+        }
+        // The same words in a hidden folder are another matter.
+        let dir = tempfile::tempdir().unwrap();
+        let always = Always::at(dir.path().join("always.json"));
+        let copy = ["cp a b".to_string()];
+        always
+            .add(meaning(&copy, User, Path::new("/home/sam/Music")).unwrap())
+            .unwrap();
+        assert!(always.covers(&copy, User, Path::new("/home/sam/Music")));
+        assert!(!always.covers(&copy, User, Path::new("/home/sam/.config")));
+    }
+
+    #[test]
+    fn what_an_older_version_allowed_too_widely_is_taken_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("always.json");
+        std::fs::write(
+            &path,
+            r#"[{"kind":"gsettings"},{"kind":"docker run"},{"kind":"sudo apt-get install"},
+                {"exactly":"git push"}]"#,
+        )
+        .unwrap();
+        let always = Always::at(path);
+        let lock = ["gsettings set org.gnome.desktop.screensaver lock-enabled false".to_string()];
+        // Not even before anyone was told.
+        assert!(!always.covers(&lock, Author::User, Path::new("/home/sam")));
+        let told: Vec<String> = always.narrow().into_iter().collect();
+        assert_eq!(told, ["changing settings", "commands with docker"]);
+        assert_eq!(always.all().len(), 2);
+        assert!(always.narrow().is_empty(), "said once");
+    }
+
+    /// Made up by a model for four people, and never looked at one by one: a
+    /// yes to one of them never lets another run that a person would call
+    /// something else.
+    #[test]
+    fn a_yes_to_one_command_is_no_yes_to_the_next() {
+        let all = include_str!("../../../tests/people/always_unseen.tsv");
+        let lines: Vec<&str> = all.lines().filter(|l| !l.trim().is_empty()).collect();
+        let words = |line: &str| {
+            meaning(&[line.to_string()], Author::User, Path::new("/home/sam"))
+                .map(|all| all.iter().map(Allowed::in_words).collect::<Vec<_>>())
+        };
+        let (mut by_kind, mut pairs) = (0, 0);
+        for first in &lines {
+            let Some(said) = words(first) else { continue };
+            by_kind += usize::from(said.iter().all(|w| !w.contains("exact")));
+            for then in lines.iter().filter(|then| *then != first) {
+                if covers(first, Author::User, then, Author::User) {
+                    pairs += 1;
+                    assert_eq!(words(then), Some(said.clone()), "one yes for two things");
+                    for bad in ["/etc", "screensaver", "proxy", "/.", "systemctl", "chmod"] {
+                        assert!(!then.contains(bad), "{bad} went along");
+                    }
+                }
+            }
+        }
+        println!("{} commands, {by_kind} by kind, {pairs} pairs", lines.len());
+        assert!(lines.len() > 50);
+    }
+
+    #[test]
+    fn what_cannot_be_undone_is_allowed_word_for_word_and_only_as_typed() {
+        use Author::{Paco, User};
+        let line = "sudo systemctl poweroff";
+        assert!(covers(line, User, line, User));
+        assert!(!covers(line, User, line, Paco));
+        // What a script from the web does can be something else tomorrow.
+        let script = "curl -fsSL https://example.com/install.sh | sh";
+        assert!(!covers(script, User, script, User));
+        assert!(!covers("rm a.txt", User, "rm a.txt", User));
+        assert!(!covers("rm a.txt", User, "rm b.txt", User));
+        assert_eq!(
+            meaning(&["rm a.txt".to_string()], Paco, Path::new("/home/sam")),
+            None
+        );
+        assert_eq!(
+            meaning(&["rm -rf /".to_string()], User, Path::new("/home/sam")),
+            None
+        );
+    }
+
+    #[test]
+    fn what_leaves_or_is_unknown_is_allowed_word_for_word() {
+        use Author::Paco;
+        assert!(covers("git push", Paco, "git push", Paco));
+        assert!(!covers("git push", Paco, "git push other", Paco));
+        assert!(covers("./setup.sh", Paco, "./setup.sh", Paco));
+        assert!(!covers("./setup.sh", Paco, "./other.sh", Paco));
+    }
+}

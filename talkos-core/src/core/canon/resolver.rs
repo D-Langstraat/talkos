@@ -25,8 +25,10 @@
 //   - Debuggable (clear resolution path)
 // ============================================================================
 
-use super::os_canon::OsCanon;
 use super::character_canon::CharacterCanon;
+use super::live::fill_in;
+use super::os_canon::OsCanon;
+use crate::core::settings::Settings;
 
 // ----------------------------------------------------------------------------
 // CanonResolver
@@ -72,6 +74,7 @@ impl CanonResolver {
 
         // Layer 1: OS Canon (highest priority)
         if let Some(answer) = self.os_canon.resolve(question) {
+            let answer = fill_in(&answer, &Settings::load().unwrap_or_default());
             return Some((answer, CanonSource::OsCanon));
         }
 
@@ -88,14 +91,10 @@ impl CanonResolver {
     ///
     /// This method is kept for backwards compatibility but resolve_with_source
     /// should be preferred for new code.
-    pub fn resolve(
-        &self,
-        question: &str,
-        character_canon: &CharacterCanon,
-    ) -> Option<String> {
+    pub fn resolve(&self, question: &str, character_canon: &CharacterCanon) -> Option<String> {
         // Layer 1: OS Canon (highest priority)
         if let Some(answer) = self.os_canon.resolve(question) {
-            return Some(answer);
+            return Some(fill_in(&answer, &Settings::load().unwrap_or_default()));
         }
 
         // Layer 2: Character Canon
@@ -107,14 +106,88 @@ impl CanonResolver {
         None
     }
 
+    /// The facts of both canons that a question seems to be about, the closest
+    /// first. For questions that match none of them exactly.
+    ///
+    /// A word that few facts use says more than one that many share. The
+    /// system canon comes before the character's when they fit equally well.
+    pub fn related<'a>(
+        &'a self,
+        words: &[&str],
+        character_canon: &'a CharacterCanon,
+    ) -> Vec<Related<'a>> {
+        let system = self
+            .os_canon
+            .entries()
+            .map(|(question, answer, others, how)| {
+                let said = how.map_or("", |how| how.words.as_str());
+                (question, answer, others, said, how.is_some(), true)
+            });
+        let character = character_canon
+            .entries()
+            .map(|(question, answer, others)| (question, answer, others, "", false, false));
+        let mut found: Vec<(Vec<bool>, usize, Related)> = system
+            .chain(character)
+            .map(|(question, answer, others, said, how, system)| {
+                let has: Vec<bool> = words
+                    .iter()
+                    .map(|word| {
+                        std::iter::once(question)
+                            .chain(others.iter().copied())
+                            .chain(std::iter::once(said))
+                            .flat_map(str::split_whitespace)
+                            .any(|known| same_word(known, word))
+                    })
+                    .collect();
+                let fact = Related {
+                    question,
+                    answer,
+                    how,
+                    system,
+                    score: 0.0,
+                    covers: has.iter().filter(|h| **h).count(),
+                };
+                // Its own question says more about it than words that go along.
+                let asked = words
+                    .iter()
+                    .filter(|word| question.split_whitespace().any(|own| same_word(own, word)))
+                    .count();
+                (has, asked, fact)
+            })
+            .collect();
+        let shared: Vec<usize> = (0..words.len())
+            .map(|i| found.iter().filter(|(has, _, _)| has[i]).count())
+            .collect();
+        let all = found.len() as f32;
+        for (has, asked, fact) in &mut found {
+            let words: f32 = has
+                .iter()
+                .zip(&shared)
+                .filter(|(has, _)| **has)
+                .map(|(_, shared)| (all / *shared as f32).ln())
+                .sum();
+            fact.score = words + *asked as f32 * 0.5;
+        }
+        let mut found: Vec<Related> = found
+            .into_iter()
+            .map(|(_, _, fact)| fact)
+            .filter(|fact| fact.covers > 0)
+            .collect();
+        // The question itself last, because a map has no order of its own.
+        found.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then(b.how.cmp(&a.how))
+                .then(b.system.cmp(&a.system))
+                .then(a.question.cmp(b.question))
+        });
+        found
+    }
+
     /// Check if a question has any canonical answer
     ///
     /// This is useful for diagnostics and testing.
-    pub fn has_canon_answer(
-        &self,
-        question: &str,
-        character_canon: &CharacterCanon,
-    ) -> bool {
+    pub fn has_canon_answer(&self, question: &str, character_canon: &CharacterCanon) -> bool {
         self.os_canon.contains(question) || character_canon.contains(question)
     }
 
@@ -144,6 +217,29 @@ impl CanonResolver {
     }
 }
 
+/// A fact that a question seems to be about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Related<'a> {
+    pub question: &'a str,
+    pub answer: &'a str,
+    /// It says how TalkOS works, and follows the code.
+    pub how: bool,
+    /// From the system canon, which wins over the character's.
+    pub system: bool,
+    pub score: f32,
+    /// How many words of the question it has.
+    pub covers: usize,
+}
+
+/// The same word, also with another ending: "remembers", "stored".
+fn same_word(known: &str, word: &str) -> bool {
+    known == word
+        || (known.len() > 3
+            && word
+                .strip_prefix(known)
+                .is_some_and(|end| ["s", "d", "ed", "es", "ing", "red"].contains(&end)))
+}
+
 impl Default for CanonResolver {
     fn default() -> Self {
         Self::new()
@@ -167,11 +263,13 @@ mod tests {
         // Character tries to override OS canon (should fail)
         char_canon.add_fact(
             "who invented talkos",
-            "I invented it!" // Wrong!
+            "I invented it!", // Wrong!
         );
 
         // OS canon should win
-        let answer = resolver.resolve("who invented talkos", &char_canon).unwrap();
+        let answer = resolver
+            .resolve("who invented talkos", &char_canon)
+            .unwrap();
         assert!(answer.contains("Doug Langstraat"));
         assert!(!answer.contains("I invented it"));
     }
@@ -181,10 +279,7 @@ mod tests {
         let resolver = CanonResolver::new();
         let mut char_canon = CharacterCanon::new();
 
-        char_canon.add_fact(
-            "how much do you like tacos",
-            "I love tacos!"
-        );
+        char_canon.add_fact("how much do you like tacos", "I love tacos!");
 
         // Should resolve from character canon
         let answer = resolver.resolve("how much do you like tacos", &char_canon);
@@ -258,14 +353,22 @@ mod tests {
         maria_canon.add_fact("how much do you like tacos", "Not my favorite.");
 
         // Same question, different character = different answer
-        let paco_answer = resolver.resolve("how much do you like tacos", &paco_canon).unwrap();
-        let maria_answer = resolver.resolve("how much do you like tacos", &maria_canon).unwrap();
+        let paco_answer = resolver
+            .resolve("how much do you like tacos", &paco_canon)
+            .unwrap();
+        let maria_answer = resolver
+            .resolve("how much do you like tacos", &maria_canon)
+            .unwrap();
 
         assert_ne!(paco_answer, maria_answer);
 
         // But OS canon is always the same
-        let paco_os = resolver.resolve("who invented talkos", &paco_canon).unwrap();
-        let maria_os = resolver.resolve("who invented talkos", &maria_canon).unwrap();
+        let paco_os = resolver
+            .resolve("who invented talkos", &paco_canon)
+            .unwrap();
+        let maria_os = resolver
+            .resolve("who invented talkos", &maria_canon)
+            .unwrap();
 
         assert_eq!(paco_os, maria_os);
     }
@@ -280,25 +383,49 @@ mod tests {
 
         // Test the new "what is your name" question
         let answer = resolver.resolve("what is your name", paco_canon);
-        assert!(answer.is_some(), "Paco should have a canon answer for 'what is your name'");
+        assert!(
+            answer.is_some(),
+            "Paco should have a canon answer for 'what is your name'"
+        );
         let answer_text = answer.unwrap();
         assert!(answer_text.contains("Paco"), "Answer should mention Paco");
         // Answer is "My name is Paco." - first person using "My"
-        assert!(answer_text.contains("My") || answer_text.contains("I'm"), "Answer should be in first person");
+        assert!(
+            answer_text.contains("My") || answer_text.contains("I'm"),
+            "Answer should be in first person"
+        );
 
         // Test aliases
         // Note: "introduce yourself" maps to "who is paco" which has a different answer
         let alias_answer1 = resolver.resolve("introduce yourself", paco_canon);
-        assert!(alias_answer1.is_some(), "Alias 'introduce yourself' should work");
-        assert!(alias_answer1.unwrap().contains("Paco"), "Alias answer should mention Paco");
+        assert!(
+            alias_answer1.is_some(),
+            "Alias 'introduce yourself' should work"
+        );
+        assert!(
+            alias_answer1.unwrap().contains("Paco"),
+            "Alias answer should mention Paco"
+        );
 
         let alias_answer2 = resolver.resolve("whats your name", paco_canon);
-        assert!(alias_answer2.is_some(), "Alias 'whats your name' should work");
-        assert_eq!(alias_answer2.unwrap(), answer_text, "Alias 'whats your name' should return same answer as 'what is your name'");
+        assert!(
+            alias_answer2.is_some(),
+            "Alias 'whats your name' should work"
+        );
+        assert_eq!(
+            alias_answer2.unwrap(),
+            answer_text,
+            "Alias 'whats your name' should return same answer as 'what is your name'"
+        );
 
         // Verify it's character canon, not OS canon
-        let (_, source) = resolver.resolve_with_source("what is your name", paco_canon).unwrap();
-        assert_eq!(source, crate::core::inference_router::CanonSource::CharacterCanon);
+        let (_, source) = resolver
+            .resolve_with_source("what is your name", paco_canon)
+            .unwrap();
+        assert_eq!(
+            source,
+            crate::core::inference_router::CanonSource::CharacterCanon
+        );
     }
 }
 

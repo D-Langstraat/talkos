@@ -27,7 +27,7 @@ use std::sync::{
 
 use std::time::SystemTime;
 
-use super::stt::{SpeechToTextBackend, STTError, STTResult};
+use super::stt::{STTError, STTResult, SpeechToTextBackend};
 use super::voice_input::{AudioFrame, VoiceInputBackend, VoiceInputError};
 
 // ----------------------------------------------------------------------------
@@ -119,10 +119,7 @@ where
         F: Fn(String) -> bool + Send + Sync + 'static,
     {
         // Ensure we only start once.
-        if self
-            .is_running
-            .swap(true, Ordering::SeqCst)
-        {
+        if self.is_running.swap(true, Ordering::SeqCst) {
             return Err(SpeechPipelineError::AlreadyRunning);
         }
 
@@ -133,7 +130,7 @@ where
 
         let stt_backend = Arc::clone(&self.stt_backend);
         let on_text_arc: Arc<dyn Fn(String) -> bool + Send + Sync> = Arc::new(on_text);
-        
+
         // Create a flag that the callback can set to request stopping
         let should_continue = Arc::new(AtomicBool::new(true));
         let should_continue_clone = Arc::clone(&should_continue);
@@ -150,7 +147,7 @@ where
                 if !should_continue_clone.load(Ordering::SeqCst) {
                     return; // Stop processing new frames
                 }
-                
+
                 let stt_backend = Arc::clone(&stt_backend);
                 let on_text_cb = Arc::clone(&on_text_arc);
                 let should_continue_inner = Arc::clone(&should_continue_clone);
@@ -185,10 +182,7 @@ where
     ///   - Shut down the STT backend.
     #[allow(dead_code)]
     pub fn stop(&self) -> Result<(), SpeechPipelineError> {
-        if !self
-            .is_running
-            .swap(false, Ordering::SeqCst)
-        {
+        if !self.is_running.swap(false, Ordering::SeqCst) {
             return Err(SpeechPipelineError::NotRunning);
         }
 

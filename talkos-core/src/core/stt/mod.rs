@@ -45,16 +45,10 @@ use super::voice_input::AudioFrame;
 #[derive(Debug, Clone)]
 pub enum STTResult {
     /// Real-time partial transcript (non-final)
-    Partial {
-        text: String,
-        timestamp: SystemTime,
-    },
+    Partial { text: String, timestamp: SystemTime },
 
     /// Fully committed text (used by the inference router)
-    Final {
-        text: String,
-        timestamp: SystemTime,
-    },
+    Final { text: String, timestamp: SystemTime },
 }
 
 // ----------------------------------------------------------------------------
@@ -124,6 +118,12 @@ pub struct StubSTTBackend {
     active: std::sync::atomic::AtomicBool,
 }
 
+impl Default for StubSTTBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl StubSTTBackend {
     pub fn new() -> Self {
         Self {
@@ -147,20 +147,22 @@ impl SpeechToTextBackend for StubSTTBackend {
     }
 
     fn shutdown(&self) -> Result<(), STTError> {
-        self.active.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.active
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 
     fn is_active(&self) -> bool {
         self.active.load(std::sync::atomic::Ordering::SeqCst)
     }
-    
 }
 // Backend implementations
+#[cfg(feature = "voice")]
 pub mod whisper_backend;
 
 // Re-export for convenience (used by talkos-shell)
 #[allow(unused_imports)]
+#[cfg(feature = "voice")]
 pub use whisper_backend::WhisperSTTBackend;
 
 // ============================================================================

@@ -1,0 +1,24 @@
+pause the music	unpause it	playerctl play
+pause the song	ok continue	playerctl play
+stop the music	never mind	playerctl play
+resume the music	stop that	playerctl pause
+turn off wifi	back on please	wifi on
+turn the wifi off	wifi back on	wifi on
+disable bluetooth	re-enable bluetooth	power on
+switch bluetooth on	never mind, off again	power off
+mute the sound	unmute	SINK@ 0
+mute	sound back on	SINK@ 0
+unmute the sound	nah mute it again	SINK@ 1
+turn the volume up	a bit less again	10%-
+turn on dark mode	undark it	color-scheme default
+turn on dark mode	never mind	color-scheme default
+make firefox full screen	un-maximize it	back
+maximize spotify	unmaximize	back
+minimize spotify	unminimize it	show
+put spotify on the left	put it how it was	back
+next song	go back one	playerctl previous
+hide the clock	unhide the clock	move-clock false
+night light on	turn that back off	night-light-enabled false
+do not disturb on	undo not disturb	show-banners true
+skip this song	oops, the one before	playerctl previous
+unpause the music	pause it	playerctl pause

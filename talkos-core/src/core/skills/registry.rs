@@ -26,8 +26,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use serde_json::Value;
 use super::skill::{SkillBackend, SkillResult};
+use serde_json::Value;
 
 // ----------------------------------------------------------------------------
 // SkillRegistry
@@ -40,6 +40,12 @@ use super::skill::{SkillBackend, SkillResult};
 
 pub struct SkillRegistry {
     skills: HashMap<String, Arc<dyn SkillBackend>>,
+}
+
+impl Default for SkillRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SkillRegistry {
@@ -96,7 +102,7 @@ impl SkillRegistry {
     //
     // This function does not attempt to catch panics; skills are expected
     // to behave safely and return SkillResult::error on failure.
-// ------------------------------------------------------------------------
+    // ------------------------------------------------------------------------
     pub fn execute(&self, id: &str, args: Value) -> SkillResult {
         match self.skills.get(id) {
             Some(skill) => skill.execute(args),

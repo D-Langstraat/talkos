@@ -15,8 +15,8 @@
 // ranking that supplements the larger inference router.
 // ============================================================================
 
-use std::collections::{HashMap, HashSet};
 use crate::core::skills::metadata::{SkillLibrary, SkillSpec};
+use std::collections::{HashMap, HashSet};
 
 // ----------------------------------------------------------------------------
 // Stopwords
@@ -24,14 +24,9 @@ use crate::core::skills::metadata::{SkillLibrary, SkillSpec};
 
 fn stopwords() -> HashSet<&'static str> {
     [
-        "the","a","an","of","to","and","or",
-        "is","are","was","were","be",
-        "on","in","at","for","with",
-        "that","this","it",
-        "do","does","did",
-        "me","my","your","you","we","us",
-        "what","how","can","could","would","should",
-        "please","show","tell",
+        "the", "a", "an", "of", "to", "and", "or", "is", "are", "was", "were", "be", "on", "in",
+        "at", "for", "with", "that", "this", "it", "do", "does", "did", "me", "my", "your", "you",
+        "we", "us", "what", "how", "can", "could", "would", "should", "please", "show", "tell",
     ]
     .iter()
     .copied()

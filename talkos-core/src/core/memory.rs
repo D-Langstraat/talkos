@@ -43,6 +43,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::chat_name::{self, NamedBy};
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -140,10 +141,12 @@ pub struct Conversation {
 pub struct ConversationMessage {
     pub id: i64,
     pub conversation_id: i64,
-    pub role: String,  // "user" or "assistant"
+    pub role: String, // "user" or "assistant"
     pub message: String,
     pub timestamp: String,
     pub token_count: i64,
+    /// Which model in the cloud wrote it, if one did.
+    pub cloud: Option<String>,
 }
 
 // -------------------------------------------------------------
@@ -181,6 +184,23 @@ pub struct MemoryCache {
     db_path: Arc<PathBuf>,
 }
 
+/// A chat that was had somewhere else.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OldChat {
+    /// What it was called there, so it never comes in twice.
+    pub id: String,
+    pub title: String,
+    pub messages: Vec<OldMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OldMessage {
+    pub role: &'static str,
+    pub text: String,
+    /// RFC 3339, in UTC.
+    pub when: String,
+}
+
 impl MemoryCache {
     /// Construct a new MemoryCache instance and ensure that
     /// all required tables exist.
@@ -191,7 +211,11 @@ impl MemoryCache {
     ///   - Create memory.db if missing
     ///   - Initialize tables
     pub fn new() -> Result<Self, MemoryError> {
-        let db_path = resolve_db_path()?;
+        Self::at(resolve_db_path()?)
+    }
+
+    /// Open or create the database at a given place.
+    pub fn at(db_path: PathBuf) -> Result<Self, MemoryError> {
         let engine = MemoryCache {
             db_path: Arc::new(db_path),
         };
@@ -199,7 +223,7 @@ impl MemoryCache {
         engine.init_tables()?;
         Ok(engine)
     }
-        // -------------------------------------------------------------
+    // -------------------------------------------------------------
     // Export: Full Episodic Memory Dump (JSON)
     // -------------------------------------------------------------
     //
@@ -263,8 +287,7 @@ impl MemoryCache {
             out.push(r.map_err(|e| MemoryError::SqlFailed(e.to_string()))?);
         }
 
-        serde_json::to_string_pretty(&out)
-            .map_err(|e| MemoryError::SqlFailed(e.to_string()))
+        serde_json::to_string_pretty(&out).map_err(|e| MemoryError::SqlFailed(e.to_string()))
     }
 
     // -------------------------------------------------------------
@@ -275,8 +298,15 @@ impl MemoryCache {
     // a single consistent error path. Keeps higher-level memory
     // functions simple and predictable.
     fn open_conn(&self) -> Result<Connection, MemoryError> {
-        Connection::open(self.db_path.as_ref())
-            .map_err(|e| MemoryError::OpenDbFailed(e.to_string()))
+        let open = || {
+            let conn = Connection::open(self.db_path.as_ref())?;
+            // The service and the shell can be open at the same time.
+            conn.busy_timeout(std::time::Duration::from_secs(5))?;
+            // Deleted text is overwritten, not just marked as free.
+            conn.pragma_update(None, "secure_delete", true)?;
+            Ok(conn)
+        };
+        open().map_err(|e: rusqlite::Error| MemoryError::OpenDbFailed(e.to_string()))
     }
 
     // ---------------------------------------------------------
@@ -372,7 +402,9 @@ impl MemoryCache {
             .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         let rows = stmt
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         let mut out = HashMap::new();
@@ -421,11 +453,8 @@ impl MemoryCache {
     pub fn delete(&self, key: &str) -> Result<(), MemoryError> {
         let conn = self.open_conn()?;
 
-        conn.execute(
-            r#"DELETE FROM kv_memory WHERE key = ?1"#,
-            params![key],
-        )
-        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        conn.execute(r#"DELETE FROM kv_memory WHERE key = ?1"#, params![key])
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         Ok(())
     }
@@ -454,8 +483,8 @@ impl MemoryCache {
         let conn = self.open_conn()?;
 
         let timestamp = Utc::now().to_rfc3339();
-        let tags_json = serde_json::to_string(tags)
-            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        let tags_json =
+            serde_json::to_string(tags).map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         conn.execute(
             r#"
@@ -658,6 +687,17 @@ impl MemoryCache {
         Ok(message_id)
     }
 
+    /// The cloud wrote this message.
+    pub fn came_from_the_cloud(&self, message: i64, model: &str) -> Result<(), MemoryError> {
+        self.open_conn()?
+            .execute(
+                "update conversation_messages set cloud = ?1 where id = ?2",
+                params![model, message],
+            )
+            .map(|_| ())
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))
+    }
+
     /// Load all messages for a conversation
     pub fn load_conversation_messages(
         &self,
@@ -668,7 +708,7 @@ impl MemoryCache {
         let mut stmt = conn
             .prepare(
                 r#"
-                SELECT id, conversation_id, role, message, timestamp, token_count
+                SELECT id, conversation_id, role, message, timestamp, token_count, cloud
                 FROM conversation_messages
                 WHERE conversation_id = ?1
                 ORDER BY id ASC
@@ -685,6 +725,7 @@ impl MemoryCache {
                     message: row.get(3)?,
                     timestamp: row.get(4)?,
                     token_count: row.get(5)?,
+                    cloud: row.get(6)?,
                 })
             })
             .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
@@ -695,6 +736,72 @@ impl MemoryCache {
         }
 
         Ok(messages)
+    }
+
+    /// What the person said with this word in it, oldest first, and when.
+    pub fn said_with(&self, word: &str) -> Result<Vec<(i64, String)>, MemoryError> {
+        let conn = self.open_conn()?;
+        let read = || -> rusqlite::Result<Vec<(i64, String)>> {
+            conn.prepare(
+                "SELECT timestamp, message FROM conversation_messages
+                 WHERE role = 'user' AND instr(lower(message), lower(?1)) > 0
+                 ORDER BY id DESC LIMIT 200",
+            )?
+            .query_map([word], |row| {
+                let when: String = row.get(0)?;
+                let when = chrono::DateTime::parse_from_rfc3339(&when);
+                Ok((when.map_or(0, |at| at.timestamp_millis()), row.get(1)?))
+            })?
+            .collect()
+        };
+        let mut said = read().map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        said.reverse();
+        Ok(said)
+    }
+
+    /// Remove a wording from every stored message and title. The messages stay,
+    /// so the rest of each conversation still reads in order.
+    pub fn erase_text(&self, text: &str) -> Result<(), MemoryError> {
+        let conn = self.open_conn()?;
+        let erase = || -> rusqlite::Result<()> {
+            conn.execute(
+                "UPDATE conversation_messages SET message = '[forgotten]'
+                 WHERE instr(lower(message), lower(?1)) > 0",
+                [text],
+            )?;
+            conn.execute(
+                "UPDATE conversations SET title = NULL WHERE instr(lower(title), lower(?1)) > 0",
+                [text],
+            )?;
+            conn.execute(
+                "DELETE FROM episodic_memory WHERE instr(lower(text), lower(?1)) > 0",
+                [text],
+            )?;
+            Ok(())
+        };
+        erase().map_err(|e| MemoryError::SqlFailed(e.to_string()))
+    }
+
+    /// Conversations that gained a message after the one with this id.
+    pub fn conversations_with_messages_after(&self, id: i64) -> Result<Vec<i64>, MemoryError> {
+        self.ids(
+            "SELECT DISTINCT conversation_id FROM conversation_messages
+             WHERE id > ?1 ORDER BY conversation_id",
+            params![id],
+        )
+    }
+
+    /// Every conversation that still exists.
+    pub fn conversation_ids(&self) -> Result<Vec<i64>, MemoryError> {
+        self.ids("SELECT id FROM conversations ORDER BY id", params![])
+    }
+
+    fn ids(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<i64>, MemoryError> {
+        let conn = self.open_conn()?;
+        let read = || -> rusqlite::Result<Vec<i64>> {
+            conn.prepare(sql)?.query_map(args, |r| r.get(0))?.collect()
+        };
+        read().map_err(|e| MemoryError::SqlFailed(e.to_string()))
     }
 
     /// Archive the current active conversation and start a new one
@@ -713,7 +820,10 @@ impl MemoryCache {
     }
 
     /// Get conversation metadata
-    pub fn get_conversation(&self, conversation_id: i64) -> Result<Option<Conversation>, MemoryError> {
+    pub fn get_conversation(
+        &self,
+        conversation_id: i64,
+    ) -> Result<Option<Conversation>, MemoryError> {
         let conn = self.open_conn()?;
 
         let result = conn
@@ -799,54 +909,186 @@ impl MemoryCache {
         Ok(())
     }
 
-    /// Auto-generate conversation title from first user message
+    /// Delete conversations with all that belongs to them. A copy brought in
+    /// from elsewhere can be read again afterwards.
+    pub fn delete_conversations(&self, ids: &[i64]) -> Result<(), MemoryError> {
+        let mut conn = self.open_conn()?;
+        let mut delete = || -> rusqlite::Result<()> {
+            let tx = conn.transaction()?;
+            for id in ids {
+                tx.execute(
+                    "DELETE FROM conversation_messages WHERE conversation_id = ?1",
+                    [id],
+                )?;
+                tx.execute("DELETE FROM old_chats WHERE conversation_id = ?1", [id])?;
+                tx.execute("DELETE FROM timeline WHERE chat = ?1", [id])?;
+                tx.execute("DELETE FROM conversations WHERE id = ?1", [id])?;
+            }
+            tx.commit()
+        };
+        delete().map_err(|e| MemoryError::SqlFailed(e.to_string()))
+    }
+
+    /// Add finished chats from somewhere else, with their own dates. Says how
+    /// many were new: a chat that came in before is left as it is.
+    pub fn add_old_chats(&self, chats: &[OldChat]) -> Result<usize, MemoryError> {
+        let mut conn = self.open_conn()?;
+        let mut add = || -> rusqlite::Result<usize> {
+            let tx = conn.transaction()?;
+            let mut new = 0;
+            for chat in chats {
+                let known = tx
+                    .query_row("SELECT 1 FROM old_chats WHERE id = ?1", [&chat.id], |_| {
+                        Ok(())
+                    })
+                    .optional()?
+                    .is_some();
+                let (Some(first), Some(last)) = (chat.messages.first(), chat.messages.last())
+                else {
+                    continue;
+                };
+                if known {
+                    continue;
+                }
+                tx.execute(
+                    "INSERT INTO conversations
+                     (created_at, updated_at, is_active, title, message_count)
+                     VALUES (?1, ?2, 0, ?3, ?4)",
+                    params![
+                        first.when,
+                        last.when,
+                        chat.title,
+                        chat.messages.len() as i64
+                    ],
+                )?;
+                let conversation = tx.last_insert_rowid();
+                let title = format!("An old chat called \"{}\".", chat.title);
+                let messages = chat
+                    .messages
+                    .iter()
+                    .map(|m| (m.role, m.text.as_str(), m.when.as_str()))
+                    // It stands in for a summary, so that none has to be made.
+                    .chain([("summary", title.as_str(), last.when.as_str())]);
+                for (role, text, when) in messages {
+                    tx.execute(
+                        "INSERT INTO conversation_messages
+                         (conversation_id, role, message, timestamp, token_count)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![conversation, role, text, when, (text.len() / 4) as i64],
+                    )?;
+                }
+                tx.execute(
+                    "INSERT INTO old_chats (id, conversation_id) VALUES (?1, ?2)",
+                    params![chat.id, conversation],
+                )?;
+                new += 1;
+            }
+            tx.commit()?;
+            Ok(new)
+        };
+        add().map_err(|e| MemoryError::SqlFailed(e.to_string()))
+    }
+
+    /// Delete every chat that came from somewhere else, and say which.
+    pub fn forget_old_chats(&self) -> Result<Vec<i64>, MemoryError> {
+        let gone = self.ids(
+            "SELECT conversation_id FROM old_chats ORDER BY conversation_id",
+            params![],
+        )?;
+        let conn = self.open_conn()?;
+        conn.execute_batch(
+            "BEGIN;
+             DELETE FROM conversation_messages
+             WHERE conversation_id IN (SELECT conversation_id FROM old_chats);
+             DELETE FROM conversations
+             WHERE id IN (SELECT conversation_id FROM old_chats);
+             DELETE FROM old_chats;
+             COMMIT;",
+        )
+        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        Ok(gone)
+    }
+
+    /// Call a chat after the first thing in it that says what it is about.
     fn maybe_set_conversation_title(&self, conversation_id: i64) -> Result<(), MemoryError> {
         let conn = self.open_conn()?;
-
-        // Check if title already set
+        let failed = |e: rusqlite::Error| MemoryError::SqlFailed(e.to_string());
         let has_title: bool = conn
             .query_row(
-                r#"SELECT title IS NOT NULL FROM conversations WHERE id = ?1"#,
+                "SELECT title IS NOT NULL FROM conversations WHERE id = ?1",
                 params![conversation_id],
                 |row| row.get(0),
             )
-            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
-
+            .map_err(failed)?;
         if has_title {
             return Ok(());
         }
-
-        // Get first user message
-        let first_message: Option<String> = conn
-            .query_row(
-                r#"
-                SELECT message FROM conversation_messages
-                WHERE conversation_id = ?1 AND role = 'user'
-                ORDER BY id ASC
-                LIMIT 1
-                "#,
-                params![conversation_id],
-                |row| row.get(0),
+        let mut statement = conn
+            .prepare(
+                "SELECT message FROM conversation_messages
+                 WHERE conversation_id = ?1 AND role = 'user'
+                 ORDER BY id ASC LIMIT 50",
             )
-            .optional()
-            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
-
-        if let Some(msg) = first_message {
-            // Truncate to 60 chars for title
-            let title = if msg.len() > 60 {
-                format!("{}...", &msg[..60])
-            } else {
-                msg
-            };
-
+            .map_err(failed)?;
+        let said = statement
+            .query_map(params![conversation_id], |row| row.get::<_, String>(0))
+            .map_err(failed)?;
+        let title = said.flatten().find_map(|text| chat_name::guess(&text));
+        if let Some(title) = title {
             conn.execute(
-                r#"UPDATE conversations SET title = ?1 WHERE id = ?2"#,
+                "UPDATE conversations SET title = ?1 WHERE id = ?2",
                 params![title, conversation_id],
             )
-            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+            .map_err(failed)?;
         }
-
         Ok(())
+    }
+
+    /// A better first guess, which leaves the naming to others.
+    pub fn guess_again(&self, id: i64, title: &str) -> Result<(), MemoryError> {
+        self.open_conn()?
+            .execute(
+                "UPDATE conversations SET title = ?1 WHERE id = ?2
+                 AND id NOT IN (SELECT conversation_id FROM chat_names)",
+                params![title, id],
+            )
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Give a chat a name. What the user called it is never replaced by what
+    /// a model would call it.
+    pub fn name_chat(&self, id: i64, name: &str, by: NamedBy) -> Result<(), MemoryError> {
+        if by == NamedBy::Model && self.chat_named(id)?.is_some_and(|(by, _)| by == "user") {
+            return Ok(());
+        }
+        let conn = self.open_conn()?;
+        let write = || -> rusqlite::Result<()> {
+            conn.execute(
+                "UPDATE conversations SET title = ?1 WHERE id = ?2",
+                params![name, id],
+            )?;
+            conn.execute(
+                "INSERT OR REPLACE INTO chat_names (conversation_id, named_by, said)
+                 SELECT id, ?1, message_count FROM conversations WHERE id = ?2",
+                params![by.as_str(), id],
+            )?;
+            Ok(())
+        };
+        write().map_err(|e| MemoryError::SqlFailed(e.to_string()))
+    }
+
+    /// Who named a chat, and how much had been said by then. `None` while it
+    /// only has the first guess.
+    pub fn chat_named(&self, id: i64) -> Result<Option<(String, i64)>, MemoryError> {
+        self.open_conn()?
+            .query_row(
+                "SELECT named_by, said FROM chat_names WHERE conversation_id = ?1",
+                params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))
     }
 
     // ---------------------------------------------------------
@@ -1093,39 +1335,46 @@ impl MemoryCache {
     // ---------------------------------------------------------
 
     /// Load character settings from database
-    pub fn load_character_settings(&self) -> Result<crate::core::characters::CharacterSettings, MemoryError> {
+    pub fn load_character_settings(
+        &self,
+    ) -> Result<crate::core::characters::CharacterSettings, MemoryError> {
         let conn = self.open_conn()?;
 
-        let result = conn.query_row(
-            r#"
+        let result = conn
+            .query_row(
+                r#"
             SELECT active_character, humor_override, verbosity_override,
                    directness_override, energy_override, proactivity_override,
                    no_jokes, serious_mode, temp_instructions
             FROM character_settings
             WHERE user_id = 1
             "#,
-            [],
-            |row| {
-                Ok(crate::core::characters::CharacterSettings {
-                    active_character: row.get(0)?,
-                    humor_override: row.get(1)?,
-                    verbosity_override: row.get(2)?,
-                    directness_override: row.get(3)?,
-                    energy_override: row.get(4)?,
-                    proactivity_override: row.get(5)?,
-                    no_jokes: row.get::<_, i64>(6)? != 0,
-                    serious_mode: row.get::<_, i64>(7)? != 0,
-                    temp_instructions: row.get(8)?,
-                })
-            },
-        ).optional()
-        .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+                [],
+                |row| {
+                    Ok(crate::core::characters::CharacterSettings {
+                        active_character: row.get(0)?,
+                        humor_override: row.get(1)?,
+                        verbosity_override: row.get(2)?,
+                        directness_override: row.get(3)?,
+                        energy_override: row.get(4)?,
+                        proactivity_override: row.get(5)?,
+                        no_jokes: row.get::<_, i64>(6)? != 0,
+                        serious_mode: row.get::<_, i64>(7)? != 0,
+                        temp_instructions: row.get(8)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         Ok(result.unwrap_or_default())
     }
 
     /// Save character settings to database
-    pub fn save_character_settings(&self, settings: &crate::core::characters::CharacterSettings) -> Result<(), MemoryError> {
+    pub fn save_character_settings(
+        &self,
+        settings: &crate::core::characters::CharacterSettings,
+    ) -> Result<(), MemoryError> {
         let conn = self.open_conn()?;
         let now = chrono::Utc::now().to_rfc3339();
 
@@ -1236,6 +1485,8 @@ impl MemoryCache {
     /// deleting memory.db is safe.
     fn init_tables(&self) -> Result<(), MemoryError> {
         let conn = self.open_conn()?;
+        conn.execute_batch(super::exec::journal::TABLE)
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
         conn.execute_batch(
             r#"
@@ -1278,6 +1529,18 @@ impl MemoryCache {
                 FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS chat_names (
+                conversation_id INTEGER PRIMARY KEY,
+                named_by TEXT NOT NULL,
+                said INTEGER NOT NULL,
+                FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS old_chats (
+                id TEXT PRIMARY KEY,
+                conversation_id INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS character_settings (
                 user_id INTEGER PRIMARY KEY DEFAULT 1,
                 active_character TEXT NOT NULL DEFAULT 'paco',
@@ -1308,6 +1571,15 @@ impl MemoryCache {
         )
         .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
 
+        // Chats from before 0.5.8 don't know it.
+        let has_it = conn
+            .prepare("SELECT cloud FROM conversation_messages LIMIT 0")
+            .is_ok();
+        if !has_it {
+            conn.execute_batch("alter table conversation_messages add column cloud TEXT")
+                .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        }
+
         Ok(())
     }
 }
@@ -1318,18 +1590,14 @@ impl MemoryCache {
 
 /// Resolve filesystem path for memory.db.
 fn resolve_db_path() -> Result<PathBuf, MemoryError> {
-    let base_dir = dirs::data_dir().ok_or(MemoryError::DataDirUnavailable)?;
-    let talkos_dir = base_dir.join("talkos");
-
-    ensure_dir_exists(&talkos_dir)?;
-    Ok(talkos_dir.join("memory.db"))
+    ensure_dir_exists(&super::paths::data_dir())?;
+    Ok(super::stores::at("memory.db"))
 }
 
 /// Ensure target directory exists, creating it if needed.
 fn ensure_dir_exists(path: &Path) -> Result<(), MemoryError> {
     if !path.exists() {
-        fs::create_dir_all(path)
-            .map_err(|e| MemoryError::OpenDbFailed(e.to_string()))?;
+        fs::create_dir_all(path).map_err(|e| MemoryError::OpenDbFailed(e.to_string()))?;
     }
     Ok(())
 }

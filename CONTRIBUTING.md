@@ -21,7 +21,7 @@ This project follows a simple rule:
 
 “We build together. We improve together.”
 
-A formal CODE_OF_CONDUCT.md will be added soon.
+The full text is in CODE_OF_CONDUCT.md.
 
 🛠 2. Getting Started
 Clone the repository
@@ -41,9 +41,15 @@ rustc --version
 cargo --version
 
 
-Build the entire workspace:
+Build the parts most work happens in. They need no audio libraries:
 
-cargo build --workspace
+cargo build -p talkos-service -p talkos-overlay
+
+Building the whole workspace also builds the original shell with voice, which needs:
+
+sudo apt install libasound2-dev libclang-dev cmake pkg-config
+
+New here? docs/ADDING-A-SKILL.md has small first contributions and the rules that hold for all of them. The most important one: people control their own data, so any place TalkOS stores something about them must be registered in talkos-core/src/core/stores.rs, where it can be shown and deleted.
 
 Python Setup (Skills Runtime)
 

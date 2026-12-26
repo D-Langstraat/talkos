@@ -1,0 +1,16 @@
+# Questions about trouble, asked right after another command failed that has
+# nothing to do with it (reading a file that isn't there, orchard.conf). First
+# the program that the system says crashed, or "-". Then the question. Then what
+# the answer is about: the name of the app, "last" for the command that failed,
+# or "nothing" when there is nothing to go on and the answer has to say so.
+spotify	why did spotify crash?	Spotify
+spotify	what happened to spotify, it just closed	Spotify
+firefox	how come the browser shut down by itself	Firefox
+-	why did firefox crash?	nothing
+-	why did my printer stop working	nothing
+-	what went wrong with the backup	nothing
+-	why did it fail	last
+-	what went wrong	last
+-	why did that command fail?	last
+-	why did orchard.conf fail to open	last
+spotify	why did it crash	Spotify

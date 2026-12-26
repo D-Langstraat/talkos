@@ -1,0 +1,26 @@
+# As in why.tsv, in other people's words. Nobody looks at the misses, and only
+# the number counts.
+firefox	firefox died on me, why	Firefox
+code	why does vs code keep quitting	VS Code
+spotify	can you tell me the reason spotify disappeared?	Spotify
+code	any idea why VS Code went down, it crashed	VS Code
+firefox	what made the web browser close	Firefox
+firefox	explain why firefox was suddenly gone	Firefox
+spotify	why did spotify close itself while I was cooking	Spotify
+-	why has spotify crashed	nothing
+-	what is wrong with my scanner, it stopped	nothing
+-	why did the download break	nothing
+-	how come the bluetooth headset isn't working	nothing
+-	why did the update fail this morning	nothing
+-	what happened to the sound, it stopped	nothing
+-	why does the webcam hang	nothing
+-	why did my music stop	nothing
+-	why is the invoice broken	nothing
+-	what caused the error	last
+-	why did this go wrong	last
+-	explain the failure	last
+-	tell me why it didn't work	last
+-	what was the problem	last
+-	why did cat fail	last
+-	what happened there, it failed	last
+firefox	why did it close by itself	Firefox

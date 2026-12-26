@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=TalkOS first login
+Exec=sh -c 'mark="$HOME/.local/state/talkos-ready"; [ -e "$mark" ] || { talkos --setup --minimal && mkdir -p "$HOME/.local/state" && touch "$mark"; }'
+NoDisplay=true

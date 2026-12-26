@@ -46,7 +46,10 @@ pub mod tasks;
 // ----------------------------------------------------------------------------
 // Defines simple structs and enums used across Core (e.g., request/response
 // types, inference metadata, router output).
+pub mod timers;
+pub mod todos;
 pub mod types;
+pub mod undo;
 
 // ----------------------------------------------------------------------------
 // Memory Cache
@@ -54,6 +57,9 @@ pub mod types;
 // Provides durable KV memory and episodic event logging with timestamped
 // records stored in a local SQLite database. Used heavily by routing,
 // conversation tracking, and system skills.
+pub mod chat_name;
+pub mod keys;
+pub mod lang;
 pub mod memory;
 
 // ----------------------------------------------------------------------------
@@ -169,3 +175,33 @@ pub mod capture;
 // ============================================================================
 // END OF FILE
 // ============================================================================
+
+/// Where TalkOS keeps its files.
+pub mod paths;
+
+/// Pages of an encyclopedia on the internet.
+pub mod encyclopedia;
+
+/// What the files that run this computer looked like.
+pub mod busy;
+/// User settings.
+pub mod settings;
+pub mod stores;
+pub mod system_record;
+
+/// Running commands: safety checks, plans, the runner and its journal.
+pub mod exec;
+
+/// The desktop: applications, switches and power.
+pub mod desktop;
+
+/// Text helpers.
+pub mod terminal;
+pub mod text;
+pub mod theme;
+
+/// Finding files by name and by what is in them.
+pub mod files;
+
+/// The assistant itself.
+pub mod assistant;

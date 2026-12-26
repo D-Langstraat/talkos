@@ -1,0 +1,24 @@
+turn the brightness up	a little less	10%-
+pause my music	and back on	playerctl play
+turn the wifi off	oh wait, turn it on again	wifi on
+switch off bluetooth	re-activate bluetooth	power on
+make it louder	ok that's too much	10%-
+mute	unmute it please	SINK@ 0
+play some music	pause it	playerctl pause
+next track	the previous one	playerctl previous
+turn dark mode on	turn it back off	color-scheme default
+turn on night light	undo that lol	night-light-enabled false
+turn off notifications	turn them back on	show-banners true
+maximize firefox	put it back how it was	back
+put firefox on the right	never mind	back
+minimize firefox	un-minimize	show
+stop the song	resume	playerctl play
+unmute the sound	never mind	SINK@ 1
+turn the volume down	other way around	10%+
+bluetooth on	no wait, off again	power off
+pause the music	keep going	playerctl play
+resume the music	stop it	playerctl pause
+dim the screen	undim it	10%+
+turn on do not disturb	switch it back off	show-banners true
+quieter	a bit more	10%+
+previous song	go back	playerctl next

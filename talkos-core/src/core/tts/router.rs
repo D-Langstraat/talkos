@@ -23,9 +23,9 @@
 //   router.speak("Hello!")?;  // Automatically routes to correct backend
 // ============================================================================
 
-use std::sync::{Arc, Mutex};
 use super::{TtsBackend, TtsError};
 use crate::config::VoiceConfig;
+use std::sync::{Arc, Mutex};
 
 // ----------------------------------------------------------------------------
 // VoiceRouter
@@ -59,7 +59,7 @@ impl VoiceRouter {
     ///   cloud_backend - Cloud TTS (OpenAI), optional if API key missing
     ///
     /// Example:
-    /// ```
+    /// ```ignore
     /// let config = VoiceConfig::from_env();
     /// let local = Arc::new(PiperTtsBackend::new(...));
     /// let cloud = if config.is_cloud_available() {

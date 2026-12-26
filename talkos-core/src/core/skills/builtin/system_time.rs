@@ -33,24 +33,20 @@ impl SkillBackend for SystemTimeSkill {
     }
 
     fn execute(&self, _args: Value) -> SkillResult {
-    let local_now = Local::now();
-    
-    // Format for speech: "The time is 7:21 PM"
-    let speech_text = format!(
-        "The time is {}",
-        local_now.format("%I:%M %p")
-    );
+        let local_now = Local::now();
 
-    SkillResult::ok_with_speech(
-        "System time retrieved.",
-        json!({
-            "local": local_now.to_rfc3339()
-        }),
-        speech_text,
-    )
-}
+        // Format for speech: "The time is 7:21 PM"
+        let speech_text = format!("The time is {}", local_now.format("%I:%M %p"));
+
+        SkillResult::ok_with_speech(
+            "System time retrieved.",
+            json!({
+                "local": local_now.to_rfc3339()
+            }),
+            speech_text,
+        )
     }
-
+}
 
 // ============================================================================
 // END OF FILE

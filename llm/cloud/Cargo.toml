@@ -1,0 +1,16 @@
+[package]
+name = "talkos-llm-cloud"
+version = "0.5.1"
+edition = "2021"
+rust-version.workspace = true
+description = "Cloud model client for TalkOS, for any service with an OpenAI-style chat endpoint"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+talkos-core = { path = "../../talkos-core" }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde_json = "1"
+
+[dev-dependencies]
+talkos-core = { path = "../../talkos-core", features = ["testing"] }

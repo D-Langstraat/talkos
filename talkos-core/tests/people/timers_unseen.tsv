@@ -1,0 +1,31 @@
+-	please start a five minute timer	start 300
+-	set timer 25 min pomodoro	start 1500 pomodoro
+-	i need a timer for my nap, half an hour	start 1800 nap
+-	timer 2h	start 7200
+-	stopwatch on	watch
+-	ring an alarm at 3 pm	alarm
+-	wake me tomorrow at 9	alarm
+-	could you set an alarm for quarter past eight in the morning	alarm
+-	delete all alarms	alarms
+-	who invented the stopwatch	none
+-	i lost ten minutes	none
+-	add 5 minutes of silence to the song	none
+-	can you time this	watch
+pasta	how are we doing on the timer	left
+pasta	how long now for the pasta	left
+pasta	stop the clock	stop
+pasta	cancel the pasta	stop
+pasta	extend the timer by five minutes	add 300
+pasta	put the timer on hold	pause
+pasta	continue the countdown	goon
+pasta	restart the timer	again
+pasta	i want to cook pasta	none
+pasta	find my pasta photos	none
+pasta	pause my music	none
+pasta	take 2 minutes off the pasta	add -120
+!	okay stop ringing	stop
+!	enough	stop
+!	i'm up	stop
+!	give it five more minutes	add 300
+!	turn the volume down	none
+!	open the calculator	none

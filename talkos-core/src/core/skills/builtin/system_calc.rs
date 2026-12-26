@@ -24,8 +24,8 @@
 // inference or external services.
 // ============================================================================
 
-use serde_json::{json, Value};
 use meval::eval_str;
+use serde_json::{json, Value};
 
 use crate::core::skills::skill::{SkillBackend, SkillResult};
 
@@ -62,15 +62,11 @@ impl SkillBackend for CalcSkill {
                     "expr": expr_raw,
                     "result": result
                 });
-                
+
                 // Format result for speech (make it natural)
                 let speech_text = format!("The answer is {}", format_number_for_speech(result));
-                
-                SkillResult::ok_with_speech(
-                    "Math expression evaluated.",
-                    data,
-                    speech_text
-                )
+
+                SkillResult::ok_with_speech("Math expression evaluated.", data, speech_text)
             }
 
             Err(err) => {
@@ -96,13 +92,16 @@ fn format_number_for_speech(num: f64) -> String {
     if num.fract() == 0.0 {
         return format!("{:.0}", num);
     }
-    
+
     // Round to 2 decimal places for speech clarity
     let rounded = (num * 100.0).round() / 100.0;
-    
+
     // Remove unnecessary trailing zeros
     let formatted = format!("{:.2}", rounded);
-    formatted.trim_end_matches('0').trim_end_matches('.').to_string()
+    formatted
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_string()
 }
 
 // ============================================================================

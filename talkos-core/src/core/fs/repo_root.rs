@@ -14,7 +14,7 @@
 //   - Test isolation via reset function
 // ============================================================================
 
-use std::path::{Path, PathBuf, Component};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
 // ============================================================================
@@ -93,7 +93,7 @@ fn find_repo_root(start: &Path) -> PathBuf {
 /// the same cached value without re-walking or re-checking env vars.
 ///
 /// # Example
-/// ```
+/// ```text
 /// let root = repo_root();
 /// // Returns: /home/user/dev/talkos
 /// ```
@@ -161,8 +161,12 @@ impl std::fmt::Display for RepoPathError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RepoPathError::AbsolutePath => write!(f, "Path must be relative"),
-            RepoPathError::ParentTraversal => write!(f, "Path contains parent directory (..) traversal"),
-            RepoPathError::InvalidWorkspace => write!(f, "Workspace name contains invalid characters"),
+            RepoPathError::ParentTraversal => {
+                write!(f, "Path contains parent directory (..) traversal")
+            }
+            RepoPathError::InvalidWorkspace => {
+                write!(f, "Workspace name contains invalid characters")
+            }
         }
     }
 }
@@ -186,11 +190,14 @@ impl std::error::Error for RepoPathError {}
 /// to avoid double-prepending. This is best-effort; it's not a required contract.
 ///
 /// # Example
-/// ```
+/// ```text
 /// let path = resolve_repo_path(Some("talkos-core"), "src/lib.rs")?;
 /// // Returns: /home/user/dev/talkos/talkos-core/src/lib.rs
 /// ```
-pub fn resolve_repo_path(workspace: Option<&str>, rel_path: &str) -> Result<PathBuf, RepoPathError> {
+pub fn resolve_repo_path(
+    workspace: Option<&str>,
+    rel_path: &str,
+) -> Result<PathBuf, RepoPathError> {
     // 1. Validate rel_path is not absolute
     if Path::new(rel_path).is_absolute() {
         return Err(RepoPathError::AbsolutePath);
@@ -201,6 +208,11 @@ pub fn resolve_repo_path(workspace: Option<&str>, rel_path: &str) -> Result<Path
         if component == Component::ParentDir {
             return Err(RepoPathError::ParentTraversal);
         }
+    }
+
+    // Logs and history belong to the user, not to the repository.
+    if let Some(rest) = rel_path.strip_prefix(".talkos/") {
+        return crate::core::stores::inside(rest).ok_or(RepoPathError::ParentTraversal);
     }
 
     // 3. Validate workspace (if provided)
@@ -239,11 +251,19 @@ pub fn resolve_repo_path(workspace: Option<&str>, rel_path: &str) -> Result<Path
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use std::env;
+    use std::fs;
+    use std::sync::{Mutex, MutexGuard};
+
+    /// The place is one for the whole program, so these take turns.
+    fn alone() -> MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     #[test]
     fn test_env_override() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         // Create temp directory
@@ -264,6 +284,7 @@ mod tests {
 
     #[test]
     fn test_env_override_invalid() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         // Set invalid env var
@@ -282,6 +303,7 @@ mod tests {
 
     #[test]
     fn test_find_git() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         // Create temp directory structure
@@ -302,6 +324,7 @@ mod tests {
 
     #[test]
     fn test_find_cargo_toml() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         // Create temp directory structure
@@ -322,6 +345,7 @@ mod tests {
 
     #[test]
     fn test_fallback_to_start() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         // Create temp directory with NO .git or Cargo.toml
@@ -337,6 +361,7 @@ mod tests {
 
     #[test]
     fn test_reject_absolute() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         let result = resolve_repo_path(None, "/etc/passwd");
@@ -347,6 +372,7 @@ mod tests {
 
     #[test]
     fn test_reject_parent_dir() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         let result = resolve_repo_path(None, "../evil");
@@ -357,6 +383,7 @@ mod tests {
 
     #[test]
     fn test_reject_parent_middle() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         let result = resolve_repo_path(None, "a/../b");
@@ -367,6 +394,7 @@ mod tests {
 
     #[test]
     fn test_reject_workspace_separator() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         let result = resolve_repo_path(Some("a/b"), "file.rs");
@@ -377,6 +405,7 @@ mod tests {
 
     #[test]
     fn test_reject_workspace_parent() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         let result = resolve_repo_path(Some(".."), "file.rs");
@@ -387,6 +416,7 @@ mod tests {
 
     #[test]
     fn test_valid_with_workspace() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         // Use actual repo root for this test
@@ -401,6 +431,7 @@ mod tests {
 
     #[test]
     fn test_double_workspace_prefix() {
+        let _alone = alone();
         reset_repo_root_cache();
 
         // Use actual repo root for this test
@@ -414,4 +445,3 @@ mod tests {
         reset_repo_root_cache();
     }
 }
-

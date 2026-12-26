@@ -40,6 +40,15 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      # cpal needs ALSA headers; whisper-rs builds C++ and generates bindings.
+      - name: Install audio build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libclang-dev cmake pkg-config
+
+      - name: Cache Rust build output
+        uses: Swatinem/rust-cache@v2
+
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
@@ -51,7 +60,6 @@ jobs:
 
       - name: Run Rust tests
         run: cargo test --workspace
-        continue-on-error: true
 
 
   # ----------------------------------------------------------

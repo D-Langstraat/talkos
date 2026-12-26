@@ -1,0 +1,18 @@
+[Unit]
+Description=Put the system back to a snapshot, asked for in TalkOS
+Documentation=https://github.com/D-Langstraat/talkos man:systemd.offline-updates(7)
+DefaultDependencies=no
+Requires=sysinit.target
+Wants=system-update-pre.target
+After=sysinit.target system-update-pre.target
+Before=system-update.target shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/var/lib/talkos/snapshots/back
+SuccessAction=reboot
+FailureAction=reboot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/talkos/snapshot go-back
+TimeoutStartSec=infinity
+StandardOutput=journal+console

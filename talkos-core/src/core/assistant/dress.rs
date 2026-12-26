@@ -1,0 +1,332 @@
+//! How the Smart Terminal looks, by asking: a ready-made look, a size, a font
+//! or a single color, and always a way back to how it was.
+//!
+//! The rest of the computer has its own words for these things ("dark mode",
+//! "bigger text"). So this only listens when the Smart Terminal, Paco or a
+//! look is named.
+
+use super::engine::Assistant;
+use super::reply::Reply;
+use crate::core::theme::{names, ready, Rgb, Theme, BIGGEST, SMALLEST};
+use crate::core::undo::LOOK;
+use crate::t;
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Wish {
+    /// One of those that come with it.
+    Ready(&'static str),
+    /// Times what it is now, or exactly this.
+    Bigger(f32),
+    Size(f32),
+    Color(Part, Rgb),
+    Font(String),
+    /// As it was made.
+    Normal,
+    Which,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Part {
+    Background,
+    Text,
+    Bubble,
+    Accent,
+}
+
+/// What people call a look, in their own words.
+const CALLED: &[(&str, &[&str])] = &[
+    ("Day", &["day", "light", "bright", "white", "paper"]),
+    ("Night", &["night", "dark", "usual"]),
+    ("Contrast", &["contrast"]),
+    (
+        "Ember",
+        &["ember", "fire", "lava", "red", "evil", "villain"],
+    ),
+    (
+        "Pine",
+        &["pine", "christmas", "xmas", "forest", "holiday", "festive"],
+    ),
+    ("Cake", &["cake", "birthday", "party", "candy", "pink"]),
+];
+
+const COLORS: &[(&str, Rgb)] = &[
+    ("black", Rgb(0, 0, 0)),
+    ("white", Rgb(255, 255, 255)),
+    ("grey", Rgb(110, 118, 129)),
+    ("gray", Rgb(110, 118, 129)),
+    ("red", Rgb(200, 40, 45)),
+    ("orange", Rgb(230, 126, 34)),
+    ("yellow", Rgb(241, 206, 60)),
+    ("green", Rgb(38, 140, 80)),
+    ("teal", Rgb(20, 130, 125)),
+    ("blue", Rgb(40, 100, 200)),
+    ("navy", Rgb(16, 28, 66)),
+    ("purple", Rgb(120, 70, 190)),
+    ("pink", Rgb(236, 120, 170)),
+    ("brown", Rgb(110, 70, 45)),
+    ("gold", Rgb(212, 165, 40)),
+    ("cream", Rgb(250, 244, 226)),
+];
+
+pub(super) fn understand(text: &str) -> Option<Wish> {
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = low
+        .split(|c: char| !(c.is_alphanumeric() || "'#%.-".contains(c)))
+        .map(|w| w.trim_matches(['.', '-', '\'']))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let here = low.contains("smart terminal")
+        || low.contains("this window")
+        || has(&["talkos", "paco", "paco's", "bubble", "bubbles"]);
+    let look = has(&[
+        "look", "looks", "theme", "themes", "skin", "colors", "colours",
+    ]);
+    let other = has(&[
+        "file", "files", "folder", "photo", "desktop", "screen", "dock", "windows", "apps",
+        "computer",
+    ]);
+    if words.len() > 14 || other || !(here || look) {
+        return None;
+    }
+    if has(&["normal", "original", "default", "reset", "standard"]) {
+        return Some(Wish::Normal);
+    }
+    let asks = has(&["which", "what", "list"]) || low.starts_with("how");
+    if asks {
+        return (look
+            && has(&["which", "what", "list", "have"])
+            && words.len() <= 9
+            && has(&["themes", "looks", "colors", "colours", "theme"]))
+        .then_some(Wish::Which);
+    }
+    let sizes = has(&[
+        "text",
+        "letters",
+        "font",
+        "size",
+        "writing",
+        "everything",
+        "bigger",
+        "smaller",
+        "larger",
+    ]);
+    if here && sizes {
+        let share = words
+            .iter()
+            .find_map(|w| w.strip_suffix('%')?.parse::<f32>().ok());
+        if let Some(share) = share.filter(|s| (20.0..=500.0).contains(s)) {
+            return Some(Wish::Size(share / 100.0));
+        }
+        if has(&["bigger", "larger", "big", "large", "increase", "grow"]) {
+            return Some(Wish::Bigger(1.15));
+        }
+        if has(&["smaller", "small", "tiny", "decrease", "shrink"]) {
+            return Some(Wish::Bigger(1.0 / 1.15));
+        }
+    }
+    if let Some((_, name)) = low.split_once("font ").filter(|_| here) {
+        let name = name
+            .split(" in ")
+            .next()
+            .unwrap_or(name)
+            .trim_start_matches("to ")
+            .trim_end_matches(['.', '!'])
+            .trim();
+        let start = low.find(name)?;
+        // As they wrote it: fonts have capitals.
+        let name = text.get(start..start + name.len()).unwrap_or(name);
+        return (!name.is_empty()).then(|| Wish::Font(name.to_string()));
+    }
+    let color = words.iter().find_map(|word| {
+        let written = word.starts_with('#').then(|| Rgb::read(word)).flatten();
+        written.or_else(|| {
+            let mine = COLORS.iter().find(|(name, _)| name == word);
+            mine.map(|(_, c)| *c)
+                .or_else(|| super::everyday::code_of_color(word).and_then(Rgb::read))
+        })
+    });
+    let part = [
+        (Part::Bubble, &["bubble", "bubbles"][..]),
+        (Part::Background, &["background", "back"][..]),
+        (
+            Part::Accent,
+            &["accent", "buttons", "button", "highlight"][..],
+        ),
+        (Part::Text, &["text", "letters", "writing"][..]),
+    ]
+    .iter()
+    .find(|(_, called)| has(called))
+    .map(|(part, _)| *part);
+    if let (Some(part), Some(color)) = (part.filter(|_| here), color) {
+        return Some(Wish::Color(part, color));
+    }
+    // "Dark theme" and "the white look" are for the whole computer.
+    let of_all = |name: &&str| ["dark", "light", "bright", "white", "usual"].contains(name);
+    CALLED
+        .iter()
+        .find(|(name, called)| {
+            let called: Vec<&str> = called
+                .iter()
+                .filter(|c| here || !of_all(c))
+                .copied()
+                .collect();
+            has(&called) && ready(name).is_some()
+        })
+        .map(|(name, _)| Wish::Ready(name))
+}
+
+impl Assistant {
+    pub(super) fn dress(&mut self, wish: Wish) -> Reply {
+        let before = Theme::load();
+        let mut look = before.clone();
+        let says = match wish {
+            Wish::Which => {
+                let mut reply =
+                    Reply::say(t!("dress.this_is_you_can_pick_another", name = before.name));
+                for name in names().into_iter().filter(|n| *n != before.name) {
+                    reply = reply.choice(name, format!("use the {} look", name.to_lowercase()));
+                }
+                return reply.for_anyone();
+            }
+            Wish::Normal => {
+                look = Theme::default();
+                t!("dress.it_looks_as_it_was_made").to_string()
+            }
+            Wish::Ready(name) => {
+                look.name = name.to_string();
+                look.colors = ready(name).unwrap_or(look.colors);
+                t!("dress.this_is", name = name)
+            }
+            Wish::Bigger(times) => {
+                look.size = (look.size * times).clamp(SMALLEST, BIGGEST);
+                t!(
+                    "dress.the_size_is_now",
+                    size = format!("{:.0}", look.size * 100.0)
+                )
+            }
+            Wish::Size(size) => {
+                look.size = size.clamp(SMALLEST, BIGGEST);
+                t!(
+                    "dress.the_size_is_now",
+                    size = format!("{:.0}", look.size * 100.0)
+                )
+            }
+            Wish::Font(name) => {
+                let there = self
+                    .run_quietly(&format!(
+                        "fc-list : family | grep -ixF -m1 {}",
+                        crate::core::exec::plan::quote(&name)
+                    ))
+                    .success();
+                if !there {
+                    return Reply::sorry(t!("dress.theres_no_font_called_here", name = name));
+                }
+                look.font.clone_from(&name);
+                t!("dress.the_font_is_now", name = name)
+            }
+            Wish::Color(part, color) => {
+                let all = &mut look.colors;
+                let what = match part {
+                    Part::Background => {
+                        // What is on it goes along, or nothing stands out.
+                        all.background = color;
+                        let (white, black) = (Rgb(255, 255, 255), Rgb(0, 0, 0));
+                        if all.text.contrast(color) < 4.5 {
+                            let light = white.contrast(color) > black.contrast(color);
+                            all.text = if light { white } else { black };
+                        }
+                        all.panel = color.mix(all.text, 0.05);
+                        all.line = color.mix(all.text, 0.2);
+                        "background"
+                    }
+                    Part::Text => {
+                        all.text = color;
+                        "text"
+                    }
+                    Part::Bubble => {
+                        all.bubble = color;
+                        let (light, dark) = (Rgb(250, 250, 250), Rgb(20, 22, 26));
+                        all.bubble_text = match light.contrast(color) >= dark.contrast(color) {
+                            true => light,
+                            false => dark,
+                        };
+                        "bubble with your words"
+                    }
+                    Part::Accent => {
+                        all.accent = color;
+                        "highlight"
+                    }
+                };
+                look.name = "Mine".into();
+                t!("dress.the_has_that_color_now", what = what)
+            }
+        };
+        if look == before {
+            return Reply::say(t!("dress.it_already_looks_like_that"));
+        }
+        let warns = look
+            .hard_to_read()
+            .filter(|_| before.hard_to_read().is_none());
+        if let Err(e) = look.save() {
+            return Reply::sorry(t!("dress.i_couldnt_keep_that", e = e));
+        }
+        let back = toml::to_string(&before).unwrap_or_default();
+        let mut says = says;
+        if let Some(what) = warns {
+            says += &t!("dress.will_be_hard_to_read_ctrl", what = what);
+        }
+        self.remember_change(
+            &says,
+            "the look of the Smart Terminal".into(),
+            Vec::new(),
+            vec![format!("{LOOK}{back}")],
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listens_only_when_it_is_meant() {
+        for (text, wish) in [
+            ("use the pine look", Some(Wish::Ready("Pine"))),
+            ("make the smart terminal light", Some(Wish::Ready("Day"))),
+            (
+                "can you give talkos a christmas theme",
+                Some(Wish::Ready("Pine")),
+            ),
+            ("high contrast colors please", Some(Wish::Ready("Contrast"))),
+            ("make paco's text bigger", Some(Wish::Bigger(1.15))),
+            ("smart terminal text size 130%", Some(Wish::Size(1.3))),
+            ("back to the normal look", Some(Wish::Normal)),
+            ("which looks do you have?", Some(Wish::Which)),
+            (
+                "make my bubble green",
+                Some(Wish::Color(Part::Bubble, Rgb(38, 140, 80))),
+            ),
+            (
+                "smart terminal background #102030",
+                Some(Wish::Color(Part::Background, Rgb(16, 32, 48))),
+            ),
+            (
+                "use the font Ubuntu Mono in the smart terminal",
+                Some(Wish::Font("Ubuntu Mono".into())),
+            ),
+            // About the rest of the computer, or about nothing of this.
+            ("dark mode", None),
+            ("switch to the dark theme", None),
+            ("give me the white look back", None),
+            ("make all windows dark colors", None),
+            ("make the text bigger", None),
+            ("change the background to black", None),
+            ("look at my screen", None),
+            ("how does it look outside", None),
+            ("look for the red folder", None),
+        ] {
+            assert_eq!(understand(text), wish, "{text}");
+        }
+    }
+}

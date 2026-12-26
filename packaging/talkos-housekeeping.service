@@ -1,0 +1,19 @@
+[Unit]
+Description=Updates while nobody is at the computer, started by TalkOS
+Documentation=https://github.com/D-Langstraat/talkos
+ConditionACPower=true
+ConditionPathExists=/usr/bin/unattended-upgrade
+
+[Service]
+Type=oneshot
+Environment=APT_CONFIG=/usr/share/talkos/housekeeping.conf
+ExecStartPre=-/usr/bin/apt-get update -q
+# Only when snapshots are switched on. Without the one it needs, no updates.
+ExecStartPre=/usr/lib/talkos/snapshot before-updates
+ExecStart=/usr/bin/unattended-upgrade
+Nice=19
+CPUWeight=1
+IOSchedulingClass=idle
+# A stop only asks. It ends after the package it is at, never in the middle.
+KillMode=process
+TimeoutStopSec=1800

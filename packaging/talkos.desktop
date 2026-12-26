@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=TalkOS
+GenericName=Say what you want
+Comment=Open things, find files, run commands and explain errors in plain words
+Exec=talkos-overlay
+Icon=talkos
+Terminal=false
+Categories=Utility;
+Keywords=paco;ask;terminal;help;search;
+StartupWMClass=talkos-overlay
+Actions=restart;
+X-TalkOS-PasteAndRun=Paste and run
+X-TalkOS-Paste=Paste
+
+[Desktop Action restart]
+Name=Restart
+Exec=talkos-overlay --restart

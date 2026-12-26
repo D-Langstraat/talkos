@@ -23,9 +23,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 // Re-export character implementations
+pub mod intent;
 pub mod paco;
 pub mod prompt_guardrails;
-pub mod intent;
 
 // Re-export intent type for convenience
 pub use intent::CompletionIntent;
@@ -66,8 +66,9 @@ pub trait Character: Send + Sync {
     /// This is injected AFTER kernel and product layers.
     fn character_layer_prompt(&self) -> &str;
 
-    /// Optional boot greeting (shown once on startup)
-    fn boot_greeting(&self) -> Option<String> {
+    /// Optional boot greeting (shown once on startup), with the user's name
+    /// when they have told it
+    fn boot_greeting(&self, _name: Option<&str>) -> Option<String> {
         None
     }
 
@@ -228,27 +229,32 @@ impl Default for CharacterSettings {
 impl CharacterSettings {
     /// Get effective humor level (override or character default)
     pub fn effective_humor(&self, character: &dyn Character) -> u8 {
-        self.humor_override.unwrap_or_else(|| character.default_humor())
+        self.humor_override
+            .unwrap_or_else(|| character.default_humor())
     }
 
     /// Get effective verbosity level
     pub fn effective_verbosity(&self, character: &dyn Character) -> u8 {
-        self.verbosity_override.unwrap_or_else(|| character.default_verbosity())
+        self.verbosity_override
+            .unwrap_or_else(|| character.default_verbosity())
     }
 
     /// Get effective directness level
     pub fn effective_directness(&self, character: &dyn Character) -> u8 {
-        self.directness_override.unwrap_or_else(|| character.default_directness())
+        self.directness_override
+            .unwrap_or_else(|| character.default_directness())
     }
 
     /// Get effective energy level
     pub fn effective_energy(&self, character: &dyn Character) -> u8 {
-        self.energy_override.unwrap_or_else(|| character.default_energy())
+        self.energy_override
+            .unwrap_or_else(|| character.default_energy())
     }
 
     /// Get effective proactivity level
     pub fn effective_proactivity(&self, character: &dyn Character) -> u8 {
-        self.proactivity_override.unwrap_or_else(|| character.default_proactivity())
+        self.proactivity_override
+            .unwrap_or_else(|| character.default_proactivity())
     }
 }
 

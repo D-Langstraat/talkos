@@ -46,10 +46,7 @@ impl SkillBackend for MemoryDumpSkill {
         let kv_map = match self.memory.all_kv() {
             Ok(v) => v,
             Err(err) => {
-                return SkillResult::error(format!(
-                    "Unable to load KV memory: {}",
-                    err
-                ));
+                return SkillResult::error(format!("Unable to load KV memory: {}", err));
             }
         };
 
@@ -78,10 +75,7 @@ impl SkillBackend for MemoryDumpSkill {
         let mut events: Vec<EpisodicEvent> = match self.memory.recent_events(10_000) {
             Ok(list) => list,
             Err(err) => {
-                return SkillResult::error(format!(
-                    "Unable to load episodic events: {}",
-                    err
-                ));
+                return SkillResult::error(format!("Unable to load episodic events: {}", err));
             }
         };
 

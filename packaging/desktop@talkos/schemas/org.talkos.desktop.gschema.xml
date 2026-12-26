@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <enum id="org.talkos.desktop.Corner">
+    <value nick="top-left" value="0"/>
+    <value nick="top-right" value="1"/>
+    <value nick="bottom-left" value="2"/>
+    <value nick="bottom-right" value="3"/>
+  </enum>
+  <enum id="org.talkos.desktop.Place">
+    <value nick="free" value="0"/>
+    <value nick="top" value="1"/>
+    <value nick="bottom" value="2"/>
+    <value nick="left" value="3"/>
+    <value nick="right" value="4"/>
+  </enum>
+  <enum id="org.talkos.desktop.TaskBar">
+    <value nick="opposite" value="0"/>
+    <value nick="placed" value="1"/>
+  </enum>
+  <schema id="org.talkos.desktop" path="/org/talkos/desktop/">
+    <key name="super-key" type="b">
+      <default>true</default>
+      <summary>A tap of the Super key opens TalkOS, on any desktop</summary>
+    </key>
+    <key name="super-tab" type="b">
+      <default>true</default>
+      <summary>Super and Tab show all windows, with the search for apps</summary>
+    </key>
+    <key name="hide-top-bar" type="b">
+      <default>true</default>
+      <summary>Hide the top bar</summary>
+    </key>
+    <key name="show-clock" type="b">
+      <default>false</default>
+      <summary>Show a small clock in a corner</summary>
+    </key>
+    <key name="clock-corner" enum="org.talkos.desktop.Corner">
+      <default>'bottom-left'</default>
+      <summary>Where the clock is</summary>
+    </key>
+    <key name="move-clock" type="b">
+      <default>true</default>
+      <summary>The clock of the top bar goes to that corner, instead of a second one</summary>
+    </key>
+    <key name="window-place" enum="org.talkos.desktop.Place">
+      <default>'top'</default>
+      <summary>The side that the TalkOS window sits against</summary>
+    </key>
+    <key name="task-bar" enum="org.talkos.desktop.TaskBar">
+      <default>'opposite'</default>
+      <summary>The dock sits across from the TalkOS window, or where someone put it</summary>
+    </key>
+    <key name="height-share" type="d">
+      <range min="0" max="1"/>
+      <default>0.6</default>
+      <summary>How much of the height the window takes along the top or the bottom</summary>
+    </key>
+    <key name="width-share" type="d">
+      <range min="0" max="1"/>
+      <default>0.5</default>
+      <summary>How much of the width it takes along a side</summary>
+    </key>
+    <key name="window-rect" type="(iiii)">
+      <default>(0, 0, 0, 0)</default>
+      <summary>Where the TalkOS window was last, and its size. Counts when it is free</summary>
+    </key>
+    <key name="window-above" type="b">
+      <default>false</default>
+      <summary>The TalkOS window stays on top of others</summary>
+    </key>
+    <key name="window-everywhere" type="b">
+      <default>false</default>
+      <summary>The TalkOS window is on every desktop, and not only on the one where it was opened</summary>
+    </key>
+    <key name="skip-overview" type="b">
+      <default>true</default>
+      <summary>Start without the overview, on a GNOME that has no such setting of its own</summary>
+    </key>
+    <key name="apps-icon-size" type="i">
+      <range min="32" max="256"/>
+      <default>96</default>
+      <summary>How big the icons in the list of apps are. 96 leaves it to the desktop</summary>
+    </key>
+    <key name="size-chosen" type="d">
+      <range min="0" max="8"/>
+      <default>0</default>
+      <summary>How big someone wants everything, 1 being usual for the screen. 0 when they never chose</summary>
+    </key>
+    <key name="size-lines" type="i">
+      <default>0</default>
+      <summary>How many lines the screen had when they chose that</summary>
+    </key>
+    <key name="desktop-arrow" type="b">
+      <default>true</default>
+      <summary>An arrow to the next desktop while TalkOS fills the screen</summary>
+    </key>
+    <key name="desktop-arrow-side" type="s">
+      <choices><choice value="right"/><choice value="left"/></choices>
+      <default>'right'</default>
+      <summary>Which end of the top row the arrow is at</summary>
+    </key>
+    <key name="icons-hidden" type="b">
+      <default>false</default>
+      <summary>TalkOS switched Ubuntu's desktop icons off, on request</summary>
+    </key>
+    <key name="bare" type="b">
+      <default>false</default>
+      <summary>Up to 0.2, one switch for several pieces. Only read once, to carry it over</summary>
+    </key>
+    <key name="carried-over" type="b">
+      <default>false</default>
+      <summary>What the old switch stood for is in the keys above</summary>
+    </key>
+  </schema>
+</schemalist>

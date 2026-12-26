@@ -15,8 +15,8 @@
 //   - improved list_dir and weather logic
 // ============================================================================
 
-use std::collections::HashSet;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 use crate::core::skills::metadata::{SkillLibrary, SkillSpec};
 
@@ -59,8 +59,7 @@ fn strip_leading_phrase(user_text: &str, patterns: &[&str]) -> Option<String> {
         return None;
     }
 
-    let lower_words: Vec<String> =
-        original_words.iter().map(|w| w.to_lowercase()).collect();
+    let lower_words: Vec<String> = original_words.iter().map(|w| w.to_lowercase()).collect();
 
     let mut best_drop: Option<usize> = None;
 
@@ -133,14 +132,13 @@ fn strip_leading_phrase(user_text: &str, patterns: &[&str]) -> Option<String> {
 //     None
 // }
 
-
 // ----------------------------------------------------------------------------
 // Sample Phrase Token Set
 // ----------------------------------------------------------------------------
 
 fn sample_token_set(spec: &SkillSpec) -> HashSet<String> {
     let mut set = HashSet::new();
-    
+
     // FIXED: removed extraneous & that produced &&[&str]
     for phrase in spec.sample_phrases {
         for tok in tokenize(phrase) {
@@ -158,8 +156,10 @@ fn extract_free_text_generic(user_text: &str, spec: &SkillSpec) -> Option<String
     let text_tokens = tokenize(user_text);
     let sample_tokens = sample_token_set(spec);
 
-    let extracted: Vec<String> =
-        text_tokens.into_iter().filter(|t| !sample_tokens.contains(t)).collect();
+    let extracted: Vec<String> = text_tokens
+        .into_iter()
+        .filter(|t| !sample_tokens.contains(t))
+        .collect();
 
     if extracted.is_empty() {
         None
@@ -229,7 +229,9 @@ fn extract_location_segment(user_text: &str) -> Option<String> {
     for conn in [" in ", " at ", " for "].iter() {
         if let Some(i) = lower.find(conn) {
             let start = i + conn.len();
-            let tail = user_text[start..].trim().trim_matches(|c| c == '?' || c == '.');
+            let tail = user_text[start..]
+                .trim()
+                .trim_matches(|c| c == '?' || c == '.');
             if !tail.is_empty() {
                 return Some(tail.to_string());
             }
@@ -248,13 +250,7 @@ fn compute_confidence(base: f32, arg_count: usize, strong_pattern: bool) -> f32 
     if strong_pattern {
         score += 0.15;
     }
-    if score > 1.0 {
-        score = 1.0;
-    }
-    if score < 0.0 {
-        score = 0.0;
-    }
-    score
+    score.clamp(0.0, 1.0)
 }
 
 // ----------------------------------------------------------------------------
@@ -263,10 +259,14 @@ fn compute_confidence(base: f32, arg_count: usize, strong_pattern: bool) -> f32 
 
 fn extract_open_app_args(user_text: &str, spec: &SkillSpec) -> (Value, f32) {
     let patterns = [
-        "open", "open the",
-        "launch", "launch the",
-        "start", "start the",
-        "run", "run the",
+        "open",
+        "open the",
+        "launch",
+        "launch the",
+        "start",
+        "start the",
+        "run",
+        "run the",
     ];
 
     let mut app_name = String::new();
@@ -362,8 +362,7 @@ fn extract_list_dir_args(user_text: &str) -> (Value, f32) {
     let include_hidden =
         lower.contains("hidden") || lower.contains("dotfiles") || lower.contains("all files");
 
-    let recursive =
-        lower.contains("recursively") || lower.contains("subfolders");
+    let recursive = lower.contains("recursively") || lower.contains("subfolders");
 
     let mut arg_count = 0;
     if !path.is_empty() {
@@ -440,11 +439,15 @@ fn extract_weather_args(user_text: &str, spec: &SkillSpec) -> (Value, f32) {
 
 fn extract_calc_args(user_text: &str, spec: &SkillSpec) -> (Value, f32) {
     let patterns = [
-        "calculate", "calculate the",
+        "calculate",
+        "calculate the",
         "calc",
-        "solve", "solve for",
-        "what is", "whats",
-        "evaluate", "evaluate the",
+        "solve",
+        "solve for",
+        "what is",
+        "whats",
+        "evaluate",
+        "evaluate the",
     ];
 
     let mut expr = String::new();
@@ -537,12 +540,11 @@ pub fn extract_args(skill_id: &str, user_text: &str) -> ArgExtractionResult {
         "user.weather" => extract_weather_args(user_text, spec),
         "user.calc" => extract_calc_args(user_text, spec),
 
-        "system.time_now" |
-        "system.uuid" |
-        "system.help" |
-        "system.memory_dump" => extract_zero_arg_system(),
+        "system.time_now" | "system.uuid" | "system.help" | "system.memory_dump" => {
+            extract_zero_arg_system()
+        }
 
-        _ => extract_generic(&spec.id, user_text, spec),
+        _ => extract_generic(spec.id, user_text, spec),
     };
 
     ArgExtractionResult { args, confidence }

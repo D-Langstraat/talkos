@@ -1,0 +1,18 @@
+get rid of the clock | hmm no, give it back | shove it over to the left	clock is gone | clock is back | clock&left
+place the clock in the bottom right corner | nah, other side | hide that	bottom-right | bottom-left | clock is gone
+put the dock on the right | put it at the bottom | hide it	RIGHT | BOTTOM | dock
+start spotify | put it on the left half | close that	spotify | left | close
+bring up firefox | minimize it | now bring it back	firefox | minimize | act
+switch to dark mode | undo that | ok do it again	prefer-dark | dark | prefer-dark
+turn on do not disturb | switch it off	show-banners | show-banners
+create a folder named Trip | call it Holiday instead | delete it	Trip | Holiday | trash
+bluetooth off | turn it back on please	power off | power on
+brightness at 60 | dim it a little | too much	60 | step | step
+play low tide | stop it | unpause it	low tide | playerctl | playerctl play
+hide the dock | turn on night light | switch it off again | and show the dock	dock | night-light-enabled true | night-light-enabled false | dock
+speak softer | even softer | ok louder again	60% | 50% | 60%
+mute the sound | turn that back on | set it to 30	mute | mute | 30
+where is my budget file | open it	documents | budget
+remove the desktop icons | bring them back	icons | icons
+make the text bigger | smaller again | reset it	text | text | text
+hide the top bar | show it | move it to the left	top bar | top bar | top bar

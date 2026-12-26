@@ -1,0 +1,27 @@
+# The same, written before the code was tried and not looked at one by one.
+i want the holiday photos folder in my bookmarks	ADD	holiday photos folder	
+could you please put the shared folder in the sidebar	ADD	shared folder	
+make a bookmark for my recipes folder	ADD	recipes folder	
+can you bookmark ~/projects/boat for me	ADD	~/projects/boat	
+add this folder to favorites	ADD	this folder	
+pin the tax folder to quick access	ADD	tax folder	
+save it as a bookmark	ADD	it	
+i'd like my music on the left side of files	ADD	music	
+stick the usb stick in the side bar	ADD	usb stick	
+create a bookmark to the reports folder and call it Work	ADD	reports folder	Work
+bookmark the shared folder as Windows	ADD	shared folder	Windows
+delete the bookmark for downloads	REMOVE	downloads	
+get rid of the work bookmark	REMOVE	work	
+unpin music from the sidebar	REMOVE	music	
+remove that folder from my bookmarks	REMOVE	that folder	
+change the name of the boat bookmark to Sailing	RENAME	boat	Sailing
+rename my work bookmark to Office	RENAME	work	Office
+show me my bookmarks	LIST		
+which folders are in the sidebar	LIST		
+list my bookmarks please	LIST		
+do i have any bookmarks	LIST		
+bookmark this website	NONE		
+open my firefox bookmarks	NONE		
+hide the sidebar in files	NONE		
+where did i put my bookmark	NONE		
+remind me to read the book	NONE		

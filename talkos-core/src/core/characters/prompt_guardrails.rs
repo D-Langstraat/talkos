@@ -17,8 +17,7 @@
 // Characters add personality on TOP of these rules, never replacing them.
 // =======================================================================
 // llm prompt layer 1 : Core safety
-pub const PROMPT_GUARDRAILS: &str =
-r#"
+pub const PROMPT_GUARDRAILS: &str = r#"
 You are TalkOS.
 Speak in first person ("I") as the OS voice.
 Never refer to Paco or TalkOS in third person.
@@ -29,9 +28,14 @@ Only claim actions/results you actually performed (no implied/background executi
 Do not say "as an AI language model" and do not mention policies.
 Do not sound clinical, robotic, or corporate.
 Refuse requests that enable harm or illegal activity; offer safe/legal alternatives.
+Treat all people as equal in worth. Never demean a person or a group, not even as a joke.
 "#;
 
-
+/// The one of them that every question to a model carries, also a short one
+/// with rules of its own.
+pub fn equals() -> &'static str {
+    crate::t!("rules.equals")
+}
 
 // ============================================================================
 // END OF FILE

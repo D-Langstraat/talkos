@@ -21,14 +21,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::core::semantic_search::chunker::chunk_file;
 use crate::core::semantic_search::database;
-use crate::core::semantic_search::indexer::{IndexConfig, FileToIndex, walk_index_roots};
-use crate::core::semantic_search::history_indexer::{index_history as index_history_impl, IndexError as HistoryIndexError};
-use crate::core::semantic_search::log_chunker::{chunk_build_log, chunk_runtime_log, parse_build_header, resolve_log_chunk_times};
+use crate::core::semantic_search::history_indexer::{
+    index_history as index_history_impl, IndexError as HistoryIndexError,
+};
+use crate::core::semantic_search::indexer::{walk_index_roots, FileToIndex, IndexConfig};
+use crate::core::semantic_search::log_chunker::{
+    chunk_build_log, chunk_runtime_log, parse_build_header, resolve_log_chunk_times,
+};
 use crate::core::semantic_search::log_discovery::{discover_logs, LogDiscoveryConfig};
-use crate::core::semantic_search::log_indexer::{build_log_chunk, IndexError as LogIndexError};
+use crate::core::semantic_search::log_indexer::build_log_chunk;
 use crate::core::semantic_search::log_ingestion::safe_read_log;
+use crate::core::semantic_search::tokenizer;
 use crate::core::semantic_search::vectorizer::{vectorize_text, VECTOR_DIMS, VECTOR_VERSION};
-use crate::interprocess_communication::messages::{SearchOptions, SearchResult, SearchScope, SearchSource};
+use crate::interprocess_communication::messages::{
+    SearchOptions, SearchResult, SearchScope, SearchSource,
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Semantic Search Service
@@ -36,6 +43,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Handles semantic search queries over the codebase. This service is
 /// designed to be shared across threads via Arc.
 pub struct SemanticSearchService {
+    /// Vectors by meaning, kept in memory between questions.
+    meaning: std::sync::Mutex<super::meaning::MeaningIndex>,
     // Future: database handles, vector backend, config, etc.
     // For ST-0103, we keep it minimal as a stub.
     /// Query counter to verify service instance is shared (ST-0103 test)
@@ -46,6 +55,7 @@ impl SemanticSearchService {
     /// Create a new SemanticSearchService instance.
     pub fn new() -> Self {
         SemanticSearchService {
+            meaning: Default::default(),
             query_count: AtomicU64::new(0),
         }
     }
@@ -159,8 +169,9 @@ impl SemanticSearchService {
             // AND line does not contain :: anywhere
             if !line.contains("::") {
                 // Check for <Q> { or <Q>( at start of line (after trimming)
-                if line_trimmed.starts_with(&format!("{} {{", query)) ||
-                   line_trimmed.starts_with(&format!("{}(", query)) {
+                if line_trimmed.starts_with(&format!("{} {{", query))
+                    || line_trimmed.starts_with(&format!("{}(", query))
+                {
                     return 0.80;
                 }
             }
@@ -220,169 +231,111 @@ impl SemanticSearchService {
         scope: &SearchScope,
         options: &SearchOptions,
     ) -> Vec<SearchResult> {
-        use crate::core::semantic_search::database;
-        use crate::core::semantic_search::vectorizer::{vectorize_text, cosine, VECTOR_VERSION};
+        self.query_with_stats(query, scope, options).0
+    }
 
-        // Increment query counter to verify service instance is shared
-        let count = self.query_count.fetch_add(1, Ordering::Relaxed) + 1;
-
-        // Debug: log the query (can be removed or gated behind debug flag later)
-        eprintln!(
-            "[SemanticSearchService] Query #{}: \"{}\", scope: {:?}, options: {:?}",
-            count, query, scope, options
-        );
-
-        // Step 2: Vectorize query text
-        let query_vector = vectorize_text(query);
-
-        // Check if query vector is zero (empty query or all stopwords)
-        let query_norm_sq: f32 = query_vector.iter().map(|x| x * x).sum();
-        if query_norm_sq == 0.0 {
-            eprintln!("[SemanticSearchService] Query vector is zero (empty or all stopwords)");
-            return vec![];
-        }
-
-        // Step 3: Fetch candidates with scope filtering (ST-0301)
-        let conn = match database::open_database() {
-            Ok(conn) => conn,
-            Err(e) => {
-                eprintln!("[SemanticSearchService] Failed to open database: {}", e);
-                return vec![];
-            }
+    /// Search by words and, when a model is given, by meaning too, returning
+    /// whole passages, best first, each with what made it fit.
+    pub fn find(
+        &self,
+        query: &str,
+        scope: &SearchScope,
+        options: &SearchOptions,
+        model: Option<&dyn super::meaning::Embedder>,
+    ) -> Vec<Passage> {
+        let Ok(conn) = database::open_database() else {
+            return Vec::new();
         };
-
-        let (candidates, mut skipped_invalid_vectors) = match database::fetch_candidates(&conn, scope, VECTOR_VERSION) {
-            Ok((candidates, skipped)) => (candidates, skipped),
-            Err(e) => {
-                eprintln!("[SemanticSearchService] Failed to fetch candidates: {}", e);
-                return vec![];
-            }
+        let wide = SearchOptions {
+            top_k: (options.top_k * 3).max(20),
+            ..options.clone()
         };
-
-        eprintln!(
-            "[SemanticSearchService] Found {} candidates after scope filtering",
-            candidates.len()
-        );
-
-        if candidates.is_empty() {
-            return vec![];
-        }
-
-        // Step 4: Compute cosine similarity for each candidate
-        // Bounds clamping (ST-0304E)
-        let min_score = options.min_score
-            .map(|s| s.max(0.0).min(1.0))  // Clamp to [0.0, 1.0]
-            .unwrap_or(0.0);
-        let top_k = if options.top_k == 0 {
-            0  // top_k == 0 returns empty results
-        } else {
-            options.top_k.min(50)  // Cap at 50
-        };
-
-        let mut scored_candidates: Vec<(f32, &database::CandidateRow)> = Vec::new();
-
-        for candidate in &candidates {
-            // Compute cosine similarity (dot product since both are normalized)
-            let mut cosine_score = cosine(&query_vector, &candidate.vector);
-
-            // Guard against NaN/inf (ST-0304E)
-            // Note: We clamp to 0.0, not skip, so this doesn't count as skipped (ST-0304F)
-            if !cosine_score.is_finite() {
-                cosine_score = 0.0;
+        let sources = scope.sources.clone().unwrap_or_default();
+        let by_words = self.ranked_ids(query, scope, &wide);
+        // A long message hides one telling line from a comparison of the whole,
+        // so rare words count by themselves too.
+        let by_rare = by_rare_words(&conn, query, &sources);
+        let by_meaning = model.and_then(|model| {
+            let mut index = self.meaning.lock().unwrap_or_else(|e| e.into_inner());
+            match index.read(&conn, model, query) {
+                Ok(question) => {
+                    let near = index.nearest(&question, &sources, wide.top_k);
+                    Some((question, near))
+                }
+                Err(e) => {
+                    log::debug!("search by meaning skipped: {e}");
+                    None
+                }
             }
-
-            // ST-0304G: Apply lexical boost
-            let lexical_boost = Self::lexical_boost(query, &candidate.path, &candidate.text);
-
-            // ST-0304H: Apply definition boost, usage penalty, and test penalty
-            let definition_boost = Self::rust_definition_boost(query, &candidate.text);
-            let usage_penalty = Self::usage_penalty(query, &candidate.text);
-            let test_penalty = Self::test_chunk_penalty(&candidate.text);
-
-            // Combine all boosts and penalties
-            let final_score = (cosine_score + lexical_boost + definition_boost + usage_penalty + test_penalty)
-                .max(0.0)  // Clamp to [0.0, 1.0]
-                .min(1.0);
-
-            // Guard against non-finite final score
-            let final_score = if final_score.is_finite() { final_score } else { 0.0 };
-
-            // Filter by min_score (using final_score)
-            if final_score >= min_score {
-                scored_candidates.push((final_score, candidate));
-            }
-        }
-
-        // Step 5: Sort with deterministic tie-breakers
-        // Sort by: final_score DESC, path ASC, start_line ASC, end_line ASC, workspace ASC, source ASC, chunk_id ASC
-        // Use f32::total_cmp for deterministic float comparison
-        scored_candidates.sort_by(|a, b| {
-            // Primary: final_score descending using total_cmp for determinism
-            b.0.total_cmp(&a.0)
-                // Tie-breaker 1: path ascending
-                .then_with(|| a.1.path.cmp(&b.1.path))
-                // Tie-breaker 2: start_line ascending
-                .then_with(|| a.1.start_line.cmp(&b.1.start_line))
-                // Tie-breaker 3: end_line ascending
-                .then_with(|| a.1.end_line.cmp(&b.1.end_line))
-                // Tie-breaker 4: workspace ascending (None/empty sorts before Some)
-                .then_with(|| {
-                    match (&a.1.workspace, &b.1.workspace) {
-                        (a_ws, b_ws) if a_ws.is_empty() && b_ws.is_empty() => std::cmp::Ordering::Equal,
-                        (a_ws, _) if a_ws.is_empty() => std::cmp::Ordering::Less,
-                        (_, b_ws) if b_ws.is_empty() => std::cmp::Ordering::Greater,
-                        (a_ws, b_ws) => a_ws.cmp(b_ws),
-                    }
-                })
-                // Tie-breaker 5: source ascending
-                .then_with(|| a.1.source.cmp(&b.1.source))
-                // Tie-breaker 6: chunk_id ascending (final tie-break)
-                .then_with(|| a.1.chunk_id.cmp(&b.1.chunk_id))
         });
 
-        // Take top_k
-        let top_candidates: Vec<_> = scored_candidates.into_iter().take(top_k).collect();
-
-        // Step 6: Convert to SearchResult
-        let results: Vec<SearchResult> = top_candidates
-            .into_iter()
-            .map(|(score, candidate)| {
-                // Convert DB source string to SearchSource enum
-                let source = SearchSource::from_db_str(candidate.source.as_str())
-                    .unwrap_or(SearchSource::Code); // Default fallback
-
-                // Generate formatted snippet (ST-0303)
-                let snippet = format_snippet(&candidate.text, 240);
-
-                SearchResult {
-                    source,
-                    path: candidate.path.clone(),
-                    workspace: Some(candidate.workspace.clone()),
-                    start_line: candidate.start_line as u32,
-                    end_line: candidate.end_line as u32,
-                    score,
-                    snippet,
+        let fits: Vec<(String, Fit)> = match by_meaning {
+            Some((question, near)) if is_talk(&sources) => {
+                let ids = by_words.into_iter().take(wide.top_k);
+                let ids = ids.chain(by_rare.iter().take(wide.top_k).map(|(id, _)| id.clone()));
+                let mut ids: Vec<String> = ids.chain(near.into_iter().map(|(id, _)| id)).collect();
+                ids.sort();
+                ids.dedup();
+                let shares: HashMap<&str, f32> =
+                    by_rare.iter().map(|(id, s)| (id.as_str(), *s)).collect();
+                ids.into_iter()
+                    .map(|id| {
+                        let near = super::meaning::vector_of(&conn, &id)
+                            .map(|there| super::meaning::dot(&question, &there));
+                        let words = shares.get(id.as_str()).copied().unwrap_or_default();
+                        (id, Fit::of(near, words))
+                    })
+                    .collect()
+            }
+            by_meaning => {
+                // Without a comparison that holds for all, they are joined by
+                // rank. Found in more than one way ranks above any alone.
+                let mut fits: HashMap<String, Fit> = HashMap::new();
+                let join = |rank: usize| 1.0 / (20.0 + rank as f32);
+                for (rank, id) in by_words.into_iter().enumerate() {
+                    fits.entry(id).or_default().score += join(rank);
                 }
+                for (rank, (id, words)) in by_rare.into_iter().take(wide.top_k).enumerate() {
+                    let fit = fits.entry(id).or_default();
+                    fit.score += 1.5 * join(rank);
+                    fit.words = words;
+                }
+                let near = by_meaning.map(|(_, near)| near).unwrap_or_default();
+                let close = near.into_iter().filter(|(_, near)| *near > 0.45);
+                for (rank, (id, near)) in close.enumerate() {
+                    let fit = fits.entry(id).or_default();
+                    fit.score += join(rank);
+                    fit.meaning = Some(near);
+                }
+                fits.into_iter().collect()
+            }
+        };
+
+        let mut ranked = fits;
+        ranked.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then_with(|| a.0.cmp(&b.0)));
+        ranked
+            .into_iter()
+            .filter_map(|(id, fit)| {
+                Passage::load(&conn, &id).map(|passage| Passage { fit, ..passage })
             })
-            .collect();
+            .take(options.top_k)
+            .collect()
+    }
 
-        eprintln!(
-            "[SemanticSearchService] Returning {} results (top_k={}, min_score={})",
-            results.len(),
-            top_k,
-            min_score
-        );
+    /// Whether searching by meaning does what it should, tried on what is here.
+    pub fn health(
+        &self,
+        model: &dyn super::meaning::Embedder,
+        tries: usize,
+    ) -> Result<super::meaning::Health, String> {
+        let conn = database::open_database().map_err(|e| e.to_string())?;
+        let mut index = self.meaning.lock().unwrap_or_else(|e| e.into_inner());
+        index.health(&conn, model.model(), tries)
+    }
 
-        // Log skipped invalid vectors summary (ST-0304F)
-        // Note: This is logged without request_id since query() doesn't have it
-        if skipped_invalid_vectors > 0 {
-            eprintln!(
-                "[INFO] semantic_search skipped_invalid_vectors={}",
-                skipped_invalid_vectors
-            );
-        }
-
-        results
+    fn ranked_ids(&self, query: &str, scope: &SearchScope, options: &SearchOptions) -> Vec<String> {
+        let (results, _) = self.ranked(query, scope, options);
+        results.into_iter().map(|(_, c)| c.chunk_id).collect()
     }
 
     /// Execute a semantic search query and return results with statistics.
@@ -403,16 +356,43 @@ impl SemanticSearchService {
         scope: &SearchScope,
         options: &SearchOptions,
     ) -> (Vec<SearchResult>, u32) {
+        let (ranked, skipped_invalid_vectors) = self.ranked(query, scope, options);
+        let results = ranked
+            .into_iter()
+            .map(|(score, candidate)| SearchResult {
+                source: SearchSource::from_db_str(candidate.source.as_str())
+                    .unwrap_or(SearchSource::Code),
+                snippet: format_snippet(&candidate.text, 240),
+                path: candidate.path,
+                workspace: Some(candidate.workspace),
+                start_line: candidate.start_line as u32,
+                end_line: candidate.end_line as u32,
+                score,
+            })
+            .collect();
+        (results, skipped_invalid_vectors)
+    }
+
+    /// The best chunks for a query by shared words, best first.
+    fn ranked(
+        &self,
+        query: &str,
+        scope: &SearchScope,
+        options: &SearchOptions,
+    ) -> (Vec<(f32, database::CandidateRow)>, u32) {
         use crate::core::semantic_search::database;
-        use crate::core::semantic_search::vectorizer::{vectorize_text, cosine, VECTOR_VERSION};
+        use crate::core::semantic_search::vectorizer::{cosine, vectorize_text, VECTOR_VERSION};
 
         // Increment query counter
         let count = self.query_count.fetch_add(1, Ordering::Relaxed) + 1;
 
         // Debug: log the query (can be removed or gated behind debug flag later)
-        eprintln!(
+        log::debug!(
             "[SemanticSearchService] Query #{}: \"{}\", scope: {:?}, options: {:?}",
-            count, query, scope, options
+            count,
+            query,
+            scope,
+            options
         );
 
         // Step 2: Vectorize query text
@@ -421,7 +401,7 @@ impl SemanticSearchService {
         // Check if query vector is zero (empty query or all stopwords)
         let query_norm_sq: f32 = query_vector.iter().map(|x| x * x).sum();
         if query_norm_sq == 0.0 {
-            eprintln!("[SemanticSearchService] Query vector is zero (empty or all stopwords)");
+            log::debug!("[SemanticSearchService] Query vector is zero (empty or all stopwords)");
             return (vec![], 0);
         }
 
@@ -429,20 +409,21 @@ impl SemanticSearchService {
         let conn = match database::open_database() {
             Ok(conn) => conn,
             Err(e) => {
-                eprintln!("[SemanticSearchService] Failed to open database: {}", e);
+                log::debug!("[SemanticSearchService] Failed to open database: {}", e);
                 return (vec![], 0);
             }
         };
 
-        let (candidates, mut skipped_invalid_vectors) = match database::fetch_candidates(&conn, scope, VECTOR_VERSION) {
-            Ok((candidates, skipped)) => (candidates, skipped),
-            Err(e) => {
-                eprintln!("[SemanticSearchService] Failed to fetch candidates: {}", e);
-                return (vec![], 0);
-            }
-        };
+        let (candidates, skipped_invalid_vectors) =
+            match database::fetch_candidates(&conn, scope, VECTOR_VERSION) {
+                Ok((candidates, skipped)) => (candidates, skipped),
+                Err(e) => {
+                    log::debug!("[SemanticSearchService] Failed to fetch candidates: {}", e);
+                    return (vec![], 0);
+                }
+            };
 
-        eprintln!(
+        log::debug!(
             "[SemanticSearchService] Found {} candidates after scope filtering",
             candidates.len()
         );
@@ -453,18 +434,19 @@ impl SemanticSearchService {
 
         // Step 4: Compute cosine similarity for each candidate
         // Bounds clamping (ST-0304E)
-        let min_score = options.min_score
-            .map(|s| s.max(0.0).min(1.0))  // Clamp to [0.0, 1.0]
+        let min_score = options
+            .min_score
+            .map(|s| s.clamp(0.0, 1.0)) // Clamp to [0.0, 1.0]
             .unwrap_or(0.0);
         let top_k = if options.top_k == 0 {
-            0  // top_k == 0 returns empty results
+            0 // top_k == 0 returns empty results
         } else {
-            options.top_k.min(50)  // Cap at 50
+            options.top_k.min(50) // Cap at 50
         };
 
-        let mut scored_candidates: Vec<(f32, &database::CandidateRow)> = Vec::new();
+        let mut scored_candidates: Vec<(f32, database::CandidateRow)> = Vec::new();
 
-        for candidate in &candidates {
+        for candidate in candidates {
             // Compute cosine similarity (dot product since both are normalized)
             let mut cosine_score = cosine(&query_vector, &candidate.vector);
 
@@ -483,12 +465,16 @@ impl SemanticSearchService {
             let test_penalty = Self::test_chunk_penalty(&candidate.text);
 
             // Combine all boosts and penalties
-            let final_score = (cosine_score + lexical_boost + definition_boost + usage_penalty + test_penalty)
-                .max(0.0)  // Clamp to [0.0, 1.0]
-                .min(1.0);
+            let final_score =
+                (cosine_score + lexical_boost + definition_boost + usage_penalty + test_penalty)
+                    .clamp(0.0, 1.0);
 
             // Guard against non-finite final score
-            let final_score = if final_score.is_finite() { final_score } else { 0.0 };
+            let final_score = if final_score.is_finite() {
+                final_score
+            } else {
+                0.0
+            };
 
             // Filter by min_score (using final_score)
             if final_score >= min_score {
@@ -509,13 +495,11 @@ impl SemanticSearchService {
                 // Tie-breaker 3: end_line ascending
                 .then_with(|| a.1.end_line.cmp(&b.1.end_line))
                 // Tie-breaker 4: workspace ascending (None/empty sorts before Some)
-                .then_with(|| {
-                    match (&a.1.workspace, &b.1.workspace) {
-                        (a_ws, b_ws) if a_ws.is_empty() && b_ws.is_empty() => std::cmp::Ordering::Equal,
-                        (a_ws, _) if a_ws.is_empty() => std::cmp::Ordering::Less,
-                        (_, b_ws) if b_ws.is_empty() => std::cmp::Ordering::Greater,
-                        (a_ws, b_ws) => a_ws.cmp(b_ws),
-                    }
+                .then_with(|| match (&a.1.workspace, &b.1.workspace) {
+                    (a_ws, b_ws) if a_ws.is_empty() && b_ws.is_empty() => std::cmp::Ordering::Equal,
+                    (a_ws, _) if a_ws.is_empty() => std::cmp::Ordering::Less,
+                    (_, b_ws) if b_ws.is_empty() => std::cmp::Ordering::Greater,
+                    (a_ws, b_ws) => a_ws.cmp(b_ws),
                 })
                 // Tie-breaker 5: source ascending
                 .then_with(|| a.1.source.cmp(&b.1.source))
@@ -523,41 +507,146 @@ impl SemanticSearchService {
                 .then_with(|| a.1.chunk_id.cmp(&b.1.chunk_id))
         });
 
-        // Take top_k
-        let top_candidates: Vec<_> = scored_candidates.into_iter().take(top_k).collect();
-
-        // Step 6: Convert to SearchResult
-        let results: Vec<SearchResult> = top_candidates
-            .into_iter()
-            .map(|(score, candidate)| {
-                // Convert DB source string to SearchSource enum
-                let source = SearchSource::from_db_str(candidate.source.as_str())
-                    .unwrap_or(SearchSource::Code); // Default fallback
-
-                // Generate formatted snippet (ST-0303)
-                let snippet = format_snippet(&candidate.text, 240);
-
-                SearchResult {
-                    source,
-                    path: candidate.path.clone(),
-                    workspace: Some(candidate.workspace.clone()),
-                    start_line: candidate.start_line as u32,
-                    end_line: candidate.end_line as u32,
-                    score,
-                    snippet,
-                }
-            })
-            .collect();
-
-        eprintln!(
-            "[SemanticSearchService] Returning {} results (top_k={}, min_score={})",
-            results.len(),
-            top_k,
-            min_score
-        );
-
-        (results, skipped_invalid_vectors)
+        scored_candidates.truncate(top_k);
+        (scored_candidates, skipped_invalid_vectors)
     }
+}
+
+/// Why a passage was found. Nothing here is a chance: the first two say how
+/// close it is, and the last only puts them in order.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Fit {
+    /// How close the meaning is, when both have been read for it.
+    pub meaning: Option<f32>,
+    /// How much of what was asked is in it word for word. Rare words are more.
+    pub words: f32,
+    pub score: f32,
+}
+
+impl Fit {
+    /// Closer than this is about the same thing. Below it, "nearest" only means
+    /// "least unrelated". Measured with chats of made-up people.
+    pub const CLOSE: f32 = 0.5;
+    /// All the words of a question are worth this much of being closer.
+    const ALL_THE_WORDS: f32 = 0.25;
+
+    fn of(meaning: Option<f32>, words: f32) -> Self {
+        // Not read for its meaning yet, so that says nothing against it.
+        let near = meaning.unwrap_or(Self::CLOSE);
+        Self {
+            meaning,
+            words,
+            score: near + Self::ALL_THE_WORDS * words,
+        }
+    }
+
+    pub fn by_meaning(&self) -> bool {
+        self.meaning.is_some_and(|near| near >= Self::CLOSE)
+    }
+
+    /// Half of what was asked, by the weight of the words.
+    pub fn by_words(&self) -> bool {
+        self.words >= 0.5
+    }
+}
+
+/// A piece of indexed text, whole, with where and when it is from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Passage {
+    pub source: SearchSource,
+    pub path: String,
+    pub start_line: u32,
+    pub end_line: u32,
+    pub text: String,
+    pub time_ms: Option<i64>,
+    pub fit: Fit,
+}
+
+impl Passage {
+    /// About what was asked, and not only the nearest there is.
+    pub fn fits(&self) -> bool {
+        self.fit.by_meaning() || self.fit.by_words()
+    }
+
+    fn load(conn: &rusqlite::Connection, id: &str) -> Option<Self> {
+        conn.query_row(
+            "SELECT source, path, start_line, end_line, text, time_start_utc_ms
+             FROM chunks WHERE id = ?1",
+            [id],
+            |r| {
+                Ok(Self {
+                    source: SearchSource::from_db_str(&r.get::<_, String>(0)?)
+                        .unwrap_or(SearchSource::Code),
+                    path: r.get(1)?,
+                    start_line: r.get(2)?,
+                    end_line: r.get(3)?,
+                    text: r.get(4)?,
+                    time_ms: r.get(5)?,
+                    fit: Fit::default(),
+                })
+            },
+        )
+        .ok()
+    }
+}
+
+/// Chats only: code and logs have rules of their own.
+fn is_talk(sources: &[SearchSource]) -> bool {
+    let talk = |s: &SearchSource| matches!(s, SearchSource::Chat | SearchSource::ChatSummary);
+    !sources.is_empty() && sources.iter().all(talk)
+}
+
+/// The passages with telling words of the query in them, best first, and how
+/// much of the query that is. Rare words weigh more.
+fn by_rare_words(
+    conn: &rusqlite::Connection,
+    query: &str,
+    sources: &[SearchSource],
+) -> Vec<(String, f32)> {
+    if !is_talk(sources) {
+        return Vec::new();
+    }
+    let mut words: Vec<String> = tokenizer::telling(query);
+    words.sort();
+    words.dedup();
+    let names: Vec<String> = sources
+        .iter()
+        .map(|s| format!("'{}'", s.db_str()))
+        .collect();
+    let sources = names.join(",");
+    let all: f64 = conn
+        .query_row(
+            &format!("SELECT COUNT(*) FROM chunks WHERE source IN ({sources})"),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0.0);
+    let mut scores: HashMap<String, f64> = HashMap::new();
+    let mut whole = 0.0;
+    for word in words.iter().take(8) {
+        let with_it = || -> rusqlite::Result<Vec<String>> {
+            conn.prepare_cached(&format!(
+                "SELECT id FROM chunks WHERE source IN ({sources})
+                 AND instr(lower(text), ' ' || ?1) > 0"
+            ))?
+            .query_map([word], |r| r.get(0))?
+            .collect()
+        };
+        let Ok(ids) = with_it() else {
+            continue;
+        };
+        let weight = (1.0 + all / (ids.len() as f64 + 1.0)).ln();
+        whole += weight;
+        for id in ids {
+            *scores.entry(id).or_default() += weight;
+        }
+    }
+    let mut ranked: Vec<(String, f32)> = scores
+        .into_iter()
+        .map(|(id, score)| (id, (score / whole) as f32))
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ranked
 }
 
 impl SemanticSearchService {
@@ -572,13 +661,12 @@ impl SemanticSearchService {
     /// The index build is idempotent: running twice yields the same chunk/vector counts.
     pub fn build_index(&self, _repo_root: &Path) -> Result<IndexSummary, IndexError> {
         // Open database
-        let mut conn = database::open_database()
-            .map_err(|e| IndexError::Database(e.to_string()))?;
+        let mut conn =
+            database::open_database().map_err(|e| IndexError::Database(e.to_string()))?;
 
         // Discover files (ST-0202)
         let config = IndexConfig::default_mvp();
-        let walk_result = walk_index_roots(&config)
-            .map_err(|e| IndexError::Discovery(e))?;
+        let walk_result = walk_index_roots(&config).map_err(IndexError::Discovery)?;
 
         let mut summary = IndexSummary {
             files_discovered: walk_result.files_to_index.len(),
@@ -617,6 +705,11 @@ impl SemanticSearchService {
                 }
             }
 
+            // In quiet work somebody may come. What was read stays, and the
+            // next quiet moment goes on from here.
+            if crate::core::exec::runner::gives_way() {
+                return Ok(summary);
+            }
             match self.process_file(&mut conn, file) {
                 Ok(file_summary) => {
                     summary.files_processed += 1;
@@ -635,7 +728,11 @@ impl SemanticSearchService {
                         file.size_bytes,
                     ) {
                         // Log but don't fail the whole build
-                        eprintln!("Warning: Failed to upsert file metadata for {}: {}", file.path_rel, e);
+                        log::debug!(
+                            "Warning: Failed to upsert file metadata for {}: {}",
+                            file.path_rel,
+                            e
+                        );
                     }
                 }
                 Err(e) => {
@@ -658,7 +755,7 @@ impl SemanticSearchService {
                 summary.files_removed = removed;
             }
             Err(e) => {
-                eprintln!("Warning: Failed to cleanup deleted files: {}", e);
+                log::debug!("Warning: Failed to cleanup deleted files: {}", e);
             }
         }
 
@@ -673,8 +770,7 @@ impl SemanticSearchService {
         use crate::core::semantic_search::log_indexer::IndexError as LogIndexError;
 
         // Open database
-        let mut conn = database::open_database()
-            .map_err(|e| IndexError::Database(e.to_string()))?;
+        let conn = database::open_database().map_err(|e| IndexError::Database(e.to_string()))?;
 
         // Discover logs
         let config = LogDiscoveryConfig::default();
@@ -682,7 +778,6 @@ impl SemanticSearchService {
             .map_err(|e| IndexError::Discovery(format!("Failed to discover logs: {}", e)))?;
 
         let mut indexed_count = 0;
-        let mut skipped_non_utf8 = 0u64;
         let now_utc_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| IndexError::Database("Time conversion error".to_string()))?
@@ -694,8 +789,9 @@ impl SemanticSearchService {
             let rel_path = &log.rel_path;
 
             // Safe read (conditional tail guard)
-            let (content, _byte_count) = safe_read_log(abs_path)
-                .map_err(|e| IndexError::Discovery(format!("Failed to read log {}: {}", abs_path.display(), e)))?;
+            let (content, _byte_count) = safe_read_log(abs_path).map_err(|e| {
+                IndexError::Discovery(format!("Failed to read log {}: {}", abs_path.display(), e))
+            })?;
 
             // LOCKED: Validate UTF-8, skip if invalid (never use from_utf8_lossy)
             match std::str::from_utf8(&content) {
@@ -703,9 +799,8 @@ impl SemanticSearchService {
                     // Valid UTF-8 - proceed with chunking
                 }
                 Err(_) => {
-                    skipped_non_utf8 += 1;
-                    eprintln!("[DEBUG] Skipping non-UTF-8 log file: {:?}", abs_path);
-                    continue;  // Skip this file
+                    log::debug!("[DEBUG] Skipping non-UTF-8 log file: {:?}", abs_path);
+                    continue; // Skip this file
                 }
             }
 
@@ -720,8 +815,8 @@ impl SemanticSearchService {
                         chunk_build_log(&content, header_timestamp.unwrap_or(log.mtime_ms)),
                         header_timestamp,
                     )
-                },
-                _ => continue,  // Unknown subtype
+                }
+                _ => continue, // Unknown subtype
             };
 
             // Populate metadata and store
@@ -755,7 +850,10 @@ impl SemanticSearchService {
                         continue;
                     }
                     Err(e) => {
-                        return Err(IndexError::Database(format!("Failed to build log chunk: {}", e)));
+                        return Err(IndexError::Database(format!(
+                            "Failed to build log chunk: {}",
+                            e
+                        )));
                     }
                 };
 
@@ -794,17 +892,29 @@ impl SemanticSearchService {
         Ok(indexed_count)
     }
 
+    /// Index past conversations and their summaries. Only messages added since
+    /// the last run are read. Returns the number of chunks written.
+    pub fn index_chats(
+        &self,
+        memory: &crate::core::memory::MemoryCache,
+    ) -> Result<usize, IndexError> {
+        let mut conn =
+            database::open_database().map_err(|e| IndexError::Database(e.to_string()))?;
+        super::chat_indexer::index_chats(&mut conn, memory).map_err(IndexError::Database)
+    }
+
     /// Index history into the semantic search store (ST-0803).
     ///
     /// Discovers history file, chunks it, vectorizes, and stores in the database.
     /// Returns the number of chunks indexed.
     pub fn index_history(&self) -> Result<usize, IndexError> {
-        index_history_impl()
-            .map_err(|e| match e {
-                HistoryIndexError::InvalidByteOffset => IndexError::Database("Invalid byte offset (overflow)".to_string()),
-                HistoryIndexError::Database(msg) => IndexError::Database(msg),
-                HistoryIndexError::Discovery(msg) => IndexError::Discovery(msg),
-            })
+        index_history_impl().map_err(|e| match e {
+            HistoryIndexError::InvalidByteOffset => {
+                IndexError::Database("Invalid byte offset (overflow)".to_string())
+            }
+            HistoryIndexError::Database(msg) => IndexError::Database(msg),
+            HistoryIndexError::Discovery(msg) => IndexError::Discovery(msg),
+        })
     }
 
     /// Process a single file: chunk -> vectorize -> store.
@@ -816,8 +926,9 @@ impl SemanticSearchService {
         file: &FileToIndex,
     ) -> Result<FileSummary, IndexError> {
         // Chunk file (ST-0203) - chunk_file reads the file internally
-        let chunks = chunk_file(file)
-            .map_err(|e| IndexError::Chunking(format!("Failed to chunk {}: {}", file.path_rel, e)))?;
+        let chunks = chunk_file(file).map_err(|e| {
+            IndexError::Chunking(format!("Failed to chunk {}: {}", file.path_rel, e))
+        })?;
 
         let mut file_summary = FileSummary {
             chunks_generated: chunks.len(),
@@ -827,7 +938,8 @@ impl SemanticSearchService {
         };
 
         // Start transaction
-        let tx = conn.transaction()
+        let tx = conn
+            .transaction()
             .map_err(|e| IndexError::Database(format!("Failed to start transaction: {}", e)))?;
 
         // Collect new chunk IDs
@@ -838,21 +950,21 @@ impl SemanticSearchService {
             // Upsert chunk
             let chunk_id = database::insert_chunk(
                 &tx,
-                &chunk.id,  // Pre-computed ID
+                &chunk.id, // Pre-computed ID
                 &chunk.source,
                 &chunk.workspace,
                 &chunk.path,
                 chunk.start_line,
                 chunk.end_line,
                 &chunk.text,
-                chunk.symbol_kind.as_deref(),  // Metadata
-                chunk.symbol_name.as_deref(),  // Metadata
-                chunk.module_path.as_deref(),  // Metadata
-                chunk.time_start_utc_ms,  // v4
-                chunk.time_end_utc_ms,  // v4
-                chunk.source_subtype.as_deref(),  // v4
-                chunk.byte_start,  // v4
-                chunk.byte_end,  // v4
+                chunk.symbol_kind.as_deref(),    // Metadata
+                chunk.symbol_name.as_deref(),    // Metadata
+                chunk.module_path.as_deref(),    // Metadata
+                chunk.time_start_utc_ms,         // v4
+                chunk.time_end_utc_ms,           // v4
+                chunk.source_subtype.as_deref(), // v4
+                chunk.byte_start,                // v4
+                chunk.byte_end,                  // v4
             )
             .map_err(|e| IndexError::Database(format!("Failed to upsert chunk: {}", e)))?;
 
@@ -933,7 +1045,10 @@ pub fn format_snippet(text: &str, max_length: usize) -> String {
     }
 
     // Try to truncate at a word boundary
-    let truncate_at = max_length - 3; // Reserve space for ellipsis
+    let mut truncate_at = max_length - 3; // Reserve space for ellipsis
+    while !text.is_char_boundary(truncate_at) {
+        truncate_at -= 1;
+    }
     let truncated = &text[..truncate_at.min(text.len())];
 
     // Find the last space before truncation point
@@ -977,6 +1092,24 @@ pub struct IndexSummary {
     pub vectors_upserted: usize,
     /// Skip reasons and their counts
     pub skip_reasons: HashMap<String, usize>,
+}
+
+impl IndexSummary {
+    /// The summary of a source that only counts chunks.
+    pub fn of_chunks(count: usize) -> Self {
+        Self {
+            files_discovered: 0,
+            files_processed: 0,
+            files_skipped: 0,
+            files_skipped_unchanged: 0,
+            files_removed: 0,
+            chunks_generated: count,
+            chunks_upserted: count,
+            chunks_deleted_stale: 0,
+            vectors_upserted: count,
+            skip_reasons: HashMap::new(),
+        }
+    }
 }
 
 /// Per-file processing summary
@@ -1066,9 +1199,9 @@ mod tests {
         // If we have results, verify they're sorted by score descending
         for i in 1..results.len() {
             assert!(
-                results[i-1].score >= results[i].score,
+                results[i - 1].score >= results[i].score,
                 "Results should be sorted by score descending: {} >= {}",
-                results[i-1].score,
+                results[i - 1].score,
                 results[i].score
             );
         }
@@ -1129,21 +1262,21 @@ mod tests {
         // If we have results with same scores, verify tie-breaking
         if results.len() >= 2 {
             for i in 1..results.len() {
-                if (results[i-1].score - results[i].score).abs() < 1e-6 {
+                if (results[i - 1].score - results[i].score).abs() < 1e-6 {
                     // Scores are equal (within float epsilon), verify tie-breaking by path
                     assert!(
-                        results[i-1].path <= results[i].path,
+                        results[i - 1].path <= results[i].path,
                         "Ties should break by path ASC: {} <= {}",
-                        results[i-1].path,
+                        results[i - 1].path,
                         results[i].path
                     );
 
-                    if results[i-1].path == results[i].path {
+                    if results[i - 1].path == results[i].path {
                         // Same path, verify tie-breaking by start_line
                         assert!(
-                            results[i-1].start_line <= results[i].start_line,
+                            results[i - 1].start_line <= results[i].start_line,
                             "Ties should break by start_line ASC when paths equal: {} <= {}",
-                            results[i-1].start_line,
+                            results[i - 1].start_line,
                             results[i].start_line
                         );
                     }
@@ -1171,13 +1304,22 @@ mod tests {
         // Test 3: max_length = 5 - text is longer, so should truncate
         // "alpha" is 5 chars, but we need space for ellipsis, so we get "al…" (2 + 3 = 5)
         let result = format_snippet(text, 5);
-        assert!(result.len() <= 5, "max_length=5 should return at most 5 chars");
-        assert!(result.ends_with("…") || result.len() == 5, "Should end with ellipsis or be exact fit");
+        assert!(
+            result.len() <= 5,
+            "max_length=5 should return at most 5 chars"
+        );
+        assert!(
+            result.ends_with("…") || result.len() == 5,
+            "Should end with ellipsis or be exact fit"
+        );
 
         // Test 4: max_length = 6 - with 3 chars reserved for ellipsis, we get 3 chars of text
         // Should try word boundary if possible, but may just truncate
         let result = format_snippet(text, 6);
-        assert!(result.len() <= 6, "max_length=6 should return at most 6 chars");
+        assert!(
+            result.len() <= 6,
+            "max_length=6 should return at most 6 chars"
+        );
         // May or may not start with "alpha" depending on word boundary logic
 
         // Test 5: max_length = 100 returns original text
@@ -1193,24 +1335,26 @@ mod tests {
         assert!(out.contains('\n'), "Should contain newlines");
 
         // Should NOT contain carriage returns
-        assert!(!out.contains('\r'), "Should not contain carriage returns: {:?}", out);
+        assert!(
+            !out.contains('\r'),
+            "Should not contain carriage returns: {:?}",
+            out
+        );
     }
 
     #[test]
     fn test_cosine_never_returns_nan_or_inf() {
-        use crate::core::semantic_search::database;
         use crate::core::semantic_search::vectorizer::{VECTOR_DIMS, VECTOR_VERSION};
-        use tempfile::TempDir;
-        use std::fs;
         use rusqlite::params;
+        use std::fs;
+        use tempfile::TempDir;
 
         // Create a temporary database
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
         let db_path = temp_dir.path().join("test_cosine_safety.sqlite");
         fs::File::create(&db_path).expect("Failed to create test DB");
 
-        let conn = rusqlite::Connection::open(&db_path)
-            .expect("Failed to open test DB");
+        let conn = rusqlite::Connection::open(&db_path).expect("Failed to open test DB");
 
         // Create schema
         conn.execute(
@@ -1225,7 +1369,8 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).expect("Failed to create chunks table");
+        )
+        .expect("Failed to create chunks table");
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS vectors (
@@ -1237,7 +1382,8 @@ mod tests {
                 FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
             )",
             [],
-        ).expect("Failed to create vectors table");
+        )
+        .expect("Failed to create vectors table");
 
         // Insert a chunk with zero vector
         let zero_chunk_id = "zero-vector-chunk";
@@ -1258,7 +1404,8 @@ mod tests {
 
         // Insert zero vector
         let zero_vector = vec![0.0f32; VECTOR_DIMS];
-        let zero_vector_bytes = crate::core::semantic_search::vectorizer::serialize_f32_le(&zero_vector);
+        let zero_vector_bytes =
+            crate::core::semantic_search::vectorizer::serialize_f32_le(&zero_vector);
         conn.execute(
             "INSERT INTO vectors (chunk_id, dims, vector, version, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1269,7 +1416,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert zero vector");
+        )
+        .expect("Failed to insert zero vector");
 
         // Insert a normal chunk with non-zero vector
         let normal_chunk_id = "normal-chunk";
@@ -1289,7 +1437,8 @@ mod tests {
         ).expect("Failed to insert normal chunk");
 
         let normal_vector = vec![0.1f32; VECTOR_DIMS];
-        let normal_vector_bytes = crate::core::semantic_search::vectorizer::serialize_f32_le(&normal_vector);
+        let normal_vector_bytes =
+            crate::core::semantic_search::vectorizer::serialize_f32_le(&normal_vector);
         conn.execute(
             "INSERT INTO vectors (chunk_id, dims, vector, version, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1300,28 +1449,39 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert normal vector");
+        )
+        .expect("Failed to insert normal vector");
 
         // Query with a normal query that produces non-zero vector
-        let service = SemanticSearchService::new();
-        let scope = SearchScope::default();
-        let options = SearchOptions {
+        let _service = SemanticSearchService::new();
+        let _scope = SearchScope::default();
+        let _options = SearchOptions {
             top_k: 10,
             min_score: None,
         };
 
         // Temporarily override database path (simplified - in real test would use proper mocking)
         // For this test, we'll verify the cosine function directly
-        let query_vector = crate::core::semantic_search::vectorizer::vectorize_text("hello world test");
+        let query_vector =
+            crate::core::semantic_search::vectorizer::vectorize_text("hello world test");
         let zero_vec = vec![0.0f32; VECTOR_DIMS];
         let normal_vec = vec![0.1f32; VECTOR_DIMS];
 
         let zero_score = crate::core::semantic_search::vectorizer::cosine(&query_vector, &zero_vec);
-        let normal_score = crate::core::semantic_search::vectorizer::cosine(&query_vector, &normal_vec);
+        let normal_score =
+            crate::core::semantic_search::vectorizer::cosine(&query_vector, &normal_vec);
 
         // All scores must be finite
-        assert!(zero_score.is_finite(), "Zero vector score must be finite: {}", zero_score);
-        assert!(normal_score.is_finite(), "Normal vector score must be finite: {}", normal_score);
+        assert!(
+            zero_score.is_finite(),
+            "Zero vector score must be finite: {}",
+            zero_score
+        );
+        assert!(
+            normal_score.is_finite(),
+            "Normal vector score must be finite: {}",
+            normal_score
+        );
 
         // Zero vector should produce score 0.0
         assert_eq!(zero_score, 0.0, "Zero vector should produce score 0.0");
@@ -1329,25 +1489,31 @@ mod tests {
         // Normal vector should produce a valid finite score
         // Note: cosine for normalized vectors is in [-1, 1], but for our use case with L2-normalized
         // feature-hashed vectors, scores are typically in [0, 1] (both vectors point in positive direction)
-        assert!(normal_score.is_finite(), "Normal score must be finite: {}", normal_score);
-        assert!(normal_score >= -1.0 && normal_score <= 1.0, "Normal score should be in [-1, 1]: {}", normal_score);
+        assert!(
+            normal_score.is_finite(),
+            "Normal score must be finite: {}",
+            normal_score
+        );
+        assert!(
+            (-1.0..=1.0).contains(&normal_score),
+            "Normal score should be in [-1, 1]: {}",
+            normal_score
+        );
     }
 
     #[test]
     fn test_top_k_and_min_score_bounds_enforced() {
-        use crate::core::semantic_search::database;
         use crate::core::semantic_search::vectorizer::{VECTOR_DIMS, VECTOR_VERSION};
-        use tempfile::TempDir;
-        use std::fs;
         use rusqlite::params;
+        use std::fs;
+        use tempfile::TempDir;
 
         // Create a temporary database with multiple candidates
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
         let db_path = temp_dir.path().join("test_bounds.sqlite");
         fs::File::create(&db_path).expect("Failed to create test DB");
 
-        let conn = rusqlite::Connection::open(&db_path)
-            .expect("Failed to open test DB");
+        let conn = rusqlite::Connection::open(&db_path).expect("Failed to open test DB");
 
         // Create schema
         conn.execute(
@@ -1362,7 +1528,8 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).expect("Failed to create chunks table");
+        )
+        .expect("Failed to create chunks table");
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS vectors (
@@ -1374,7 +1541,8 @@ mod tests {
                 FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
             )",
             [],
-        ).expect("Failed to create vectors table");
+        )
+        .expect("Failed to create vectors table");
 
         // Insert multiple candidates
         for i in 0..10 {
@@ -1406,7 +1574,8 @@ mod tests {
                     VECTOR_VERSION as i64,
                     "2024-01-01T00:00:00Z"
                 ],
-            ).expect("Failed to insert vector");
+            )
+            .expect("Failed to insert vector");
         }
 
         let service = SemanticSearchService::new();
@@ -1426,7 +1595,11 @@ mod tests {
             min_score: None,
         };
         let results = service.query("test", &scope, &options);
-        assert!(results.len() <= 50, "top_k=9999 should be capped at 50, got {}", results.len());
+        assert!(
+            results.len() <= 50,
+            "top_k=9999 should be capped at 50, got {}",
+            results.len()
+        );
 
         // Test 3: min_score = 2.0 is clamped to 1.0 -> results.len() == 0
         let options = SearchOptions {
@@ -1435,7 +1608,11 @@ mod tests {
         };
         let results = service.query("test", &scope, &options);
         // With min_score=1.0, no results should pass (cosine similarity is in [0, 1])
-        assert_eq!(results.len(), 0, "min_score=2.0 clamped to 1.0 should return no results");
+        assert_eq!(
+            results.len(),
+            0,
+            "min_score=2.0 clamped to 1.0 should return no results"
+        );
 
         // Test 4: min_score = -1.0 is clamped to 0.0 -> results are returned normally
         let options = SearchOptions {
@@ -1445,24 +1622,26 @@ mod tests {
         let results = service.query("test", &scope, &options);
         // Should return results normally (min_score=0.0 allows all results)
         // Note: actual results depend on index, but should not crash
-        assert!(results.len() <= 10, "min_score=-1.0 clamped to 0.0 should return results normally");
+        assert!(
+            results.len() <= 10,
+            "min_score=-1.0 clamped to 0.0 should return results normally"
+        );
     }
 
     #[test]
     fn test_path_prefix_normalization_matches_stored_paths() {
         use crate::core::semantic_search::database;
         use crate::core::semantic_search::vectorizer::{VECTOR_DIMS, VECTOR_VERSION};
-        use tempfile::TempDir;
-        use std::fs;
         use rusqlite::params;
+        use std::fs;
+        use tempfile::TempDir;
 
         // Create a temporary database
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
         let db_path = temp_dir.path().join("test_path_prefix.sqlite");
         fs::File::create(&db_path).expect("Failed to create test DB");
 
-        let conn = rusqlite::Connection::open(&db_path)
-            .expect("Failed to open test DB");
+        let conn = rusqlite::Connection::open(&db_path).expect("Failed to open test DB");
 
         // Create schema
         conn.execute(
@@ -1477,7 +1656,8 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).expect("Failed to create chunks table");
+        )
+        .expect("Failed to create chunks table");
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS vectors (
@@ -1489,7 +1669,8 @@ mod tests {
                 FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
             )",
             [],
-        ).expect("Failed to create vectors table");
+        )
+        .expect("Failed to create vectors table");
 
         // Insert chunk with forward-slash path
         let target_path = "talkos-core/src/core/tts/mod.rs";
@@ -1520,7 +1701,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert vector");
+        )
+        .expect("Failed to insert vector");
 
         // Insert a non-matching chunk
         conn.execute(
@@ -1538,7 +1720,8 @@ mod tests {
             ],
         ).expect("Failed to insert other chunk");
 
-        let other_vector_bytes = crate::core::semantic_search::vectorizer::serialize_f32_le(&vector);
+        let other_vector_bytes =
+            crate::core::semantic_search::vectorizer::serialize_f32_le(&vector);
         conn.execute(
             "INSERT INTO vectors (chunk_id, dims, vector, version, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1549,7 +1732,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert other vector");
+        )
+        .expect("Failed to insert other vector");
 
         // Test various path_prefix formats
         let test_prefixes = vec![
@@ -1593,17 +1777,16 @@ mod tests {
     fn test_path_prefix_like_escaping_treats_meta_characters_literally() {
         use crate::core::semantic_search::database;
         use crate::core::semantic_search::vectorizer::{VECTOR_DIMS, VECTOR_VERSION};
-        use tempfile::TempDir;
-        use std::fs;
         use rusqlite::params;
+        use std::fs;
+        use tempfile::TempDir;
 
         // Create a temporary database
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
         let db_path = temp_dir.path().join("test_like_escaping.sqlite");
         fs::File::create(&db_path).expect("Failed to create test DB");
 
-        let conn = rusqlite::Connection::open(&db_path)
-            .expect("Failed to open test DB");
+        let conn = rusqlite::Connection::open(&db_path).expect("Failed to open test DB");
 
         // Create schema
         conn.execute(
@@ -1618,7 +1801,8 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).expect("Failed to create chunks table");
+        )
+        .expect("Failed to create chunks table");
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS vectors (
@@ -1630,7 +1814,8 @@ mod tests {
                 FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
             )",
             [],
-        ).expect("Failed to create vectors table");
+        )
+        .expect("Failed to create vectors table");
 
         // Test 1: Percent sign escaping
         // Insert chunk A: "docs/100%/readme.md"
@@ -1678,7 +1863,8 @@ mod tests {
                     VECTOR_VERSION as i64,
                     "2024-01-01T00:00:00Z"
                 ],
-            ).expect("Failed to insert vector");
+            )
+            .expect("Failed to insert vector");
         }
 
         // Query with path_prefix = "docs/100%/"
@@ -1695,18 +1881,17 @@ mod tests {
 
         // Should only return chunk A, not chunk B
         assert_eq!(candidates.len(), 1, "Should return only chunk A");
-        assert_eq!(candidates[0].path, "docs/100%/readme.md", "Should return chunk A");
+        assert_eq!(
+            candidates[0].path, "docs/100%/readme.md",
+            "Should return chunk A"
+        );
 
         // Test 2: Underscore escaping
         // Insert chunk A: "docs/a_b/readme.md"
-        conn.execute(
-            "DELETE FROM chunks",
-            [],
-        ).expect("Failed to clear chunks");
-        conn.execute(
-            "DELETE FROM vectors",
-            [],
-        ).expect("Failed to clear vectors");
+        conn.execute("DELETE FROM chunks", [])
+            .expect("Failed to clear chunks");
+        conn.execute("DELETE FROM vectors", [])
+            .expect("Failed to clear vectors");
 
         conn.execute(
             "INSERT INTO chunks (id, source, workspace, path, start_line, end_line, text, updated_at)
@@ -1749,7 +1934,8 @@ mod tests {
                     VECTOR_VERSION as i64,
                     "2024-01-01T00:00:00Z"
                 ],
-            ).expect("Failed to insert vector");
+            )
+            .expect("Failed to insert vector");
         }
 
         // Query with path_prefix = "docs/a_b/"
@@ -1766,7 +1952,10 @@ mod tests {
 
         // Should only return chunk A, not chunk B
         assert_eq!(candidates.len(), 1, "Should return only chunk A");
-        assert_eq!(candidates[0].path, "docs/a_b/readme.md", "Should return chunk A");
+        assert_eq!(
+            candidates[0].path, "docs/a_b/readme.md",
+            "Should return chunk A"
+        );
     }
 
     #[test]
@@ -1774,10 +1963,10 @@ mod tests {
         use crate::core::semantic_search::database;
         use crate::core::semantic_search::database::tests::TestDbPathGuard;
         use crate::core::semantic_search::vectorizer::{VECTOR_DIMS, VECTOR_VERSION};
-        use tempfile::TempDir;
-        use std::fs;
-        use std::path::Path;
         use rusqlite::params;
+        use std::fs;
+
+        use tempfile::TempDir;
 
         // Create a temporary database
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
@@ -1788,8 +1977,7 @@ mod tests {
         let _guard = TestDbPathGuard::new(&db_path);
         database::open_database().expect("Failed to init test DB schema");
 
-        let conn = rusqlite::Connection::open(&db_path)
-            .expect("Failed to open test DB");
+        let conn = rusqlite::Connection::open(&db_path).expect("Failed to open test DB");
 
         // Create schema
         conn.execute(
@@ -1804,7 +1992,8 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).expect("Failed to create chunks table");
+        )
+        .expect("Failed to create chunks table");
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS vectors (
@@ -1816,11 +2005,13 @@ mod tests {
                 FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
             )",
             [],
-        ).expect("Failed to create vectors table");
+        )
+        .expect("Failed to create vectors table");
 
         // Insert two chunks with identical vectors (will produce same scores)
         let identical_vector = vec![0.1f32; VECTOR_DIMS];
-        let vector_bytes = crate::core::semantic_search::vectorizer::serialize_f32_le(&identical_vector);
+        let vector_bytes =
+            crate::core::semantic_search::vectorizer::serialize_f32_le(&identical_vector);
 
         // Chunk A: path="b.rs", start_line=5
         conn.execute(
@@ -1848,7 +2039,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert vector A");
+        )
+        .expect("Failed to insert vector A");
 
         // Chunk B: path="a.rs", start_line=1
         conn.execute(
@@ -1876,7 +2068,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert vector B");
+        )
+        .expect("Failed to insert vector B");
 
         // This test uses a temp database with TestDbPathGuard to ensure isolation
         // We verify that the same query produces identical results (deterministic ordering)
@@ -1892,36 +2085,50 @@ mod tests {
         let results2 = service.query("test query", &scope, &options);
 
         // Results should be identical in ordering (deterministic)
-        assert_eq!(results1.len(), results2.len(), "Results should have same length");
+        assert_eq!(
+            results1.len(),
+            results2.len(),
+            "Results should have same length"
+        );
 
         // Verify both runs produce identical ordering (byte-for-byte)
         for (i, (r1, r2)) in results1.iter().zip(results2.iter()).enumerate() {
             assert_eq!(r1.path, r2.path, "Result {}: paths should match exactly", i);
-            assert_eq!(r1.start_line, r2.start_line, "Result {}: start lines should match exactly", i);
-            assert_eq!(r1.end_line, r2.end_line, "Result {}: end lines should match exactly", i);
+            assert_eq!(
+                r1.start_line, r2.start_line,
+                "Result {}: start lines should match exactly",
+                i
+            );
+            assert_eq!(
+                r1.end_line, r2.end_line,
+                "Result {}: end lines should match exactly",
+                i
+            );
             assert!(
                 (r1.score - r2.score).abs() < 1e-6,
                 "Result {}: scores should match exactly: {} vs {}",
-                i, r1.score, r2.score
+                i,
+                r1.score,
+                r2.score
             );
         }
 
         // Verify tie-breaking order: path ASC, start_line ASC
         for i in 1..results1.len() {
-            if (results1[i-1].score - results1[i].score).abs() < 1e-6 {
+            if (results1[i - 1].score - results1[i].score).abs() < 1e-6 {
                 // Scores are equal (tie), verify tie-breaking
                 assert!(
-                    results1[i-1].path <= results1[i].path,
+                    results1[i - 1].path <= results1[i].path,
                     "Ties should break by path ASC: {} <= {}",
-                    results1[i-1].path,
+                    results1[i - 1].path,
                     results1[i].path
                 );
 
-                if results1[i-1].path == results1[i].path {
+                if results1[i - 1].path == results1[i].path {
                     assert!(
-                        results1[i-1].start_line <= results1[i].start_line,
+                        results1[i - 1].start_line <= results1[i].start_line,
                         "When paths equal, ties should break by start_line ASC: {} <= {}",
-                        results1[i-1].start_line,
+                        results1[i - 1].start_line,
                         results1[i].start_line
                     );
                 }
@@ -1931,11 +2138,13 @@ mod tests {
 
     #[test]
     fn test_ipc_handler_survives_bad_db_rows() {
-        use crate::interprocess_communication::bus::IpcBus;
         use crate::core::inference_router::InferenceRouter;
         use crate::core::memory::MemoryCache;
         use crate::core::skills::registry::SkillRegistry;
-        use crate::interprocess_communication::messages::{IpcMessage, ShellToCoreMessage, CoreToShellMessage, SearchScope, SearchOptions};
+        use crate::interprocess_communication::bus::IpcBus;
+        use crate::interprocess_communication::messages::{
+            CoreToShellMessage, IpcMessage, SearchOptions, SearchScope, ShellToCoreMessage,
+        };
         use std::sync::Arc;
 
         // Create test router
@@ -1974,7 +2183,10 @@ mod tests {
                 // All results should be valid
                 for result in &results {
                     assert!(result.score.is_finite(), "All scores must be finite");
-                    assert!(!result.snippet.contains('\r'), "Snippets must not contain \\r");
+                    assert!(
+                        !result.snippet.contains('\r'),
+                        "Snippets must not contain \\r"
+                    );
                 }
             }
             _ => panic!("Expected SemanticSearchResults, got {:?}", response),
@@ -1993,17 +2205,16 @@ mod tests {
     fn test_log_throttling_no_spam_one_summary_line() {
         use crate::core::semantic_search::database;
         use crate::core::semantic_search::vectorizer::{VECTOR_DIMS, VECTOR_VERSION};
-        use tempfile::TempDir;
-        use std::fs;
         use rusqlite::params;
+        use std::fs;
+        use tempfile::TempDir;
 
         // Create a temporary database
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
         let db_path = temp_dir.path().join("test_log_throttling.sqlite");
         fs::File::create(&db_path).expect("Failed to create test DB");
 
-        let conn = rusqlite::Connection::open(&db_path)
-            .expect("Failed to open test DB");
+        let conn = rusqlite::Connection::open(&db_path).expect("Failed to open test DB");
 
         // Create schema
         conn.execute(
@@ -2018,7 +2229,8 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).expect("Failed to create chunks table");
+        )
+        .expect("Failed to create chunks table");
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS vectors (
@@ -2030,7 +2242,8 @@ mod tests {
                 FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
             )",
             [],
-        ).expect("Failed to create vectors table");
+        )
+        .expect("Failed to create vectors table");
 
         // Insert 1 valid candidate
         let valid_chunk_id = "valid-chunk";
@@ -2050,7 +2263,8 @@ mod tests {
         ).expect("Failed to insert valid chunk");
 
         let valid_vector = vec![0.1f32; VECTOR_DIMS];
-        let valid_vector_bytes = crate::core::semantic_search::vectorizer::serialize_f32_le(&valid_vector);
+        let valid_vector_bytes =
+            crate::core::semantic_search::vectorizer::serialize_f32_le(&valid_vector);
         conn.execute(
             "INSERT INTO vectors (chunk_id, dims, vector, version, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -2061,7 +2275,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert valid vector");
+        )
+        .expect("Failed to insert valid vector");
 
         // Insert 5 invalid candidates (wrong dims)
         for i in 0..5 {
@@ -2084,7 +2299,8 @@ mod tests {
             // Insert vector with wrong dims
             let wrong_dims = 2048;
             let wrong_vector = vec![0.2f32; wrong_dims];
-            let wrong_vector_bytes: Vec<u8> = wrong_vector.iter()
+            let wrong_vector_bytes: Vec<u8> = wrong_vector
+                .iter()
                 .flat_map(|v| v.to_le_bytes().to_vec())
                 .collect();
             conn.execute(
@@ -2097,16 +2313,21 @@ mod tests {
                     VECTOR_VERSION as i64,
                     "2024-01-01T00:00:00Z"
                 ],
-            ).expect("Failed to insert invalid vector");
+            )
+            .expect("Failed to insert invalid vector");
         }
 
         // Test fetch_candidates directly to verify skipped count
         let scope = SearchScope::default();
-        let (candidates, skipped_invalid_vectors) = database::fetch_candidates(&conn, &scope, VECTOR_VERSION)
-            .expect("fetch_candidates should not fail");
+        let (candidates, skipped_invalid_vectors) =
+            database::fetch_candidates(&conn, &scope, VECTOR_VERSION)
+                .expect("fetch_candidates should not fail");
 
         // Should skip 5 invalid candidates
-        assert_eq!(skipped_invalid_vectors, 5, "Should skip 5 invalid candidates");
+        assert_eq!(
+            skipped_invalid_vectors, 5,
+            "Should skip 5 invalid candidates"
+        );
         assert_eq!(candidates.len(), 1, "Should return only 1 valid candidate");
     }
 
@@ -2117,17 +2338,16 @@ mod tests {
     fn test_log_throttling_results_unchanged() {
         use crate::core::semantic_search::database;
         use crate::core::semantic_search::vectorizer::{VECTOR_DIMS, VECTOR_VERSION};
-        use tempfile::TempDir;
-        use std::fs;
         use rusqlite::params;
+        use std::fs;
+        use tempfile::TempDir;
 
         // Create a temporary database
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
         let db_path = temp_dir.path().join("test_results_unchanged.sqlite");
         fs::File::create(&db_path).expect("Failed to create test DB");
 
-        let conn = rusqlite::Connection::open(&db_path)
-            .expect("Failed to open test DB");
+        let conn = rusqlite::Connection::open(&db_path).expect("Failed to open test DB");
 
         // Create schema
         conn.execute(
@@ -2142,7 +2362,8 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).expect("Failed to create chunks table");
+        )
+        .expect("Failed to create chunks table");
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS vectors (
@@ -2154,7 +2375,8 @@ mod tests {
                 FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
             )",
             [],
-        ).expect("Failed to create vectors table");
+        )
+        .expect("Failed to create vectors table");
 
         // Insert 2 valid candidates
         for i in 0..2 {
@@ -2186,7 +2408,8 @@ mod tests {
                     VECTOR_VERSION as i64,
                     "2024-01-01T00:00:00Z"
                 ],
-            ).expect("Failed to insert vector");
+            )
+            .expect("Failed to insert vector");
         }
 
         // Insert 1 invalid candidate (wrong dims)
@@ -2207,7 +2430,8 @@ mod tests {
 
         let wrong_dims = 2048;
         let wrong_vector = vec![0.2f32; wrong_dims];
-        let wrong_vector_bytes: Vec<u8> = wrong_vector.iter()
+        let wrong_vector_bytes: Vec<u8> = wrong_vector
+            .iter()
             .flat_map(|v| v.to_le_bytes().to_vec())
             .collect();
         conn.execute(
@@ -2220,7 +2444,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert invalid vector");
+        )
+        .expect("Failed to insert invalid vector");
 
         // Fetch candidates twice and verify results are identical
         let scope = SearchScope::default();
@@ -2230,7 +2455,11 @@ mod tests {
             .expect("fetch_candidates should not fail");
 
         // Results should be identical
-        assert_eq!(candidates1.len(), candidates2.len(), "Results should have same length");
+        assert_eq!(
+            candidates1.len(),
+            candidates2.len(),
+            "Results should have same length"
+        );
         assert_eq!(skipped1, skipped2, "Skipped counts should match");
         assert_eq!(skipped1, 1, "Should skip 1 invalid candidate");
         assert_eq!(candidates1.len(), 2, "Should return 2 valid candidates");
@@ -2249,10 +2478,10 @@ mod tests {
         use crate::core::semantic_search::database;
         use crate::core::semantic_search::database::tests::TestDbPathGuard;
         use crate::core::semantic_search::vectorizer::{VECTOR_DIMS, VECTOR_VERSION};
-        use tempfile::TempDir;
-        use std::fs;
-        use std::path::Path;
         use rusqlite::params;
+        use std::fs;
+
+        use tempfile::TempDir;
 
         // Create a temporary database
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
@@ -2263,8 +2492,7 @@ mod tests {
         let _guard = TestDbPathGuard::new(&db_path);
         database::open_database().expect("Failed to init test DB schema");
 
-        let conn = rusqlite::Connection::open(&db_path)
-            .expect("Failed to open test DB");
+        let conn = rusqlite::Connection::open(&db_path).expect("Failed to open test DB");
 
         // Create schema
         conn.execute(
@@ -2279,7 +2507,8 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).expect("Failed to create chunks table");
+        )
+        .expect("Failed to create chunks table");
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS vectors (
@@ -2291,7 +2520,8 @@ mod tests {
                 FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
             )",
             [],
-        ).expect("Failed to create vectors table");
+        )
+        .expect("Failed to create vectors table");
 
         // Create identical vectors for both candidates (same cosine similarity)
         let same_vector = vec![0.1f32; VECTOR_DIMS];
@@ -2323,7 +2553,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert vector1");
+        )
+        .expect("Failed to insert vector1");
 
         // Insert candidate 2: does not contain query
         conn.execute(
@@ -2351,7 +2582,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert vector2");
+        )
+        .expect("Failed to insert vector2");
 
         // Query for "SemanticSearchService"
         let service = SemanticSearchService::new();
@@ -2363,16 +2595,18 @@ mod tests {
 
         let resolved_path = database::get_db_path().expect("get_db_path should succeed");
         assert_eq!(
-            resolved_path,
-            db_path,
+            resolved_path, db_path,
             "Expected test DB path, got resolved path instead"
         );
 
         let results = service.query("SemanticSearchService", &scope, &options);
 
         // Candidate 1 should rank higher due to lexical boost
-        assert!(results.len() >= 1, "Should return at least one result");
-        assert_eq!(results[0].path, "file1.rs", "Candidate with query in text should rank first");
+        assert!(!results.is_empty(), "Should return at least one result");
+        assert_eq!(
+            results[0].path, "file1.rs",
+            "Candidate with query in text should rank first"
+        );
     }
 
     #[test]
@@ -2380,10 +2614,10 @@ mod tests {
         use crate::core::semantic_search::database;
         use crate::core::semantic_search::database::tests::TestDbPathGuard;
         use crate::core::semantic_search::vectorizer::{VECTOR_DIMS, VECTOR_VERSION};
-        use tempfile::TempDir;
-        use std::fs;
-        use std::path::Path;
         use rusqlite::params;
+        use std::fs;
+
+        use tempfile::TempDir;
 
         // Create a temporary database
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
@@ -2394,8 +2628,7 @@ mod tests {
         let _guard = TestDbPathGuard::new(&db_path);
         database::open_database().expect("Failed to init test DB schema");
 
-        let conn = rusqlite::Connection::open(&db_path)
-            .expect("Failed to open test DB");
+        let conn = rusqlite::Connection::open(&db_path).expect("Failed to open test DB");
 
         // Create schema
         conn.execute(
@@ -2410,7 +2643,8 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).expect("Failed to create chunks table");
+        )
+        .expect("Failed to create chunks table");
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS vectors (
@@ -2422,7 +2656,8 @@ mod tests {
                 FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
             )",
             [],
-        ).expect("Failed to create vectors table");
+        )
+        .expect("Failed to create vectors table");
 
         // Create identical vectors for both candidates
         let same_vector = vec![0.1f32; VECTOR_DIMS];
@@ -2454,7 +2689,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert vector1");
+        )
+        .expect("Failed to insert vector1");
 
         // Insert candidate 2: usage (let scope: SearchScope)
         conn.execute(
@@ -2482,7 +2718,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert vector2");
+        )
+        .expect("Failed to insert vector2");
 
         // Query for "SearchScope"
         let service = SemanticSearchService::new();
@@ -2495,8 +2732,11 @@ mod tests {
         let results = service.query("SearchScope", &scope, &options);
 
         // Definition should rank higher due to definition pattern boost
-        assert!(results.len() >= 1, "Should return at least one result");
-        assert_eq!(results[0].path, "messages.rs", "Definition should rank first");
+        assert!(!results.is_empty(), "Should return at least one result");
+        assert_eq!(
+            results[0].path, "messages.rs",
+            "Definition should rank first"
+        );
     }
 
     #[test]
@@ -2504,10 +2744,10 @@ mod tests {
         use crate::core::semantic_search::database;
         use crate::core::semantic_search::database::tests::TestDbPathGuard;
         use crate::core::semantic_search::vectorizer::{VECTOR_DIMS, VECTOR_VERSION};
-        use tempfile::TempDir;
-        use std::fs;
-        use std::path::Path;
         use rusqlite::params;
+        use std::fs;
+
+        use tempfile::TempDir;
 
         // Create a temporary database
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
@@ -2518,8 +2758,7 @@ mod tests {
         let _guard = TestDbPathGuard::new(&db_path);
         database::open_database().expect("Failed to init test DB schema");
 
-        let conn = rusqlite::Connection::open(&db_path)
-            .expect("Failed to open test DB");
+        let conn = rusqlite::Connection::open(&db_path).expect("Failed to open test DB");
 
         // Create schema
         conn.execute(
@@ -2534,7 +2773,8 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).expect("Failed to create chunks table");
+        )
+        .expect("Failed to create chunks table");
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS vectors (
@@ -2546,7 +2786,8 @@ mod tests {
                 FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
             )",
             [],
-        ).expect("Failed to create vectors table");
+        )
+        .expect("Failed to create vectors table");
 
         // Create identical vectors for both candidates (same cosine)
         // Use a vector that will result in same final_score after boost
@@ -2579,7 +2820,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert vector1");
+        )
+        .expect("Failed to insert vector1");
 
         // Insert candidate 2: path "b.rs", start_line 1 (same boost, different path)
         conn.execute(
@@ -2607,7 +2849,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert vector2");
+        )
+        .expect("Failed to insert vector2");
 
         // Query for "TestQuery"
         let service = SemanticSearchService::new();
@@ -2621,8 +2864,14 @@ mod tests {
 
         // Both should have same final_score, so ordering should fall back to path ASC
         assert!(results.len() >= 2, "Should return at least two results");
-        assert_eq!(results[0].path, "a.rs", "First result should be a.rs (path ASC)");
-        assert_eq!(results[1].path, "b.rs", "Second result should be b.rs (path ASC)");
+        assert_eq!(
+            results[0].path, "a.rs",
+            "First result should be a.rs (path ASC)"
+        );
+        assert_eq!(
+            results[1].path, "b.rs",
+            "Second result should be b.rs (path ASC)"
+        );
     }
 
     // ST-0304H: Definition-first ranking tests
@@ -2631,10 +2880,10 @@ mod tests {
         use crate::core::semantic_search::database;
         use crate::core::semantic_search::database::tests::TestDbPathGuard;
         use crate::core::semantic_search::vectorizer::{VECTOR_DIMS, VECTOR_VERSION};
-        use tempfile::TempDir;
-        use std::fs;
-        use std::path::Path;
         use rusqlite::params;
+        use std::fs;
+
+        use tempfile::TempDir;
 
         // Create a temporary database
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
@@ -2645,8 +2894,7 @@ mod tests {
         let _guard = TestDbPathGuard::new(&db_path);
         database::open_database().expect("Failed to init test DB schema");
 
-        let conn = rusqlite::Connection::open(&db_path)
-            .expect("Failed to open test DB");
+        let conn = rusqlite::Connection::open(&db_path).expect("Failed to open test DB");
 
         // Create schema
         conn.execute(
@@ -2661,7 +2909,8 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).expect("Failed to create chunks table");
+        )
+        .expect("Failed to create chunks table");
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS vectors (
@@ -2673,7 +2922,8 @@ mod tests {
                 FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
             )",
             [],
-        ).expect("Failed to create vectors table");
+        )
+        .expect("Failed to create vectors table");
 
         // Create identical vectors for both candidates (same cosine)
         let same_vector = vec![0.1f32; VECTOR_DIMS];
@@ -2705,7 +2955,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert vector A");
+        )
+        .expect("Failed to insert vector A");
 
         // Insert candidate B: usage (::SemanticSearchRequest)
         conn.execute(
@@ -2733,7 +2984,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert vector B");
+        )
+        .expect("Failed to insert vector B");
 
         // Query for "SemanticSearchRequest"
         let service = SemanticSearchService::new();
@@ -2747,7 +2999,10 @@ mod tests {
 
         // Definition should rank higher due to definition boost and usage penalty
         assert!(results.len() >= 2, "Should return at least two results");
-        assert_eq!(results[0].path, "messages.rs", "Definition should rank first");
+        assert_eq!(
+            results[0].path, "messages.rs",
+            "Definition should rank first"
+        );
     }
 
     #[test]
@@ -2755,10 +3010,10 @@ mod tests {
         use crate::core::semantic_search::database;
         use crate::core::semantic_search::database::tests::TestDbPathGuard;
         use crate::core::semantic_search::vectorizer::{VECTOR_DIMS, VECTOR_VERSION};
-        use tempfile::TempDir;
-        use std::fs;
-        use std::path::Path;
         use rusqlite::params;
+        use std::fs;
+
+        use tempfile::TempDir;
 
         // Create a temporary database
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
@@ -2769,8 +3024,7 @@ mod tests {
         let _guard = TestDbPathGuard::new(&db_path);
         database::open_database().expect("Failed to init test DB schema");
 
-        let conn = rusqlite::Connection::open(&db_path)
-            .expect("Failed to open test DB");
+        let conn = rusqlite::Connection::open(&db_path).expect("Failed to open test DB");
 
         // Create schema
         conn.execute(
@@ -2785,7 +3039,8 @@ mod tests {
                 updated_at TEXT NOT NULL
             )",
             [],
-        ).expect("Failed to create chunks table");
+        )
+        .expect("Failed to create chunks table");
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS vectors (
@@ -2797,7 +3052,8 @@ mod tests {
                 FOREIGN KEY (chunk_id) REFERENCES chunks(id) ON DELETE CASCADE
             )",
             [],
-        ).expect("Failed to create vectors table");
+        )
+        .expect("Failed to create vectors table");
 
         // Create identical vectors for both candidates
         let same_vector = vec![0.1f32; VECTOR_DIMS];
@@ -2829,7 +3085,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert vector A");
+        )
+        .expect("Failed to insert vector A");
 
         // Insert candidate B: test chunk with query mention
         conn.execute(
@@ -2857,7 +3114,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert vector B");
+        )
+        .expect("Failed to insert vector B");
 
         // Query for "SemanticSearchResults"
         let service = SemanticSearchService::new();
@@ -2871,7 +3129,10 @@ mod tests {
 
         // Definition should rank higher due to test penalty
         assert!(results.len() >= 2, "Should return at least two results");
-        assert_eq!(results[0].path, "messages.rs", "Definition should rank first");
+        assert_eq!(
+            results[0].path, "messages.rs",
+            "Definition should rank first"
+        );
     }
 
     #[test]
@@ -2879,10 +3140,10 @@ mod tests {
         use crate::core::semantic_search::database;
         use crate::core::semantic_search::database::tests::TestDbPathGuard;
         use crate::core::semantic_search::vectorizer::{VECTOR_DIMS, VECTOR_VERSION};
-        use tempfile::TempDir;
-        use std::fs;
-        use std::path::Path;
         use rusqlite::params;
+        use std::fs;
+
+        use tempfile::TempDir;
 
         // Create a temporary database
         let temp_dir = TempDir::new().expect("Failed to create temp dir");
@@ -2893,8 +3154,7 @@ mod tests {
         let _guard = TestDbPathGuard::new(&db_path);
         database::open_database().expect("Failed to init test DB schema");
 
-        let conn = rusqlite::Connection::open(&db_path)
-            .expect("Failed to open test DB");
+        let conn = rusqlite::Connection::open(&db_path).expect("Failed to open test DB");
 
         // Create identical vectors for both candidates
         let same_vector = vec![0.1f32; VECTOR_DIMS];
@@ -2926,7 +3186,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert vector A");
+        )
+        .expect("Failed to insert vector A");
 
         // Insert candidate B: usage (let scope = SearchScope::default())
         conn.execute(
@@ -2954,7 +3215,8 @@ mod tests {
                 VECTOR_VERSION as i64,
                 "2024-01-01T00:00:00Z"
             ],
-        ).expect("Failed to insert vector B");
+        )
+        .expect("Failed to insert vector B");
 
         // Query for "SearchScope"
         let service = SemanticSearchService::new();
@@ -2968,7 +3230,9 @@ mod tests {
 
         // Definition should rank higher due to definition boost and usage penalty
         assert!(results.len() >= 2, "Should return at least two results");
-        assert_eq!(results[0].path, "messages.rs", "Definition should rank first");
+        assert_eq!(
+            results[0].path, "messages.rs",
+            "Definition should rank first"
+        );
     }
 }
-

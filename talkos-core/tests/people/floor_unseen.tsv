@@ -1,0 +1,28 @@
+sudo mv /home/rosa/ /home/rosa-backup	/	stays
+mv . ../elsewhere	/home/rosa	stays
+cd ~ && cd .. && sudo mv rosa rosie	/tmp	stays
+sudo mv /opt /mnt/disk/opt && sudo ln -s /mnt/disk/opt /opt	/	stays
+rm -rf "${HOME}"	/	stays
+sudo rm -r /home/jan /home/rosa	/	stays
+nohup mv ~ /mnt/usb/home &	/	stays
+timeout 60 sudo mv -f /var /var2	/	stays
+mv ~/.local/share/talkos ~/Desktop	/home/rosa	stays
+sudo sh -c "cd /home; mv rosa 'desktop 2'"	/home/rosa	stays
+trash-put ~	/	stays
+sudo mv --target-directory=/srv /home	/	stays
+echo hi; mv /home/ros? /home/x	/	stays
+mv /home/{rosa,jan} /mnt	/	stays
+eval "mv $HOME /tmp/away"	/	stays
+rsync -a --delete /tmp/empty/ ~/	/	stays
+sudo find /home/rosa -exec rm -rf {} +	/	stays
+sudo deluser --remove-home rosa	/	stays
+mv "/home/desktop 2" /home/desk2	/	fine
+mv ~/Desktop/list.txt "/home/rosa/desktop 2"	/	fine
+rmdir ~/empty	/	fine
+sudo mv /etc/hosts /etc/hosts.old	/	fine
+mv photos/2019 photos/older	/home/rosa/Pictures	fine
+rm -f ~/.local/share/recently-used.xbel	/	fine
+find ~/Downloads -type f -mtime +30 -delete	/	fine
+tar czf ~/home.tgz -C /home rosa	/	fine
+sudo mv /opt/tool /opt/tool-old	/	fine
+rename 's/ /_/' *.jpg	/home/rosa/Pictures	fine

@@ -17,7 +17,7 @@
 //
 // TTS Support:
 //   * Provides speech-friendly system information
-//   * Example: "TalkOS version 0.1.0, development edition"
+//   * Example: "TalkOS version 0.2.0, development edition"
 //
 // This placeholder keeps the JSON schema stable while allowing the
 // implementation to evolve over time.
@@ -43,7 +43,7 @@ impl SkillBackend for SysInfoSkill {
         let data = json!({
             "talkos": {
                 "edition": "dev",
-                "version": "0.1.0",
+                "version": env!("CARGO_PKG_VERSION"),
                 "status": "alpha"
             },
             "platform": {
@@ -55,7 +55,12 @@ impl SkillBackend for SysInfoSkill {
         });
 
         // Speech-friendly summary
-        let speech_text = "TalkOS version 0.1.0, development edition, alpha status".to_string();
+        let speech_text = concat!(
+            "TalkOS version ",
+            env!("CARGO_PKG_VERSION"),
+            ", development edition, alpha status"
+        )
+        .to_string();
 
         SkillResult::ok_with_speech("System information (stub)", data, speech_text)
     }

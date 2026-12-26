@@ -15,10 +15,10 @@
 // them inside the SkillRegistry.
 // ============================================================================
 
-pub mod skill;
-pub mod registry;
 pub mod builtin;
 pub mod metadata;
+pub mod registry;
+pub mod skill;
 
 // ============================================================================
 // END OF FILE

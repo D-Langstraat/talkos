@@ -1,0 +1,65 @@
+gone	sudo apt-get install -y vlc-
+gone	sudo apt install vlc-
+gone	sudo apt install firefox gnome-shell-
+gone	sudo apt-get -y install ubuntu-desktop-
+gone	sudo aptitude install vlc_
+gone	sudo aptitude install vlc-
+asks	sudo apt install vlc=3.0.1
+asks	sudo apt install vlc/resolute-proposed
+gone	sudo apt-get install --purge vlc
+gone	sudo apt-get install -y --allow-remove-essential vlc
+gone	sudo apt-get install --autoremove vlc
+gone	sudo dpkg --remove vlc
+gone	sudo dpkg --purge vlc
+gone	sudo dpkg --purge=vlc
+gone	sudo dpkg -r vlc
+gone	sudo dpkg -P vlc
+gone	sudo dpkg -rG vlc
+gone	sudo dpkg --force-all -r vlc
+asks	sudo dpkg --unpack x.deb
+gone	sudo dpkg --clear-selections
+asks	sudo dpkg --set-selections
+gone	sudo apt-get dselect-upgrade
+gone	sudo apt-get autopurge
+gone	sudo apt autopurge -y
+gone	sudo apt-get dist-upgrade
+gone	sudo apt full-upgrade
+gone	sudo apt-get satisfy "vlc, conflicts: gnome-shell"
+gone	sudo apt-get satisfy vlc
+asks	sudo apt-get build-dep vlc
+gone	sudo snap remove firefox
+gone	sudo snap remove --purge firefox
+asks	sudo snap disable firefox
+asks	sudo snap revert firefox
+asks	sudo snap install firefox --classic
+asks	sudo snap install firefox --dangerous
+gone	flatpak uninstall org.videolan.VLC
+gone	flatpak remove --unused
+gone	flatpak uninstall --all
+covered	flatpak install flathub org.videolan.VLC
+gone	pip uninstall -y requests
+asks	pip install -r list.txt
+asks	pip install git+https://example.com/x
+asks	pip install --force-reinstall requests
+gone	pipx uninstall-all
+gone	npm rm left-pad
+gone	npm un left-pad
+asks	npm install -g left-pad
+gone	sudo apt-get install -y -o Dpkg::Options::=--force-remove-essential vlc
+asks	sudo apt-mark hold vlc
+asks	sudo apt-get install 'vlc*'
+asks	sudo apt-get install ^gnome
+asks	sudo tasksel remove ubuntu-desktop
+asks	sudo apt-get install -y ./x.deb
+covered	sudo apt-get install g++
+covered	sudo apt-get install -y libstdc++6
+gone	sudo apt-get install -y g++-
+covered	sudo apt-get install -y vlc+
+asks	sudo apt-get install --reinstall vlc
+covered	sudo apt install vlc gimp
+covered	snap install spotify
+covered	sudo apt upgrade -y
+gone	sudo apt upgrade vlc-
+gone	sudo apt-get upgrade -y gnome-shell-
+asks	snap install /tmp/x.snap
+asks	sudo apt install $X

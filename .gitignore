@@ -24,6 +24,10 @@
 !**/*.rs
 !**/Cargo.toml
 !Cargo.lock
+# What TalkOS says, one file for each language
+!talkos-core/lang/**/
+!talkos-core/lang/*/*.toml
+!talkos-core/lang/*.tsv
 
 # Python source + manifests (skills runtime, tools)
 !**/*.py
@@ -165,3 +169,12 @@ tools/
 # Index can be large (avoid bloating git)
 # Secrets might accidentally be indexed (defense in depth)
 .talkos/
+
+# Packaging for Ubuntu
+!packaging/**
+
+# What people really said, for the tests
+!talkos-core/tests/*.tsv
+!talkos-core/tests/people/*.tsv
+!talkos-core/src/core/assistant/near_words.txt
+!talkos-core/src/core/assistant/near_meanings.txt

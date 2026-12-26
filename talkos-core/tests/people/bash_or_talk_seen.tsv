@@ -1,0 +1,117 @@
+# What someone types, and whether it is Bash or talk. "\n" is a new line.
+bash	n=0\nfor p in ~/Pictures/*.jpg; do\n  n=$((n+1))\ndone\necho "found $n pictures"
+bash	# empty the trash and restart\necho "delete everything"
+bash	#!/bin/bash\nset -e\nname="harbor"\necho "open the files app, $name"
+bash	for i in 1 2 3; do echo hi; done
+bash	if [ -d ~/work ]; then echo "shut down later"; fi
+bash	while read -r line; do echo "$line"; done < notes.txt
+bash	x=5
+bash	export EDITOR=nano
+bash	MODE=slow ./sync.sh
+bash	cat <<EOF > hello.txt\nturn the volume up\nEOF
+bash	case $1 in\n  start) echo "play music" ;;\n  *) echo "restart" ;;\nesac
+bash	greet() {\n  echo "what time is it"\n}\ngreet
+bash	[[ -f plan.md ]] && echo yes
+bash	ls -la\npwd\nwhoami
+bash	cd ~/Documents\nmkdir -p old\nmv *.pdf old/
+bash	sudo apt update\nsudo apt install -y tree
+bash	df -h | grep /dev | sort
+bash	du -sh * | sort -h
+bash	ps aux --sort=-%mem | head -5
+bash	find . -name "*.log" -delete
+bash	grep -ri "lock the screen" .
+bash	echo "open firefox"
+bash	echo open firefox and empty the trash > todo.txt
+bash	printf '%s\n' "delete my chats"
+bash	date +%F
+bash	touch {a,b,c}.txt
+bash	git status
+bash	git commit -m "remove the old photos"
+bash	python3 -c "print('restart')"
+bash	awk '{print $1}' names.txt
+bash	sed 's/open/close/' list.txt
+bash	curl -s https://example.org/feed
+bash	systemctl status cups
+bash	ls /root
+bash	tar -czf photos.tar.gz Pictures
+bash	ping -c 3 192.168.1.1
+bash	echo $HOME
+bash	kill -9 4312
+bash	./build.sh --fast
+bash	true && echo "volume up"
+bash	notify-send "Dinner" "turn off the lights"
+bash	for f in *.txt; do echo "$f"
+bash	echo "not closed
+bash	cat /etc/os-release
+bash	cat plan.txt notes.txt
+bash	sudo reboot
+bash	```bash\nls ~/Music\necho "play it"\n```
+bash	$ uname -r
+bash	$ ls\n$ pwd
+bash	wc -l < list.txt
+bash	history | tail -20
+bash	cd /tmp; ls
+bash	sleep 5; echo "wake up"
+unknown	cowthink "buenos dias"
+unknown	figlet hola
+unknown	lolcat --version
+unknown	n=3\nfiglet "$n boats"
+talk	open files
+talk	who made you
+talk	who
+talk	find my tax files
+talk	find the letter from the bank
+talk	open my downloads folder and show the newest
+talk	what is taking up space
+talk	delete the screenshots from yesterday
+talk	make a folder called boats
+talk	restart
+talk	empty the trash
+talk	play something by the river band
+talk	make text bigger
+talk	turn the volume up and dim the screen
+talk	how do I use grep -r?
+talk	what does chmod 755 do
+talk	sort my photos by year
+talk	time in lisbon
+talk	kill the browser
+talk	free up some space
+talk	cat pictures
+talk	is my disk ok?
+talk	dear marta,\nthanks for the soup.\nsee you on friday
+talk	milk\neggs\nbread
+talk	first open the calendar\nthen turn on night light
+talk	set a timer for 10 minutes
+talk	write an echo poem
+talk	install vlc
+talk	head to the settings please
+talk	test the microphone
+talk	Failed to start cups.service: Unit not found.
+talk	it costs $5 & I have $20
+talk	i like tea > coffee
+talk	remind me at 5; then lock the screen
+talk	note: buy paint
+talk	2+2
+talk	copy that
+talk	watch a film
+talk	screen too bright
+talk	less noise please
+talk	history of portugal
+talk	more
+talk	look for "summer house" in my notes
+talk	say "good morning" when I log in
+talk	fix downloads
+talk	my email is not sending - why
+bash	cowsay hello
+bash	cowsay good morning everyone
+bash	ffplay tune.mp3
+talk	cowsay is broken
+talk	evince keeps closing
+talk	evince the last report
+talk	ffplay doesn't make a sound
+talk	cowsay it louder
+talk	ffplay my new song
+talk	figlet it
+talk	cowthink the clock away
+talk	open the terminal with du -sh ~ already typed in
+talk	open a terminal with ls -lt typed in but not run

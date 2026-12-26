@@ -16,10 +16,10 @@
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
-const RECENTLY_MODIFIED_THRESHOLD_MS: u64 = 2_000;  // 2 seconds in milliseconds
-const HISTORY_MAX_BYTES: u64 = 8_388_608;  // 8 MB hard cap
+const RECENTLY_MODIFIED_THRESHOLD_MS: u64 = 2_000; // 2 seconds in milliseconds
+const HISTORY_MAX_BYTES: u64 = 8_388_608; // 8 MB hard cap
 
 /// Safely read history JSONL file with conditional tail guard.
 ///
@@ -34,13 +34,16 @@ const HISTORY_MAX_BYTES: u64 = 8_388_608;  // 8 MB hard cap
 pub fn safe_read_history_jsonl(abs_path: &Path, now_ms: u64) -> io::Result<Vec<u8>> {
     let metadata = fs::metadata(abs_path)?;
     let file_size = metadata.len();
-    
+
     // LOCKED: Check file size cap
     if file_size > HISTORY_MAX_BYTES {
-        eprintln!("[DEBUG] Skipping history file (exceeds {} bytes): {:?}", HISTORY_MAX_BYTES, abs_path);
-        return Ok(Vec::new());  // Return empty buffer (not an error)
+        eprintln!(
+            "[DEBUG] Skipping history file (exceeds {} bytes): {:?}",
+            HISTORY_MAX_BYTES, abs_path
+        );
+        return Ok(Vec::new()); // Return empty buffer (not an error)
     }
-    
+
     let mtime_ms = metadata
         .modified()
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
@@ -59,14 +62,14 @@ pub fn safe_read_history_jsonl(abs_path: &Path, now_ms: u64) -> io::Result<Vec<u
     let safe_end = if is_recent {
         // Recently modified: only index through last newline
         match buffer.iter().rposition(|&b| b == b'\n') {
-            Some(pos) => pos + 1,  // Include the newline
-            None => 0,  // No newline anywhere → index nothing this pass
+            Some(pos) => pos + 1, // Include the newline
+            None => 0,            // No newline anywhere → index nothing this pass
         }
     } else {
         // Stable file: index through last newline, or full buffer if no newline
         match buffer.iter().rposition(|&b| b == b'\n') {
-            Some(pos) => pos + 1,  // Include the newline
-            None => buffer.len(),  // No newline at all → index entire buffer
+            Some(pos) => pos + 1, // Include the newline
+            None => buffer.len(), // No newline at all → index entire buffer
         }
     };
 

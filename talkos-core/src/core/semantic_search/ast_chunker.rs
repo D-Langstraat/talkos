@@ -16,12 +16,11 @@
 //   - Deterministic chunk IDs (same file → same chunks)
 // ============================================================================
 
-use tree_sitter::{Parser, Language, Query, QueryCursor};
-use tree_sitter_rust;
 use crate::core::semantic_search::chunker::Chunk;
-use crate::core::semantic_search::indexer::FileToIndex;
 use crate::core::semantic_search::database;
-use crate::interprocess_communication::messages::SearchSource;
+use crate::core::semantic_search::indexer::FileToIndex;
+use tree_sitter::{Language, Parser, Query, QueryCursor};
+use tree_sitter_rust;
 
 /// Create and configure a Tree-sitter parser for Rust
 fn create_rust_parser() -> Parser {
@@ -91,7 +90,7 @@ fn extract_node_text<'a>(node: &tree_sitter::Node, content: &'a str) -> &'a str 
 /// Uses Tree-sitter's Point API for O(1) extraction (not byte scanning!).
 fn extract_line_range(node: &tree_sitter::Node) -> (u32, u32) {
     // Tree-sitter Point has 0-based row numbers
-    let start_line = (node.start_position().row + 1) as u32;  // Convert to 1-based
+    let start_line = (node.start_position().row + 1) as u32; // Convert to 1-based
     let end_line = (node.end_position().row + 1) as u32;
     (start_line, end_line)
 }
@@ -117,8 +116,8 @@ fn get_symbol_name(node: &tree_sitter::Node, content: &str) -> Option<String> {
     let mut cursor = node.walk();
 
     match node.kind() {
-        "function_item" | "struct_item" | "enum_item" | "trait_item"
-        | "type_item" | "const_item" | "static_item" | "mod_item" => {
+        "function_item" | "struct_item" | "enum_item" | "trait_item" | "type_item"
+        | "const_item" | "static_item" | "mod_item" => {
             // Look for "identifier" or "type_identifier" child
             for child in node.children(&mut cursor) {
                 if child.kind() == "identifier" || child.kind() == "type_identifier" {
@@ -169,7 +168,9 @@ fn derive_module_path(file: &FileToIndex) -> Option<String> {
     let path_without_ext = path_without_workspace.strip_suffix(".rs")?;
 
     // Remove "src/" prefix if present
-    let module_path = path_without_ext.strip_prefix("src/").unwrap_or(path_without_ext);
+    let module_path = path_without_ext
+        .strip_prefix("src/")
+        .unwrap_or(path_without_ext);
 
     // Replace "/" with "::"
     let module_path = module_path.replace('/', "::");
@@ -190,8 +191,7 @@ fn extract_chunks_from_tree(
     let language: Language = tree_sitter_rust::language();
 
     // Create query for top-level items
-    let query = Query::new(language, RUST_TOP_LEVEL_ITEMS_QUERY)
-        .expect("Failed to create query");
+    let query = Query::new(language, RUST_TOP_LEVEL_ITEMS_QUERY).expect("Failed to create query");
 
     let mut cursor = QueryCursor::new();
     let root_node = tree.root_node();
@@ -283,8 +283,9 @@ pub fn chunk_rust_ast(file: &FileToIndex, content: &str) -> Result<Vec<Chunk>, S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::NamedTempFile;
+    use crate::interprocess_communication::messages::SearchSource;
     use std::io::Write;
+    use tempfile::NamedTempFile;
 
     fn create_test_file_to_index(content: &str, filename: &str) -> FileToIndex {
         let mut temp_file = NamedTempFile::new().unwrap();
@@ -336,7 +337,9 @@ pub fn hello() {
         let language: Language = tree_sitter_rust::language();
         let query = Query::new(language, RUST_TOP_LEVEL_ITEMS_QUERY).unwrap();
         let mut cursor = QueryCursor::new();
-        let matches: Vec<_> = cursor.matches(&query, tree.root_node(), content.as_bytes()).collect();
+        let matches: Vec<_> = cursor
+            .matches(&query, tree.root_node(), content.as_bytes())
+            .collect();
 
         assert_eq!(matches.len(), 1, "Should match one function");
     }
@@ -354,10 +357,16 @@ impl MyStruct {
         let language: Language = tree_sitter_rust::language();
         let query = Query::new(language, RUST_TOP_LEVEL_ITEMS_QUERY).unwrap();
         let mut cursor = QueryCursor::new();
-        let matches: Vec<_> = cursor.matches(&query, tree.root_node(), content.as_bytes()).collect();
+        let matches: Vec<_> = cursor
+            .matches(&query, tree.root_node(), content.as_bytes())
+            .collect();
 
         // Should match impl block, NOT the method inside it
-        assert_eq!(matches.len(), 1, "Should match impl block only, not nested method");
+        assert_eq!(
+            matches.len(),
+            1,
+            "Should match impl block only, not nested method"
+        );
 
         let impl_node = matches[0].captures[0].node;
         assert_eq!(impl_node.kind(), "impl_item");
@@ -427,4 +436,3 @@ pub fn foo() {
         assert!(chunks[0].text.contains("println!"));
     }
 }
-
