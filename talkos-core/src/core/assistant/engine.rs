@@ -2087,6 +2087,12 @@ impl Assistant {
                 None => {}
             }
         }
+        // The number on a button is that button, whatever was talked about
+        // before it.
+        if let Some(say) = numbered(text, &session.choices) {
+            session.choices.clear();
+            return self.answer(session, &say, progress);
+        }
         if session.pending.is_none() && !is_known_exactly(text) {
             if let Some(say) = session.earlier_button(text) {
                 return self.answer(session, &say, progress);
@@ -8140,6 +8146,13 @@ fn for_each(mut reply: Reply, whole: impl Fn(&str) -> String) -> Reply {
 }
 
 /// "2" or "the second one", when there is a list to pick from.
+/// "2", with that many buttons in sight.
+fn numbered(text: &str, choices: &[Choice]) -> Option<String> {
+    let number: usize = text.trim().trim_end_matches('.').parse().ok()?;
+    let choice = choices.get(number.checked_sub(1)?)?;
+    Some(choice.say.clone())
+}
+
 pub(super) fn pick(text: &str, choices: &[Choice]) -> Option<String> {
     let lower = text.trim().trim_end_matches('.').to_lowercase();
     // What is written on a button can be typed as well.

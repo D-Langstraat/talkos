@@ -358,6 +358,22 @@ fn left_over(text: &str, name: &str, strictly: bool) -> Vec<String> {
         if !opens && strictly {
             against.append(&mut unknown);
         }
+        // "Light on dark, like a terminal" is what it should look like. "I'd
+        // like a terminal" is a wish.
+        let compared = (start..*end).filter(|at| of_the_name(*at)).any(|at| {
+            let from = at.saturating_sub(3).max(start);
+            let like = (from..at).rev().find(|i| said.low[*i] == "like");
+            like.is_some_and(|like| {
+                let before = like.checked_sub(1).map(|i| said.low[i].as_str());
+                !matches!(
+                    before,
+                    Some("i" | "i'd" | "id" | "would" | "we" | "we'd" | "you")
+                )
+            })
+        });
+        if compared {
+            against.push("like".to_string());
+        }
         let named = (start..*end).any(of_the_name);
         if against.is_empty() && (opens || named) {
             return Vec::new();
@@ -1706,6 +1722,14 @@ mod tests {
             ("sort the music folder by year", "Music", false),
             ("open firefox every morning", "Firefox", false),
             ("settings menu shorter please", "Settings", false),
+            ("light letters, like a terminal", "Terminal", false),
+            (
+                "big keys everywhere, like the old calculator",
+                "Calculator",
+                false,
+            ),
+            ("i'd like a calculator", "Calculator", true),
+            ("we would like the calculator please", "Calculator", true),
         ] {
             let against = against_opening(said, name);
             assert_eq!(against.is_empty(), opens, "{said}: {against:?}");

@@ -145,6 +145,18 @@ fn a_busy_encyclopedia_says_so_too() {
     assert!(reply.text.contains("too busy right now"), "{reply:?}");
 }
 
+/// "1" is the button right there, whatever was moved or turned up before.
+#[test]
+fn a_number_is_the_button_in_sight() {
+    for before in ["put your window on the left half", "volume up"] {
+        let (mut s, _server) = with_pictures();
+        s.say(before);
+        s.say("get me a picture of a red barn");
+        s.say("1");
+        assert!(s.home.join("Pictures/red barn.png").is_file(), "{before}");
+    }
+}
+
 /// How the other site answers. The address of the site where it found the
 /// picture is in there too, and nothing is ever asked for there.
 fn second_site() -> FakeServer {

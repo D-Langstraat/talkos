@@ -2397,7 +2397,16 @@ pub(super) fn looks_like_a_command(text: &str, here: &BTreeSet<String>) -> bool 
                 || (second.is_none() && first != "talkos" && first != "cat" && first != "snap")
         }
         "find" | "make" | "sort" | "head" | "tail" | "kill" | "test" | "time" => symbols,
-        _ if PROGRAMS.contains(&first) => true,
+        // "ls the bin": nobody calls a file "the" and leaves it at that.
+        _ if PROGRAMS.contains(&first) => {
+            const SAID: &[&str] = &["the", "my", "our", "these", "those"];
+            symbols
+                || first == "grep"
+                || !second.is_some_and(|w| SAID.contains(&w))
+                || text
+                    .split_whitespace()
+                    .any(|w| w.contains('/') || has_extension(w))
+        }
         // Any other program that is here, with what only a command has. One
         // that is an everyday word too, like "open", needs an option.
         _ => {

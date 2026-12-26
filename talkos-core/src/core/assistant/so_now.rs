@@ -348,15 +348,23 @@ impl Desktop {
         listed(&self.screens.iter().map(size).collect::<Vec<_>>())
     }
 
+    /// The empty one at the end waits to be used. The list of desktops leaves
+    /// it out too.
+    fn one_waits(&self) -> bool {
+        let last = self.desktops;
+        let empty = self.windows.iter().all(|w| w.desktop != last);
+        self.grows && empty && last > 1 && self.here != last
+    }
+
     fn how_many_desktops(&self) -> String {
-        let (all, here) = (self.desktops, self.here);
+        let (waits, here) = (self.one_waits(), self.here);
+        let all = self.desktops - u32::from(waits);
         let count = match all {
             1 => t!("so_now.one_desktop").to_string(),
             _ => t!("so_now.desktops", all = all, here = here),
         };
-        let empty = self.windows.iter().all(|w| w.desktop != all);
-        match self.grows && empty && all > 1 {
-            true => [&count, t!("so_now.last_one_is_empty")].join(" "),
+        match waits {
+            true => [&count, t!("so_now.an_empty_one_waits")].join(" "),
             false => count,
         }
     }
@@ -379,7 +387,7 @@ impl Desktop {
                 1 => t!("so_now.one_app", app = self.apps().join("")),
                 n => t!("so_now.apps", n = n, apps = listed(&self.apps())),
             },
-            Asked::Which(Thing::Desktops) => match self.desktops {
+            Asked::Which(Thing::Desktops) => match self.desktops - u32::from(self.one_waits()) {
                 1 => t!("so_now.one_desktop").into(),
                 all => t!("so_now.this_desktop", here = self.here, all = all),
             },
@@ -561,8 +569,8 @@ mod tests {
     fn it_says_what_is_there() {
         let now = two();
         let says = |asked| now.answer(&asked).unwrap();
-        assert!(says(Asked::HowMany(Thing::Desktops)).starts_with("There are 3 desktops"));
-        assert_eq!(says(Asked::Which(Thing::Desktops)), "Desktop 2 of 3.");
+        assert!(says(Asked::HowMany(Thing::Desktops)).starts_with("There are 2 desktops"));
+        assert_eq!(says(Asked::Which(Thing::Desktops)), "Desktop 2 of 2.");
         assert_eq!(
             says(Asked::HowMany(Thing::Windows)),
             "3 windows are open, from Files and Firefox."

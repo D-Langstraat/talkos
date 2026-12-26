@@ -716,10 +716,10 @@ impl Assistant {
             let window = (subject.kind == Kind::Window).then(|| of_a_window(text, about));
             let player = (subject.kind == Kind::Music).then(|| to_a_player(text));
             let mine = (subject.kind == Kind::Mine).then(|| {
-                let way = turned(text, "it")?;
-                let size = match way.ends_with("up") {
-                    true => "bigger",
-                    false => "smaller",
+                let size = match turned(text, "it")?.as_str() {
+                    "turn it up" => "bigger",
+                    "turn it down" => "smaller",
+                    _ => return None,
                 };
                 Some(format!("make {about} {size}"))
             });

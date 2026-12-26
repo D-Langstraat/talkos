@@ -238,10 +238,17 @@ impl Assistant {
         if printed.trim().is_empty() || now - newest.time_utc_ms / 1000 > STILL_NEW {
             return None;
         }
-        // Between then and now, only talk about that same output.
-        let said = self.turns.iter().rev().filter(|turn| turn.role == "user");
-        let before = said.skip(1).map(|turn| turn.at).next().unwrap_or(0);
-        let fresh = newest.time_utc_ms / 1000 >= before || self.still_on_it();
+        // Between then and now, only talk about that same output. Within one
+        // second, what they said last has to be what ran it: the command, or a
+        // yes to it.
+        let mut said = self.turns.iter().rev().filter(|turn| turn.role == "user");
+        let ran_at = newest.time_utc_ms / 1000;
+        let fresh = self.still_on_it()
+            || said.nth(1).is_none_or(|before| {
+                let words = before.text.split_whitespace().count();
+                let ran_it = before.text.contains(&newest.command) || words < 4;
+                ran_at > before.at || ran_at == before.at && ran_it
+            });
         if !fresh || !(points_back(text) || shares_a_word(text, &printed)) {
             return None;
         }

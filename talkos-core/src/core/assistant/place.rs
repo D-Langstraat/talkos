@@ -904,7 +904,11 @@ pub(super) fn is_itself(said: &str) -> bool {
         .filter(|w| !w.is_empty())
         .collect();
     let names = |w: &&str| NAMES.contains(w);
-    words.iter().any(&names) && words.iter().all(|w| names(w) || WITH_THEM.contains(w))
+    // Said to him, "your window" is his.
+    let his = words
+        .windows(2)
+        .any(|two| two[0] == "your" && ["window", "box", "app"].contains(&two[1]));
+    (his || words.iter().any(&names)) && words.iter().all(|w| names(w) || WITH_THEM.contains(w))
 }
 
 /// "Fill the whole screen, Paco", "smart terminal full screen", and the way
@@ -1456,6 +1460,7 @@ mod tests {
             ("maximize yourself", "whole"),
             ("make the smart terminal as big as possible", "whole"),
             ("Paco, take up the whole screen", "whole"),
+            ("make your window fill the whole screen", "whole"),
             ("smart terminal full screen", "full"),
             ("go full screen paco", "full"),
             ("exit full screen, talkos", "as-it-was"),
