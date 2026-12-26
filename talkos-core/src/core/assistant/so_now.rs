@@ -178,7 +178,9 @@ const DONE: &[&str] = &["open", "opened", "running", "started", "active", "up"];
 
 fn thing(word: &str) -> Option<Thing> {
     Some(match word {
-        "desktop" | "desktops" | "workspace" | "workspaces" | "desk" | "desks" => Thing::Desktops,
+        "desktop" | "desktops" | "workspace" | "workspaces" | "desk" | "desks" | "spaces" => {
+            Thing::Desktops
+        }
         "window" | "windows" => Thing::Windows,
         "app" | "apps" | "application" | "applications" | "program" | "programs" => Thing::Apps,
         "screen" | "screens" | "monitor" | "monitors" | "display" | "displays" => Thing::Screens,
@@ -470,6 +472,10 @@ mod tests {
             ),
             (
                 "How many workspaces do I have",
+                Some(Asked::HowMany(Thing::Desktops)),
+            ),
+            (
+                "how many desktop spaces are there?",
                 Some(Asked::HowMany(Thing::Desktops)),
             ),
             (

@@ -127,6 +127,72 @@ fn number_from_nowhere(answer: &str, job: &Job) -> bool {
     numbers(answer).iter().any(|n| !seen.contains(n))
 }
 
+/// "There are two desktops", when all that was read is about the processor. A
+/// small number goes by unseen, so it has to stand in something that is about
+/// the question, or be what can be counted there.
+fn count_from_nowhere(answer: &str, job: &Job) -> bool {
+    const WORDS: [&str; 11] = [
+        "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+    ];
+    let low = answer.to_lowercase();
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let small = |word: &str| -> Option<usize> {
+        let said = WORDS.iter().position(|w| *w == word).map(|at| at + 2);
+        said.or_else(|| word.parse().ok().filter(|n| (2..=20).contains(n)))
+    };
+    let told: Vec<usize> = words.iter().filter_map(|w| small(w)).collect();
+    if told.is_empty() || !asks_for_a_count(&job.goal) {
+        return false;
+    }
+    let goal = job.goal.to_lowercase();
+    let all: Vec<&str> = job
+        .known
+        .iter()
+        .chain(&job.done)
+        .map(String::as_str)
+        .collect();
+    let about: Vec<&str> = all
+        .into_iter()
+        .filter(|read| machine::is_about(read, &goal))
+        .collect();
+    let stands = |n: usize| {
+        about.iter().any(|read| {
+            let read = read.to_lowercase();
+            let has = read
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| small(w) == Some(n));
+            let lines = read.lines().filter(|l| !l.trim().is_empty()).count();
+            // What a list holds is counted, with or without its name on top.
+            has || lines == n || lines == n + 1 || in_a_row(&read, n)
+        })
+    };
+    let asked = goal.split(|c: char| !c.is_alphanumeric());
+    let asked: Vec<usize> = asked.filter_map(small).collect();
+    told.iter().any(|n| !asked.contains(n) && !stands(*n))
+}
+
+fn asks_for_a_count(goal: &str) -> bool {
+    let low = goal.to_lowercase();
+    ["how many", "number of", "count "]
+        .iter()
+        .any(|w| low.contains(w))
+}
+
+/// Whether some word comes back this often, as in what a program tells about
+/// each of several things.
+fn in_a_row(read: &str, n: usize) -> bool {
+    let words: Vec<&str> = read
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|w| w.len() > 3)
+        .collect();
+    words
+        .iter()
+        .any(|word| words.iter().filter(|w| w == &word).count() == n)
+}
+
 /// "The output shows that nothing is open" is about what they never saw.
 fn without_the_output(answer: &str) -> String {
     let openings = [
@@ -170,6 +236,12 @@ fn name_from_nowhere(answer: &str, job: &Job) -> bool {
             name && !KNOWN.contains(bare) && !seen.contains(bare)
         })
     })
+}
+
+/// Whether an answer can come from this: it is about the question, or the
+/// answer names something that stands there.
+fn rests_on(answer: &str, read: &str, goal: &str) -> bool {
+    machine::is_about(read, goal) || machine::is_about(read, answer)
 }
 
 /// Whether anything at all was printed so far.
@@ -562,7 +634,8 @@ impl Assistant {
                     return self.wrap_up(&job, NOT_FROM_HERE, false);
                 }
                 let a_name = job.is_question && name_from_nowhere(&say, &job);
-                if a_name || job.is_question && number_from_nowhere(&say, &job) {
+                let a_count = job.is_question && count_from_nowhere(&say, &job);
+                if a_name || a_count || job.is_question && number_from_nowhere(&say, &job) {
                     if !std::mem::replace(&mut job.repeated, true) {
                         job.done.push(NOT_SEEN.into());
                         continue;
@@ -570,7 +643,7 @@ impl Assistant {
                     let wants_a_name = ["which", "who", "what"]
                         .iter()
                         .any(|w| job.goal.to_lowercase().starts_with(w));
-                    if a_name && wants_a_name || !saw_something(&job) {
+                    if a_count || a_name && wants_a_name || !saw_something(&job) {
                         return self.wrap_up(&job, NOT_FROM_HERE, false);
                     }
                 }
@@ -1202,9 +1275,12 @@ impl Assistant {
             shown.push(last_lines(last, 14));
         }
         if shown.is_empty() {
+            // Only what the answer rests on. Anything else there would look
+            // like a proof of it.
             shown.extend(
                 job.known
                     .iter()
+                    .filter(|read| ok && rests_on(say, read, &job.goal))
                     .take(1)
                     .map(|known| last_lines(known, LINES_KNOWN)),
             );
@@ -1286,6 +1362,83 @@ mod tests {
                 "{seen}"
             );
         }
+    }
+
+    /// "Two", with the processor as the proof of it.
+    #[test]
+    fn a_count_stands_in_something_about_the_question() {
+        let processor = "Processor:\nCPU(s): 8\nThread(s) per core: 1\nCore(s) per socket: 8";
+        let folders = "On the desktop, in the Downloads folder and in the trash:\n\
+                       /home/rosa/Downloads: 7 things\ntrash: 0 things";
+        for (asked, read, answer, wrong) in [
+            (
+                "how many desktop spaces are there?",
+                processor,
+                "There are two desktop spaces.",
+                true,
+            ),
+            (
+                "how many printers are set up?",
+                processor,
+                "You have 8 printers.",
+                true,
+            ),
+            (
+                "how many cores are there?",
+                processor,
+                "It has eight cores.",
+                false,
+            ),
+            (
+                "how many cores are there?",
+                processor,
+                "It has six cores.",
+                true,
+            ),
+            (
+                "how many files are in downloads?",
+                folders,
+                "There are 7 files in it.",
+                false,
+            ),
+            (
+                "how many files are in downloads?",
+                folders,
+                "There are five.",
+                true,
+            ),
+            (
+                "how many of my 3 printers work?",
+                processor,
+                "I can't tell for the 3 of them.",
+                false,
+            ),
+            (
+                "what processor is this?",
+                processor,
+                "One with two fans.",
+                false,
+            ),
+        ] {
+            let mut job = Job::question(asked);
+            job.known.push(read.into());
+            assert_eq!(count_from_nowhere(answer, &job), wrong, "{asked} {answer}");
+        }
+        assert!(!rests_on(
+            "There are two desktop spaces.",
+            processor,
+            "how many desktop spaces?"
+        ));
+        assert!(rests_on(
+            "It has eight cores.",
+            processor,
+            "how many cores are there?"
+        ));
+        // What stands in a list is counted.
+        let mut job = Job::question("how many users have an account here?");
+        job.known.push("Accounts:\nrosa\ntomasz\npriya".into());
+        assert!(!count_from_nowhere("Three users have one.", &job));
+        assert!(count_from_nowhere("Five users have one.", &job));
     }
 
     #[test]

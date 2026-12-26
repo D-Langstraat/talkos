@@ -39,7 +39,7 @@ const PLACES: &[Place] = &[
             "which app is in front",
             "how many monitors are connected",
         ],
-        words: "desktops workspace workspaces windows monitor monitors screens focused",
+        words: "desktops workspace workspaces spaces windows monitor monitors screens focused",
         command: ON_THE_SCREEN,
     },
     Place {
@@ -326,6 +326,33 @@ fn places_for(question: &str) -> Vec<&'static Place> {
     found.into_iter().take(MOST).map(|(_, p)| p).collect()
 }
 
+/// The words of a question that say what it is about.
+fn subjects(question: &str) -> Vec<String> {
+    const NOT_IT: &str = "how many much what which when where who why the are is was does did has \
+                          have had can could there here this that these those you your mine our \
+                          any all some now right currently number count amount total tell show \
+                          list give and for with from its it's not see know get got";
+    let low = question.to_lowercase();
+    let words = low.split(|c: char| !c.is_alphanumeric() && c != '\'');
+    words
+        .filter(|w| w.len() > 2 && !NOT_IT.split_whitespace().any(|n| n == *w))
+        .map(|w| w.trim_end_matches('s').to_string())
+        .collect()
+}
+
+/// Whether something that was read is about what was asked, and not only the
+/// nearest thing at hand.
+pub(super) fn is_about(read: &str, question: &str) -> bool {
+    let title = read.split_once(":\n").map_or("", |(title, _)| title);
+    let known = PLACES.iter().find(|place| place.title == title);
+    let also = known.map_or("", |place| place.words);
+    let text = format!("{also} {read}").to_lowercase();
+    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).collect();
+    subjects(question)
+        .iter()
+        .any(|about| words.iter().any(|w| w.trim_end_matches('s') == about))
+}
+
 fn has(place: &Place, word: &str) -> bool {
     place.words.split_whitespace().any(|w| w == word)
 }
@@ -347,9 +374,12 @@ impl Assistant {
         if says.to_lowercase().contains("virtual") {
             return None;
         }
-        let read = known.first().and_then(|k| k.split_once(":\n"));
+        // Read by the way, and about something else.
+        let first = known.first().filter(|read| is_about(read, question));
+        let read = first.and_then(|k| k.split_once(":\n"));
         let title = match read {
             Some((title, _)) => title,
+            None if !known.is_empty() => return None,
             None => places_for(question).first()?.title,
         };
         Some(match title {
