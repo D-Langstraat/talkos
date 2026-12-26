@@ -189,6 +189,19 @@ pub fn clock() -> Color {
     })
 }
 
+/// The same on what is lit: the nearest to it that can be read there.
+pub fn clock_when_lit() -> Color {
+    color(|look| {
+        let own = match look.clock {
+            Clock::Color(own) => own,
+            Clock::Usual | Clock::Gone => look.colors.text,
+        };
+        let nearer = |share: u8| own.mix(look.colors.text, f64::from(share) / 10.0);
+        let reads = |c: &Rgb| c.contrast(look.colors.line) >= 4.5;
+        (0..=10).map(nearer).find(reads).unwrap_or(look.colors.text)
+    })
+}
+
 /// Which pictures stand on which side of the time.
 pub fn beside_the_time() -> (Vec<Corner>, Vec<Corner>) {
     with(|look| (look.left_of_time.clone(), look.right_of_time.clone()))

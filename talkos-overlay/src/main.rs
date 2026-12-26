@@ -50,7 +50,7 @@ use talkos_core::core::theme::{next_size, Corner, Notches};
 use talkos_service::client::{Client, Now, PrivateOver, Updated, Welcome};
 use talkos_service::off_disk::no_crash_report;
 use talkos_service::protocol::{OnPlayer, OnTimer};
-use toggle::Press;
+use toggle::{Press, Then};
 use words::{words, Piece, Words};
 
 /// How big it is the first time. After that it is as big as it was left.
@@ -145,6 +145,11 @@ fn any_window() -> window::Settings {
 
 /// How far below its top the time ends, where the menu begins.
 const BELOW_THE_TIME: f32 = 36.0;
+/// A hand is never quite still. This far is a move.
+const A_MOVE: f32 = 3.0;
+/// What the arrow to the next desktop needs.
+const ARROW: f32 = 34.0;
+
 /// How wide a picture beside the time is.
 const BESIDE: f32 = 28.0;
 /// A press on the time takes the keys from the menu, which closes it. The same
@@ -197,11 +202,19 @@ enum Message {
     /// Whether this window has the keys.
     Focused(bool),
     Stray(String),
-    /// Pressed on the top line: the window comes along.
+    /// Pressed on the top line, and let go.
+    Hold(bool),
+    /// The pointer moves over it. While it's pressed, the window comes along.
+    Moves(Point),
     Drag,
     /// Pressed on an edge.
     Pull(window::Direction),
     Resized(Size),
+    /// Whether it fills the screen, and the end of the top row that the
+    /// desktop's arrow is at then.
+    Fills(bool, Option<bool>),
+    /// F11, and a double click on the top line.
+    Fill(&'static str),
     /// The side of the screen that the window belongs to, if any.
     Placed(Option<String>),
     /// The left button went down, or up again.
@@ -215,6 +228,8 @@ enum Message {
     SelectAll,
     /// Ctrl+V outside the line, or from the menu.
     Paste,
+    /// What was copied, from the menu of the taco in the dock.
+    FromTheTaco(Option<String>, Then),
     /// What the line would hold with what was just pasted.
     PastedInto(String),
     /// What the keys and the mouse do in the box for messages.
@@ -341,10 +356,16 @@ struct App {
     /// The window with the conversation, and the one with the menu in front of
     /// it, which has its own size however slim the first one is.
     window: Option<window::Id>,
+    /// The top line is pressed, and where the pointer was at first. Only a
+    /// real move takes the window along, or a double click would never come.
+    held: Option<Option<Point>>,
+    fills: bool,
+    /// Room for the arrow to the next desktop: at the right end, or the left.
+    arrow_at_the_right: Option<bool>,
     menu_window: Option<window::Id>,
     /// How big the menu was asked to be, and with which size of the letters.
     menu_size: Option<(iced::Size, f32)>,
-    menu_closed: Option<Instant>,
+    menu_closed: Option<(Instant, Option<Corner>)>,
     /// What can be set, while that is open.
     settings: Option<menu::Open>,
     /// The part of it that was in sight last.
@@ -405,7 +426,6 @@ struct App {
     /// Opened from "TalkOS settings".
     settings_first: bool,
     /// Pressed beside the time, for when the menu is there.
-    first_down: Option<(Corner, bool)>,
     /// Pressed in the menu while something else was still being done.
     picked_next: Option<(String, bool)>,
     /// How far back the up arrow has gone.
@@ -540,6 +560,11 @@ struct Exchange {
     cloud: Option<String>,
 }
 
+/// A line of his that nobody answered, and that the hello on top says too.
+fn is_the_hello(last: &Exchange, greeting: &str) -> bool {
+    last.asked.is_empty() && !last.answer.is_empty() && greeting.ends_with(last.answer.trim())
+}
+
 /// The whole window takes what is held over it, and says what that does.
 fn held_over(files: &[String], slim: bool) -> Element<'_, Message> {
     let (what, then) = dropped::held(files);
@@ -662,6 +687,7 @@ impl App {
                 Press::Here(files) => Message::Here(files),
                 Press::Over(files) => Message::Over(files),
                 Press::Say(words) => Message::Say(words),
+                Press::Paste(text, then) => Message::FromTheTaco(text, then),
             })
         });
         // From the window before the update, which couldn't do it any more.
@@ -709,21 +735,22 @@ impl App {
             true => {
                 let size = self.size.now().unwrap_or(FIRST);
                 // In a slim window the time is at the end of the line.
-                let (left, right) = look::beside_the_time();
-                let shown = |side: &[Corner]| {
-                    let icons = side.iter().filter(|c| self.beside_it(**c).is_some());
-                    icons.count() as f32 * BESIDE
-                };
-                let (left, right) = (shown(&left), shown(&right));
-                // Pictures on one side push the time to the other.
-                let middle = (size.width + left - right) / 2.0;
+                let (_, right) = look::beside_the_time();
+                let right = right.iter().filter(|c| self.beside_it(**c).is_some());
+                let right = right.count() as f32 * BESIDE;
+                let middle = size.width / 2.0;
                 let (across, below) = match size.height {
                     high if high < TIME_ABOVE => (size.width - 52.0 - right, high),
                     high if high < SLIM => (middle, high),
                     _ => (middle, BELOW_THE_TIME),
                 };
                 let [across, below] = [across, below].map(|at| (at * look::size()).round());
-                format!("TalkOS menu {across} {below}")
+                let own = self.shows_alone().and_then(|corner| self.middle_of(corner));
+                let (small, across) = match own {
+                    Some(own) => (" small", (own * look::size()).round()),
+                    None => ("", across),
+                };
+                format!("TalkOS menu{small} {across} {below}")
             }
             false => "TalkOS".to_string(),
         }
@@ -834,7 +861,7 @@ impl App {
             Message::Opened => Task::none(),
             Message::From(id, told) if self.menu_window == Some(id) => match *told {
                 Message::Gone => {
-                    self.menu_closed = Some(Instant::now());
+                    self.menu_closed = self.closed_now();
                     self.close_the_settings()
                 }
                 Message::Focused(true) => {
@@ -857,7 +884,7 @@ impl App {
                 }
                 // Pressed anywhere else.
                 Message::Focused(false) => {
-                    self.menu_closed = Some(Instant::now());
+                    self.menu_closed = self.closed_now();
                     self.close_the_settings()
                 }
                 _ => Task::none(),
@@ -917,14 +944,51 @@ impl App {
                 std::thread::spawn(move || Client::on_player(&paths::socket_path(), what));
                 Task::none()
             }
-            Message::Drag => self.window.map_or_else(Task::none, window::drag),
+            Message::Drag => match self.held.take() {
+                Some(_) => self.window.map_or_else(Task::none, window::drag),
+                None => Task::none(),
+            },
+            Message::Hold(held) => {
+                self.held = held.then_some(None);
+                Task::none()
+            }
+            Message::Moves(to) => match self.held {
+                Some(Some(from)) if from.distance(to) >= A_MOVE => self.update(Message::Drag),
+                Some(None) => {
+                    self.held = Some(Some(to));
+                    Task::none()
+                }
+                _ => Task::none(),
+            },
+            Message::Fill(how) => {
+                let how = match (how, self.fills) {
+                    ("full", true) => "as-it-was",
+                    _ => how,
+                };
+                let Some(id) = self.window else {
+                    return Task::none();
+                };
+                // Without the add-on any desktop can still do it.
+                if !windows::extension_runs() {
+                    let now = match self.fills {
+                        true => window::Mode::Windowed,
+                        false => window::Mode::Fullscreen,
+                    };
+                    return window::set_mode(id, now);
+                }
+                in_background(move |_| place(how))
+            }
+            Message::Fills(fills, arrow) => {
+                (self.fills, self.arrow_at_the_right) = (fills, arrow);
+                Task::none()
+            }
             Message::Pull(direction) => match self.window {
                 Some(id) => window::drag_resize(id, direction),
                 None => Task::none(),
             },
             Message::Resized(size) => {
                 self.size.keep(size);
-                Task::none()
+                self.ask_whether_it_fills()
             }
             Message::Edit(action) => {
                 let edits = action.is_edit();
@@ -1109,7 +1173,8 @@ impl App {
                 }
             }
             Message::Menu(at) => {
-                self.menu = Some(at);
+                // A right click on an icon asks where that icon goes.
+                self.menu = self.shows_alone().is_none().then_some(at);
                 Task::none()
             }
             Message::CopySelected => {
@@ -1148,6 +1213,26 @@ impl App {
             Message::Paste => {
                 self.menu = None;
                 clipboard::read().map(|clip| Message::Clip(clip, None))
+            }
+            Message::FromTheTaco(None, then) => {
+                self.not_yet = Some(match then {
+                    Then::IsAPicture => t!("window.a_picture_is_copied"),
+                    _ => t!("window.nothing_is_copied"),
+                });
+                operation::focus(INPUT)
+            }
+            Message::FromTheTaco(text, then) => {
+                let empty = self.input.trim().is_empty() && self.block.is_none();
+                // Nobody's answer or password, and not together with what was
+                // typed before.
+                let free = self.question.is_none() && !self.after_a_secret && !self.is_secure();
+                let goes = then == Then::Go && empty && free && !self.busy;
+                self.not_yet = (then == Then::Go && !goes).then_some(t!("window.pasted_not_run"));
+                let put = self.take(Message::Clip(text, None));
+                match goes {
+                    true => Task::batch([put, self.take(Message::Send)]),
+                    false => put,
+                }
             }
             Message::PastedInto(line) => {
                 clipboard::read().map(move |clip| Message::Clip(clip, Some(line.clone())))
@@ -1253,22 +1338,24 @@ impl App {
                 self.landed = Some(files);
                 self.take_what_landed()
             }
+            // One picture's menu makes room for all of it.
+            Message::Settings if self.shows_alone().is_some() => {
+                Task::batch([self.hide_the_menu(), self.read_the_settings()])
+            }
             Message::Settings if self.settings.is_some() => self.close_the_settings(),
-            Message::Settings if self.menu_closed.is_some_and(|at| at.elapsed() < SAME_PRESS) => {
+            Message::Settings if self.was_just_closed(None) => {
                 self.menu_closed = None;
                 Task::none()
             }
-            Message::OnlySettings if self.settings.is_some() => Task::none(),
+            Message::OnlySettings if self.settings.is_some() && self.shows_alone().is_none() => {
+                Task::none()
+            }
             Message::Settings | Message::OnlySettings => self.read_the_settings(),
             Message::SettingsAre(Ok(menu)) => {
                 self.menu_comes = false;
                 self.settings = Some(menu::Open::new(menu, &self.last_tab));
-                let down = self.first_down.take();
-                let down = down.map_or_else(Task::none, |(corner, places)| {
-                    self.drop_down(corner, places)
-                });
                 // The arrows are for the menu now, and not for the line.
-                Task::batch([operation::focus(NOWHERE), self.show_the_menu(), down])
+                Task::batch([operation::focus(NOWHERE), self.show_the_menu()])
             }
             Message::SettingsAre(Err(e)) => {
                 self.menu_comes = false;
@@ -1289,8 +1376,8 @@ impl App {
             }
             Message::StillAre(menu) => {
                 if let Some(open) = self.settings.as_mut().filter(|open| open.held.is_none()) {
-                    if !self.busy && open.menu != menu {
-                        open.menu = menu;
+                    if !self.busy {
+                        open.take(menu);
                     }
                 }
                 Task::none()
@@ -1349,15 +1436,20 @@ impl App {
                 }
                 let types = reply.secret.is_some();
                 if let Some(open) = &mut self.settings {
-                    open.menu = menu;
+                    open.take(menu);
                     open.held = None;
                     let more = reply.details.is_some() || !reply.choices.is_empty() || !reply.ok;
                     // After a question, what came of it is a line below.
                     if reply.asks || types || shows && (more || open.page.is_none()) {
                         open.read(*reply);
+                    } else if !open.goes_on() && reply.ok {
+                        // Done, and seen where it was pressed.
+                        return self.close_the_settings();
                     } else {
                         open.page = None;
-                        open.at = menu::At::Tabs;
+                        if open.alone.is_none() {
+                            open.at = menu::At::Tabs;
+                        }
                         open.says = Some(reply.text);
                     }
                 }
@@ -1396,17 +1488,27 @@ impl App {
                 self.last_tab = open.name().to_string();
                 Task::none()
             }
-            Message::Beside(corner, places) if self.settings.is_some() => {
-                self.drop_down(corner, places)
+            Message::Beside(corner, false) if self.shows_alone() == Some(corner) => {
+                self.close_the_settings()
             }
-            // The press that opened it a moment ago took the keys and closed it.
-            Message::Beside(..) if self.menu_closed.is_some_and(|at| at.elapsed() < SAME_PRESS) => {
+            // The press that closes it took the keys and closed it already.
+            Message::Beside(corner, false) if self.was_just_closed(Some(corner)) => {
                 self.menu_closed = None;
                 Task::none()
             }
             Message::Beside(corner, places) => {
-                self.first_down = Some((corner, places));
-                self.read_the_settings()
+                let hide = self.hide_the_menu();
+                let is = |icon: &&Icon| icon.picture.corner() == corner;
+                let Some(icon) = self.now.beside.iter().find(is).cloned() else {
+                    return hide;
+                };
+                self.menu = None;
+                // Nothing to choose from: it does the one thing it's for.
+                if let Some(say) = icon.press.clone().filter(|_| !places) {
+                    return Task::batch([hide, self.pick(say, false)]);
+                }
+                self.settings = Some(menu::Open::alone(icon, places));
+                Task::batch([hide, operation::focus(NOWHERE), self.show_the_menu()])
             }
             Message::Where(icon) => {
                 if let Some(open) = &mut self.settings {
@@ -1500,6 +1602,9 @@ impl App {
                 self.read_the_settings()
             }
             Message::Key(keyboard::Key::Named(key::Named::F10)) => self.read_the_settings(),
+            Message::Key(keyboard::Key::Named(key::Named::F11)) => {
+                self.update(Message::Fill("full"))
+            }
             // The nearest thing goes first.
             Message::Key(keyboard::Key::Named(key::Named::Escape))
                 if self.menu.is_some() || self.block.is_some() =>
@@ -1586,28 +1691,83 @@ impl App {
         }
     }
 
-    fn drop_down(&mut self, corner: Corner, places: bool) -> Task<Message> {
-        let number = self
-            .settings
-            .as_ref()
-            .and_then(|open| open.number_of(corner));
-        let Some(number) = number else {
+    /// How far from the left a picture in the bar has its middle.
+    #[allow(clippy::cast_precision_loss)]
+    fn middle_of(&self, corner: Corner) -> Option<f32> {
+        const EDGE: f32 = 20.0;
+        let wide = self.size.now().unwrap_or(FIRST).width;
+        let (left, right) = look::beside_the_time();
+        let shown = |side: Vec<Corner>| -> Vec<Corner> {
+            let there = side.into_iter().filter(|c| self.beside_it(*c).is_some());
+            there.collect()
+        };
+        let (left, right) = (shown(left), shown(right));
+        let at = |side: &[Corner]| side.iter().position(|c| *c == corner);
+        let from_left = |n: usize| EDGE + (n as f32 + 0.5) * BESIDE;
+        let from_right = |n: usize| wide - EDGE - ((right.len() - n) as f32 - 0.5) * BESIDE;
+        at(&left).map(from_left).or(at(&right).map(from_right))
+    }
+
+    /// The picture whose own menu is open.
+    fn shows_alone(&self) -> Option<Corner> {
+        self.settings.as_ref().and_then(|open| open.alone)
+    }
+
+    fn closed_now(&self) -> Option<(Instant, Option<Corner>)> {
+        Some((Instant::now(), self.shows_alone()))
+    }
+
+    fn ask_whether_it_fills(&self) -> Task<Message> {
+        let Some(id) = self.window else {
             return Task::none();
         };
-        self.update(match places {
-            true => Message::Where(number),
-            false => Message::Icon(number),
+        let fills = window::is_maximized(id).then(move |maximized| {
+            window::mode(id).map(move |mode| maximized || mode == window::Mode::Fullscreen)
+        });
+        fills.then(|fills| in_background(move |send| send(Message::Fills(fills, arrow(fills)))))
+    }
+
+    /// Whether this one was open until the press that is told about now.
+    fn was_just_closed(&self, which: Option<Corner>) -> bool {
+        let same = self.menu_closed.filter(|(_, closed)| *closed == which);
+        same.is_some_and(|(at, _)| at.elapsed() < SAME_PRESS)
+    }
+
+    /// The pictures that someone wants in the bar, at its left and right end.
+    fn at_the_ends(&self) -> [Element<'_, Message>; 2] {
+        let (left, right) = look::beside_the_time();
+        [left, right].map(|side| {
+            let pictures = side.iter().filter_map(|corner| self.beside_it(*corner));
+            iced::widget::Row::with_children(pictures)
+                .align_y(iced::Center)
+                .into()
         })
     }
 
-    /// The time, and the pictures that someone wants beside it.
-    fn time_and_beside(&self) -> Element<'_, Message> {
-        let pictures = |side: &[Corner]| {
-            let pictures = side.iter().filter_map(|corner| self.beside_it(*corner));
-            iced::widget::Row::with_children(pictures).align_y(iced::Center)
+    /// The top line. Both sides are as wide, so the time stays in the middle
+    /// whatever stands at the ends. The rest of it is what to hold on to.
+    fn strip<'a>(&'a self, [left, right]: [Element<'a, Message>; 2]) -> Element<'a, Message> {
+        let hold = || {
+            mouse_area(container(space().width(Fill)).height(Fill).width(Fill))
+                .on_press(Message::Hold(true))
+                .on_release(Message::Hold(false))
+                .on_move(Message::Moves)
+                .on_exit(Message::Drag)
+                .on_double_click(Message::Fill("double"))
+                .interaction(mouse::Interaction::Grab)
         };
-        let (left, right) = look::beside_the_time();
-        row![pictures(&left), self.time(), pictures(&right)]
+        // The desktop draws its arrow there, over this window.
+        let room = |at_the_right: bool| {
+            let there = self.arrow_at_the_right == Some(at_the_right);
+            space().width(if there { ARROW } else { 0.0 })
+        };
+        let ends = [
+            row![room(false), left, hold()],
+            row![hold(), right, room(true)],
+        ];
+        let [left, right] = ends.map(|end| end.width(Fill).align_y(iced::Center));
+        row![left, self.time(), right]
+            .height(28)
             .align_y(iced::Center)
             .into()
     }
@@ -1616,18 +1776,26 @@ impl App {
     /// at more often.
     fn beside_it(&self, corner: Corner) -> Option<Element<'_, Message>> {
         let is = |icon: &&Icon| icon.picture.corner() == corner;
-        let open = self.settings.as_ref().map(|open| &open.menu.icons);
-        let now = open.and_then(|icons| icons.iter().find(is));
-        let icon = now.or_else(|| self.now.beside.iter().find(is))?;
+        let open = self.settings.as_ref().map(|open| &open.menu);
+        let shown = open.map_or(&[][..], |menu| match menu.in_the_bar.is_empty() {
+            true => &menu.icons,
+            false => &menu.in_the_bar,
+        });
+        let icon = shown
+            .iter()
+            .find(is)
+            .or_else(|| self.now.beside.iter().find(is))?;
+        let down = self.shows_alone() == Some(corner);
         let press = button(pictures::draw(icon.picture, look::clock()))
             .padding(Padding::from([
                 (28.0 - pictures::SIZE) / 2.0,
                 (BESIDE - pictures::SIZE) / 2.0,
             ]))
             .on_press(Message::Beside(corner, false))
-            .style(|_, status| button::Style {
-                background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                    .then_some(Background::Color(look::line())),
+            .style(move |_, status| button::Style {
+                background: (down
+                    || matches!(status, button::Status::Hovered | button::Status::Pressed))
+                .then_some(Background::Color(look::line())),
                 border: border::rounded(12),
                 ..button::Style::default()
             });
@@ -1675,6 +1843,8 @@ impl App {
     /// What a press or a key in the menu came down to.
     fn does(&mut self, does: menu::Does) -> Task<Message> {
         match does {
+            // What is in it now may need more room, or less.
+            menu::Does::Nothing if self.shows_alone().is_some() => self.show_the_menu(),
             menu::Does::Nothing => Task::none(),
             menu::Does::Pick(say) => self.pick(say, false),
             menu::Does::Show(say) => self.pick(say, true),
@@ -1685,7 +1855,7 @@ impl App {
             // Going back from a question is a no, so that a yes to something
             // else can't be taken for one to this.
             menu::Does::Back(true) => self.pick("no".to_string(), false),
-            menu::Does::Back(false) => Task::none(),
+            menu::Does::Back(false) => self.does(menu::Does::Nothing),
         }
     }
 
@@ -1771,7 +1941,8 @@ impl App {
             "%-I:%M %p"
         };
         let (color, gone) = (look::clock(), look::is_clock_gone());
-        let open = self.settings.is_some() || self.menu_comes;
+        let alone = self.shows_alone().is_some();
+        let open = self.settings.is_some() && !alone || self.menu_comes;
         let here = self.on_the_time;
         let shows: Element<'_, Message> = match gone {
             true => {
@@ -1798,7 +1969,8 @@ impl App {
                     open || matches!(status, button::Status::Hovered | button::Status::Pressed);
                 button::Style {
                     background: lit.then_some(Background::Color(look::line())),
-                    text_color: color,
+                    // Any color they picked stays readable on it.
+                    text_color: if lit { look::clock_when_lit() } else { color },
                     border: border::rounded(12).width(1).color(match open || here {
                         true => look::accent(),
                         false => Color::TRANSPARENT,
@@ -2411,15 +2583,7 @@ impl App {
         } else {
             look::accent()
         };
-        // The rest of the line is what to hold on to.
-        let hold = || {
-            mouse_area(container(space().width(Fill)).height(Fill).width(Fill))
-                .on_press(Message::Drag)
-                .interaction(mouse::Interaction::Grab)
-        };
-        let strip = row![hold(), self.time_and_beside(), hold()]
-            .height(28)
-            .align_y(iced::Center);
+        let ends = self.at_the_ends();
         let mut usual = look::word(t!("window.say_what_you_want"));
         if self.status.private {
             // That part is a promise, so it stays.
@@ -2513,23 +2677,29 @@ impl App {
             });
             let going = text(going).size(12).color(look::faint());
             match height < TIME_ABOVE {
-                true => column![row![line, going]
-                    .push(on_air::short(self.now.on_air.as_ref()))
-                    .push(timers::first(&self.now.timers))
-                    .push(self.time_and_beside())
-                    .spacing(16)
-                    .align_y(iced::Center)],
-                false => column![strip, row![line, going].spacing(16).align_y(iced::Center)],
+                true => {
+                    let [left, right] = ends;
+                    column![row![left, line, going]
+                        .push(on_air::short(self.now.on_air.as_ref()))
+                        .push(timers::first(&self.now.timers))
+                        .push(row![self.time(), right].align_y(iced::Center))
+                        .spacing(16)
+                        .align_y(iced::Center)]
+                }
+                false => column![
+                    self.strip(ends),
+                    row![line, going].spacing(16).align_y(iced::Center)
+                ],
             }
         } else if self.status.newest_at_bottom {
-            column![strip, self.middle()]
+            column![self.strip(ends), self.middle()]
                 .push(self.waits_its_turn())
                 .push(timers::lines(&self.now.timers))
                 .push(on_air::line(self.now.on_air.as_ref()))
                 .push(line)
                 .spacing(4)
         } else {
-            column![strip, line]
+            column![self.strip(ends), line]
                 .push(self.waits_its_turn())
                 .push(timers::lines(&self.now.timers))
                 .push(on_air::line(self.now.on_air.as_ref()))
@@ -2839,10 +3009,16 @@ impl App {
     /// The conversation, with its newest end at the line to type in.
     fn talk(&self) -> Element<'_, Message> {
         let mut parts: Vec<Element<'_, Message>> = Vec::new();
-        for exchange in &self.past {
+        let went_on = self.is_working() || !self.asked.is_empty() || self.reply.is_some();
+        let past = match self.past.split_last() {
+            // What the hello says is no line of its own yet.
+            Some((last, others)) if !went_on && is_the_hello(last, &self.greeting) => others,
+            _ => &self.past[..],
+        };
+        for exchange in past {
             parts.push(self.earlier(exchange));
         }
-        let newest = if self.is_working() || !self.asked.is_empty() || self.reply.is_some() {
+        let newest = if went_on {
             self.newest()
         } else {
             self.hello().into()
@@ -3628,7 +3804,8 @@ fn watch(waiting: &AtomicBool, send: &dyn Fn(Message)) {
                 || newer.question != now.question
                 || !newer.timers.is_empty()
                 || newer.timers != now.timers
-                || newer.on_air != now.on_air;
+                || newer.on_air != now.on_air
+                || newer.beside != now.beside;
             now = newer;
             if news && !someone_waits {
                 send(Message::Tick(Box::new(now.clone())));
@@ -3651,6 +3828,20 @@ fn place(how: &str) {
     let _ = std::process::Command::new("sh")
         .args(["-c", &windows::place_command(how)])
         .output();
+}
+
+/// The end of the top row where the desktop has its arrow, if it has one now.
+fn arrow(fills: bool) -> Option<bool> {
+    let says = |key: &str| {
+        let out = std::process::Command::new("gsettings")
+            .args(["get", "org.talkos.desktop", key])
+            .output();
+        let out = out.ok().filter(|out| out.status.success())?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        Some(text.trim().trim_matches('\'').to_string())
+    };
+    (fills && windows::extension_runs() && says("desktop-arrow")? == "true")
+        .then(|| says("desktop-arrow-side").as_deref() != Some("left"))
 }
 
 fn to_the_clipboard(text: String) -> Task<Message> {
@@ -3728,4 +3919,39 @@ fn in_background(work: impl FnOnce(&dyn Fn(Message)) + Send + 'static) -> Task<M
         });
     });
     Task::stream(receiver)
+}
+
+#[cfg(test)]
+mod tests {
+    use talkos_core::core::assistant::own_keys::KEYS;
+
+    /// He can only tell what a key does when it's in his list.
+    #[test]
+    fn every_key_that_does_something_is_in_the_list() {
+        let code = include_str!("main.rs");
+        let code = &code[..code.rfind("mod tests {").unwrap()];
+        let known = |key: &str| KEYS.iter().any(|(one, _)| *one == key);
+        for part in code.split("key::Named::").skip(1) {
+            let name: String = part.chars().take_while(|c| c.is_alphanumeric()).collect();
+            let key = match name.as_str() {
+                "Enter" => "Return",
+                "Space" => "space",
+                "PageUp" => "Page_Up",
+                "PageDown" => "Page_Down",
+                arrow => arrow.trim_start_matches("Arrow"),
+            };
+            assert!(known(key), "{key} does something and isn't in own_keys.rs");
+        }
+        let held = "if modifiers.command() => match";
+        let held = code.split(held).nth(1).unwrap();
+        let held = &held[..held.find("_ => None").unwrap()];
+        for key in held.split('"').skip(1).step_by(2) {
+            let key = match key {
+                "+" | "=" => "plus".to_string(),
+                "-" => "minus".to_string(),
+                key => key.to_lowercase(),
+            };
+            assert!(known(&["<Control>", &key].concat()), "Ctrl and {key}");
+        }
+    }
 }

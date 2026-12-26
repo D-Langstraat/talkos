@@ -29,6 +29,8 @@ const ABOUT: f32 = 16.0;
 const BETWEEN_ROWS: f32 = 6.0;
 const BETWEEN_SECTIONS: f32 = 14.0;
 const TITLE: f32 = 16.0;
+/// What has a slider or words in it.
+const BROAD: f32 = 340.0;
 /// Something that drops down needs this much, whatever is behind it.
 const AT_LEAST: f32 = 260.0;
 
@@ -82,6 +84,8 @@ pub struct Open {
     pub down: Option<usize>,
     /// Where that picture can go, after a press with the right button.
     places: Option<Icon>,
+    /// Only this picture's things, under where it stands in the bar.
+    pub alone: Option<Corner>,
     /// What came back when it wasn't just done.
     pub says: Option<String>,
     /// An answer or a question that is read right here.
@@ -100,6 +104,47 @@ impl Open {
         };
         open.to(tab);
         open
+    }
+
+    /// What a picture in the bar has, or where it can go, and nothing else.
+    pub fn alone(icon: Icon, places: bool) -> Self {
+        let corner = icon.picture.corner();
+        let mut open = Self {
+            menu: Menu {
+                icons: vec![icon],
+                ..Menu::default()
+            },
+            alone: Some(corner),
+            down: Some(0),
+            at: At::Down(0, 0),
+            ..Self::default()
+        };
+        if places {
+            open.ask_where(0);
+        }
+        open
+    }
+
+    /// How everything is now.
+    pub fn take(&mut self, menu: Menu) {
+        self.menu = match self.alone {
+            None => menu,
+            Some(corner) => Menu {
+                icons: menu
+                    .in_the_bar
+                    .into_iter()
+                    .chain(menu.icons)
+                    .filter(|icon| icon.picture.corner() == corner)
+                    .take(1)
+                    .collect(),
+                ..Menu::default()
+            },
+        };
+    }
+
+    /// Whether something here stays of use after a press, like a slider.
+    pub fn goes_on(&self) -> bool {
+        self.alone.is_none() || self.below().iter().any(|row| row.kind == Kind::Slide)
     }
 
     /// Show the part with this name, if there is one with something in it.
@@ -144,6 +189,9 @@ impl Open {
     pub fn back(&mut self) -> Does {
         if let Some(page) = self.page.take() {
             self.at = At::Tabs;
+            if self.alone.is_some() {
+                (self.down, self.at) = (Some(0), At::Down(0, 0));
+            }
             return Does::Back(page.asks);
         }
         if self.named() != self.tab {
@@ -184,7 +232,8 @@ impl Open {
     }
 
     /// Which of the pictures shows this, however it is now.
-    pub fn number_of(&self, corner: Corner) -> Option<usize> {
+    #[cfg(test)]
+    fn number_of(&self, corner: Corner) -> Option<usize> {
         let is = |icon: &Icon| icon.picture.corner() == corner;
         self.menu.icons.iter().position(is)
     }
@@ -263,6 +312,7 @@ impl Open {
                 let next = (row + 1).min(self.below().len().saturating_sub(1));
                 At::Down(next, now(self.below().get(next)))
             }
+            (At::Down(0, on), false) if self.alone.is_some() => At::Down(0, on),
             (At::Down(0, _), false) => At::Icon(self.down.unwrap_or(0)),
             (At::Down(row, _), false) => At::Down(row - 1, now(self.below().get(row - 1))),
             (At::Tabs | At::Page(_), false) => At::Icon(0),
@@ -351,6 +401,9 @@ impl Open {
 
     /// Esc goes one step back first. `None` when there is none left.
     pub fn up(&mut self) -> Option<Does> {
+        if self.alone.is_some() {
+            return self.page.is_some().then(|| self.back());
+        }
         if let At::Down(..) = self.at {
             self.at = At::Icon(self.down.unwrap_or(0));
         }
@@ -396,6 +449,9 @@ impl Open {
     /// The same for every part, so that nothing jumps from one to the next.
     /// The screen may have less room, and then it scrolls.
     pub fn size(&self) -> Size {
+        if self.alone.is_some() {
+            return self.small();
+        }
         let high = |tab: &Tab| -> f32 {
             let each = tab.sections.iter().map(|section| {
                 #[allow(clippy::cast_precision_loss)]
@@ -419,12 +475,80 @@ impl Open {
         Size::new(WIDE, HEAD + TABS + inside + FOOT + LINES)
     }
 
+    #[allow(clippy::cast_precision_loss)]
+    fn small(&self) -> Size {
+        // Longer words go on in the next line.
+        let lines = |words: &str, long: usize| -> f32 {
+            let each = words
+                .lines()
+                .map(|l| l.chars().count().div_ceil(long).max(1));
+            each.sum::<usize>() as f32
+        };
+        if let Some(page) = &self.page {
+            let details = page
+                .details
+                .as_deref()
+                .map_or(0.0, |d| lines(d, 44) * 17.0 + 34.0);
+            let buttons = lines(&"x".repeat(self.wide_buttons(page)), 42) * 38.0;
+            let high = 90.0 + lines(&page.text, 40) * 20.0 + details + buttons;
+            return Size::new(BROAD, high.clamp(150.0, 420.0));
+        }
+        let rows = self.below();
+        let each = rows.iter().map(|row| match row.kind {
+            Kind::Deed => 32.0,
+            _ => 40.0,
+        });
+        let title = self.dropped().is_some_and(|icon| !icon.title.is_empty());
+        let says = self
+            .says
+            .as_deref()
+            .map_or(0.0, |says| lines(says, 34) * 16.0 + 14.0);
+        let high = each.sum::<f32>() + if title { 26.0 } else { 0.0 } + says + 16.0;
+        Size::new(self.narrow(), high.max(48.0))
+    }
+
+    fn narrow(&self) -> f32 {
+        match self.below().iter().any(|row| row.kind == Kind::Slide) {
+            true => BROAD,
+            false => 250.0,
+        }
+    }
+
+    fn wide_buttons(&self, page: &Reply) -> usize {
+        page.choices
+            .iter()
+            .map(|c| c.label.chars().count() + 5)
+            .sum()
+    }
+
+    /// Only what one picture has.
+    fn view_alone<'a>(&'a self, asks: Option<Element<'a, Message>>) -> Element<'a, Message> {
+        let inside: Element<'a, Message> = match (asks, &self.page, self.dropped()) {
+            (Some(asks), _, _) => container(asks).padding(14).into(),
+            (_, Some(page), _) => scrollable(container(self.answer(page)).padding(14)).into(),
+            (_, _, Some(icon)) => container(self.lines_of(icon)).padding(7).into(),
+            _ => space().into(),
+        };
+        container(inside)
+            .width(Fill)
+            .height(Fill)
+            .style(|_| container::Style {
+                background: Some(Background::Color(look::inset())),
+                border: border::width(1).color(look::line()),
+                ..container::Style::default()
+            })
+            .into()
+    }
+
     /// `asks` is a line to type in, for a password or a key.
     pub fn view<'a>(
         &'a self,
         date: String,
         asks: Option<Element<'a, Message>>,
     ) -> Element<'a, Message> {
+        if self.alone.is_some() {
+            return self.view_alone(asks);
+        }
         let mut sections = Column::new().spacing(BETWEEN_SECTIONS);
         let mut number = 0;
         for section in self.part().into_iter().flat_map(|tab| &tab.sections) {
@@ -656,11 +780,10 @@ impl Open {
             .into()
     }
 
-    fn what_drops_down<'a>(&'a self, icon: &'a Icon) -> Element<'a, Message> {
+    fn lines_of<'a>(&'a self, icon: &'a Icon) -> Column<'a, Message> {
         let title =
             (!icon.title.is_empty()).then(|| text(&icon.title).size(12).color(look::faint()));
         let title = title.map(|title| container(title).padding(Padding::from([4, 10])));
-        let slides = icon.rows.iter().any(|row| row.kind == Kind::Slide);
         let mut lines = Column::new().push(title).spacing(2);
         for (number, setting) in icon.rows.iter().enumerate() {
             let at = match self.at {
@@ -676,12 +799,12 @@ impl Open {
         let says = self.says.as_deref().map(|says| {
             container(text(says).size(12).color(look::ink())).padding(Padding::from([6, 10]))
         });
-        let wide = match slides {
-            true => 340.0,
-            false => 250.0,
-        };
-        let card = container(lines.push(says))
-            .width(wide)
+        lines.push(says)
+    }
+
+    fn what_drops_down<'a>(&'a self, icon: &'a Icon) -> Element<'a, Message> {
+        let card = container(self.lines_of(icon))
+            .width(self.narrow())
             .padding(6)
             .style(|_| raised(12));
         // Beside it is nothing to press, only the way to put it back up.
@@ -1046,7 +1169,7 @@ mod tests {
             title: String::new(),
             rows,
             places: vec![Setting {
-                label: "Left of the time".into(),
+                label: "Left end of the bar".into(),
                 kind: Kind::Deed,
                 choices: Vec::new(),
                 now: None,
@@ -1096,12 +1219,39 @@ mod tests {
                     ..tab("os", Vec::new())
                 },
             ],
+            ..Menu::default()
         };
         Open::new(menu, "look")
     }
 
     fn pick(say: &str) -> Does {
         Does::Pick(say.into())
+    }
+
+    /// A press in the bar opens this, and none of the settings.
+    #[test]
+    fn a_picture_in_the_bar_has_a_menu_of_its_own() {
+        let power = open().menu.icons[2].clone();
+        let mut small = Open::alone(power.clone(), false);
+        assert_eq!(small.enter(), pick("say 0"));
+        small.step(false);
+        small.step(true);
+        assert_eq!((small.at, small.enter()), (At::Down(1, 0), pick("say 0")));
+        assert!(small.size().width < 300.0 && small.size().height < 120.0);
+        // A question fits in it, and a step back leads to the list again.
+        small.read(Reply::ask("Want me to log you out?", "yes"));
+        assert!(small.size().height >= 150.0);
+        assert_eq!(small.up(), Some(Does::Back(true)));
+        assert_eq!(small.down, Some(0));
+        assert_eq!(small.up(), None);
+        // It stays the same picture, wherever that is now.
+        small.take(Menu {
+            in_the_bar: vec![power],
+            ..open().menu
+        });
+        assert_eq!(small.menu.icons.len(), 1);
+        assert_eq!(small.menu.icons[0].picture, Picture::Power);
+        assert!(!small.goes_on());
     }
 
     #[test]

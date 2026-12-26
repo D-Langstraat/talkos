@@ -1,6 +1,7 @@
 //! One window at a time: the quick key opens it, and closes it again.
 
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 
 use std::time::Duration;
@@ -30,6 +31,20 @@ pub enum Press {
     Over(Option<Vec<String>>),
     /// A key of the person's own: these words, as if they were typed.
     Say(String),
+    /// From the menu on the taco: what was copied, and whether it goes right
+    /// away. `None` when there was nothing, or only a picture.
+    Paste(Option<String>, Then),
+}
+
+/// What happens with what was pasted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Then {
+    /// It waits for Enter.
+    Wait,
+    /// As if Enter was pressed.
+    Go,
+    /// There was a picture, and nothing to type.
+    IsAPicture,
 }
 
 /// If a window is open, tell it what is wanted and return `None`: it closes
@@ -43,7 +58,7 @@ pub fn first_or_tell(press: &Press) -> Option<mpsc::UnboundedReceiver<Press>> {
         Press::Here(files) => Some(format!("{HERE}\n{}", files.join("\n"))),
         Press::Say(words) => Some(format!("{SAY}\n{words}")),
         // Only the desktop says these, and to a window that is there.
-        Press::Over(_) => None,
+        Press::Over(_) | Press::Paste(..) => None,
     };
     if let Some(tells) = tells {
         if let Ok(mut open) = UnixStream::connect(&path) {
@@ -170,12 +185,21 @@ const SAY: &str = "say";
 /// Both come from the desktop, which is the only one to know of a drag.
 const OVER: &str = "over";
 const NOT_OVER: &str = "not over";
+/// So do these, from a press in the menu of the taco.
+const PASTE: &str = "paste";
+const RUN: &str = "run";
+const PICTURE: &str = "a picture";
+const NOTHING: &str = "nothing";
 /// Names of files, and no more of them than anyone drops.
 const MOST: u64 = 2_000_000;
 
 fn wanted(caller: std::io::Result<UnixStream>) -> Press {
     let mut said = Vec::new();
+    // Only someone's own press may run what was pasted, and the desktop is
+    // where that press is made.
+    let mut is_the_desktop = false;
     if let Ok(caller) = caller {
+        is_the_desktop = caller_of(&caller).is_some_and(|name| name.starts_with("gnome-shell"));
         // Nobody holds the window up.
         let _ = caller.set_read_timeout(Some(std::time::Duration::from_millis(300)));
         let _ = caller.take(MOST).read_to_end(&mut said);
@@ -187,9 +211,38 @@ fn wanted(caller: std::io::Result<UnixStream>) -> Press {
         Some(HERE) => Press::Here(lines.map(str::to_string).collect()),
         Some(OVER) => Press::Over(Some(lines.map(str::to_string).collect())),
         Some(NOT_OVER) => Press::Over(None),
+        Some(what @ (PASTE | RUN)) => {
+            let text = lines.collect::<Vec<_>>().join("\n");
+            let go = what == RUN && is_the_desktop;
+            Press::Paste(Some(text), if go { Then::Go } else { Then::Wait })
+        }
+        Some(PICTURE) => Press::Paste(None, Then::IsAPicture),
+        Some(NOTHING) => Press::Paste(None, Then::Wait),
         Some(SAY) => Press::Say(lines.collect::<Vec<_>>().join(" ")),
         _ => Press::Key,
     }
+}
+
+/// The program at the other end, as the system names it.
+fn caller_of(line: &UnixStream) -> Option<String> {
+    let mut who = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: both point to what is ours, and the size is that of `who`.
+    let asked = unsafe {
+        libc::getsockopt(
+            line.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            std::ptr::from_mut(&mut who).cast(),
+            &mut size,
+        )
+    };
+    let name = std::fs::read_to_string(format!("/proc/{}/comm", who.pid));
+    (asked == 0 && who.pid > 0).then(|| name.ok()).flatten()
 }
 
 #[cfg(test)]
@@ -214,6 +267,14 @@ mod tests {
         );
         assert_eq!(told("over"), Press::Over(Some(Vec::new())));
         assert_eq!(told("not over"), Press::Over(None));
+        // Several lines stay several, and only the desktop can say "run".
+        let both = Some("echo 1\necho 2".to_string());
+        assert_eq!(
+            told("paste\necho 1\necho 2"),
+            Press::Paste(both.clone(), Then::Wait)
+        );
+        assert_eq!(told("run\necho 1\necho 2"), Press::Paste(both, Then::Wait));
+        assert_eq!(told("nothing\n"), Press::Paste(None, Then::Wait));
         assert_eq!(
             told("here\nfile:///home/sam/list.txt"),
             Press::Here(vec![file])
