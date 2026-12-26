@@ -585,3 +585,12 @@ fn what_he_thinks_on_is_looked_up() {
     );
     assert!(!s.say("what model do you use?").text.contains("if there is"));
 }
+
+#[test]
+fn a_rare_kind_of_file_plays_in_the_usual_player() {
+    let mut s = with_media(&["Videos/The Long Ferry (1998).mp4"]);
+    s.write(".kind", "video/vnd.avi");
+    let reply = s.say("play the long ferry");
+    assert!(!reply.text.contains("no program"), "{reply:?}");
+    assert!(!started(&s).is_empty(), "{reply:?}");
+}

@@ -588,6 +588,52 @@ pub(super) fn wants_a_change(text: &str) -> bool {
         && !words.take(3).any(|w| TO_READ.contains(&w))
 }
 
+/// "Done.", "All set!", "Finished": says that something happened, and not what.
+pub(super) fn is_bare(answer: &str) -> bool {
+    const SAYS_NOTHING: &[&str] = &[
+        "done",
+        "finished",
+        "complete",
+        "completed",
+        "ok",
+        "okay",
+        "all",
+        "set",
+        "it",
+        "its",
+        "it's",
+        "is",
+        "that",
+        "that's",
+        "thats",
+        "the",
+        "task",
+        "job",
+        "command",
+        "was",
+        "has",
+        "been",
+        "successfully",
+        "success",
+        "ready",
+        "sure",
+        "yes",
+        "now",
+        "good",
+        "you're",
+        "ran",
+        "executed",
+        "i",
+        "i've",
+        "have",
+        "request",
+    ];
+    let low = answer.to_lowercase().replace('\u{2019}', "'");
+    low.split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty())
+        .all(|w| SAYS_NOTHING.contains(&w))
+}
+
 /// Nothing is different, and the answer says why, or that it was so already.
 pub(super) fn admits_nothing_changed(answer: &str) -> bool {
     let low = answer.to_lowercase().replace('\u{2019}', "'");

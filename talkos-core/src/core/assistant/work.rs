@@ -20,6 +20,7 @@ use super::gate::Personal;
 use super::machine;
 use super::reply::{Progress, Reply};
 use super::safe::After;
+use super::said_as;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::exec::consent::{must_ask, Agreed, Asking, Author};
 use crate::core::exec::harmless;
@@ -205,6 +206,9 @@ pub struct Job {
     ran: Vec<String>,
     /// What only looked, since the last change.
     looked: Vec<String>,
+    /// It has read what somebody wrote. That stays in front of the model until
+    /// the end, so this is never taken back.
+    has_read: bool,
     /// Changes that failed.
     tried: Vec<String>,
     /// What came of the last of those.
@@ -318,6 +322,19 @@ fn only_lists(command: &str) -> bool {
     })
 }
 
+/// Changes files, and says nothing but their names.
+fn only_names(command: &str) -> bool {
+    const QUIET: &[&str] = &["mkdir", "rmdir", "touch", "cp", "mv", "rm", "ln", "chmod"];
+    lexer::parse(command).is_ok_and(|script| {
+        script.substitutions.is_empty()
+            && script.commands.iter().all(|one| {
+                let words: Vec<&str> = one.words.iter().map(|w| w.text.as_str()).collect();
+                matches!(words[..], ["gio", "trash", ..])
+                    || words.first().is_some_and(|name| QUIET.contains(name))
+            })
+    })
+}
+
 /// A file that is to be copied or moved and isn't there.
 fn missing_source(script: &lexer::Script, cwd: &Path) -> Option<String> {
     let [one] = script.commands.as_slice() else {
@@ -347,6 +364,34 @@ fn missing_source(script: &lexer::Script, cwd: &Path) -> Option<String> {
 /// Not a note for the model about what to do next.
 fn is_for_people(step: &str) -> bool {
     !step.contains("\nnot run: ") && ![LOOK_FIRST, LOOK_YOURSELF, NOT_SEEN].contains(&step)
+}
+
+/// "crontab file", "systemctl enable x.timer", "at 7:55": a plan that TalkOS
+/// wouldn't know about. Looking at those is fine.
+fn plans_beside_me(script: &lexer::Script) -> bool {
+    script.commands.iter().any(|one| {
+        let words: Vec<&str> = one.words.iter().map(|w| w.text.as_str()).collect();
+        let words: Vec<&str> = words.into_iter().skip_while(|w| *w == "sudo").collect();
+        let any = |what: &dyn Fn(&str) -> bool| words.iter().skip(1).any(|w| what(w));
+        let writes = one.redirects.iter().any(|to| {
+            let to = &to.target.text;
+            to.contains("/cron") || to.ends_with(".timer")
+        });
+        writes
+            || match words.first().copied().unwrap_or_default() {
+                "crontab" => !any(&|w| w == "-l"),
+                "at" | "batch" => !any(&|w| w == "-l" || w == "-c"),
+                "systemd-run" => any(&|w| w.starts_with("--on-") || w.starts_with("--timer")),
+                "systemctl" => {
+                    any(&|w| ["enable", "start", "link"].contains(&w))
+                        && any(&|w| w.ends_with(".timer"))
+                }
+                "tee" | "cp" | "mv" | "install" => {
+                    any(&|w| w.contains("/cron") || w.ends_with(".timer"))
+                }
+                _ => false,
+            }
+    })
 }
 
 /// "I will rename it now" at the end of a job is about nothing.
@@ -417,6 +462,7 @@ impl Assistant {
         if job.is_question && job.ran.is_empty() && job.next.is_none() {
             progress(Progress::Doing("Looking".into()));
             for (command, shows) in self.known_here(&job.goal, job.place) {
+                job.has_read |= !only_lists(&command);
                 job.known.push(shows);
                 self.ran.borrow_mut().push(command);
             }
@@ -473,6 +519,10 @@ impl Assistant {
                 .trim()
                 .to_string();
             if command.is_empty() || step["finished"].as_bool() == Some(true) {
+                let say = match !job.is_question && claims::is_bare(&say) {
+                    true => self.what_came_of_it(session, &job),
+                    false => say,
+                };
                 // Knowing it without having looked is guessing.
                 if job.is_question
                     && job.known.is_empty()
@@ -513,6 +563,7 @@ impl Assistant {
                     self.wrap_up(&job, &say, true)
                 } else if !job.changed
                     && (!job.tried.is_empty()
+                        || say.is_empty()
                         || only_promises(&say)
                         || claims::sentences(&say)
                             .iter()
@@ -608,7 +659,7 @@ impl Assistant {
             };
             // Once it has read what somebody wrote, no approval counts any
             // more. The names of files are no text to follow.
-            let read_something = job.looked.iter().any(|command| !only_lists(command));
+            let read_something = job.has_read;
             let cover = self.cover(session, &plan, &rating);
             let approved =
                 self.settings
@@ -698,6 +749,28 @@ impl Assistant {
         self.wrap_up(&job, &why, false)
     }
 
+    /// "Done." names neither what nor where. What really happened does, and
+    /// where nothing did, this is empty.
+    fn what_came_of_it(&self, session: &Session, job: &Job) -> String {
+        let cwd = self.cwd(session);
+        let did: Vec<String> = job
+            .ran
+            .iter()
+            .filter(|command| !only_lists(command) && !job.tried.contains(command))
+            .filter_map(|command| said_as::did(command, &cwd))
+            .collect();
+        if !did.is_empty() {
+            return did.join(" ");
+        }
+        match job.ran.last().filter(|_| job.changed) {
+            Some(_) if !job.touched.is_empty() => {
+                t!("work.i_think_thats_it_have_a", touched = job.touched)
+            }
+            Some(last) => t!("work.ran_and_it_went_through", command = last),
+            None => String::new(),
+        }
+    }
+
     /// An answer from what the commands of a job have shown.
     fn what_it_saw(&mut self, job: &Job) -> Option<String> {
         let nothing = job.ran.is_empty() && job.known.is_empty();
@@ -748,6 +821,10 @@ impl Assistant {
                 "There is no {missing}. Look for the right one, or finish and say it isn't there.",
                 missing = missing
             ));
+        }
+        // One list of what is planned, and it is the one that they can see.
+        if plans_beside_me(&script) {
+            return Some(t!("work.plans_are_made_here").into());
         }
         let programs = diagnose::programs();
         for one in &script.commands {
@@ -832,6 +909,8 @@ impl Assistant {
         let before = self.look_first(&plan.commands, &cwd, &rating);
         self.ran.borrow_mut().extend(plan.commands.iter().cloned());
         let result = self.run_noted(plan, &mut cwd);
+        // A step that changes something prints as well, whatever it likes.
+        job.has_read |= !only_lists(&command) && !only_names(&command);
         if rating.needs_confirmation() {
             // What was looked at before may look different now.
             job.looked.clear();

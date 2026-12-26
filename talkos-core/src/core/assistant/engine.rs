@@ -81,6 +81,7 @@ use super::players;
 use super::playing;
 use super::private_chat::{self, Later};
 use super::read_in;
+use super::reading;
 use super::recipes;
 use super::relabel;
 use super::removing;
@@ -89,6 +90,7 @@ use super::resolution;
 use super::running;
 use super::runs_on;
 use super::safe::Cover;
+use super::said_as;
 use super::said_at::{self, Said};
 use super::said_before;
 use super::same_name;
@@ -115,6 +117,7 @@ use super::temper;
 use super::timer;
 use super::to_do;
 use super::told;
+use super::typed_in;
 use super::understand::{all_of_a_kind, exactly, is_a_line_of_bash, kind_of, understand};
 use super::voice;
 use super::was_busy;
@@ -503,6 +506,8 @@ pub struct Assistant {
     pub(super) subject_before: Option<Subject>,
     /// A request is being tried by what its words stand for.
     pub(super) sensing: bool,
+    /// What came second when a guess was made, for who says no to the first.
+    pub(super) next_best: Option<String>,
     /// What it may have meant, not sure enough to do it.
     pub(super) hunch: Option<String>,
     /// Files and folders they have in front of them.
@@ -632,6 +637,7 @@ impl Assistant {
             subject_before: None,
             sensing: false,
             hunch: None,
+            next_best: None,
             at_hand: super::at_hand::AtHand::default(),
             dropped: None,
             asked_about: std::cell::Cell::new(None),
@@ -1124,6 +1130,7 @@ impl Assistant {
         let came_up = self.at_hand.came_up;
         self.stood_for = None;
         self.hunch = None;
+        self.next_best = None;
         self.only_asks = false;
         self.cut_off = None;
         self.brain.answered = None;
@@ -1139,7 +1146,8 @@ impl Assistant {
             session.cwd = session.start.clone();
         }
         let reply = self.go_by_the_hunch(session, text, reply, progress);
-        let mut reply = self.offer_the_model(session, text, reply);
+        let reply = self.offer_the_model(session, text, reply);
+        let mut reply = self.with_something_to_see(session, text, reply, progress);
         if let Some((said, meant)) = accepted.filter(|_| reply.ok && !reply.missed) {
             self.pick_up(&said, &meant);
         }
@@ -1246,6 +1254,43 @@ impl Assistant {
             ),
         );
         reply
+    }
+
+    /// The one last place before an answer is shown. Marks, an empty box of
+    /// code or nothing at all is no answer, wherever it came from.
+    fn with_something_to_see(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        reply: Reply,
+        progress: OnProgress,
+    ) -> Reply {
+        let other = reply.details.is_some()
+            || reply.talk.is_some()
+            || reply.secret.is_some()
+            || reply.menu.is_some()
+            || reply.copy.is_some()
+            || !reply.chats.is_empty();
+        if other || has_something_to_see(&reply.text) || runner::stopping() {
+            return reply;
+        }
+        self.log("ERROR", &format!("an empty answer: {:?}", reply.text));
+        if !reply.choices.is_empty() {
+            return Reply {
+                text: t!("engine.did_you_mean_one_of_these").into(),
+                ..reply
+            };
+        }
+        // Once more, by looking or doing.
+        let job = match might_be_an_order(text) {
+            true => Job::new(text),
+            false => Job::question(text),
+        };
+        let again = self.work_on(session, job, progress);
+        match has_something_to_see(&again.text) && (again.ok || again.asks) {
+            true => again,
+            false => not_done(text),
+        }
     }
 
     /// The same line once more, as if it was typed again, with everything that
@@ -1415,6 +1460,10 @@ impl Assistant {
             }
             _ => {}
         }
+        // Letter by letter as it was written, so before any slip is mended.
+        if let Some(wish) = typed_in::understand(text) {
+            return self.type_it_in(session, wish);
+        }
         // About something he did, whatever it was about. Before any word in it
         // leads somewhere else, and with the slips taken out: it only looks.
         let as_meant = || slips::likeliest(text).and_then(|t| did_that::understand(&t));
@@ -1441,6 +1490,20 @@ impl Assistant {
         if !answers_a_question {
             if let Some(asks) = asks::split(text, &(self.parts.apps)()) {
                 return self.one_by_one(session, asks, progress);
+            }
+        }
+        // Before a plain "undo", which takes the last change whatever it was.
+        let plain_undo = matches!(exactly(text), None | Some(Intent::PutBack(PutBack::Last)));
+        if !answers_a_question && plain_undo {
+            if let Some(reply) = self.back_to_before(session, text) {
+                return reply;
+            }
+        }
+        // A time in it makes it something for later. Whoever can only do it now
+        // never gets it.
+        if !answers_a_question && reading::of(text).is_none() {
+            if let Some(reply) = self.for_a_time_i_didnt_get(text) {
+                return reply;
             }
         }
         // Something else said instead of an answer drops the rest.
@@ -1739,7 +1802,10 @@ impl Assistant {
                     }
                 }
                 // One button is an offer, and this takes it.
-                Some(_) if session.choices.len() == 1 => {
+                Some(_)
+                    if session.choices.len() == 1
+                        || session.choices.last().is_some_and(|last| last.say == "no") =>
+                {
                     let only = session.choices.remove(0).say;
                     return self.answer(session, &only, progress);
                 }
@@ -3293,6 +3359,27 @@ impl Assistant {
                 return self.after_updates(Reply::say(says).details(last_lines(&output, 6)));
             }
             let changed = plan.assess().needs_confirmation();
+            // "Done" alone says neither what nor where.
+            let here = self.cwd(session);
+            let did: Option<Vec<String>> = plan
+                .commands
+                .iter()
+                .map(|command| said_as::did(command, &here))
+                .collect();
+            if let Some(did) = did.filter(|did| !did.is_empty()) {
+                return Reply::say(format!("{} {}", voice::done(), did.join(" "))).details(output);
+            }
+            if let ([command], false) = (plan.commands.as_slice(), changed) {
+                if !self.moved_to(session, plan) {
+                    let text = match output.is_empty() {
+                        true => voice::nothing_to_say(),
+                        false => voice::here_it_is(),
+                    };
+                    let mut reply = Reply::say(text).details(output);
+                    reply.aloud = Some(said_as::found(command, &result.output(), &here));
+                    return reply;
+                }
+            }
             let text = match (changed, output.is_empty()) {
                 (true, _) => voice::done(),
                 (false, true) if self.moved_to(session, plan) => {
@@ -3321,6 +3408,13 @@ impl Assistant {
                 return Reply::say(format!("{says}{around}")).details(output);
             }
         }
+        if let Some(says) = diagnose::an_answer(part, outcome.exit_code, &outcome.stderr) {
+            if far.after.is_empty() && result.skipped == 0 {
+                return Reply::say(format!("{says}{around}"))
+                    .details(output)
+                    .choice(t!("engine.explain_it"), "explain that");
+            }
+        }
         let mut reply = match self.diagnose(&record) {
             _ if whole_screen::wanted_one(&format!("{}{}", outcome.stdout, outcome.stderr)) => {
                 session.as_typed = Some(command.clone());
@@ -3345,6 +3439,14 @@ impl Assistant {
             None => Reply::sorry(diagnose::plain_facts_of(&record, part))
                 .choice(t!("engine.explain_it"), "what went wrong"),
         };
+        // An exit code and the last line of an error are nothing to listen to.
+        if reply
+            .choices
+            .last()
+            .is_some_and(|c| c.say == "what went wrong")
+        {
+            reply.aloud = Some(t!("said_as.didnt_work").into());
+        }
         reply.text.push_str(&around);
         if result.skipped > 0 {
             reply
@@ -6883,8 +6985,16 @@ impl Assistant {
             self.offered = Some((text.to_string(), request.clone()));
             return Some(
                 Reply::ask_back(t!("engine.did_you_mean_2", request = request))
-                    .choice(t!("engine.yes_do_that"), request),
+                    .choice(t!("engine.yes_do_that"), request)
+                    .choice(t!("reply.no"), "no"),
             );
+        }
+        // The pick has to say what the sentence says.
+        let guess = clean.clone().or_else(|| intent.as_ref()?.in_words());
+        if let Some(guess) = guess {
+            if let Some(reply) = self.better_than(session, text, &guess, progress) {
+                return Some(reply);
+            }
         }
         if let Some(clean) = clean {
             let reply = self.as_mended(session, &clean, progress);
@@ -7116,8 +7226,10 @@ impl Assistant {
             .prompt_budget()
             .saturating_sub(tokens(system) + tokens(extra) + tokens(text));
         let mut messages = Vec::new();
+        // The question that comes before it names what is said in there.
+        let private = self.is_private();
         for turn in self.turns.iter().rev().skip(1) {
-            if !stays && (turn.private || turn.stayed) {
+            if !stays && (turn.private && !private || turn.stayed) {
                 continue;
             }
             let said = match &turn.sent {
@@ -8115,6 +8227,29 @@ pub(super) fn not_done(order: &str) -> Reply {
         )
 }
 
+/// Whether anything of a text shows in the window.
+fn has_something_to_see(text: &str) -> bool {
+    let mut code = false;
+    let mut in_a_tag = false;
+    text.lines().any(|line| {
+        if line.trim_start().starts_with("```") {
+            code = !code;
+            return false;
+        }
+        line.chars().any(|c| {
+            match c {
+                '<' if !code => in_a_tag = true,
+                '>' if in_a_tag => {
+                    in_a_tag = false;
+                    return false;
+                }
+                _ => {}
+            }
+            !in_a_tag && (c.is_alphanumeric() || !c.is_ascii() && !c.is_whitespace())
+        })
+    })
+}
+
 /// Only about the window or the list of chats, so it doesn't belong in a chat.
 pub(super) fn is_housekeeping(text: &str) -> bool {
     let bare = unwrapped(text).map(|(bare, _)| bare);
@@ -8479,6 +8614,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || chats::understand(text).is_some()
         || place::understand(text).is_some()
         || hot_keys::understand(text).is_some()
+        || typed_in::understand(text).is_some()
         || open_key::understand(text).is_some()
         || pieces::understand(text).is_some()
         || set_now::understand(text).is_some()

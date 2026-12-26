@@ -126,6 +126,7 @@ const ABILITIES: &[Ability] = &[
     can(MACHINE, "free space room disk full storage clean clear", "free up some disk space"),
     can(MACHINE, "install program app package software download update updates", "install gimp"),
     can(MACHINE, "command commands bash terminal run script sudo", "what does ls -la do"),
+    can(MACHINE, "terminal typed prefilled prompt command myself enter without running", "open the terminal with df -h typed in"),
     can(MACHINE, "command commands ran ask confirm show", "show me what you ran"),
     can(MACHINE, "restart reboot shutdown shut down off lock sleep", "lock the screen"),
     can(TROUBLE, "error errors wrong failed broken explain log logs crash", "what went wrong?"),
@@ -156,6 +157,11 @@ const ABILITIES: &[Ability] = &[
     can(MYSELF, "code source yourself own logs change improve fix", "how does your code handle volume"),
     can(MYSELF, "uuid unique id identifier", "make a uuid"),
 ];
+
+/// One request for each ability.
+pub(super) fn requests() -> impl Iterator<Item = &'static str> {
+    ABILITIES.iter().map(|ability| ability.say)
+}
 
 /// "What skills do you have?" One line for each group, to press.
 pub(super) fn skills() -> Reply {

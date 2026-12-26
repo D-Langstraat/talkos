@@ -444,7 +444,7 @@ fn is_the_name(path: &Path, said: &str) -> bool {
     name_of(path).eq_ignore_ascii_case(said) || stem.eq_ignore_ascii_case(said)
 }
 
-fn has_an_ending(name: &str) -> bool {
+pub(super) fn has_an_ending(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(stem, end)| {
         !stem.is_empty() && (1..=5).contains(&end.len()) && end.chars().all(char::is_alphanumeric)
     })
