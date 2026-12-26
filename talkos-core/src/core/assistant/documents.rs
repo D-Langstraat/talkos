@@ -140,8 +140,92 @@ fn words_of(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// "Read that doc", "show me what the note says": the text is wanted, and
+/// nothing is asked of it.
+fn only_read(words: &[String]) -> bool {
+    const OPENS: &[&str] = &["read", "reading", "show", "see", "display"];
+    const IN_FRONT: &[&str] = &[
+        "please", "can", "could", "would", "will", "you", "hey", "paco", "just", "now", "ok",
+        "okay", "and", "so", "i", "want", "need", "to", "let", "lets", "let's", "me", "mind",
+        "like", "i'd", "go", "ahead",
+    ];
+    // What it is, or how it is to be read.
+    const ITSELF: &[&str] = &[
+        "doc",
+        "docs",
+        "text",
+        "txt",
+        "pdf",
+        "note",
+        "notes",
+        "one",
+        "ones",
+        "thing",
+        "things",
+        "stuff",
+        "contents",
+        "content",
+        "whole",
+        "entire",
+        "everything",
+        "out",
+        "loud",
+        "aloud",
+        "says",
+        "say",
+        "written",
+        "inside",
+        "please",
+        "paco",
+        "hey",
+        "now",
+        "just",
+        "want",
+        "need",
+        "let",
+        "see",
+        "mind",
+        "like",
+        "reading",
+        "show",
+        "display",
+        "ok",
+        "okay",
+        "back",
+        "again",
+        "email",
+        "message",
+        "article",
+        "list",
+        "report",
+        "story",
+        "poem",
+        "recipe",
+    ];
+    const ASKS: &[&str] = &[
+        "about", "and", "if", "when", "where", "who", "why", "how", "which", "tell", "mean",
+        "means", "long", "much", "many", "any",
+    ];
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(&w.as_str()));
+    let first = words.iter().find(|w| !IN_FRONT.contains(&w.as_str()));
+    let opens = first.is_some_and(|w| OPENS.contains(&w.as_str()))
+        || first.is_some_and(|w| ["what", "what's", "whats"].contains(&w.as_str()))
+            && has(&["say", "says", "written", "in"]);
+    let all_itself = words
+        .iter()
+        .all(|w| ITSELF.contains(&w.as_str()) || SMALL.contains(&w.as_str()) || w.len() < 3);
+    let asks = words
+        .iter()
+        .skip_while(|w| IN_FRONT.contains(&w.as_str()))
+        .any(|w| ASKS.contains(&w.as_str()));
+    opens && all_itself && !asks
+}
+
 pub(super) fn about(ask: &str) -> About {
     let words = words_of(ask);
+    if only_read(&words) {
+        return About::TheText;
+    }
     let joined = format!(" {} ", words.join(" "));
     let says = |any: &[&str]| any.iter().any(|s| joined.contains(&format!(" {s} ")));
     let own = says(&[
@@ -546,6 +630,19 @@ fn beginning(text: &str, room: usize) -> &str {
     &text[..end]
 }
 
+/// Enough of it to see which one it is.
+fn first_lines(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().take(4).collect();
+    let shown = lines.join("\n");
+    match shown.char_indices().nth(240) {
+        Some((end, _)) => {
+            let end = shown[..end].rfind(' ').unwrap_or(end);
+            format!("{} \u{2026}", shown[..end].trim_end())
+        }
+        None => format!("{} \u{2026}", shown.trim_end()),
+    }
+}
+
 /// In parts that end with a paragraph.
 fn parts(text: &str) -> Vec<&str> {
     let mut all = Vec::new();
@@ -595,6 +692,19 @@ fn made_up_numbers(answer: &str, read: &str) -> Vec<String> {
         .collect();
     wrong.dedup();
     wrong
+}
+
+/// "Paco, this letter says ...": he is the one who talks.
+fn not_to_him<'a>(answer: &'a str, name: &str) -> &'a str {
+    let answer = answer.trim_start();
+    match answer.get(..name.len()) {
+        Some(start) if start.eq_ignore_ascii_case(name) => {
+            let rest = &answer[name.len()..];
+            rest.strip_prefix([',', ':'])
+                .map_or(answer, str::trim_start)
+        }
+        _ => answer,
+    }
 }
 
 /// What it says about this computer, when the document says nothing of the
@@ -749,15 +859,30 @@ impl Assistant {
             in_part |= !whole;
             read.push_str(&t!("documents.one", name = item.name(), text = part.trim()));
         }
-        let system = t!("documents.how_to_read", name = self.his_name());
+        let system = t!("documents.how_to_read");
+        let just_the_text = about == About::TheText;
         let mut prompt = read.clone();
-        prompt.push_str(&t!("documents.the_question", ask = ask));
+        match just_the_text {
+            true => prompt.push_str(t!("documents.what_it_says")),
+            false => prompt.push_str(&t!("documents.the_question", ask = ask)),
+        }
         if in_part {
             prompt.push_str(t!("documents.its_only_a_part"));
         }
         let question = question(system.to_string(), prompt, &evidence);
         let mut reply =
             self.answered_by_the_document(session, question, &read, &evidence, progress);
+        // A long one that is to be read: how it begins, and then what it says.
+        if let (true, true, false, [one]) = (just_the_text, reply.ok, reply.asks, &evidence[..]) {
+            let text = redact(one.text.trim());
+            reply.text = t!(
+                "documents.it_begins_with",
+                name = one.name(),
+                text = first_lines(&text),
+                rest = reply.text
+            )
+            .to_string();
+        }
         if in_part && reply.ok && !reply.asks {
             reply.text.push_str(match about {
                 About::OneThing => t!("documents.i_read_what_fits"),
@@ -795,7 +920,7 @@ impl Assistant {
         let text = redact(&one.text);
         let all = parts(&text);
         let some = all.len().min(MOST_PARTS);
-        let system = t!("documents.how_to_read", name = self.his_name()).to_string();
+        let system = t!("documents.how_to_read").to_string();
         let mut notes = String::new();
         for (at, part) in all.iter().take(some).enumerate() {
             progress(Progress::Doing(t!(
@@ -862,7 +987,7 @@ impl Assistant {
             }
             Err(NoAnswer::Unavailable(why)) => return unread(&why, evidence),
         };
-        let mut text = only_about_it(&answer.text, read);
+        let mut text = only_about_it(not_to_him(&answer.text, &self.his_name()), read);
         if text.is_empty() || text.trim_end_matches('.').eq_ignore_ascii_case("nothing") {
             text = t!("documents.it_isnt_in_there").to_string();
         }
@@ -925,6 +1050,30 @@ mod tests {
             }
         }
         (lines.len(), wrong)
+    }
+
+    #[test]
+    fn read_it_means_the_text() {
+        let all = include_str!("../../../tests/people/just_read_unseen.tsv");
+        let lines: Vec<&str> = all.lines().filter(|l| !l.starts_with('#')).collect();
+        let wrong: Vec<&&str> = lines
+            .iter()
+            .filter(|line| {
+                let (wanted, ask) = line.split_once('\t').unwrap();
+                (about(ask) == About::TheText) != (wanted == "READ")
+            })
+            .collect();
+        println!("{} of {}", lines.len() - wrong.len(), lines.len());
+        assert!(wrong.len() <= 3, "{wrong:#?}");
+    }
+
+    #[test]
+    fn he_is_never_talked_to() {
+        assert_eq!(
+            not_to_him("Paco, this is a note.", "Paco"),
+            "this is a note."
+        );
+        assert_eq!(not_to_him("Pacos are nice.", "Paco"), "Pacos are nice.");
     }
 
     #[test]
