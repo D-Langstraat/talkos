@@ -99,13 +99,17 @@ fn shares_a_word(text: &str, printed: &str) -> bool {
     let words = |of: &str| -> Vec<String> {
         of.to_lowercase()
             .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| w.chars().count() > 3)
+            .filter(|w| w.chars().count() > 2)
             .map(|w| w.trim_end_matches('s').to_string())
             .collect()
     };
     const SAY_NOTHING: &[&str] = &[
         "what", "which", "when", "where", "that", "this", "with", "from", "have", "doe", "wa",
         "there", "they", "them", "your", "about", "will", "would", "could", "should", "need",
+        "the", "and", "you", "are", "did", "ha", "had", "can", "how", "who", "why", "not", "for",
+        "all", "any", "one", "it", "out", "get", "got", "now", "see", "say", "ran", "run", "few",
+        "new", "old", "two", "too", "ye", "but", "let", "may", "just", "then", "than", "some",
+        "more", "most", "much", "many", "print", "printed", "command", "output",
     ];
     let printed = words(printed);
     words(text)
@@ -458,6 +462,18 @@ mod tests {
         }
         assert!(wants_it_explained("what does that mean?") && !wants_it_explained("which is it?"));
         assert!(asks_something("is it whole?") && !asks_something("can you copy that?"));
+    }
+
+    #[test]
+    fn a_word_that_both_have_is_no_small_one() {
+        assert!(shares_a_word(
+            "what did it say about the key?",
+            "the key is under it"
+        ));
+        assert!(!shares_a_word(
+            "what did you print there",
+            "you print what was there"
+        ));
     }
 
     #[test]

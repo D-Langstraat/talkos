@@ -59,27 +59,30 @@ fn read(start: &[u8]) -> Option<Is> {
 /// What its name says it is.
 fn by_name(path: &Path) -> Option<(&'static [Is], &'static str)> {
     let name = path.file_name()?.to_str()?.to_lowercase();
-    const NAMES: &[(&str, &[Is], &str)] = &[
-        (".deb", &[Is::Deb], "app package"),
-        (".zip", &[Is::Zip], "zip file"),
-        (".tar.gz", &[Is::Gzip], "packed folder"),
-        (".tgz", &[Is::Gzip], "packed folder"),
-        (".gz", &[Is::Gzip], "packed file"),
-        (".tar.xz", &[Is::Xz], "packed folder"),
-        (".xz", &[Is::Xz], "packed file"),
-        (".zst", &[Is::Zstd], "packed file"),
-        (".pdf", &[Is::Pdf], "PDF"),
-        (".png", &[Is::Png], "PNG picture"),
-        (".jpg", &[Is::Jpeg], "JPG picture"),
-        (".jpeg", &[Is::Jpeg], "JPG picture"),
-        (".docx", &[Is::Zip], "Word document"),
-        (".xlsx", &[Is::Zip], "spreadsheet"),
-        (".appimage", &[Is::Program], "app"),
+    type Says = fn() -> &'static str;
+    const NAMES: &[(&str, &[Is], Says)] = &[
+        (".deb", &[Is::Deb], || t!("what_file.name_deb")),
+        (".zip", &[Is::Zip], || t!("what_file.name_zip")),
+        (".tar.gz", &[Is::Gzip], || {
+            t!("what_file.name_packed_folder")
+        }),
+        (".tgz", &[Is::Gzip], || t!("what_file.name_packed_folder")),
+        (".gz", &[Is::Gzip], || t!("what_file.name_packed")),
+        (".tar.xz", &[Is::Xz], || t!("what_file.name_packed_folder")),
+        (".xz", &[Is::Xz], || t!("what_file.name_packed")),
+        (".zst", &[Is::Zstd], || t!("what_file.name_packed")),
+        (".pdf", &[Is::Pdf], || t!("what_file.name_pdf")),
+        (".png", &[Is::Png], || t!("what_file.name_png")),
+        (".jpg", &[Is::Jpeg], || t!("what_file.name_jpg")),
+        (".jpeg", &[Is::Jpeg], || t!("what_file.name_jpg")),
+        (".docx", &[Is::Zip], || t!("what_file.name_word")),
+        (".xlsx", &[Is::Zip], || t!("what_file.name_sheet")),
+        (".appimage", &[Is::Program], || t!("what_file.name_app")),
     ];
     NAMES
         .iter()
         .find(|(end, ..)| name.ends_with(end))
-        .map(|(_, is, says)| (*is, *says))
+        .map(|(_, is, says)| (*is, says()))
 }
 
 fn in_words(is: Is) -> &'static str {

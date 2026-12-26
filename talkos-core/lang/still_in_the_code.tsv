@@ -16,6 +16,7 @@
 8	talkos-core/src/core/assistant/facts.rs
 2	talkos-core/src/core/assistant/get_model.rs
 1	talkos-core/src/core/assistant/icons.rs
+14	talkos-core/src/core/assistant/just_happened.rs
 3	talkos-core/src/core/assistant/launch.rs
 1	talkos-core/src/core/assistant/learned.rs
 2	talkos-core/src/core/assistant/logs.rs

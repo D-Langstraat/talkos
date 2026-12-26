@@ -230,8 +230,8 @@ impl Hit {
         let terms = match code.as_str() {
             "" => return Err("without a license"),
             "PDM" => t!("get_picture.public_domain").to_string(),
-            "CC0" => format!("CC0 {version}"),
-            code => format!("CC {code} {version}"),
+            "CC0" => ["CC0", &version].join(" "),
+            code => ["CC", code, &version].join(" "),
         };
         Ok(Picture {
             title: plain(&self.title.unwrap_or_default()),
