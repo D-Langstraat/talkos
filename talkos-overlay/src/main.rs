@@ -410,14 +410,16 @@ struct App {
 
 /// What to say as soon as the window is there.
 const SAY_FIRST: &str = "TALKOS_SAY_FIRST";
-/// Set for a window that took the place of an older one, which only happens
-/// once in a row.
+/// The version of the window that this one took the place of.
 const OPENED_AGAIN: &str = "TALKOS_OPENED_AGAIN";
 
 /// Become the version that is installed now. Returns when that isn't possible.
 fn open_again(words: Option<String>) {
     use std::os::unix::process::CommandExt;
-    if std::env::var_os(OPENED_AGAIN).is_some() {
+    // The same version again would go round in circles. A window that stays
+    // open for weeks may see one update after the other.
+    const MINE: &str = env!("CARGO_PKG_VERSION");
+    if std::env::var(OPENED_AGAIN).is_ok_and(|before| before == MINE) {
         return;
     }
     let Ok(me) = std::env::current_exe() else {
@@ -430,7 +432,7 @@ fn open_again(words: Option<String>) {
     toggle::make_room();
     let error = std::process::Command::new(path)
         .env(SAY_FIRST, words.unwrap_or_default())
-        .env(OPENED_AGAIN, "1")
+        .env(OPENED_AGAIN, MINE)
         .exec();
     eprintln!("talkos-overlay: can't open the new version: {error}");
 }
