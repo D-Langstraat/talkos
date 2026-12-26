@@ -113,3 +113,5 @@ talk	cowsay it louder
 talk	ffplay my new song
 talk	figlet it
 talk	cowthink the clock away
+talk	open the terminal with du -sh ~ already typed in
+talk	open a terminal with ls -lt typed in but not run

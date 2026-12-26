@@ -319,14 +319,17 @@ export default class TalkosDesktop extends Extension {
         selection.connectObject('owner-changed', (_, type, source) => {
             if (type !== kind)
                 return;
-            const drag = this._dragEnds();
             if (!source) {
                 const [x, y, held] = global.get_pointer();
                 // Still held means that it was given up with Escape.
-                if (drag && !(held & Clutter.ModifierType.BUTTON1_MASK) && this._isOverUs(x, y))
+                const lets = this._drag && !(held & Clutter.ModifierType.BUTTON1_MASK);
+                const ours = lets && this._isOverUs(x, y);
+                const drag = this._dragEnds(ours);
+                if (ours)
                     this._drop(drag.files);
                 return;
             }
+            this._dragEnds();
             if (!selection.get_mimetypes(kind).includes(FILES))
                 return;
             const now = {files: [], over: null, says: 'not over'};
@@ -352,13 +355,16 @@ export default class TalkosDesktop extends Extension {
         }, this);
     }
 
-    _dragEnds() {
+    // What is let go here shows up in place of what was said about it, so the
+    // window hears of it only once.
+    _dragEnds(ours = false) {
         const drag = this._drag;
         this._drag = null;
         if (drag) {
             GLib.source_remove(drag.follow);
             this._showsItTakes(drag, null);
-            this._tellsTheWindow(drag, false);
+            if (!ours)
+                this._tellsTheWindow(drag, false);
         }
         return drag;
     }
@@ -1014,7 +1020,7 @@ export default class TalkosDesktop extends Extension {
             x = beside;
             y = ours.y + GAP;
         } else {
-            const under = area.y + area.height - below;
+            const under = area.y + area.height - GAP - below;
             const above = ours.y - GAP - area.y;
             const up = height > under && above > under;
             // Less high, so that the time stays in sight, unless hardly

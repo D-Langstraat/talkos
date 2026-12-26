@@ -160,6 +160,8 @@ impl Assistant {
                 break;
             }
         }
+        // "Opened." once is enough for all of them.
+        said.dedup();
         all.text = said.join("\n");
         all
     }
@@ -188,7 +190,10 @@ impl Assistant {
             return reply;
         }
         let mut rest = self.one_by_one(session, later, progress);
-        rest.text = format!("{}\n{}", reply.text, rest.text);
+        // "Opened." once is enough for both.
+        if !rest.text.lines().any(|line| line == reply.text) {
+            rest.text = format!("{}\n{}", reply.text, rest.text);
+        }
         rest.anyones &= reply.anyones;
         rest.step_aside |= reply.step_aside;
         rest.details = match (reply.details, rest.details) {

@@ -630,6 +630,16 @@ fn beginning(text: &str, room: usize) -> &str {
     &text[..end]
 }
 
+/// "Dear Ms. Osei," or "Nia," on a line of its own.
+fn is_a_letter(text: &str) -> bool {
+    let first = text.lines().map(str::trim).find(|line| !line.is_empty());
+    first.is_some_and(|line| {
+        line.ends_with([',', ':'])
+            && line.split_whitespace().count() <= 5
+            && line.starts_with(char::is_uppercase)
+    })
+}
+
 /// Enough of it to see which one it is.
 fn first_lines(text: &str) -> String {
     let lines: Vec<&str> = text.lines().take(4).collect();
@@ -865,6 +875,9 @@ impl Assistant {
         match just_the_text {
             true => prompt.push_str(t!("documents.what_it_says")),
             false => prompt.push_str(&t!("documents.the_question", ask = ask)),
+        }
+        if evidence.iter().any(|one| is_a_letter(&one.text)) {
+            prompt.push_str(t!("documents.who_its_to"));
         }
         if in_part {
             prompt.push_str(t!("documents.its_only_a_part"));

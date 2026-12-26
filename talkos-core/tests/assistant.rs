@@ -2286,7 +2286,7 @@ fn finds_and_switches_to_open_windows() {
     s.say("switch to firefox");
     assert!(s.pretended().last().unwrap().ends_with(" 7 show"));
     // Not open: opening it is what was meant.
-    assert_eq!(s.say("switch to spotify").text, "Spotify is open.");
+    assert_eq!(s.say("switch to spotify").text, "Opened.");
 }
 
 #[test]
@@ -5359,8 +5359,10 @@ fn what_opens_is_seen_to_open() {
     let mut s = setup(&[]);
     s.assistant.patience = Duration::from_millis(300);
     *s.runner.windows.lock().unwrap() = "([(uint64 7, 'Files', 'Home', '')],)".into();
+    // It stands right there, so a word is enough, and nothing is read out.
     let reply = s.say("open spotify");
-    assert_eq!(reply.text, "Spotify is open.");
+    assert_eq!(reply.text, "Opened.");
+    assert_eq!(reply.aloud.as_deref(), Some(""));
     assert!(reply.step_aside);
     // Brought to the front, whatever was there.
     assert!(s.pretended().last().unwrap().ends_with(" 98 show"));
@@ -5382,6 +5384,18 @@ fn what_opens_is_seen_to_open() {
     if reply.text.contains("Solitaire") || reply.text.contains("started") {
         assert!(!reply.ok && !reply.step_aside, "{reply:?}");
     }
+}
+
+#[test]
+fn what_stands_there_needs_no_words() {
+    let mut s = setup(&[]);
+    s.assistant.patience = Duration::from_millis(900);
+    *s.runner.windows.lock().unwrap() = "([(uint64 7, 'Files', 'Home', '')],)".into();
+    // Which one it was is worth saying when it was called something else.
+    let reply = s.say("open my browser");
+    assert_eq!(reply.text, "Firefox is open.");
+    let reply = s.say("open spotify and then open firefox");
+    assert_eq!(reply.text.matches("pened").count(), 1, "{reply:?}");
 }
 
 /// The program that runs the model belongs to the whole computer here.
@@ -7118,7 +7132,7 @@ fn an_app_that_is_not_open_opens_where_it_should_go() {
     let mut s = lived_in(&[]);
     *s.runner.windows.lock().unwrap() = "([],)".into();
     let reply = s.say("put spotify on the right");
-    assert!(reply.ok && reply.text.contains("Spotify"), "{reply:?}");
+    assert_eq!(reply.text, "Opened, on the right.");
     assert!(!reply.text.contains("No windows"), "{reply:?}");
 }
 

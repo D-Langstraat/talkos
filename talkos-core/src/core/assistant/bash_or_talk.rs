@@ -16,7 +16,7 @@ use std::path::Path;
 use rusqlite::{Connection, OpenFlags};
 
 use super::understand::{self, BUILT_IN};
-use super::{diagnose, mistyped, slips};
+use super::{diagnose, mistyped, slips, typed_in};
 use crate::core::desktop::apps::App;
 use crate::core::exec::lexer;
 
@@ -125,6 +125,10 @@ pub(super) fn read(text: &str, words: &Words) -> Read {
         return whole(&script, words, true);
     }
     let lines: Vec<&str> = text.lines().collect();
+    // `open` is a program too, and the command in it is one to write down.
+    if lines.len() < 2 && typed_in::understand(&text).is_some() {
+        return Read::Talk;
+    }
     if lines.len() < 2 {
         return match one_line(&text, words) {
             Line::Bash => whole(&text, words, is_certain(&text)),

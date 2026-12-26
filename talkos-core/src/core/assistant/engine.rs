@@ -455,6 +455,8 @@ pub struct Assistant {
     pub(super) asked_about: std::cell::Cell<Option<i64>>,
     /// " in a private Firefox window": where the next thing opens.
     pub(super) opens_in: String,
+    /// What was asked, in full also when it was only a button or a number.
+    pub(super) asked_for: String,
     /// This sign-in was looked at.
     pub(super) signed_in: bool,
     /// Started at the sign-in, and no window was there yet: what, why and
@@ -644,6 +646,7 @@ impl Assistant {
             dropped: None,
             asked_about: std::cell::Cell::new(None),
             opens_in: String::new(),
+            asked_for: String::new(),
             signed_in: false,
             late: Vec::new(),
             last_here: None,
@@ -1127,6 +1130,7 @@ impl Assistant {
             Some(offer) => offer,
             None => text.to_string(),
         };
+        self.asked_for.clone_from(&theirs);
         let changes = self.open_changes();
         self.made = None;
         self.may_look_up = self.to_look_up.take();
@@ -1230,6 +1234,11 @@ impl Assistant {
         let before = self.deeds.last().filter(|_| was_asked && !of_its_own);
         let of = before.map_or(theirs, |deed| deed.asked.clone());
         self.note_the_deed(session, &of, &reply);
+        // It is right there, and nobody needs to hear it as well.
+        let plain = !reply.asks && reply.choices.is_empty() && !reply.text.contains('\n');
+        if reply.ok && reply.step_aside && plain {
+            reply.aloud.get_or_insert_default();
+        }
         reply.to_bash = matches!(read, Read::Bash { .. });
         if let Some(talk) = &mut reply.talk {
             bash_or_talk::mark(talk, &(self.parts.apps)());
@@ -1384,6 +1393,9 @@ impl Assistant {
         }
         let voice = &self.settings.voice;
         let words = speech::out_loud(reply);
+        if words.is_empty() {
+            return;
+        }
         let own = !reply.anyones || !reply.evidence.is_empty() || reply.details.is_some();
         let cloud = (!own || voice.cloud_says_everything)
             .then(|| self.cloud_voice())

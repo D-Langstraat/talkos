@@ -31,8 +31,6 @@ const BETWEEN_SECTIONS: f32 = 14.0;
 const TITLE: f32 = 16.0;
 /// Something that drops down needs this much, whatever is behind it.
 const AT_LEAST: f32 = 260.0;
-/// More than this scrolls.
-const AT_MOST: f32 = 470.0;
 
 /// Where the keys are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -416,10 +414,8 @@ impl Open {
             });
             each.sum::<f32>() - BETWEEN_SECTIONS + 2.0 * INSIDE
         };
-        // The chats scroll anyway, and there are always more of them.
-        let settings = self.menu.tabs.iter();
-        let settings = settings.filter(|tab| tab.name != "chats" && tab.inside.is_none());
-        let inside = settings.map(high).fold(AT_LEAST, f32::max).min(AT_MOST);
+        // The desktop makes it less high where the screen has less room.
+        let inside = self.menu.tabs.iter().map(high).fold(AT_LEAST, f32::max);
         Size::new(WIDE, HEAD + TABS + inside + FOOT + LINES)
     }
 

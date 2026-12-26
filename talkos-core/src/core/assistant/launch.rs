@@ -438,6 +438,11 @@ impl Assistant {
             Seen::Unknown => {
                 Reply::say(t!("launch.opening", name = name, place = place)).stepping_aside()
             }
+            // Exactly what was asked for stands there, so there is no more to
+            // say about it.
+            Seen::Window(_) if names_it(&self.asked_for, &format!("{capital}{place}")) => {
+                Reply::say(t!("launch.opened")).stepping_aside()
+            }
             Seen::Window(_) => {
                 Reply::say(t!("launch.is_open", capital = capital, place = place)).stepping_aside()
             }
@@ -465,4 +470,16 @@ fn failed(outcome: &Outcome) -> Seen {
         outcome.exit_code.unwrap_or(-1),
         outcome.stderr.trim().to_string(),
     )
+}
+/// Every word of the name was said.
+fn names_it(asked: &str, name: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        text.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty() && !["the", "a", "your", "my", "in", "for"].contains(w))
+            .map(str::to_string)
+            .collect()
+    };
+    let asked = words(asked);
+    words(name).iter().all(|word| asked.contains(word))
 }
