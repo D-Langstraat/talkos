@@ -4,6 +4,7 @@
 //! real computer are recorded instead of run; a few harmless ones run for real
 //! so that errors and their explanations are genuine.
 
+mod keys;
 mod people;
 mod playing;
 mod web;
@@ -55,9 +56,21 @@ impl CarefulRunner {
     /// Behaves like the real gsettings for the settings a test has put in.
     fn gsettings(&self, command: &str) -> Outcome {
         let words: Vec<&str> = command.splitn(5, ' ').collect();
+        if words.len() < 4 {
+            return Outcome {
+                exit_code: Some(0),
+                ..Outcome::default()
+            };
+        }
         let name = format!("{} {}", words[2], words[3]);
         let mut settings = self.settings.lock().unwrap();
-        let known = settings.contains_key(&name);
+        let own = name.contains("custom-keybinding:");
+        let known = settings.contains_key(&name) || own;
+        if words[1] == "reset" {
+            if let Some(usual) = settings.get(&format!("usual {name}")).cloned() {
+                settings.insert(name.clone(), usual);
+            }
+        }
         if words[1] == "set" && known {
             let value = words[4]
                 .replace("'\\''", "\u{1}")
@@ -185,6 +198,20 @@ impl Runner for CarefulRunner {
             "du",
             "sha256sum",
         ];
+        if command.starts_with("# what the keys do") {
+            return keys::list(&self.settings.lock().unwrap());
+        }
+        if let Some(asked) = command.strip_prefix("env GSETTINGS_BACKEND=memory gsettings get ") {
+            let settings = self.settings.lock().unwrap();
+            return Outcome {
+                exit_code: Some(0),
+                stdout: settings
+                    .get(&format!("usual {asked}"))
+                    .cloned()
+                    .unwrap_or_default(),
+                ..Outcome::default()
+            };
+        }
         let first = command.split_whitespace().next().unwrap_or_default();
         let own = command.contains("/var/log/") || command.contains("reboot-required");
         if (!cwd.starts_with(&self.home) || first == "tail") && LOOKS.contains(&first) && !own {

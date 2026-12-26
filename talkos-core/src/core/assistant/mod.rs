@@ -39,6 +39,7 @@ mod finish;
 mod firmware;
 pub mod gate;
 pub mod get_model;
+mod hot_keys;
 mod housekeeping;
 mod icon_sizes;
 mod icons;

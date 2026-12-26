@@ -162,6 +162,13 @@ impl Assistant {
                     _ => "super-tab",
                 };
                 let command = |on: bool| format!("gsettings set org.talkos.desktop {key} {on}");
+                // It may have been left without any job.
+                if key == "super-key" {
+                    self.look_up(
+                        "[ \"$(gsettings get org.gnome.mutter overlay-key 2>/dev/null)\" = \"''\" ] \
+                         && gsettings reset org.gnome.mutter overlay-key",
+                    );
+                }
                 let before = self.key_is_ours(key);
                 let outcome = self.run_quietly(&command(on));
                 if !outcome.success() {
@@ -210,7 +217,7 @@ impl Assistant {
         Reply::say(t!("open_key.it_should_open_me_if_it", key = key))
     }
 
-    fn key_is_ours(&self, key: &str) -> bool {
+    pub(super) fn key_is_ours(&self, key: &str) -> bool {
         let now = self.look_up(&format!("gsettings get org.talkos.desktop {key}"));
         now.stdout.trim() == "true"
     }

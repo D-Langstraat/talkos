@@ -6,7 +6,9 @@
 //! writing one more adapter next to [`gnome`].
 
 pub mod apps;
+pub mod combo;
 pub mod gnome;
+pub mod key_list;
 pub mod panels;
 pub mod pieces;
 pub mod players;

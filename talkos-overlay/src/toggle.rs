@@ -26,6 +26,8 @@ pub enum Press {
     Settings,
     /// Files that were let go over the window or over the taco in the dock.
     Here(Vec<String>),
+    /// A key of the person's own: these words, as if they were typed.
+    Say(String),
 }
 
 /// If a window is open, tell it what is wanted and return `None`: it closes
@@ -37,6 +39,7 @@ pub fn first_or_tell(press: &Press) -> Option<mpsc::UnboundedReceiver<Press>> {
         Press::Key => None,
         Press::Settings => Some(SETTINGS.to_string()),
         Press::Here(files) => Some(format!("{HERE}\n{}", files.join("\n"))),
+        Press::Say(words) => Some(format!("{SAY}\n{words}")),
     };
     if let Some(tells) = tells {
         if let Ok(mut open) = UnixStream::connect(&path) {
@@ -157,6 +160,7 @@ fn anyway(what: &str) -> bool {
 
 const SETTINGS: &str = "settings";
 const HERE: &str = "here";
+const SAY: &str = "say";
 /// Names of files, and no more of them than anyone drops.
 const MOST: u64 = 2_000_000;
 
@@ -172,6 +176,7 @@ fn wanted(caller: std::io::Result<UnixStream>) -> Press {
     match lines.next() {
         Some(SETTINGS) => Press::Settings,
         Some(HERE) => Press::Here(lines.map(str::to_string).collect()),
+        Some(SAY) => Press::Say(lines.collect::<Vec<_>>().join(" ")),
         _ => Press::Key,
     }
 }

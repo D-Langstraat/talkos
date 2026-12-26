@@ -528,6 +528,7 @@ impl Assistant {
             Pending::When(draft) if draft.clone().settle(text) => return Answer::Else,
             // The next thing said is a name, a place or a time.
             Pending::Setup(_)
+            | Pending::HotKey(..)
             | Pending::Shortcut(_)
             | Pending::When(_)
             | Pending::Town(_)

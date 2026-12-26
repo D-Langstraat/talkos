@@ -1460,7 +1460,7 @@ checks = [
 
 [what_can_talkos_not_do_yet]
 asks = ["what can talkos not do yet"]
-says = "I can't send mail or messages, buy things, or read web pages myself. A web search I open in your browser. Without a model I can't hold an open conversation, and with a small one I'm slower and can be wrong, so I look things up on this computer when I can."
+says = "I can't send mail or messages, or buy things. Of the web I read only Wikipedia, after you saw the words that go there and said yes. Any other site or search opens in your browser. Without a model I can't hold an open conversation, and with a small one I'm slower and can be wrong, so I look things up on this computer when I can."
 words = "cannot unable limits limit email emails mail buy call phone browse web search book calendar"
 checks = [
     ["talkos-core/src/core/assistant/everyday.rs", "https://duckduckgo.com/?q="],

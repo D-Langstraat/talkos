@@ -87,6 +87,8 @@ const ABILITIES: &[Ability] = &[
     can(MYSELF, "gone away asleep did done alone while", "what did you do while I was gone"),
     can(EVERYDAY, "shortcut shortcuts type press send when words number macro", "when I type 1234, open my music"),
     can(EVERYDAY, "shortcuts list mine", "what are my shortcuts"),
+    can(EVERYDAY, "hotkey hot key keys keyboard press combination super ctrl alt windows", "when I press Ctrl+Alt+M, play music"),
+    can(EVERYDAY, "hotkey hot key keys keyboard shortcuts list which", "what are my hot keys?"),
     can(EVERYDAY, "play music song album movie film show episode watch listen", "play my music"),
     can(EVERYDAY, "music sound playing coming from which app player song", "where is the music coming from"),
     can(EVERYDAY, "close quit exit player music video window app", "close the music player"),

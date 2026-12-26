@@ -46,6 +46,7 @@ use super::finish;
 use super::firmware;
 use super::gate::{CloudModel, Gate, Personal, ALOUD};
 use super::get_model::{Download, Places};
+use super::hot_keys;
 use super::housekeeping;
 use super::icon_sizes;
 use super::icons;
@@ -310,6 +311,8 @@ pub(super) enum Pending {
     /// The same as a part of setting up.
     FirstModel(super::get_model::Needs),
     Power(PowerAction),
+    /// These keys have a job, and get another one after a yes.
+    HotKey(crate::core::desktop::combo::Combo, Option<String>),
     /// Wait until nothing else installs, and then do this.
     AfterInstalling(Plan),
     /// Do this first, and then the computer goes off or starts again.
@@ -1359,6 +1362,11 @@ impl Assistant {
             return reply;
         }
         if session.pending.is_none() && !self.in_a_shortcut {
+            // Keys that are pressed together come before words that are typed.
+            let bare = unwrapped(text).map(|(bare, _)| bare);
+            if let Some(wish) = hot_keys::understand(bare.as_deref().unwrap_or(text)) {
+                return self.hot_keys(session, wish);
+            }
             if let Some(wish) = self.wants_a_shortcut(text) {
                 return self.do_with_shortcuts(session, wish);
             }
@@ -2622,6 +2630,7 @@ impl Assistant {
         match pending {
             Pending::SeeTerminal => self.see_the_terminal(See::Always),
             Pending::Offered(request) => self.answer(session, &request, progress),
+            Pending::HotKey(combo, does) => self.take_the_key(session, combo, does),
             Pending::ReadIn(path, then) => self.read_in_after_yes(session, &path, then, progress),
             Pending::Commands(keep) => self.keep_commands(keep),
             Pending::Key(what_for) => match answer {
@@ -8465,6 +8474,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || old_chats::understand(text).is_some()
         || chats::understand(text).is_some()
         || place::understand(text).is_some()
+        || hot_keys::understand(text).is_some()
         || open_key::understand(text).is_some()
         || pieces::understand(text).is_some()
         || set_now::understand(text).is_some()

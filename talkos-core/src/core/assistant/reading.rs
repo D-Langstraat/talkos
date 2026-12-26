@@ -101,6 +101,8 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false own_parts::put(bare);
         false pieces::understand(bare);
         false browser::understand(text);
+        true hot_keys::understand(bare).filter(|w| matches!(w, hot_keys::Wish::List | hot_keys::Wish::WhatIs(_)));
+        false hot_keys::understand(bare);
         false open_key::understand(bare);
         false place::understand(bare);
         false icon_sizes::understand(text);

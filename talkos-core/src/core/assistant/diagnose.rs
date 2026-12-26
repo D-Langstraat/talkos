@@ -202,7 +202,8 @@ pub fn diagnose(
         )));
     }
     if has("read-only file system") {
-        return Some(Diagnosis::new(t!("diagnose.that_place_can_only_be_read")));
+        let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
+        return Some(Diagnosis::new(why_only_read(&output, &mounts)));
     }
     if let Some((wrong, right)) = mistyped::wrong_word(command, &output) {
         return Some(
@@ -874,6 +875,42 @@ fn is_executable(_path: &Path) -> bool {
     true
 }
 
+/// What is mounted at the place that wouldn't change, and what that is.
+fn why_only_read(output: &str, mounts: &str) -> String {
+    let path = output
+        .split(['\'', '"', '\u{2018}', '\u{2019}', ' ', ':'])
+        .find(|part| part.starts_with('/'));
+    let mount = path.and_then(|path| {
+        mounts
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split(' ');
+                let (drive, place) = (parts.next()?, parts.next()?);
+                let (kind, with) = (parts.next()?, parts.next()?);
+                let only_read = with.split(',').any(|w| w == "ro");
+                let inside = std::path::Path::new(path).starts_with(place);
+                inside.then_some((place, drive, kind, only_read))
+            })
+            .max_by_key(|(place, ..)| place.len())
+    });
+    match mount {
+        Some((place, _, "iso9660" | "udf", _)) => {
+            t!("diagnose.that_place_is_a_disc", place = place)
+        }
+        Some((place, _, "squashfs" | "erofs", _)) => {
+            t!("diagnose.that_place_is_a_package", place = place)
+        }
+        Some((place, drive, _, true)) => {
+            t!(
+                "diagnose.that_drive_is_read_only",
+                place = place,
+                drive = drive
+            )
+        }
+        _ => t!("diagnose.that_place_can_only_be_read").to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1140,5 +1177,23 @@ mod tests {
                 (PathBuf::from("/x/app.py"), 7),
             ]
         );
+    }
+
+    #[test]
+    fn a_place_that_only_reads_is_looked_up() {
+        let mounts = "/dev/sda2 / ext4 rw,relatime 0 0\n\
+            /dev/loop3 /snap/core/1 squashfs ro,nodev 0 0\n\
+            /dev/sr0 /media/disc iso9660 ro 0 0\n\
+            /dev/sdb1 /mnt/old ext4 ro,relatime 0 0\n";
+        for (place, says) in [
+            ("/snap/core/1/x", "package"),
+            ("/media/disc/x", "disc"),
+            ("/mnt/old/x", "/dev/sdb1"),
+            ("/etc/x", "can only be read right now"),
+        ] {
+            let output = format!("touch: cannot touch '{place}': read-only file system");
+            let why = why_only_read(&output, mounts);
+            assert!(why.contains(says), "{place}: {why}");
+        }
     }
 }
