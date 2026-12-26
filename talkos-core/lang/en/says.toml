@@ -3878,6 +3878,7 @@ megahertz = "megahertz"
 gigahertz = "gigahertz"
 
 [fits]
+the_same = "A: {said}\nB: {request}\nDo A and B ask for the same change? Answer yes or no."
 only_one = "I can only do one of these."
 not_that = "I can't do exactly that. This is what I can do there:"
 

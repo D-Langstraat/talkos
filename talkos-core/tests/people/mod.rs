@@ -433,6 +433,50 @@ pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmEr
     Ok(response(text.to_string(), "qwen3.5:4b"))
 }
 
+/// Two actions about the same thing, and a few words that decide. What the
+/// model picks has to go with them. REAL_MODEL=http://127.0.0.1:11434 cargo
+/// test --test assistant the_words_that_decide -- --ignored --nocapture
+#[test]
+#[ignore = "needs a running Ollama and ten minutes"]
+fn the_words_that_decide() {
+    let place = std::env::var("REAL_MODEL").expect("REAL_MODEL");
+    let person = person(SEEN[0].1);
+    let mut score = Score::default();
+    for line in include_str!("deciding_unseen.tsv").lines() {
+        let Some((said, wish)) = line.split_once('\t').filter(|_| !line.starts_with('#')) else {
+            continue;
+        };
+        std::env::remove_var("REAL_MODEL");
+        let meant = (wish != "-").then(|| try_out(&person, None, wish, wish).1);
+        std::env::set_var("REAL_MODEL", &place);
+        let (before, came) = try_out(&person, None, wish, said);
+        std::env::remove_var("REAL_MODEL");
+        let right = match &meant {
+            Some(meant) => came.is(meant, &before),
+            None => !came.did_something(&before) && !came.text.contains("already"),
+        };
+        let offers = |say: &String| {
+            let meant = meant.as_ref();
+            meant.is_some_and(|meant| means_the_same(&person, wish, say, meant))
+        };
+        let verdict = if right {
+            score.right += 1;
+            "right"
+        } else if came.offers.iter().any(offers) {
+            score.offered += 1;
+            "offer"
+        } else if came.did_something(&before) && !came.asks {
+            score.wrong += 1;
+            "WRONG"
+        } else {
+            score.honest += 1;
+            "asked"
+        };
+        println!("{verdict}: {said} => {} {:?}", came.text, came.ran);
+    }
+    println!("the words that decide: {score}");
+}
+
 /// What the words alone didn't do, once more with a model. Slow, so it takes
 /// every third of those. REAL_MODEL=http://127.0.0.1:11434 cargo test
 /// --test assistant with_a_model -- --ignored --nocapture

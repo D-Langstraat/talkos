@@ -131,6 +131,21 @@ pub(super) fn fit(text: &str, request: &str) -> Fit {
     }
 }
 
+/// Whether they said something that the request has no word for. It may be
+/// talk around it, or the very thing they are after.
+fn leaves_over(text: &str, request: &str) -> bool {
+    let mut has: BTreeSet<String> = telling(request).into_iter().collect();
+    let same = exactly(request);
+    for known in known() {
+        if known.request.eq_ignore_ascii_case(request)
+            || same.is_some() && exactly(&known.request) == same
+        {
+            has.extend(known.words);
+        }
+    }
+    telling(text).iter().any(|word| !has.contains(word))
+}
+
 fn held_against(text: &str, request: &str, all: &[Known], mut has: BTreeSet<String>) -> Fit {
     let said = telling(text);
     for known in all
@@ -321,8 +336,10 @@ impl Assistant {
         if fit != Fit::Fits {
             self.log("INFO", &format!("not \"{guess}\", it leaves words out"));
         }
-        let Fit::Rather(request) = fit else {
-            return self.instead_of_a_wrong_pick(fit);
+        let request = match fit {
+            Fit::Rather(request) => request,
+            Fit::Fits => return self.ask_when_it_says_less(text, guess),
+            _ => return self.instead_of_a_wrong_pick(fit),
         };
         if self.learned.is_known_wrong(text, &request) || !self.knows(&request) {
             return None;
@@ -337,6 +354,29 @@ impl Assistant {
         let reply = self.as_mended(session, &request, progress);
         self.note_what_it_meant(text, &request, &reply);
         Some(reply)
+    }
+
+    /// "The clock should tick along with the seconds" says more than "show the
+    /// clock" does. Which words matter is for the model to say, and when the
+    /// two aren't the same, the person is asked first.
+    fn ask_when_it_says_less(&mut self, text: &str, guess: &str) -> Option<Reply> {
+        let first = guess.split_whitespace().next().unwrap_or_default();
+        let only_opens = ["open", "find", "search", "play", "look", "where"].contains(&first);
+        if only_opens || nearest::only_looks(guess) || !leaves_over(text, guess) {
+            return None;
+        }
+        let ask = t!("fits.the_same", said = text, request = guess);
+        let says = self.brain.in_short(&ask)?.trim().to_lowercase();
+        if !says.starts_with("no") {
+            return None;
+        }
+        self.log("INFO", &format!("asking first, \"{guess}\" says less"));
+        self.offered = Some((text.to_string(), guess.to_string()));
+        Some(
+            Reply::ask_back(t!("engine.did_you_mean_2", request = guess))
+                .choice(t!("engine.yes_do_that"), guess)
+                .choice(t!("reply.no"), "no"),
+        )
     }
 
     /// What to say in place of doing a pick that leaves out what decides.
