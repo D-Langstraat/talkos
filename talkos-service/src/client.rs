@@ -222,7 +222,7 @@ impl Client {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
-        let assistant = crate::assistant()?;
+        let mut assistant = crate::assistant()?;
         let (greeting, news) = match in_passing {
             true => {
                 assistant.hello_in_passing();
