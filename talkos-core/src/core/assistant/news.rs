@@ -47,7 +47,15 @@ pub(super) fn understand(text: &str) -> bool {
 }
 
 /// What each version brought, the newest first and the most useful on top.
-fn all() -> [(&'static str, Vec<&'static str>); 4] {
+fn all() -> [(&'static str, Vec<&'static str>); 5] {
+    let heard = vec![
+        t!("news.enter_is_a_yes"),
+        t!("news.any_ending"),
+        t!("news.only_an_answer"),
+        t!("news.the_whole_height"),
+        t!("news.read_out"),
+        t!("news.large_and_strong"),
+    ];
     let web = vec![
         t!("news.whole_pages"),
         t!("news.get_pictures"),
@@ -82,6 +90,7 @@ fn all() -> [(&'static str, Vec<&'static str>); 4] {
         t!("news.in_words"),
     ];
     [
+        ("0.5.12", heard),
         ("0.5.11", web),
         ("0.5.10", newest),
         ("0.5.9", this),
@@ -190,8 +199,8 @@ mod tests {
     fn what_is_new_is_what_they_did_not_have() {
         let versions = |from| since(from).into_iter().map(|(v, _)| v).collect::<Vec<_>>();
         assert_eq!(all()[0].0, VERSION, "what does this version bring?");
-        assert_eq!(versions(Some("0.5.10")), ["0.5.11"]);
-        assert_eq!(versions(Some("0.5.9")), ["0.5.11", "0.5.10"]);
+        assert_eq!(versions(Some("0.5.11")), ["0.5.12"]);
+        assert_eq!(versions(Some("0.5.10")), ["0.5.12", "0.5.11"]);
         assert_eq!(versions(None), [VERSION]);
         assert!(parts("0.5.10") > parts("0.5.9"));
     }

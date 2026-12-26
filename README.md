@@ -118,6 +118,7 @@ Tap **Super**, or type `talkos` in any terminal:
 - **Local by default.** Nothing goes to the cloud unless you turn it on. Then TalkOS asks before anything from your files, logs or chats is included, takes out secrets and names, and records every word it sent.
 - **No tracking.** There is no telemetry of any kind.
 - **You stay in charge without clicking yes all day.** What can be undone just happens, and `undo` takes it back. A bigger job takes one yes. Losing data asks every time. Commands that could wreck the system are refused.
+- **It can be heard as well as seen.** Ubuntu's screen reader reads the window: answers, questions, every button, the settings and what you type. A password is asked for by name and never read. The window follows the desktop's large text and high contrast, and all of it works with the keyboard.
 - **It looks only when asked.** Seeing your screen is off until you allow it. It reads text, takes no pictures and keeps nothing.
 - **Honest answers.** Every reply says what answered it (built in, local model or cloud), how long it took and which evidence it used.
 - **Quiet by default.** Paco speaks out loud only after `talk to me`, and `be quiet` stops him mid-sentence. His voice has a volume of its own, apart from the music: `talk louder`, `voice at 50`. The microphone stays off and nothing needs it.
