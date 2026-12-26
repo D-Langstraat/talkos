@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
 
 use super::engine::{Assistant, OnProgress, Session, MANY_FILES};
+use super::one_color;
 use super::reply::{Progress, Reply};
 use super::room;
 use super::said_at;
@@ -83,10 +84,7 @@ pub enum Everyday {
     },
     Wallpaper(String),
     /// One color behind the windows: its name and how GNOME writes it.
-    PlainBackground {
-        color: String,
-        code: String,
-    },
+    OneColor(one_color::Wish),
     /// Looked up with one harmless command, and how to say it.
     Name(&'static str, &'static str),
     /// "rename all the txt files in documents to md"
@@ -621,8 +619,8 @@ pub fn understand(text: &str) -> Option<Everyday> {
     if let Some(picture) = wallpaper(text, &said) {
         return Some(Everyday::Wallpaper(picture));
     }
-    if let Some((color, code)) = plain_background(&said) {
-        return Some(Everyday::PlainBackground { color, code });
+    if let Some(wish) = one_color::understand(text) {
+        return Some(Everyday::OneColor(wish));
     }
     if same(&[
         "what's on my calendar",
@@ -906,7 +904,7 @@ pub(super) fn is_a_color(name: &str) -> bool {
     COLORS.iter().any(|(known, _)| *known == name)
 }
 
-const COLORS: &[(&str, &str)] = &[
+pub(super) const COLORS: &[(&str, &str)] = &[
     ("black", "#000000"),
     ("white", "#ffffff"),
     ("gray", "#808080"),
@@ -931,89 +929,6 @@ const COLORS: &[(&str, &str)] = &[
     ("light green", "#8ff0a4"),
     ("dark red", "#5c0f14"),
 ];
-
-/// The color in "change the background to all black".
-fn plain_background(said: &str) -> Option<(String, String)> {
-    const SMALL: &[&str] = &[
-        "change",
-        "set",
-        "make",
-        "turn",
-        "put",
-        "want",
-        "i",
-        "give",
-        "me",
-        "please",
-        "can",
-        "you",
-        "could",
-        "the",
-        "my",
-        "a",
-        "an",
-        "to",
-        "be",
-        "it",
-        "all",
-        "solid",
-        "plain",
-        "pure",
-        "just",
-        "simple",
-        "completely",
-        "totally",
-        "fully",
-        "color",
-        "colour",
-        "colored",
-        "with",
-        "of",
-        "for",
-        "desktop",
-        "background",
-        "wallpaper",
-        "screen",
-        "behind",
-        "in",
-        "into",
-        "as",
-        "use",
-        "have",
-        "computer",
-        "ubuntu",
-        "windows",
-        "is",
-        "should",
-        "would",
-        "like",
-    ];
-    let words: Vec<&str> = said
-        .split(|c: char| !c.is_alphanumeric() && c != '#')
-        .filter(|w| !w.is_empty())
-        .collect();
-    if words.len() > 14
-        || !["background", "wallpaper"]
-            .iter()
-            .any(|w| words.contains(w))
-    {
-        return None;
-    }
-    let left: Vec<&str> = words
-        .iter()
-        .copied()
-        .filter(|w| !SMALL.contains(w))
-        .collect();
-    let color = left.join(" ");
-    let written = color
-        .strip_prefix('#')
-        .is_some_and(|code| code.len() == 6 && code.chars().all(|c| c.is_ascii_hexdigit()));
-    if written {
-        return Some((color.clone(), color));
-    }
-    let (_, code) = COLORS.iter().find(|(name, _)| *name == color)?;
-    Some((color, (*code).to_string()))
-}
 
 fn new_ending(words: &[String]) -> Option<Everyday> {
     let rest = after(words, &["rename", "change"])?;
@@ -2050,7 +1965,7 @@ impl Assistant {
                 self.launch_target(&format!("a web search for {words}"), &address)
             }
             Everyday::Wallpaper(name) => self.wallpaper(&name),
-            Everyday::PlainBackground { color, code } => self.plain_background(&color, &code),
+            Everyday::OneColor(wish) => self.one_color(&wish),
             Everyday::Updates => self.updates(),
             Everyday::Upkeep(ask) => self.upkeep(session, ask, progress),
             Everyday::Updating(ask) => self.updating(ask),

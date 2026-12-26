@@ -73,6 +73,7 @@ mod nearest;
 mod news;
 mod offers;
 mod old_chats;
+mod one_color;
 mod open_key;
 mod open_parts;
 mod opposite;

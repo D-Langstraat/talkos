@@ -232,6 +232,11 @@ impl Assistant {
                     Part::Background => {
                         // What is on it goes along, or nothing stands out.
                         all.background = color;
+                        let (white, black) = (Rgb(255, 255, 255), Rgb(0, 0, 0));
+                        if all.text.contrast(color) < 4.5 {
+                            let light = white.contrast(color) > black.contrast(color);
+                            all.text = if light { white } else { black };
+                        }
                         all.panel = color.mix(all.text, 0.05);
                         all.line = color.mix(all.text, 0.2);
                         "background"

@@ -549,6 +549,8 @@ pub struct Assistant {
     /// A look at the whole sentence said that it wants an answer, and nothing
     /// done.
     pub(super) only_asks: bool,
+    /// "Make the background blue", while I asked which one.
+    pub(super) asked_which_background: Option<String>,
     /// The same, while I asked "did you mean".
     pub(super) offered: Option<(String, String)>,
     pub(super) suggested: suggest::Suggested,
@@ -667,6 +669,7 @@ impl Assistant {
             in_the_hello: std::cell::Cell::new(None),
             took_it_for: None,
             only_asks: false,
+            asked_which_background: None,
             offered: None,
             suggested: suggest::Suggested::default(),
             asked_in_talk: None,
@@ -2186,6 +2189,9 @@ impl Assistant {
         }
         if let Some(share) = place::shares(bare.as_deref().unwrap_or(text)) {
             return self.place(share);
+        }
+        if let Some(wish) = super::one_color::understand(bare.as_deref().unwrap_or(text)) {
+            return self.one_color(&wish);
         }
         if let Some(wish) = dress::understand(bare.as_deref().unwrap_or(text)) {
             return self.dress(wish);

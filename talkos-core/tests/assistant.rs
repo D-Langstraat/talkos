@@ -3309,8 +3309,8 @@ fn a_color_becomes_the_background_and_goes_back() {
     ] {
         s.setting(&format!("org.gnome.desktop.background {key}"), value);
     }
-    let reply = s.say("change background to all black");
-    assert_eq!(reply.text, "Your background is black now.");
+    let reply = s.say("change the desktop to all black");
+    assert_eq!(reply.text, "The desktop is black now.");
     assert_eq!(
         s.now("org.gnome.desktop.background primary-color"),
         "'#000000'"
@@ -3321,16 +3321,51 @@ fn a_color_becomes_the_background_and_goes_back() {
         "'zoom'"
     );
     for said in [
-        "make my background dark blue",
+        "make my desktop dark blue",
         "I want a plain white wallpaper",
         "set the desktop background color to #102030",
     ] {
-        assert!(
-            s.say(said).text.starts_with("Your background is "),
-            "{said}"
-        );
+        assert!(s.say(said).text.starts_with("The desktop is "), "{said}");
         s.say("undo that");
     }
+}
+
+/// The desktop has a background, and so has the Smart Terminal. Which one a
+/// person calls "the background" is theirs to say, once.
+#[test]
+fn the_background_is_what_this_person_calls_it() {
+    let desktop = "org.gnome.desktop.background primary-color";
+    let start = || {
+        let s = setup(&[]);
+        for (key, value) in [
+            ("picture-options", "'zoom'"),
+            ("primary-color", "'#023c88'"),
+            ("color-shading-type", "'solid'"),
+        ] {
+            s.setting(&format!("org.gnome.desktop.background {key}"), value);
+        }
+        s
+    };
+    let mut s = start();
+    let reply = s.say("make the background teal");
+    assert!(reply.asks && reply.choices.len() == 2, "{reply:?}");
+    assert_eq!(s.now(desktop), "'#023c88'");
+    let window = reply.choices[1].say.clone();
+    let reply = s.say(&window);
+    assert!(reply.ok && reply.text.contains("From now on"), "{reply:?}");
+    assert_eq!(s.now(desktop), "'#023c88'");
+    s.say("mute the sound");
+    let reply = s.say("a brown background please");
+    assert!(!reply.asks && reply.ok, "{reply:?}");
+    assert_eq!(s.now(desktop), "'#023c88'");
+    // It can be seen, and the other one still has its own name.
+    let shown = s.say("show how i say things").details.unwrap_or_default();
+    assert!(shown.contains("teal"), "{shown}");
+    s.say("make the desktop green");
+    assert_eq!(s.now(desktop), "'#26a269'");
+    // The one that was just changed is meant now.
+    s.say("the background in navy instead");
+    assert_eq!(s.now(desktop), "'#0b1f3f'");
 }
 
 #[test]
@@ -5703,6 +5738,24 @@ fn a_deleted_chat_takes_its_commands_along() {
 
 /// The menu and asking are one thing: what is picked shows as set, and it
 /// stays out of the chat.
+#[test]
+fn what_a_page_says_to_say_is_understood() {
+    let mut s = setup(&[]);
+    s.say("hello");
+    let tabs = s.assistant.menu().tabs;
+    let mut missed = Vec::new();
+    for tab in tabs.iter().filter(|tab| tab.leads.is_none()) {
+        let example = tab.example.clone().expect("each page has one of its own");
+        let reply = s.say(&example);
+        if reply.missed || reply.source != Source::BuiltIn {
+            missed.push((example, reply.text));
+        } else if reply.asks {
+            s.say("no");
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
 #[test]
 fn every_choice_in_the_menu_does_what_it_says() {
     let mut s = setup(&[]);

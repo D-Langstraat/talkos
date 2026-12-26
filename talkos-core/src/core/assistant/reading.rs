@@ -157,7 +157,7 @@ fn only_shows(ask: &Everyday) -> bool {
             | AskAgain
             | WebSearch { .. }
             | Wallpaper(_)
-            | PlainBackground { .. }
+            | OneColor(_)
             | NewEnding { .. }
     )
 }

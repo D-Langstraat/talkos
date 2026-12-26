@@ -69,6 +69,7 @@ const ABILITIES: &[Ability] = &[
     can(MACHINE, "camera webcam microphone mic using watching listening recording on now", "which app is using my camera or mic"),
     can(MACHINE, "settings changed moved reset update chosen stay same back", "did anything change my settings"),
     can(MACHINE, "care look after maintain maintenance update updates automatic automatically housekeeping away", "take care of my computer when I'm away"),
+    can(LOOKS, "desktop wallpaper background color plain solid one", "make the desktop dark blue"),
     can(LOOKS, "screen resolution display monitor pixels dots 1920x1080 1280x800", "set the screen to 1280x800"),
     can(LOOKS, "screen resolution display monitor back normal default reset", "put the screen back to normal"),
     can(MACHINE, "snapshot snapshots restore point timeshift save state system picture before backup back up", "back up the system"),
@@ -451,7 +452,7 @@ mod tests {
                 }
                 E::WhatNeedsNoQuestion | E::AskAgain => "show the commands",
                 E::WebSearch { .. } => "start a web search",
-                E::Wallpaper(_) | E::PlainBackground { .. } => "change the settings",
+                E::Wallpaper(_) | E::OneColor(_) => "change the settings",
                 E::NewEnding { .. } => "move, copy, rename",
                 E::Uuid => "make a unique ID",
                 E::Say(_) | E::Offer(..) | E::IsTheMicOn | E::WhereDoesMyDataGo | E::MyName => "",

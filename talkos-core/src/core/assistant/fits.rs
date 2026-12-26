@@ -10,6 +10,7 @@
 use std::collections::BTreeSet;
 
 use super::abilities;
+use super::claims;
 use super::engine::{Assistant, OnProgress, Session};
 use super::everyday::code_of_color;
 use super::nearest;
@@ -144,6 +145,11 @@ fn leaves_over(text: &str, request: &str) -> bool {
         }
     }
     telling(text).iter().any(|word| !has.contains(word))
+}
+
+/// "Open the wallpaper settings"
+fn is_a_page(request: &str) -> bool {
+    request.starts_with("open ") && request.ends_with("settings")
 }
 
 fn held_against(text: &str, request: &str, all: &[Known], mut has: BTreeSet<String>) -> Fit {
@@ -332,7 +338,12 @@ impl Assistant {
         guess: &str,
         progress: OnProgress,
     ) -> Option<Reply> {
-        let fit = fit(text, guess);
+        let mut fit = fit(text, guess);
+        // A page to look for it themselves is the last thing to offer, and no
+        // answer to "make it look like my old computer".
+        if fit == Fit::Fits && is_a_page(guess) && claims::wants_a_change(text) {
+            fit = Fit::Nothing(self.instead_of_a_page(text, guess));
+        }
         if fit != Fit::Fits {
             self.log("INFO", &format!("not \"{guess}\", it leaves words out"));
         }
@@ -354,6 +365,30 @@ impl Assistant {
         let reply = self.as_mended(session, &request, progress);
         self.note_what_it_meant(text, &request, &reply);
         Some(reply)
+    }
+
+    /// What I can do on the subject myself, and the page after that.
+    fn instead_of_a_page(&mut self, text: &str, page: &str) -> Vec<String> {
+        let said = telling(text);
+        let mut own: Vec<(usize, String)> = known()
+            .into_iter()
+            .filter(|k| !is_a_page(&k.request))
+            .map(|k| {
+                let same = said.iter().filter(|w| k.words.contains(*w)).count();
+                (same, k.request)
+            })
+            .filter(|(same, _)| *same > 0)
+            .collect();
+        own.sort_by_key(|(same, request)| (std::cmp::Reverse(*same), request.len()));
+        let next = self.next_best.take().filter(|next| !is_a_page(next));
+        let mut offers: Vec<String> = Vec::new();
+        for request in next.into_iter().chain(own.into_iter().map(|(_, r)| r)) {
+            if offers.len() < 2 && !offers.contains(&request) && self.knows(&request) {
+                offers.push(request);
+            }
+        }
+        offers.push(page.to_string());
+        offers
     }
 
     /// "The clock should tick along with the seconds" says more than "show the
