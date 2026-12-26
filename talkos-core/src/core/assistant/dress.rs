@@ -107,10 +107,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         "size",
         "writing",
         "everything",
-        "bigger",
-        "smaller",
-        "larger",
     ]);
+    // "Make this window bigger" is about how much of the screen it takes.
     if here && sizes {
         let share = words
             .iter()
