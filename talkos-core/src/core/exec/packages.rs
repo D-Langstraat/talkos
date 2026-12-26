@@ -126,6 +126,8 @@ pub struct Updated {
     apps: Option<Vec<String>>,
     /// A snapshot was made first.
     snapshot: bool,
+    /// One comes before every update from now on.
+    always: bool,
     /// Something else ran along, and what it said nobody here understands.
     more: bool,
 }
@@ -137,11 +139,17 @@ impl Updated {
         Self::read(command, &said).filter(|_| outcome.success())
     }
 
+    /// Whether this tells of an update, and not only of what came before it.
+    pub fn is_one(&self) -> bool {
+        self.tally.is_some() || self.apps.is_some() || self.left_over.is_some()
+    }
+
     /// All the steps of one job, told once.
     pub fn of_all<'a>(steps: impl Iterator<Item = (&'a str, &'a Outcome)>) -> Option<Self> {
-        steps.fold(None, |all, (command, outcome)| {
+        let all = steps.fold(None, |all, (command, outcome)| {
             Self::with(all, Self::of(command, outcome))
-        })
+        });
+        all.filter(Self::is_one)
     }
 
     /// What another step brought joins what is known.
@@ -168,6 +176,7 @@ impl Updated {
             old_list: one.old_list || other.old_list,
             apps,
             snapshot: one.snapshot || other.snapshot,
+            always: one.always || other.always,
             more: one.more || other.more,
         })
     }
@@ -175,7 +184,8 @@ impl Updated {
     fn read(command: &str, output: &str) -> Option<Self> {
         // Each of these says once how it went, in this order.
         let mut told: Vec<bool> = Vec::new();
-        let (mut snaps, mut flatpaks, mut snapshot, mut more) = (false, false, false, false);
+        let (mut snaps, mut flatpaks, mut more) = (false, false, false);
+        let (mut snapshot, mut always) = (false, false);
         for part in command.split(['&', ';', '|', '\n']) {
             let mut words = part.split_whitespace().skip_while(|w| *w == "sudo");
             let program = words.next();
@@ -185,6 +195,8 @@ impl Updated {
                 (Some("snap"), Some("refresh")) => snaps = true,
                 (Some("flatpak"), Some("update")) => flatpaks = true,
                 (Some("timeshift"), _) if part.contains("--create") => snapshot = true,
+                (Some(tool), Some("make")) if tool.ends_with("/snapshot") => snapshot = true,
+                (Some(tool), Some("on")) if tool.ends_with("/snapshot") => always = true,
                 (Some("apt" | "apt-get"), what) => match what {
                     Some("upgrade" | "full-upgrade" | "dist-upgrade") => told.push(true),
                     Some("autoremove") => told.push(false),
@@ -201,7 +213,8 @@ impl Updated {
             .filter_map(|(i, line)| Some((i, Tally::read(line)?)))
             .collect();
         let apps = apps_in(output, snaps, flatpaks)?;
-        if told.is_empty() && apps.is_none() || told.len() != tallies.len() {
+        let nothing = told.is_empty() && apps.is_none() && !snapshot && !always;
+        if nothing || told.len() != tallies.len() {
             return None;
         }
         let of = |updates| {
@@ -219,6 +232,7 @@ impl Updated {
                 || output.contains("Some index files failed to download"),
             apps,
             snapshot,
+            always,
             more,
         })
     }
@@ -245,7 +259,10 @@ impl Updated {
         };
         if self.snapshot {
             says.push(' ');
-            says.push_str(t!("packages.snapshot_first"));
+            says.push_str(match self.always {
+                true => t!("packages.snapshot_first_and_always"),
+                false => t!("packages.snapshot_first"),
+            });
         }
         if !cleaned.is_empty() {
             says.push(' ');
@@ -539,6 +556,20 @@ mod tests {
             Updated::of_all(steps.into_iter()).unwrap().in_words(),
             "Done. 2 apps are newer now: reader, kites. The rest had its newest version."
         );
+        // Switched on along the way, with the tool that TalkOS brings.
+        let made = step("Made the snapshot 2026-12-26_10-00-00.");
+        let quiet = step("");
+        let steps = [
+            ("sudo /usr/lib/talkos/snapshot on", &quiet),
+            ("sudo /usr/lib/talkos/snapshot make updates 1", &made),
+            ("sudo apt-get upgrade -y", &first),
+        ];
+        assert_eq!(
+            Updated::of_all(steps.into_iter()).unwrap().in_words(),
+            "Everything that can be updated already is. There's a snapshot from before it, and each update starts with one from now on."
+        );
+        // On its own it's no update.
+        assert_eq!(Updated::of_all(steps[..2].iter().copied()), None);
         let flat = "Looking for updates…\n 1.  [✓] org.vell.Reader  stable  u  flathub\n 2.  [✓] org.vell.Platform.Locale  1  u  flathub\nUpdates complete.";
         assert_eq!(
             Updated::read("flatpak update -y", flat).unwrap().in_words(),

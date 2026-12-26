@@ -2018,6 +2018,18 @@ impl Assistant {
                     }
                 }
                 Some(answer) => return self.settle(session, pending, answer, progress),
+                // "Back up before every update" is no other wish. It joins the
+                // update that waits for a yes, and nothing is asked twice.
+                None if matches!(&pending, Pending::Plan(plan) if snapshots::is_an_update(plan)) => {
+                    let picked = pick(text, &session.choices);
+                    let said = picked.as_deref().unwrap_or(text);
+                    let Pending::Plan(plan) = pending else {
+                        return Reply::say(voice::left_alone());
+                    };
+                    if snapshots::understand(said) == Some(snapshots::Wish::BeforeUpdates(true)) {
+                        return self.on_and_then_update(session, plan, progress);
+                    }
+                }
                 // While the box is open, someone may ask where keys come from.
                 None if matches!(pending, Pending::Key(_)) => {
                     session.pending = Some(pending);
@@ -7762,15 +7774,34 @@ impl Assistant {
             );
             extra.push_str(&part);
         }
+        // What just happened stands right above the question. It isn't kept
+        // with the talk: next time something else may be the newest.
+        let without = extra.clone();
+        let room = (self.brain.prompt_budget() / 3).min(1600);
+        let last = match about {
+            None => self.just_happened(text, room),
+            Some(_) => None,
+        };
+        if let Some(last) = &last {
+            extra.push_str(&journal::redact(&last.text));
+        }
         let messages = self.with_what_was_said(&system, &extra, text, true);
+        // To the cloud it goes only when the question is about it, and after a
+        // yes.
+        let meant = last.filter(|last| last.is_meant);
         let out = goes_out.then(|| {
-            let extra = format!(
+            let mut extra = format!(
                 "{bare}What you know about the user, their files and earlier chats stays on their \
                  computer and isn't in here. If the answer needs that, say so in a few words.\n"
             );
+            if let Some(last) = &meant {
+                extra.push_str(&journal::redact(&last.text));
+            }
             self.with_what_was_said(&system, &extra, text, false)
         });
+        let goes = goes_out && meant.is_some();
         let put = messages.last().map(|m| m.content.clone());
+        let put = put.map(|put| put.replacen(&extra, &without, 1));
         if let Some(turn) = self.turns.last_mut().filter(|t| t.role == "user") {
             turn.sent = put;
         }
@@ -7778,6 +7809,10 @@ impl Assistant {
             messages,
             out,
             here: !recalled.is_empty() || self.learned.knows_about(text),
+            personal: match goes {
+                true => vec![Personal(t!("engine.what_just_ran").into())],
+                false => Vec::new(),
+            },
             ..Question::default()
         };
         let checks = about.is_none()

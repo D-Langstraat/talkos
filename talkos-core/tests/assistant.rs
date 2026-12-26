@@ -8625,10 +8625,14 @@ fn the_system_can_go_back_to_a_snapshot() {
         .iter()
         .find(|c| c.say.contains("before every"));
     let offer = offer.unwrap_or_else(|| panic!("{reply:?}")).say.clone();
+    // Picked beside the update, it joins that job, with no question more.
+    let from = s.pretended().len();
     let reply = s.say(&offer);
-    assert!(reply.asks, "{reply:?}");
-    let reply = s.say("yes");
-    assert!(reply.text.contains("From now on"), "{reply:?}");
+    assert!(!reply.asks && reply.ok, "{reply:?}");
+    let did = s.pretended()[from..].join("\n");
+    let at = |what: &str| did.find(what).unwrap_or_else(|| panic!("{what}: {did}"));
+    assert!(at("snapshot on") < at("snapshot make updates 1"));
+    assert!(at("snapshot make updates 1") < at("apt-get upgrade -y"));
     let all = "one=2026-12-24_10-00-00 TalkOS: before updates\n\
                one=2026-12-20_09-00-00 TalkOS: asked for\n";
     let state = format!("tool=yes\nhelper=yes\non=yes\nfree=50000000\n{all}");
@@ -8636,6 +8640,10 @@ fn the_system_can_go_back_to_a_snapshot() {
     let reply = s.say("update everything");
     let shown = reply.details.clone().unwrap_or_default();
     assert!(shown.contains("snapshot make updates 1"), "{reply:?}");
+    assert!(
+        !reply.text.contains("can't undo") && reply.text.contains("can go back"),
+        "{reply:?}"
+    );
     assert!(reply.text.contains("snapshot"), "{reply:?}");
     s.say("no");
     let reply = s.say("update everything without a snapshot");
@@ -9704,8 +9712,10 @@ fn a_change_in_plain_sight_gets_a_word() {
         ("snap to the left", "Moved."),
         ("make this window bigger", "Bigger."),
     ] {
+        let from = s.pretended().len();
         let reply = s.say(ask);
-        assert_eq!(reply.text, word, "{ask}: {reply:?}");
+        let did = &s.pretended()[from..];
+        assert_eq!(reply.text, word, "{ask}: {reply:?} {did:?}");
         assert_eq!(reply.aloud.as_deref(), Some(""), "{ask}: {reply:?}");
         assert!(
             reply.choices.iter().any(|c| c.say == "undo that"),
@@ -9719,4 +9729,32 @@ fn a_change_in_plain_sight_gets_a_word() {
     assert!(reply.ok, "{reply:?}");
     let reply = s.say("make the clock red");
     assert_eq!(reply.text, "The time is red now.", "{reply:?}");
+}
+
+/// The newest output is there nearly whole, right above the question. The
+/// ones before it only say how they went.
+#[test]
+fn what_happened_last_counts_the_most() {
+    let talk = r#"{"action":"chat"}"#;
+    let mut s = setup(&[talk, "The second one.", talk, "Sure.", talk, "Yes."]);
+    s.say("$ printf 'plum 11\\nfig 22\\n'");
+    s.say("$ printf 'oak 33\\nelm 44\\nash 55\\n'");
+    s.say("$ ls /no-such-place-here");
+    s.say("$ printf 'red 66\\nblue 77\\ngreen 88\\n'");
+    s.say("which one of those is the second?");
+    let asked = s.last_question();
+    let at = |what: &str| {
+        asked
+            .rfind(what)
+            .unwrap_or_else(|| panic!("{what}: {asked}"))
+    };
+    assert!(at("no-such-place-here") < at("blue 77"), "{asked}");
+    assert!(at("blue 77") < at("which one of those"), "{asked}");
+    // Of the oldest there is only the command, without what it printed.
+    assert!(!asked.contains("\nfig 22"), "{asked}");
+
+    // Another matter gets no more than a few lines of it, marked as such.
+    s.say("tell me a short story about a dragon who bakes bread");
+    let asked = s.last_question();
+    assert!(!asked.contains("are about the newest one"), "{asked}");
 }

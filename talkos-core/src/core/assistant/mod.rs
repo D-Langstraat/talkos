@@ -56,6 +56,7 @@ pub mod in_use;
 mod installers;
 mod instead;
 mod intent;
+mod just_happened;
 mod kept;
 mod launch;
 mod layouts;

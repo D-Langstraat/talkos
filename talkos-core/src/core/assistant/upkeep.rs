@@ -473,6 +473,12 @@ impl Assistant {
             summary = t!("snapshots.first_and_then", what = mid_sentence(&summary));
         }
         let reply = self.propose(session, Plan::new(summary, commands), progress);
+        let mut reply = reply;
+        if with_one {
+            // The snapshot is the way back, so the usual words aren't true.
+            let usual = t!("safe.i_cant_undo_this_one");
+            reply.text = reply.text.replace(usual, t!("snapshots.can_go_back"));
+        }
         let offers = reply.asks && !with_one && self.offers_snapshots();
         let reply = with_names(reply, &names);
         match offers {

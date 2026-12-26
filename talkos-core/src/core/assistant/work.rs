@@ -1145,6 +1145,12 @@ impl Assistant {
                 redact(&job.known.join("\n"))
             ));
         }
+        if let Some(last) = self.just_happened(&job.goal, 1000).filter(|l| l.is_meant) {
+            // Its own steps come below, and they are newer than all of it.
+            if job.done.is_empty() {
+                user.push_str(&format!("\n{}", redact(&last.text)));
+            }
+        }
         if let Some(miss) = &job.miss {
             user.push_str(&format!(
                 "TalkOS already looked for it by name, with this result: {miss} So the person may \
@@ -1293,7 +1299,8 @@ impl Assistant {
             shown.push(format!("All I ran:\n{}", job.ran.join("\n")));
         }
         // Counted beats told.
-        let updated = job.updated.as_ref().filter(|_| ok).map(Updated::in_words);
+        let updated = job.updated.as_ref().filter(|u| ok && u.is_one());
+        let updated = updated.map(Updated::in_words);
         let text = match &updated {
             Some(says) => says.as_str(),
             None if say.is_empty() => "Done.",

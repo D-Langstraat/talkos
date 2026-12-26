@@ -432,6 +432,7 @@ theyre_empty = "They're empty."
 no_words_in_it = "There are no words in it that I can read. {known}"
 
 [engine]
+what_just_ran = "the last command and what it printed"
 running = "Running {command}"
 it_uses_your_rights = "it uses your administrator rights"
 what_that_does = " What that does: {what}."
@@ -2470,6 +2471,7 @@ the_apps_are_new_already = "The apps have their newest version already."
 the_packages_are_new = "The packages have their newest version already."
 the_rest_is_new = "The rest had its newest version."
 snapshot_first = "There's a snapshot from before it."
+snapshot_first_and_always = "There's a snapshot from before it, and each update starts with one from now on."
 setting_up_of = "Setting up {done} of {all}"
 unpacking_of = "Unpacking {done} of {all}"
 getting_of = "Getting {done} of {all}"
@@ -3704,6 +3706,7 @@ so_nothing_was_done = "The backup of the system before it didn't work, so I chan
 didnt_work = "That didn't work. {why}"
 update_without_one = "Update without one"
 update_without = "Get the newest version of everything without backing up the system first"
+can_go_back = " If it goes wrong, the system can go back to the snapshot."
 first_and_then = "Back up the system (snapshot), then {what}"
 
 # "Finish up and shut down"

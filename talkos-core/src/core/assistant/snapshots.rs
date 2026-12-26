@@ -494,6 +494,11 @@ fn could_mean_them(word: &str) -> bool {
         .is_some_and(|at| "timeshift".starts_with(&top[..at]))
 }
 
+/// A plan of Paco's own that updates the system.
+pub(super) fn is_an_update(plan: &Plan) -> bool {
+    !plan.typed && plan.commands.iter().any(|c| c.contains("apt-get upgrade"))
+}
+
 /// What Paco changes in the files that run the system, and has no way back.
 fn changes_the_core(commands: &[String]) -> bool {
     let read = |command: &String| command.replace(['\'', '"', '\\'], "");
@@ -601,6 +606,34 @@ impl Assistant {
                 self.propose(session, plan, progress)
             }
         }
+    }
+
+    /// Said yes to the update, with this along the way: one job.
+    pub(super) fn on_and_then_update(
+        &mut self,
+        session: &mut Session,
+        update: Plan,
+        progress: OnProgress,
+    ) -> Reply {
+        self.offers_once(BEFORE_UPDATES);
+        let state = &self.snapshot_state();
+        // Switched on in another window meanwhile.
+        if state.on {
+            return self.run_plan(session, &update, progress);
+        }
+        // No room means no snapshot, and the update is still theirs to pick.
+        if let Err(reply) = self.what_it_takes(state) {
+            return reply.choice(t!("snapshots.update_without_one"), UPDATE_WITHOUT);
+        }
+        let mut commands = Self::ready_first(state, format!("sudo {TOOL} on"));
+        commands.push(before_updates());
+        commands.extend(update.commands);
+        let summary = t!(
+            "snapshots.first_and_then",
+            what = super::engine::mid_sentence(&update.summary)
+        );
+        let plan = Plan::new(summary, commands);
+        self.run_plan(session, &plan, progress)
     }
 
     fn about_snapshots(&self, state: &State) -> Reply {
@@ -916,6 +949,7 @@ impl Assistant {
                 _ => reply,
             });
         }
+        // An update came after it, and tells of both.
         let last = plan.commands.last()?;
         if last.ends_with(" make asked") {
             return Some(
