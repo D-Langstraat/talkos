@@ -20,7 +20,7 @@ pub(super) struct Wish {
 enum To {
     Side(Beside),
     /// Right before or right after another one of them.
-    NextTo(Corner, bool),
+    Beside(Corner, bool),
     Swap(Corner),
     /// Next to the time, on any side.
     Any,
@@ -174,7 +174,7 @@ fn next_to(words: &[&str]) -> Option<Wish> {
     };
     Some(Wish {
         corner,
-        to: To::NextTo(corner_other, after),
+        to: To::Beside(corner_other, after),
     })
 }
 
@@ -208,7 +208,7 @@ impl Assistant {
                 }
                 both
             }
-            To::NextTo(_, after) => look.put_next_to(corner, other, after),
+            To::Beside(_, after) => look.put_next_to(corner, other, after),
             _ => false,
         };
         if !went {
@@ -228,7 +228,7 @@ impl Assistant {
     }
 
     pub(super) fn set_beside_time(&mut self, wish: Wish) -> Reply {
-        if let (Some(corner), To::NextTo(other, _) | To::Swap(other)) = (wish.corner, wish.to) {
+        if let (Some(corner), To::Beside(other, _) | To::Swap(other)) = (wish.corner, wish.to) {
             return self.set_their_order(corner, other, wish.to);
         }
         let before = Theme::load();
@@ -246,7 +246,7 @@ impl Assistant {
         let to = match wish.to {
             To::Side(side) => Some(side),
             To::Any => Some(now.unwrap_or(Beside::Right)),
-            To::Menu | To::NextTo(..) | To::Swap(_) => None,
+            To::Menu | To::Beside(..) | To::Swap(_) => None,
         };
         for corner in &which {
             look.put_beside(*corner, to);
@@ -351,12 +351,12 @@ mod tests {
             (
                 "put the sound icon left of the power icon",
                 Corner::Volume,
-                To::NextTo(Corner::Power, false),
+                To::Beside(Corner::Power, false),
             ),
             (
                 "move the bell to the right of the wifi icon please",
                 Corner::Notifications,
-                To::NextTo(Corner::Network, true),
+                To::Beside(Corner::Network, true),
             ),
             (
                 "swap the network icon and the power icon",
