@@ -116,6 +116,7 @@ const ABILITIES: &[Ability] = &[
     can(LOOKS, "undo revert back mistake", "undo that"),
     can(LOOKS, "clock time hide show off on away corner move", "hide the clock"),
     can(LOOKS, "clock time bar color colour black green disappear", "make the clock green"),
+    can(LOOKS, "icon icons volume network power bell notifications beside time bar left right", "put the volume icon left of the time"),
     can(LOOKS, "more less room space desktop screen window smaller bigger share", "give me a little more desktop"),
     can(LOOKS, "desktop bare empty clean usual dock taskbar bar clock icons hide show move pieces", "what can I change on the desktop?"),
     can(LOOKS, "default browser mail pdf player opens start startup login program", "change my default browser"),

@@ -37,7 +37,7 @@ use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::chats::ChatLine;
 use talkos_core::core::assistant::dropped;
 use talkos_core::core::assistant::matches::{Match, Matches};
-use talkos_core::core::assistant::menu::Menu;
+use talkos_core::core::assistant::menu::{Icon, Menu};
 use talkos_core::core::assistant::read_in;
 use talkos_core::core::assistant::said_at::{self, Said};
 use talkos_core::core::assistant::schedule::notification;
@@ -45,7 +45,7 @@ use talkos_core::core::assistant::{windows, Progress, Reply, Status};
 use talkos_core::core::exec::answers::Question;
 use talkos_core::core::keys::{self, Secret};
 use talkos_core::core::paths;
-use talkos_core::core::theme::{next_size, Notches};
+use talkos_core::core::theme::{next_size, Corner, Notches};
 use talkos_service::client::{Client, Now, PrivateOver, Updated, Welcome};
 use talkos_service::off_disk::no_crash_report;
 use talkos_service::protocol::{OnPlayer, OnTimer};
@@ -92,6 +92,7 @@ fn main() -> iced::Result {
     let press = match std::env::args().nth(1).as_deref() {
         Some("--settings") => Press::Settings,
         Some("--here") => Press::Here(std::env::args().skip(2).collect()),
+        Some("--say") => Press::Say(std::env::args().skip(2).collect::<Vec<_>>().join(" ")),
         Some("--restart") if !toggle::start_over() => return Ok(()),
         _ => Press::Key,
     };
@@ -143,6 +144,8 @@ fn any_window() -> window::Settings {
 
 /// How far below its top the time ends, where the menu begins.
 const BELOW_THE_TIME: f32 = 36.0;
+/// How wide a picture beside the time is.
+const BESIDE: f32 = 28.0;
 /// A press on the time takes the keys from the menu, which closes it. The same
 /// press isn't meant to open it again.
 const SAME_PRESS: Duration = Duration::from_millis(400);
@@ -225,6 +228,10 @@ enum Message {
     NoMenu,
     /// Pressed on the time: open what can be set, or close it.
     Settings,
+    /// One of the pictures beside the time, and whether to ask where it goes.
+    Beside(Corner, bool),
+    /// The same question in the menu, by its number.
+    Where(usize),
     /// From the list of apps: opens it, and never closes it.
     OnlySettings,
     /// Files that were let go over TalkOS.
@@ -387,6 +394,8 @@ struct App {
     landed: Option<Vec<String>>,
     /// Opened from "TalkOS settings".
     settings_first: bool,
+    /// Pressed beside the time, for when the menu is there.
+    first_down: Option<(Corner, bool)>,
     /// Pressed in the menu while something else was still being done.
     picked_next: Option<(String, bool)>,
     /// How far back the up arrow has gone.
@@ -603,11 +612,16 @@ impl App {
                 Press::Key => Message::Close,
                 Press::Settings => Message::OnlySettings,
                 Press::Here(files) => Message::Here(files),
+                Press::Say(words) => Message::Say(words),
             })
         });
         // From the window before the update, which couldn't do it any more.
         let early = std::env::var(SAY_FIRST).ok().filter(|w| !w.is_empty());
         std::env::remove_var(SAY_FIRST);
+        let early = match press {
+            Press::Say(words) => Some(words.clone()),
+            _ => early,
+        };
         let (window, opening) = window::open(main_window());
         let app = Self {
             window: Some(window),
@@ -646,10 +660,18 @@ impl App {
             true => {
                 let size = self.size.now().unwrap_or(FIRST);
                 // In a slim window the time is at the end of the line.
+                let (left, right) = look::beside_the_time();
+                let shown = |side: &[Corner]| {
+                    let icons = side.iter().filter(|c| self.beside_it(**c).is_some());
+                    icons.count() as f32 * BESIDE
+                };
+                let (left, right) = (shown(&left), shown(&right));
+                // Pictures on one side push the time to the other.
+                let middle = (size.width + left - right) / 2.0;
                 let (across, below) = match size.height {
-                    high if high < TIME_ABOVE => (size.width - 52.0, high),
-                    high if high < SLIM => (size.width / 2.0, high),
-                    _ => (size.width / 2.0, BELOW_THE_TIME),
+                    high if high < TIME_ABOVE => (size.width - 52.0 - right, high),
+                    high if high < SLIM => (middle, high),
+                    _ => (middle, BELOW_THE_TIME),
                 };
                 let [across, below] = [across, below].map(|at| (at * look::size()).round());
                 format!("TalkOS menu {across} {below}")
@@ -800,7 +822,7 @@ impl App {
             Message::Tick(now) => {
                 self.ticks += 1;
                 let question = now.question.clone();
-                self.now = now;
+                self.now = *now;
                 self.ask(question)
             }
             Message::Focused(is) => {
@@ -1185,8 +1207,12 @@ impl App {
             Message::Settings | Message::OnlySettings => self.read_the_settings(),
             Message::SettingsAre(Ok(menu)) => {
                 self.settings = Some(menu::Open::new(menu, &self.last_tab));
+                let down = self.first_down.take();
+                let down = down.map_or_else(Task::none, |(corner, places)| {
+                    self.drop_down(corner, places)
+                });
                 // The arrows are for the menu now, and not for the line.
-                Task::batch([operation::focus(NOWHERE), self.show_the_menu()])
+                Task::batch([operation::focus(NOWHERE), self.show_the_menu(), down])
             }
             Message::SettingsAre(Err(e)) => {
                 self.reply = Some(Reply::sorry(e));
@@ -1220,7 +1246,12 @@ impl App {
             Message::StillAway(at) if at != self.left || self.settings.is_none() => Task::none(),
             // The extension gives them back.
             Message::StillAway(_) => in_background(|_| place("menu")),
-            Message::Pick(say) => self.pick(say, false),
+            Message::Pick(say) => {
+                if let Some(open) = self.settings.as_mut().filter(|_| !self.busy) {
+                    open.it_went();
+                }
+                self.pick(say, false)
+            }
             Message::Show(say) => self.pick(say, true),
             Message::Page(name) => {
                 if let Some(open) = &mut self.settings {
@@ -1308,6 +1339,24 @@ impl App {
                 }
                 open.show(tab);
                 self.last_tab = open.name().to_string();
+                Task::none()
+            }
+            Message::Beside(corner, places) if self.settings.is_some() => {
+                self.drop_down(corner, places)
+            }
+            // The press that opened it a moment ago took the keys and closed it.
+            Message::Beside(..) if self.menu_closed.is_some_and(|at| at.elapsed() < SAME_PRESS) => {
+                self.menu_closed = None;
+                Task::none()
+            }
+            Message::Beside(corner, places) => {
+                self.first_down = Some((corner, places));
+                self.read_the_settings()
+            }
+            Message::Where(icon) => {
+                if let Some(open) = &mut self.settings {
+                    open.ask_where(icon);
+                }
                 Task::none()
             }
             Message::Icon(icon) => {
@@ -1476,6 +1525,55 @@ impl App {
                 operation::focus(INPUT).chain(operation::move_cursor_to_end(INPUT))
             }
         }
+    }
+
+    fn drop_down(&mut self, corner: Corner, places: bool) -> Task<Message> {
+        let number = self
+            .settings
+            .as_ref()
+            .and_then(|open| open.number_of(corner));
+        let Some(number) = number else {
+            return Task::none();
+        };
+        self.update(match places {
+            true => Message::Where(number),
+            false => Message::Icon(number),
+        })
+    }
+
+    /// The time, and the pictures that someone wants beside it.
+    fn time_and_beside(&self) -> Element<'_, Message> {
+        let pictures = |side: &[Corner]| {
+            let pictures = side.iter().filter_map(|corner| self.beside_it(*corner));
+            iced::widget::Row::with_children(pictures).align_y(iced::Center)
+        };
+        let (left, right) = look::beside_the_time();
+        row![pictures(&left), self.time(), pictures(&right)]
+            .align_y(iced::Center)
+            .into()
+    }
+
+    /// How it is now: from the menu while that is open, because it is looked
+    /// at more often.
+    fn beside_it(&self, corner: Corner) -> Option<Element<'_, Message>> {
+        let is = |icon: &&Icon| icon.picture.corner() == corner;
+        let open = self.settings.as_ref().map(|open| &open.menu.icons);
+        let now = open.and_then(|icons| icons.iter().find(is));
+        let icon = now.or_else(|| self.now.beside.iter().find(is))?;
+        let press = button(pictures::draw(icon.picture, look::clock()))
+            .padding(Padding::from([
+                (28.0 - pictures::SIZE) / 2.0,
+                (BESIDE - pictures::SIZE) / 2.0,
+            ]))
+            .on_press(Message::Beside(corner, false))
+            .style(|_, status| button::Style {
+                background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                    .then_some(Background::Color(look::line())),
+                border: border::rounded(12),
+                ..button::Style::default()
+            });
+        let press = mouse_area(press).on_right_press(Message::Beside(corner, true));
+        Some(press.into())
     }
 
     fn read_the_settings(&mut self) -> Task<Message> {
@@ -2237,7 +2335,7 @@ impl App {
                 .on_press(Message::Drag)
                 .interaction(mouse::Interaction::Grab)
         };
-        let strip = row![hold(), self.time(), hold()]
+        let strip = row![hold(), self.time_and_beside(), hold()]
             .height(28)
             .align_y(iced::Center);
         let mut usual = look::word(t!("window.say_what_you_want"));
@@ -2336,7 +2434,7 @@ impl App {
                 true => column![row![line, going]
                     .push(on_air::short(self.now.on_air.as_ref()))
                     .push(timers::first(&self.now.timers))
-                    .push(self.time())
+                    .push(self.time_and_beside())
                     .spacing(16)
                     .align_y(iced::Center)],
                 false => column![strip, row![line, going].spacing(16).align_y(iced::Center)],

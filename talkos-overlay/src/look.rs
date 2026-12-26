@@ -8,7 +8,7 @@ use iced::{Color, Font};
 
 use talkos_core::core::lang;
 use talkos_core::core::settings::Settings;
-use talkos_core::core::theme::{Clock, Rgb, Theme};
+use talkos_core::core::theme::{Clock, Corner, Rgb, Theme};
 
 struct Now {
     look: Option<Theme>,
@@ -187,6 +187,11 @@ pub fn clock() -> Color {
         Clock::Color(own) => own,
         Clock::Usual | Clock::Gone => look.colors.text,
     })
+}
+
+/// Which pictures stand on which side of the time.
+pub fn beside_the_time() -> (Vec<Corner>, Vec<Corner>) {
+    with(|look| (look.left_of_time.clone(), look.right_of_time.clone()))
 }
 
 pub fn is_clock_gone() -> bool {

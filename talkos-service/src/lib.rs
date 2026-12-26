@@ -2,6 +2,7 @@
 //! talk to it.
 
 pub mod client;
+mod corner;
 pub mod off_disk;
 mod on_air;
 pub mod protocol;

@@ -168,9 +168,52 @@ pub struct Theme {
     pub code_font: String,
     /// Empty for the color of the text, a color, or "gone".
     pub clock: Clock,
+    /// Pictures of the menu that stand beside the time, in this order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_of_time: Vec<Corner>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub right_of_time: Vec<Corner>,
     pub colors: Colors,
     /// Other words for a piece of the window, by its name. Empty takes it away.
     pub words: BTreeMap<String, String>,
+}
+
+impl Theme {
+    pub fn beside(&self, corner: Corner) -> Option<Beside> {
+        let on = |side: &[Corner]| side.contains(&corner);
+        match (on(&self.left_of_time), on(&self.right_of_time)) {
+            (true, _) => Some(Beside::Left),
+            (_, true) => Some(Beside::Right),
+            _ => None,
+        }
+    }
+
+    pub fn put_beside(&mut self, corner: Corner, to: Option<Beside>) {
+        self.left_of_time.retain(|c| *c != corner);
+        self.right_of_time.retain(|c| *c != corner);
+        match to {
+            Some(Beside::Left) => self.left_of_time.push(corner),
+            Some(Beside::Right) => self.right_of_time.push(corner),
+            None => (),
+        }
+    }
+}
+
+/// The pictures at the top right of the menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Corner {
+    Network,
+    Notifications,
+    Volume,
+    Power,
+}
+
+/// Where one of them can stand as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Beside {
+    Left,
+    Right,
 }
 
 impl Default for Theme {
@@ -181,6 +224,8 @@ impl Default for Theme {
             font: String::new(),
             code_font: String::new(),
             clock: Clock::Usual,
+            left_of_time: Vec::new(),
+            right_of_time: Vec::new(),
             colors: Colors::default(),
             words: BTreeMap::new(),
         }
@@ -273,6 +318,16 @@ impl Theme {
             }
         }
         let name = word("name");
+        // One that nobody knows is left out, and the rest stays.
+        let side = |key: &str| -> Vec<Corner> {
+            let all = table.get(key).and_then(toml::Value::as_array);
+            let known = |one: &toml::Value| one.clone().try_into().ok();
+            all.into_iter()
+                .flatten()
+                .filter_map(known)
+                .take(4)
+                .collect()
+        };
         Self {
             name: if name.is_empty() { "Mine".into() } else { name },
             size: size
@@ -286,6 +341,8 @@ impl Theme {
                     .and_then(toml::Value::as_str)
                     .unwrap_or(""),
             ),
+            left_of_time: side("left_of_time"),
+            right_of_time: side("right_of_time"),
             colors: all.try_into().unwrap_or(made.colors),
             words: read_words(&table),
         }

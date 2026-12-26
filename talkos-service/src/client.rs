@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::Matches;
-use talkos_core::core::assistant::menu::Menu;
+use talkos_core::core::assistant::menu::{Icon, Menu};
 use talkos_core::core::assistant::said_at::Said;
 use talkos_core::core::assistant::{Assistant, Progress, Reply, Session, Status};
 use talkos_core::core::exec::answers::{self, Question};
@@ -45,6 +45,8 @@ pub struct Now {
     pub timers: Vec<Timer>,
     /// What plays while its window is out of sight.
     pub on_air: Option<OnAir>,
+    /// Pictures that stand beside the time, as things are now.
+    pub beside: Vec<Icon>,
 }
 
 impl Now {
@@ -62,6 +64,7 @@ impl Now {
             question: answers::question(),
             timers: Vec::new(),
             on_air: None,
+            beside: Vec::new(),
         }
     }
 }
@@ -273,12 +276,14 @@ impl Client {
                 question,
                 timers,
                 on_air,
+                beside,
             } => Ok(Now {
                 job,
                 download,
                 question,
                 timers,
                 on_air,
+                beside,
             }),
             _ => Err(std::io::Error::other("the service gave an odd answer")),
         }

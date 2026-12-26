@@ -9,6 +9,7 @@ mod at_hand;
 mod at_sign_in;
 mod backup;
 pub mod bash_or_talk;
+mod beside_time;
 mod bookmarks;
 pub mod brain;
 mod browser;

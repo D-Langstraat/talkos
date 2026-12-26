@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::Matches;
-use talkos_core::core::assistant::menu::Menu;
+use talkos_core::core::assistant::menu::{Icon, Menu};
 use talkos_core::core::assistant::said_at::Said;
 use talkos_core::core::assistant::{Progress, Reply, Status};
 use talkos_core::core::desktop::players::OnAir;
@@ -129,6 +129,9 @@ pub enum FromService {
         /// What plays while its window is out of sight.
         #[serde(default)]
         on_air: Option<OnAir>,
+        /// Pictures that stand beside the time, as things are now.
+        #[serde(default)]
+        beside: Vec<Icon>,
     },
     /// How things are set now, sent just before each reply.
     Status(Status),

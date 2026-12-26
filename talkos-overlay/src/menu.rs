@@ -7,6 +7,7 @@ use iced::widget::{
     Row,
 };
 use iced::{border, mouse, Background, Color, Element, Fill, Padding, Shrink, Size};
+use talkos_core::core::theme::Corner;
 use talkos_core::t;
 
 use talkos_core::core::assistant::menu::{Icon, Kind, Menu, Picture, Row as Setting, Tab};
@@ -81,6 +82,8 @@ pub struct Open {
     pub at: At,
     /// The picture whose things are down.
     pub down: Option<usize>,
+    /// Where that picture can go, after a press with the right button.
+    places: Option<Icon>,
     /// What came back when it wasn't just done.
     pub says: Option<String>,
     /// An answer or a question that is read right here.
@@ -176,9 +179,43 @@ impl Open {
         sections.flat_map(|section| &section.rows)
     }
 
+    /// What is down: the things of a picture, or the places for it.
+    fn dropped(&self) -> Option<&Icon> {
+        let icon = self.down.and_then(|icon| self.menu.icons.get(icon))?;
+        Some(self.places.as_ref().unwrap_or(icon))
+    }
+
+    /// Which of the pictures shows this, however it is now.
+    pub fn number_of(&self, corner: Corner) -> Option<usize> {
+        let is = |icon: &Icon| icon.picture.corner() == corner;
+        self.menu.icons.iter().position(is)
+    }
+
+    /// Ask where a picture should stand.
+    pub fn ask_where(&mut self, icon: usize) {
+        let Some(asked) = self.menu.icons.get(icon) else {
+            return;
+        };
+        self.page = None;
+        self.says = None;
+        self.places = Some(Icon {
+            title: t!("beside_time.where_it_stands").to_string(),
+            rows: asked.places.clone(),
+            ..asked.clone()
+        });
+        self.down = Some(icon);
+        self.at = At::Down(0, 0);
+    }
+
+    /// It went there, so there is nothing left to choose.
+    pub fn it_went(&mut self) {
+        if self.places.take().is_some() {
+            self.down = None;
+        }
+    }
+
     fn below(&self) -> &[Setting] {
-        let icon = self.down.and_then(|icon| self.menu.icons.get(icon));
-        icon.map_or(&[], |icon| &icon.rows)
+        self.dropped().map_or(&[], |icon| &icon.rows)
     }
 
     fn row(&self) -> Option<(&Setting, usize)> {
@@ -193,6 +230,7 @@ impl Open {
     pub fn press(&mut self, icon: usize) -> Does {
         self.says = None;
         self.page = None;
+        self.places = None;
         let Some(pressed) = self.menu.icons.get(icon) else {
             return Does::Nothing;
         };
@@ -452,8 +490,7 @@ impl Open {
                 border: border::width(1).color(look::line()),
                 ..container::Style::default()
             });
-        let down = self.down.and_then(|icon| self.menu.icons.get(icon));
-        let down = down.map(|icon| self.what_drops_down(icon));
+        let down = self.dropped().map(|icon| self.what_drops_down(icon));
         stack![card].push(down).into()
     }
 
@@ -567,6 +604,9 @@ impl Open {
                 .into(),
             false => press.into(),
         };
+        let press: Element<'a, Message> = mouse_area(press)
+            .on_right_press(Message::Where(number))
+            .into();
         if down {
             return press;
         }
@@ -1004,6 +1044,14 @@ mod tests {
             press: press.map(str::to_string),
             title: String::new(),
             rows,
+            places: vec![Setting {
+                label: "Left of the time".into(),
+                kind: Kind::Deed,
+                choices: Vec::new(),
+                now: None,
+                beside: None,
+                about: None,
+            }],
         }
     }
 
@@ -1181,5 +1229,24 @@ mod tests {
         assert_eq!(open.name(), "look");
         open.to("nothing like it");
         assert_eq!(open.name(), "look");
+    }
+
+    #[test]
+    fn the_right_button_asks_where_a_picture_goes() {
+        let mut open = open();
+        let bell = open.number_of(Corner::Notifications).unwrap();
+        // The left one does what it always did.
+        assert_eq!(open.press(bell), Does::Pick("hush".into()));
+        open.ask_where(bell);
+        assert_eq!((open.down, open.below().len()), (Some(bell), 1));
+        open.it_went();
+        assert_eq!(open.down, None);
+        // And the next press is about the picture itself again.
+        let power = open.number_of(Corner::Power).unwrap();
+        open.ask_where(power);
+        open.down = None;
+        open.press(power);
+        assert!(open.places.is_none());
+        assert_eq!(open.number_of(Corner::Network), None);
     }
 }

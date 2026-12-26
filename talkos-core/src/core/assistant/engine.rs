@@ -24,6 +24,7 @@ use super::around;
 use super::asks;
 use super::backup;
 use super::bash_or_talk::{self, Read};
+use super::beside_time;
 use super::bookmarks;
 use super::brain::{Brain, NoAnswer, Question, Source, StillDown, Task, Trouble};
 use super::browser;
@@ -1895,6 +1896,9 @@ impl Assistant {
         }
         if let Some(shown) = mic_button::understand(text) {
             return self.show_mic_button(shown);
+        }
+        if let Some(wish) = beside_time::understand(text) {
+            return self.set_beside_time(wish);
         }
         if let Some(wish) = clock::understand(text) {
             return self.set_clock(wish);
@@ -8515,6 +8519,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || timer::understand(text, &[], false).is_some()
         || mic_button::understand(text).is_some()
         || clock::understand(text).is_some()
+        || beside_time::understand(text).is_some()
         || runs_on::understand(text).is_some()
         || players::understand(text).is_some()
         || suggest::understand(text).is_some()

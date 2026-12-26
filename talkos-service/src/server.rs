@@ -25,6 +25,7 @@ use talkos_core::core::timers::{State, Timers};
 use talkos_core::core::{paths, stores};
 
 use crate::client::Now;
+use crate::corner::Corner;
 use crate::off_disk::{who_is, OffDisk};
 use crate::on_air::Air;
 use crate::protocol::{FromService, OnTimer, ToService};
@@ -52,6 +53,7 @@ struct Shared {
     timers: Timers,
     /// What plays without a window in sight.
     air: Air,
+    corner: Corner,
     /// Milliseconds from `started` to the last look around, plus one.
     looked: AtomicU64,
     started: Instant,
@@ -132,6 +134,7 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
     let shared = Arc::new(Shared {
         timers: assistant.kept_timers(),
         air: Air::default(),
+        corner: Corner::default(),
         download: assistant.download(),
         assistant: Mutex::new(assistant),
         off_disk: Mutex::default(),
@@ -167,6 +170,8 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
     });
     let listens = Arc::clone(&shared);
     std::thread::spawn(move || listens.air.watch());
+    let looks = Arc::clone(&shared);
+    std::thread::spawn(move || looks.corner.watch());
     // None of these may wait for the assistant, which may be what waits.
     std::thread::spawn(point_out_questions);
     std::thread::spawn(note_what_is_busy);
@@ -341,6 +346,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                     question: now.question,
                     timers: shared.timers.all(),
                     on_air: shared.air.on(),
+                    beside: shared.corner.now(),
                 })?;
             }
             ToService::Timer(id, what) => {

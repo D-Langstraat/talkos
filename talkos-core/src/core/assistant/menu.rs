@@ -13,9 +13,10 @@ use super::clock;
 use super::commands::{keep_in_words, See};
 use super::engine::{Assistant, OnProgress, Session};
 use super::reply::Reply;
+use crate::core::exec::runner::Outcome;
 use crate::core::settings::{AiMode, BringsUp, Housekeeping, Keep, Showing, Typos};
 use crate::core::stores;
-use crate::core::theme::{self, Clock, Theme};
+use crate::core::theme::{self, Beside, Clock, Corner, Theme};
 
 /// What the menu shows, read at the moment it opens.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +44,53 @@ pub struct Icon {
     pub title: String,
     #[serde(default)]
     pub rows: Vec<Row>,
+    /// Where it can go, for the right button of the mouse.
+    #[serde(default)]
+    pub places: Vec<Row>,
+}
+
+impl Picture {
+    /// Which of the pictures in the corner it is, whatever it shows.
+    pub fn corner(self) -> Corner {
+        match self {
+            Self::Cable | Self::Wireless | Self::Mobile | Self::Offline => Corner::Network,
+            Self::Bell | Self::BellOff => Corner::Notifications,
+            Self::Sound(_) | Self::SoundOff => Corner::Volume,
+            Self::Power => Corner::Power,
+        }
+    }
+}
+
+/// What to press to have it somewhere else than now.
+fn places(picture: Picture, look: &Theme) -> Vec<Row> {
+    let corner = picture.corner();
+    let now = look.beside(corner);
+    [Some(Beside::Left), Some(Beside::Right), None]
+        .into_iter()
+        .filter(|to| *to != now)
+        .map(|to| {
+            let label = match to {
+                Some(Beside::Left) => t!("beside_time.to_the_left"),
+                Some(Beside::Right) => t!("beside_time.to_the_right"),
+                None => t!("beside_time.only_in_the_menu"),
+            };
+            deed(label, &super::beside_time::words_for(corner, to))
+        })
+        .collect()
+}
+
+type Look<'a> = &'a dyn Fn(&str) -> Outcome;
+
+/// How those are now that stand beside the time.
+pub fn beside_the_time(ask: Look) -> Vec<Icon> {
+    let look = Theme::load();
+    if look.left_of_time.is_empty() && look.right_of_time.is_empty() {
+        return Vec::new();
+    }
+    the_computer(ask)
+        .into_iter()
+        .filter(|icon| look.beside(icon.picture.corner()).is_some())
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -493,110 +541,118 @@ fn section(title: &str, rows: Vec<Row>) -> Section {
     }
 }
 
+/// What people look for in the corner of a screen.
+fn the_computer(ask: Look) -> Vec<Icon> {
+    let mut icons = vec![the_network(ask)];
+    let banners = ask("gsettings get org.gnome.desktop.notifications show-banners");
+    let quiet = banners.stdout.trim() == "false";
+    let (picture, about, say) = match quiet {
+        true => (
+            Picture::BellOff,
+            t!("menu.notifications_are_off"),
+            "turn off do not disturb",
+        ),
+        false => (
+            Picture::Bell,
+            t!("menu.notifications_are_on"),
+            "turn on do not disturb",
+        ),
+    };
+    icons.push(Icon {
+        picture,
+        about: about.to_string(),
+        press: Some(say.to_string()),
+        title: String::new(),
+        rows: Vec::new(),
+        places: Vec::new(),
+    });
+    icons.extend(the_sound(ask));
+    let battery = ask(
+        "cat /sys/class/power_supply/BAT*/capacity /sys/class/power_supply/BAT*/status 2>/dev/null",
+    );
+    let battery = battery_in_words(&battery.stdout);
+    icons.push(Icon {
+        picture: Picture::Power,
+        about: battery.clone().unwrap_or(t!("menu.power").to_string()),
+        press: None,
+        title: battery.unwrap_or_default(),
+        rows: vec![
+            deed(t!("menu.lock"), "lock the screen"),
+            deed(t!("menu.sleep"), "sleep"),
+            deed(t!("menu.log_out"), "log out"),
+            deed(t!("menu.restart"), "restart the computer"),
+            deed(t!("menu.restart_to_the_bios"), "restart to the bios"),
+            deed(t!("menu.shut_down"), "shut down the computer"),
+        ],
+        places: Vec::new(),
+    });
+    let look = Theme::load();
+    for icon in &mut icons {
+        icon.places = places(icon.picture, &look);
+    }
+    icons
+}
+
+fn the_network(ask: Look) -> Icon {
+    let read = ask(
+        "nmcli -t -f TYPE,STATE,CONNECTION device 2>/dev/null; echo ==; \
+         nmcli -t -f CONNECTIVITY general 2>/dev/null",
+    );
+    let words = network_in_words(&read.stdout);
+    let wireless = read.stdout.lines().any(|line| line.starts_with("wifi:"));
+    let page = match wireless {
+        true => deed(t!("menu.wifi_settings"), "open wifi settings"),
+        false => deed(t!("menu.network_settings"), "open network settings"),
+    };
+    Icon {
+        picture: network_picture(&read.stdout),
+        about: t!("menu.network_is", how = words),
+        press: None,
+        title: words,
+        rows: vec![page],
+        places: Vec::new(),
+    }
+}
+
+/// `None` when nothing here can make a sound.
+fn the_sound(ask: Look) -> Option<Icon> {
+    let read = ask("wpctl get-volume @DEFAULT_AUDIO_SINK@");
+    let volume = read
+        .stdout
+        .split_whitespace()
+        .find_map(|word| word.parse::<f64>().ok())
+        .filter(|_| read.success())?;
+    let muted = read.stdout.contains("MUTED");
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let percent = (volume * 100.0).round().clamp(0.0, 100.0) as u8;
+    let mut slide = percents("", Some(percent), |percent| {
+        format!("set the volume to {percent}%")
+    });
+    let (label, say) = match muted {
+        true => (t!("menu.unmute"), "unmute"),
+        false => (t!("menu.mute"), "mute"),
+    };
+    slide.beside = Some(Choice {
+        label: label.to_string(),
+        say: say.to_string(),
+    });
+    Some(Icon {
+        picture: match muted {
+            true => Picture::SoundOff,
+            false => Picture::Sound(percent),
+        },
+        about: match muted {
+            true => t!("menu.sound_is_off").to_string(),
+            false => t!("menu.sound_is", percent = percent),
+        },
+        press: None,
+        title: t!("menu.sound").to_string(),
+        rows: vec![slide],
+        places: Vec::new(),
+    })
+}
+
 impl Assistant {
-    /// What people look for in the corner of a screen.
-    fn the_computer(&self) -> Vec<Icon> {
-        let mut icons = vec![self.the_network()];
-        let banners = self.look_up("gsettings get org.gnome.desktop.notifications show-banners");
-        let quiet = banners.stdout.trim() == "false";
-        let (picture, about, say) = match quiet {
-            true => (
-                Picture::BellOff,
-                t!("menu.notifications_are_off"),
-                "turn off do not disturb",
-            ),
-            false => (
-                Picture::Bell,
-                t!("menu.notifications_are_on"),
-                "turn on do not disturb",
-            ),
-        };
-        icons.push(Icon {
-            picture,
-            about: about.to_string(),
-            press: Some(say.to_string()),
-            title: String::new(),
-            rows: Vec::new(),
-        });
-        icons.extend(self.the_sound());
-        let battery = self.look_up(
-            "cat /sys/class/power_supply/BAT*/capacity /sys/class/power_supply/BAT*/status 2>/dev/null",
-        );
-        let battery = battery_in_words(&battery.stdout);
-        icons.push(Icon {
-            picture: Picture::Power,
-            about: battery.clone().unwrap_or(t!("menu.power").to_string()),
-            press: None,
-            title: battery.unwrap_or_default(),
-            rows: vec![
-                deed(t!("menu.lock"), "lock the screen"),
-                deed(t!("menu.sleep"), "sleep"),
-                deed(t!("menu.log_out"), "log out"),
-                deed(t!("menu.restart"), "restart the computer"),
-                deed(t!("menu.restart_to_the_bios"), "restart to the bios"),
-                deed(t!("menu.shut_down"), "shut down the computer"),
-            ],
-        });
-        icons
-    }
-
-    fn the_network(&self) -> Icon {
-        let read = self.look_up(
-            "nmcli -t -f TYPE,STATE,CONNECTION device 2>/dev/null; echo ==; \
-             nmcli -t -f CONNECTIVITY general 2>/dev/null",
-        );
-        let words = network_in_words(&read.stdout);
-        let wireless = read.stdout.lines().any(|line| line.starts_with("wifi:"));
-        let page = match wireless {
-            true => deed(t!("menu.wifi_settings"), "open wifi settings"),
-            false => deed(t!("menu.network_settings"), "open network settings"),
-        };
-        Icon {
-            picture: network_picture(&read.stdout),
-            about: t!("menu.network_is", how = words),
-            press: None,
-            title: words,
-            rows: vec![page],
-        }
-    }
-
-    /// `None` when nothing here can make a sound.
-    fn the_sound(&self) -> Option<Icon> {
-        let read = self.look_up("wpctl get-volume @DEFAULT_AUDIO_SINK@");
-        let volume = read
-            .stdout
-            .split_whitespace()
-            .find_map(|word| word.parse::<f64>().ok())
-            .filter(|_| read.success())?;
-        let muted = read.stdout.contains("MUTED");
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let percent = (volume * 100.0).round().clamp(0.0, 100.0) as u8;
-        let mut slide = percents("", Some(percent), |percent| {
-            format!("set the volume to {percent}%")
-        });
-        let (label, say) = match muted {
-            true => (t!("menu.unmute"), "unmute"),
-            false => (t!("menu.mute"), "mute"),
-        };
-        slide.beside = Some(Choice {
-            label: label.to_string(),
-            say: say.to_string(),
-        });
-        Some(Icon {
-            picture: match muted {
-                true => Picture::SoundOff,
-                false => Picture::Sound(percent),
-            },
-            about: match muted {
-                true => t!("menu.sound_is_off").to_string(),
-                false => t!("menu.sound_is", percent = percent),
-            },
-            press: None,
-            title: t!("menu.sound").to_string(),
-            rows: vec![slide],
-        })
-    }
-
     /// New ones, and the ones from before.
     fn chats_to_open(&self) -> Vec<Section> {
         let private = match self.is_private() {
@@ -990,7 +1046,7 @@ impl Assistant {
             section(t!("menu.by_itself"), self.by_himself()),
         ];
         Menu {
-            icons: self.the_computer(),
+            icons: the_computer(&|command| self.look_up(command)),
             tabs: vec![
                 tab("chats", t!("menu.chats"), self.chats_to_open()),
                 tab(

@@ -7,7 +7,7 @@ use iced::widget::canvas::{self, path, Canvas, Frame, LineCap, LineJoin, Path, S
 use iced::{mouse, Color, Element, Point, Radians, Rectangle, Renderer, Size, Theme};
 use talkos_core::core::assistant::menu::Picture;
 
-const SIZE: f32 = 18.0;
+pub const SIZE: f32 = 18.0;
 
 struct Drawn(Picture, Color);
 
