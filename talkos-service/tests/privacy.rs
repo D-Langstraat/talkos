@@ -25,7 +25,12 @@ const MAY_CONNECT: &[(&str, &str)] = &[
     ),
     (
         "talkos-core/src/core/encyclopedia.rs",
-        "a page of an encyclopedia, after a yes or a standing one",
+        "its tests, which answer for a site on this computer",
+    ),
+    (
+        "talkos-core/src/core/web_page.rs",
+        "one page of the web: of an encyclopedia or a free picture after a yes or a standing one, \
+         or a page whose address someone gave",
     ),
     (
         "talkos-core/src/core/skills/builtin/system_weather.rs",

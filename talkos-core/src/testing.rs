@@ -13,6 +13,17 @@ pub struct Received {
     pub body: String,
 }
 
+impl Received {
+    /// The address that was asked, as "http://127.0.0.1:1234".
+    pub fn site(&self) -> String {
+        let host = self.headers.iter().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("host").then(|| value.trim())
+        });
+        format!("http://{}", host.unwrap_or_default())
+    }
+}
+
 pub struct FakeServer {
     address: String,
     received: Arc<Mutex<Vec<Received>>>,
@@ -29,8 +40,8 @@ impl FakeServer {
     }
 
     /// Compute each answer from the request and how many came before it.
-    pub fn with(
-        answer: impl Fn(usize, &Received) -> (u16, String) + Send + Sync + 'static,
+    pub fn with<B: AsRef<[u8]>>(
+        answer: impl Fn(usize, &Received) -> (u16, B) + Send + Sync + 'static,
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("no free port");
         let address = listener.local_addr().expect("no address").to_string();
@@ -46,9 +57,9 @@ impl FakeServer {
                 log.lock().unwrap().push(request);
                 let head = format!(
                     "HTTP/1.1 {status} x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
+                    body.as_ref().len()
                 );
-                let _ = stream.write_all((head + &body).as_bytes());
+                let _ = stream.write_all(&[head.as_bytes(), body.as_ref()].concat());
             }
         });
         Self { address, received }

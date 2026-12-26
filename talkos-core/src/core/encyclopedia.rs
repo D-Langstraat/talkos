@@ -5,59 +5,29 @@
 //! The site is Wikipedia. Any site that runs the same software can stand in
 //! for it, so the address is given from outside.
 
-use std::io::Read;
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
+
+use super::encyclopedia_page;
+use super::web_page::{self, Follow, MOST_BYTES};
+pub use super::web_page::{may_ask, Trouble};
 
 pub const SITE: &str = "https://en.wikipedia.org";
 /// How the source is called when I speak of it.
 pub const SOURCE: &str = "Wikipedia";
 /// How a site is called when I speak of it.
 pub fn name_of(site: &str) -> String {
-    let url = reqwest::Url::parse(site).ok();
     // A copy on this computer is still the same encyclopedia.
-    if url.as_ref().is_some_and(is_here) {
+    if web_page::is_this_computer(site) {
         return SOURCE.into();
     }
-    let host = url
-        .and_then(|url| url.host_str().map(str::to_string))
-        .unwrap_or_else(|| site.to_string());
+    let host = web_page::host_of(site).unwrap_or_else(|| site.to_string());
     match host == "wikipedia.org" || host.ends_with(".wikipedia.org") {
         true => SOURCE.into(),
         false => host,
     }
 }
 
-/// Whether anything may be asked at this address: over a line nobody else
-/// reads, or on this computer itself.
-pub fn may_ask(site: &str) -> bool {
-    reqwest::Url::parse(site).is_ok_and(|url| safe(&url))
-}
-
-fn safe(url: &reqwest::Url) -> bool {
-    match url.scheme() {
-        "https" => url.host_str().is_some(),
-        "http" => is_here(url),
-        _ => false,
-    }
-}
-
-fn is_here(url: &reqwest::Url) -> bool {
-    url.host_str().is_some_and(|host| {
-        let host = host.trim_matches(['[', ']']);
-        host == "localhost"
-            || host
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-    })
-}
-
-/// More than any answer is long. Without an end, one could fill the memory.
-const MOST_BYTES: u64 = 2 * 1024 * 1024;
-/// As much of a page as a small model reads in a reasonable time.
-const READ: usize = 24_000;
-const HITS: usize = 5;
+const HITS: usize = 10;
 
 /// A page that was found, before it is read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -75,22 +45,6 @@ pub struct Page {
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Trouble {
-    /// No connection, or no answer.
-    Unreachable(String),
-    /// It answered, with something else than a page.
-    Refused(String),
-}
-
-impl std::fmt::Display for Trouble {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unreachable(why) | Self::Refused(why) => f.write_str(why),
-        }
-    }
-}
-
 #[derive(Deserialize)]
 struct Hits {
     #[serde(default)]
@@ -104,63 +58,9 @@ struct Hit {
     description: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Answer {
-    query: Option<Query>,
-}
-
-#[derive(Deserialize)]
-struct Query {
-    #[serde(default)]
-    pages: Vec<Text>,
-}
-
-#[derive(Deserialize)]
-struct Text {
-    title: String,
-    #[serde(default)]
-    extract: String,
-    #[serde(default)]
-    missing: bool,
-}
-
 fn get(address: &str, query: &[(&str, &str)]) -> Result<String, Trouble> {
-    let away = |e: reqwest::Error| Trouble::Unreachable(e.without_url().to_string());
-    if !may_ask(address) {
-        return Err(Trouble::Refused("the line there is open to others".into()));
-    }
-    // The words go to the site that was named, and to no other one.
-    let stays = reqwest::redirect::Policy::custom(|next| {
-        let same = next.previous().first().is_some_and(|first| {
-            first.host_str() == next.url().host_str()
-                && first.port_or_known_default() == next.url().port_or_known_default()
-        });
-        match same && safe(next.url()) && next.previous().len() < 5 {
-            true => next.follow(),
-            false => next.stop(),
-        }
-    });
-    let client = reqwest::blocking::Client::builder()
-        .user_agent(concat!("TalkOS/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(6))
-        .timeout(Duration::from_secs(20))
-        .redirect(stays)
-        .build()
-        .map_err(away)?;
-    let answer = client.get(address).query(query).send().map_err(away)?;
-    let status = answer.status();
-    if !status.is_success() {
-        return Err(Trouble::Refused(format!("it answered {status}")));
-    }
-    let mut text = Vec::new();
-    answer
-        .take(MOST_BYTES + 1)
-        .read_to_end(&mut text)
-        .map_err(|e| Trouble::Unreachable(e.to_string()))?;
-    if text.len() as u64 > MOST_BYTES {
-        return Err(Trouble::Refused("it answered with too much".into()));
-    }
-    String::from_utf8(text).map_err(|e| Trouble::Refused(e.to_string()))
+    let got = web_page::get(address, query, Follow::SameSite, MOST_BYTES)?;
+    String::from_utf8(got.bytes).map_err(|e| Trouble::Refused(e.to_string()))
 }
 
 /// The pages that these words lead to, the likeliest first.
@@ -181,35 +81,30 @@ pub fn search(site: &str, words: &str) -> Result<Vec<Found>, Trouble> {
         .collect())
 }
 
-/// The text of a page, without pictures and tables.
+/// All of a page: its paragraphs, lists and tables. `None` when there is none
+/// with that name.
 pub fn read(site: &str, title: &str) -> Result<Option<Page>, Trouble> {
-    let answer = get(
-        &format!("{site}/w/api.php"),
-        &[
-            ("action", "query"),
-            ("prop", "extracts"),
-            ("explaintext", "1"),
-            ("redirects", "1"),
-            ("format", "json"),
-            ("formatversion", "2"),
-            ("titles", title),
-        ],
-    )?;
-    let answer: Answer =
-        serde_json::from_str(&answer).map_err(|e| Trouble::Refused(e.to_string()))?;
-    let page = answer.query.and_then(|q| q.pages.into_iter().next());
-    Ok(page
-        .filter(|page| !page.missing && !page.extract.trim().is_empty())
-        .map(|page| Page {
-            address: address(site, &page.title),
-            text: clean(&page.extract),
-            title: line(&page.title),
-        }))
+    let asked = named(title);
+    let html = match get(&format!("{site}/w/rest.php/v1/page/{asked}/html"), &[]) {
+        Err(Trouble::Missing) => return Ok(None),
+        other => other?,
+    };
+    let text = encyclopedia_page::words_of(&html);
+    Ok((!text.trim().is_empty()).then(|| Page {
+        address: address(site, title),
+        title: line(title),
+        text,
+    }))
 }
 
 /// Where a person can read it.
 pub fn address(site: &str, title: &str) -> String {
-    let mut out = format!("{site}/wiki/");
+    format!("{site}/wiki/{}", named(title))
+}
+
+/// A title as a part of an address.
+fn named(title: &str) -> String {
+    let mut out = String::new();
     for byte in title.replace(' ', "_").bytes() {
         match byte {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-' | b'.' | b'(' | b')' | b',' => {
@@ -224,21 +119,6 @@ pub fn address(site: &str, title: &str) -> String {
 /// A name from outside is a name and nothing else.
 fn line(said: &str) -> String {
     said.chars().filter(|c| !c.is_control()).take(160).collect()
-}
-
-fn clean(text: &str) -> String {
-    let mut out: String = text
-        .chars()
-        .filter(|c| *c == '\n' || !c.is_control())
-        .collect();
-    if out.len() > READ {
-        let mut end = READ;
-        while !out.is_char_boundary(end) {
-            end -= 1;
-        }
-        out.truncate(end);
-    }
-    out
 }
 
 impl Page {
@@ -256,43 +136,192 @@ impl Page {
     }
 
     /// The parts that have to do with a question, in the order of the page,
-    /// with its beginning always first.
+    /// with its beginning always first and most of what stands over the first
+    /// heading, because that sums the page up. All of the page is looked through
+    /// before anything is left out, because what is asked for may stand in a
+    /// table far down.
     pub fn about(&self, words: &[String], room: usize) -> String {
-        let parts: Vec<&str> = self
-            .text
-            .split('\n')
-            .map(str::trim)
-            .filter(|part| part.len() > 30)
-            .collect();
-        let Some((first, rest)) = parts.split_first() else {
+        if self.text.len() <= room {
+            return self.text.clone();
+        }
+        let parts = self.parts();
+        // Its first real sentence, a short one only where no longer one
+        // stands over the first heading.
+        let sentence = |most: usize, on_top: bool| {
+            parts
+                .iter()
+                .position(|p| p.text.len() > most && !p.row && (!on_top || p.under.is_empty()))
+        };
+        let Some(start) = sentence(60, true)
+            .or_else(|| sentence(30, true))
+            .or_else(|| sentence(60, false))
+        else {
             return self.text.chars().take(room).collect();
         };
-        let score = |part: &str| {
-            let low = part.to_lowercase();
-            words.iter().filter(|w| low.contains(w.as_str())).count()
+        let mut words: Vec<String> = words.iter().map(|w| root(w)).collect();
+        // Who is it now stands there as who is it at present.
+        let now = ["now", "current", "currently", "today", "still"];
+        let is_now = words.iter().any(|w| now.iter().any(|n| root(n) == *w));
+        if is_now {
+            words.extend(["current", "incumbent", "present"].map(root));
+            words.sort_unstable();
+            words.dedup();
+        }
+        let found = |text: &str| -> Vec<bool> {
+            let there = roots(text);
+            words.iter().map(|w| there.contains(w)).collect()
         };
-        let mut best: Vec<(usize, usize)> = rest
-            .iter()
-            .enumerate()
-            .map(|(at, part)| (at, score(part)))
+        let in_text: Vec<Vec<bool>> = parts.iter().map(|p| found(p.text)).collect();
+        let in_head: Vec<Vec<bool>> = parts.iter().map(|p| found(p.under)).collect();
+        // A word that is everywhere on the page tells no part from another.
+        let weight: Vec<f32> = (0..words.len())
+            .map(|w| {
+                let with = in_text.iter().filter(|has| has[w]).count() as f32;
+                (1.0 + parts.len() as f32 / (1.0 + with)).ln()
+            })
             .collect();
-        best.sort_by_key(|(at, score)| (std::cmp::Reverse(*score), *at));
+        let score = |at: usize| -> f32 {
+            (0..words.len())
+                .map(|w| match (in_text[at][w], in_head[at][w]) {
+                    (true, true) => weight[w] * 1.2,
+                    (true, false) => weight[w],
+                    (false, true) => weight[w] * 0.8,
+                    _ => 0.0,
+                })
+                .sum()
+        };
+        let mut best: Vec<(usize, f32)> = (0..parts.len())
+            .filter(|at| *at != start)
+            .map(|at| (at, score(at)))
+            .collect();
+        // Who came last stands at the end of a list, who came first on top.
+        let from_the_end = is_now
+            || ["last", "latest", "newest", "recent"]
+                .iter()
+                .any(|w| words.iter().any(|said| *said == root(w)));
+        best.sort_by(|(a, x), (b, y)| {
+            let place = match from_the_end {
+                true => b.cmp(a),
+                false => a.cmp(b),
+            };
+            y.total_cmp(x).then(place)
+        });
+        let first = parts[start].text;
         let mut left = room.saturating_sub(first.len());
         let mut chosen: Vec<usize> = Vec::new();
-        for (at, _) in best {
-            if rest[at].len() < left {
-                left -= rest[at].len() + 1;
+        for at in start + 1..parts.len() {
+            let long = parts[at].text.len() + 1;
+            if parts[at].under != parts[start].under
+                || parts[at].row
+                || room.saturating_sub(left) + long > room / 2
+            {
+                break;
+            }
+            left -= long;
+            chosen.push(at);
+        }
+        for (at, score) in best {
+            if chosen.contains(&at) {
+                continue;
+            }
+            let long = parts[at].text.len() + parts[at].under.len().min(80) / 4 + 1;
+            if score > 0.0 && long < left {
+                left -= long;
                 chosen.push(at);
             }
         }
         chosen.sort_unstable();
         let mut out: String = first.chars().take(room).collect();
+        let mut under = "";
         for at in chosen {
+            let part = &parts[at];
+            if part.under != under && !part.under.is_empty() {
+                under = part.under;
+                out.push_str("\n== ");
+                out.push_str(under);
+            }
             out.push('\n');
-            out.push_str(rest[at]);
+            out.push_str(part.text);
         }
         out
     }
+
+    /// Pieces that can be read alone, each with the heading it stands under.
+    fn parts(&self) -> Vec<Part<'_>> {
+        let mut parts = Vec::new();
+        let mut under = "";
+        for line in self.text.split('\n').map(str::trim) {
+            if let Some(head) = line.strip_prefix("== ") {
+                under = head;
+                continue;
+            }
+            if line.is_empty() {
+                continue;
+            }
+            let row = line.starts_with("- ") || line.contains(": ") && !line.ends_with('.');
+            let mut rest = line;
+            while rest.len() > PART {
+                let mut cut = PART;
+                while !rest.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                let at = rest[..cut]
+                    .rfind(". ")
+                    .or_else(|| rest[..cut].rfind(' '))
+                    .map_or(cut, |at| at + 1);
+                parts.push(Part {
+                    text: rest[..at].trim(),
+                    under,
+                    row,
+                });
+                rest = rest[at..].trim_start();
+            }
+            parts.push(Part {
+                text: rest,
+                under,
+                row,
+            });
+        }
+        parts
+    }
+}
+
+/// As long as a paragraph that is easy to read.
+const PART: usize = 700;
+
+struct Part<'a> {
+    text: &'a str,
+    under: &'a str,
+    /// Of a table or a list.
+    row: bool,
+}
+
+/// "Mayors" and "mayor" are one word here, "released" and "release" too.
+fn root(word: &str) -> String {
+    let word = word.trim_end_matches("'s").to_lowercase();
+    for (end, least) in [
+        ("ies", 5),
+        ("ing", 6),
+        ("ed", 5),
+        ("es", 5),
+        ("s", 4),
+        ("e", 4),
+        ("y", 5),
+    ] {
+        if let Some(short) = word.strip_suffix(end) {
+            if word.len() >= least && !short.ends_with('s') {
+                return short.to_string();
+            }
+        }
+    }
+    word
+}
+
+fn roots(text: &str) -> std::collections::HashSet<String> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .map(root)
+        .collect()
 }
 
 #[cfg(test)]
@@ -369,7 +398,7 @@ mod tests {
 
     /// Answers once with this, and says what was asked.
     fn answers(with: String) -> (String, std::thread::JoinHandle<String>) {
-        use std::io::Write;
+        use std::io::{Read, Write};
         let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let site = format!("http://{}", door.local_addr().unwrap());
         let asked = std::thread::spawn(move || {

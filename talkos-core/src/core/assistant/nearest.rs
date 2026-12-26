@@ -639,8 +639,11 @@ impl Assistant {
             && self.brain.keeps_it_here()
         {
             progress(Progress::Doing(t!("cloud_voice.thinking").into()));
-            if let Some(reply) = self.known_of_the_world(text) {
+            if let Some(reply) = self.read_first(text, progress) {
                 return Some(reply);
+            }
+            if let Some(reply) = self.known_of_the_world(text) {
+                return Some(self.may_be_old(text, reply));
             }
             if matches!(near, Near::Look(_)) && self.is_about_the_world(text) {
                 let reply = Reply::say(t!("sure.i_dont_know"));

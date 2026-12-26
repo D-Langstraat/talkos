@@ -545,9 +545,15 @@ pub struct Assistant {
     /// The plan or the timer that this turn made, in case it was a slip.
     pub(super) made: Option<super::meant::Made>,
     /// A question that nobody here can answer, and what could be searched for.
-    pub(super) to_look_up: Option<(String, String)>,
+    pub(super) to_look_up: Option<looked_up::Wanted>,
+    /// The last one that was offered. The button has only its words.
+    pub(super) offered_to_look_up: Option<looked_up::Wanted>,
+    /// The web page that was just read, for the next question.
+    pub(super) page_read: Option<super::read_page::Read>,
+    /// What else there is of the picture they got last.
+    pub(super) pictures_found: Option<super::get_picture::Shown>,
     /// The same, when it was offered just before this.
-    pub(super) may_look_up: Option<(String, String)>,
+    pub(super) may_look_up: Option<looked_up::Wanted>,
     /// The updates run, or did a moment ago.
     pub(super) keeps_house: bool,
     /// The hello said that there is a new version.
@@ -679,6 +685,9 @@ impl Assistant {
             last_timer: None,
             made: None,
             to_look_up: None,
+            offered_to_look_up: None,
+            pictures_found: None,
+            page_read: None,
             may_look_up: None,
             keeps_house: false,
             said_its_new: std::cell::Cell::new(false),
@@ -1158,6 +1167,9 @@ impl Assistant {
         let changes = self.open_changes();
         self.made = None;
         self.may_look_up = self.to_look_up.take();
+        if self.may_look_up.is_some() {
+            self.offered_to_look_up.clone_from(&self.may_look_up);
+        }
         let came_up = self.at_hand.came_up;
         self.stood_for = None;
         self.hunch = None;
@@ -7461,6 +7473,11 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         progress(Progress::Doing("Thinking".into()));
+        if about.is_none() && !is_about_the_computer(text) {
+            if let Some(reply) = self.read_first(text, progress) {
+                return reply;
+            }
+        }
         if let Some(reply) = self.does_not_know(text) {
             return self.offer_to_look(text, reply, progress);
         }
@@ -7708,6 +7725,9 @@ impl Assistant {
             }
             if nothing_of_theirs && looked_up::admits_it(&reply.text) {
                 return self.offer_to_look(text, reply, progress);
+            }
+            if nothing_of_theirs {
+                reply = self.may_be_old(text, reply);
             }
             return self.only_what_is_so(session, text, reply, progress);
         }

@@ -181,6 +181,8 @@ pub mod paths;
 
 /// Pages of an encyclopedia on the internet.
 pub mod encyclopedia;
+pub mod encyclopedia_page;
+pub mod picture_site;
 
 /// What the files that run this computer looked like.
 pub mod busy;
@@ -205,3 +207,5 @@ pub mod files;
 
 /// The assistant itself.
 pub mod assistant;
+
+pub mod web_page;
