@@ -184,6 +184,9 @@ export default class TalkosDesktop extends Extension {
             const there = this._desktops.at(desktop);
             if (there >= 0)
                 window.change_workspace_by_index(there, false);
+            // Bringing up what is elsewhere would take them along.
+            if (window.get_workspace()?.active)
+                Main.activateWindow(window);
             if (how === 'maximize')
                 maximize(window);
             else if (how)
@@ -201,6 +204,8 @@ export default class TalkosDesktop extends Extension {
         this._size = null;
         this._arrivals.destroy();
         this._arrivals = null;
+        settling.forEach(id => GLib.source_remove(id));
+        settling.clear();
         this._tellIcons(null);
         this._appIcons(USUAL_ICONS);
         this._dragEnds();
@@ -1083,6 +1088,9 @@ export default class TalkosDesktop extends Extension {
         case 'left':
         case 'right':
             this._rememberPlace(window);
+            if (window.minimized)
+                window.unminimize();
+            Main.activateWindow(window);
             halfOf(window, action);
             return true;
         case 'back':
@@ -1728,13 +1736,26 @@ function unmaximize(window) {
         window.unmaximize(Meta.MaximizeFlags.BOTH);
 }
 
+// An app that was full screen answers with its new size in its own time, and
+// the place it was given can get lost with that. So it is looked at again.
+const settling = new Set();
+
 function halfOf(window, side) {
     const area = window.get_work_area_current_monitor();
     const width = Math.floor(area.width / 2);
+    const x = side === 'left' ? area.x : area.x + area.width - width;
+    const put = () => window.move_resize_frame(true, x, area.y, width, area.height);
     unmaximize(window);
-    if (window.minimized)
-        window.unminimize();
-    Main.activateWindow(window);
-    window.move_resize_frame(true, side === 'left' ? area.x : area.x + area.width - width,
-        area.y, width, area.height);
+    put();
+    let looks = 5;
+    const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
+        const there = window.get_compositor_private() && window.get_frame_rect();
+        const again = there && there.x !== x && --looks > 0;
+        if (again)
+            put();
+        else
+            settling.delete(id);
+        return again ? GLib.SOURCE_CONTINUE : GLib.SOURCE_REMOVE;
+    });
+    settling.add(id);
 }
