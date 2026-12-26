@@ -26,6 +26,8 @@ pub enum Press {
     Settings,
     /// Files that were let go over the window or over the taco in the dock.
     Here(Vec<String>),
+    /// Files that are held over the window, and `None` when they are gone.
+    Over(Option<Vec<String>>),
     /// A key of the person's own: these words, as if they were typed.
     Say(String),
 }
@@ -40,10 +42,14 @@ pub fn first_or_tell(press: &Press) -> Option<mpsc::UnboundedReceiver<Press>> {
         Press::Settings => Some(SETTINGS.to_string()),
         Press::Here(files) => Some(format!("{HERE}\n{}", files.join("\n"))),
         Press::Say(words) => Some(format!("{SAY}\n{words}")),
+        // Only the desktop says these, and to a window that is there.
+        Press::Over(_) => None,
     };
     if let Some(tells) = tells {
         if let Ok(mut open) = UnixStream::connect(&path) {
             let _ = open.write_all(tells.as_bytes());
+            // It reads until nothing more comes, and shows it only then.
+            let _ = open.shutdown(std::net::Shutdown::Write);
             to_the_front();
             return None;
         }
@@ -161,6 +167,9 @@ fn anyway(what: &str) -> bool {
 const SETTINGS: &str = "settings";
 const HERE: &str = "here";
 const SAY: &str = "say";
+/// Both come from the desktop, which is the only one to know of a drag.
+const OVER: &str = "over";
+const NOT_OVER: &str = "not over";
 /// Names of files, and no more of them than anyone drops.
 const MOST: u64 = 2_000_000;
 
@@ -176,7 +185,39 @@ fn wanted(caller: std::io::Result<UnixStream>) -> Press {
     match lines.next() {
         Some(SETTINGS) => Press::Settings,
         Some(HERE) => Press::Here(lines.map(str::to_string).collect()),
+        Some(OVER) => Press::Over(Some(lines.map(str::to_string).collect())),
+        Some(NOT_OVER) => Press::Over(None),
         Some(SAY) => Press::Say(lines.collect::<Vec<_>>().join(" ")),
         _ => Press::Key,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_hears_of_a_drag_and_never_waits_for_more() {
+        let told = |words: &str| {
+            let (mut desktop, window) = UnixStream::pair().unwrap();
+            desktop.write_all(words.as_bytes()).unwrap();
+            desktop.shutdown(std::net::Shutdown::Write).unwrap();
+            let since = std::time::Instant::now();
+            let press = wanted(Ok(window));
+            assert!(since.elapsed() < Duration::from_millis(100));
+            press
+        };
+        let file = "file:///home/sam/list.txt".to_string();
+        assert_eq!(
+            told("over\nfile:///home/sam/list.txt"),
+            Press::Over(Some(vec![file.clone()]))
+        );
+        assert_eq!(told("over"), Press::Over(Some(Vec::new())));
+        assert_eq!(told("not over"), Press::Over(None));
+        assert_eq!(
+            told("here\nfile:///home/sam/list.txt"),
+            Press::Here(vec![file])
+        );
+        assert_eq!(told(""), Press::Key);
     }
 }

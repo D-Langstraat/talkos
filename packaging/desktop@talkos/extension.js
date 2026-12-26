@@ -105,6 +105,8 @@ const OUR_APP = 'talkos.desktop';
 // What a file is dragged as, and more names than anyone drops.
 const FILES = 'text/uri-list';
 const MOST_NAMES = 200000;
+// Where the open window hears what it is wanted for.
+const WINDOW = 'talkos-overlay.sock';
 const DOCK_SCHEMA = 'org.gnome.shell.extensions.dash-to-dock';
 const ACROSS = {top: 'BOTTOM', bottom: 'TOP', left: 'RIGHT', right: 'LEFT'};
 const DOCK_MARKS = 'show-icons-emblems';
@@ -322,12 +324,12 @@ export default class TalkosDesktop extends Extension {
                 const [x, y, held] = global.get_pointer();
                 // Still held means that it was given up with Escape.
                 if (drag && !(held & Clutter.ModifierType.BUTTON1_MASK) && this._isOverUs(x, y))
-                    this._openTalkos(drag.files);
+                    this._drop(drag.files);
                 return;
             }
             if (!selection.get_mimetypes(kind).includes(FILES))
                 return;
-            const now = {files: [], over: null};
+            const now = {files: [], over: null, says: 'not over'};
             this._drag = now;
             const names = Gio.MemoryOutputStream.new_resizable();
             selection.transfer_async(kind, FILES, MOST_NAMES, names, null, (_from, result) => {
@@ -342,7 +344,9 @@ export default class TalkosDesktop extends Extension {
             });
             now.follow = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 60, () => {
                 const [x, y] = global.get_pointer();
-                this._showsItTakes(now, this._iconAt(x, y));
+                const icon = this._iconAt(x, y);
+                this._showsItTakes(now, icon);
+                this._tellsTheWindow(now, !icon && this._isOverOurWindow(x, y));
                 return GLib.SOURCE_CONTINUE;
             });
         }, this);
@@ -354,8 +358,47 @@ export default class TalkosDesktop extends Extension {
         if (drag) {
             GLib.source_remove(drag.follow);
             this._showsItTakes(drag, null);
+            this._tellsTheWindow(drag, false);
         }
         return drag;
+    }
+
+    // The window darkens under what is held over it, and names it.
+    _tellsTheWindow(drag, over) {
+        const says = over ? ['over', ...drag.files].join('\n') : 'not over';
+        if (says !== drag.says)
+            this._tellTalkos(says);
+        drag.says = says;
+    }
+
+    // An open window gets it at once, and else a new one opens for it.
+    _drop(files) {
+        this._tellTalkos(['here', ...files].join('\n'), () => this._openTalkos(files));
+        this._toFront();
+    }
+
+    // To the window that is open, by the same way that its program uses.
+    _tellTalkos(words, isntThere = () => {}) {
+        const place = GLib.build_filenamev([GLib.get_user_runtime_dir(), WINDOW]);
+        const said = new TextEncoder().encode(words);
+        const address = Gio.UnixSocketAddress.new(place);
+        new Gio.SocketClient().connect_async(address, null, (client, result) => {
+            let line;
+            try {
+                line = client.connect_finish(result);
+            } catch {
+                isntThere();
+                return;
+            }
+            line.output_stream.write_bytes_async(said, GLib.PRIORITY_DEFAULT, null, (to, wrote) => {
+                try {
+                    to.write_bytes_finish(wrote);
+                } catch (e) {
+                    logError(e, 'TalkOS was not told about a drag');
+                }
+                line.close_async(GLib.PRIORITY_DEFAULT, null, null);
+            });
+        });
     }
 
     // The taco opens up a bit for what is held over it.
@@ -373,8 +416,10 @@ export default class TalkosDesktop extends Extension {
     }
 
     _isOverUs(x, y) {
-        if (this._iconAt(x, y))
-            return true;
+        return !!this._iconAt(x, y) || this._isOverOurWindow(x, y);
+    }
+
+    _isOverOurWindow(x, y) {
         const here = global.workspace_manager.get_active_workspace();
         const shown = here.list_windows().filter(w => !w.minimized);
         const top = global.display.sort_windows_by_stacking(shown).reverse()

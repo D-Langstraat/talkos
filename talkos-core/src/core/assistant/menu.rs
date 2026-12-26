@@ -122,6 +122,9 @@ pub struct Tab {
     /// A page behind a line of this tab, which has no name of its own above.
     #[serde(default)]
     pub inside: Option<String>,
+    /// Something of this page that can be said just as well.
+    #[serde(default)]
+    pub example: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -531,7 +534,21 @@ fn tab(name: &str, title: &str, sections: Vec<Section>) -> Tab {
         sections,
         leads: None,
         inside: None,
+        example: example(name).map(str::to_string),
     }
+}
+
+fn example(tab: &str) -> Option<&'static str> {
+    Some(match tab {
+        "chats" => t!("menu.say_for_chats"),
+        "paco" => t!("menu.say_for_paco"),
+        "look" => t!("menu.say_for_look"),
+        "terminal" => t!("menu.say_for_terminal"),
+        "permission" => t!("menu.say_for_permission"),
+        "privacy" => t!("menu.say_for_privacy"),
+        FOLDERS => t!("menu.say_for_folders"),
+        _ => return None,
+    })
 }
 
 fn section(title: &str, rows: Vec<Row>) -> Section {

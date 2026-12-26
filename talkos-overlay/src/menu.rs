@@ -466,7 +466,12 @@ impl Open {
         }
         // What was said belongs where it was asked for.
         let says = self.says.as_deref().filter(|_| self.down.is_none());
-        let hint = says.unwrap_or(t!("window_menu.you_can_also_just_say_it"));
+        let like = self.part().and_then(|tab| tab.example.as_deref());
+        let hint = match (says, like) {
+            (Some(says), _) => says.to_string(),
+            (None, Some(like)) => t!("window_menu.just_say_it_like", example = like),
+            (None, None) => t!("window_menu.you_can_also_just_say_it").to_string(),
+        };
         let color = match says {
             Some(_) => look::ink(),
             None => look::faint(),
@@ -1065,6 +1070,7 @@ mod tests {
             }],
             leads: None,
             inside: None,
+            example: None,
         };
         let menu = Menu {
             icons: vec![
@@ -1185,6 +1191,7 @@ mod tests {
         open.menu.tabs.push(Tab {
             name: "folders".into(),
             inside: Some("look".into()),
+            example: None,
             ..open.menu.tabs[0].clone()
         });
         open.step(true);

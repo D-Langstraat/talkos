@@ -15,6 +15,7 @@ mod timers;
 mod toggle;
 mod words;
 
+use pictures::Which;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -185,6 +186,8 @@ enum Message {
     OnTimer(i64, OnTimer),
     /// A button beside what plays.
     OnPlayer(OnPlayer),
+    /// Files are held over the window, or not any more.
+    Over(Option<Vec<String>>),
     /// Something that one of the windows is told, and which.
     From(window::Id, Box<Message>),
     /// This window is there.
@@ -392,6 +395,13 @@ struct App {
     early: Option<String>,
     /// Let go over TalkOS before it could take it.
     landed: Option<Vec<String>>,
+    /// Held over the window right now.
+    over: Option<Vec<String>>,
+    asked_is_a_file: bool,
+    /// Something was pressed that can't go on yet, and this says so.
+    not_yet: Option<&'static str>,
+    /// The time was pressed, and the menu is on its way.
+    menu_comes: bool,
     /// Opened from "TalkOS settings".
     settings_first: bool,
     /// Pressed beside the time, for when the menu is there.
@@ -524,6 +534,40 @@ struct Exchange {
     details: Option<String>,
     /// What was asked is a command.
     bash: bool,
+    /// Files that were dropped.
+    file: bool,
+}
+
+/// The whole window takes what is held over it, and says what that does.
+fn held_over(files: &[String], slim: bool) -> Element<'_, Message> {
+    let (what, then) = dropped::held(files);
+    let picture = |which, size| pictures::draw_at(size, which, look::accent());
+    let inside: Element<'_, Message> = match slim {
+        true => row![picture(Which::Paper, 20.0), text(what).size(16)]
+            .spacing(12)
+            .align_y(iced::Center)
+            .into(),
+        false => column![
+            row![picture(Which::Paper, 40.0), picture(Which::Folder, 40.0)].spacing(18),
+            text(what).size(24).color(look::ink()),
+            text(then).size(15).color(look::faint()),
+        ]
+        .spacing(14)
+        .align_x(iced::Center)
+        .into(),
+    };
+    container(inside)
+        .center(Fill)
+        .padding(20)
+        .style(|_| container::Style {
+            background: Some(Background::Color(Color {
+                a: 0.94,
+                ..look::paper()
+            })),
+            border: border::rounded(14).width(3).color(look::accent()),
+            ..container::Style::default()
+        })
+        .into()
 }
 
 /// What the keys say, in whichever window.
@@ -614,6 +658,7 @@ impl App {
                 Press::Key => Message::Close,
                 Press::Settings => Message::OnlySettings,
                 Press::Here(files) => Message::Here(files),
+                Press::Over(files) => Message::Over(files),
                 Press::Say(words) => Message::Say(words),
             })
         });
@@ -969,6 +1014,7 @@ impl App {
             }
             Message::Answered(answer) => {
                 self.busy = false;
+                self.not_yet = None;
                 self.no_more_questions();
                 self.now.job = None;
                 self.waiting.store(false, Ordering::Relaxed);
@@ -1196,7 +1242,12 @@ impl App {
                 let open = self.open_for_an_answer();
                 Task::batch([operation::focus(INPUT), self.show_newest(), open])
             }
+            Message::Over(files) => {
+                self.over = files;
+                Task::none()
+            }
             Message::Here(files) => {
+                self.over = None;
                 self.landed = Some(files);
                 self.take_what_landed()
             }
@@ -1208,6 +1259,7 @@ impl App {
             Message::OnlySettings if self.settings.is_some() => Task::none(),
             Message::Settings | Message::OnlySettings => self.read_the_settings(),
             Message::SettingsAre(Ok(menu)) => {
+                self.menu_comes = false;
                 self.settings = Some(menu::Open::new(menu, &self.last_tab));
                 let down = self.first_down.take();
                 let down = down.map_or_else(Task::none, |(corner, places)| {
@@ -1217,6 +1269,7 @@ impl App {
                 Task::batch([operation::focus(NOWHERE), self.show_the_menu(), down])
             }
             Message::SettingsAre(Err(e)) => {
+                self.menu_comes = false;
                 self.reply = Some(Reply::sorry(e));
                 Task::none()
             }
@@ -1279,6 +1332,7 @@ impl App {
             }
             Message::Picked(Ok((reply, status, menu))) => {
                 self.busy = false;
+                self.not_yet = None;
                 self.waiting.store(false, Ordering::Relaxed);
                 no_crash_report(status.private);
                 self.now.timers = status.timers.clone();
@@ -1396,6 +1450,10 @@ impl App {
                 say.map_or_else(Task::none, |say| self.pick(say, false))
             }
             // Typing a password into the menu, where only Esc is a key.
+            Message::Key(keyboard::Key::Named(key::Named::Escape)) if self.over.is_some() => {
+                self.over = None;
+                Task::none()
+            }
             Message::Key(keyboard::Key::Named(key::Named::Escape))
                 if self.settings.is_some() && self.question.is_some() =>
             {
@@ -1581,9 +1639,13 @@ impl App {
     fn read_the_settings(&mut self) -> Task<Message> {
         self.on_the_time = false;
         self.menu = None;
+        if self.busy && self.settings.is_none() {
+            self.not_yet = Some(t!("window.opens_after_this"));
+        }
         let Some(client) = self.client.clone().filter(|_| !self.busy) else {
             return Task::none();
         };
+        self.menu_comes = true;
         in_background(move |send| {
             let menu = match client.0.lock() {
                 Ok(mut client) => client.menu().map_err(|e| e.to_string()),
@@ -1710,7 +1772,8 @@ impl App {
             "%-I:%M %p"
         };
         let (color, gone) = (look::clock(), look::is_clock_gone());
-        let (open, here) = (self.settings.is_some(), self.on_the_time);
+        let open = self.settings.is_some() || self.menu_comes;
+        let here = self.on_the_time;
         let shows: Element<'_, Message> = match gone {
             true => {
                 let line = || {
@@ -1988,6 +2051,7 @@ impl App {
                     answer: said.answer.clone(),
                     details: None,
                     bash: said.bash,
+                    file: false,
                 }
             })
             .collect();
@@ -2192,7 +2256,11 @@ impl App {
     /// `again` is a command from further up, which may need the folder that it
     /// ran in.
     fn say_or_run(&mut self, words: String, again: bool) -> Task<Message> {
-        if words.is_empty() || self.busy {
+        if words.is_empty() {
+            return Task::none();
+        }
+        if self.busy {
+            self.not_yet = Some(t!("window.one_at_a_time"));
             return Task::none();
         }
         if self.client.is_none() {
@@ -2238,9 +2306,11 @@ impl App {
             return Task::none();
         };
         let shown = dropped::shown(&files);
-        self.send(shown, None, move |client, progress| {
+        let sent = self.send(shown, None, move |client, progress| {
             client.is_here(files, progress)
-        })
+        });
+        self.asked_is_a_file = true;
+        sent
     }
 
     fn send(
@@ -2292,6 +2362,7 @@ impl App {
                 answer: reply.text,
                 details: reply.details,
                 bash: reply.to_bash,
+                file: self.asked_is_a_file,
             });
             let extra = self.past.len().saturating_sub(SHOWN);
             self.past.drain(..extra);
@@ -2299,6 +2370,7 @@ impl App {
         self.number += 1;
         self.at = Some(now());
         self.asked = asked;
+        self.asked_is_a_file = false;
     }
 
     /// Bring back something said before, like a terminal does.
@@ -2443,12 +2515,14 @@ impl App {
             }
         } else if self.status.newest_at_bottom {
             column![strip, self.middle()]
+                .push(self.waits_its_turn())
                 .push(timers::lines(&self.now.timers))
                 .push(on_air::line(self.now.on_air.as_ref()))
                 .push(line)
                 .spacing(4)
         } else {
             column![strip, line]
+                .push(self.waits_its_turn())
                 .push(timers::lines(&self.now.timers))
                 .push(on_air::line(self.now.on_air.as_ref()))
                 .push(self.middle())
@@ -2467,7 +2541,29 @@ impl App {
         if let Some(at) = self.menu {
             layers = layers.push(self.menu_at(at));
         }
-        layers.push(self.size_shown()).into()
+        layers = layers.push(self.size_shown());
+        if let Some(files) = &self.over {
+            layers = layers.push(held_over(files, slim));
+        }
+        layers.into()
+    }
+
+    /// What was pressed or dropped and has to wait: it is seen right away.
+    fn waits_its_turn(&self) -> Option<Element<'_, Message>> {
+        let says = match (&self.landed, &self.early, self.not_yet) {
+            (Some(files), _, _) => {
+                t!("dropped.waits_its_turn", name = dropped::shown(files))
+            }
+            (_, Some(words), _) => {
+                t!(
+                    "window.goes_first",
+                    words = talkos_core::core::text::shorten(words, 80)
+                )
+            }
+            (_, _, Some(says)) => says.to_string(),
+            _ => return None,
+        };
+        Some(text(says).size(14).color(look::accent()).into())
     }
 
     /// On top of everything: how big the letters are now, for a moment. While
@@ -2801,7 +2897,7 @@ impl App {
         let mut body = column![].spacing(12).width(Fill);
         let Some(reply) = self.reply.as_ref().filter(|_| !self.is_working()) else {
             if !self.asked.is_empty() {
-                body = body.push(self.bubble(&self.asked, place, false));
+                body = body.push(self.bubble(&self.asked, place, false, self.asked_is_a_file));
             }
             body = body.push(self.name(None));
             if let Some((question, _)) = &self.question {
@@ -2868,7 +2964,7 @@ impl App {
         let mut later = None;
         let alone = self.asked.is_empty();
         if !alone {
-            body = body.push(self.bubble(&self.asked, place, reply.to_bash));
+            body = body.push(self.bubble(&self.asked, place, reply.to_bash, self.asked_is_a_file));
         }
         body = body.push(self.name(Some(place)));
         if together {
@@ -3047,12 +3143,25 @@ impl App {
 
     /// What someone said, on their own side and as easy to read as the
     /// answer.
-    fn bubble<'a>(&'a self, asked: &'a str, place: i64, bash: bool) -> Element<'a, Message> {
+    fn bubble<'a>(
+        &'a self,
+        asked: &'a str,
+        place: i64,
+        bash: bool,
+        file: bool,
+    ) -> Element<'a, Message> {
         let words = self
             .piece(asked, (place, ASKED))
             .size(16.0)
             .color(look::bubble_ink())
             .shrunk();
+        let picture =
+            file.then(|| pictures::draw_at(pictures::SIZE, Which::Paper, look::bubble_ink()));
+        let words = row![]
+            .push(picture)
+            .push(words)
+            .spacing(8)
+            .align_y(iced::Center);
         let bubble = container(words)
             .padding(Padding::from([8, 14]))
             .style(|_| container::Style {
@@ -3178,7 +3287,7 @@ impl App {
         let alone = exchange.asked.is_empty();
         let mut body = column![].spacing(6).width(Fill);
         if !alone {
-            body = body.push(self.bubble(&exchange.asked, place, exchange.bash));
+            body = body.push(self.bubble(&exchange.asked, place, exchange.bash, exchange.file));
         }
         body = body
             .push(self.name(Some(place)))

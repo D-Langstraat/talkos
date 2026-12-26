@@ -9,12 +9,25 @@ use talkos_core::core::assistant::menu::Picture;
 
 pub const SIZE: f32 = 18.0;
 
-struct Drawn(Picture, Color);
+/// What the window itself draws beside those of the menu.
+#[derive(Debug, Clone, Copy)]
+pub enum Which {
+    Menu(Picture),
+    /// A sheet with a corner folded over.
+    Paper,
+    Folder,
+}
+
+struct Drawn(Which, Color);
 
 pub fn draw<'a, Message: 'a>(picture: Picture, color: Color) -> Element<'a, Message> {
+    draw_at(SIZE, Which::Menu(picture), color)
+}
+
+pub fn draw_at<'a, Message: 'a>(size: f32, picture: Which, color: Color) -> Element<'a, Message> {
     Canvas::new(Drawn(picture, color))
-        .width(SIZE)
-        .height(SIZE)
+        .width(size)
+        .height(size)
         .into()
 }
 
@@ -150,25 +163,48 @@ impl<Message> canvas::Program<Message> for Drawn {
         };
         let behind = crate::look::inset();
         match self.0 {
-            Picture::Cable => sheet.cable(),
-            Picture::Wireless => sheet.wireless(),
-            Picture::Mobile => {
+            Which::Paper => {
+                sheet.lines(&[
+                    (14.0, 2.5),
+                    (5.0, 2.5),
+                    (5.0, 21.5),
+                    (19.0, 21.5),
+                    (19.0, 7.5),
+                    (14.0, 2.5),
+                    (14.0, 7.5),
+                    (19.0, 7.5),
+                ]);
+            }
+            Which::Folder => {
+                sheet.lines(&[
+                    (2.5, 19.5),
+                    (2.5, 4.5),
+                    (9.0, 4.5),
+                    (11.5, 7.5),
+                    (21.5, 7.5),
+                    (21.5, 19.5),
+                    (2.5, 19.5),
+                ]);
+            }
+            Which::Menu(Picture::Cable) => sheet.cable(),
+            Which::Menu(Picture::Wireless) => sheet.wireless(),
+            Which::Menu(Picture::Mobile) => {
                 for (i, high) in [5.0, 9.5, 14.0, 18.5].into_iter().enumerate() {
                     #[allow(clippy::cast_precision_loss)]
                     let x = 2.5 + 5.0 * i as f32;
                     sheet.block(x, 21.0 - high, 3.5, high);
                 }
             }
-            Picture::Offline => {
+            Which::Menu(Picture::Offline) => {
                 sheet.cable();
                 sheet.crossed_out(behind);
             }
-            Picture::Bell => sheet.bell(),
-            Picture::BellOff => {
+            Which::Menu(Picture::Bell) => sheet.bell(),
+            Which::Menu(Picture::BellOff) => {
                 sheet.bell();
                 sheet.crossed_out(behind);
             }
-            Picture::Sound(percent) => {
+            Which::Menu(Picture::Sound(percent)) => {
                 sheet.speaker();
                 let louder = [(4.0, 0), (7.3, 33), (10.6, 66)];
                 for (radius, from) in louder {
@@ -177,12 +213,12 @@ impl<Message> canvas::Program<Message> for Drawn {
                     }
                 }
             }
-            Picture::SoundOff => {
+            Which::Menu(Picture::SoundOff) => {
                 sheet.speaker();
                 sheet.lines(&[(15.5, 9.0), (21.5, 15.0)]);
                 sheet.lines(&[(21.5, 9.0), (15.5, 15.0)]);
             }
-            Picture::Power => {
+            Which::Menu(Picture::Power) => {
                 sheet.arc((12.0, 13.0), 8.3, -55.0, 235.0);
                 sheet.lines(&[(12.0, 2.5), (12.0, 11.5)]);
             }

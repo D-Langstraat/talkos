@@ -546,6 +546,29 @@ pub fn shown(said: &[String]) -> String {
     names_of(&files)
 }
 
+/// While they are held over the window: which ones, and what letting go does.
+pub fn held(said: &[String]) -> (String, &'static str) {
+    let files: Vec<PathBuf> = said.iter().filter_map(|one| place_of(one)).collect();
+    let [one] = files.as_slice() else {
+        return match files.len() {
+            0 if said.is_empty() => (t!("dropped.let_go_here").into(), ""),
+            0 => (
+                t!("dropped.nothing_to_take").into(),
+                t!("dropped.only_files"),
+            ),
+            count => (
+                t!("dropped.let_these_go", count = count),
+                t!("dropped.they_stay_there"),
+            ),
+        };
+    };
+    let what = match has_words(one) || is_a_picture(one) || is_packed(one) || one.is_dir() {
+        true => t!("dropped.it_stays_there"),
+        false => t!("dropped.not_what_is_in_it"),
+    };
+    (t!("dropped.let_it_go", name = name_of(one)), what)
+}
+
 impl Assistant {
     /// Something was let go over the window or over the taco.
     pub fn is_here(&mut self, session: &mut Session, said: &[String]) -> Reply {
@@ -1165,6 +1188,20 @@ mod tests {
             (deed != wanted || got != with).then(|| format!("{said}: {deed} {got}"))
         });
         (cases.len(), wrong.collect())
+    }
+
+    #[test]
+    fn it_says_what_letting_go_does() {
+        let one = |name: &str| held(&[format!("file:///home/sam/{name}")]);
+        assert_eq!(one("Bus%20times.txt").0, "Drop Bus times.txt here");
+        assert!(one("Bus%20times.txt").1.starts_with("It stays"));
+        assert!(one("game.iso").1.starts_with("I can't read"));
+        assert_eq!(held(&[]).0, "Drop it here");
+        let two = ["file:///a.txt".to_string(), "file:///b.txt".to_string()];
+        assert_eq!(held(&two).0, "Drop these 2 here");
+        assert!(held(&["https://example.org".to_string()])
+            .1
+            .contains("only"));
     }
 
     #[test]
