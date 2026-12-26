@@ -18,12 +18,15 @@ pub enum Trouble {
     Refused(String),
     /// There is no such page.
     Missing,
+    /// It is there, and has too much to do right now. A moment later it may
+    /// well answer.
+    Busy(String),
 }
 
 impl std::fmt::Display for Trouble {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unreachable(why) | Self::Refused(why) => f.write_str(why),
+            Self::Unreachable(why) | Self::Refused(why) | Self::Busy(why) => f.write_str(why),
             Self::Missing => f.write_str("no such page"),
         }
     }
@@ -136,6 +139,9 @@ pub fn get(
     if [reqwest::StatusCode::NOT_FOUND, reqwest::StatusCode::GONE].contains(&status) {
         return Err(Trouble::Missing);
     }
+    if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(Trouble::Busy(format!("it answered {status}")));
+    }
     if !status.is_success() {
         return Err(Trouble::Refused(format!("it answered {status}")));
     }
@@ -163,9 +169,70 @@ pub fn get(
     })
 }
 
+/// A site can say "fine" and mean "sorry": what came is no answer then, and
+/// least of all "there is nothing".
+pub fn sorry_in(bytes: &[u8]) -> Option<Trouble> {
+    let said: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let error = said.get("error").or_else(|| said.get("errors")?.get(0))?;
+    let of = |key: &str| error.get(key).and_then(|v| v.as_str()).unwrap_or_default();
+    let (code, info) = (of("code"), of("info"));
+    let why = match (code, error.as_str()) {
+        ("", Some(all)) => all.to_string(),
+        _ => format!("{code}: {info}"),
+    };
+    let passes = [
+        "busy",
+        "maxlag",
+        "ratelimit",
+        "readonly",
+        "timeout",
+        "internal",
+        "backend",
+        "too many",
+    ];
+    let low = why.to_lowercase();
+    Some(match passes.iter().any(|sign| low.contains(sign)) {
+        true => Trouble::Busy(why),
+        false => Trouble::Refused(why),
+    })
+}
+
+/// Ask, and when the site is busy, once or twice more a little later. `again`
+/// hears of it before each wait.
+pub fn patiently<T>(
+    site: &str,
+    mut again: impl FnMut(),
+    mut ask: impl FnMut() -> Result<T, Trouble>,
+) -> Result<T, Trouble> {
+    let waits = match is_this_computer(site) {
+        true => [10, 20],
+        false => [2000, 5000],
+    };
+    for wait in waits {
+        match ask() {
+            Err(Trouble::Busy(_)) => {}
+            other => return other,
+        }
+        again();
+        std::thread::sleep(Duration::from_millis(wait));
+    }
+    ask()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_site_that_is_busy_has_not_said_that_there_is_nothing() {
+        let busy = br#"{"error":{"code":"cirrussearch-too-busy-error","info":"Search is currently too busy. Please try again later."}}"#;
+        assert!(matches!(sorry_in(busy), Some(Trouble::Busy(_))));
+        let wrong = br#"{"error":{"code":"badvalue","info":"Unrecognized value"}}"#;
+        assert!(matches!(sorry_in(wrong), Some(Trouble::Refused(_))));
+        assert_eq!(sorry_in(b"{}"), None);
+        assert_eq!(sorry_in(br#"{"query":{"pages":{}}}"#), None);
+        assert_eq!(sorry_in(b"<html>"), None);
+    }
 
     #[test]
     fn what_is_near_is_known() {

@@ -81,8 +81,40 @@ struct Value {
     value: serde_json::Value,
 }
 
-/// Pictures of this, the fitting ones first.
-pub fn search(site: &str, words: &str) -> Result<Vec<Picture>, Trouble> {
+/// What a search gave. `left_out` says what else came and why it can't be used.
+#[derive(Debug, Clone, Default)]
+pub struct Gave {
+    pub pictures: Vec<Picture>,
+    pub left_out: BTreeMap<&'static str, usize>,
+}
+
+/// Pictures of this, the fitting ones first. When all the words together lead
+/// to nothing, those that have one of them.
+pub fn search(site: &str, words: &str) -> Result<Gave, Trouble> {
+    let gave = search_for(site, words, words)?;
+    let each: Vec<&str> = words.split_whitespace().collect();
+    if !gave.pictures.is_empty() || each.len() < 2 {
+        return Ok(gave);
+    }
+    let any = search_for(site, &each.join(" OR "), words)?;
+    let mut left_out = gave.left_out;
+    for (why, count) in any.left_out {
+        *left_out.entry(why).or_default() += count;
+    }
+    Ok(Gave {
+        pictures: any.pictures,
+        left_out,
+    })
+}
+
+/// How many of these words its name lacks.
+pub fn lacks(picture: &Picture, words: &str) -> usize {
+    let title = plain_words(&picture.title);
+    let words = plain_words(words);
+    words.iter().filter(|w| !title.contains(w)).count()
+}
+
+fn search_for(site: &str, asked: &str, words: &str) -> Result<Gave, Trouble> {
     let got = web_page::get(
         &format!("{site}/w/api.php"),
         &[
@@ -91,7 +123,7 @@ pub fn search(site: &str, words: &str) -> Result<Vec<Picture>, Trouble> {
             ("generator", "search"),
             ("gsrnamespace", "6"),
             ("gsrlimit", HITS),
-            ("gsrsearch", &format!("filetype:bitmap {words}")),
+            ("gsrsearch", &format!("filetype:bitmap {asked}")),
             ("prop", "imageinfo"),
             ("iiprop", "url|size|mime|extmetadata"),
             ("iiextmetadatafilter", "Artist|LicenseShortName"),
@@ -100,25 +132,29 @@ pub fn search(site: &str, words: &str) -> Result<Vec<Picture>, Trouble> {
         Follow::SameSite,
         MOST_BYTES,
     )?;
+    if let Some(trouble) = web_page::sorry_in(&got.bytes) {
+        return Err(trouble);
+    }
     let answer: Answer =
         serde_json::from_slice(&got.bytes).map_err(|e| Trouble::Refused(e.to_string()))?;
-    let mut all: Vec<(u32, Picture)> = answer
-        .query
-        .pages
-        .into_values()
-        .filter_map(|one| Some((one.index, picture(one, site)?)))
-        .collect();
+    let mut all: Vec<(u32, Picture)> = Vec::new();
+    let mut left_out: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for one in answer.query.pages.into_values() {
+        let at = one.index;
+        match picture(one, site) {
+            Ok(picture) => all.push((at, picture)),
+            Err(why) => *left_out.entry(why).or_default() += 1,
+        }
+    }
     all.sort_by_key(|(at, _)| *at);
-    let words: Vec<String> = plain_words(words);
     // The site finds a word in long descriptions too. A picture of a thing has
     // it in its name, and most screens are wide.
-    let lacks = |p: &Picture| {
-        let title = plain_words(&p.title);
-        words.iter().filter(|w| !title.contains(w)).count()
-    };
     let mut all: Vec<Picture> = all.into_iter().map(|(_, p)| p).collect();
-    all.sort_by_key(|p| (lacks(p), p.high > p.wide));
-    Ok(all)
+    all.sort_by_key(|p| (lacks(p, words), p.high > p.wide));
+    Ok(Gave {
+        pictures: all,
+        left_out,
+    })
 }
 
 fn plain_words(text: &str) -> Vec<String> {
@@ -130,25 +166,28 @@ fn plain_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn picture(one: One, site: &str) -> Option<Picture> {
-    let info = one.imageinfo.into_iter().next()?;
-    let good = ["image/jpeg", "image/png"].contains(&info.mime.as_str())
-        && info.width.max(info.height) >= LEAST;
-    // One that is not much wider than asked for comes as it is.
-    let file = match info.thumburl.is_empty() {
-        true => info.url,
-        false => info.thumburl,
-    };
-    if !good || !is_of(&file, site) {
-        return None;
+/// Or why it can't be used.
+fn picture(one: One, site: &str) -> Result<Picture, &'static str> {
+    let info = one.imageinfo.into_iter().next();
+    let info = info.ok_or("without a file")?;
+    if !["image/jpeg", "image/png"].contains(&info.mime.as_str()) {
+        return Err("of another kind");
     }
+    if info.width.max(info.height) < LEAST {
+        return Err("too small");
+    }
+    // One that is not much wider than asked for comes as it is.
+    let file = [info.thumburl, info.url]
+        .into_iter()
+        .find(|file| is_of(file, site))
+        .ok_or("on another site")?;
     let of = |name: &str| {
         let value = info.extmetadata.get(name).map(|v| &v.value);
         plain(value.and_then(|v| v.as_str()).unwrap_or_default())
     };
     let title = one.title.trim_start_matches("File:");
     let title = title.rsplit_once('.').map_or(title, |(name, _)| name);
-    Some(Picture {
+    Ok(Picture {
         title: plain(&title.replace('_', " ")),
         page: Some(info.descriptionurl)
             .filter(|page| is_of(page, site))

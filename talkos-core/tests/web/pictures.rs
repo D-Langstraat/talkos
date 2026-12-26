@@ -89,3 +89,51 @@ fn it_goes_where_they_say() {
     s.say("show me a photo of anna wedding");
     assert_eq!(server.requests().len(), before);
 }
+
+/// What the real site says when it has too much to do, with a status that says
+/// that all is well.
+const BUSY: &str = r#"{"error":{"code":"cirrussearch-too-busy-error","info":"Search is currently too busy. Please try again later.","*":"See the API for usage."},"servedby":"mw"}"#;
+
+#[test]
+fn a_busy_site_is_asked_again_and_never_has_nothing() {
+    let server = FakeServer::with(|_, _| (200, BUSY.as_bytes().to_vec()));
+    let mut s = setup(&[]);
+    s.assistant.gets_pictures_from(&server.url());
+    s.say("always look things up without asking me");
+    let reply = s.say("get me a picture of a red barn");
+    assert_eq!(server.requests().len(), 3);
+    assert!(reply.text.contains("too busy right now"), "{reply:?}");
+    let offers: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(offers, ["Try again", "Search the web"]);
+}
+
+#[test]
+fn a_site_that_was_busy_for_a_moment_still_brings_it() {
+    let good = site();
+    let address = good.url();
+    let server = FakeServer::with(move |n, _| match n {
+        0 | 1 => (200, BUSY.as_bytes().to_vec()),
+        _ => {
+            let one = format!(
+                r#"{{"query":{{"pages":{{"3":{{"title":"File:Red barn.png","index":3,"imageinfo":[{{"url":"{address}/files/snow","mime":"image/png","width":2000,"height":900}}]}}}}}}}}"#
+            );
+            (200, one.into_bytes())
+        }
+    });
+    let mut s = setup(&[]);
+    s.assistant.gets_pictures_from(&server.url());
+    std::fs::create_dir_all(s.home.join("Pictures")).unwrap();
+    s.say("always look things up without asking me");
+    let reply = s.say("get me a picture of a red barn");
+    assert!(s.home.join("Pictures/red barn.png").is_file(), "{reply:?}");
+}
+
+#[test]
+fn a_busy_encyclopedia_says_so_too() {
+    let server = FakeServer::with(|_, _| (200, BUSY.as_bytes().to_vec()));
+    let mut s = setup(&["I don't know.", "I don't know.", "I don't know."]);
+    s.assistant.reads_from(&server.url());
+    s.say("always look things up without asking me");
+    let reply = s.say("look up \"Pale Kites\"");
+    assert!(reply.text.contains("too busy right now"), "{reply:?}");
+}

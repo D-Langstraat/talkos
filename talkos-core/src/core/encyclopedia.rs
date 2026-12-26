@@ -69,6 +69,9 @@ pub fn search(site: &str, words: &str) -> Result<Vec<Found>, Trouble> {
         &format!("{site}/w/rest.php/v1/search/page"),
         &[("q", words), ("limit", &HITS.to_string())],
     )?;
+    if let Some(trouble) = web_page::sorry_in(answer.as_bytes()) {
+        return Err(trouble);
+    }
     let hits: Hits = serde_json::from_str(&answer).map_err(|e| Trouble::Refused(e.to_string()))?;
     Ok(hits
         .pages

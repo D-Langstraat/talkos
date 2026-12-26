@@ -14,7 +14,7 @@ use crate::core::exec::plan::quote;
 use crate::core::paths;
 use crate::core::picture_site::{self, Picture};
 use crate::core::settings::LookUp;
-use crate::core::web_page::Trouble;
+use crate::core::web_page::{self, Trouble};
 use crate::t;
 
 /// As many as one wish may bring.
@@ -346,11 +346,31 @@ impl Assistant {
             source = picture_site::source(),
             words = words
         )));
-        let found = match picture_site::search(&self.parts.pictures_from, &words) {
-            Ok(found) => found,
-            Err(trouble) => return Some(self.no_pictures(&trouble)),
+        let site = self.parts.pictures_from.clone();
+        let busy = t!("get_picture.still_at_it", source = picture_site::source());
+        let gave = web_page::patiently(
+            &site,
+            || progress(Progress::Doing(busy.clone())),
+            || picture_site::search(&site, &words),
+        );
+        let gave = match gave {
+            Ok(gave) => gave,
+            Err(trouble) => {
+                let reply = self.no_pictures(&trouble);
+                let again = match self.settings.web.look_up {
+                    LookUp::Always => once.unwrap_or(text).to_string(),
+                    _ => [ONCE, once.unwrap_or(text)].join(" "),
+                };
+                return Some(reply.choice(t!("cloud_voice.try_again"), again).choice(
+                    t!("looked_up.search_the_web"),
+                    format!("search the web for {} pictures", wish.of),
+                ));
+            }
         };
-        Some(self.bring_pictures(wish, found, progress))
+        if !gave.left_out.is_empty() {
+            self.log("INFO", &format!("pictures left out: {:?}", gave.left_out));
+        }
+        Some(self.bring_pictures(wish, gave.pictures, progress))
     }
 
     /// One of their own that is called like that.
@@ -372,6 +392,7 @@ impl Assistant {
             Trouble::Unreachable(_) => {
                 t!("get_picture.cant_reach", source = picture_site::source())
             }
+            Trouble::Busy(_) => t!("get_picture.too_busy", source = picture_site::source()),
             _ => t!("get_picture.no_answer", source = picture_site::source()),
         })
     }
@@ -408,7 +429,7 @@ impl Assistant {
             let (bytes, ending) = match picture_site::fetch(&next) {
                 Ok(got) => got,
                 // The next one may come. Without a line none does.
-                Err(e @ Trouble::Unreachable(_)) => {
+                Err(e @ (Trouble::Unreachable(_) | Trouble::Busy(_))) => {
                     trouble = Some(e);
                     break;
                 }

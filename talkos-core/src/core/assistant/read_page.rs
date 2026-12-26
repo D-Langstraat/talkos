@@ -243,6 +243,7 @@ impl Assistant {
         let reply = Reply::sorry(match trouble {
             Trouble::Missing => t!("read_page.not_there", host = host),
             Trouble::Unreachable(_) => t!("read_page.cant_reach", host = host),
+            Trouble::Busy(_) => t!("get_picture.too_busy", source = host),
             Trouble::Refused(_) => t!("read_page.wont_give_it", host = host),
         });
         reply.choice(t!("read_page.open_it"), format!("open {link}"))

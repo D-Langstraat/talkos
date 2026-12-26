@@ -24,6 +24,7 @@ use crate::core::ai_router::LlmChatMessage;
 use crate::core::encyclopedia::{self, Found, Page, Trouble};
 use crate::core::paths;
 use crate::core::settings::LookUp;
+use crate::core::web_page;
 use crate::t;
 
 /// Longer searches find less.
@@ -1053,7 +1054,13 @@ impl Assistant {
                 source = self.source(),
                 words = words
             )));
-            match encyclopedia::search(&site, words) {
+            let busy = t!("get_picture.still_at_it", source = self.source());
+            let hits = web_page::patiently(
+                &site,
+                || progress(Progress::Doing(busy.clone())),
+                || encyclopedia::search(&site, words),
+            );
+            match hits {
                 Ok(hits) => each.push(likeliest(&hits, words)),
                 Err(_) if each.iter().any(|hits| !hits.is_empty()) => break,
                 Err(trouble) => return Err(trouble),
@@ -1213,12 +1220,17 @@ impl Assistant {
             ))
             .for_anyone();
         }
-        Reply::sorry(match trouble {
+        let reply = Reply::sorry(match trouble {
             Trouble::Unreachable(_) => t!("looked_up.cant_reach", source = self.source()),
+            Trouble::Busy(_) => t!("get_picture.too_busy", source = self.source()),
             Trouble::Refused(_) | Trouble::Missing => {
                 t!("looked_up.no_answer", source = self.source())
             }
-        })
+        });
+        match trouble {
+            Trouble::Busy(_) => reply.choice(t!("cloud_voice.try_again"), question),
+            _ => reply,
+        }
     }
 
     /// "Mercury" is a planet, a metal and a singer.
