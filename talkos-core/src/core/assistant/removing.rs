@@ -183,6 +183,37 @@ impl Assistant {
         )
     }
 
+    /// Whether so much would go that Enter alone isn't enough: one of the big
+    /// folders, or hundreds of files.
+    pub(super) fn is_a_lot(&self, session: &Session, plan: &Plan) -> bool {
+        const A_LOT: usize = 300;
+        let cwd = self.cwd(session);
+        let home = self.parts.home.canonicalize();
+        let home = home.unwrap_or_else(|_| self.parts.home.clone());
+        let all = plan.commands.iter();
+        let paths: Vec<PathBuf> = all
+            .filter_map(|command| named(command, &cwd, &home))
+            .flatten()
+            .collect();
+        let big = [
+            "documents",
+            "downloads",
+            "pictures",
+            "music",
+            "videos",
+            "desktop",
+        ];
+        let is_big = |path: &PathBuf| {
+            let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+            big.iter()
+                .filter_map(|name| self.known_folder(name))
+                .any(|folder| {
+                    folder.starts_with(&path) || folder.canonicalize().is_ok_and(|f| f == path)
+                })
+        };
+        paths.iter().any(is_big) || Contents::of(&paths).files > A_LOT
+    }
+
     /// The same with the trash, for one who doesn't want to be asked.
     pub(super) fn trash_instead(&self, session: &Session, plan: &Plan) -> Option<Plan> {
         self.with_the_trash(session, plan)

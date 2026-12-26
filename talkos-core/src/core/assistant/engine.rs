@@ -3276,7 +3276,7 @@ impl Assistant {
         // what would be gone for good is worth a second look.
         let own_words = plan.by_enter && asking != Asking::More;
         let ask = match own_words {
-            true => rating.is_destructive() && !cover.is_safe(),
+            true => rating.is_destructive() && (!cover.is_safe() || self.is_a_lot(session, &plan)),
             false => {
                 !way_back
                     && must_ask(

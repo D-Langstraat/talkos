@@ -2388,7 +2388,7 @@ fn the_user_decides_how_often_to_be_asked() {
     s.say("no");
     s.say("ask me less");
     assert!(!s.say("$ chmod +w Documents").asks);
-    assert!(s.say("$ rm -r Documents").asks);
+    assert!(s.say("$ sudo rm -r /opt/things").asks);
 }
 
 #[test]
@@ -9444,7 +9444,7 @@ fn listed(text: &'static str) -> Vec<&'static str> {
 
 /// Each kind of question that waits, and what to say to get it.
 const QUESTIONS: &[&str] = &[
-    "rm -r shed",
+    "rm -r Documents",
     "sudo reboot",
     "restart the computer",
     "install krita",
@@ -9461,9 +9461,8 @@ const QUESTIONS: &[&str] = &[
 
 fn done_after(question: &str, answers: &[&str]) -> Vec<String> {
     let mut s = setup(&[]);
-    std::fs::create_dir(s.home.join("shed")).unwrap();
-    s.write("shed/a", "a");
-    s.write("shed/b", "b");
+    s.write("Documents/a", "a");
+    s.write("Documents/b", "b");
     s.say("my sister is called Ana");
     let mut done = Vec::new();
     let mut last = "";

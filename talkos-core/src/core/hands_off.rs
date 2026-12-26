@@ -283,7 +283,8 @@ fn told_as_a_question(words: &[&str]) -> bool {
     };
     // "Is there a way to" has its own look below.
     let told = !is(first) && words[1..words.len() - 1].iter().take(3).any(|w| is(w));
-    let checked = ["right", "correct", "yes", "no", "huh"].contains(&last);
+    let checked = ["right", "correct", "yes", "no", "huh"].contains(&last)
+        || words[words.len() - 2].ends_with("n't") && ["it", "there", "they"].contains(&last);
     told || checked && words.len() > 2 || words.len() < 5 && STATES.contains(&last)
 }
 
