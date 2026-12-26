@@ -134,6 +134,23 @@ pub(super) fn act_command(id: u64, action: &str) -> String {
     call("Act", &format!(" {id} {action}"))
 }
 
+/// What the desktop is only asked: its windows, where we are, and all of it at
+/// once. A name on the bus that only tells something is one too.
+pub(super) fn only_looks(command: &str) -> bool {
+    let asks = |rest: &str| {
+        let end = rest.find([';', '&', '|', '\n']).unwrap_or(rest.len());
+        let one = rest[..end].trim();
+        end == rest.len()
+            && (one == "Windows \"$key\""
+                || one == "State \"$key\""
+                || one == "Workspace \"$key\" here")
+    };
+    match command.split_once("org.talkos.Desktop.") {
+        Some((_, rest)) => asks(rest),
+        None => false,
+    }
+}
+
 impl Assistant {
     /// Open windows, the last used first. Empty when the desktop won't say.
     pub(super) fn windows(&self) -> Vec<Window> {

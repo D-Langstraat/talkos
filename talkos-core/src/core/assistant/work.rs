@@ -21,6 +21,7 @@ use super::machine;
 use super::reply::{Progress, Reply};
 use super::safe::After;
 use super::said_as;
+use super::windows;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::exec::consent::{must_ask, Agreed, Asking, Author};
 use crate::core::exec::fetching::{self, Fetch};
@@ -478,7 +479,7 @@ impl Assistant {
             for (command, shows) in self.known_here(&job.goal, job.place) {
                 job.has_read |= !only_lists(&command);
                 job.known.push(shows);
-                self.ran.borrow_mut().push(command);
+                self.ran.borrow_mut().push(windows::in_short(&command));
             }
         }
         if let Some(plan) = job.next.take() {

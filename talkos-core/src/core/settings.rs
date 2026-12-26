@@ -667,6 +667,9 @@ impl Settings {
     /// Write the settings through a temporary file, so an interrupted save
     /// leaves the old ones intact.
     pub fn save(&self) -> Result<(), String> {
+        if super::hands_off::stay_off() {
+            return Err("only asked about".into());
+        }
         let path = Self::path();
         let dir = paths::config_dir();
         let body = toml::to_string_pretty(self).map_err(|e| e.to_string())?;

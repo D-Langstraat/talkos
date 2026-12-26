@@ -240,7 +240,7 @@ pub(super) struct There {
     pub firmware: bool,
 }
 
-const LOOK: &str = "# what gets updated
+pub(super) const LOOK: &str = "# what gets updated
 if command -v snap >/dev/null 2>&1; then
     echo \"snaps $(snap list 2>/dev/null | tail -n +2 | wc -l)\"
     snap refresh --time 2>/dev/null | grep -q '^hold:' && echo held

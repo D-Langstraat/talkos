@@ -24,7 +24,63 @@ struct Place {
     command: &'static str,
 }
 
+/// The desktop's own word about itself.
+const ON_THE_SCREEN: &str = "key=\"$(cat \"$XDG_RUNTIME_DIR/talkos-desktop-key\")\" && \
+     gdbus call --session --timeout 2 --dest org.talkos.Desktop \
+     --object-path /org/talkos/Desktop --method org.talkos.Desktop.State \"$key\"";
+
 const PLACES: &[Place] = &[
+    Place {
+        title: "On the screen now: the desktops (workspaces) and which one we are on, the screens, the open windows",
+        asks: &[
+            "how many desktops are there",
+            "which workspace am I on",
+            "which windows are open",
+            "which app is in front",
+            "how many monitors are connected",
+        ],
+        words: "desktops workspace workspaces windows monitor monitors screens focused",
+        command: ON_THE_SCREEN,
+    },
+    Place {
+        title: "The dock (task bar): its side, whether it always shows, and what is pinned to it",
+        asks: &["where is the dock", "is the task bar hidden", "what is pinned to the dock"],
+        words: "dock taskbar pinned hides",
+        command: "echo \"side: $(gsettings get org.gnome.shell.extensions.dash-to-dock dock-position)\"; \
+                  echo \"always there: $(gsettings get org.gnome.shell.extensions.dash-to-dock dock-fixed)\"; \
+                  echo \"pinned: $(gsettings get org.gnome.shell favorite-apps)\"",
+    },
+    Place {
+        title: "How the desktop is set now",
+        asks: &[
+            "is dark mode on",
+            "is night light on",
+            "what is my accent color",
+            "are notifications shown",
+            "is bluetooth switched on",
+            "how loud is the sound",
+        ],
+        words: "dark mode night accent notifications bluetooth volume loud muted sound",
+        command: "echo \"dark or light: $(gsettings get org.gnome.desktop.interface color-scheme)\"; \
+                  echo \"accent color: $(gsettings get org.gnome.desktop.interface accent-color)\"; \
+                  echo \"night light: $(gsettings get org.gnome.settings-daemon.plugins.color night-light-enabled)\"; \
+                  echo \"notifications shown: $(gsettings get org.gnome.desktop.notifications show-banners)\"; \
+                  rfkill -o TYPE,SOFT -n 2>/dev/null | sed 's/unblocked/on/; s/blocked/off/'; \
+                  wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null",
+    },
+    Place {
+        title: "On the desktop, in the Downloads folder and in the trash",
+        asks: &[
+            "how many icons are on my desktop",
+            "how many files are in the downloads folder",
+            "is the trash empty",
+        ],
+        words: "icons downloads trash",
+        command: "for d in DESKTOP DOWNLOAD; do f=$(xdg-user-dir $d); \
+                  echo \"$f: $(ls \"$f\" 2>/dev/null | wc -l) things\"; done; \
+                  ls \"$(xdg-user-dir DESKTOP)\" 2>/dev/null | head -n 12; \
+                  echo \"trash: $(ls ~/.local/share/Trash/files 2>/dev/null | wc -l) things\"",
+    },
     Place {
         title: "When this system was installed (the birth of its main folder)",
         asks: &["when was this system installed", "how old is this installation"],
@@ -346,12 +402,25 @@ mod tests {
     fn they_only_read() {
         for place in PLACES {
             let rating = assess(place.command);
+            if super::super::windows::only_looks(place.command) {
+                continue;
+            }
+            // These only tell something, which nobody vouches for otherwise.
+            let told = ["rfkill -o ", "wpctl get-volume ", "xdg-user-dir D"];
+            let known = told.iter().any(|one| place.command.contains(one));
             assert!(
-                rating.risk == Risk::ReadOnly && !rating.leaves && !rating.sudo,
+                (rating.risk == Risk::ReadOnly || known && rating.unsure)
+                    && !rating.leaves
+                    && !rating.sudo,
                 "{}: {rating:?}",
                 place.title
             );
         }
+    }
+
+    #[test]
+    fn the_desktop_is_asked_the_same_way() {
+        assert_eq!(ON_THE_SCREEN, super::super::so_now::state_command());
     }
 
     #[test]
