@@ -118,7 +118,9 @@ fn tell(cards: &Cards, loaded: Option<&Loaded>) -> RunsOn {
             .unwrap_or_else(|| t!("runs_on.a_card").to_string())
     };
     match loaded {
-        Some(one) if one.size_vram > 0 && one.size > 0 => {
+        // Without a card, some versions of Ollama call the plain memory that
+        // they use a card's.
+        Some(one) if one.size_vram > 0 && one.size > 0 && !cards.real.is_empty() => {
             // Rounding leaves a few bytes behind.
             match one.size_vram * 100 / one.size {
                 99.. => RunsOn::Card(first()),
@@ -316,6 +318,11 @@ mod tests {
                 RunsOn::Processor { is_virtual: true },
             ),
             (none, None, RunsOn::Processor { is_virtual: true }),
+            (
+                none,
+                Some(loaded(3576, 2776)),
+                RunsOn::Processor { is_virtual: true },
+            ),
             // Used, all of it.
             (
                 NVIDIA,
