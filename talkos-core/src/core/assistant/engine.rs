@@ -4093,6 +4093,7 @@ impl Assistant {
         let shown = paths::friendly(&path);
         match self.words_in(&path) {
             Some(text) => Ok(Evidence::new(shown, text)),
+            None if self.is_empty(&path) => Err(Box::new(Reply::say(t!("dropped.its_empty")))),
             None => Err(Box::new(Reply::sorry(t!(
                 "engine.isnt_something_i_can_read_its",
                 shown = shown

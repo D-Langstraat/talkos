@@ -131,6 +131,87 @@ const SMALL: &[&str] = &[
     "have", "each", "two", "three", "whole",
 ];
 
+/// Whether one of the words points at what lies here. "All birds", "this week"
+/// and "is it true that" have the same words in them and mean something else.
+fn points_at_it(words: &[&str]) -> bool {
+    const NOT_A_FILE: &[&str] = &[
+        "week",
+        "weekend",
+        "month",
+        "year",
+        "morning",
+        "afternoon",
+        "evening",
+        "night",
+        "summer",
+        "winter",
+        "spring",
+        "fall",
+        "time",
+        "moment",
+        "way",
+        "kind",
+        "sort",
+        "world",
+        "country",
+        "city",
+        "town",
+        "planet",
+        "computer",
+        "pc",
+        "laptop",
+        "machine",
+        "desktop",
+        "app",
+        "program",
+        "how",
+        "why",
+        "what",
+        "when",
+        "where",
+        "who",
+    ];
+    const SAYS: &[&str] = &[
+        "think", "believe", "know", "say", "said", "hope", "sure", "true", "feel", "wish", "guess",
+        "possible", "heard", "mean",
+    ];
+    const WEATHER: &[&str] = &[
+        "rain", "raining", "snow", "snowing", "cold", "warm", "hot", "sunny", "windy", "dark",
+        "late", "early", "freezing", "cloudy",
+    ];
+    let at = |i: usize| words.get(i).copied().unwrap_or_default();
+    let ours = |w: &str| w.is_empty() || POINTS.contains(&w) || THINGS.contains(&w);
+    let points = |i: usize| {
+        let (before, next) = (i.checked_sub(1).map_or("", at), at(i + 1));
+        // "Is it rude to call", "how long does it take to".
+        let leads_on = || {
+            let rest = &words[(i + 1).min(words.len())..];
+            let then = rest.iter().position(|w| ["to", "that", "if"].contains(w));
+            then.is_some_and(|at| (1..=2).contains(&at)) && next != "going" && next != "have"
+        };
+        let asks_when = || {
+            ["what", "which"].contains(&words[0])
+                && ["day", "time", "date", "month", "year"].contains(&at(1))
+        };
+        match words[i] {
+            "all" | "both" | "everything" => {
+                ours(next) || next == "of" && ours(at(i + 2)) || next == "the" && ours(at(i + 2))
+            }
+            "that" if SAYS.contains(&before) => false,
+            "this" | "that" | "these" | "those" if NOT_A_FILE.contains(&next) => false,
+            // Those over there, and not what was just brought here.
+            "these" | "those" if ["all", "of"].contains(&before) => ours(next),
+            "it" | "it's" => {
+                let weather = words[i + 1..].iter().any(|w| WEATHER.contains(w));
+                !weather && !leads_on() && !asks_when()
+            }
+            "there" => ["in", "inside"].contains(&before),
+            word => POINTS.contains(&word),
+        }
+    };
+    (0..words.len()).any(points)
+}
+
 fn words_of(text: &str) -> Vec<String> {
     text.split_whitespace()
         .map(|w| {
@@ -163,7 +244,7 @@ pub fn read(text: &str, folder: bool) -> Option<Deed> {
             && i > 0
             && (["the", "this", "that", "these", "those", "both", "all"].contains(&words[i - 1]))
     };
-    let points = has(POINTS) || (0..words.len()).any(named);
+    let points = points_at_it(&words) || (0..words.len()).any(named);
     // What is left without the words for the deed itself.
     let left = |deed: &[&str]| {
         words
@@ -326,6 +407,18 @@ pub fn read(text: &str, folder: bool) -> Option<Deed> {
             ]
             .contains(w)
         });
+        // "I'm asking you to move to the other one" moves nothing, and says
+        // more than where a file goes.
+        let place_at = words.iter().rposition(|w| places.contains(w));
+        let around = |w: &&str| {
+            SMALL.contains(w)
+                || POINTS.contains(w)
+                || THINGS.contains(w)
+                || verb_first.is_some_and(|at| words[at] == *w)
+                || ["copy", "make", "another"].contains(w)
+        };
+        let about_it = points || verb_first == Some(0);
+        let only_that = words[..place_at.unwrap_or(words.len())].iter().all(around);
         // "Put a border on this" puts something else.
         let straight = verb_first.is_some_and(|at| {
             words.get(at + 1).is_none_or(|w| {
@@ -336,7 +429,7 @@ pub fn read(text: &str, folder: bool) -> Option<Deed> {
                     || copies
             }) || ["goes", "belongs", "belong"].contains(&words[at])
         });
-        if straight {
+        if straight && about_it && only_that {
             let place = after(&places).filter(|place| {
                 let low = place.to_lowercase();
                 !["pdf", "one", "order", "bold", "it", "this", "that"].contains(&low.as_str())
@@ -1100,7 +1193,7 @@ impl Assistant {
             return None;
         }
         if let Some(text) = readable(path) {
-            return Some(text);
+            return Some(text).filter(|text| !text.trim().is_empty());
         }
         let name = quote(&path.to_string_lossy());
         let command = if ends_with(path, &["pdf"]) {
@@ -1113,6 +1206,19 @@ impl Assistant {
         };
         let said = self.look_up(&command);
         Some(said.stdout).filter(|text| !text.trim().is_empty())
+    }
+
+    /// Whether nothing is in it at all. A page with only a picture isn't empty.
+    pub(super) fn is_empty(&self, path: &Path) -> bool {
+        if std::fs::metadata(path).is_ok_and(|about| about.len() == 0) {
+            return true;
+        }
+        if !ends_with(path, &["docx", "odt", "pptx", "odp", "xlsx", "ods"]) {
+            return false;
+        }
+        let name = quote(&path.to_string_lossy());
+        let inside = self.look_up(&format!("unzip -l -- {name}")).stdout;
+        inside.contains("ontent") && !["media/", "Pictures/"].iter().any(|p| inside.contains(p))
     }
 
     /// A question about what it says, answered from what it says.
@@ -1140,11 +1246,12 @@ impl Assistant {
             .collect();
         if evidence.is_empty() {
             let known = self.details_of(files);
-            return Reply {
-                text: t!("dropped.no_words_in_it", known = known.text),
-                ..known
-            }
-            .choice(
+            let text = match files.iter().all(|p| self.is_empty(p)) {
+                true if files.len() == 1 => t!("dropped.its_empty").to_string(),
+                true => t!("dropped.theyre_empty").to_string(),
+                false => t!("dropped.no_words_in_it", known = known.text),
+            };
+            return Reply { text, ..known }.choice(
                 t!("dropped.open_it"),
                 if files.len() == 1 {
                     "open it"
@@ -1161,6 +1268,41 @@ impl Assistant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Written before the rule was. Says how many are right.
+    #[test]
+    fn some_words_only_look_like_pointing() {
+        for said in [
+            "are all people equal",
+            "what happened this year",
+            "is it raining",
+            "no I asked you to move to the other view, I want to go to desktop 2",
+        ] {
+            assert_eq!(read(said, false), None, "{said}");
+        }
+        for said in [
+            "delete all of them",
+            "what's in there",
+            "are all of these paid",
+        ] {
+            assert!(read(said, false).is_some(), "{said}");
+        }
+    }
+
+    #[test]
+    fn only_what_is_about_the_file_goes_to_it() {
+        let all = include_str!("../../../tests/people/dropped_or_not_unseen.tsv");
+        let (mut lines, mut missed, mut caught) = (0, 0, 0);
+        for line in all.lines().filter(|line| !line.starts_with('#')) {
+            let (said, about) = line.split_once('\t').unwrap();
+            let taken = read(said, false).is_some();
+            lines += 1;
+            missed += i32::from(about == "FILE" && !taken);
+            caught += i32::from(about == "OTHER" && taken);
+        }
+        println!("of {lines}: {missed} missed the file, {caught} were caught by it");
+        assert!(missed <= 2 && caught <= 2);
+    }
 
     fn right_of(cases: &str) -> (usize, Vec<String>) {
         let cases: Vec<&str> = cases.lines().filter(|l| !l.starts_with('#')).collect();

@@ -425,6 +425,8 @@ a_folder = "a folder"
 a_file = "a file"
 details = "{name} is {size}, in {place}, last changed {changed}. It is this kind: {kind}."
 looks_secret = "{name} looks like it holds a password or a key, so I don't read it. I can open, move or rename it."
+its_empty = "It's empty."
+theyre_empty = "They're empty."
 no_words_in_it = "There are no words in it that I can read. {known}"
 
 [engine]

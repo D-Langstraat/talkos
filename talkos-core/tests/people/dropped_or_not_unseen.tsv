@@ -1,0 +1,58 @@
+# After a file was let go over the window. FILE is about it, OTHER isn't.
+# Written before the rule was, and which ones it gets wrong isn't looked at.
+what does it want from me	FILE
+is this recipe good for six people	FILE
+when is that invoice due	FILE
+do I have to sign this	FILE
+does this mean I owe them money	FILE
+who wrote it	FILE
+is it finished or just a draft	FILE
+are these numbers right	FILE
+how many pages does it have	FILE
+make it shorter	FILE
+what are they asking for in that letter	FILE
+are there any mistakes in this	FILE
+which date do they mention in it	FILE
+is this contract safe to sign	FILE
+put it in plain words	FILE
+does that report say anything about roofs	FILE
+give me the short version of it	FILE
+what's this all about	FILE
+could you turn this into a list	FILE
+is there a phone number in there	FILE
+where does it say how much	FILE
+translate that to spanish	FILE
+is this important	FILE
+what should I answer to this	FILE
+do all birds fly	OTHER
+why do people yawn	OTHER
+is it possible to grow lemons indoors	OTHER
+what are both sides of a coin called	OTHER
+do you think that cats dream	OTHER
+is it going to rain this weekend	OTHER
+who won all those medals in swimming	OTHER
+what's happening this week	OTHER
+is it true that honey never spoils	OTHER
+are all swans white	OTHER
+how was your day	OTHER
+does it hurt to get a tattoo	OTHER
+what day is it	OTHER
+is everything ok with my computer	OTHER
+why is this computer so loud	OTHER
+do both my speakers work	OTHER
+can all people learn to sing	OTHER
+is it rude to call late	OTHER
+do you ever get tired of all these questions	OTHER
+what time is it in tokyo	OTHER
+should all kids learn to swim	OTHER
+how long does it take to boil an egg	OTHER
+who invented the zipper	OTHER
+is that how you talk to everyone	OTHER
+# Going somewhere is not moving the file.
+I want to move to a smaller town one day	OTHER
+could you move over to the second desktop	OTHER
+not there, I was asking you to move to the other screen, I want to go home	OTHER
+send me to the settings please	OTHER
+put it with my tax papers	FILE
+move it to documents	FILE
+drop this into pictures	FILE

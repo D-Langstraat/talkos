@@ -2671,6 +2671,34 @@ fn back_is_the_desktop_before() {
     assert_eq!(s.now("workspace"), "3");
 }
 
+/// The whole way from the words to the desktop, and not only the rule.
+#[test]
+fn a_desktop_with_a_number_is_where_they_end_up() {
+    let mut s = setup(&[]);
+    let (mut missed, mut wrong, mut all) = (Vec::new(), Vec::new(), 0);
+    let lines = include_str!("people/to_desktops_unseen.tsv").lines();
+    for line in lines.filter(|line| !line.starts_with('#')) {
+        let (said, wanted) = line.split_once('\t').unwrap();
+        let from = if wanted == "1" { "2" } else { "1" };
+        s.say(&format!("go to desktop {from}"));
+        assert_eq!(s.now("workspace"), from);
+        let reply = s.say(said);
+        all += 1;
+        match s.now("workspace") {
+            now if now == wanted => {}
+            now if now == from && wanted == "NONE" => {}
+            now if now == from => missed.push((said, reply.text)),
+            _ => wrong.push((said, reply.text)),
+        }
+        if reply.asks {
+            s.say("no");
+        }
+    }
+    println!("{} of {all}, missed {missed:#?}", all - missed.len());
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert!(missed.len() <= 3, "{missed:#?}");
+}
+
 #[test]
 fn small_words_need_no_model() {
     let mut s = setup(&[]);
@@ -7344,6 +7372,22 @@ fn a_paper_is_read_as_a_paper() {
     s.write("Documents/heating.txt", "It is cold since Monday.");
     let reply = s.say("my heating letter, what does it say");
     assert_eq!(reply.text, "heating.txt says: \"It is cold since Monday.\"");
+}
+
+/// What was let go stays at hand and takes no question that isn't about it.
+#[test]
+fn a_dropped_file_leaves_other_questions_alone() {
+    let mut s = lived_in(&["Swans can be black too.", "Lemons need light."]);
+    s.write("Downloads/plan.txt", "");
+    let file = format!("file://{}/Downloads/plan.txt", s.home.display());
+    s.assistant.is_here(&mut s.session, &[file]);
+    let reply = s.say("are all swans white");
+    assert!(reply.text.contains("black"), "{reply:?}");
+    let reply = s.say("not there, I was asking you to move to the other side, I want to go home");
+    assert!(!reply.text.contains("find a folder"), "{reply:?}");
+    assert_eq!(s.say("what does it say?").text, "It's empty.");
+    s.write("Documents/nothing.txt", "");
+    assert_eq!(s.say("what does nothing.txt say?").text, "It's empty.");
 }
 
 #[test]
