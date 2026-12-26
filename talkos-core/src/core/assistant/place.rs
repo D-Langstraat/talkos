@@ -568,6 +568,18 @@ fn only_back(text: &str) -> bool {
 /// "please guide me to desktop two". `true` when it is them who go there, in
 /// so many words. Anything else on the way there is another wish.
 pub(super) fn goes_to_a_desktop(low: &str) -> Option<(u32, bool)> {
+    going(low).map(|(number, sure, _)| (number, sure))
+}
+
+/// All the words of it, when each one says to go to a desktop and none is
+/// about something else.
+pub(super) fn only_goes_there(text: &str) -> Option<String> {
+    let low = text.to_lowercase();
+    going(&low).filter(|(_, _, only)| *only).map(|_| low)
+}
+
+/// Which desktop, whether that's sure, and whether every word says so.
+fn going(low: &str) -> Option<(u32, bool, bool)> {
     const NUMBERS: &[&str] = &["one", "two", "three", "four", "five", "six"];
     // They are about something that is there, or about what isn't wanted.
     const ELSE: &[&str] = &[
@@ -659,7 +671,7 @@ pub(super) fn goes_to_a_desktop(low: &str) -> Option<(u32, bool)> {
             .collect();
         return match plain.as_slice() {
             [verb, "to", last] if GOING.contains(verb) && *verb != "change" => {
-                number(last).map(|n| (n, true))
+                number(last).map(|n| (n, true, true))
             }
             _ => None,
         };
@@ -718,7 +730,7 @@ pub(super) fn goes_to_a_desktop(low: &str) -> Option<(u32, bool)> {
         };
     // "And" may bring something else with it, so that is asked.
     let sure = (carried || only_them || nothing_else) && !words.contains(&"and");
-    Some((wanted, sure))
+    Some((wanted, sure, sure && nothing_else))
 }
 
 /// "Next workspace", "go to workspace 2", "a new virtual desktop".

@@ -106,7 +106,7 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false hot_keys::understand(bare);
         false typed_in::understand(text);
         false open_key::understand(bare);
-        false place::understand(bare);
+        false place::understand(bare).map(|wish| (wish, place::only_goes_there(bare)));
         false icon_sizes::understand(text);
         false icons::understand(bare);
         true set_now::understand(bare);

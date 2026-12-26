@@ -130,6 +130,10 @@ pub(super) fn changes_it_all(request: &str) -> bool {
 }
 
 pub(super) fn understand(text: &str) -> Option<Wish> {
+    // "Change to desktop 2" is a place, and not the usual desktop.
+    if super::place::only_goes_there(text).is_some() {
+        return None;
+    }
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let mut low = low
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
