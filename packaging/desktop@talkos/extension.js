@@ -1747,15 +1747,18 @@ function halfOf(window, side) {
     const put = () => window.move_resize_frame(true, x, area.y, width, area.height);
     unmaximize(window);
     put();
-    let looks = 5;
+    let looks = 10;
     const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 250, () => {
-        const there = window.get_compositor_private() && window.get_frame_rect();
-        const again = there && there.x !== x && --looks > 0;
-        if (again)
-            put();
-        else
+        // Whoever pulls at it by now wants it somewhere else.
+        const held = global.display.is_grabbed?.() ?? false;
+        const again = window.get_compositor_private() && !held && --looks > 0;
+        if (!again) {
             settling.delete(id);
-        return again ? GLib.SOURCE_CONTINUE : GLib.SOURCE_REMOVE;
+            return GLib.SOURCE_REMOVE;
+        }
+        if (window.get_frame_rect().x !== x)
+            put();
+        return GLib.SOURCE_CONTINUE;
     });
     settling.add(id);
 }
