@@ -1,7 +1,7 @@
 //! The real service and command line, started as real processes in a home
 //! folder of their own, with a fake model server.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -567,9 +567,12 @@ fn a_model_that_never_answers() -> (String, std::sync::mpsc::Receiver<&'static s
                 let mut stream = stream;
                 let mut bytes = [0; 4096];
                 let read = stream.read(&mut bytes).unwrap_or(0);
-                if !String::from_utf8_lossy(&bytes[..read]).contains("/api/chat") {
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                if !String::from_utf8_lossy(&bytes[..read]).contains("/api/generate") {
+                    let is_there = r#"{"version":"1","models":[{"name":"qwen3.5:4b","size":1}]}"#;
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{is_there}",
+                        is_there.len()
                     );
                     return;
                 }

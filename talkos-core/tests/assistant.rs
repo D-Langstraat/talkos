@@ -9758,3 +9758,43 @@ fn what_happened_last_counts_the_most() {
     let asked = s.last_question();
     assert!(!asked.contains("are about the newest one"), "{asked}");
 }
+
+/// An everyday job is one question at most, and what needs an administrator
+/// goes in one go, so there is one password at most.
+#[test]
+fn everyday_jobs_ask_once() {
+    let mut worst = Vec::new();
+    for job in [
+        "update everything",
+        "install vlc",
+        "uninstall gimp",
+        "back up my files",
+        "back up the system",
+        "clean up old packages",
+        "empty the trash",
+        "update my snaps",
+    ] {
+        let mut s = setup(&[]);
+        s.write(".snapshots", "helper=yes\ntool=yes\nfree=50000000\n");
+        let mut reply = s.say(job);
+        let (mut asked, mut with_password) = (0, 0);
+        while reply.asks && asked < 5 {
+            asked += 1;
+            let from = s.pretended().len();
+            let yes = reply
+                .choices
+                .first()
+                .map_or("yes".into(), |c| c.say.clone());
+            reply = s.say(&yes);
+            let did = &s.pretended()[from..];
+            with_password += usize::from(did.iter().any(|c| c.contains("sudo ")));
+        }
+        worst.push((job, asked, with_password, reply.text));
+    }
+    for (job, asked, with_password, text) in &worst {
+        println!("{job}: {asked} questions, {with_password} times a password. {text}");
+    }
+    let most = |of: fn(&(&str, usize, usize, String)) -> usize| worst.iter().map(of).max();
+    assert_eq!(most(|w| w.1), Some(1), "{worst:?}");
+    assert!(most(|w| w.2) <= Some(1), "{worst:?}");
+}
