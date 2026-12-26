@@ -1656,7 +1656,9 @@ impl App {
                 Task::none()
             }
             Message::Explained(row) => {
-                self.settings.as_mut().map(|open| open.no_more(row));
+                if let Some(open) = &mut self.settings {
+                    open.no_more(row);
+                }
                 Task::none()
             }
             Message::SlideDone => {

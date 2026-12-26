@@ -26,19 +26,19 @@ const WORDS: &[&str] = &["txt", "md", "csv", "log", "json", "xml", "html"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Starts {
-    AsProgram,
+    Program,
     /// The first line says which program runs it.
-    AsScript,
-    AsAnythingElse,
+    Script,
+    AnythingElse,
 }
 
 fn starts(path: &Path) -> Starts {
     let mut first = [0; 4];
     let read = std::fs::File::open(path).and_then(|mut file| file.read(&mut first));
     match &first[..read.unwrap_or(0)] {
-        [0x7f, b'E', b'L', b'F'] | [b'M', b'Z', ..] => Starts::AsProgram,
-        [b'#', b'!', ..] => Starts::AsScript,
-        _ => Starts::AsAnythingElse,
+        [0x7f, b'E', b'L', b'F'] | [b'M', b'Z', ..] => Starts::Program,
+        [b'#', b'!', ..] => Starts::Script,
+        _ => Starts::AnythingElse,
     }
 }
 
@@ -53,9 +53,9 @@ pub(super) fn is_in_disguise(path: &Path) -> bool {
     let end = end.as_str();
     path.is_file()
         && match starts(path) {
-            Starts::AsProgram => TO_LOOK_AT.contains(&end) || WORDS.contains(&end),
-            Starts::AsScript => TO_LOOK_AT.contains(&end),
-            Starts::AsAnythingElse => false,
+            Starts::Program => TO_LOOK_AT.contains(&end) || WORDS.contains(&end),
+            Starts::Script => TO_LOOK_AT.contains(&end),
+            Starts::AnythingElse => false,
         }
 }
 
@@ -81,7 +81,7 @@ impl Assistant {
         if !end.is_empty() && !SAYS_NOTHING.contains(&end.as_str()) {
             return None;
         }
-        if starts(path) == Starts::AsProgram {
+        if starts(path) == Starts::Program {
             return Some(Reply::sorry(t!("what_it_is.a_program", name = name)));
         }
         let said = self.look_up(&format!(
