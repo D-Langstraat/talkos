@@ -148,7 +148,7 @@ impl Assistant {
             Some(Beside::Right) => t!("beside_time.is_right", name = name),
             None => t!("beside_time.is_in_the_menu", name = name),
         };
-        self.keep_the_bar(&before, &says, t!("beside_time.about", name = name))
+        self.keep_the_bar(&before, &look, &says, t!("beside_time.about", name = name))
     }
 
     fn set_them_all(&mut self, before: &Theme, look: &Theme, to: Option<Beside>) -> Reply {
@@ -165,11 +165,11 @@ impl Assistant {
             Some(Beside::Right) => t!("beside_time.all_right"),
             None => t!("beside_time.all_in_the_menu"),
         };
-        self.keep_the_bar(before, says, t!("beside_time.about_all").into())
+        self.keep_the_bar(before, look, says, t!("beside_time.about_all").into())
     }
 
-    fn keep_the_bar(&mut self, before: &Theme, says: &str, about: String) -> Reply {
-        let back = toml::to_string(before).unwrap_or_default();
+    fn keep_the_bar(&mut self, before: &Theme, look: &Theme, says: &str, about: String) -> Reply {
+        let back = before.way_back(look);
         self.remember_change(says, about, Vec::new(), vec![format!("{LOOK}{back}")])
     }
 }

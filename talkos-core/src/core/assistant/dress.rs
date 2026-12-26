@@ -271,7 +271,7 @@ impl Assistant {
         if let Err(e) = look.save() {
             return Reply::sorry(t!("dress.i_couldnt_keep_that", e = e));
         }
-        let back = toml::to_string(&before).unwrap_or_default();
+        let back = before.way_back(&look);
         let mut says = says;
         if let Some(what) = warns {
             says += &t!("dress.will_be_hard_to_read_ctrl", what = what);

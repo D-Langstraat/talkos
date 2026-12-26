@@ -306,7 +306,7 @@ impl Hand<'_> {
         }
         for command in &change.undo {
             if let Some(look) = command.strip_prefix(LOOK) {
-                Theme::read(look).save()?;
+                Theme::put_back(look)?;
                 continue;
             }
             if let Some(back) = command.strip_prefix(TODOS) {

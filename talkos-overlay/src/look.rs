@@ -8,10 +8,16 @@ use iced::{Color, Font};
 
 use talkos_core::core::lang;
 use talkos_core::core::settings::Settings;
-use talkos_core::core::theme::{Clock, Corner, Rgb, Theme};
+use talkos_core::core::theme::{Clock, Corner, Rgb, Theme, BIGGEST, SMALLEST};
 
 struct Now {
+    /// As the person set it.
     look: Option<Theme>,
+    /// The same with what the whole desktop is set to, which is what is seen.
+    seen: Option<Theme>,
+    /// How much bigger all letters are on this desktop.
+    letters: f32,
+    strong: bool,
     /// When the file changed that this was read from.
     from: Option<SystemTime>,
     font: Font,
@@ -20,10 +26,52 @@ struct Now {
 
 static NOW: RwLock<Now> = RwLock::new(Now {
     look: None,
+    seen: None,
+    letters: 1.0,
+    strong: false,
     from: None,
     font: Font::DEFAULT,
     code: Font::MONOSPACE,
 });
+
+impl Now {
+    fn is_seen(&mut self) {
+        self.seen = self.look.clone().map(|mut look| {
+            look.size = (look.size * self.letters).clamp(SMALLEST, BIGGEST);
+            if self.strong {
+                look.colors = look.colors.strong();
+            }
+            look
+        });
+    }
+}
+
+/// How big letters are on the whole desktop, and whether it is set to strong
+/// contrast. The toolkit knows neither of them.
+pub fn of_the_desktop() -> (f32, bool) {
+    let ask = |schema: &'static str, key: &'static str| {
+        std::thread::spawn(move || {
+            let mut asks = std::process::Command::new("gsettings");
+            let out = asks.args(["get", schema, key]).output().ok()?;
+            Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        })
+    };
+    let letters = ask("org.gnome.desktop.interface", "text-scaling-factor");
+    let strong = ask("org.gnome.desktop.a11y.interface", "high-contrast");
+    let [letters, strong] = [letters, strong].map(|asked| asked.join().ok().flatten());
+    let letters = letters.and_then(|letters| letters.parse::<f32>().ok());
+    let letters = letters.filter(|letters| (0.5..=3.0).contains(letters));
+    (letters.unwrap_or(1.0), strong.as_deref() == Some("true"))
+}
+
+/// Looks the way the desktop does from now on.
+pub fn goes_with((letters, strong): (f32, bool)) {
+    let mut now = NOW.write().unwrap_or_else(|e| e.into_inner());
+    if (now.letters - letters).abs() > 0.001 || now.strong != strong {
+        (now.letters, now.strong) = (letters, strong);
+        now.is_seen();
+    }
+}
 
 /// Speak the language that is chosen now. This only reads the settings when
 /// their file changed.
@@ -58,6 +106,7 @@ pub fn read() -> bool {
     now.font = named(&look.font, Font::DEFAULT);
     now.code = named(&look.code_font, Font::MONOSPACE);
     now.look = Some(look);
+    now.is_seen();
     now.from = from;
     true
 }
@@ -84,13 +133,16 @@ pub fn as_made() {
 
 /// Another size of the letters, seen at once and kept.
 pub fn resize(size: f32) {
-    let mut look = with(Clone::clone);
+    // From the file: only the size is changed here, whatever else was changed
+    // a moment ago.
+    let mut look = Theme::load();
     look.size = size;
     if let Err(e) = look.save() {
         eprintln!("the size isn't kept: {e}");
     }
     let mut now = NOW.write().unwrap_or_else(|e| e.into_inner());
     now.look = Some(look);
+    now.is_seen();
 }
 
 /// Whether it takes good eyes to read what the look makes of it.
@@ -100,7 +152,7 @@ pub fn is_hard_to_read() -> bool {
 
 fn with<T>(get: impl Fn(&Theme) -> T) -> T {
     let now = NOW.read().unwrap_or_else(|e| e.into_inner());
-    match &now.look {
+    match &now.seen {
         Some(look) => get(look),
         None => get(&Theme::default()),
     }
@@ -139,6 +191,11 @@ pub fn field_edge() -> Color {
 
 pub fn line() -> Color {
     color(|look| look.colors.line)
+}
+
+/// Around what can be pressed.
+pub fn edge() -> Color {
+    color(|look| look.colors.edge())
 }
 
 pub fn ink() -> Color {
@@ -219,8 +276,15 @@ pub fn danger() -> Color {
     color(|look| look.colors.danger)
 }
 
+/// How big everything is drawn.
 pub fn size() -> f32 {
     with(|look| look.size)
+}
+
+/// The part of it that is set here, and not for the whole desktop.
+pub fn own_size() -> f32 {
+    let now = NOW.read().unwrap_or_else(|e| e.into_inner());
+    now.look.as_ref().map_or(1.0, |look| look.size)
 }
 
 pub fn font() -> Font {

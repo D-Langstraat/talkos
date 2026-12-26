@@ -24,6 +24,8 @@ pub enum To {
     Flip,
     More,
     Less,
+    /// So many times what it is now, like "2" or "0.5".
+    Times(String),
     /// How it was made.
     Usual,
     /// A word from the setting's own choices, or a number.
@@ -1042,6 +1044,9 @@ pub fn understand(words: &[String]) -> Option<Ask> {
     if STAY_ON.contains(&text.as_str()) {
         return ask("screen timeout", To::Exactly("0".into()));
     }
+    if let Some(ask) = so_many_times(words) {
+        return Some(ask);
+    }
     if let Some(minutes) = screen_off_after(words) {
         return ask("screen timeout", To::Exactly(minutes.to_string()));
     }
@@ -1061,6 +1066,69 @@ pub fn understand(words: &[String]) -> Option<Ask> {
     all.into_iter()
         .filter(|(_, name)| name.len() == longest)
         .find_map(|(setting, name)| read_for(setting, name, words))
+}
+
+/// "Twice as big", "double the size of", "three times larger", "half as big":
+/// how many times, and the same wish with only "bigger" or "smaller" in it.
+fn so_many_times(words: &[String]) -> Option<Ask> {
+    let word = |at: usize| words.get(at).map_or("", String::as_str);
+    let is_size = |word: &str| MORE.contains(&word) || LESS.contains(&word);
+    let count = |word: &str| match word {
+        "two" => Some(2.0),
+        "three" => Some(3.0),
+        "four" => Some(4.0),
+        word => word
+            .parse::<f64>()
+            .ok()
+            .filter(|n| (0.1..=10.0).contains(n)),
+    };
+    let at = words.iter().position(|word| {
+        [
+            "twice", "double", "doubled", "triple", "half", "halve", "times",
+        ]
+        .contains(&word.as_str())
+    })?;
+    let (from, times) = match word(at) {
+        "twice" | "double" | "doubled" => (at, 2.0),
+        "triple" => (at, 3.0),
+        "times" => (at.checked_sub(1)?, count(word(at - 1))?),
+        _ => (at, 0.5),
+    };
+    // "As big as it is now", "larger", or only "the size of".
+    let mut to = at + 1;
+    while ["as", "the"].contains(&word(to)) {
+        to += 1;
+    }
+    // "Twice as small" is half of it.
+    let smaller = LESS.contains(&word(to)) && times > 1.0;
+    if is_size(word(to)) {
+        to += 1;
+        let long = words[to..].join(" ");
+        for tail in [
+            "as it is now",
+            "as now",
+            "as before",
+            "as it is",
+            "than now",
+        ] {
+            if long.starts_with(tail) {
+                to += tail.split(' ').count();
+                break;
+            }
+        }
+    }
+    let times = if smaller { 1.0 / times } else { times };
+    let way = if times > 1.0 { "bigger" } else { "smaller" };
+    let rest = words[..from].iter().cloned().chain([way.to_string()]);
+    let rest: Vec<String> = rest.chain(words[to..].iter().cloned()).collect();
+    let ask = understand(&rest)?;
+    if !matches!(ask.to, To::More | To::Less) {
+        return None;
+    }
+    let to = To::Times(format!("{times:.2}"));
+    let setting = SETTINGS.iter().find(|s| s.name == ask.setting)?;
+    setting.kind.value(&to, "1").ok()?;
+    Some(Ask { to, ..ask })
 }
 
 /// "Empty the trash automatically", "stop deleting my old trash by itself".
@@ -1357,7 +1425,7 @@ pub fn in_words(ask: &Ask) -> Option<String> {
             (To::Exactly(to), Kind::Minutes) => format!("set {said} to {to} minutes"),
             (To::Exactly(to), Kind::Percent(..)) => format!("set {said} to {to}%"),
             (To::Exactly(to), _) => format!("set {said} to {to}"),
-            (To::Flip | To::Usual, _) => return None,
+            (To::Flip | To::Usual | To::Times(_), _) => return None,
         })
     };
     let understood = |way: &String| {
@@ -1558,6 +1626,10 @@ impl Kind {
                 let wanted = match to {
                     To::More => number() + step,
                     To::Less => number() - step,
+                    To::Times(times) => match times.parse::<f64>() {
+                        Ok(times) => number() * times,
+                        Err(_) => return no(),
+                    },
                     To::Usual => *usual,
                     To::Exactly(percent) => match percent.parse::<f64>() {
                         Ok(percent) => percent / 100.0,
@@ -1590,6 +1662,14 @@ impl Kind {
                         .max()
                         .or(sizes.iter().min()),
                     To::Usual => sizes.first(),
+                    To::Times(times) => match times.parse::<f64>() {
+                        Ok(times) => {
+                            let wanted = f64::from(now) * times;
+                            let far = |s: &&u32| (f64::from(**s) - wanted).abs() as u32;
+                            sizes.iter().min_by_key(far)
+                        }
+                        Err(_) => return no(),
+                    },
                     _ => return no(),
                 };
                 size.copied().unwrap_or(24).to_string()
@@ -2038,13 +2118,47 @@ mod tests {
     }
 
     #[test]
+    fn twice_as_big_is_twice_as_big() {
+        let twice = To::Times("2.00".into());
+        let half = To::Times("0.50".into());
+        let text = Kind::Percent(0.75, 2.0, 0.25, 1.0);
+        assert_eq!(text.value(&twice, "1.0").unwrap(), "2.0");
+        assert_eq!(text.value(&twice, "1.5").unwrap(), "2.0");
+        assert_eq!(text.value(&half, "2.0").unwrap(), "1.0");
+        let sizes = Kind::Sizes(&[24, 32, 48, 64, 96]);
+        assert_eq!(sizes.value(&twice, "24").unwrap(), "48");
+        assert_eq!(sizes.value(&half, "96").unwrap(), "48");
+        // Half an hour is no half of anything here.
+        assert_eq!(said("turn off the screen after half an hour"), None);
+        assert_eq!(said("lock the screen after an hour and a half"), None);
+        assert_eq!(said("double click"), None);
+        assert_eq!(said("make it twice as nice"), None);
+    }
+
+    #[test]
     fn plain_words_name_a_setting() {
         let exactly = |v: &str| To::Exactly(v.to_string());
+        let times = |v: &str| To::Times(v.to_string());
         for (text, setting, to) in [
             ("make the text bigger", "text size", To::More),
             ("make the letters a bit smaller", "text size", To::Less),
             ("set the text size to 150%", "text size", exactly("150")),
             ("the text is too small", "text size", To::More),
+            ("make the letters twice as big", "text size", times("2.00")),
+            ("double the text size", "text size", times("2.00")),
+            (
+                "make the text two times larger than now",
+                "text size",
+                times("2.00"),
+            ),
+            ("make the font half as big", "text size", times("0.50")),
+            ("make the text twice as small", "text size", times("0.50")),
+            ("halve the size of the letters", "text size", times("0.50")),
+            (
+                "make the mouse pointer three times as big as it is now",
+                "pointer size",
+                times("3.00"),
+            ),
             ("reset the font size", "text size", To::Usual),
             ("make the mouse pointer bigger", "pointer size", To::More),
             ("make the mouse slower", "pointer speed", To::Less),

@@ -143,7 +143,7 @@ impl Assistant {
             says += " ";
             says += t!("clock.hard_to_see");
         }
-        let back = toml::to_string(&before).unwrap_or_default();
+        let back = before.way_back(&look);
         let reply = self.remember_change(
             &says,
             "the time in the bar".into(),

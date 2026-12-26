@@ -6,7 +6,7 @@
 //! that can be read.
 
 use crate::core::lang;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -118,6 +118,48 @@ impl Default for Colors {
     }
 }
 
+impl Rgb {
+    /// The nearest to it, on the way to another color, that stands out this
+    /// much from everything under it.
+    fn until(self, to: Self, under: &[Self], least: f64) -> Self {
+        let stands_out = |c: &Self| under.iter().all(|under| c.contrast(*under) >= least);
+        let steps = (0..=20_u8).map(|step| self.mix(to, f64::from(step) / 20.0));
+        steps.into_iter().find(stands_out).unwrap_or(to)
+    }
+}
+
+impl Colors {
+    /// The edge of what can be pressed: easy to see on whatever it stands.
+    pub fn edge(&self) -> Rgb {
+        let under = [self.background, self.panel];
+        self.line.until(self.text, &under, 3.0)
+    }
+
+    /// The same look for someone who needs strong contrast: black and white,
+    /// dark or light as it was, and every other color bright enough to read.
+    pub fn strong(&self) -> Self {
+        let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+        let dark = self.background.contrast(white) > self.background.contrast(black);
+        let (paper, ink) = if dark { (black, white) } else { (white, black) };
+        // What the mouse is on is filled with it, and has words on it too.
+        let line = paper.mix(ink, if dark { 0.33 } else { 0.35 });
+        let reads = |color: Rgb| color.until(ink, &[paper], 7.0);
+        Self {
+            background: paper,
+            panel: paper,
+            line,
+            text: ink,
+            faint: paper.mix(ink, 0.8),
+            accent: reads(self.accent),
+            bubble: paper.mix(ink, 0.2),
+            bubble_text: ink,
+            cloud: reads(self.cloud),
+            private: reads(self.private),
+            danger: reads(self.danger),
+        }
+    }
+}
+
 /// The time in the bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Clock {
@@ -207,6 +249,25 @@ pub enum Corner {
     Notifications,
     Volume,
     Power,
+}
+
+impl Corner {
+    pub const ALL: [Self; 4] = [
+        Self::Network,
+        Self::Notifications,
+        Self::Volume,
+        Self::Power,
+    ];
+}
+
+/// See [`Theme::way_back`].
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Back {
+    /// None when there was nothing.
+    values: BTreeMap<String, Option<toml::Value>>,
+    /// On the left of the time, on the right, or in the menu.
+    corners: Vec<(Corner, Option<bool>)>,
 }
 
 /// Where one of them can stand as well.
@@ -360,6 +421,9 @@ impl Theme {
     }
 
     pub fn save(&self) -> Result<(), String> {
+        if super::hands_off::stay_off() {
+            return Err("only asked about".into());
+        }
         let path = Self::path();
         if *self == Self::default() {
             return match std::fs::remove_file(&path) {
@@ -372,6 +436,86 @@ impl Theme {
         let new = path.with_extension("new");
         std::fs::write(&new, text).map_err(|e| e.to_string())?;
         std::fs::rename(&new, &path).map_err(|e| e.to_string())
+    }
+
+    /// What brings this look back after a change to `after`: only what that
+    /// change was about. What was changed later stays.
+    pub fn way_back(&self, after: &Self) -> String {
+        let mut back = Back::default();
+        let [was, is] = [self, after].map(Self::flat);
+        let keys: BTreeSet<&String> = was.keys().chain(is.keys()).collect();
+        for key in keys.into_iter().filter(|key| was.get(*key) != is.get(*key)) {
+            back.values.insert(key.clone(), was.get(key).cloned());
+        }
+        for corner in Corner::ALL {
+            let was = self.beside(corner);
+            if was != after.beside(corner) {
+                let left = was.map(|side| side == Beside::Left);
+                back.corners.push((corner, left));
+            }
+        }
+        serde_json::to_string(&back).unwrap_or_default()
+    }
+
+    /// Goes that way, from however it looks by now. Up to 0.5.11 the whole look
+    /// was kept in its place.
+    pub fn put_back(way: &str) -> Result<(), String> {
+        Self::load().went_back(way).save()
+    }
+
+    fn went_back(self, way: &str) -> Self {
+        let Ok(back) = serde_json::from_str::<Back>(way) else {
+            return Self::read(way);
+        };
+        let now = self;
+        let mut flat = now.flat();
+        for (key, value) in back.values {
+            match value {
+                Some(value) => flat.insert(key, value),
+                None => flat.remove(&key),
+            };
+        }
+        let mut table = toml::Table::new();
+        for (key, value) in flat {
+            match key.split_once('/') {
+                Some((part, key)) => {
+                    let part = table
+                        .entry(part)
+                        .or_insert_with(|| toml::Table::new().into());
+                    if let Some(part) = part.as_table_mut() {
+                        part.insert(key.to_string(), value);
+                    }
+                }
+                None => {
+                    table.insert(key, value);
+                }
+            }
+        }
+        let mut look = Self::read(&table.to_string());
+        (look.left_of_time, look.right_of_time) = (now.left_of_time, now.right_of_time);
+        for (corner, left) in back.corners {
+            let side = |left| if left { Beside::Left } else { Beside::Right };
+            look.put_beside(corner, left.map(side));
+        }
+        look
+    }
+
+    /// Each value by its name, "colors/accent", without the pictures beside
+    /// the time, which have a place each.
+    fn flat(&self) -> BTreeMap<String, toml::Value> {
+        let mut all = BTreeMap::new();
+        for (key, value) in toml::Table::try_from(self).unwrap_or_default() {
+            match value {
+                _ if key.ends_with("_of_time") => {}
+                toml::Value::Table(part) => {
+                    all.extend(part.into_iter().map(|(k, v)| (format!("{key}/{k}"), v)));
+                }
+                value => {
+                    all.insert(key, value);
+                }
+            }
+        }
+        all
     }
 
     /// What will be hard to read, if anything.
@@ -614,6 +758,59 @@ pub fn ready(name: &str) -> Option<Colors> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_is_taken_back_alone() {
+        let first = Theme::default();
+        let mut second = first.clone();
+        second.put_beside(Corner::Volume, Some(Beside::Left));
+        second.colors.accent = Rgb(1, 2, 3);
+        let mut third = second.clone();
+        third.put_beside(Corner::Power, Some(Beside::Left));
+        third.colors.text = Rgb(250, 250, 250);
+        third.words.insert("run".into(), "go".into());
+        // The first change goes, and the second one stays.
+        let now = third.clone().went_back(&first.way_back(&second));
+        assert_eq!(now.left_of_time, [Corner::Power]);
+        assert_eq!(now.colors.accent, first.colors.accent);
+        assert_eq!((now.colors.text, now.words.len()), (third.colors.text, 1));
+        let now = now.went_back(&second.way_back(&third));
+        assert_eq!(now, first);
+        // The way that older versions kept it.
+        let old = toml::to_string(&second).unwrap();
+        assert_eq!(now.went_back(&old), second);
+    }
+
+    /// With strong contrast everything that is read has 7 to 1, in every look
+    /// there is, and what is pressed has an edge that can be seen.
+    #[test]
+    fn strong_contrast_is_strong_in_every_look() {
+        for name in names() {
+            let usual = ready(name).unwrap();
+            let c = usual.strong();
+            let read = [c.text, c.faint, c.accent, c.cloud, c.private, c.danger];
+            for (i, ink) in read.iter().enumerate() {
+                for under in [c.background, c.panel] {
+                    let is = ink.contrast(under);
+                    assert!(is >= 7.0, "{name} {i}: {is}");
+                }
+            }
+            for (ink, under) in [(c.text, c.line), (c.bubble_text, c.bubble)] {
+                let is = ink.contrast(under);
+                assert!(is >= 7.0, "{name}: {is}");
+            }
+            // Dark stays dark.
+            let dark =
+                |c: &Colors| c.background.contrast(c.text) > 1.0 && c.text.0 > c.background.0;
+            assert_eq!(dark(&usual), dark(&c), "{name}");
+            for c in [usual, c] {
+                for under in [c.background, c.panel] {
+                    let is = c.edge().contrast(under);
+                    assert!(is >= 3.0, "{name}: {is}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_look_can_be_read() {

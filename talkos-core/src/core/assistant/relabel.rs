@@ -645,7 +645,7 @@ impl Assistant {
                 usual = piece.usual()
             ),
         };
-        let back = toml::to_string(&before).unwrap_or_default();
+        let back = before.way_back(&look);
         self.remember_change(
             &says,
             "the words in the window".into(),
