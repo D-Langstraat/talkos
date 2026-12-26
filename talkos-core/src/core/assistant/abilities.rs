@@ -71,6 +71,8 @@ const ABILITIES: &[Ability] = &[
     can(MACHINE, "camera webcam microphone mic using watching listening recording on now", "which app is using my camera or mic"),
     can(MACHINE, "settings changed moved reset update chosen stay same back", "did anything change my settings"),
     can(MACHINE, "care look after maintain maintenance update updates automatic automatically housekeeping away", "take care of my computer when I'm away"),
+    can(MYSELF, "talk less more chatty words sentence after change short", "talk less"),
+    can(MYSELF, "read more at once long page pages context length window size tokens", "read more at once"),
     can(LOOKS, "desktop desktops workspace workspaces space new another extra make create add left right between", "make a new desktop to the left"),
     can(LOOKS, "desktop desktops workspace workspaces list which open many overview", "list my desktops"),
     can(LOOKS, "rename name call desktop workspace close remove swap move", "rename this desktop to school"),

@@ -24,6 +24,10 @@ const AT_ONCE: usize = 8_000;
 /// One part of a long one, when all of it is read.
 const PART: usize = 6_500;
 const MOST_PARTS: usize = 14;
+/// So many parts are read without asking. More of them take minutes.
+const PARTS_AT_ONCE: usize = 3;
+/// What the rules, the question and the notes around a text may weigh.
+const BESIDE: usize = 900;
 /// A paragraph longer than this is cut.
 const CHUNK: usize = 700;
 
@@ -654,11 +658,11 @@ fn first_lines(text: &str) -> String {
 }
 
 /// In parts that end with a paragraph.
-fn parts(text: &str) -> Vec<&str> {
+fn parts(text: &str, each: usize) -> Vec<&str> {
     let mut all = Vec::new();
     let mut rest = text;
     while !rest.trim().is_empty() {
-        let part = beginning(rest, PART);
+        let part = beginning(rest, each);
         if part.is_empty() {
             break;
         }
@@ -845,20 +849,25 @@ impl Assistant {
                 return Reply::say(shown).evidence(vec![one.origin.clone()]);
             }
         }
+        self.has_read = true;
         progress(Progress::Doing(t!("documents.reading").into()));
         let every_page = wants_every_page(ask);
         let ask = ask
             .split_once("all of it:")
             .map_or(ask, |(_, ask)| ask.trim());
-        let each = AT_ONCE / evidence.len().max(1);
+        let texts: Vec<&str> = evidence.iter().map(|one| one.text.as_str()).collect();
+        let each = self.brain.letters_that_fit(&texts, AT_ONCE, BESIDE) / evidence.len().max(1);
         let mut in_part = false;
         let mut read = String::new();
         for item in &evidence {
             let text = redact(&item.text);
             let whole = text.chars().count() <= each;
+            let few = evidence.len() == 1
+                && about != About::OneThing
+                && parts(&text, each * PART / AT_ONCE).len() <= PARTS_AT_ONCE;
             let part = match about {
                 _ if whole => text,
-                _ if every_page && evidence.len() == 1 => {
+                _ if every_page && evidence.len() == 1 || few => {
                     return self.read_every_page(session, ask, evidence, progress);
                 }
                 About::OneThing => {
@@ -896,6 +905,7 @@ impl Assistant {
             )
             .to_string();
         }
+        self.read_in_part = in_part;
         if in_part && reply.ok && !reply.asks {
             reply.text.push_str(match about {
                 About::OneThing => t!("documents.i_read_what_fits"),
@@ -931,7 +941,8 @@ impl Assistant {
     ) -> Reply {
         let one = evidence[0].clone();
         let text = redact(&one.text);
-        let all = parts(&text);
+        let each = self.brain.letters_that_fit(&[&text], AT_ONCE, BESIDE);
+        let all = parts(&text, each * PART / AT_ONCE);
         let some = all.len().min(MOST_PARTS);
         let system = t!("documents.how_to_read").to_string();
         let mut notes = String::new();
@@ -973,6 +984,7 @@ impl Assistant {
         let mut reply =
             self.answered_by_the_document(session, question, &text, &evidence, progress);
         if some < all.len() {
+            self.read_in_part = true;
             reply.text.push_str(&t!(
                 "documents.not_to_the_end",
                 percent = 100 * some / all.len()
@@ -1106,12 +1118,12 @@ mod tests {
 
     #[test]
     fn nothing_gets_lost_between_the_parts() {
-        let all = parts(LEASE);
+        let all = parts(LEASE, PART);
         assert!(all.len() > 2);
         assert_eq!(all.concat(), LEASE);
         assert!(all.iter().all(|part| part.chars().count() <= PART + CHUNK));
         let odd = "\u{e9}".repeat(20_000);
-        assert_eq!(parts(&odd).concat(), odd);
+        assert_eq!(parts(&odd, PART).concat(), odd);
     }
 
     #[test]

@@ -135,6 +135,13 @@ impl Colors {
         self.line.until(self.text, &under, 3.0)
     }
 
+    /// Words that can be pressed are blue in every look, as light or as dark as
+    /// it takes to read them.
+    pub fn link(&self) -> Rgb {
+        let blue = Rgb(0x4d, 0x9b, 0xf0);
+        blue.until(self.text, &[self.background, self.panel], 4.5)
+    }
+
     /// The same look for someone who needs strong contrast: black and white,
     /// dark or light as it was, and every other color bright enough to read.
     pub fn strong(&self) -> Self {
@@ -230,6 +237,26 @@ impl Theme {
         }
     }
 
+    /// All that stand there, from left to right.
+    pub fn in_the_bar(&self) -> Vec<Corner> {
+        [self.left_of_time.clone(), self.right_of_time.clone()].concat()
+    }
+
+    /// Right before or right after another one. One that is only in the menu
+    /// can't have a neighbor in the bar.
+    pub fn put_next_to(&mut self, corner: Corner, other: Corner, after: bool) -> bool {
+        if corner == other || self.beside(other).is_none() {
+            return false;
+        }
+        self.put_beside(corner, None);
+        for side in [&mut self.left_of_time, &mut self.right_of_time] {
+            if let Some(at) = side.iter().position(|c| *c == other) {
+                side.insert(at + usize::from(after), corner);
+            }
+        }
+        true
+    }
+
     pub fn put_beside(&mut self, corner: Corner, to: Option<Beside>) {
         self.left_of_time.retain(|c| *c != corner);
         self.right_of_time.retain(|c| *c != corner);
@@ -268,6 +295,9 @@ struct Back {
     values: BTreeMap<String, Option<toml::Value>>,
     /// On the left of the time, on the right, or in the menu.
     corners: Vec<(Corner, Option<bool>)>,
+    /// All that stood there, from left to right, when only their order changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    order: Vec<Corner>,
 }
 
 /// Where one of them can stand as well.
@@ -454,6 +484,9 @@ impl Theme {
                 back.corners.push((corner, left));
             }
         }
+        if self.in_the_bar() != after.in_the_bar() {
+            back.order = self.in_the_bar();
+        }
         serde_json::to_string(&back).unwrap_or_default()
     }
 
@@ -497,6 +530,11 @@ impl Theme {
             let side = |left| if left { Beside::Left } else { Beside::Right };
             look.put_beside(corner, left.map(side));
         }
+        // What came there since stays behind them.
+        let place = |c: &Corner| back.order.iter().position(|was| was == c);
+        let last = back.order.len();
+        look.left_of_time.sort_by_key(|c| place(c).unwrap_or(last));
+        look.right_of_time.sort_by_key(|c| place(c).unwrap_or(last));
         look
     }
 
@@ -779,6 +817,24 @@ mod tests {
         // The way that older versions kept it.
         let old = toml::to_string(&second).unwrap();
         assert_eq!(now.went_back(&old), second);
+    }
+
+    #[test]
+    fn the_small_pictures_have_an_order_that_comes_back() {
+        let mut was = Theme::default();
+        for corner in [Corner::Network, Corner::Volume, Corner::Power] {
+            was.put_beside(corner, Some(Beside::Right));
+        }
+        let mut now = was.clone();
+        assert!(now.put_next_to(Corner::Power, Corner::Volume, false));
+        let order = [Corner::Network, Corner::Power, Corner::Volume];
+        assert_eq!(now.right_of_time, order);
+        assert_eq!(now.clone().went_back(&was.way_back(&now)), was);
+        // One from the menu comes along, and nothing goes beside one there.
+        assert!(now.put_next_to(Corner::Notifications, Corner::Network, false));
+        assert_eq!(now.right_of_time[0], Corner::Notifications);
+        assert!(!was.put_next_to(Corner::Volume, Corner::Notifications, true));
+        assert_eq!(was.right_of_time.len(), 3);
     }
 
     /// With strong contrast everything that is read has 7 to 1, in every look

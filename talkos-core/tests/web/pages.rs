@@ -85,3 +85,78 @@ fn two_pages_are_compared_and_a_link_alone_still_opens() {
     s.say("open https://example.com/one");
     assert_eq!(server.requests().len(), before);
 }
+
+/// A page where nearly every letter is a digit, which a model reads one by one.
+fn a_table(lines: usize) -> FakeServer {
+    FakeServer::with(move |_, _| {
+        let row = |at: usize| format!("<p>Harbor {at}: 2026-12-21, 412.18, 418.90, 18,220,113</p>");
+        let rows: String = (1..=lines).map(row).collect();
+        let page = format!(
+            "<html><title>Tides at Vell</title><body><h1>Tides at Vell</h1>{rows}</body></html>"
+        );
+        (200, page)
+    })
+}
+
+#[test]
+fn a_long_page_is_read_in_parts_and_never_all_at_once() {
+    let server = a_table(120);
+    let notes = ["Harbor 1 to 50.", "Harbor 51 to 100.", "Harbor 101 to 120."];
+    let mut s = setup(&[
+        notes[0],
+        notes[1],
+        notes[2],
+        "It lists the tides of 120 harbors.",
+    ]);
+    let reply = s.say(&format!("what does {}/tides say?", server.url()));
+    assert_eq!(reply.text, "It lists the tides of 120 harbors.");
+    assert_eq!(s.questions_to_the_model(), 4);
+    let asked = s.model.asked.lock().unwrap().clone();
+    // 4096 pieces with the answer in it, and a digit is one.
+    let digits = |text: &String| text.chars().filter(char::is_ascii_digit).count();
+    assert!(
+        asked.iter().all(|one| digits(one) < 3000),
+        "{:?}",
+        asked.iter().map(digits).collect::<Vec<_>>()
+    );
+    assert!(asked[2].contains("Harbor 120"));
+    assert!(reply.links.is_empty());
+}
+
+#[test]
+fn what_is_too_much_here_is_offered_to_the_cloud_with_one_word() {
+    let server = a_table(900);
+    let mut s = setup(&["It lists tides.", "It lists tides.", "It lists tides."]);
+    let link = format!("{}/tides", server.url());
+    let reply = s.say(&format!("what does {link} say?"));
+    assert!(reply.text.contains("haven't read the rest"), "{reply:?}");
+    assert!(
+        reply.text.ends_with("Or use a cloud model for all of it."),
+        "{reply:?}"
+    );
+    let [cloud] = &reply.links[..] else {
+        panic!("{reply:?}");
+    };
+    assert_eq!(cloud.words, "cloud");
+    assert!(
+        s.cloud.got.lock().unwrap().is_empty(),
+        "nothing goes by itself"
+    );
+    let reply = s.say(&cloud.say);
+    assert_eq!(reply.source, Source::Cloud("big".into()), "{reply:?}");
+    assert!(
+        reply.links.is_empty() && !reply.text.contains("haven't read"),
+        "{reply:?}"
+    );
+    let got = s.cloud.got.lock().unwrap().clone();
+    assert!(got[0].contains("Harbor 900"), "all of it is read there");
+    // One question went there, and the next one stays.
+    assert_eq!(s.assistant.status().mode, AiMode::Local);
+
+    s.say("stop offering the cloud");
+    let reply = s.say(&format!("what does {link} say?"));
+    assert!(
+        reply.links.is_empty() && !reply.text.contains("cloud"),
+        "{reply:?}"
+    );
+}

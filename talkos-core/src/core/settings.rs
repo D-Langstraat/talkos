@@ -100,6 +100,9 @@ pub enum LookUp {
 pub struct PacoSettings {
     /// "asked", "matters" or "everything": what he says without being asked.
     pub brings_up: BringsUp,
+    /// "a_word" or "a_sentence": what he says after a change that is in plain
+    /// sight.
+    pub after_a_change: AfterAChange,
     /// "off", "ask" or "every_day": whether he updates the system while nobody
     /// is there. The other parts have the same three.
     pub housekeeping: Housekeeping,
@@ -120,6 +123,7 @@ impl Default for PacoSettings {
     fn default() -> Self {
         Self {
             brings_up: BringsUp::default(),
+            after_a_change: AfterAChange::default(),
             housekeeping: Housekeeping::Off,
             snaps: Housekeeping::Off,
             flatpaks: Housekeeping::Off,
@@ -141,6 +145,15 @@ pub enum Housekeeping {
     AskFirst,
     #[serde(rename = "every_day")]
     EveryDay,
+}
+
+/// What Paco says after a change that anybody can see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterAChange {
+    #[default]
+    AWord,
+    ASentence,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -233,6 +246,9 @@ pub struct CloudSettings {
     /// Whether text found in the user's files and past chats may be included
     /// in a question that goes to the cloud.
     pub share_personal_context: bool,
+    /// Whether an answer may say that a model in the cloud could do it, where
+    /// the one here can't.
+    pub offer_it: bool,
     pub timeout_secs: u64,
 }
 
@@ -247,6 +263,7 @@ impl Default for CloudSettings {
             base_url: "https://api.openai.com/v1".to_string(),
             model: String::new(),
             share_personal_context: false,
+            offer_it: true,
             timeout_secs: 60,
         }
     }
@@ -713,6 +730,8 @@ mod tests {
             // Where a model is and which one. These alone send nothing.
             "cloud.base_url",
             "cloud.model",
+            // A line of words. Nothing goes out before someone presses it.
+            "cloud.offer_it",
             "cloud.timeout_secs",
             "local.endpoint",
             "local.model",
@@ -731,6 +750,7 @@ mod tests {
             "commands.typos",
             "commands.approved",
             "paco.brings_up",
+            "paco.after_a_change",
             // Off until someone says yes, with their password.
             "paco.housekeeping",
             "paco.snaps",

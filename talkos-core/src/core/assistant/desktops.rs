@@ -708,7 +708,12 @@ impl Assistant {
         };
         let there = now.called(number);
         let says = match late {
-            true => t!("desktops.opens_on_soon", app = names, name = there),
+            true => t!(
+                "desktops.opens_on_soon",
+                count = what.len(),
+                app = names,
+                name = there
+            ),
             false => t!(
                 "desktops.opened_on",
                 count = what.len(),

@@ -856,6 +856,15 @@ fn missing_file(record: &Record, output: &str) -> Diagnosis {
             )
             .a_slip()
         }
+        // The drive or the shared folder that it is on isn't there.
+        None if not_connected(Path::new(&name)).is_some() => {
+            let place = not_connected(Path::new(&name)).unwrap_or_default();
+            Diagnosis::new(t!(
+                "diagnose.isnt_connected",
+                place = paths::friendly(&place),
+                name = path.file_name().unwrap_or_default().to_string_lossy()
+            ))
+        }
         // A whole path says itself where it would be.
         None if Path::new(&name).is_absolute() => {
             Diagnosis::new(t!("diagnose.theres_no_on_this_computer", name = name))
@@ -866,6 +875,23 @@ fn missing_file(record: &Record, output: &str) -> Diagnosis {
             cwd = record.cwd
         )),
     }
+}
+
+/// Where drives and shared folders hang, with nothing hanging there now.
+fn not_connected(path: &Path) -> Option<PathBuf> {
+    let depth = [
+        ("/run/media", 5),
+        ("/media", 4),
+        ("/mnt/hgfs", 4),
+        ("/mnt", 3),
+    ];
+    let (_, depth) = depth.iter().find(|(top, _)| path.starts_with(top))?;
+    let mut parts = path.components();
+    let place: PathBuf = parts.by_ref().take(*depth).collect();
+    // Only a place above the file says something about it.
+    let above = place != path && parts.next().is_some();
+    let empty = || std::fs::read_dir(&place).is_ok_and(|mut all| all.next().is_none());
+    (above && (!place.exists() || empty())).then_some(place)
 }
 
 /// Replace a whole word once, leaving longer words that contain it alone.
@@ -952,6 +978,20 @@ fn why_only_read(output: &str, mounts: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drive_that_isnt_there_is_the_cause() {
+        for (path, place) in [
+            ("/mnt/hgfs/nowhere/setup.deb", Some("/mnt/hgfs/nowhere")),
+            ("/media/sam/Nowhere/a/b.txt", Some("/media/sam/Nowhere")),
+            ("/run/media/sam/Nowhere/b", Some("/run/media/sam/Nowhere")),
+            ("/mnt/nowhere", None),
+            ("/home/sam/notes.txt", None),
+        ] {
+            let found = not_connected(Path::new(path));
+            assert_eq!(found.as_deref(), place.map(Path::new), "{path}");
+        }
+    }
 
     #[test]
     fn stopping_what_isnt_there_is_no_failure() {

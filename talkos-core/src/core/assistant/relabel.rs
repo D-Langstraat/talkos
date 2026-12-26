@@ -652,6 +652,7 @@ impl Assistant {
             Vec::new(),
             vec![format!("{LOOK}{back}")],
         )
+        .in_a_word(t!("few_words.done"), "")
     }
 }
 

@@ -107,6 +107,11 @@ impl Assistant {
         let before = Theme::load();
         let mut look = before.clone();
         let under = look.colors.background;
+        let word = match wish {
+            Wish::Hide => t!("few_words.hidden"),
+            Wish::Show => t!("few_words.back"),
+            _ => t!("few_words.done"),
+        };
         let mut says = match wish {
             Wish::Named(name) => {
                 let code = everyday::code_of_color(&name).and_then(Rgb::read);
@@ -139,9 +144,11 @@ impl Assistant {
         if let Err(e) = look.save() {
             return Reply::sorry(t!("dress.i_couldnt_keep_that", e = e));
         }
-        if matches!(look.clock, Clock::Color(color) if color.contrast(under) < 3.0) {
+        let hard = matches!(look.clock, Clock::Color(color) if color.contrast(under) < 3.0);
+        let but = if hard { t!("clock.hard_to_see") } else { "" };
+        if hard {
             says += " ";
-            says += t!("clock.hard_to_see");
+            says += but;
         }
         let back = before.way_back(&look);
         let reply = self.remember_change(
@@ -150,6 +157,7 @@ impl Assistant {
             Vec::new(),
             vec![format!("{LOOK}{back}")],
         );
+        let reply = reply.in_a_word(word, but);
         match look.clock {
             Clock::Gone => reply.choice(t!("clock.show_it"), SHOW),
             _ => reply,

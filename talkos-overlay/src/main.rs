@@ -46,7 +46,7 @@ use talkos_core::core::assistant::menu::{Icon, Menu};
 use talkos_core::core::assistant::read_in;
 use talkos_core::core::assistant::said_at::{self, Said};
 use talkos_core::core::assistant::schedule::notification;
-use talkos_core::core::assistant::{windows, Progress, Reply, Status};
+use talkos_core::core::assistant::{windows, Link, Progress, Reply, Status};
 use talkos_core::core::exec::answers::Question;
 use talkos_core::core::keys::{self, Secret};
 use talkos_core::core::paths;
@@ -236,6 +236,8 @@ enum Message {
     CopySelected,
     /// One piece of text, or only the command in it.
     Copy(Piece),
+    /// All of a long output, and only its end again.
+    ShowAll(i64),
     SelectAll,
     /// Ctrl+V outside the line, or from the menu.
     Paste,
@@ -357,6 +359,8 @@ struct App {
     at: Option<i64>,
     selection: words::Shared,
     copied: Option<Piece>,
+    /// Whose long output is open.
+    all_shown: Option<i64>,
     /// Ctrl is held, so the wheel is for the size.
     ctrl: bool,
     notches: Notches,
@@ -609,6 +613,8 @@ struct Exchange {
     asked: String,
     answer: String,
     details: Option<String>,
+    /// All of them, when those are only the end.
+    all_details: Option<String>,
     /// What was asked is a command.
     bash: bool,
     /// Files that were dropped.
@@ -1295,6 +1301,11 @@ impl App {
                         send(Message::CopiedIsOld);
                     }),
                 ])
+            }
+            Message::ShowAll(place) => {
+                self.selection.borrow_mut().clear();
+                self.all_shown = (self.all_shown != Some(place)).then_some(place);
+                Task::none()
             }
             Message::CopiedIsOld => {
                 self.copied = None;
@@ -2272,6 +2283,7 @@ impl App {
             all.push(((place, ASKED), &exchange.asked));
             all.extend(in_parts(place, &exchange.answer));
             if let Some(details) = &exchange.details {
+                let details = self.the_lines(details, &exchange.all_details, place);
                 all.push(((place, DETAILS), details));
             }
         }
@@ -2281,6 +2293,7 @@ impl App {
             Some(reply) => {
                 all.extend(in_parts(place, &reply.text));
                 if let Some(details) = &reply.details {
+                    let details = self.the_lines(details, &reply.all_details, place);
                     all.push(((place, DETAILS), details));
                 }
             }
@@ -2289,6 +2302,15 @@ impl App {
         all.retain(|(_, text)| !text.is_empty());
         all.sort_by_key(|(piece, _)| *piece);
         all
+    }
+
+    /// What stands there now: the end of it, or all.
+    fn the_lines<'a>(&self, details: &'a str, all: &'a Option<String>, place: i64) -> &'a str {
+        match (all, above(details)) {
+            (Some(all), _) if self.all_shown == Some(place) => all,
+            (Some(_), Some((_, rest))) => rest,
+            _ => details,
+        }
     }
 
     /// Where an exchange stands from top to bottom.
@@ -2323,6 +2345,21 @@ impl App {
                 }
             };
         }
+        if piece.1 == DETAILS {
+            // All of it, also what isn't open.
+            let now = piece.0 == self.place(self.number);
+            let all = match now {
+                true => self.reply.as_ref().and_then(|r| r.all_details.clone()),
+                false => {
+                    let mut past = self.past.iter();
+                    let one = past.find(|one| self.place(one.number) == piece.0);
+                    one.and_then(|one| one.all_details.clone())
+                }
+            };
+            if let Some(all) = all {
+                return Some(only_commands(&all).unwrap_or(all));
+            }
+        }
         let pieces = self.pieces();
         let (_, text) = pieces.iter().find(|(p, _)| *p == piece)?;
         Some(match piece.1 {
@@ -2344,6 +2381,7 @@ impl App {
                     asked: said.asked.clone(),
                     answer: said.answer.clone(),
                     details: None,
+                    all_details: None,
                     bash: said.bash,
                     file: false,
                     cloud: said.cloud.clone(),
@@ -2736,6 +2774,7 @@ impl App {
                 asked: std::mem::take(&mut self.asked),
                 answer: reply.text,
                 details: reply.details,
+                all_details: reply.all_details,
                 bash: reply.to_bash,
                 file: self.asked_is_a_file,
                 cloud: match reply.source {
@@ -3320,7 +3359,7 @@ impl App {
             return body.into();
         };
 
-        let answer = self.answered(&reply.text, place, 17.0);
+        let answer = self.answered(&reply.text, &reply.links, place, 17.0);
         // A timer has its buttons on its own line, right above.
         let there = timers::has_these_buttons(&self.now.timers, &reply.choices);
         let buttons = (!reply.choices.is_empty() && !there).then(|| {
@@ -3348,7 +3387,7 @@ impl App {
         let details = reply
             .details
             .as_ref()
-            .map(|details| self.as_it_is(details, (place, DETAILS)));
+            .map(|details| self.as_it_is(details, &reply.all_details, (place, DETAILS)));
         let mut later = None;
         let alone = self.asked.is_empty();
         if !alone {
@@ -3636,13 +3675,19 @@ impl App {
     }
 
     /// What Paco said. Code in it has its own box, to copy and to run.
-    fn answered<'a>(&'a self, answer: &'a str, place: i64, size: f32) -> Element<'a, Message> {
+    fn answered<'a>(
+        &'a self,
+        answer: &'a str,
+        links: &[Link],
+        place: i64,
+        size: f32,
+    ) -> Element<'a, Message> {
         let mut all = column![].spacing(10).width(Fill);
         let parts = fences::parts(answer);
         for (piece, part) in (ANSWER..DETAILS).zip(&parts) {
             let piece = (place, piece);
             all = all.push(match part.code {
-                false => Element::from(self.piece(part.text, piece).size(size)),
+                false => Element::from(self.piece(part.text, piece).size(size).links(links)),
                 true => {
                     let words = self.piece(part.text, piece).size(14.0).font(look::code());
                     let run = part.runs.then(|| {
@@ -3676,11 +3721,15 @@ impl App {
         if !alone {
             body = body.push(self.bubble(&exchange.asked, place, exchange.bash, exchange.file));
         }
-        body = body
-            .push(self.name(Some(place)))
-            .push(self.answered(&exchange.answer, place, 16.0));
+        body = body.push(self.name(Some(place))).push(self.answered(
+            &exchange.answer,
+            &[],
+            place,
+            16.0,
+        ));
         if let Some(details) = &exchange.details {
-            body = body.push(self.as_it_is(details, (place, DETAILS)));
+            let all = &exchange.all_details;
+            body = body.push(self.as_it_is(details, all, (place, DETAILS)));
         }
         let cloud = exchange.cloud.clone().map(|model| {
             let says = Source::Cloud(model).label();
@@ -3690,8 +3739,23 @@ impl App {
     }
 
     /// Commands and their output.
-    fn as_it_is<'a>(&'a self, details: &'a str, piece: Piece) -> Element<'a, Message> {
-        let words = self.piece(details, piece).size(13.0).font(look::code());
+    fn as_it_is<'a>(
+        &'a self,
+        details: &'a str,
+        all: &'a Option<String>,
+        piece: Piece,
+    ) -> Element<'a, Message> {
+        let shown = self.the_lines(details, all, piece.0);
+        let words = self.piece(shown, piece).size(13.0).font(look::code());
+        // "[20 lines above]" opens right where it stands, and folds again.
+        let more = above(details).filter(|_| all.is_some()).map(|(count, _)| {
+            let says = match self.all_shown == Some(piece.0) {
+                true => t!("window.fold").to_string(),
+                false => t!("window.lines_above", count = count),
+            };
+            small_button(look::word(&says), Message::ShowAll(piece.0))
+        });
+        let words = column![].push(more).push(words).spacing(8).width(Fill);
         container(row![words, self.copy_button(piece)].spacing(12))
             .padding(12)
             .width(Fill)
@@ -3887,6 +3951,13 @@ fn always_seen(reply: &Reply) -> Option<String> {
 }
 
 fn source_line(reply: &Reply) -> Option<Element<'_, Message>> {
+    let credit = reply.credit.as_deref();
+    let credit = credit.map(|from| text(from).size(12).color(look::faint()));
+    let who = who_line(reply);
+    (credit.is_some() || who.is_some()).then(|| column![credit, who].spacing(4).into())
+}
+
+fn who_line(reply: &Reply) -> Option<Element<'_, Message>> {
     let color = match reply.source {
         Source::Cloud(_) => look::cloud(),
         _ => look::faint(),
@@ -3900,6 +3971,12 @@ fn inset(_: &Theme) -> container::Style {
         border: border::rounded(8),
         ..container::Style::default()
     }
+}
+
+/// "[20 lines above]", and what stands below it.
+fn above(details: &str) -> Option<(usize, &str)> {
+    let (count, rest) = details.strip_prefix('[')?.split_once(" lines above]\n")?;
+    Some((count.parse().ok()?, rest))
 }
 
 /// The commands in what an answer shows, without the sign in front of them.

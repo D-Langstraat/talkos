@@ -530,6 +530,58 @@ pub(super) fn is_an_offer(sentence: &str) -> bool {
     low.contains("i can look on ") || low.contains("with only these words")
 }
 
+/// "I recommend checking the official site". They asked so that they wouldn't
+/// have to.
+pub(super) fn is_homework(sentence: &str) -> bool {
+    let low = sentence.to_lowercase().replace('\u{2019}', "'");
+    let has = |any: &[&str]| any.iter().any(|says| low.contains(says));
+    let to_do = has(&[
+        "you can ",
+        "you could ",
+        "you may want",
+        "you might want",
+        "you should ",
+        "i recommend",
+        "i'd recommend",
+        "i suggest",
+        "i'd suggest",
+        "it's best to",
+        "it is best to",
+        "please ",
+        "for the most accurate",
+        "for the most up-to-date",
+        "for the latest",
+        "to be sure,",
+        "to verify",
+    ]) || ["check ", "visit ", "consult ", "look up ", "search "]
+        .iter()
+        .any(|start| low.trim_start().starts_with(start));
+    let elsewhere = has(&[
+        "official",
+        "website",
+        "web site",
+        "online",
+        "wikipedia",
+        "imdb",
+        "google",
+        "search engine",
+        "reliable source",
+        "trusted source",
+        "other source",
+        "up-to-date source",
+        "news source",
+        "the internet",
+        "the web",
+        "a quick search",
+        "look it up",
+        "looking it up",
+        "encyclopedia",
+        "database",
+        "streaming service",
+    ]);
+    to_do && elsewhere
+}
+
 /// It may be different next week.
 fn passes(question: &str) -> bool {
     moves_on(question)
@@ -601,6 +653,101 @@ pub(super) fn moves_on(question: &str) -> bool {
             .iter()
             .any(|w| w.len() == 4 && w.parse::<u32>().is_ok())
         && (by_its_word || an_office && !was)
+}
+
+/// How many, how far, which year: a small model has one for everything, and
+/// says the wrong one as surely as the right one. What a foot has in inches is
+/// no such thing.
+pub(super) fn wants_a_number(question: &str) -> bool {
+    let words = words_in(question);
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let by_its_words = match words.as_slice() {
+        ["how", what, ..] => !["do", "does", "did", "is", "are", "to"].contains(what),
+        ["when", ..] => true,
+        ["what" | "which", "year" | "date" | "day", ..] => true,
+        ["what", "is" | "was" | "are" | "were", ..] => has(&[
+            "number",
+            "population",
+            "height",
+            "distance",
+            "length",
+            "weight",
+            "size",
+            "speed",
+            "age",
+            "date",
+            "year",
+            "percentage",
+        ]),
+        ["in", "what" | "which", "year", ..] => true,
+        _ => false,
+    };
+    // Of whom or what stands in the chat, and not in the question.
+    let points_back = has(&["there", "they", "them", "he", "she", "him", "her", "that"]);
+    let units = [
+        "second",
+        "minute",
+        "hour",
+        "day",
+        "week",
+        "month",
+        "year",
+        "decade",
+        "century",
+        "inch",
+        "foot",
+        "feet",
+        "yard",
+        "mile",
+        "meter",
+        "metre",
+        "centimeter",
+        "centimetre",
+        "millimeter",
+        "kilometer",
+        "kilometre",
+        "ounce",
+        "pound",
+        "ton",
+        "gram",
+        "kilogram",
+        "kilo",
+        "cup",
+        "teaspoon",
+        "tablespoon",
+        "pint",
+        "quart",
+        "gallon",
+        "liter",
+        "litre",
+        "bit",
+        "byte",
+        "kilobyte",
+        "megabyte",
+        "gigabyte",
+        "terabyte",
+        "cent",
+        "dime",
+        "quarter",
+        "dozen",
+    ];
+    let a_unit = |w: &&&str| {
+        let one = w.strip_suffix('s').unwrap_or(w);
+        let one = one
+            .strip_suffix("ie")
+            .map_or(one.to_string(), |c| format!("{c}y"));
+        units.contains(&one.as_str()) || **w == "inches" || **w == "leap"
+    };
+    let carries = words
+        .iter()
+        .skip(2)
+        .filter(|w| !AROUND.contains(w) && w.parse::<f64>().is_err());
+    let only_units = carries.clone().count() > 1 && carries.clone().all(|w| a_unit(&w));
+    by_its_words
+        && !points_back
+        && !only_units
+        && (sure::wants_a_fact(question) || words.first() == Some(&"in"))
 }
 
 /// The words that carry a question, to know it again.
@@ -909,14 +1056,13 @@ impl Assistant {
             question: kept.question.clone(),
             words: vec![kept.words.clone()],
         });
-        let says = t!(
+        let credit = t!(
             "looked_up.read_on",
-            answer = kept.answer,
             source = self.source(),
             title = kept.title,
             day = day(kept.at)
         );
-        let reply = Reply::say(says).for_anyone();
+        let reply = Reply::say(kept.answer).credit(credit).for_anyone();
         let reply = match old && self.settings.web.look_up != LookUp::Never {
             true => reply.choice(
                 t!("looked_up.look_again"),
@@ -1118,6 +1264,8 @@ impl Assistant {
             ),
         };
         let known = match already {
+            // A number that no page has is a guess.
+            _ if wants_a_number(&wanted.question) => None,
             Some(said) if admits_it(&said.text) => None,
             Some(said) => Some(said.text.clone()),
             None => self.known_of_the_world(&wanted.question).map(|r| r.text),
@@ -1143,10 +1291,21 @@ impl Assistant {
     /// every few years, and a model stopped learning one day. So for these the
     /// page comes first, and a memory is said to be one.
     pub(super) fn read_first(&mut self, question: &str, progress: OnProgress) -> Option<Reply> {
-        if self.settings.web.look_up != LookUp::Always || !moves_on(question) {
+        let a_number =
+            wants_a_number(question) && (asks_what_was(question) || !changes_by_the_day(question));
+        if !moves_on(question) && !a_number {
+            return None;
+        }
+        let always = self.settings.web.look_up == LookUp::Always;
+        if !always && (!a_number || self.brain.asks_the_cloud()) {
             return None;
         }
         let words = self.may_look_up(question)?;
+        if !always {
+            // They can have it from memory too, and then it says so.
+            let guess = Reply::say(t!("looked_up.only_a_guess"));
+            return Some(self.offer_to_look(question, guess, progress));
+        }
         let wanted = self.wanted(question, &words);
         Some(self.look_it_up(&wanted, None, progress))
     }
@@ -1155,7 +1314,7 @@ impl Assistant {
         if !reply.ok || reply.asks || !moves_on(question) || admits_it(&reply.text) {
             return reply;
         }
-        reply.text = t!("looked_up.may_be_old", answer = reply.text.trim_end());
+        reply.credit = Some(t!("looked_up.may_be_old").into());
         let Some(words) = self.may_look_up(question) else {
             return reply;
         };
@@ -1220,6 +1379,7 @@ impl Assistant {
             ))
             .for_anyone();
         }
+        // A number I only remember is no answer in its place.
         let reply = Reply::sorry(match trouble {
             Trouble::Unreachable(_) => t!("looked_up.cant_reach", source = self.source()),
             Trouble::Busy(_) => t!("get_picture.too_busy", source = self.source()),
@@ -1227,10 +1387,7 @@ impl Assistant {
                 t!("looked_up.no_answer", source = self.source())
             }
         });
-        match trouble {
-            Trouble::Busy(_) => reply.choice(t!("cloud_voice.try_again"), question),
-            _ => reply,
-        }
+        reply.choice(t!("cloud_voice.try_again"), question)
     }
 
     /// "Mercury" is a planet, a metal and a singer.
@@ -1314,7 +1471,11 @@ impl Assistant {
             self.log("WARN", "an answer with more in it than the page, not said");
             return None;
         }
-        Some(answer)
+        // A name alone is an answer, and ends like one.
+        Some(match answer.ends_with(char::is_alphanumeric) {
+            true => format!("{answer}."),
+            false => answer,
+        })
     }
 
     fn found(&mut self, question: &str, words: &str, answer: String, page: &Page) -> Reply {
@@ -1332,26 +1493,16 @@ impl Assistant {
             }
         }
         let source = self.source();
-        Reply::say(match moves_on(question) {
-            true => t!(
-                "looked_up.from_today",
-                answer = answer,
-                source = source,
-                title = page.title,
-                day = day(Local::now().timestamp())
-            ),
-            false => t!(
-                "looked_up.from",
-                answer = answer,
-                source = source,
-                title = page.title
-            ),
-        })
-        .for_anyone()
-        .choice(
-            t!("looked_up.open_the_page"),
-            format!("open {}", page.address),
-        )
+        Reply::say(answer)
+            .credit(match moves_on(question) {
+                true => t!("looked_up.from_today", source = source, title = page.title),
+                false => t!("looked_up.from", source = source, title = page.title),
+            })
+            .for_anyone()
+            .choice(
+                t!("looked_up.open_the_page"),
+                format!("open {}", page.address),
+            )
     }
 }
 
@@ -1369,6 +1520,50 @@ fn day(at: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_number_of_the_world_is_looked_up_first() {
+        for yes in [
+            "how many episodes are in season 2 of The Lanterns?",
+            "how tall is the tower of Vell",
+            "when was the harbor bridge built?",
+            "what year did the ferry sink",
+            "what is the population of Vell",
+            "in what year was the lighthouse built",
+        ] {
+            assert!(wants_a_number(yes), "{yes}");
+        }
+        for no in [
+            "how many inches are in a foot?",
+            "how many days are in a leap year",
+            "how many ounces in 2 pounds",
+            "how do tides work",
+            "how are you today",
+            "how many of them were there",
+            "who painted the harbor",
+            "what is the capital of Vell",
+        ] {
+            assert!(!wants_a_number(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn nobody_is_sent_to_look_it_up_themselves() {
+        for homework in [
+            "You can check the official website for the exact number.",
+            "For the most accurate information, I recommend looking it up on IMDb.",
+            "Check Wikipedia to be sure.",
+        ] {
+            assert!(is_homework(homework), "{homework}");
+        }
+        for not in [
+            "The site was built in 1901.",
+            "You can see the harbor from the hill.",
+            "It was the first website of its kind.",
+        ] {
+            assert!(!is_homework(not), "{not}");
+        }
+    }
 
     #[test]
     fn asking_to_look_something_up() {

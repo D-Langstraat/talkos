@@ -19,6 +19,9 @@ pub(super) struct Wish {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum To {
     Side(Beside),
+    /// Right before or right after another one of them.
+    NextTo(Corner, bool),
+    Swap(Corner),
     /// Next to the time, on any side.
     Any,
     Menu,
@@ -73,6 +76,9 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         .filter(|w| !w.is_empty())
         .collect();
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    if let Some(wish) = next_to(&words) {
+        return Some(wish);
+    }
     let mut named = NAMES.iter().filter(|(_, names)| has(names));
     let several = has(&["icons", "buttons", "symbols", "pictures"]);
     let (corner, names) = match (named.next(), named.next()) {
@@ -82,8 +88,14 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     };
     // Whose bar it is: there are icons in the dock and on the desktop too.
     let the_end = has(&["end", "edge", "far", "corner", "bar"]) && !has(&["task", "top"]);
-    let the_time =
-        has(&["time", "clock"]) || the_end && (corner.is_some() || has(&["terminal", "your"]));
+    // Ubuntu's own can't be moved, so a button with its name is one of mine.
+    let one_of_mine = corner.is_some()
+        && has(&["icon", "button", "symbol", "bell"])
+        && has(&["side", "hand", "end"])
+        && !has(&["task", "top"]);
+    let the_time = has(&["time", "clock"])
+        || one_of_mine
+        || the_end && (corner.is_some() || has(&["terminal", "your"]));
     let known = |w: &str| AROUND.contains(&w) || CHATTER.contains(&w) || names.contains(&w);
     if words.len() > 18 || !words.iter().all(|w| known(w)) {
         return None;
@@ -106,8 +118,119 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     does.then_some(Wish { corner, to })
 }
 
+/// "Put the sound icon left of the power icon", "swap the bell and the wifi
+/// icon". The first one goes, and the second one stays.
+fn next_to(words: &[&str]) -> Option<Wish> {
+    let corner = |w: &str| NAMES.iter().find(|(_, names)| names.contains(&w));
+    let mut at = words
+        .iter()
+        .enumerate()
+        .filter_map(|(i, w)| corner(w).map(|(corner, _)| (i, *corner)));
+    let (one, corner_one) = at.next()?;
+    let (other, corner_other) = at.next()?;
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let more = [
+        "swap",
+        "switch",
+        "exchange",
+        "places",
+        "between",
+        "front",
+        "behind",
+        "ahead",
+        "directly",
+        "right",
+        "should",
+        "positions",
+        "order",
+        "bell",
+    ];
+    let known = |w: &&str| {
+        corner(w).is_some() || AROUND.contains(w) || CHATTER.contains(w) || more.contains(w)
+    };
+    let a_picture = has(&[
+        "icon", "icons", "button", "buttons", "symbol", "symbols", "bell",
+    ]);
+    if at.next().is_some() || !a_picture || words.len() > 18 || !words.iter().all(known) {
+        return None;
+    }
+    let corner = Some(corner_one);
+    if has(&["swap", "switch", "exchange"]) {
+        return (corner_one != corner_other).then_some(Wish {
+            corner,
+            to: To::Swap(corner_other),
+        });
+    }
+    // Only what stands between the two says how: "to the left of", "before".
+    let between = &words[one + 1..other];
+    let says = |any: &[&str]| between.iter().any(|w| any.contains(w));
+    let after = match (
+        says(&["left", "before", "front", "ahead"]),
+        says(&["right", "after", "behind", "next", "beside", "by", "near"]),
+    ) {
+        (true, _) => false,
+        (_, true) => true,
+        _ => return None,
+    };
+    Some(Wish {
+        corner,
+        to: To::NextTo(corner_other, after),
+    })
+}
+
+fn name_of(corner: Corner) -> &'static str {
+    match corner {
+        Corner::Network => t!("beside_time.network"),
+        Corner::Notifications => t!("beside_time.notifications"),
+        Corner::Volume => t!("beside_time.volume"),
+        Corner::Power => t!("beside_time.power"),
+    }
+}
+
 impl Assistant {
+    /// Among each other. One that is only in the menu comes along to where the
+    /// other one is, and with both in the menu there is no order to change.
+    fn set_their_order(&mut self, corner: Corner, other: Corner, to: To) -> Reply {
+        let before = Theme::load();
+        let mut look = before.clone();
+        let (name, beside) = (name_of(corner), name_of(other));
+        let went = match to {
+            To::Swap(_) => {
+                let both = [corner, other].iter().all(|c| before.beside(*c).is_some());
+                for side in [&mut look.left_of_time, &mut look.right_of_time] {
+                    for one in side.iter_mut() {
+                        *one = match *one {
+                            c if c == corner => other,
+                            c if c == other => corner,
+                            c => c,
+                        };
+                    }
+                }
+                both
+            }
+            To::NextTo(_, after) => look.put_next_to(corner, other, after),
+            _ => false,
+        };
+        if !went {
+            return Reply::sorry(t!("beside_time.only_in_the_menu_now", name = beside)).choice(
+                t!("beside_time.both_at_the_right"),
+                words_for(other, Some(Beside::Right)),
+            );
+        }
+        if look == before {
+            return Reply::say(t!("beside_time.is_there_already", name = name));
+        }
+        if let Err(e) = look.save() {
+            return Reply::sorry(t!("dress.i_couldnt_keep_that", e = e));
+        }
+        let says = t!("beside_time.is_beside", name = name, other = beside);
+        self.keep_the_bar(&before, &look, &says, t!("beside_time.about", name = name))
+    }
+
     pub(super) fn set_beside_time(&mut self, wish: Wish) -> Reply {
+        if let (Some(corner), To::NextTo(other, _) | To::Swap(other)) = (wish.corner, wish.to) {
+            return self.set_their_order(corner, other, wish.to);
+        }
         let before = Theme::load();
         let mut look = before.clone();
         let all = || NAMES.iter().map(|(corner, _)| *corner);
@@ -123,7 +246,7 @@ impl Assistant {
         let to = match wish.to {
             To::Side(side) => Some(side),
             To::Any => Some(now.unwrap_or(Beside::Right)),
-            To::Menu => None,
+            To::Menu | To::NextTo(..) | To::Swap(_) => None,
         };
         for corner in &which {
             look.put_beside(*corner, to);
@@ -131,12 +254,7 @@ impl Assistant {
         if wish.corner.is_none() {
             return self.set_them_all(&before, &look, to);
         }
-        let name = match which[0] {
-            Corner::Network => t!("beside_time.network"),
-            Corner::Notifications => t!("beside_time.notifications"),
-            Corner::Volume => t!("beside_time.volume"),
-            Corner::Power => t!("beside_time.power"),
-        };
+        let name = name_of(which[0]);
         if now == to {
             return Reply::say(t!("beside_time.is_there_already", name = name));
         }
@@ -171,6 +289,7 @@ impl Assistant {
     fn keep_the_bar(&mut self, before: &Theme, look: &Theme, says: &str, about: String) -> Reply {
         let back = before.way_back(look);
         self.remember_change(says, about, Vec::new(), vec![format!("{LOOK}{back}")])
+            .in_a_word(t!("few_words.moved"), "")
     }
 }
 
@@ -228,7 +347,34 @@ mod tests {
         ] {
             assert_eq!(understand(text), Some(Wish { corner: None, to }), "{text}");
         }
+        for (text, corner, to) in [
+            (
+                "put the sound icon left of the power icon",
+                Corner::Volume,
+                To::NextTo(Corner::Power, false),
+            ),
+            (
+                "move the bell to the right of the wifi icon please",
+                Corner::Notifications,
+                To::NextTo(Corner::Network, true),
+            ),
+            (
+                "swap the network icon and the power icon",
+                Corner::Network,
+                To::Swap(Corner::Power),
+            ),
+            (
+                "move the power button to the right side",
+                Corner::Power,
+                side(Beside::Right),
+            ),
+        ] {
+            let corner = Some(corner);
+            assert_eq!(understand(text), Some(Wish { corner, to }), "{text}");
+        }
         for text in [
+            "is the network or the power button broken",
+            "turn off the sound and the network",
             "put the volume on the left",
             "put the icons on the right",
             "align the icons of the task bar to the left",
@@ -246,7 +392,7 @@ mod tests {
                 let wish = understand(&words_for(*corner, to)).unwrap();
                 let same = match wish.to {
                     To::Side(side) => Some(side),
-                    To::Any | To::Menu => None,
+                    _ => None,
                 };
                 assert_eq!((wish.corner, same), (Some(*corner), to));
             }

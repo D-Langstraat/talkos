@@ -2197,6 +2197,7 @@ impl Assistant {
             });
         }
         self.remember_change(says, "background".to_string(), set, Vec::new())
+            .in_a_word(t!("few_words.done"), "")
     }
 
     fn files_with(&mut self, words: &str, said: &str) -> Reply {

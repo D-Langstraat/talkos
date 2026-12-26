@@ -101,6 +101,69 @@ pub enum Trouble {
     Stuck,
 }
 
+/// Why the model here gave no answer although it runs, for the way out of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Beyond {
+    /// More to read than fits in one go.
+    TooLong,
+    /// It needs more memory than is free.
+    NoMemory,
+    /// It ran out of time.
+    TooSlow,
+}
+
+/// What a piece of text costs a model at the most, in its own small pieces.
+/// Counting too many only leaves some room free. Counting too few loses the
+/// answer.
+pub(super) fn weighs(text: &str) -> usize {
+    let mut all = 0;
+    let mut word = 0;
+    for c in text.chars() {
+        match c {
+            c if c.is_ascii_alphabetic() => word += 1,
+            // Words with ü or ж in them take about twice as much.
+            c if c.is_alphabetic() && c < '\u{530}' => word += 2,
+            // A space belongs to the word after it. A digit or a sign stands
+            // alone, and so does each letter of the other alphabets.
+            c => {
+                all += usize::div_ceil(word, 5) + usize::from(c != ' ');
+                word = 0;
+            }
+        }
+    }
+    all + usize::div_ceil(word, 5)
+}
+
+/// What the marks around each message cost.
+const AROUND: usize = 8;
+
+/// Take from the longest message what doesn't fit into `room`. The end of it
+/// stays, because the question stands there, and so does the beginning.
+fn made_to_fit(messages: &mut [LlmChatMessage], room: usize) -> bool {
+    let mut cut = false;
+    for _ in 0..12 {
+        let each: Vec<usize> = messages.iter().map(|m| weighs(&m.content)).collect();
+        let over = (each.iter().sum::<usize>() + AROUND * each.len()).saturating_sub(room);
+        let Some(longest) = (0..each.len())
+            .max_by_key(|at| each[*at])
+            .filter(|_| over > 0)
+        else {
+            return cut;
+        };
+        cut = true;
+        let text = &mut messages[longest].content;
+        let long = text.chars().count();
+        let share = over as f64 / each[longest].max(1) as f64;
+        let gone = ((long as f64 * share).ceil() as usize + 40).min(long);
+        let tail = 700.min((long - gone) / 2);
+        let head = long - gone - tail;
+        let begins: String = text.chars().take(head).collect();
+        let ends: String = text.chars().skip(long - tail).collect();
+        *text = format!("{begins}\n[...]\n{ends}");
+    }
+    cut
+}
+
 /// Why it didn't come back by itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StillDown {
@@ -150,6 +213,10 @@ pub struct Brain {
     pub(super) is_stuck: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     /// Why it couldn't, for what I offer to do about it.
     pub(super) still_down: Mutex<Option<StillDown>>,
+    /// Why it had no answer although it runs.
+    pub(super) beyond: Mutex<Option<Beyond>>,
+    /// What went wrong in the words of whoever said it, for the log.
+    pub(super) said_wrong: Mutex<Option<String>>,
     pub(super) share_personal: bool,
     context_tokens: u32,
     max_answer_tokens: u32,
@@ -171,6 +238,8 @@ impl Brain {
             waker: None,
             is_stuck: None,
             still_down: Mutex::default(),
+            beyond: Mutex::default(),
+            said_wrong: Mutex::default(),
             share_personal: settings.cloud.share_personal_context,
             context_tokens: settings.local.context_tokens,
             max_answer_tokens: settings.ai.max_answer_tokens,
@@ -219,6 +288,29 @@ impl Brain {
     /// Room for the conversation, leaving space for the answer.
     pub fn prompt_budget(&self) -> usize {
         (self.context_tokens.saturating_sub(self.max_answer_tokens)) as usize
+    }
+
+    /// Whether the next question goes to the model in the cloud.
+    pub(super) fn asks_the_cloud(&self) -> bool {
+        let there = self.cloud_this_time || self.mode == AiMode::Cloud && !self.private;
+        there && self.cloud.is_some()
+    }
+
+    /// How many letters of these texts whoever answers can read at once.
+    /// `usual` is what the model here gets with its usual room, and `beside`
+    /// is what the rest of the question may weigh.
+    pub(super) fn letters_that_fit(&self, texts: &[&str], usual: usize, beside: usize) -> usize {
+        /// About sixty pages, which every model in the cloud can read.
+        const IN_THE_CLOUD: usize = 120_000;
+        if self.asks_the_cloud() {
+            return IN_THE_CLOUD;
+        }
+        let letters: usize = texts.iter().map(|text| text.chars().count()).sum();
+        let weight: usize = texts.iter().map(|text| weighs(text)).sum();
+        let room = self.prompt_budget().saturating_sub(beside);
+        let fits = letters.max(1) * room / weight.max(1);
+        let usual_room = LocalSettings::default().context_tokens as usize;
+        fits.min(usual * self.context_tokens as usize / usual_room.max(1))
     }
 
     /// Get an answer, streaming it to `on_text` as it arrives.
@@ -396,14 +488,54 @@ impl Brain {
             .map(|(text, _)| text)
     }
 
+    /// The model here can't do this one. What it said itself is for the log,
+    /// and a person gets the reason.
+    fn beyond_it(&self, why: Beyond, raw: &LlmError) -> String {
+        *self.beyond.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+        match why {
+            Beyond::TooLong => t!("brain.too_long").to_string(),
+            Beyond::NoMemory => match memory_in(&raw.to_string()) {
+                Some((needs, free)) => t!("brain.no_memory_for_it", needs = needs, free = free),
+                None => t!("brain.no_memory").to_string(),
+            },
+            Beyond::TooSlow => t!("brain.the_model_took_too_long_a").to_string(),
+        }
+    }
+
+    /// So much is read at once from now on.
+    pub(super) fn reads(&mut self, tokens: u32) {
+        self.context_tokens = tokens;
+        self.models.context_tokens = tokens;
+        self.forget_answers();
+    }
+
+    /// Whether the model still answers with that much room.
+    pub(super) fn try_room(&self, tokens: u32) -> Result<(), String> {
+        let request = LlmRequest {
+            model: Some(self.model_for(Task::Chat).to_string()),
+            messages: Some(vec![LlmChatMessage::new("user", "Hi")]),
+            max_tokens: Some(1),
+            context_tokens: Some(tokens),
+            ..LlmRequest::default()
+        };
+        self.ask_local(request, &mut |_| {}).map(|_| ())
+    }
+
     fn ask_local(
         &self,
-        request: LlmRequest,
+        mut request: LlmRequest,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<(String, String), String> {
         let Some(local) = &self.local else {
             return Err(t!("brain.theres_no_model_on_this_computer").to_string());
         };
+        *self.beyond.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // A little stays free, because this only estimates.
+        let answer = request.max_tokens.unwrap_or(self.max_answer_tokens) as usize;
+        let room = (self.context_tokens as usize).saturating_sub(answer + 32);
+        if let Some(messages) = &mut request.messages {
+            made_to_fit(messages, room);
+        }
         let model = request.model.clone().unwrap_or_default();
         // Waiting for the question to run out would take minutes.
         let stuck = self.is_stuck.as_ref().is_some_and(|is_stuck| is_stuck());
@@ -411,8 +543,18 @@ impl Brain {
             true => Err(LlmError::Timeout("no sign of life".into())),
             false => local.stream(request.clone(), on_text),
         };
+        if let (Err(raw), Some(messages)) = (&answer, &mut request.messages) {
+            if beyond(raw) == Some(Beyond::TooLong) {
+                let now: usize = messages.iter().map(|m| weighs(&m.content) + AROUND).sum();
+                made_to_fit(messages, now.min(room) * 3 / 5);
+                answer = local.stream(request.clone(), on_text);
+            }
+        }
         if stopping() {
             return Err(t!("brain.i_stopped_there").to_string());
+        }
+        if let Err(raw) = &answer {
+            *self.said_wrong.lock().unwrap_or_else(|e| e.into_inner()) = Some(raw.to_string());
         }
         let trouble = match &answer {
             Err(LlmError::Transport(_)) => Some(Trouble::Gone),
@@ -445,19 +587,97 @@ impl Brain {
                 "brain.the_model_isnt_installed_yet_running",
                 model = model
             )),
-            Err(LlmError::Timeout(_)) => Err(t!("brain.the_model_took_too_long_a").to_string()),
-            Err(error) => Err(t!("brain.the_model_had_a_problem", error = error)),
+            Err(raw) => Err(match beyond(&raw) {
+                Some(why) => self.beyond_it(why, &raw),
+                None => t!("brain.the_model_had_a_problem").to_string(),
+            }),
         }
     }
 }
 
-/// Small models mark words with ` and ** although nothing here shows those as
-/// anything else. A block of code keeps its marks.
-fn without_marks(text: &str) -> String {
-    if text.contains("```") {
-        return text.to_string();
+/// Which of the known reasons it is, from what the program that runs the model
+/// said.
+fn beyond(raw: &LlmError) -> Option<Beyond> {
+    if matches!(raw, LlmError::Timeout(_)) {
+        return Some(Beyond::TooSlow);
     }
-    text.replace("**", "").replace('`', "")
+    let said = raw.to_string().to_lowercase();
+    let has = |any: &[&str]| any.iter().any(|one| said.contains(one));
+    if has(&["context length", "context window", "context size"]) {
+        return Some(Beyond::TooLong);
+    }
+    has(&["system memory", "out of memory", "unable to allocate"]).then_some(Beyond::NoMemory)
+}
+
+/// "requires more system memory (5.5 GiB) than is available (3.2 GiB)".
+fn memory_in(said: &str) -> Option<(String, String)> {
+    let mut found = said
+        .split('(')
+        .skip(1)
+        .filter_map(|part| part.split_once(')').map(|(inside, _)| inside))
+        .filter(|inside| inside.ends_with("iB") && inside.starts_with(|c: char| c.is_ascii_digit()))
+        .map(|size| size.replace("iB", "B"));
+    Some((found.next()?, found.next()?))
+}
+
+/// Small models mark words with `, * and ** and lines with #, although nothing
+/// here shows those as anything else. A block of code keeps its marks, and so
+/// does what a star means something in: "*.txt", "5*3", "SELECT *".
+fn without_marks(text: &str) -> String {
+    let mut code = false;
+    let mut lines = Vec::new();
+    for line in text.split('\n') {
+        let fence = line.trim_start().starts_with("```");
+        code ^= fence;
+        if code || fence {
+            lines.push(line.to_string());
+            continue;
+        }
+        let bare = line.trim_start();
+        let space = &line[..line.len() - bare.len()];
+        let sharps = bare.len() - bare.trim_start_matches('#').len();
+        let bare = match &bare[sharps..] {
+            title if (1..=6).contains(&sharps) && title.starts_with(' ') => title.trim_start(),
+            _ => bare,
+        };
+        let line = match bare.strip_prefix("* ") {
+            Some(item) => format!("{space}- {item}"),
+            None => format!("{space}{bare}"),
+        };
+        lines.push(without_stars(&line.replace("**", "").replace('`', "")));
+    }
+    lines.join("\n")
+}
+
+/// "In *Season 4* there are": a star right before a word and one right after.
+fn without_stars(line: &str) -> String {
+    let letters: Vec<char> = line.chars().collect();
+    let at = |place: Option<usize>| place.and_then(|p| letters.get(p)).copied();
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let begins = |i: usize| {
+        let after = at(Some(i + 1));
+        !word(at(i.checked_sub(1)))
+            && after.is_some_and(|c| c.is_alphanumeric() || "\"'\u{201c}(".contains(c))
+    };
+    let ends = |i: usize| {
+        let before = at(i.checked_sub(1));
+        !word(at(Some(i + 1)))
+            && before.is_some_and(|c| c.is_alphanumeric() || "\"'\u{201d}).!?,".contains(c))
+    };
+    let mut gone = vec![false; letters.len()];
+    let mut open: Option<usize> = None;
+    for i in (0..letters.len()).filter(|i| letters[*i] == '*') {
+        match open {
+            Some(first) if ends(i) => {
+                (gone[first], gone[i]) = (true, true);
+                open = None;
+            }
+            _ if begins(i) => open = Some(i),
+            _ => {}
+        }
+    }
+    let kept = letters.iter().zip(&gone).filter(|(_, gone)| !**gone);
+    kept.map(|(c, _)| c).collect()
 }
 
 /// The JSON object in an answer. Small models like to wrap it in a code block
@@ -469,6 +689,96 @@ pub fn json_in(text: &str) -> serde_json::Value {
         .filter(|(start, end)| start < end)
         .map_or(text, |(start, end)| &text[start..=end]);
     serde_json::from_str(object).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod more_than_it_can {
+    use super::tests::{brain, question, FakeModel};
+    use super::*;
+
+    /// What the 4B model really counted for each of these.
+    #[test]
+    fn a_text_never_weighs_less_than_it_does() {
+        let table = "Date\tOpen\tHigh\tLow\tClose\tVolume\n\
+                     2026-12-21\t412.18\t418.90\t410.02\t417.33\t18,220,113\n\
+                     2026-12-22\t417.50\t421.75\t415.11\t420.08\t16,904,552\n";
+        let german = "Größere Überraschungen gab es für die Bürgermeisterin während der \
+                      außerordentlichen Sitzung am späten Nachmittag nicht.\n";
+        let japanese = "市議会は月曜日、通りの再建計画を承認したと当局者が述べた。\n";
+        for (text, real) in [(table, 111), (german, 28), (japanese, 18)] {
+            let mine = weighs(text);
+            assert!(
+                (real..=real * 5 / 2).contains(&mine),
+                "{text}: {mine}, {real}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_is_too_long_loses_its_middle_and_keeps_the_question() {
+        let long = format!(
+            "Begin. {}What was the total?",
+            "1,240.50 paid\n".repeat(900)
+        );
+        let mut messages = vec![
+            LlmChatMessage::new("system", "Read."),
+            LlmChatMessage::new("user", long),
+        ];
+        assert!(made_to_fit(&mut messages, 3000));
+        let text = &messages[1].content;
+        assert!(text.starts_with("Begin.") && text.ends_with("What was the total?"));
+        let all: usize = messages.iter().map(|m| weighs(&m.content) + AROUND).sum();
+        assert!((2000..=3000).contains(&all), "{all}");
+        assert!(!made_to_fit(&mut messages, 3000));
+    }
+
+    #[test]
+    fn too_long_is_tried_once_more_with_less() {
+        let said = "prompt is longer than the context length currently set";
+        let local = FakeModel::saying(&["It's about a bridge."]);
+        let too_long = || Err(LlmError::Model(said.into()));
+        local.answers.lock().unwrap().push(too_long());
+        let (_dir, mut brain, _) = brain(AiMode::Local, Arc::clone(&local));
+        let page = question(&"The bridge opens on Monday. ".repeat(300));
+        let answer = brain.ask(&page, false, &mut |_| {}).unwrap();
+        assert_eq!(answer.text, "It's about a bridge.");
+        let length = |at: usize| {
+            let asked = local.asked.lock().unwrap();
+            let messages = asked[at].messages.as_ref().unwrap();
+            messages.iter().map(|m| m.content.len()).sum::<usize>()
+        };
+        assert!(length(1) * 3 < length(0) * 2);
+        // Twice in a row, and what the program said is for the log alone.
+        *local.answers.lock().unwrap() = vec![too_long(), too_long()];
+        let Err(NoAnswer::Unavailable(why)) = brain.ask(&page, false, &mut |_| {}) else {
+            panic!("there was no answer");
+        };
+        assert!(!why.contains("context"), "{why}");
+        assert_eq!(*brain.beyond.lock().unwrap(), Some(Beyond::TooLong));
+        assert!(brain
+            .said_wrong
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .contains(said));
+    }
+
+    #[test]
+    fn too_little_memory_is_told_with_its_numbers() {
+        let said = "model requires more system memory (5.5 GiB) than is available (3.2 GiB)";
+        let local = FakeModel::saying(&[]);
+        local
+            .answers
+            .lock()
+            .unwrap()
+            .push(Err(LlmError::Model(said.into())));
+        let (_dir, mut brain, _) = brain(AiMode::Local, local);
+        let Err(NoAnswer::Unavailable(why)) = brain.ask(&question("hi"), false, &mut |_| {}) else {
+            panic!("there was no answer");
+        };
+        assert!(why.contains("5.5 GB") && why.contains("3.2 GB"), "{why}");
+    }
 }
 
 #[cfg(test)]
@@ -571,7 +881,10 @@ pub(crate) mod tests {
         assert!(!*stuck.lock().unwrap());
     }
 
-    fn brain(mode: AiMode, local: Arc<FakeModel>) -> (tempfile::TempDir, Brain, Arc<FakeCloud>) {
+    pub(super) fn brain(
+        mode: AiMode,
+        local: Arc<FakeModel>,
+    ) -> (tempfile::TempDir, Brain, Arc<FakeCloud>) {
         let dir = tempfile::tempdir().unwrap();
         let cloud = Arc::new(FakeCloud::default());
         let mut brain = Brain::new(
@@ -584,7 +897,7 @@ pub(crate) mod tests {
         (dir, brain, cloud)
     }
 
-    fn question(text: &str) -> Question {
+    pub(super) fn question(text: &str) -> Question {
         Question {
             messages: vec![LlmChatMessage::new("user", text)],
             ..Question::default()

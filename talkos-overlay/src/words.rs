@@ -8,12 +8,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::look;
+use crate::{aloud, look, Message};
 use iced::advanced::graphics::text::cosmic_text::{Affinity, Cursor};
 use iced::advanced::text::{self, paragraph, Paragraph as _};
 use iced::advanced::widget::{self, tree, Widget};
 use iced::advanced::{layout, mouse, renderer, Clipboard, Layout, Renderer as _, Shell};
 use iced::{alignment, Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Size, Theme};
+use talkos_core::core::assistant::Link;
 
 type Paragraph = <iced::Renderer as text::Renderer>::Paragraph;
 
@@ -160,8 +161,27 @@ fn word_at(line: &str, index: usize) -> (usize, usize) {
     (start, start + word.trim_end_matches(['.', ':', '\'']).len())
 }
 
+/// A word that can be pressed: its line, from which letter to which, and what
+/// pressing it says.
+struct Pressable {
+    line: usize,
+    from: usize,
+    to: usize,
+    say: String,
+}
+
+/// Where the last `words` in a text are.
+fn last_of(text: &str, words: &str) -> Option<(usize, usize, usize)> {
+    let at = text.rfind(words).filter(|_| !words.is_empty())?;
+    let before = &text[..at];
+    let line = before.matches('\n').count();
+    let from = at - before.rfind('\n').map_or(0, |end| end + 1);
+    (!words.contains('\n')).then_some((line, from, from + words.len()))
+}
+
 pub struct Words<'a> {
     text: &'a str,
+    links: Vec<Pressable>,
     piece: Piece,
     selection: Shared,
     size: f32,
@@ -174,6 +194,7 @@ pub struct Words<'a> {
 pub fn words<'a>(text: &'a str, piece: Piece, selection: &Shared) -> Words<'a> {
     Words {
         text,
+        links: Vec::new(),
         piece,
         selection: Rc::clone(selection),
         size: 16.0,
@@ -188,6 +209,53 @@ pub fn words<'a>(text: &'a str, piece: Piece, selection: &Shared) -> Words<'a> {
 }
 
 impl Words<'_> {
+    /// These words can be pressed, each at the last place where it stands.
+    pub fn links(mut self, links: &[Link]) -> Self {
+        let found = links.iter().filter_map(|link| {
+            let (line, from, to) = last_of(self.text, &link.words)?;
+            let say = link.say.clone();
+            Some(Pressable {
+                line,
+                from,
+                to,
+                say,
+            })
+        });
+        self.links = found.collect();
+        self
+    }
+
+    /// The word that can be pressed under a point.
+    fn link_at(&self, paragraph: &Paragraph, bounds: Rectangle, point: Point) -> Option<usize> {
+        (0..self.links.len()).find(|at| {
+            let places = self.places_of(paragraph, bounds, &self.links[*at]);
+            places.iter().any(|place| place.contains(point))
+        })
+    }
+
+    /// Where it stands on the screen. A word that breaks over two lines has
+    /// two places.
+    fn places_of(
+        &self,
+        paragraph: &Paragraph,
+        bounds: Rectangle,
+        link: &Pressable,
+    ) -> Vec<Rectangle> {
+        let from = Cursor::new_with_affinity(link.line, link.from, Affinity::Before);
+        let to = Cursor::new_with_affinity(link.line, link.to, Affinity::After);
+        let runs = paragraph.buffer().layout_runs();
+        runs.filter_map(|run| {
+            let (x, width) = run.highlight(from, to)?;
+            (width > 0.0).then_some(Rectangle {
+                x: bounds.x + x,
+                y: bounds.y + run.line_top,
+                width,
+                height: run.line_height,
+            })
+        })
+        .collect()
+    }
+
     pub fn size(mut self, size: f32) -> Self {
         self.size = size;
         self
@@ -228,7 +296,7 @@ struct State {
     last: Option<mouse::Click>,
 }
 
-impl<Message> Widget<Message, Theme, iced::Renderer> for Words<'_> {
+impl Widget<Message, Theme, iced::Renderer> for Words<'_> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -270,12 +338,20 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Words<'_> {
     /// For whoever hears the window.
     fn operate(
         &mut self,
-        _tree: &mut widget::Tree,
+        tree: &mut widget::Tree,
         layout: Layout<'_>,
         _renderer: &iced::Renderer,
         operation: &mut dyn widget::Operation,
     ) {
         operation.text(None, layout.bounds(), self.text);
+        let paragraph = tree.state.downcast_ref::<State>().paragraph.raw();
+        for link in &self.links {
+            for place in self.places_of(paragraph, layout.bounds(), link) {
+                let word = &self.text.split('\n').nth(link.line).unwrap_or_default();
+                let says = Message::Say(link.say.clone());
+                aloud::a_button(operation, place, &word[link.from..link.to], says);
+            }
+        }
     }
 
     fn draw(
@@ -285,7 +361,7 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Words<'_> {
         _theme: &Theme,
         _style: &renderer::Style,
         layout: Layout<'_>,
-        _cursor: mouse::Cursor,
+        cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
         let bounds = layout.bounds();
@@ -330,16 +406,56 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Words<'_> {
                 clip,
             );
         }
+        for link in &self.links {
+            for place in self.places_of(paragraph, bounds, link) {
+                let Some(clip) = place.intersection(&visible) else {
+                    continue;
+                };
+                // Over the same letters, so a thin edge of the old color would
+                // show without this.
+                for _ in 0..2 {
+                    text::Renderer::fill_paragraph(
+                        renderer,
+                        paragraph,
+                        bounds.position(),
+                        look::link(),
+                        clip,
+                    );
+                }
+                let line = Rectangle {
+                    y: place.y + place.height * 0.86,
+                    height: 1.0,
+                    ..place
+                };
+                if let Some(line) = line
+                    .intersection(&visible)
+                    .filter(|_| cursor.is_over(place))
+                {
+                    renderer.fill_quad(
+                        renderer::Quad {
+                            bounds: line,
+                            ..renderer::Quad::default()
+                        },
+                        look::link(),
+                    );
+                }
+            }
+        }
     }
 
     fn mouse_interaction(
         &self,
-        _tree: &widget::Tree,
+        tree: &widget::Tree,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         _viewport: &Rectangle,
         _renderer: &iced::Renderer,
     ) -> mouse::Interaction {
+        let paragraph = tree.state.downcast_ref::<State>().paragraph.raw();
+        let over = cursor.position_over(layout.bounds());
+        if over.is_some_and(|point| self.link_at(paragraph, layout.bounds(), point).is_some()) {
+            return mouse::Interaction::Pointer;
+        }
         match cursor.is_over(layout.bounds()) {
             true => mouse::Interaction::Text,
             false => mouse::Interaction::default(),
@@ -422,13 +538,22 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Words<'_> {
             }
             mouse::Event::ButtonReleased(mouse::Button::Left) => {
                 self.selection.borrow_mut().dragging = false;
+                // Pulled over to select it is no press.
+                let still = self.selection.borrow().is_empty();
+                let pressed = cursor
+                    .position_over(bounds)
+                    .filter(|_| still)
+                    .and_then(|point| self.link_at(state.paragraph.raw(), bounds, point));
+                if let Some(at) = pressed {
+                    shell.publish(Message::Say(self.links[at].say.clone()));
+                }
             }
             _ => {}
         }
     }
 }
 
-impl<'a, Message: 'a> From<Words<'a>> for Element<'a, Message> {
+impl<'a> From<Words<'a>> for Element<'a, Message> {
     fn from(words: Words<'a>) -> Self {
         Element::new(words)
     }
@@ -472,6 +597,14 @@ mod tests {
         assert!(all.text(TALK.into_iter()).starts_with("how big is it\nTwo"));
         assert!(all.text(TALK.into_iter()).ends_with("Größe."));
         assert_eq!(cut("Größe", (0, 0), (0, 3)), "Gr");
+    }
+
+    #[test]
+    fn a_link_is_the_last_of_its_words() {
+        let text = "The cloud is far.\nOr use a cloud model.";
+        assert_eq!(last_of(text, "cloud"), Some((1, 9, 14)));
+        assert_eq!(last_of(text, "sun"), None);
+        assert_eq!(last_of(text, ""), None);
     }
 
     #[test]

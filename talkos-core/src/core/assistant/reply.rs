@@ -24,20 +24,39 @@ impl Choice {
     }
 }
 
+/// A word in an answer that can be pressed. Only TalkOS makes one: what a
+/// model or a page writes stays plain text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    /// The words as they stand in the text, the last time they do.
+    pub words: String,
+    /// What pressing them means, as if the user had typed it.
+    pub say: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Reply {
     pub text: String,
     /// Exact text to show as it is: command output, a preview, a change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<String>,
+    /// All of it, when `details` has only the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all_details: Option<String>,
     /// Where the answer comes from, such as a file and lines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<String>,
+    /// One small line below the answer that says where it is from: a page on
+    /// the web, or only a memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit: Option<String>,
     /// The command that ran, when that isn't quite what was typed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ran: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<Choice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
     /// Chats to open or delete, in a list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chats: Vec<ChatLine>,
@@ -55,6 +74,9 @@ pub struct Reply {
     /// where the text only points at what is on the screen.
     #[serde(skip)]
     pub aloud: Option<String>,
+    /// What is enough to say when the change is in plain sight.
+    #[serde(skip)]
+    pub word: Option<String>,
     pub source: Source,
     pub took_ms: u64,
     /// The request was carried out or answered.
@@ -139,13 +161,46 @@ impl Reply {
         self
     }
 
+    /// The last lines of it, and the rest one press away.
+    pub fn details_from_the_end(self, all: &str, lines: usize) -> Self {
+        /// What a window can still draw without a stop.
+        const MOST: usize = 2_000;
+        let short = super::engine::last_lines(all, lines);
+        let has_more = all.trim_end().lines().count() > lines;
+        Self {
+            all_details: has_more.then(|| super::engine::last_lines(all, MOST)),
+            ..self.details(short)
+        }
+    }
+
     pub fn evidence(mut self, evidence: Vec<String>) -> Self {
         self.evidence = evidence;
         self
     }
 
+    pub fn credit(mut self, credit: impl Into<String>) -> Self {
+        self.credit = Some(credit.into());
+        self
+    }
+
+    /// The answer and where it is from, for a chat that is kept.
+    pub fn with_its_credit(&self) -> String {
+        match &self.credit {
+            Some(credit) => format!("{}\n\n{credit}", self.text.trim_end()),
+            None => self.text.clone(),
+        }
+    }
+
     pub fn choice(mut self, label: impl Into<String>, say: impl Into<String>) -> Self {
         self.choices.push(Choice::new(label, say));
+        self
+    }
+
+    /// The last `words` in the text can be pressed.
+    pub fn link(mut self, words: impl Into<String>, say: impl Into<String>) -> Self {
+        let (words, say) = (words.into(), say.into());
+        debug_assert!(self.text.contains(&words));
+        self.links.push(Link { words, say });
         self
     }
 

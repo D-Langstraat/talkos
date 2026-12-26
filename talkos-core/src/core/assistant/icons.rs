@@ -481,7 +481,12 @@ impl Assistant {
         self.run_quietly(&look_again());
         undo.push(look_again());
         undo.extend(shown);
-        self.noted(self.is_there(name, &spot), name, Vec::new(), undo)
+        let seen = spot.seen;
+        let reply = self.noted(self.is_there(name, &spot), name, Vec::new(), undo);
+        match seen {
+            true => reply.in_a_word(t!("few_words.done"), ""),
+            false => reply,
+        }
     }
 
     /// Written down for "undo that", with the buttons of the answer.

@@ -238,6 +238,11 @@ pub fn cloud() -> Color {
     color(|look| look.colors.cloud)
 }
 
+/// A word that can be pressed: blue, and always easy to read.
+pub fn link() -> Color {
+    color(|look| look.colors.link())
+}
+
 /// The time in the bar.
 pub fn clock() -> Color {
     color(|look| match look.clock {

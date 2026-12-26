@@ -880,6 +880,7 @@ impl Assistant {
                     Vec::new(),
                     undo,
                 )
+                .in_a_word(t!("few_words.back"), "")
             }
             Wish::Before => {
                 // What I changed last about it, taken back.
@@ -1004,6 +1005,7 @@ impl Assistant {
             };
         }
         let mut says = says(wish, &before);
+        let whole = says.len();
         // Until the next login the extension of the version before runs.
         let through_us = matches!(
             wish,
@@ -1023,7 +1025,9 @@ impl Assistant {
         if through_us && !self.extension_is_new() {
             says.push_str(t!("pieces.youll_see_all_of_it_once"));
         }
-        let mut reply = self.remember_change(&says, about(wish).to_string(), Vec::new(), done.undo);
+        let mut reply = self
+            .remember_change(&says, about(wish).to_string(), Vec::new(), done.undo)
+            .in_a_word(in_a_word(wish), &says[whole..]);
         if hides && in_the_bar {
             reply = reply.choice(t!("clock.in_the_bar_too"), clock::HIDE);
         }
@@ -1139,6 +1143,25 @@ fn at(side: Side) -> &'static str {
         Side::Right => "on the right",
         Side::Bottom => "at the bottom",
         Side::Top => "at the top",
+    }
+}
+
+/// The desktop itself shows the rest.
+fn in_a_word(wish: &Change) -> &'static str {
+    match wish {
+        Change::Dock(false)
+        | Change::TopBar(false)
+        | Change::Clock(false)
+        | Change::NoClock
+        | Change::Icons(false)
+        | Change::HideAll => t!("few_words.hidden"),
+        Change::Dock(true)
+        | Change::TopBar(true)
+        | Change::Clock(true)
+        | Change::Icons(true)
+        | Change::ShowAll => t!("few_words.back"),
+        Change::DockAt(_) | Change::ClockAt(_) | Change::ClockHome => t!("few_words.moved"),
+        _ => t!("few_words.done"),
     }
 }
 

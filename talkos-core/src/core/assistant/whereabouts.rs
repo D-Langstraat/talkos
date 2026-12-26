@@ -133,32 +133,60 @@ fn plugged_in() -> Vec<PathBuf> {
     all
 }
 
-/// The first thing that a command would change and that isn't in this folder.
+/// The first thing that a command needs and that isn't in this folder.
 fn missing_from(command: &str, here: &Path) -> Option<String> {
     let script = lexer::parse(command).ok()?;
     let [one] = script.commands.as_slice() else {
         return None;
     };
-    let words: Vec<_> = one.words.iter().skip(1).collect();
+    // A password for something that can't work is one too many.
+    let by_root = one.name()? == "sudo";
+    let name = match by_root {
+        true => one.words.get(1)?.text.as_str(),
+        false => one.name()?,
+    };
+    let words: Vec<_> = one.words.iter().skip(1 + usize::from(by_root)).collect();
     let things: Vec<_> = words
         .iter()
         .filter(|w| !w.text.starts_with('-') && !w.expands)
         .collect();
-    let things = match one.name()? {
+    let says = |what: &str| words.first().is_some_and(|w| w.text == what);
+    let things = match name {
         "rm" | "rmdir" | "unlink" => things.as_slice(),
         // The last one is where it goes, and may be new.
         "mv" | "cp" => things.split_last().map(|(_, rest)| rest)?,
         // "600" or "sam:sam" comes first.
         "chmod" | "chown" | "chgrp" => things.get(1..)?,
+        "dpkg" if says("-i") || says("--install") => things.as_slice(),
+        "tar" if words.first().is_some_and(|w| unpacks(&w.text)) => {
+            // "xf" has no line in front of it.
+            let flags = usize::from(!words[0].text.starts_with('-'));
+            things.get(flags..=flags)?
+        }
+        "tar" => return None,
+        "unzip" | "bash" | "sh" | "python3" => things.get(..1)?,
+        // Only what the person themselves couldn't read is behind a password.
+        "cat" | "less" | "head" | "tail" | "nano" if !by_root => return None,
+        "cat" | "less" => things.as_slice(),
         _ => return None,
     };
     let forced = words.iter().any(|w| w.text == "-f" || w.text == "-rf");
     things
         .iter()
         .map(|w| w.text.as_str())
-        .find(|name| here.join(name).symlink_metadata().is_err())
+        // In a folder that is closed to them nobody can tell.
+        .find(|name| {
+            let there = here.join(name).symlink_metadata();
+            there.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
         .filter(|_| !forced)
         .map(str::to_string)
+}
+
+/// "xf", "-xzvf": what it reads stands right behind.
+fn unpacks(flags: &str) -> bool {
+    let flags = flags.trim_start_matches('-');
+    flags.contains('x') && flags.ends_with('f') && flags.chars().all(char::is_alphabetic)
 }
 
 impl Assistant {
@@ -180,7 +208,18 @@ impl Assistant {
                 ..Outcome::default()
             },
         );
-        self.find_it_and_go_on(session, &record)
+        if let Some(reply) = self.find_it_and_go_on(session, &record) {
+            return Some(reply);
+        }
+        // A whole path says itself where it would be, and a slip in it is seen.
+        let found = self.diagnose(&record)?;
+        if !Path::new(&name).is_absolute() && found.fix.is_none() {
+            return None;
+        }
+        match self.put_right(session, command, &found) {
+            Some(reply) => Some(reply),
+            None => Some(self.offer_fix(session, found)),
+        }
     }
 
     /// A command failed because something it names isn't here. `None` when
@@ -324,6 +363,30 @@ fn in_short(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_cant_work_is_seen_before_the_password() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("here.deb"), "").unwrap();
+        for (command, missing) in [
+            ("sudo cp notes.txt /etc/notes.txt", Some("notes.txt")),
+            ("sudo cp here.deb /opt/", None),
+            ("sudo dpkg -i gone.deb", Some("gone.deb")),
+            ("sudo dpkg -i here.deb", None),
+            ("sudo dpkg --configure -a", None),
+            ("sudo tar xzf gone.tgz -C /opt", Some("gone.tgz")),
+            ("sudo tar -xf gone.tar", Some("gone.tar")),
+            ("sudo tar czf new.tgz here.deb", None),
+            ("sudo bash /nowhere/setup.sh", Some("/nowhere/setup.sh")),
+            ("sudo cat /nowhere/log", Some("/nowhere/log")),
+            ("sudo rm -f gone", None),
+            ("sudo mv *.deb /opt", None),
+            ("sudo apt update", None),
+        ] {
+            let found = missing_from(command, dir.path());
+            assert_eq!(found.as_deref(), missing, "{command}");
+        }
+    }
 
     #[test]
     fn finds_what_is_meant() {

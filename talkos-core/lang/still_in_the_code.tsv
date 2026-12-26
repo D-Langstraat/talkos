@@ -1,7 +1,7 @@
 6	talkos-core/src/config/voice_config.rs
 10	talkos-core/src/core/assistant/abilities.rs
 1	talkos-core/src/core/assistant/around.rs
-4	talkos-core/src/core/assistant/brain.rs
+1	talkos-core/src/core/assistant/brain.rs
 13	talkos-core/src/core/assistant/browser.rs
 1	talkos-core/src/core/assistant/chats.rs
 1	talkos-core/src/core/assistant/cloud_voice.rs

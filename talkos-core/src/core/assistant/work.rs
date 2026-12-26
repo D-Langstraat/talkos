@@ -273,6 +273,8 @@ fn hands_it_back(answer: &str) -> bool {
 
 /// Shown of what the usual places said.
 const LINES_KNOWN: usize = 8;
+/// All of a long output, for whoever wants to read it.
+const MOST_LINES: usize = 2_000;
 
 /// A goal and what has been done about it so far.
 #[derive(Debug, Clone, Default)]
@@ -1269,10 +1271,12 @@ impl Assistant {
 
     fn wrap_up(&mut self, job: &Job, say: &str, ok: bool) -> Reply {
         let mut shown = Vec::new();
+        let mut all = String::new();
         // Some of it is only between the model and me.
         let mut steps = job.done.iter().filter(|step| is_for_people(step));
         if let Some(last) = steps.next_back() {
             shown.push(last_lines(last, 14));
+            all.clone_from(last);
         }
         if shown.is_empty() {
             // Only what the answer rests on. Anything else there would look
@@ -1307,6 +1311,11 @@ impl Assistant {
             Reply::sorry(text)
         };
         let mut reply = reply.details(shown.join("\n\n"));
+        // What ran before it stands in there too.
+        if all.lines().count() > 14 {
+            shown[0] = last_lines(&all, MOST_LINES);
+            reply.all_details = Some(shown.join("\n\n"));
+        }
         if !job.way_back.is_empty() && !job.no_way_back {
             let noted =
                 self.remember_change("", job.goal.clone(), Vec::new(), job.way_back.clone());

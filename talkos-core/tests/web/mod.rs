@@ -49,6 +49,11 @@ const STORIES: [&str; 3] = [
     "Paper toys that were sold in Japan since 1950.",
 ];
 
+/// The small line that says where an answer is from.
+fn credit(reply: &Reply) -> &str {
+    reply.credit.as_deref().unwrap_or_default()
+}
+
 fn with_web(answers: &[&str]) -> (Setup, FakeServer) {
     let server = encyclopedia();
     let mut s = setup(answers);
@@ -79,7 +84,7 @@ fn what_nobody_here_knows_is_looked_up_after_a_yes() {
     let reply = s.say("1");
     assert!(
         reply.text.starts_with("They are a folk band from Vell")
-            && reply.text.contains("the page \"Pale Kites\""),
+            && credit(&reply) == "Wikipedia, \"Pale Kites\"",
         "{reply:?}"
     );
     let sent = server.requests();
@@ -97,7 +102,7 @@ fn what_nobody_here_knows_is_looked_up_after_a_yes() {
     let (questions, before) = (s.questions_to_the_model(), sent.len());
     let reply = s.say("Who were the Pale Kites");
     assert!(
-        reply.text.contains("folk band") && reply.text.contains("as I read it on"),
+        reply.text.contains("folk band") && credit(&reply).contains("read on"),
         "{reply:?}"
     );
     assert_eq!(s.questions_to_the_model(), questions);
@@ -175,7 +180,7 @@ fn it_can_be_left_to_him() {
     s.say("always look things up without asking me");
     let reply = s.say("who are the pale kites?");
     assert!(
-        reply.text.contains("from Vell") && reply.text.contains("From Wikipedia"),
+        reply.text.contains("from Vell") && credit(&reply).starts_with("Wikipedia"),
         "{reply:?}"
     );
     assert_eq!(server.requests().len(), 2);
@@ -189,7 +194,7 @@ fn it_can_be_left_to_him() {
 #[test]
 fn an_honest_i_dont_know_is_enough() {
     let (mut s, server) = with_web(&["I don't know, honestly."]);
-    let reply = s.say("how tall are the towers of the pale kites bridge?");
+    let reply = s.say("who built the tall towers of the pale kites bridge?");
     assert!(
         reply
             .text
@@ -228,9 +233,44 @@ fn a_name_that_changes_when_asked_again_isnt_said() {
 #[test]
 fn what_comes_back_the_same_is_said() {
     let (mut s, _server) = with_web(&["The Vasa sank in 1628, on her first trip.", "In 1628"]);
+    s.say("never look things up");
     let reply = s.say("when did the big ship vasa sink");
     assert_eq!(reply.text, "The Vasa sank in 1628, on her first trip.");
+    assert_eq!(credit(&reply), "From memory, not checked");
     assert_eq!(s.questions_to_the_model(), 2);
+}
+
+#[test]
+fn a_number_from_memory_is_no_answer() {
+    // It says the same wrong number every time, and is never asked.
+    let (mut s, server) = with_web(&[
+        r#"{"search":"Pale Kites albums","subject":"Pale Kites"}"#,
+        "1",
+        r#"{"found":true,"words":"Album: Low Wind; Year: 1996","answer":"1996"}"#,
+        r#"{"search":"Pale Kites members","subject":"Pale Kites"}"#,
+        "18",
+        "18",
+    ]);
+    let reply = s.say("when was the album low wind made?/");
+    assert!(
+        reply.text.contains("only be a guess") && reply.choices[0].label == "Look it up",
+        "{reply:?}"
+    );
+    assert_eq!(s.questions_to_the_model(), 1, "{reply:?}");
+    assert!(server.requests().is_empty(), "nothing goes out unasked");
+    let reply = s.say("1");
+    assert_eq!(reply.text, "1996.", "{reply:?}");
+    assert_eq!(credit(&reply), "Wikipedia, \"Pale Kites\"");
+    // And nobody there is no reason to guess after all.
+    s.say("always look things up without asking me");
+    s.assistant.reads_from("http://127.0.0.1:9");
+    let reply = s.say("how many singers are in the pale kites?");
+    assert!(
+        reply.text.starts_with("I couldn't look it up just now")
+            && !reply.text.contains("18")
+            && reply.choices[0].label == "Try again",
+        "{reply:?}"
+    );
 }
 
 #[test]
@@ -265,7 +305,7 @@ fn a_list_of_questions_is_answered_from_pages() {
         let begun = std::time::Instant::now();
         let reply = s.say(&format!("look up {question}"));
         let says = reply.text.replace('\n', " ");
-        let from_a_page = says.contains("From Wikipedia");
+        let from_a_page = credit(&reply).starts_with("Wikipedia");
         let low = says.to_lowercase();
         let is_right = wanted.split('|').any(|w| low.contains(w));
         let how = match (from_a_page, wanted) {
@@ -322,7 +362,7 @@ fn what_changes_with_time_is_looked_up_first_or_said_to_be_old() {
     s.say("never look things up");
     let reply = s.say("which ship is the largest one now");
     assert!(
-        reply.text.contains("Vasa") && reply.text.contains("may have changed"),
+        reply.text.contains("Vasa") && credit(&reply).contains("may have changed"),
         "{reply:?}"
     );
     assert!(server.requests().is_empty());
@@ -336,7 +376,7 @@ fn what_changes_with_time_is_looked_up_first_or_said_to_be_old() {
     s.say("always look things up without asking me");
     let reply = s.say("where is the current home of the pale kites");
     assert!(
-        reply.text.starts_with("They are from Vell.") && reply.text.contains("as it was on"),
+        reply.text.starts_with("They are from Vell.") && credit(&reply).ends_with("today"),
         "{reply:?}"
     );
     assert!(!server.requests().is_empty());

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::clock;
 use super::commands::{keep_in_words, See};
 use super::engine::{Assistant, OnProgress, Session};
+use super::reads_at_once;
 use super::reply::Reply;
 use super::update_rows::{Part, There, UPDATES};
 use crate::core::exec::runner::Outcome;
@@ -793,6 +794,19 @@ impl Assistant {
                 }),
             )
             .more(t!("menu_more.thinks")),
+            pick(
+                t!("menu.reads_at_once"),
+                &[
+                    (t!("menu.usual_amount"), "read the usual amount at once"),
+                    (t!("menu.more_of_it"), "read more at once"),
+                    (
+                        t!("menu.the_most"),
+                        "read as much at once as this PC can take",
+                    ),
+                ],
+                Some(reads_at_once::step(set.local.context_tokens)),
+            )
+            .more(t!("menu_more.reads_at_once")),
             voice.more(t!("menu_more.voice")),
             his_volume(set.voice.volume),
             switch(

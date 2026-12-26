@@ -1345,7 +1345,24 @@ impl Assistant {
             _ if sized => t!("place.that_big_and_next_time_too"),
             _ => t!("place.here_and_next_time_too_unsnap"),
         };
-        self.remember_change(says, "where I am".into(), Vec::new(), vec![back])
+        // Two of them are nothing that can be seen, and one hides nearly all.
+        let word = match how {
+            "above" | "not-above" | "everywhere" | "not-everywhere" => "",
+            "slim" => t!("few_words.a_line"),
+            "whole" => t!("few_words.whole"),
+            "full" => t!("place.the_whole_screen"),
+            "bigger" => t!("few_words.bigger"),
+            "smaller" => t!("few_words.smaller"),
+            _ if matches!(place, Place::By(true, _)) => t!("few_words.bigger"),
+            _ if matches!(place, Place::By(false, _)) => t!("few_words.smaller"),
+            _ if sized || how == "usual" => t!("few_words.done"),
+            _ => t!("few_words.moved"),
+        };
+        let reply = self.remember_change(says, "where I am".into(), Vec::new(), vec![back]);
+        match word {
+            "" => reply,
+            word => reply.in_a_word(word, ""),
+        }
     }
 }
 

@@ -543,7 +543,8 @@ fn refused(status: reqwest::StatusCode, body: &str) -> LlmError {
         .ok()
         .and_then(|v| v["error"].as_str().map(str::to_string))
         .unwrap_or_else(|| body.to_string());
-    if status.is_client_error() {
+    // Too little memory is a server error there, although it runs fine.
+    if status.is_client_error() || detail.contains("memory") {
         LlmError::Model(detail)
     } else {
         LlmError::Transport(format!("Ollama answered {status}: {detail}"))

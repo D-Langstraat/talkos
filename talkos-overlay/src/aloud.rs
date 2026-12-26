@@ -77,6 +77,22 @@ enum Mark {
     End,
 }
 
+/// Words in a text that can be pressed.
+pub(crate) fn a_button(
+    operation: &mut dyn Operation,
+    bounds: Rectangle,
+    name: &str,
+    does: Message,
+) {
+    let thing = Thing {
+        name: Some(name.to_string()),
+        does: Some(does),
+        ..Thing::new(Is::Button)
+    };
+    operation.custom(None, bounds, &mut Mark::Begin(Box::new(thing)));
+    operation.custom(None, bounds, &mut Mark::End);
+}
+
 /// A part of the window that says what it is. For the eye it changes nothing.
 pub struct Named<'a> {
     inside: Element<'a, Message>,
@@ -467,6 +483,7 @@ pub fn answer(reply: &Reply) -> String {
         }
     }
     all.extend(choices(reply.choices.iter().map(|c| c.label.as_str())));
+    all.extend(reply.credit.clone());
     if matches!(reply.source, Source::Cloud(_)) {
         all.push(t!("window_aloud.in_the_cloud").to_string());
     }

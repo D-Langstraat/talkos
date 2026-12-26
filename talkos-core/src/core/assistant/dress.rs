@@ -273,15 +273,16 @@ impl Assistant {
         }
         let back = before.way_back(&look);
         let mut says = says;
-        if let Some(what) = warns {
-            says += &t!("dress.will_be_hard_to_read_ctrl", what = what);
-        }
+        let but = warns.map(|what| t!("dress.will_be_hard_to_read_ctrl", what = what));
+        let but = but.unwrap_or_default();
+        says += &but;
         self.remember_change(
             &says,
             "the look of the Smart Terminal".into(),
             Vec::new(),
             vec![format!("{LOOK}{back}")],
         )
+        .in_a_word(t!("few_words.done"), &but)
     }
 }
 

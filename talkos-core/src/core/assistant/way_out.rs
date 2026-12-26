@@ -1,0 +1,75 @@
+//! What the model here couldn't do, and what would help.
+//!
+//! Every reason comes in one plain sentence, and with it the one way out that
+//! fits: a shorter text, more room, a smaller model, or a model in the cloud.
+//! What the model's own program said goes to the log and to nobody's eyes.
+
+use super::brain::Beyond;
+use super::engine::{Assistant, OnProgress, Session};
+use super::reply::Reply;
+use crate::core::settings::AiMode;
+use crate::t;
+
+impl Assistant {
+    /// Adds what would help to an answer that isn't there, or that is only
+    /// about a part of it.
+    pub(super) fn with_a_way_out(&mut self, reply: Reply) -> Reply {
+        let take = |slot: &std::sync::Mutex<Option<String>>| {
+            slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+        };
+        if let Some(raw) = take(&self.brain.said_wrong) {
+            self.log("WARN", &format!("the model said: {raw}"));
+        }
+        let beyond = self
+            .brain
+            .beyond
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let in_part = std::mem::take(&mut self.read_in_part);
+        if reply.asks || reply.ok && !in_part || beyond.is_none() && !in_part {
+            return reply;
+        }
+        let reply = match beyond {
+            Some(Beyond::TooLong) => reply,
+            Some(Beyond::NoMemory) => {
+                reply.choice(t!("way_out.what_uses_it"), "what is using my memory?")
+            }
+            _ => reply,
+        };
+        self.with_the_cloud_beside_it(reply, in_part)
+    }
+
+    /// "... or use a cloud model for all of it". Once for each job, never
+    /// where someone turned that off, and never in a private chat, where each
+    /// step to the cloud is theirs to think of.
+    fn with_the_cloud_beside_it(&mut self, mut reply: Reply, in_part: bool) -> Reply {
+        let there = self.brain.mode == AiMode::Cloud || self.brain.cloud_this_time;
+        if !self.settings.cloud.offer_it || there || self.is_private() {
+            return reply;
+        }
+        reply.text = reply.text.trim_end().to_string();
+        reply.text.push(' ');
+        reply.text.push_str(match in_part {
+            true => t!("way_out.cloud_for_all_of_it"),
+            false => t!("way_out.cloud_for_this"),
+        });
+        reply.link(t!("way_out.the_word"), "ask the cloud")
+    }
+
+    /// The same question again, for the cloud. What was read for it is read
+    /// for it once more.
+    pub(super) fn same_again(
+        &mut self,
+        session: &mut Session,
+        question: &str,
+        progress: OnProgress,
+    ) -> Reply {
+        // A chat, a private one or a deleted one began since: nothing to go
+        // back to, because the question isn't in the chat either.
+        match self.reads_for.as_deref() == Some(question) {
+            true => self.answer(session, question, progress),
+            false => self.chat(session, question, progress),
+        }
+    }
+}

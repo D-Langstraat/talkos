@@ -408,6 +408,9 @@ impl Screen {
             }
             println!("{}", reply.text);
         }
+        if let Some(credit) = &reply.credit {
+            println!("{}", self.dim(credit));
+        }
         for said in reply.talk.iter().flatten() {
             println!("You:  {}\nPaco: {}\n", said.asked, said.answer);
         }

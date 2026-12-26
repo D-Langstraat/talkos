@@ -43,6 +43,7 @@ use super::dress;
 use super::episodes;
 use super::everyday;
 use super::explain::{self, Evidence};
+use super::few_words;
 use super::finish;
 use super::firmware;
 use super::gate::{CloudModel, Gate, Personal, ALOUD};
@@ -84,6 +85,7 @@ use super::private_chat::{self, Later};
 use super::read_in;
 use super::read_page;
 use super::reading;
+use super::reads_at_once;
 use super::recipes;
 use super::relabel;
 use super::removing;
@@ -492,6 +494,12 @@ pub struct Assistant {
     pub(super) opens_elsewhere: bool,
     /// Something was started, and its window isn't there yet.
     pub(super) on_its_way: bool,
+    /// Only a part of something was read for this answer.
+    pub(super) read_in_part: bool,
+    /// Something was read for this answer, a document or a page.
+    pub(super) has_read: bool,
+    /// The question that something was read for.
+    pub(super) reads_for: Option<String>,
     /// This sign-in was looked at.
     pub(super) signed_in: bool,
     /// Started at the sign-in, and no window was there yet: what, why and
@@ -713,6 +721,9 @@ impl Assistant {
             stays_closed: None,
             opens_elsewhere: false,
             on_its_way: false,
+            read_in_part: false,
+            has_read: false,
+            reads_for: None,
             signed_in: false,
             late: Vec::new(),
             last_here: None,
@@ -1163,6 +1174,7 @@ impl Assistant {
         if let Some(key) = keys::in_text(text) {
             return self.handle_secret(session, &key, progress);
         }
+        let text = without_a_slip(text);
         if text.is_empty() {
             return Reply::say(self.greeting());
         }
@@ -1237,6 +1249,9 @@ impl Assistant {
             .still_down
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
+        *self.brain.beyond.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.read_in_part = false;
+        self.has_read = false;
         let chat = self.conversation;
         let only_asks = !is_bash && of_its_own && !was_asked && self.only_wants_to_know(text);
         let made_up = !is_bash && of_its_own && !was_asked && !a_button && !only_asks;
@@ -1261,6 +1276,10 @@ impl Assistant {
         }
         let reply = self.go_by_the_hunch(session, text, reply, progress);
         let reply = self.offer_the_model(session, text, reply);
+        let reply = self.with_a_way_out(reply);
+        if self.has_read {
+            self.reads_for = Some(text.to_string());
+        }
         let mut reply = self.with_something_to_see(session, text, reply, progress);
         if let Some((said, meant)) = accepted.filter(|_| reply.ok && !reply.missed) {
             self.pick_up(&said, &meant);
@@ -1354,10 +1373,11 @@ impl Assistant {
         if let Some(talk) = &mut reply.talk {
             bash_or_talk::mark(talk, &(self.parts.apps)());
         }
+        self.in_few_words(&mut reply);
         self.speak(&mut reply);
         let private = reply.details.is_some() || !reply.evidence.is_empty();
         if self.kept_request {
-            let message = self.remember("assistant", &reply.text, private);
+            let message = self.remember("assistant", &reply.with_its_credit(), private);
             if let Source::Cloud(model) = &reply.source {
                 self.it_was_the_cloud(message, model);
             }
@@ -2143,6 +2163,15 @@ impl Assistant {
                 self.following = false;
                 return reply;
             }
+        }
+        if let Some(yes) = reads_at_once::may_offer_the_cloud(text) {
+            return self.offers_the_cloud(yes);
+        }
+        if let Some(wish) = reads_at_once::understand(text) {
+            return self.reads_at_once(wish, progress);
+        }
+        if let Some(how) = few_words::understand(text) {
+            return self.set_after_a_change(how);
         }
         if let Some(how) = speaking_up::how_much(text) {
             return self.set_brings_up(how);
@@ -3168,7 +3197,7 @@ impl Assistant {
     /// A command with a slip of the finger that was put right. One that only
     /// looks runs at once; what changes something asks, as far as they want.
     /// The safety check decides which it is, on the command as it would run.
-    fn put_right(
+    pub(super) fn put_right(
         &mut self,
         session: &mut Session,
         typed: &str,
@@ -3597,7 +3626,8 @@ impl Assistant {
     }
 
     fn report(&mut self, session: &mut Session, plan: &Plan, result: &PlanResult) -> Reply {
-        let output = last_lines(&result.output(), SHOWN_LINES);
+        let whole = result.output();
+        let output = last_lines(&whole, SHOWN_LINES);
         if self.cut_off.is_none() {
             let failed = result.failure();
             let failed = failed.map(|(command, o)| (command.as_str(), o.stderr.as_str()));
@@ -3610,7 +3640,7 @@ impl Assistant {
         }
         if result.success() {
             if let Some(reply) = self.after_an_installer(plan) {
-                return reply.details(output);
+                return reply.details_from_the_end(&whole, SHOWN_LINES);
             }
             if let Some(undo) = &plan.undo {
                 return Reply::say(undo.done.clone()).choice(t!("engine.undo"), "undo that");
@@ -3634,7 +3664,7 @@ impl Assistant {
                 .rev()
                 .find_map(|(c, o)| Updated::of(c, o))
             {
-                return self.after_updates(Reply::say(says).details(last_lines(&output, 6)));
+                return self.after_updates(Reply::say(says).details_from_the_end(&whole, 6));
             }
             let changed = plan.assess().needs_confirmation();
             // "Done" alone says neither what nor where.
@@ -3645,7 +3675,8 @@ impl Assistant {
                 .map(|command| said_as::did(command, &here))
                 .collect();
             if let Some(did) = did.filter(|did| !did.is_empty()) {
-                return Reply::say(format!("{} {}", voice::done(), did.join(" "))).details(output);
+                return Reply::say(format!("{} {}", voice::done(), did.join(" ")))
+                    .details_from_the_end(&whole, SHOWN_LINES);
             }
             if let ([command], false) = (plan.commands.as_slice(), changed) {
                 if !self.moved_to(session, plan) {
@@ -3653,7 +3684,7 @@ impl Assistant {
                         true => voice::nothing_to_say(),
                         false => voice::here_it_is(),
                     };
-                    let mut reply = Reply::say(text).details(output);
+                    let mut reply = Reply::say(text).details_from_the_end(&whole, SHOWN_LINES);
                     reply.aloud = Some(said_as::found(command, &result.output(), &here));
                     return reply;
                 }
@@ -3669,13 +3700,13 @@ impl Assistant {
                 (false, true) => voice::nothing_to_say(),
                 (false, false) => voice::here_it_is(),
             };
-            return Reply::say(text).details(output);
+            return Reply::say(text).details_from_the_end(&whole, SHOWN_LINES);
         }
         let Some((command, outcome)) = result.failure() else {
             return Reply::sorry(t!("engine.it_didnt_finish"));
         };
         if let Some(says) = self.cut_off.clone() {
-            return Reply::sorry(says).details(output);
+            return Reply::sorry(says).details_from_the_end(&whole, SHOWN_LINES);
         }
         let record = Record::new(command, &self.cwd(session), outcome);
         let far = how_far(command, &outcome.trace);
@@ -3683,13 +3714,14 @@ impl Assistant {
         let part = far.at.as_deref().unwrap_or(command);
         if let Some(says) = diagnose::nothing_to_stop(part, outcome.exit_code) {
             if far.after.is_empty() && result.skipped == 0 {
-                return Reply::say(format!("{says}{around}")).details(output);
+                return Reply::say(format!("{says}{around}"))
+                    .details_from_the_end(&whole, SHOWN_LINES);
             }
         }
         if let Some(says) = diagnose::an_answer(part, outcome.exit_code, &outcome.stderr) {
             if far.after.is_empty() && result.skipped == 0 {
                 return Reply::say(format!("{says}{around}"))
-                    .details(output)
+                    .details_from_the_end(&whole, SHOWN_LINES)
                     .choice(t!("engine.explain_it"), "explain that");
             }
         }
@@ -3732,8 +3764,11 @@ impl Assistant {
                 .push_str(t!("engine.i_stopped_there_and_didnt_run"));
         }
         let errors = without_noise(outcome.stderr.trim());
-        let errors = last_lines(errors.trim(), SHOWN_LINES);
-        reply.details(if errors.is_empty() { output } else { errors })
+        let shown = match errors.trim() {
+            "" => whole.as_str(),
+            errors => errors,
+        };
+        reply.details_from_the_end(shown, SHOWN_LINES)
     }
 
     /// Some updates only count after a restart, and Ubuntu notes which.
@@ -3778,7 +3813,7 @@ impl Assistant {
     }
 
     /// Say what a failure means and, when there is a remedy, ask to run it.
-    fn offer_fix(&mut self, session: &mut Session, found: Diagnosis) -> Reply {
+    pub(super) fn offer_fix(&mut self, session: &mut Session, found: Diagnosis) -> Reply {
         match found.fix {
             Some(plan) if !plan.assess().is_forbidden() => {
                 let (plan, notes) = match self.fit(session, plan) {
@@ -3882,7 +3917,7 @@ impl Assistant {
                 found.meaning.insert_str(0, &self.which_failure(&record));
                 return self
                     .offer_fix(session, found)
-                    .details(last_lines(record.stderr_tail.trim(), 12))
+                    .details_from_the_end(record.stderr_tail.trim(), 12)
                     .evidence(origins);
             }
         }
@@ -3902,7 +3937,7 @@ impl Assistant {
             // The evidence itself, plainly labelled as nobody's opinion.
             Err(NoAnswer::Unavailable(why)) => {
                 Reply::sorry(format!("{} {why}", diagnose::plain_facts(&record)))
-                    .details(last_lines(record.stderr_tail.trim(), 12))
+                    .details_from_the_end(record.stderr_tail.trim(), 12)
                     .evidence(origins)
             }
         }
@@ -3950,7 +3985,7 @@ impl Assistant {
             took_ms,
             ..reply
         }
-        .details(last_lines(record.stderr_tail.trim(), 12))
+        .details_from_the_end(record.stderr_tail.trim(), 12)
         .evidence(origins)
     }
 
@@ -4654,6 +4689,19 @@ impl Assistant {
         let record = Record::new(&command, &self.parts.home, &outcome);
         self.parts.journal.append(&record);
         if outcome.success() {
+            // Heard by nobody, it may be what they didn't mean.
+            let back = match action {
+                SystemAction::Mute(on) => Some(SystemAction::Mute(!on)),
+                SystemAction::Wifi(on) => Some(SystemAction::Wifi(!on)),
+                SystemAction::Bluetooth(on) => Some(SystemAction::Bluetooth(!on)),
+                _ => None,
+            };
+            let back = back.and_then(|back| self.parts.desktop.system_command(&back));
+            if let Some(back) = back {
+                let says = done(action);
+                let about = t!("engine.the_sound_or_a_connection").into();
+                return self.remember_change(&says, about, Vec::new(), vec![back]);
+            }
             let reply = Reply::say(done(action));
             return if *action == SystemAction::Screenshot {
                 reply.stepping_aside()
@@ -6889,9 +6937,18 @@ impl Assistant {
                 .choice(t!("engine.connect_one"), "use the cloud")
                 .choice(t!("engine.you_answer_it"), question);
         }
+        let host = self.brain.cloud.as_ref().map(|c| c.host().to_string());
+        let about_a_text = self.reads_for.as_deref() == Some(question.as_str());
         self.brain.cloud_this_time = true;
-        let reply = self.chat(session, &question, progress);
+        let mut reply = self.same_again(session, &question, progress);
         self.brain.cloud_this_time = false;
+        // What left the computer stands right below what came back.
+        if let (Source::Cloud(_), Some(host), true) = (&reply.source, host, reply.ok) {
+            reply.credit = Some(match about_a_text {
+                true => t!("way_out.sent_the_text", host = host),
+                false => t!("way_out.sent_the_chat", host = host),
+            });
+        }
         reply
     }
 
@@ -7872,7 +7929,11 @@ impl Assistant {
         if reply.ok && about.is_none() {
             let nothing_of_theirs = recalled.is_empty() && !is_about_the_computer(text);
             // An offer to look is mine to make, not the model's.
-            let own = claims::without(&reply.text, looked_up::is_an_offer);
+            // Nor is it for them to look it up somewhere else.
+            let not_said = |s: &str| {
+                looked_up::is_an_offer(s) || nothing_of_theirs && looked_up::is_homework(s)
+            };
+            let own = claims::without(&reply.text, not_said);
             if !own.is_empty() {
                 reply.text = own;
             }
@@ -7889,6 +7950,14 @@ impl Assistant {
                     None if looked_up::admits_it(&reply.text) => reply,
                     None => self.if_it_is_sure(text, reply),
                 };
+                // What stands in this chat is no memory of the world.
+                let said_here = self
+                    .turns
+                    .iter()
+                    .any(|turn| turn.role == "user" && comes_from(&reply.text, &turn.text, text));
+                if nothing_of_theirs && !said_here && !looked_up::admits_it(&reply.text) {
+                    reply.credit = Some(t!("looked_up.from_memory").into());
+                }
             }
             if nothing_of_theirs && looked_up::admits_it(&reply.text) {
                 return self.offer_to_look(text, reply, progress);
@@ -7910,7 +7979,7 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         let result = self.brain.ask(&question, agreed, &mut |piece| {
-            progress(Progress::Text(piece.to_string()))
+            progress(Progress::Text(piece.replace("**", "")))
         });
         match result {
             Ok(answer) => {
@@ -9025,6 +9094,9 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || layouts::understand(text).is_some()
         || workspaces::understand(text).is_some()
         || desktop_words::on_its_own(text).is_some()
+        || reads_at_once::understand(text).is_some()
+        || few_words::understand(text).is_some()
+        || reads_at_once::may_offer_the_cloud(text).is_some()
         || go_ahead::understand(text)
         || bookmarks::connects_the_share(text).is_some()
         || whereis::asked(text).is_some_and(|(_, certain)| certain)
@@ -9163,6 +9235,27 @@ pub(super) fn unwrapped(text: &str) -> Option<(String, bool)> {
         rest = rest.strip_suffix(end).unwrap_or(rest);
     }
     (found && !rest.is_empty()).then(|| (rest.to_string(), only_asks))
+}
+
+/// "How tall is it?/": a key beside the one they meant, right before Enter. In
+/// a question it says nothing, and in Bash it may.
+fn without_a_slip(text: &str) -> &str {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    let first = first.to_lowercase();
+    let asks = [
+        "how", "what", "what's", "when", "where", "who", "who's", "why", "is", "are", "was",
+        "were", "can", "could", "do", "does", "did", "will", "would", "should",
+    ];
+    let words = text.split_whitespace().count();
+    let last = text.split_whitespace().last().unwrap_or_default();
+    let bare = last.trim_end_matches(['/', '\\', ']', ';']);
+    let a_place = text.contains('[')
+        || bare.contains(['/', '~', '\\'])
+        || !bare.contains(char::is_alphanumeric);
+    match words > 2 && asks.contains(&first.as_str()) && !a_place {
+        true => &text[..text.len() - (last.len() - bare.len())],
+        false => text,
+    }
 }
 
 pub(super) fn asks_how(text: &str) -> bool {
@@ -9555,6 +9648,23 @@ pub(super) fn indent(text: &str) -> String {
 #[cfg(test)]
 mod reads {
     use super::*;
+
+    #[test]
+    fn a_slip_before_enter_is_no_part_of_a_question() {
+        for (typed, meant) in [
+            (
+                "how many harbors are there?/",
+                "how many harbors are there?",
+            ),
+            ("who runs vell harbor/", "who runs vell harbor"),
+            ("what is in ~/Documents/", "what is in ~/Documents/"),
+            ("ls -d a b?/", "ls -d a b?/"),
+            ("what is [this one]", "what is [this one]"),
+            ("what is /", "what is /"),
+        ] {
+            assert_eq!(without_a_slip(typed), meant);
+        }
+    }
 
     /// What a question makes him look at himself, and what it may never do.
     #[test]

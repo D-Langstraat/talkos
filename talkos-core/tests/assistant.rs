@@ -651,6 +651,10 @@ fn setup(answers: &[&str]) -> Setup {
         got: Mutex::default(),
         trouble: Mutex::default(),
     });
+    // Which change it was is only in the whole sentence.
+    let mut known = Settings::default();
+    known.paco.after_a_change = talkos_core::core::settings::AfterAChange::ASentence;
+    known.save().unwrap();
     let assistant = start(&home, &runner, &model, &cloud);
     Setup {
         home,
@@ -6444,7 +6448,8 @@ fn a_button_means_the_same_after_any_other() {
             let first = press(&mut s, say);
             let back = first.2.starts_with("Undone") || first.2.starts_with("Did you mean");
             // It says why this computer can't, and that is about the button.
-            let cant = first.2.contains("starts the older way");
+            let why = ["starts the older way", "hasn't enough memory free"];
+            let cant = why.iter().any(|why| first.2.contains(why));
             if !first.0 && first.3.is_none() && !first.1 && !cant || back {
                 wrong.push(format!("{say} => {}", first.2));
             }
@@ -9674,4 +9679,37 @@ fn done_alone_is_no_answer() {
     let mut s = setup(&[work, make, make, done, done, done]);
     s.say("get my bookshelf app into some order");
     assert!(!s.pretended().iter().any(|c| c.contains("crontab /tmp")));
+}
+
+#[test]
+fn a_change_in_plain_sight_gets_a_word() {
+    let mut s = setup(&[]);
+    s.say("talk less");
+    for (ask, word) in [
+        (
+            "move the power button to the right side of the bar",
+            "Moved.",
+        ),
+        ("make the clock green", "Done."),
+        ("hide the time", "Hidden."),
+        ("show the time again", "It's back."),
+        ("make the background black", "Done."),
+        ("snap to the left", "Moved."),
+        ("bigger", "Bigger."),
+    ] {
+        let reply = s.say(ask);
+        assert_eq!(reply.text, word, "{ask}: {reply:?}");
+        assert_eq!(reply.aloud.as_deref(), Some(""), "{ask}: {reply:?}");
+        assert!(
+            reply.choices.iter().any(|c| c.say == "undo that"),
+            "{ask}: {reply:?}"
+        );
+    }
+    // What can't be seen, and what went wrong, still takes a sentence.
+    let reply = s.say("never go in front of other windows");
+    assert!(reply.text.split(' ').count() > 4, "{reply:?}");
+    let reply = s.say("say more after a change");
+    assert!(reply.ok, "{reply:?}");
+    let reply = s.say("make the clock red");
+    assert_eq!(reply.text, "The time is red now.", "{reply:?}");
 }
