@@ -118,6 +118,7 @@ use super::to_do;
 use super::told;
 use super::typed_in;
 use super::understand::{all_of_a_kind, exactly, is_a_line_of_bash, kind_of, understand};
+use super::update_rows::{self, Which};
 use super::voice;
 use super::was_busy;
 use super::whereis;
@@ -1642,7 +1643,25 @@ impl Assistant {
                         true => Housekeeping::EveryDay,
                         false => Housekeeping::AskFirst,
                     };
-                    return self.housekeeping(session, housekeeping::Wish::Set(how), progress);
+                    let wish = housekeeping::Wish::Set(Which::All, how);
+                    return self.housekeeping(session, wish, progress);
+                }
+                Some(whole)
+                    if offer == super::untouched::Offer::LessMemory
+                        && whole == offer.answers()[0] =>
+                {
+                    return self.keep_less_in_memory(session, progress);
+                }
+                Some(whole) if offer == super::untouched::Offer::Tidy => {
+                    let how = match whole == offer.answers()[0] {
+                        true => Housekeeping::EveryDay,
+                        false => Housekeeping::Off,
+                    };
+                    let wish = housekeeping::Wish::Set(
+                        Which::These(vec![update_rows::Part::CleanUp]),
+                        how,
+                    );
+                    return self.housekeeping(session, wish, progress);
                 }
                 Some(whole) => return self.answer(session, whole, progress),
                 None => {}

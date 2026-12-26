@@ -95,17 +95,40 @@ pub enum LookUp {
 }
 
 /// How Paco is with someone.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PacoSettings {
     /// "asked", "matters" or "everything": what he says without being asked.
     pub brings_up: BringsUp,
-    /// "off", "ask" or "every_day": whether he updates and cleans up while
-    /// nobody is there.
+    /// "off", "ask" or "every_day": whether he updates the system while nobody
+    /// is there. The other parts have the same three.
     pub housekeeping: Housekeeping,
+    pub snaps: Housekeeping,
+    pub flatpaks: Housekeeping,
+    /// What updates leave behind.
+    pub clean_up: Housekeeping,
+    /// The programs inside the hardware. Never "every_day".
+    pub firmware: Housekeeping,
+    /// Without a hand on the computer for this long, nobody is there.
+    pub away_minutes: u32,
     /// Whether the files get backed up once a day while the drive for it is
     /// there.
     pub backs_up: bool,
+}
+
+impl Default for PacoSettings {
+    fn default() -> Self {
+        Self {
+            brings_up: BringsUp::default(),
+            housekeeping: Housekeeping::Off,
+            snaps: Housekeeping::Off,
+            flatpaks: Housekeeping::Off,
+            clean_up: Housekeeping::AskFirst,
+            firmware: Housekeeping::Off,
+            away_minutes: 10,
+            backs_up: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -703,6 +726,11 @@ mod tests {
             "paco.brings_up",
             // Off until someone says yes, with their password.
             "paco.housekeeping",
+            "paco.snaps",
+            "paco.flatpaks",
+            "paco.clean_up",
+            "paco.firmware",
+            "paco.away_minutes",
             "paco.backs_up",
             "commands.show",
             "screen.access_was_off",

@@ -5,18 +5,25 @@
 use crate::t;
 
 use super::dns;
-use super::engine::{confirmation, Assistant, Confirmation};
+use super::engine::{confirmation, Assistant, Confirmation, OnProgress, Session};
+use super::reply::Reply;
 use super::windows::call;
+use crate::core::exec::plan::{Plan, Undo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Offer {
     /// To take care of the computer while nobody is there.
     Care,
+    /// To go on tidying up by himself, which was one thing with updates once.
+    Tidy,
+    /// To let the program behind the model keep fewer old questions in memory.
+    LessMemory,
     /// The screen got much bigger, and with it everything on it smaller.
     Screen,
     Dns,
 }
 
+const MEMORY: &str = "fewer old questions in memory";
 const SCREEN: &str = "a bigger screen size";
 /// Percent. Less than this isn't worth a word.
 const A_LOT: u32 = 20;
@@ -29,6 +36,16 @@ impl Offer {
                 t!("housekeeping.yes_every_day"),
                 t!("housekeeping.yes_ask_me"),
                 t!("housekeeping.no_thanks"),
+            ],
+            Self::Tidy => [
+                t!("menu.when_im_away"),
+                t!("menu.ask_me_each_time"),
+                t!("menu.never"),
+            ],
+            Self::LessMemory => [
+                t!("untouched.limit_it"),
+                t!("untouched.leave_it"),
+                t!("engine.what_can_you_do"),
             ],
             Self::Screen => [
                 t!("untouched.make_it_bigger"),
@@ -45,6 +62,8 @@ impl Offer {
         match self {
             Self::Screen => whole == self.answers()[1],
             Self::Care => whole == self.answers()[2],
+            // It asks first already.
+            Self::Tidy | Self::LessMemory => whole == self.answers()[1],
             Self::Dns => false,
         }
     }
@@ -75,7 +94,48 @@ impl Assistant {
         if self.may_i_take_care() {
             return Some((Offer::Care, t!("housekeeping.shall_i")));
         }
+        if self.may_i_go_on_tidying() {
+            return Some((Offer::Tidy, t!("updates.may_i_go_on_tidying")));
+        }
+        if self.model_keeps_too_much() {
+            return Some((Offer::LessMemory, t!("untouched.keeps_too_much")));
+        }
         self.dns_nobody_chose().map(|says| (Offer::Dns, says))
+    }
+
+    /// An Ollama of the whole computer lets its model server keep up to 8 GB
+    /// of old questions. One that TalkOS brought has the limit already.
+    fn model_keeps_too_much(&self) -> bool {
+        if self.was_offered(MEMORY) {
+            return false;
+        }
+        let said = self.look_up(
+            "pgrep -x llama-server >/dev/null && systemctl is-active --quiet ollama \
+             && systemctl show ollama -p Environment",
+        );
+        let theirs = said.success() && said.stdout.starts_with("Environment=");
+        theirs && !said.stdout.contains("LLAMA_ARG_CACHE_RAM") && self.offers_once(MEMORY)
+    }
+
+    pub(super) fn keep_less_in_memory(
+        &mut self,
+        session: &mut Session,
+        progress: OnProgress,
+    ) -> Reply {
+        const FILE: &str = "/etc/systemd/system/ollama.service.d/talkos.conf";
+        const AGAIN: &str = "sudo systemctl daemon-reload && sudo systemctl restart ollama";
+        let mut plan = Plan::new(
+            t!("untouched.limit_what_it_keeps"),
+            vec![
+                format!("sudo install -D -m 644 /usr/share/talkos/ollama.conf {FILE}"),
+                AGAIN.to_string(),
+            ],
+        );
+        plan.undo = Some(Undo {
+            done: t!("untouched.limited").to_string(),
+            commands: vec![format!("sudo rm -f {FILE}"), AGAIN.to_string()],
+        });
+        self.propose(session, plan, progress)
     }
 
     /// Since the last hello, on a computer where nobody set how big things are.

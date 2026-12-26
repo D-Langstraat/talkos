@@ -15,7 +15,6 @@ use super::learned::Lesson;
 use super::reply::Reply;
 use super::said_at;
 use super::stays;
-use super::upkeep::Upkeep;
 use crate::core::exec::journal::Record;
 use crate::core::exec::lexer;
 use crate::core::settings::BringsUp;
@@ -516,7 +515,10 @@ impl Assistant {
                     Some(Confirmation::No) => {
                         return Some(Reply::say(t!("speaking_up.okay_ill_leave_it")))
                     }
-                    Some(_) => return Some(self.upkeep(session, Upkeep::Update, progress)),
+                    Some(_) => {
+                        let about = topic.about.clone();
+                        return Some(self.do_what_waits(session, &about, progress));
+                    }
                     None => {}
                 }
             }

@@ -2380,19 +2380,7 @@ impl Assistant {
     }
 
     fn updates(&mut self) -> Reply {
-        let list = self.run_quietly("apt list --upgradable 2>/dev/null");
-        let names: Vec<&str> = list
-            .stdout
-            .lines()
-            .filter_map(|line| line.split_once('/'))
-            .map(|(name, _)| name)
-            .collect();
-        match names.len() {
-            0 => Reply::say(t!("everyday.nothing_new_this_computer_looks_for")),
-            n => Reply::say(t!("everyday.ready", count = n))
-                .details(names.join(", "))
-                .choice(t!("everyday.install_them"), "update everything"),
-        }
+        self.what_waits()
     }
 
     fn days_until(&mut self, said: &str) -> Reply {

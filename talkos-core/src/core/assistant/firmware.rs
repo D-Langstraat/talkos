@@ -24,7 +24,12 @@ pub(super) fn understand(text: &str) -> bool {
         "outdated", "old", "current",
     ]);
     // "Restart into the BIOS" and "what is a BIOS" are something else.
-    inside && newer && words.len() <= 12 && !has(&["restart", "reboot", "into", "mean", "means"])
+    let its_row = super::housekeeping::understand(text).is_some();
+    !its_row
+        && inside
+        && newer
+        && words.len() <= 12
+        && !has(&["restart", "reboot", "into", "mean", "means", "remind"])
 }
 
 /// Name, the version now, and the newest one.
@@ -42,6 +47,11 @@ fn waiting(json: &str) -> Vec<(String, String, String)> {
 }
 
 impl Assistant {
+    pub(super) fn hardware_with_updates(&self) -> Vec<String> {
+        let found = waiting(&self.look_up(LOOK).stdout);
+        found.into_iter().map(|(name, ..)| name).collect()
+    }
+
     pub(super) fn newer_firmware(&self) -> Reply {
         if !self.look_up("command -v fwupdmgr").success() {
             return Reply::sorry(t!("firmware.cant_look"));

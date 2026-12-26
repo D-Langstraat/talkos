@@ -153,6 +153,10 @@ impl CarefulRunner {
             c if c.contains("IdleMonitor") => read(".untouched"),
             c if c.contains("/proc/loadavg") => Some("0.1\n4\n2000\n".into()),
             c if c.starts_with("systemctl is-active talkos-housekeeping") => read(".housekeeping"),
+            c if c.starts_with("# what gets updated") => read(".gets-updated"),
+            c if c.starts_with("pgrep -x llama-server") => read(".model-server"),
+            c if c.starts_with("snap refresh --list") => read(".newer-snaps"),
+            c if c.contains("snap list 2>/dev/null | awk") => read(".snap-versions"),
             c if c.starts_with("busctl --json=short call org.freedesktop.UDisks2") => {
                 read(".drives")
             }
@@ -242,6 +246,7 @@ impl Runner for CarefulRunner {
             "du -skxc",
             "# what makes it slow",
             "# what can draw and think",
+            "# what gets updated",
         ];
         if told.iter().any(|part| command.contains(part)) {
             return self.player(command).unwrap_or_default();
@@ -6110,10 +6115,11 @@ fn what_the_menu_does_can_be_typed() {
 fn every_choice_in_the_menu_does_what_it_says() {
     let mut s = setup(&[]);
     s.say("hello");
+    s.write(".gets-updated", "snaps 3\nheld\nflatpaks 2\n");
     let names = ["chats", "paco", "look", "terminal", "permission", "privacy"];
     let menu = s.assistant.menu();
     let tabs: Vec<&str> = menu.tabs.iter().map(|tab| tab.name.as_str()).collect();
-    assert_eq!(tabs, [&names[..], &["os", "folders"]].concat());
+    assert_eq!(tabs, [&names[..], &["os", "folders", "updates"]].concat());
     // The settings of the computer itself are Ubuntu's own.
     assert_eq!(menu.tabs[6].leads.as_deref(), Some("open settings"));
     let mut missed = Vec::new();
@@ -7995,7 +8001,12 @@ fn the_house_is_kept_while_nobody_is_there() {
     let reply = s.say("take care of my computer when I'm away");
     assert!(reply.asks, "{reply:?}");
     let reply = s.say("yes");
-    assert!(reply.text.contains("from now on"), "{reply:?}");
+    assert!(
+        reply
+            .text
+            .contains("I take care of the system (TalkOS) while you're away"),
+        "{reply:?}"
+    );
     // Someone is typing.
     s.write(".untouched", &minutes(1));
     s.assistant.keep_house();
@@ -8029,7 +8040,167 @@ fn the_house_is_kept_while_nobody_is_there() {
     s.say("stop updating my computer by yourself");
     assert!(house(&s)[3].contains(" stop "));
     let reply = s.say("do you keep my computer up to date?");
-    assert!(reply.text.starts_with("No"), "{reply:?}");
+    assert!(
+        reply.text.contains("leave the system (TalkOS) alone"),
+        "{reply:?}"
+    );
+}
+
+#[test]
+fn each_kind_of_update_has_its_own_setting() {
+    let mut s = setup(&[]);
+    let minutes = |n: u64| format!("(uint64 {},)\n", n * 60_000);
+    let ran = |s: &Setup, what: &str| s.pretended().iter().filter(|c| c.contains(what)).count();
+    let row = |s: &Setup, label: &str| -> Option<Option<usize>> {
+        let menu = s.assistant.menu();
+        let mut rows = menu
+            .tabs
+            .iter()
+            .flat_map(|t| &t.sections)
+            .flat_map(|s| &s.rows);
+        rows.find(|row| row.label == label).map(|row| row.now)
+    };
+    // Snaps that nobody chose about update by themselves, so no row says
+    // "Never".
+    s.write(".gets-updated", "snaps 3\n");
+    s.write(".housekeeping", "inactive\n");
+    assert_eq!(row(&s, "Updates"), Some(None));
+    assert_eq!(row(&s, "Snap apps"), Some(None));
+    assert_eq!(row(&s, "TalkOS"), Some(Some(0)));
+    assert_eq!(row(&s, "Clean up after updates"), Some(Some(1)));
+    assert_eq!(row(&s, "Flatpak apps"), None);
+    assert_eq!(row(&s, "Firmware"), None);
+    assert_eq!(row(&s, "Away means"), None);
+
+    // Their row counts once Ubuntu stops doing it. That takes one yes.
+    let reply = s.say("update my snaps when I'm away");
+    assert!(
+        reply.asks && reply.text.contains("by itself, whatever"),
+        "{reply:?}"
+    );
+    let reply = s.say("yes");
+    assert!(reply.text.contains("your snap apps while you"), "{reply:?}");
+    assert_eq!(ran(&s, "snap refresh --hold"), 1);
+    s.write(".gets-updated", "snaps 3\nheld\n");
+    assert_eq!(row(&s, "Snap apps"), Some(Some(2)));
+    assert_eq!(row(&s, "TalkOS"), Some(Some(0)));
+    assert_eq!(row(&s, "Away means"), Some(Some(1)));
+
+    // Away is as long as they say.
+    let reply = s.say("away means 45 minutes");
+    assert!(reply.text.contains("45 minutes"), "{reply:?}");
+    s.write(".newer-snaps", "Name Version\nfirefox 2\n");
+    s.write(".snap-versions", "firefox\t1\nhello\t7\n");
+    s.write(".untouched", &minutes(30));
+    s.assistant.keep_house();
+    assert_eq!(ran(&s, "start --no-block talkos-snaps"), 0);
+    s.write(".untouched", &minutes(46));
+    s.assistant.keep_house();
+    assert_eq!(ran(&s, "start --no-block talkos-snaps"), 1);
+    // Only what was picked.
+    assert_eq!(ran(&s, "start --no-block talkos-housekeeping"), 0);
+    s.write(".snap-versions", "firefox\t2\nhello\t7\n");
+    s.assistant.keep_house();
+    let reply = s.say("what did you do while I was gone?");
+    assert!(reply.text.contains("updated firefox"), "{reply:?}");
+    assert!(!reply.text.contains("hello"), "{reply:?}");
+
+    // The same three for all of them at once, and firmware stays out of it.
+    let reply = s.say("ask me before you update my computer by yourself");
+    assert!(!reply.asks, "{reply:?}");
+    assert_eq!(row(&s, "Updates"), Some(Some(1)));
+    assert_eq!(row(&s, "Away means"), None);
+    let reply = s.say("don't touch TalkOS");
+    assert!(
+        reply.text.contains("leave the system (TalkOS) alone"),
+        "{reply:?}"
+    );
+    assert_eq!(row(&s, "Updates"), Some(None));
+    let reply = s.say("do you update my snaps?");
+    assert!(
+        reply.text.contains("ask you before I update your snap"),
+        "{reply:?}"
+    );
+    let reply = s.say("update only my snaps");
+    assert!(reply.asks, "{reply:?}");
+    let reply = s.say("yes");
+    assert!(reply.ok, "{reply:?}");
+    assert!(
+        s.pretended()
+            .iter()
+            .any(|c| c.contains("snap refresh") && !c.contains("--")),
+        "{:?}",
+        s.pretended().last()
+    );
+    let reply = s.say("never update my flatpaks");
+    assert!(reply.text.contains("nothing like that"), "{reply:?}");
+}
+
+#[test]
+fn a_model_server_that_keeps_too_much_gets_a_limit_after_a_yes() {
+    let mut s = setup(&[]);
+    let mut known = Settings::load().unwrap();
+    known.terminal.asked = true;
+    known.save().unwrap();
+    s.restart();
+    s.say("take care of my computer when I'm away");
+    s.say("yes");
+    s.write(".model-server", "Environment=PATH=/usr/bin\n");
+    s.restart();
+    let (hello, _) = s.assistant.hello();
+    assert!(hello.contains("8 GB of old questions"), "{hello}");
+    // The offer said what it does, so this is the yes.
+    let reply = s.say("Limit it to 1 GB");
+    assert!(reply.text.contains("at most 1 GB"), "{reply:?}");
+    let limits = |c: &String| c.contains("talkos/ollama.conf /etc/systemd/system/ollama");
+    assert!(s.pretended().iter().any(limits), "{:?}", s.pretended());
+    s.restart();
+    let (hello, _) = s.assistant.hello();
+    assert!(!hello.contains("8 GB"), "{hello}");
+}
+
+#[test]
+fn who_said_yes_to_both_is_asked_once_about_tidying_up() {
+    let mut s = setup(&[]);
+    let mut known = Settings::load().unwrap();
+    known.paco.housekeeping = talkos_core::core::settings::Housekeeping::EveryDay;
+    known.terminal.asked = true;
+    known.save().unwrap();
+    s.say("hi");
+    s.restart();
+    let (hello, _) = s.assistant.hello();
+    assert!(hello.contains("two choices now"), "{hello}");
+    // Until there is an answer nothing is removed.
+    s.write("could-go", "Remv old [1]\n");
+    s.write(".housekeeping", "inactive\n");
+    s.write(".untouched", "(uint64 6000000,)\n");
+    s.assistant.keep_house();
+    s.assistant.keep_house();
+    let tidies = |s: &Setup| {
+        let all = s.pretended();
+        let is_start = |c: &&String| c.contains("start --no-block talkos-clean-up");
+        all.iter().filter(is_start).count()
+    };
+    assert_eq!(tidies(&s), 0);
+    let reply = s.say("When I'm away");
+    assert!(
+        reply.text.contains("what updates leave behind while"),
+        "{reply:?}"
+    );
+    s.assistant.keep_house();
+    assert_eq!(tidies(&s), 1);
+    // Halfway is the worst place to stop.
+    s.write(".housekeeping", "inactive\ninactive\nactivating\n");
+    s.write(".untouched", "(uint64 10,)\n");
+    s.assistant.keep_house();
+    assert!(!s
+        .pretended()
+        .iter()
+        .any(|c| c.contains("stop --no-block talkos-clean")));
+
+    s.restart();
+    let (hello, _) = s.assistant.hello();
+    assert!(!hello.contains("two choices now"), "{hello}");
 }
 
 #[test]

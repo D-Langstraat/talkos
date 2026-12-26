@@ -136,6 +136,7 @@ mod typed_in;
 mod typed_times;
 mod understand;
 mod untouched;
+mod update_rows;
 mod updating;
 mod upkeep;
 pub mod voice;

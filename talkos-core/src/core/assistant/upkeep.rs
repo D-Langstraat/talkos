@@ -11,8 +11,10 @@ use super::chats;
 use super::engine::{mid_sentence, Assistant, OnProgress, Session};
 use super::reply::{Progress, Reply};
 use super::snapshots;
+use super::update_rows::Part;
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::files::find::human_size;
+use crate::core::settings::Housekeeping;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Upkeep {
@@ -217,6 +219,8 @@ pub(super) struct Run {
     newer: usize,
     removed: usize,
     error: Option<String>,
+    /// Someone was behind it, with sudo.
+    asked_for: bool,
     /// The names, and whether it only came along because another one needs it.
     packages: Vec<(String, Act, bool)>,
 }
@@ -237,6 +241,11 @@ impl Run {
     /// The updates that come without anyone asking.
     pub fn by_itself(&self) -> bool {
         self.command.contains("unattended-upgrade")
+    }
+
+    /// What nothing needs, removed without anyone asking.
+    pub fn tidied_by_itself(&self) -> bool {
+        self.command.contains("autoremove") && !self.asked_for
     }
 
     pub fn has_ended(&self) -> bool {
@@ -313,6 +322,7 @@ pub(super) fn runs(log: &str) -> Vec<Run> {
         let count = value.matches(" (").count();
         match key {
             "Commandline" => run.command = value.to_string(),
+            "Requested-By" => run.asked_for = true,
             "End-Date" => {
                 run.ended = true;
                 run.over = time_in(value);
@@ -371,6 +381,7 @@ pub(super) const WHOLE_LOG: &str =
 const LOG: &str = "tail -c 1000000 /var/log/apt/history.log";
 pub(super) const UPDATE: &str =
     "sudo apt-get update && sudo apt-get upgrade -y && sudo apt-get autoremove -y";
+const NEWEST: &str = "sudo apt-get update && sudo apt-get upgrade -y";
 pub(super) const CLEAN_UP: &str = "sudo apt-get autoremove -y";
 
 impl Assistant {
@@ -439,18 +450,25 @@ impl Assistant {
                 UPDATE,
                 left.names,
             ),
-            Err(_) => (
-                String::new(),
-                "sudo apt-get update && sudo apt-get upgrade -y",
-                Vec::new(),
-            ),
+            Err(_) => (String::new(), NEWEST, Vec::new()),
+        };
+        let (then, command, names) = match self.settings.paco.clean_up {
+            Housekeeping::Off => (String::new(), NEWEST, Vec::new()),
+            _ => (then, command, names),
         };
         let mut summary = t!("upkeep.get_the_newest_version_of_everything").to_string();
         if !then.is_empty() {
             summary.push_str(&format!(", {then}"));
         }
-        let commands = self.update_commands(command);
+        let mut commands = self.update_commands(command);
         let with_one = commands.len() > 1;
+        // Apps that came another way have a door of their own.
+        let there = self.what_gets_updated();
+        for part in [Part::Snaps, Part::Flatpaks] {
+            if there.has(part) {
+                commands.extend(self.newest(part));
+            }
+        }
         if with_one {
             summary = t!("snapshots.first_and_then", what = mid_sentence(&summary));
         }

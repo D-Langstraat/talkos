@@ -13,6 +13,7 @@ use super::clock;
 use super::commands::{keep_in_words, See};
 use super::engine::{Assistant, OnProgress, Session};
 use super::reply::Reply;
+use super::update_rows::{Part, There, UPDATES};
 use crate::core::exec::runner::Outcome;
 use crate::core::settings::{AiMode, BringsUp, Housekeeping, Keep, Showing, Typos};
 use crate::core::stores;
@@ -182,6 +183,9 @@ pub struct Choice {
     pub say: String,
 }
 
+/// The page with a row for each kind of update.
+const EACH: &str = "updates";
+
 /// The page with the folders he reads inside.
 const FOLDERS: &str = "folders";
 
@@ -302,6 +306,34 @@ fn switch(label: &str, off: &str, on: &str, now: bool) -> Row {
 
 fn pick(label: &str, choices: &[(&str, &str)], now: Option<usize>) -> Row {
     row(label, Kind::Pick, choices, now)
+}
+
+fn place(how: Housekeeping) -> usize {
+    match how {
+        Housekeeping::Off => 0,
+        Housekeeping::AskFirst => 1,
+        Housekeeping::EveryDay => 2,
+    }
+}
+
+/// Any other number of minutes by asking. It gets its place in between.
+fn away_means(now: u32) -> Row {
+    let mut minutes = vec![5, 10, 20, 30, 60];
+    if !minutes.contains(&now) {
+        minutes.push(now);
+        minutes.sort_unstable();
+    }
+    let all: Vec<(String, String)> = minutes
+        .iter()
+        .map(|n| (n.to_string(), format!("away means {n} minutes")))
+        .collect();
+    let all: Vec<(&str, &str)> = all.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    pick(
+        t!("menu.away_means"),
+        &all,
+        minutes.iter().position(|n| *n == now),
+    )
+    .about(t!("menu.minutes_untouched"))
 }
 
 fn commands_to_keep(keep: Keep) -> Row {
@@ -559,6 +591,7 @@ fn example(tab: &str) -> Option<&'static str> {
         "terminal" => t!("menu.say_for_terminal"),
         "permission" => t!("menu.say_for_permission"),
         "privacy" => t!("menu.say_for_privacy"),
+        EACH => t!("menu.say_for_updates"),
         FOLDERS => t!("menu.say_for_folders"),
         _ => return None,
     })
@@ -959,10 +992,17 @@ impl Assistant {
         ]
     }
 
-    fn by_himself(&self) -> Vec<Row> {
-        let set = &self.settings;
-        let mut rows = vec![pick(
-            t!("menu.update_and_clean_up"),
+    /// All updates at once, each on its own behind a line, what they leave
+    /// behind, and when that is.
+    fn what_gets_newer(&self, there: There) -> Vec<Row> {
+        let of: Vec<_> = UPDATES
+            .into_iter()
+            .filter(|part| there.has(*part))
+            .map(|part| self.is_set(part, there))
+            .collect();
+        let same = of.iter().all(|how| *how == of[0]).then(|| of[0]).flatten();
+        let mut all = pick(
+            t!("menu.updates"),
             &[
                 (t!("menu.never"), "stop updating my computer by yourself"),
                 (
@@ -974,13 +1014,97 @@ impl Assistant {
                     "take care of my computer when I'm away",
                 ),
             ],
-            Some(match set.paco.housekeeping {
-                Housekeeping::Off => 0,
-                Housekeeping::AskFirst => 1,
-                Housekeeping::EveryDay => 2,
-            }),
-        )
-        .about(t!("menu.nobody_uses_it"))];
+            same.map(place),
+        );
+        let alone = of.len() == 1 && !there.firmware;
+        all.about = Some(match same {
+            Some(_) if alone => t!("menu.the_system_and_its_apps").to_string(),
+            Some(_) => t!("menu.all_of_them").to_string(),
+            None => t!("menu.mixed").to_string(),
+        });
+        let mut rows = vec![all];
+        if !alone {
+            rows.push(row(
+                t!("menu.each_on_its_own"),
+                Kind::Opens,
+                &[(t!("menu.open_it"), EACH)],
+                None,
+            ));
+        }
+        rows.push(self.row_of(Part::CleanUp, there));
+        if !self.runs_while_away(there).is_empty() {
+            rows.push(away_means(self.settings.paco.away_minutes));
+        }
+        rows
+    }
+
+    fn row_of(&self, part: Part, there: There) -> Row {
+        let (label, about, says): (_, _, [&str; 3]) = match part {
+            Part::System => (
+                t!("menu.talkos"),
+                t!("menu.the_system_and_its_apps"),
+                [
+                    "stop updating TalkOS by yourself",
+                    "ask me before you update TalkOS by yourself",
+                    "update TalkOS when I'm away",
+                ],
+            ),
+            Part::Snaps => (
+                t!("menu.snap_apps"),
+                match there.held {
+                    true => t!("menu.like_firefox"),
+                    false => t!("menu.ubuntu_does_it"),
+                },
+                [
+                    "never update my snaps",
+                    "ask me before you update my snaps by yourself",
+                    "update my snaps when I'm away",
+                ],
+            ),
+            Part::Flatpaks => (
+                t!("menu.flatpak_apps"),
+                t!("menu.from_flathub"),
+                [
+                    "never update my flatpaks",
+                    "ask me before you update my flatpaks by yourself",
+                    "update my flatpaks when I'm away",
+                ],
+            ),
+            Part::CleanUp => (
+                t!("menu.clean_up_after"),
+                t!("menu.what_goes"),
+                [
+                    "never clean up after updates",
+                    "ask me before you clean up after updates",
+                    "clean up after updates when I'm away",
+                ],
+            ),
+            Part::Firmware => (
+                t!("menu.firmware"),
+                t!("menu.inside_the_hardware"),
+                [
+                    "never update the firmware",
+                    "ask me about firmware updates",
+                    "",
+                ],
+            ),
+        };
+        let choices = [
+            (t!("menu.never"), says[0]),
+            (t!("menu.ask_me_each_time"), says[1]),
+            (t!("menu.when_im_away"), says[2]),
+        ];
+        let choices = if says[2].is_empty() {
+            &choices[..2]
+        } else {
+            &choices[..]
+        };
+        pick(label, choices, self.is_set(part, there).map(place)).about(about)
+    }
+
+    fn by_himself(&self, there: There) -> Vec<Row> {
+        let set = &self.settings;
+        let mut rows = self.what_gets_newer(there);
         let snapshots = self.snapshot_state();
         if snapshots.helper {
             let mut row = pick(
@@ -1071,48 +1195,63 @@ impl Assistant {
         let kept = self.look_up("gsettings list-recursively org.talkos.desktop 2>/dev/null");
         let desktop = pieces::now(&|c| self.look_up(c));
         let sits = Window::read(&kept.stdout).section(desktop.dock, desktop.opposite);
+        let there = self.what_gets_updated();
         let permission = vec![
             section(t!("menu.without_asking_first"), self.without_asking()),
-            section(t!("menu.by_itself"), self.by_himself()),
+            section(t!("menu.by_itself"), self.by_himself(there)),
         ];
+        // Behind a line that is only there when there is more than one.
+        let each: Vec<Row> = [UPDATES.as_slice(), &[Part::Firmware]]
+            .concat()
+            .into_iter()
+            .filter(|part| there.has(*part))
+            .map(|part| self.row_of(part, there))
+            .collect();
         let (in_the_bar, icons) = the_computer(&|command| self.look_up(command))
             .into_iter()
             .partition(|icon| look.beside(icon.picture.corner()).is_some());
+        let mut tabs = vec![
+            tab("chats", t!("menu.chats"), self.chats_to_open()),
+            tab(
+                "paco",
+                t!("menu.paco"),
+                vec![section("", self.about_paco())],
+            ),
+            tab("look", t!("menu.look"), vec![section("", looks), sits]),
+            tab(
+                "terminal",
+                t!("menu.terminal"),
+                vec![section("", self.about_commands())],
+            ),
+            tab("permission", t!("menu.permission"), permission),
+            tab(
+                "privacy",
+                t!("menu.privacy"),
+                vec![section("", self.about_privacy())],
+            ),
+            Tab {
+                leads: Some("open settings".to_string()),
+                ..tab("os", t!("menu.os_settings"), Vec::new())
+            },
+            Tab {
+                inside: Some("privacy".to_string()),
+                ..tab(
+                    FOLDERS,
+                    t!("menu.inside_your_files"),
+                    self.folders_he_reads(),
+                )
+            },
+        ];
+        if each.len() > 1 {
+            tabs.push(Tab {
+                inside: Some("permission".to_string()),
+                ..tab(EACH, t!("menu.updates"), vec![section("", each)])
+            });
+        }
         Menu {
             icons,
             in_the_bar,
-            tabs: vec![
-                tab("chats", t!("menu.chats"), self.chats_to_open()),
-                tab(
-                    "paco",
-                    t!("menu.paco"),
-                    vec![section("", self.about_paco())],
-                ),
-                tab("look", t!("menu.look"), vec![section("", looks), sits]),
-                tab(
-                    "terminal",
-                    t!("menu.terminal"),
-                    vec![section("", self.about_commands())],
-                ),
-                tab("permission", t!("menu.permission"), permission),
-                tab(
-                    "privacy",
-                    t!("menu.privacy"),
-                    vec![section("", self.about_privacy())],
-                ),
-                Tab {
-                    leads: Some("open settings".to_string()),
-                    ..tab("os", t!("menu.os_settings"), Vec::new())
-                },
-                Tab {
-                    inside: Some("privacy".to_string()),
-                    ..tab(
-                        FOLDERS,
-                        t!("menu.inside_your_files"),
-                        self.folders_he_reads(),
-                    )
-                },
-            ],
+            tabs,
         }
     }
 
