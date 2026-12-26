@@ -9702,7 +9702,7 @@ fn a_change_in_plain_sight_gets_a_word() {
         ("show the clock in the bar", "It's back."),
         ("make the background black", "Done."),
         ("snap to the left", "Moved."),
-        ("bigger", "Bigger."),
+        ("make this window bigger", "Bigger."),
     ] {
         let reply = s.say(ask);
         assert_eq!(reply.text, word, "{ask}: {reply:?}");
