@@ -17,7 +17,7 @@ use super::consent::Author;
 use super::lexer;
 use super::package_work;
 use super::safety;
-use crate::core::desktop::preferences;
+use crate::core::desktop::{preferences, PowerAction};
 use crate::t;
 
 /// The kinds that say what they cover, and the key of the words for them.
@@ -98,6 +98,22 @@ const LOOKS: &[&str] = &[
 pub enum Allowed {
     Kind(String),
     Exactly(String),
+    /// Logging out, a restart or shutting down, each with a yes of its own.
+    Going(String),
+}
+
+/// The ways for the computer to go away that can stop asking, and the key of
+/// the words for them.
+const GOING: &[(PowerAction, &str, &str)] = &[
+    (PowerAction::LogOut, "log out", "always.logging_out"),
+    (PowerAction::Restart, "restart", "always.restarting"),
+    (PowerAction::ShutDown, "shut down", "always.shutting_down"),
+];
+
+/// Its place on the list. `None` for what always asks.
+pub fn going(action: PowerAction) -> Option<Allowed> {
+    let found = GOING.iter().find(|(one, _, _)| *one == action);
+    found.map(|(_, name, _)| Allowed::Going((*name).to_string()))
 }
 
 impl Allowed {
@@ -108,6 +124,12 @@ impl Allowed {
             Allowed::Kind(kind) => words_for(kind)
                 .unwrap_or_else(|| t!("always.commands_with", program = program_of(kind))),
             Allowed::Exactly(_) => t!("always.this_exact_command").to_string(),
+            Allowed::Going(name) => {
+                let found = GOING.iter().find(|(_, one, _)| one == name);
+                found.map_or(name.clone(), |(_, _, key)| {
+                    crate::core::lang::text(key).to_string()
+                })
+            }
         }
     }
 
@@ -116,6 +138,7 @@ impl Allowed {
         match self {
             Allowed::Kind(kind) => t!("always.with", words = self.in_words(), kind = kind),
             Allowed::Exactly(command) => t!("always.only", command = command),
+            Allowed::Going(_) => self.in_words(),
         }
     }
 }
@@ -361,6 +384,14 @@ impl Always {
         let mut all = self.all();
         all.extend(more);
         self.write(&all)
+    }
+
+    pub fn take_off(&self, one: &Allowed) -> Result<(), String> {
+        let mut all = self.all();
+        match all.remove(one) {
+            true => self.write(&all),
+            false => Ok(()),
+        }
     }
 
     pub fn clear(&self) -> Result<(), String> {

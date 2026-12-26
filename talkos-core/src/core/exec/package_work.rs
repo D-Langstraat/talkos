@@ -91,6 +91,65 @@ pub fn is_a_name(word: &str) -> bool {
         && !word.ends_with(".snap")
 }
 
+/// What a command would install. Empty when it installs nothing.
+pub fn installs(command: &str) -> Vec<String> {
+    const TOOLS: &[&str] = &[
+        "apt", "apt-get", "aptitude", "snap", "flatpak", "pip", "pip3", "pipx", "npm", "cargo",
+        "gem",
+    ];
+    let Ok(script) = super::lexer::parse(command) else {
+        return Vec::new();
+    };
+    let mut all = Vec::new();
+    for one in &script.commands {
+        for words in super::unwrap::all_inside(&one.words).unwrap_or_default() {
+            let Some((tool, rest)) = words.split_first() else {
+                continue;
+            };
+            if !TOOLS.contains(&super::unwrap::name_of(tool)) {
+                continue;
+            }
+            let rest: Vec<&str> = rest.iter().map(|w| w.text.as_str()).collect();
+            let names = names(&rest);
+            if let Some(at) = names
+                .iter()
+                .position(|w| ["install", "i", "add"].contains(w))
+            {
+                all.extend(names[at + 1..].iter().map(|name| name.to_string()));
+            }
+        }
+    }
+    all
+}
+
+/// Whether somebody who says this wants something new on the computer: they say
+/// so, or they name it.
+pub fn asked_for(names: &[String], said: &str) -> bool {
+    const WAYS: &[&str] = &[
+        "install",
+        "installs",
+        "installed",
+        "installing",
+        "reinstall",
+        "download",
+        "get",
+        "add",
+        "setup",
+        "set",
+        "update",
+        "upgrade",
+        "need",
+        "missing",
+    ];
+    let said = said.to_lowercase();
+    let plain = |c: char| !c.is_alphanumeric() && !"+-".contains(c);
+    let words: Vec<&str> = said.split(plain).filter(|w| !w.is_empty()).collect();
+    words.iter().any(|w| WAYS.contains(w))
+        || names
+            .iter()
+            .any(|name| words.contains(&name.to_lowercase().as_str()))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::core::exec::always::covered_for_good;

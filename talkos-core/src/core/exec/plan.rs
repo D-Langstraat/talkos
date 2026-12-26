@@ -33,6 +33,8 @@ pub struct Plan {
     pub raised: bool,
     /// They typed it, were told which folder goes, and said yes.
     pub over_the_floor: bool,
+    /// It installs something that wasn't asked for.
+    pub own_idea: bool,
 }
 
 /// The way back from a plan. A plan that has one needs no question first.
@@ -83,6 +85,7 @@ impl Plan {
             typed: false,
             raised: false,
             over_the_floor: false,
+            own_idea: false,
         }
     }
 

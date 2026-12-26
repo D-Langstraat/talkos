@@ -217,8 +217,21 @@ impl Traces {
 
 /// Folders a command touches, read from its text: each path it names, and the
 /// folder that path is in.
+/// "$HOME/Desktop" is as sure as "~/Desktop".
+fn with_home(command: &str) -> String {
+    let command = command.replace("${HOME}/", "~/");
+    command.replace("$HOME/", "~/")
+}
+
+/// Whether every place that a command names is known before it runs. Else that
+/// nothing new was seen says nothing.
+pub fn is_all_known(command: &str) -> bool {
+    !with_home(command).contains(['$', '`'])
+}
+
 fn folders_in(command: &str, cwd: &Path) -> Vec<PathBuf> {
     let mut found = vec![cwd.to_path_buf()];
+    let command = with_home(command);
     let words = command.split(|c: char| c.is_whitespace() || "\"';()|&<>=`".contains(c));
     for word in words.filter(|w| w.contains('/') && !w.contains("${")) {
         // Up to the first star, a path is known.
