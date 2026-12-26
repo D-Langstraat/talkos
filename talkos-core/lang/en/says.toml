@@ -1104,6 +1104,7 @@ swapped = "Swapped."
 moved = "Moved."
 no_further = "It's at the end already."
 opened_on = { one = "{app} is on {name}.", other = "{app} are on {name}." }
+opens_on_soon = "{app} opens on {name} any moment."
 ill_take_you_there = "From now on I take you along when something opens on another desktop."
 youll_stay_here = "From now on you stay where you are when something opens on another desktop."
 needs_the_new_part = "The desktop still runs an older part of me. Log out and in once, and I can do that."

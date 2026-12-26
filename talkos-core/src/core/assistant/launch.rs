@@ -366,7 +366,10 @@ impl Assistant {
             let handed_over =
                 was_open.filter(|_| ended.is_some() || started.elapsed() > patience / 4);
             if let Some(window) = new.or(handed_over) {
-                self.look_up(&windows::act_command(window.id, "show"));
+                // Bringing it up would take them to the desktop it went to.
+                if !self.opens_elsewhere {
+                    self.look_up(&windows::act_command(window.id, "show"));
+                }
                 return Seen::Window(window.id);
             }
             if started.elapsed() >= patience || runner::stopping() {
@@ -463,7 +466,10 @@ impl Assistant {
             Seen::Window(_) => {
                 Reply::say(t!("launch.is_open", capital = capital, place = place)).stepping_aside()
             }
-            Seen::NoWindow => Reply::sorry(t!("launch.is_on_its_way_but_i", capital = capital)),
+            Seen::NoWindow => {
+                self.on_its_way = true;
+                Reply::sorry(t!("launch.is_on_its_way_but_i", capital = capital))
+            }
             Seen::Failed(code, words) => {
                 let outcome = Outcome {
                     exit_code: Some(*code),

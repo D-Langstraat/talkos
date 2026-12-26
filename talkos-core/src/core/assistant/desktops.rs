@@ -36,6 +36,17 @@ fn change(what: &str, which: u32, value: &str, go: bool) -> String {
 }
 
 /// "(uint32 3,)"
+/// Which half the first or the second app gets.
+fn side_of(half: Half, nth: usize) -> &'static str {
+    match half {
+        Half::Left => "left",
+        Half::Right => "right",
+        Half::Whole => "maximize",
+        Half::Split if nth == 0 => "left",
+        Half::Split => "right",
+    }
+}
+
 fn number_in(out: &str) -> u32 {
     let mut numbers = out.rsplit(|c: char| !c.is_ascii_digit());
     let last = numbers.find(|n| !n.is_empty() && *n != "32");
@@ -635,6 +646,7 @@ impl Assistant {
         }
         let mut undo = Vec::new();
         let mut names = Vec::new();
+        let mut late = false;
         for (nth, one) in what.iter().enumerate() {
             let name = self.opens_by_name(now, one).unwrap_or_else(|| one.clone());
             let open = now.windows.iter().find(|w| w.app == name);
@@ -651,8 +663,22 @@ impl Assistant {
                 }
                 None => {
                     let before: Vec<u64> = self.windows().iter().map(|w| w.id).collect();
+                    // Said before it starts, so a window that takes its time
+                    // still comes to the right place.
+                    let how = half.map_or("-", |half| side_of(half, nth));
+                    let app = match name.starts_with("the ") || name.starts_with("my ") {
+                        true => "",
+                        false => name.as_str(),
+                    };
+                    let wish = as_text(&format!("{number} {how} {app}"));
+                    self.run_quietly(&call("Send", &format!(" 0 {wish}")));
+                    self.on_its_way = false;
+                    self.opens_elsewhere = !follows && number != now.here;
                     let reply = self.first_answer(session, &format!("open {name}"), progress);
-                    if !reply.ok {
+                    self.opens_elsewhere = false;
+                    let on_its_way = std::mem::take(&mut self.on_its_way);
+                    late |= on_its_way;
+                    if !reply.ok && !on_its_way {
                         if follows && number != now.here {
                             self.go_to_desktop(now.here);
                         }
@@ -666,14 +692,7 @@ impl Assistant {
                 }
             };
             if let (Some(id), Some(half)) = (id, half) {
-                let how = match half {
-                    Half::Left => "left",
-                    Half::Right => "right",
-                    Half::Whole => "maximize",
-                    Half::Split if nth == 0 => "left",
-                    Half::Split => "right",
-                };
-                self.act_on(id, how);
+                self.act_on(id, side_of(half, nth));
             }
             let bare = name.trim_start_matches("my ").trim_start_matches("the ");
             names.push(capital(bare));
@@ -687,12 +706,15 @@ impl Assistant {
             _ => names.join(""),
         };
         let there = now.called(number);
-        let says = t!(
-            "desktops.opened_on",
-            count = what.len(),
-            app = names,
-            name = there
-        );
+        let says = match late {
+            true => t!("desktops.opens_on_soon", app = names, name = there),
+            false => t!(
+                "desktops.opened_on",
+                count = what.len(),
+                app = names,
+                name = there
+            ),
+        };
         let reply = match undo.is_empty() {
             true => Reply::say(says),
             false => self.desktops_changed(says, undo),

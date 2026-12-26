@@ -20,6 +20,7 @@ import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extension
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {Arrivals} from './arrivals.js';
 import {Arrow} from './arrow.js';
 import {Desktops} from './desktops.js';
 import {ScreenSize} from './size.js';
@@ -179,6 +180,15 @@ export default class TalkosDesktop extends Extension {
         this._takeDrops();
         this._iconsClear();
         this._size = new ScreenSize(this._settings);
+        this._arrivals = new Arrivals((window, desktop, how) => {
+            const there = this._desktops.at(desktop);
+            if (there >= 0)
+                window.change_workspace_by_index(there, false);
+            if (how === 'maximize')
+                maximize(window);
+            else if (how)
+                halfOf(window, how);
+        });
         this._arrow = new Arrow(this._settings, () => this._ours(), isBig, this._desktops);
     }
 
@@ -189,6 +199,8 @@ export default class TalkosDesktop extends Extension {
         this._desktops = null;
         this._size.destroy();
         this._size = null;
+        this._arrivals.destroy();
+        this._arrivals = null;
         this._tellIcons(null);
         this._appIcons(USUAL_ICONS);
         this._dragEnds();
@@ -970,6 +982,14 @@ export default class TalkosDesktop extends Extension {
         const manager = global.workspace_manager;
         const here = manager.get_active_workspace_index();
         const last = manager.get_n_workspaces() - 1;
+        // Window 0 is the next one that opens: "2 left Files".
+        if (id === 0) {
+            const [, desktop, how, app] = to.match(/^(\d+) (left|right|maximize|-) ?(.*)$/) ?? [];
+            if (!desktop)
+                return [0, 0, this._desktops.number(here)];
+            this._arrivals.expect(app, Number(desktop), how === '-' ? '' : how);
+            return [0, Number(desktop), this._desktops.number(here)];
+        }
         if (!window)
             return [0, 0, this._desktops.number(here)];
         const [first, number] = to.split(' ');

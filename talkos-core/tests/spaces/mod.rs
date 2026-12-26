@@ -82,7 +82,9 @@ pub fn answer(home: &Path, command: &str) -> Option<Outcome> {
     let out = match (opened, command.split_once("org.talkos.Desktop.")) {
         (Some(app), _) => {
             let id = 100 + now["windows"].as_array()?.len();
-            let new = json!({"id": id, "app": app, "desktop": now["here"]});
+            let awaited = now.as_object_mut()?.remove("next");
+            let to = awaited.unwrap_or(now["here"].clone());
+            let new = json!({"id": id, "app": app, "desktop": to});
             now["windows"].as_array_mut()?.insert(0, new);
             String::new()
         }
@@ -196,6 +198,12 @@ fn called(now: &mut Value, what: &str, args: &[String]) -> Option<String> {
             }
             None => "(uint32 0,)\n".into(),
         },
+        // The next window that opens belongs there.
+        "Send" if args[0] == "0" => {
+            let number: u64 = args[1].split(' ').next()?.parse().ok()?;
+            now["next"] = json!(number);
+            format!("(uint32 0, uint32 {number}, uint32 {})\n", now["here"])
+        }
         "Send" => {
             let to = which(&args[1]).unwrap_or(last);
             let number = all[to]["number"].clone();

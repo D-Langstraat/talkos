@@ -488,6 +488,10 @@ pub struct Assistant {
     pub(super) whole: Option<String>,
     /// What didn't open, because the sentence wants something else with it.
     pub(super) stays_closed: Option<String>,
+    /// What opens goes to another desktop, and they stay on this one.
+    pub(super) opens_elsewhere: bool,
+    /// Something was started, and its window isn't there yet.
+    pub(super) on_its_way: bool,
     /// This sign-in was looked at.
     pub(super) signed_in: bool,
     /// Started at the sign-in, and no window was there yet: what, why and
@@ -707,6 +711,8 @@ impl Assistant {
             asked_for: String::new(),
             whole: None,
             stays_closed: None,
+            opens_elsewhere: false,
+            on_its_way: false,
             signed_in: false,
             late: Vec::new(),
             last_here: None,
