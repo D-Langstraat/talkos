@@ -153,6 +153,10 @@ const REQUESTS: &[&str] = &[
     "be quiet",
 ];
 
+pub(super) fn requests() -> impl Iterator<Item = &'static str> {
+    REQUESTS.iter().copied()
+}
+
 /// Below this, talk is as likely as a request.
 const CLOSE: f32 = 0.54;
 /// From here on, a question is about something this computer can look up.
@@ -422,6 +426,11 @@ impl Assistant {
         };
         let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
         let choice = json_in(&answer.text);
+        let second = shown.iter().enumerate().find(|(i, request)| {
+            choice["number"].as_u64() != Some(*i as u64 + 1) && !request.contains(['{', '['])
+        });
+        let second = second.map(|(_, request)| request.to_string());
+        self.next_best = second.filter(|next| !self.leaves_out_a_name(text, next));
         let number = usize::try_from(choice["number"].as_u64()?).ok()?;
         let request = shown.get(number.checked_sub(1)?)?;
         // The model only saw what can be done. For a question, something to
@@ -637,6 +646,11 @@ impl Assistant {
                 return Some(self.offer_to_look(text, reply, progress));
             }
         }
+        if let Near::Sure(request) | Near::Maybe(request) = &near {
+            if let Some(reply) = self.better_than(session, text, request, progress) {
+                return Some(reply);
+            }
+        }
         match near {
             Near::Data(what, wants) => {
                 self.data_subject = Some(what);
@@ -657,7 +671,10 @@ impl Assistant {
             Near::Sure(request) | Near::Maybe(request) => {
                 self.hunch = Some(request);
                 // A question may get a better answer than one of these.
-                (!asks).then(|| self.go_by_the_hunch(session, text, Reply::sorry(""), progress))
+                (!asks)
+                    .then(|| self.go_by_the_hunch(session, text, Reply::sorry(""), progress))
+                    // The guess left out what they named, so it is none.
+                    .filter(|reply| !reply.text.is_empty())
             }
         }
     }

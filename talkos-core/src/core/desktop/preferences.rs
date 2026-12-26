@@ -82,6 +82,12 @@ const SETTINGS: &[Setting] = &[
         said: &[
             "text size",
             "font size",
+            "letter size",
+            "type size",
+            "size of the text",
+            "size of the letters",
+            "size of the font",
+            "print",
             "text",
             "letters",
             "font",
@@ -95,6 +101,8 @@ const SETTINGS: &[Setting] = &[
         name: "pointer size",
         said: &[
             "mouse pointer",
+            "mouse cursor",
+            "mouse size",
             "pointer size",
             "cursor size",
             "pointer",
@@ -109,6 +117,12 @@ const SETTINGS: &[Setting] = &[
         name: "pointer speed",
         said: &[
             "mouse speed",
+            "mouse sensitivity",
+            "pointer sensitivity",
+            "cursor speed",
+            "touchpad sensitivity",
+            "trackpad sensitivity",
+            "trackpad speed",
             "pointer speed",
             "mouse",
             "touchpad speed",
@@ -121,7 +135,14 @@ const SETTINGS: &[Setting] = &[
         name: "scroll direction",
         said: &[
             "natural scrolling",
+            "natural scroll",
+            "inverted scrolling",
+            "inverse scrolling",
+            "inverted scroll",
+            "reverse scrolling",
+            "reversed scrolling",
             "scroll direction",
+            "scroll wheel",
             "scrolling",
             "scroll",
         ],
@@ -130,7 +151,13 @@ const SETTINGS: &[Setting] = &[
     },
     Setting {
         name: "tap to click",
-        said: &["tap to click", "tapping to click"],
+        said: &[
+            "tap to click",
+            "tapping to click",
+            "tap clicking",
+            "touch to click",
+            "tap click",
+        ],
         places: &[(TOUCHPAD, "tap-to-click")],
         kind: Kind::Switch("true", "false"),
     },
@@ -139,6 +166,9 @@ const SETTINGS: &[Setting] = &[
         said: &[
             "left-handed mouse",
             "left handed mouse",
+            "lefty mouse",
+            "lefty mode",
+            "mouse for left-handers",
             "left-handed mode",
             "left handed mode",
         ],
@@ -161,6 +191,8 @@ const SETTINGS: &[Setting] = &[
         said: &[
             "seconds on the clock",
             "seconds in the clock",
+            "seconds in the time",
+            "seconds with the time",
             "clock seconds",
             "the seconds",
             "seconds",
@@ -170,19 +202,46 @@ const SETTINGS: &[Setting] = &[
     },
     Setting {
         name: "weekday on the clock",
-        said: &["weekday on the clock", "weekday in the clock", "weekday"],
+        said: &[
+            "weekday on the clock",
+            "weekday in the clock",
+            "weekday by the clock",
+            "day of the week on the clock",
+            "day of the week in the clock",
+            "day of the week by the clock",
+            "day of the week next to the clock",
+            "day of the week",
+            "weekday",
+        ],
         places: &[(INTERFACE, "clock-show-weekday")],
         kind: Kind::Switch("true", "false"),
     },
     Setting {
         name: "battery percentage",
-        said: &["battery percentage", "battery percent"],
+        said: &[
+            "battery percentage",
+            "battery percent",
+            "percentage of the battery",
+            "percent of the battery",
+            "battery level in the bar",
+            "battery level",
+            "battery number",
+        ],
         places: &[(INTERFACE, "show-battery-percentage")],
         kind: Kind::Switch("true", "false"),
     },
     Setting {
         name: "animations",
-        said: &["animations", "animation"],
+        said: &[
+            "animations",
+            "animation",
+            "window effects",
+            "visual effects",
+            "desktop effects",
+            "screen effects",
+            "motion effects",
+            "transitions",
+        ],
         places: &[(INTERFACE, "enable-animations")],
         kind: Kind::Switch("true", "false"),
     },
@@ -191,6 +250,11 @@ const SETTINGS: &[Setting] = &[
         said: &[
             "accent color",
             "accent colour",
+            "theme color",
+            "theme colour",
+            "system color",
+            "system colour",
+            "color of the buttons",
             "highlight color",
             "highlight colour",
             "accent",
@@ -281,19 +345,39 @@ const SETTINGS: &[Setting] = &[
     },
     Setting {
         name: "super key",
-        said: &["super key", "windows key", "win key"],
+        said: &["super key", "windows key", "win key", "start key"],
         places: &[(OURS, "super-key")],
         kind: Kind::Switch("true", "false"),
     },
     Setting {
         name: "screen timeout",
-        said: &["screen timeout", "screen off"],
+        said: &[
+            "screen timeout",
+            "display timeout",
+            "monitor timeout",
+            "screen time out",
+            "screen sleep time",
+            "screensaver",
+            "screen saver",
+            "screen off",
+        ],
         places: &[("org.gnome.desktop.session", "idle-delay")],
         kind: Kind::Minutes,
     },
     Setting {
         name: "night light",
-        said: &["night light"],
+        said: &[
+            "night light",
+            "nightlight",
+            "night shift",
+            "blue light filter",
+            "blue-light filter",
+            "bluelight filter",
+            "blue light reduction",
+            "warm colors at night",
+            "warm screen",
+            "eye saver",
+        ],
         places: &[(
             "org.gnome.settings-daemon.plugins.color",
             "night-light-enabled",
@@ -302,13 +386,27 @@ const SETTINGS: &[Setting] = &[
     },
     Setting {
         name: "do not disturb",
-        said: &["do not disturb"],
+        said: &[
+            "do not disturb",
+            "don't disturb",
+            "dnd",
+            "focus mode",
+            "quiet mode",
+            "concentration mode",
+        ],
         places: &[("org.gnome.desktop.notifications", "show-banners")],
         kind: Kind::Switch("false", "true"),
     },
     Setting {
         name: "event sounds",
-        said: &["event sounds", "system sounds", "alert sounds"],
+        said: &[
+            "event sounds",
+            "system sounds",
+            "alert sounds",
+            "warning sounds",
+            "notification sounds",
+            "error sounds",
+        ],
         places: &[("org.gnome.desktop.sound", "event-sounds")],
         kind: Kind::Switch("true", "false"),
     },
@@ -320,13 +418,18 @@ const SETTINGS: &[Setting] = &[
     },
     Setting {
         name: "screen reader",
-        said: &["screen reader"],
+        said: &["screen reader", "narrator", "voiceover", "voice over"],
         places: &[(HELPERS, "screen-reader-enabled")],
         kind: Kind::Switch("true", "false"),
     },
     Setting {
         name: "magnifier",
-        said: &["screen magnifier", "magnifying glass", "magnifier"],
+        said: &[
+            "screen magnifier",
+            "magnifying glass",
+            "magnifier",
+            "screen zoom",
+        ],
         places: &[(HELPERS, "screen-magnifier-enabled")],
         kind: Kind::Switch("true", "false"),
     },
@@ -335,6 +438,10 @@ const SETTINGS: &[Setting] = &[
         said: &[
             "on-screen keyboard",
             "on screen keyboard",
+            "onscreen keyboard",
+            "virtual keyboard",
+            "touch keyboard",
+            "software keyboard",
             "screen keyboard",
         ],
         places: &[(HELPERS, "screen-keyboard-enabled")],
@@ -617,7 +724,14 @@ const SETTINGS: &[Setting] = &[
     },
     Setting {
         name: "location services",
-        said: &["location services", "location service", "location"],
+        said: &[
+            "location services",
+            "location service",
+            "location tracking",
+            "location access",
+            "location",
+            "gps",
+        ],
         places: &[("org.gnome.system.location", "enabled")],
         kind: Kind::Switch("true", "false"),
     },
@@ -628,6 +742,132 @@ const SETTINGS: &[Setting] = &[
         kind: Kind::Switch("true", "false"),
     },
 ];
+
+/// Names for one value of a setting: who says "military time" has said both
+/// what it is about and how it should be.
+const VALUES: &[(&str, &str, Way)] = &[
+    ("military time", "clock", TO_24),
+    ("military clock", "clock", TO_24),
+    ("24 hour time", "clock", TO_24),
+    ("24-hour time", "clock", TO_24),
+    ("24 hour format", "clock", TO_24),
+    ("24-hour format", "clock", TO_24),
+    ("24 hour clock", "clock", TO_24),
+    ("24-hour clock", "clock", TO_24),
+    ("twenty four hour clock", "clock", TO_24),
+    ("twenty-four hour clock", "clock", TO_24),
+    ("24h", "clock", TO_24),
+    ("24 hours", "clock", TO_24),
+    ("regular time", "clock", TO_12),
+    ("normal time", "clock", TO_12),
+    ("civilian time", "clock", TO_12),
+    ("12 hour time", "clock", TO_12),
+    ("12-hour time", "clock", TO_12),
+    ("12 hour format", "clock", TO_12),
+    ("12-hour format", "clock", TO_12),
+    ("12 hour clock", "clock", TO_12),
+    ("12-hour clock", "clock", TO_12),
+    ("twelve hour clock", "clock", TO_12),
+    ("12h", "clock", TO_12),
+    ("12 hours", "clock", TO_12),
+    ("am and pm", "clock", TO_12),
+    ("am or pm", "clock", TO_12),
+    ("am pm", "clock", TO_12),
+    ("notifications", "do not disturb", Way::Off),
+    ("popups", "do not disturb", Way::Off),
+    ("pop-ups", "do not disturb", Way::Off),
+    ("notification banners", "do not disturb", Way::Off),
+];
+const TO_24: Way = Way::Is("24", "12");
+const TO_12: Way = Way::Is("12", "24");
+
+#[derive(Clone, Copy)]
+enum Way {
+    /// Having it means that the setting is off.
+    Off,
+    /// This choice, and the other one for who doesn't want it.
+    Is(&'static str, &'static str),
+}
+
+impl Way {
+    fn to(self, wanted: bool) -> To {
+        match (self, wanted) {
+            (Way::Off, true) => To::Off,
+            (Way::Off, false) => To::On,
+            (Way::Is(this, _), true) | (Way::Is(_, this), false) => To::Exactly(this.into()),
+        }
+    }
+}
+
+/// "Switch the clock to military time", "no more military time", "I hate
+/// military time, go back to am and pm". The last one that is wanted counts.
+fn value_named(words: &[String], longer_than: usize) -> Option<Ask> {
+    const NOT: &[&str] = &[
+        "no", "not", "off", "stop", "disable", "without", "don't", "dont", "hate", "mute",
+        "silence", "hide", "against", "kill", "block", "quit", "never", "lose",
+    ];
+    const AROUND: &[&str] = &[
+        "format", "clock", "clocks", "more", "go", "over", "again", "say", "display", "instead",
+        "just", "can", "could", "you", "let's", "lets", "using", "showing", "see", "get", "rid",
+        "do", "for", "from", "into", "as", "your", "this", "these", "those", "any", "system",
+        "ubuntu", "computer", "way", "prefer", "rather", "keep", "start", "by", "only",
+    ];
+    let mut found: Vec<(usize, usize, &'static str, Way)> = Vec::new();
+    for (name, setting, way) in VALUES {
+        if let Some(at) = find(words, name) {
+            let end = at + name.split(' ').count();
+            found.push((at, end, *setting, *way));
+        }
+    }
+    // "24 hour clock" and not the "24 hour" in it.
+    found.sort_by_key(|(at, end, ..)| (*at, std::cmp::Reverse(*end)));
+    let mut kept: Vec<(usize, usize, &'static str, Way)> = Vec::new();
+    for one in found {
+        if kept.last().is_none_or(|last| one.0 >= last.1) {
+            kept.push(one);
+        }
+    }
+    let first = kept.first()?;
+    let long: usize = words[first.0..first.1].iter().map(|w| w.len() + 1).sum();
+    if long <= longer_than || kept.iter().any(|one| one.2 != first.2) {
+        return None;
+    }
+    let inside = |i: usize| kept.iter().any(|(at, end, ..)| (*at..*end).contains(&i));
+    let fits = (0..words.len()).all(|i| {
+        let word = words[i].as_str();
+        inside(i) || NOT.contains(&word) || AROUND.contains(&word) || FILLER.contains(&word)
+    });
+    if !fits {
+        return None;
+    }
+    let mut from = 0;
+    let mut ways = kept.iter().enumerate().map(|(n, (at, end, _, way))| {
+        // What stands after the last one is about that one.
+        let to = if n + 1 == kept.len() {
+            words.len()
+        } else {
+            *at
+        };
+        let part = (from..to).filter(|i| !inside(*i));
+        let refused = part.filter(|i| NOT.contains(&words[*i].as_str())).count() % 2 == 1;
+        from = *end;
+        (*way, !refused)
+    });
+    let all: Vec<(Way, bool)> = ways.by_ref().collect();
+    let (way, wanted) = *all
+        .iter()
+        .rev()
+        .find(|(_, wanted)| *wanted)
+        .or(all.last())?;
+    // Only a name asks for nothing: "notifications".
+    if words.len() == 1 {
+        return None;
+    }
+    Some(Ask {
+        setting: first.2.to_string(),
+        to: way.to(wanted),
+    })
+}
 
 /// Whole sentences that don't name a setting the way the list does.
 const SAYINGS: &[(&str, &str, To)] = &[
@@ -793,7 +1033,11 @@ pub fn understand(words: &[String]) -> Option<Ask> {
         names.max_by_key(|name| name.len()).map(|name| (s, *name))
     };
     let all: Vec<_> = SETTINGS.iter().filter_map(named).collect();
-    let longest = all.iter().map(|(_, name)| name.len()).max()?;
+    let longest = all.iter().map(|(_, name)| name.len()).max();
+    if let Some(ask) = value_named(words, longest.unwrap_or(0)) {
+        return Some(ask);
+    }
+    let longest = longest?;
     all.into_iter()
         .filter(|(_, name)| name.len() == longest)
         .find_map(|(setting, name)| read_for(setting, name, words))
@@ -1121,6 +1365,56 @@ pub fn name_of(schema: &str, key: &str) -> Option<&'static str> {
 pub fn names() -> String {
     let names: Vec<&str> = SETTINGS.iter().map(|s| s.name).collect();
     names.join(", ")
+}
+
+/// Everything that people call this setting, by its own name or by what a
+/// change to it is listed under.
+pub fn names_of(name: &str) -> Vec<String> {
+    let name = name.trim_start_matches("the ");
+    let Some(setting) = SETTINGS.iter().find(|s| s.name == name) else {
+        return Vec::new();
+    };
+    let values = VALUES.iter().filter(|(_, of, _)| *of == setting.name);
+    let own = setting.said.iter().map(|s| s.to_string());
+    own.chain(values.map(|(name, ..)| name.to_string()))
+        .collect()
+}
+
+/// Each way each setting can be, as a request that is understood, with the
+/// names that people have for it.
+pub fn every_way() -> Vec<(String, Vec<String>)> {
+    let mut all = Vec::new();
+    for setting in SETTINGS {
+        let ways = match &setting.kind {
+            Kind::Switch(..) => vec![To::On, To::Off],
+            Kind::Choice(choices) => choices
+                .iter()
+                .map(|(say, _)| To::Exactly(say.to_string()))
+                .collect(),
+            Kind::Percent(..) | Kind::Sizes(_) | Kind::Steps(..) | Kind::Speed => {
+                vec![To::More, To::Less]
+            }
+            Kind::Minutes => Vec::new(),
+        };
+        for to in ways {
+            let ask = Ask {
+                setting: setting.name.to_string(),
+                to,
+            };
+            let Some(request) = in_words(&ask) else {
+                continue;
+            };
+            let named = VALUES
+                .iter()
+                .filter(|(_, of, way)| *of == setting.name && way.to(true) == ask.to);
+            let names = named.map(|(name, ..)| name.to_string());
+            let mut words: Vec<String> = setting.said.iter().map(|s| s.to_string()).collect();
+            words.extend(names);
+            words.push(request.clone());
+            all.push((request, words));
+        }
+    }
+    all
 }
 
 /// What can be changed by asking: a name, and how to say it.

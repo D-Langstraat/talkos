@@ -104,6 +104,7 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false browser::understand(text);
         true hot_keys::understand(bare).filter(|w| matches!(w, hot_keys::Wish::List | hot_keys::Wish::WhatIs(_)));
         false hot_keys::understand(bare);
+        false typed_in::understand(text);
         false open_key::understand(bare);
         false place::understand(bare);
         false icon_sizes::understand(text);
@@ -513,6 +514,35 @@ fn parts<'a>(words: &[&'a str]) -> Vec<Vec<&'a str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What made-up people call a setting, against the plain words for the
+    /// same. Written before anything read it. Says how many are right.
+    #[test]
+    fn names_that_nobody_looked_at() {
+        let (mut all, mut right, mut other) = (0, 0, 0);
+        for line in include_str!("../../../tests/names_unseen.tsv").lines() {
+            let Some((said, plain)) = line.split_once('\t') else {
+                continue;
+            };
+            all += 1;
+            let same = |text: &str| {
+                let own = |_: &str| Vec::new();
+                let sense = sense::of(text, &own, &everyday::is_a_place).filter(|s| s.sure);
+                let text = sense.map_or(text.to_string(), |s| s.request);
+                exactly(&text).or_else(|| exactly(&text.replace('-', " ")))
+            };
+            let (a, b) = (same(said), same(plain));
+            right +=
+                i32::from(a.is_some() && a == b || of(said).is_some() && of(said) == of(plain));
+            other += i32::from(a.is_some() && b.is_some() && a != b);
+        }
+        println!("names: {right} of {all}, {other} taken for another");
+        for said in include_str!("../../../tests/names_talk.tsv").lines() {
+            let acts = exactly(said).filter(|i| matches!(i, Intent::Change(_) | Intent::System(_)));
+            assert_eq!(acts, None, "{said}");
+        }
+        assert!(right >= 20 && other <= 2, "{right} of {all}, {other}");
+    }
 
     /// What each line in a file leaves lying: SEE=file cargo test
     /// what_is_left_lying -- --nocapture

@@ -617,6 +617,11 @@ impl Assistant {
             }
             _ => {}
         }
+        if let Some((said, meant)) = &offered {
+            if confirmation(text) == Some(Confirmation::No) {
+                self.take_note_it_was_wrong(said, meant);
+            }
+        }
         offered.filter(|(_, meant)| {
             text.trim() == meant || confirmation(text).is_some_and(|c| c != Confirmation::No)
         })
@@ -704,8 +709,15 @@ impl Assistant {
         match hunch.filter(|request| !self.leaves_out_a_name(text, request)) {
             Some(request) if !reply.ok && !reply.asks => {
                 self.offered = Some((text.to_string(), request.clone()));
-                Reply::ask_back(t!("meant.did_you_mean", request = request))
-                    .choice(t!("meant.yes_do_that"), request)
+                let next = self.next_best.take().filter(|next| *next != request);
+                let reply = Reply::ask_back(t!("meant.did_you_mean", request = request))
+                    .choice(t!("meant.yes_do_that"), request);
+                // The next best guess says more than a no.
+                match next {
+                    Some(next) => reply.choice(next.clone(), next),
+                    None => reply,
+                }
+                .choice(t!("reply.no"), "no")
             }
             _ => reply,
         }

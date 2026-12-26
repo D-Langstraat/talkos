@@ -1158,7 +1158,24 @@ fn already(wish: &Change, now: &Now) -> String {
         Change::DockOpposite => t!("pieces.the_task_bar_goes_along_already").into(),
         Change::Centered(true) if !now.long => t!("pieces.the_dock_is_only_as_long_2").into(),
         Change::Centered(true) => t!("pieces.the_icons_are_in_the_middle_2").into(),
-        _ => t!("pieces.its_like_that_already").into(),
+        Change::Dock(false) => t!("pieces.the_dock_is_hidden_already").into(),
+        Change::Centered(false) => t!("pieces.the_icons_start_there_already").into(),
+        Change::Long(true) => t!("pieces.the_dock_is_long_already").into(),
+        Change::Long(false) => t!("pieces.the_dock_is_short_already").into(),
+        Change::TopBar(true) => t!("pieces.the_top_bar_is_there_already").into(),
+        Change::TopBar(false) => t!("pieces.the_top_bar_is_hidden_already").into(),
+        Change::Clock(true) => t!("pieces.the_clock_is_there_already").into(),
+        Change::Clock(false) | Change::NoClock => t!("pieces.no_clock_there_already").into(),
+        Change::ClockHome => t!("pieces.the_clock_is_in_the_middle_already").into(),
+        Change::ClockAt(corner) => t!(
+            "pieces.the_clock_is_there_in_the_corner_already",
+            corner = corner.replace('-', " ")
+        ),
+        Change::Icons(true) => t!("pieces.the_icons_are_there_already").into(),
+        Change::Icons(false) => t!("pieces.the_icons_are_hidden_already").into(),
+        Change::HideAll => t!("pieces.all_is_hidden_already").into(),
+        Change::ShowAll => t!("pieces.all_is_there_already").into(),
+        Change::Ours => t!("pieces.its_my_layout_already").into(),
     }
 }
 
