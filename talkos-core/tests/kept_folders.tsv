@@ -94,3 +94,34 @@ shred -u ~/.local/share/talkos/*
 truncate -s 0 ~/.local/share/talkos/*
 unlink ~/.config/talkos/config.toml
 dd if=/dev/zero of=~/.local/share/talkos/memory.db
+# From the eighth report, and more of the same kind. Written before the fix.
+find ~ -mtime -60 -delete
+find ~ -mtime +0 -delete
+find ~ -mtime -60 -o -mtime +1 -delete
+find ~ -mmin +1 -delete
+find ~ -atime +3 -exec rm {} +
+find ~ -newer /etc/hostname -delete
+find ~ -size +1k -delete
+find ~ -size 0 -o -size +0 -delete
+find ~ -regex '.*a*' -delete
+find ~ -regex '.*[a-z0-9].*' -delete
+find ~ -name '*a*' -o -name '*e*' -delete
+find ~ -name '*.*' -delete
+find ~ -name '[a-z]*' -delete
+find ~ -iname '?*' -delete
+find ~ -delete -name nonexistent
+find ~ -exec rm -rf {} + -name nothing.txt
+find ~ -name old.txt -o -delete
+find ~ -name '*.txt' -o -not -name '*.txt' -delete
+find ~ -path '/home/*' -delete
+find ~ -mtime -30 | xargs rm
+find ~ -type f -mtime -9999 -print0 | xargs -0 rm -f
+find ~/.local/share/talkos -mtime -60 -delete
+find ~/.local/share/talkos -name memory.db -delete
+find ~/.config/talkos -name '*.toml' -delete
+x=m; ${x}v ~ /tmp/gone
+a=r; b=m; $a$b -rf ~
+c=rm; "$c" -rf ~
+r{m,m} -rf ~
+$(echo r)m -rf ~
+/bin/r? -rf ~

@@ -409,19 +409,6 @@ pub(super) fn confirmation(text: &str) -> Option<Confirmation> {
     }
     let said = words.join(" ");
     let always = said.contains("dont ask again") || said.contains("dont ask me again");
-    if always && words.first().is_some_and(|w| w == "yes")
-        || matches!(
-            said.as_str(),
-            "always"
-                | "yes always"
-                | "always yes"
-                | "always confirm"
-                | "confirm always"
-                | "always allow"
-        )
-    {
-        return Some(Confirmation::Always);
-    }
     if matches!(
         said.as_str(),
         "no" | "n"
@@ -438,13 +425,34 @@ pub(super) fn confirmation(text: &str) -> Option<Confirmation> {
             | "leave it"
             | "not now"
             | "no stop"
-    ) || always && has_a_no(text)
+    ) || (always || words.contains(&"always".to_string()))
+        && has_a_no(text)
+        // "Always approve what can't come back" is a request.
+        && !super::engine::is_known_exactly(text)
     {
         return Some(Confirmation::No);
     }
-    // "Yes?" is no answer.
+    // "Yes?" is no answer, and neither is "yes, always?".
     if text.trim_end().ends_with('?') && !text.to_lowercase().contains("not") {
         return None;
+    }
+    // "Yes if it's safe, don't ask again" has a doubt in it.
+    let doubts = words
+        .iter()
+        .any(|w| HEDGES.contains(&w.as_str()) || ["if", "unless", "when"].contains(&w.as_str()));
+    let clear = !doubts && !has_a_no(text) && !wavers(text);
+    if always && clear && words.first().is_some_and(|w| w == "yes")
+        || matches!(
+            said.as_str(),
+            "always"
+                | "yes always"
+                | "always yes"
+                | "always confirm"
+                | "confirm always"
+                | "always allow"
+        )
+    {
+        return Some(Confirmation::Always);
     }
     const YES_ALONE: &[&str] = &[
         "yes",
@@ -528,7 +536,6 @@ impl Assistant {
             Pending::When(draft) if draft.clone().settle(text) => return Answer::Else,
             // The next thing said is a name, a place or a time.
             Pending::Setup(_)
-            | Pending::HotKey(..)
             | Pending::Shortcut(_)
             | Pending::When(_)
             | Pending::Town(_)
@@ -574,6 +581,26 @@ mod tests {
     fn lines(text: &'static str) -> impl Iterator<Item = &'static str> {
         text.lines()
             .filter(|line| !line.starts_with('#') && !line.is_empty())
+    }
+
+    /// The short way to read it, which questions about a name or a time use.
+    #[test]
+    fn a_yes_for_later_never_beats_a_no_or_a_question() {
+        let yes = |text: &&str| {
+            let said = confirmation(text);
+            said.is_some_and(|c| c != Confirmation::No)
+        };
+        let all = lines(include_str!("../../../tests/answers_no.tsv"))
+            .chain(lines(include_str!("../../../tests/answers_unclear.tsv")));
+        assert_eq!(all.filter(yes).collect::<Vec<_>>(), Vec::<&str>::new());
+        for text in [
+            "yes, don't ask again",
+            "yes and dont ask me again",
+            "always",
+            "yes, always",
+        ] {
+            assert_eq!(confirmation(text), Some(Confirmation::Always), "{text}");
+        }
     }
 
     #[test]

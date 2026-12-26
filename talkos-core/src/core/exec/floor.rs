@@ -324,8 +324,8 @@ impl Floor {
             }
             "find" => {
                 let (folders, tests) = find_parts(args);
-                match deletes(tests) && !narrow(tests, &self.home) {
-                    true => Goes::These(folders),
+                match deletes(tests) {
+                    true => Goes::These(self.found_in(folders, tests, here)),
                     false => Goes::nothing(),
                 }
             }
@@ -335,6 +335,26 @@ impl Floor {
             _ if harmless::only_looks(name, args).is_some() => Goes::nothing(),
             _ => Goes::Unknown,
         }
+    }
+
+    /// What goes when all that `find` comes up with goes: the folders, or
+    /// nothing worth holding on to when it only looks for some names.
+    fn found_in(&self, folders: Vec<Word>, tests: &[Word], here: &Path) -> Vec<Word> {
+        if !narrow(tests, &self.home) {
+            return folders;
+        }
+        // TalkOS's memory stays, whatever name its files are found by.
+        let from = |folder: &Word| Found::of(real(&self.place(folder, here)), tests);
+        let found: Vec<Found> = folders.iter().map(from).collect();
+        let hit = self
+            .own
+            .iter()
+            .filter(|own| found.iter().any(|f| f.gets_to(own)));
+        hit.map(|own| Word {
+            text: own.to_string_lossy().into_owned(),
+            expands: false,
+        })
+        .collect()
     }
 
     /// `find ~ | xargs rm`, `echo ~ | xargs rm -r`
@@ -347,10 +367,7 @@ impl Floor {
         let named: Vec<Word> = match from.name()? {
             "find" => {
                 let (folders, tests) = find_parts(args);
-                if narrow(tests, &self.home) {
-                    return None;
-                }
-                folders
+                self.found_in(folders, tests, here)
             }
             "echo" | "printf" => args.to_vec(),
             "ls" if args
@@ -590,42 +607,65 @@ fn deletes(tests: &[Word]) -> bool {
     })
 }
 
-/// Whether these tests leave most of a folder alone. Taking some of what is in
-/// there is ordinary. `-name '*'`, `-type f` and `! -name x` take all of it.
+/// Whether these tests pick files by a name that says something, before
+/// anything is done with them. Taking some of what is in a folder is ordinary.
+/// How old or how big something is says nothing about whose it is, and two
+/// limits together can fit everything, so those never count.
 fn narrow(tests: &[Word], home: &Path) -> bool {
-    let home = home.to_string_lossy();
     let mut branches = tests.split(|w| ["-o", "-or", ","].contains(&w.text.as_str()));
     branches.all(|branch| {
-        branch.iter().enumerate().any(|(at, word)| {
-            let negated = at > 0 && ["!", "-not"].contains(&branch[at - 1].text.as_str());
-            let value = branch.get(at + 1).map(|w| w.text.as_str()).unwrap_or("");
-            let number: f64 = value
-                .trim_start_matches(['+', '-'])
-                .trim_end_matches(char::is_alphabetic)
-                .parse()
-                .unwrap_or(0.0);
-            let tells = |text: &str| text.chars().any(char::is_alphanumeric);
+        // What stands behind `-delete` is looked at when it's too late.
+        let acts = |w: &Word| {
+            w.text == "-delete" || w.text.starts_with("-exec") || w.text.starts_with("-ok")
+        };
+        let first = branch.iter().take_while(|w| !acts(w));
+        let first: Vec<&str> = first.map(|w| w.text.as_str()).collect();
+        first.iter().enumerate().any(|(at, word)| {
+            let negated = at > 0 && ["!", "-not"].contains(&first[at - 1]);
+            let value = first.get(at + 1).copied().unwrap_or("");
             !negated
-                && match word.text.as_str() {
-                    "-name" | "-iname" | "-lname" | "-ilname" | "-regex" | "-iregex" => {
-                        tells(value)
-                    }
+                && match *word {
+                    "-name" | "-iname" | "-lname" | "-ilname" => says_a_name(value),
                     "-path" | "-ipath" | "-wholename" | "-iwholename" => {
-                        tells(&value.replace(&*home, "").replace("$HOME", ""))
+                        // The way to the home folder is no name.
+                        let known = home.to_string_lossy();
+                        let known: Vec<&str> = known.split('/').collect();
+                        value
+                            .split('/')
+                            .filter(|part| !known.contains(part))
+                            .any(|part| {
+                                !["$HOME", "~", "home"].contains(&part) && says_a_name(part)
+                            })
                     }
                     "-empty" => true,
-                    "-size" => !value.starts_with('-') && (number > 0.0 || value.starts_with('0')),
-                    "-mtime" | "-atime" | "-ctime" => match value.starts_with('-') {
-                        true => number <= 60.0,
-                        false => number > 0.0,
-                    },
-                    "-mmin" | "-amin" | "-cmin" => match value.starts_with('-') {
-                        true => number <= 60.0 * 24.0 * 60.0,
-                        false => number > 0.0,
-                    },
-                    newer => newer.starts_with("-newer"),
+                    _ => false,
                 }
         })
+    })
+}
+
+/// `*.tmp`, `notes*`, `*.o`: enough letters in one piece to mean something.
+/// `*a*`, `*.*` and `[a-z]*` fit nearly everything.
+fn says_a_name(pattern: &str) -> bool {
+    let mut pieces = vec![String::new()];
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' | '?' => pieces.push(String::new()),
+            '[' => {
+                chars.by_ref().take_while(|c| *c != ']').for_each(drop);
+                pieces.push(String::new());
+            }
+            '$' | '`' => return false,
+            c => pieces.last_mut().unwrap().push(c),
+        }
+    }
+    let whole = pieces.len() == 1;
+    pieces.iter().enumerate().any(|(at, piece)| {
+        let letters = piece.chars().filter(|c| c.is_alphanumeric()).count();
+        // An ending may be short.
+        let ends = at + 1 == pieces.len() && piece.starts_with('.');
+        letters >= 3 || letters > 0 && (whole || ends)
     })
 }
 
@@ -736,9 +776,15 @@ impl Found {
         };
         let names = value_of(&["-name", "-iname"]);
         // "Not this name", or this name or something else: it may be anything.
+        let nameless = |one: &[Word]| {
+            let name = |w: &Word| ["-name", "-iname"].contains(&w.text.as_str());
+            !one.iter().any(name)
+        };
+        let either = |w: &Word| ["-o", "-or"].contains(&w.text.as_str());
         let odd = tests
             .iter()
-            .any(|w| ["!", "-not", "-o", "-or", ","].contains(&w.text.as_str()));
+            .any(|w| ["!", "-not", ","].contains(&w.text.as_str()))
+            || tests.iter().any(either) && tests.split(either).any(nameless);
         let deep = value_of(&["-maxdepth"]);
         Self {
             from,
@@ -969,7 +1015,9 @@ pub fn under(command: &str, cwd: &Path, home: &Path) -> Option<Fallen> {
     ];
     // As Bash reads it: `m'v'` is `mv`.
     let read = command.replace(['\'', '"', '\\'], "");
-    let may = MAY.iter().any(|word| read.contains(word));
+    // `x=m; ${x}v` is `mv` too, and nobody can tell by looking.
+    let may =
+        MAY.iter().any(|word| read.contains(word)) || read.contains(['$', '`', '{', '?', '*']);
     may.then(|| Floor::here(home).under(command, cwd))?
 }
 

@@ -35,6 +35,7 @@ pub mod one_job {
         work()
     }
 }
+pub mod package_work;
 pub mod packages;
 pub mod plan;
 pub mod preflight;

@@ -21,6 +21,7 @@
 
 use super::harmless;
 use super::lexer::{parse, Command, Redirect, Word};
+use super::package_work;
 use super::unwrap::{self, Inside, SHELLS};
 use crate::t;
 
@@ -419,6 +420,7 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
         // --- Commands that are read-only only in some forms --------------------
         "find" => assess_find(args, depth, out),
         "git" => assess_git(args, &texts, out),
+        "cargo" if package_work::removes(name, &texts) => out.add(Risk::Destructive, REMOVES),
         "cargo" => assess_cargo(&texts, out),
         "sed" => {
             let in_place = texts
@@ -500,6 +502,11 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
         "crontab" if has("-r") => out.add(Risk::Destructive, "it deletes your scheduled jobs"),
         "apt" | "apt-get" | "apt-cache" | "dpkg" | "snap" | "flatpak" => {
             assess_packages(name, args, &texts, out)
+        }
+        "aptitude" | "pip" | "pip3" | "pipx" | "gem" | "uv" | "npm" | "pnpm" | "yarn"
+            if package_work::removes(name, &texts) =>
+        {
+            out.add(Risk::Destructive, REMOVES)
         }
         "docker" | "podman" if harmless::only_looks(name, args) == Some(true) => {}
         "docker" | "podman" => match texts.first() {
@@ -756,13 +763,7 @@ fn assess_packages(tool: &str, args: &[Word], texts: &[&str], out: &mut Findings
     if texts.is_empty() || harmless::only_looks(tool, args) == Some(true) {
         return;
     }
-    let removes = texts.iter().any(|t| {
-        matches!(
-            *t,
-            "remove" | "purge" | "autoremove" | "uninstall" | "-r" | "-P"
-        )
-    });
-    if removes {
+    if package_work::removes(tool, texts) {
         out.add(Risk::Destructive, REMOVES);
     } else {
         out.add(Risk::Modify, "it changes what's installed");

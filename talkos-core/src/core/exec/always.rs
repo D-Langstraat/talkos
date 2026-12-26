@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::consent::Author;
 use super::lexer;
+use super::package_work;
 use super::safety;
 use crate::core::desktop::preferences;
 use crate::t;
@@ -63,6 +64,18 @@ const PLAIN_OPTIONS: &[&str] = &[
     "-m",
     "-i",
     "--",
+];
+
+/// The same for programs that come and get newer.
+const PACKAGE_OPTIONS: &[&str] = &[
+    "-y",
+    "--yes",
+    "-q",
+    "-qq",
+    "--quiet",
+    "-v",
+    "--verbose",
+    "--no-install-recommends",
 ];
 
 /// How the desktop looks and feels. What locks the screen, starts programs or
@@ -262,6 +275,13 @@ fn kinds(command: &str) -> Option<BTreeSet<String>> {
     (!kinds.is_empty()).then_some(kinds)
 }
 
+/// Whether "don't ask again" to installing and updating would cover it.
+#[cfg(test)]
+pub(super) fn covered_for_good(command: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    kind_of(&words).is_some()
+}
+
 fn kind_of(words: &[&str]) -> Option<String> {
     if let ["gsettings", "set", schema, key, _] = words {
         let kind = ["gsettings set", schema, key].join(" ");
@@ -273,7 +293,10 @@ fn kind_of(words: &[&str]) -> Option<String> {
         known.then(|| (kind, &words[n..]))
     })?;
     let on_files = ON_FILES.contains(&kind.as_str());
-    let installs = kind.ends_with(" install");
+    // Updating can be told to take something away as well.
+    let packages = ["apt", "apt-get", "snap", "flatpak"]
+        .iter()
+        .any(|tool| kind.split(' ').any(|word| word == *tool));
     let mut message = false;
     for word in rest {
         // The text of a commit can be anything.
@@ -282,13 +305,15 @@ fn kind_of(words: &[&str]) -> Option<String> {
         }
         let fits = if word.starts_with('-') {
             message = kind == "git commit" && *word == "-m";
-            PLAIN_OPTIONS.contains(word)
+            match packages {
+                true => PACKAGE_OPTIONS.contains(word),
+                false => PLAIN_OPTIONS.contains(word),
+            }
         } else if on_files {
             in_plain_sight(Path::new(word))
-        } else if installs {
+        } else if packages {
             // A file or an address could hold anything.
-            let plain = |c: char| c.is_alphanumeric() || "+-._".contains(c);
-            word.chars().all(plain) && !word.ends_with(".deb") && !word.starts_with('.')
+            package_work::is_a_name(word)
         } else {
             !word.contains(['$', '`', '='])
         };

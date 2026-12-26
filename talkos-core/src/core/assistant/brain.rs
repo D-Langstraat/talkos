@@ -188,9 +188,12 @@ impl Brain {
         }
     }
 
-    /// Whether whatever is known about the user may be in a question.
+    /// Whether whatever is known about the user may be in a question. In a
+    /// private chat a yes to the cloud is for what was said there, so what else
+    /// is known has to stay out, also when it is shared at other times.
     pub fn keeps_it_here(&self) -> bool {
-        self.private || self.share_personal || (self.mode == AiMode::Local && !self.cloud_this_time)
+        let stays = self.cloud.is_none() || self.mode == AiMode::Local && !self.cloud_this_time;
+        stays || self.share_personal && !self.private
     }
 
     /// Room for the conversation, leaving space for the answer.

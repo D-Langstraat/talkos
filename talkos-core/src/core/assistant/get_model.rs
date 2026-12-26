@@ -546,20 +546,18 @@ impl Getter {
     }
 
     /// Check what came in, unpack it beside the old one, then swap.
-    fn unpack(&self, offer: &Offer, packed: &Path, download: &Download) -> Result<(), String> {
+    fn unpack(&self, expected: &str, packed: &Path, download: &Download) -> Result<(), String> {
         let folder = &self.places.folder;
         let bash = |command: &str| {
             self.runner
                 .run(command, folder, Duration::from_secs(30 * 60))
         };
         let name = quoted(packed);
-        if let Some(expected) = &offer.sha256 {
-            download.now(t!("get_model.checking_ollama"), 0);
-            let sum = bash(&format!("sha256sum {name}")).stdout;
-            if sum.split_whitespace().next() != Some(expected) {
-                let _ = std::fs::remove_file(packed);
-                return Err(t!("get_model.what_came_in_isnt_what_ollama").into());
-            }
+        download.now(t!("get_model.checking_ollama"), 0);
+        let sum = bash(&format!("sha256sum {name}")).stdout;
+        if sum.split_whitespace().next() != Some(expected) {
+            let _ = std::fs::remove_file(packed);
+            return Err(t!("get_model.what_came_in_isnt_what_ollama").into());
         }
         download.now(t!("get_model.unpacking_ollama"), 0);
         let (new, place) = (folder.join("new"), folder.join("program"));
@@ -684,6 +682,11 @@ impl Getter {
 
     fn everything(&self, needs: &Needs, download: &Download) -> Result<(), String> {
         if let Some(offer) = &needs.program {
+            // Asked for once more, since one lost answer isn't a no. Without
+            // it nothing can tell whether the file is the real one.
+            let sum = offer.sha256.clone();
+            let sum = sum.or_else(|| self.checksum(&offer.url, offer.url.rsplit('/').next()?));
+            let sum = sum.ok_or(t!("get_model.no_fingerprint"))?;
             std::fs::create_dir_all(&self.places.folder).map_err(|e| e.to_string())?;
             // The size stands for the version: a newer one starts afresh.
             let packed = self
@@ -692,7 +695,7 @@ impl Getter {
                 .join(format!("ollama-{}.tar.zst", offer.size));
             self.only(&packed);
             self.fetch(offer, &packed, download)?;
-            self.unpack(offer, &packed, download)?;
+            self.unpack(&sum, &packed, download)?;
         }
         if let Some(which) = needs.start {
             self.start(which, download)?;
@@ -1320,6 +1323,9 @@ mod tests {
                 return send("302 Found", &to, b"", 0);
             }
             if path.ends_with("sha256sum.txt") {
+                if self.sum.is_empty() {
+                    return send("404 Not Found", "", b"", 0);
+                }
                 let text = format!("{}  ./{file}\n", self.sum);
                 return send("200 OK", "", text.as_bytes(), text.len());
             }
@@ -1403,6 +1409,13 @@ mod tests {
     }
 
     fn bench(breaks: u32, right: bool) -> Bench {
+        bench_with(breaks, |sum| match right {
+            true => sum.to_string(),
+            false => "0".repeat(64),
+        })
+    }
+
+    fn bench_with(breaks: u32, sum: impl Fn(&str) -> String) -> Bench {
         let dir = tempfile::tempdir().unwrap();
         let bash = |command: &str| BashRunner.run(command, dir.path(), Duration::from_secs(20));
         let made = bash(
@@ -1410,11 +1423,7 @@ mod tests {
              && head -c 900000 /dev/urandom > lib/big && tar -cf a.tar bin lib && sha256sum a.tar",
         );
         assert!(made.success(), "{made:?}");
-        let sum = if right {
-            made.stdout[..64].to_string()
-        } else {
-            "0".repeat(64)
-        };
+        let sum = sum(&made.stdout[..64]);
         let archive = std::fs::read(dir.path().join("a.tar")).unwrap();
         let fake = Fake::start(archive, sum, breaks);
         let places = Places {
@@ -1465,6 +1474,24 @@ mod tests {
         // The packed file doesn't stay.
         let left = std::fs::read_dir(&b.getter.places.folder).unwrap().count();
         assert_eq!(left, 1);
+    }
+
+    /// No fingerprint, so nothing can say it's the real one.
+    #[test]
+    fn nothing_is_unpacked_without_a_fingerprint() {
+        let b = bench_with(0, |_| String::new());
+        let needs = b.needs();
+        assert!(needs.program.as_ref().unwrap().sha256.is_none());
+        let why = b.getter.everything(&needs, &b.download).unwrap_err();
+        assert!(
+            why.contains("fingerprint") && why.contains("again"),
+            "{why}"
+        );
+        assert!(!b.getter.places.program().exists());
+        // It wasn't even fetched, only asked how big it is.
+        let ranges = b.fake.ranges.lock().unwrap().clone();
+        assert!(ranges.iter().all(|range| range == "0-0"), "{ranges:?}");
+        assert!(b.fake.models.lock().unwrap().is_empty());
     }
 
     #[test]

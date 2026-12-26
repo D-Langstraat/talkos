@@ -453,6 +453,9 @@ fn changes_the_system(name: &str, rest: &[&str]) -> bool {
                     "full-upgrade",
                     "dist-upgrade",
                     "autoremove",
+                    "autopurge",
+                    "satisfy",
+                    "build-dep",
                     "clean",
                     "autoclean",
                 ]

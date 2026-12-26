@@ -63,7 +63,10 @@ impl Feed {
                     self.held = rest.to_vec();
                     return (show, seen);
                 }
-                break;
+                // It never ended, so its word is known to whoever wrote on.
+                // It isn't shown, and what follows is ordinary output.
+                rest = &rest[self.mark.len()..];
+                continue;
             };
             self.pass(&rest[..at], &mut show);
             seen.extend(self.marked(&after[..end]));
@@ -253,6 +256,22 @@ mod tests {
         let (shown, seen) = feed.push(fake.as_bytes());
         assert_eq!(shown, fake.as_bytes());
         assert!(seen.is_empty());
+    }
+
+    #[test]
+    fn a_mark_that_never_ends_isnt_shown() {
+        let mut feed = Feed::new("w");
+        feed.push(C.as_bytes());
+        let mut shown = feed.push(b"before \x1b]7717;w;").0;
+        for _ in 0..70 {
+            shown.extend(feed.push(&[b'x'; 1024]).0);
+        }
+        let (rest, seen) = feed.push(ended(0, "make").as_bytes());
+        shown.extend(rest);
+        let text = String::from_utf8(shown).unwrap();
+        assert!(!text.contains("7717") && !text.contains('\x1b'), "a mark");
+        assert_eq!(text.len(), "before ".len() + 70 * 1024);
+        assert_eq!(seen[0].command, "make");
     }
 
     #[test]
