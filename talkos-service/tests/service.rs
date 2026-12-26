@@ -553,3 +553,47 @@ fn a_question_outlives_the_window_that_asked() {
     );
     assert_eq!(welcome.so_far.last().unwrap().asked, ask);
 }
+
+/// A model that thinks forever. Says when it was asked, and when whoever asked
+/// is gone.
+fn a_model_that_never_answers() -> (String, std::sync::mpsc::Receiver<&'static str>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let (tell, news) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let tell = tell.clone();
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut bytes = [0; 4096];
+                let read = stream.read(&mut bytes).unwrap_or(0);
+                if !String::from_utf8_lossy(&bytes[..read]).contains("/api/chat") {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    );
+                    return;
+                }
+                let _ = tell.send("asked");
+                while stream.read(&mut bytes).is_ok_and(|n| n > 0) {}
+                let _ = tell.send("gone");
+            });
+        }
+    });
+    (address, news)
+}
+
+#[test]
+fn nobody_thinks_on_for_someone_who_hung_up() {
+    let (model, news) = a_model_that_never_answers();
+    let service = Service::start(&model);
+    let mut client = service
+        .command(env!("CARGO_BIN_EXE_talkos"))
+        .arg("tell me a story about a sheep that learns to swim")
+        .spawn()
+        .unwrap();
+    let soon = Duration::from_secs(20);
+    assert_eq!(news.recv_timeout(soon), Ok("asked"));
+    client.kill().unwrap();
+    client.wait().unwrap();
+    assert_eq!(news.recv_timeout(soon), Ok("gone"));
+}

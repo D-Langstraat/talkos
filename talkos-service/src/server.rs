@@ -1,10 +1,11 @@
 //! Listens on the user's own socket and hands each request to the assistant.
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 use talkos_core::t;
@@ -289,8 +290,49 @@ fn package_is_changing() -> bool {
     })
 }
 
+/// Waits until whoever is on the other end hangs up, or until the work is
+/// over. A command that runs goes on, because half an update helps nobody.
+/// What is only thought about has nobody left to hear it.
+fn watch_for_a_hang_up(line: &UnixStream, over: Arc<AtomicBool>) {
+    let Ok(line) = line.try_clone() else {
+        return;
+    };
+    let watch = move || {
+        while !over.load(Ordering::Relaxed) {
+            let mut one = libc::pollfd {
+                fd: line.as_raw_fd(),
+                events: libc::POLLRDHUP,
+                revents: 0,
+            };
+            // SAFETY: one descriptor that `line` keeps open.
+            let news = unsafe { libc::poll(&mut one, 1, 500) };
+            let gone = one.revents & (libc::POLLRDHUP | libc::POLLHUP) != 0;
+            if news > 0 && gone && !over.load(Ordering::Relaxed) {
+                if Now::here().job.is_none() {
+                    runner::stop();
+                }
+                return;
+            }
+        }
+    };
+    let watching = std::thread::Builder::new().name("hang-up".into());
+    let _ = watching.spawn(watch);
+}
+
+/// Over when it goes out of sight, also when the work ends in a panic.
+struct UntilOver(Arc<AtomicBool>);
+
+impl Drop for UntilOver {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
     let who = who_is(&stream);
+    let line_out = stream.try_clone()?;
+    // From a terminal, for one sentence. The window comes back for its answer.
+    let mut for_one = false;
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
     let mut session = Session::default();
@@ -315,6 +357,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
         }
         match request {
             ToService::Hello { cwd, in_passing } => {
+                for_one = in_passing;
                 session = Session::in_folder(cwd.filter(|folder| folder.is_dir()));
                 shared.look_around();
                 let mut assistant = shared.assistant();
@@ -387,6 +430,10 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
             | ToService::Pick(_) => {
                 let mut gone = false;
                 runner::a_request_came();
+                let over = UntilOver(Arc::default());
+                if for_one {
+                    watch_for_a_hang_up(&line_out, over.0.clone());
+                }
                 let mut assistant = shared.assistant();
                 let mut on_progress = |progress| {
                     gone |= gone || send(&FromService::Progress(progress)).is_err();
@@ -405,6 +452,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                     }
                     _ => continue,
                 };
+                drop(over);
                 let status = assistant.status_in(&session);
                 shared.keep_off_disk(status.private, who);
                 drop(assistant);
