@@ -47,20 +47,21 @@ pub(super) fn understand(text: &str) -> bool {
 impl Assistant {
     pub(super) fn whats_new(&self) -> Reply {
         let lines = [
+            t!("news.hot_keys"),
+            t!("news.player"),
+            t!("news.card"),
+            t!("news.icons"),
             t!("news.lists_told"),
             t!("news.web"),
             t!("news.menu"),
-            t!("news.song"),
-            t!("news.clock"),
-            t!("news.password"),
-            t!("news.slow"),
-            t!("news.backup"),
-            t!("news.waits"),
-            t!("news.paste"),
-            t!("news.folders"),
+            t!("news.typed"),
+            t!("news.names"),
+            t!("news.on_time"),
+            t!("news.in_words"),
         ];
         Reply::say(t!("news.in_this_version", version = VERSION))
             .details(lines.join("\n"))
+            .choice(t!("news.try_hot_keys"), "what are my hot keys")
             .choice(t!("news.try_running"), "what's running")
             .choice(t!("news.try_backup"), "do I have a backup?")
     }

@@ -1095,12 +1095,15 @@ export default class TalkosDesktop extends Extension {
         }
         if (place === 'free') {
             const [x, y, width, height] = this._settings.get_value('window-rect').deepUnpack();
-            if (width < 100 || height < 100)
+            if (width >= 100 && height >= 40) {
+                // A screen may be smaller now, or gone.
+                const to = inside(area, {x, y, width, height});
+                window.move_resize_frame(true, to.x, to.y, to.width, to.height);
                 return;
-            // A screen may be smaller now, or gone.
-            const to = inside(area, {x, y, width, height});
-            window.move_resize_frame(true, to.x, to.y, to.width, to.height);
-            return;
+            }
+            // Loose, but nobody knows where: then where it usually is, and not
+            // a thin line in the middle of the screen.
+            place = 'top';
         }
         // A share of what the dock and the top bar leave free.
         const wide = place === 'top' || place === 'bottom';
