@@ -15,8 +15,10 @@ use super::engine::{looks_secret, out_of_the_trash, readable, Assistant, OnProgr
 use super::everyday;
 use super::explain::Evidence;
 use super::reply::Reply;
+use super::what_it_is;
 use super::work::Job;
 use crate::core::exec::plan::{quote, Plan};
+use crate::core::exec::right_name::is_an_installer;
 use crate::core::paths;
 use crate::core::text::shorten;
 use crate::t;
@@ -622,6 +624,25 @@ fn has_words(path: &Path) -> bool {
     ends_with(path, DOCUMENTS)
 }
 
+/// "Install it", of an app that lies here.
+fn wants_it_in(text: &str) -> bool {
+    let all = words_of(text);
+    let words: Vec<&str> = all.iter().map(String::as_str).collect();
+    let puts_in = |w: &&str| ["install", "installed", "setup", "run", "start", "add"].contains(w);
+    let set_up = words.windows(2).any(|w| w == ["set", "up"]) || words.contains(&"set");
+    let one = |w: &&str| ["file", "app", "program", "package", "one"].contains(w);
+    (words.iter().any(puts_in) || set_up)
+        && words.len() < 9
+        && words.iter().all(|w| {
+            puts_in(w)
+                || one(w)
+                || SMALL.contains(w)
+                || POINTS.contains(w)
+                || CHATTER.contains(w)
+                || *w == "set"
+        })
+}
+
 /// Runs over many files in one go, and no line gets too long for Bash.
 fn over_all(files: &[PathBuf], command: impl Fn(&str) -> String) -> Vec<String> {
     files
@@ -673,7 +694,15 @@ impl Assistant {
             .collect();
         session.pending = None;
         session.choices.clear();
-        let reply = self.say_it_is_here(&found);
+        let reply = match found.as_slice() {
+            // There is only one thing to do with it, so that is asked at once.
+            [one] if is_an_installer(one) => {
+                let one = one.clone();
+                self.install_this(session, &one, &mut |_| {})
+            }
+            [one] if what_it_is::is_in_disguise(one) => what_it_is::a_warning(&name_of(one)),
+            _ => self.say_it_is_here(&found),
+        };
         if !found.is_empty() {
             let shown = names_of(&found);
             self.remember("user", &shown, false);
@@ -759,6 +788,12 @@ impl Assistant {
             return None;
         }
         let folder = matches!(files.as_slice(), [one] if one.is_dir());
+        if let [one] = files.as_slice() {
+            if is_an_installer(one) && wants_it_in(text) {
+                let one = one.clone();
+                return Some(self.install_this(session, &one, progress));
+            }
+        }
         let deed = read(text, folder).or_else(|| {
             let goes_on = lies_here.read && lies_here.asks == 0 && !self.knows(text);
             let there = |p: &PathBuf| Some(documents::answers(&self.words_in(p)?, text));

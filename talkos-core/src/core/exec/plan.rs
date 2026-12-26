@@ -7,6 +7,7 @@ use super::consent::Author;
 use super::floor;
 use super::journal::{Journal, Record};
 use super::packages::without_noise;
+use super::right_name;
 use super::runner::{self, Outcome, Runner};
 use super::safety::{self, Assessment, Risk};
 
@@ -24,6 +25,9 @@ pub struct Plan {
     pub show_first: bool,
     /// The user typed exactly this.
     pub typed: bool,
+    /// They wrote it or picked it as it stands and pressed Enter, and that is a
+    /// yes. Not so for a line that was worked out from what they wrote.
+    pub by_enter: bool,
     /// They chose that nothing stays of it, so there is no copy either.
     pub for_good: bool,
     /// What the user typed, when this is the same with a slip put right.
@@ -50,6 +54,9 @@ pub struct Undo {
 pub struct PlanResult {
     pub steps: Vec<(String, Outcome)>,
     pub skipped: usize,
+    /// Installers that were there under another name than the one that was
+    /// written.
+    pub meant: Vec<String>,
 }
 
 impl PlanResult {
@@ -83,6 +90,7 @@ impl Plan {
             for_good: false,
             instead_of: None,
             typed: false,
+            by_enter: false,
             raised: false,
             over_the_floor: false,
             own_idea: false,
@@ -142,8 +150,19 @@ impl Plan {
     /// Run the commands in order, stopping at the first failure. `cwd` follows
     /// a lone `cd`, the way it would in a terminal.
     pub fn run(&self, runner: &dyn Runner, cwd: &mut PathBuf, journal: &Journal) -> PlanResult {
-        let mut steps = Vec::new();
-        for command in &self.commands {
+        let mut steps: Vec<(String, Outcome)> = Vec::new();
+        let mut meant = Vec::new();
+        let mut left: std::collections::VecDeque<String> = self.commands.iter().cloned().collect();
+        while let Some(command) = left.pop_front() {
+            // A step before this one may have brought the file.
+            let fitted = right_name::fit(&command, cwd, &crate::core::paths::home_dir());
+            let command = &match fitted {
+                Some(fitted) => {
+                    meant.push(fitted.file);
+                    fitted.command
+                }
+                None => command,
+            };
             let outcome = match lone_cd(command, cwd) {
                 Some(Ok(target)) => {
                     *cwd = target;
@@ -170,16 +189,40 @@ impl Plan {
                 ..Record::new(command, cwd, &outcome)
             });
             let failed = !outcome.success();
+            // The part in front may have brought it within one line.
+            let again = (failed && meant.is_empty())
+                .then(|| now_there(command, &outcome, cwd))
+                .flatten();
             steps.push((command.clone(), outcome));
+            if let Some(rest) = again {
+                steps.pop();
+                left.push_front(rest);
+                continue;
+            }
             if failed {
                 break;
             }
         }
         PlanResult {
-            skipped: self.commands.len() - steps.len(),
+            skipped: left.len(),
             steps,
+            meant,
         }
     }
+}
+
+/// apt didn't find an installer that is there under another name. What is left
+/// of the line, from there on.
+fn now_there(command: &str, outcome: &Outcome, cwd: &Path) -> Option<String> {
+    let said = ["Unsupported file", "Unable to locate package"];
+    if !said.iter().any(|said| outcome.stderr.contains(said)) {
+        return None;
+    }
+    let far = super::how_far::how_far(command, &outcome.trace);
+    let at = far.at.filter(|at| at != command)?;
+    right_name::fit(&at, cwd, &crate::core::paths::home_dir())?;
+    let rest: Vec<String> = std::iter::once(at).chain(far.after).collect();
+    Some(rest.join(" && "))
 }
 
 /// Each command runs in its own shell, so `cd` has to be carried over by hand.

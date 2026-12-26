@@ -19,6 +19,7 @@ use crate::core::exec::journal::Record;
 use crate::core::exec::plan::quote;
 use crate::core::exec::runner::{self, Outcome};
 use crate::core::exec::whole_screen::in_a_terminal;
+use crate::core::hands_off;
 
 /// How long a window may take. A browser on a cold start needs a while.
 pub(super) const PATIENCE: Duration = Duration::from_secs(20);
@@ -107,12 +108,18 @@ impl Assistant {
     pub(super) fn launch_target(&mut self, name: &str, target: &str) -> Reply {
         if target.starts_with('/') {
             self.at_hand.note(Path::new(target));
+            if !hands_off::are_off() {
+                if let Some(reply) = self.by_what_is_in_it(name, Path::new(target)) {
+                    return reply;
+                }
+            }
         }
         self.open_it(name, None, Some(target))
     }
 
     /// Run a command that opens something of its own.
     pub(super) fn launch(&mut self, name: &str, command: &str) -> Reply {
+        hands_off::stay_off();
         let before = self.window_list();
         let started = Instant::now();
         let outcome = self.run_quietly(command);
@@ -127,6 +134,7 @@ impl Assistant {
     /// Open a page of the desktop's settings. Says whether it is to be seen
     /// yet, or what went wrong.
     pub(super) fn bring_up(&mut self, name: &str, command: &str) -> Result<bool, Box<Reply>> {
+        hands_off::stay_off();
         let before = self.window_list();
         let started = Instant::now();
         let outcome = self.run_quietly(command);
@@ -268,6 +276,9 @@ impl Assistant {
         app: Option<&App>,
         patience: Duration,
     ) -> Seen {
+        if hands_off::stay_off() {
+            return Seen::NoWindow;
+        }
         let notes = Notes::new();
         let scope = self.scope(id);
         let outcome = self.look_up(&noted(&scope, command, &notes.0));

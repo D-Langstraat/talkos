@@ -6,18 +6,18 @@
 //! and after one yes it is installed. The same or an older one is only told.
 
 use std::cmp::Ordering;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::reply::{Progress, Reply};
+use crate::core::exec::lexer;
 use crate::core::exec::plan::{quote, Plan};
+use crate::core::exec::right_name::{is_an_installer, LINKS};
 use crate::core::paths;
 use crate::t;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const US: &str = "talkos";
-const INSTALL: &str = "sudo apt-get install -y /tmp/talkos-";
 const DESKTOP_PART: &str = "/usr/share/gnome-shell/extensions/desktop@talkos/extension.js";
 /// More than this in one folder, and only the newest files are read.
 const MOST: usize = 40;
@@ -239,7 +239,14 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         return None;
     }
     let name = match file {
-        Some(file) => Some(file.to_string()),
+        // With its capitals: folders have them, and the disk goes by them.
+        Some(file) => Some(
+            text.split(|c: char| c.is_whitespace() || ",;!?\"()".contains(c))
+                .map(|w| w.trim_end_matches('.'))
+                .find(|w| w.to_lowercase() == **file)
+                .unwrap_or(file)
+                .to_string(),
+        ),
         None => {
             let known = |w: &&&str| {
                 !(GETS.contains(w) || NEWER.contains(w) || AROUND.contains(w) || of_place(w))
@@ -317,16 +324,6 @@ fn order(a: &str, b: &str) -> Ordering {
     Ordering::Equal
 }
 
-/// Whether the first bytes are those of an installer. A download can save it
-/// under any ending, so the name says nothing.
-fn is_an_installer(path: &Path) -> bool {
-    const STARTS: &[u8] = b"!<arch>\ndebian-binary";
-    let mut first = [0; STARTS.len()];
-    std::fs::File::open(path)
-        .and_then(|mut file| file.read_exact(&mut first))
-        .is_ok_and(|()| first == STARTS)
-}
-
 /// What looks like one by its name and isn't one, or not yet: half of a copy,
 /// a page that was saved in its place.
 fn looks_like_one(path: &Path, part: Option<&str>) -> bool {
@@ -368,7 +365,44 @@ fn files_in(folder: &Path) -> Vec<PathBuf> {
     all.map(|(_, _, path)| path).collect()
 }
 
+/// The part on the desktop, as it is on the disk now. `None` for a plan that
+/// puts no file of ours in.
+pub(super) fn desktop_part(plan: &Plan) -> Option<Vec<u8>> {
+    let (package, _) = put_in_by(plan)?;
+    (package == US).then(|| std::fs::read(DESKTOP_PART).unwrap_or_default())
+}
+
+/// The package and version that a plan installs from a file, by the name of
+/// that file.
+fn put_in_by(plan: &Plan) -> Option<(String, String)> {
+    let script = lexer::parse(plan.commands.last()?).ok()?;
+    let last = script.commands.last()?;
+    let words: Vec<&str> = last.words.iter().map(|w| w.text.as_str()).collect();
+    let installs = words.contains(&"install") || words.contains(&"-i");
+    let mut files = words.iter().filter(|w| w.ends_with(".deb"));
+    let (Some(file), None, true) = (files.next(), files.next(), installs) else {
+        return None;
+    };
+    let mut parts = name_in(file).strip_suffix(".deb")?.split('_');
+    Some((parts.next()?.to_string(), parts.next()?.to_string()))
+}
+
 impl Assistant {
+    /// One file, and that it is an installer has been seen.
+    pub(super) fn install_this(
+        &mut self,
+        session: &mut Session,
+        path: &Path,
+        progress: OnProgress,
+    ) -> Reply {
+        let wish = Wish {
+            what: What::File(Some(path.to_string_lossy().into_owned())),
+            place: Place::Any,
+            only_looks: false,
+        };
+        self.installers(session, &wish, "", progress)
+    }
+
     fn folders_of(&self, place: Place) -> Vec<PathBuf> {
         let home = |name| self.parts.home.join(name);
         let drives = || (self.parts.drives)().into_iter();
@@ -610,7 +644,7 @@ impl Assistant {
                 .collect()
         };
         let folder_for_it = uuid::Uuid::new_v4().simple().to_string();
-        let folder_for_it = format!("/tmp/talkos-{}", &folder_for_it[..8]);
+        let folder_for_it = format!("{LINKS}{}", &folder_for_it[..8]);
         let copy = format!(
             "{folder_for_it}/{}_{}.deb",
             plain(&one.package),
@@ -671,9 +705,7 @@ impl Assistant {
 
     /// What to say once it is in. `None` for any other plan.
     pub(super) fn after_an_installer(&self, plan: &Plan) -> Option<Reply> {
-        let last = plan.commands.last()?.strip_prefix(INSTALL)?;
-        let (_, last) = last.split_once('/')?;
-        let (package, version) = last.strip_suffix(".deb")?.split_once('_')?;
+        let (package, version) = put_in_by(plan)?;
         if package != US {
             return Some(
                 Reply::say(t!("installers.is_in", name = package, version = version))

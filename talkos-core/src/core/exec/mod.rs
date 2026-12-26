@@ -40,6 +40,7 @@ pub mod package_work;
 pub mod packages;
 pub mod plan;
 pub mod preflight;
+pub mod right_name;
 pub mod runner;
 pub mod safety;
 pub mod situation;
