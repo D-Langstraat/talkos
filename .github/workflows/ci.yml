@@ -59,7 +59,31 @@ jobs:
         run: cargo build --workspace --all-targets
 
       - name: Run Rust tests
-        run: cargo test --workspace
+        run: |
+          set -euo pipefail
+          # The talks take turns inside one program, so four programs beside
+          # each other are four times as quick. Every test runs once.
+          cargo test --workspace --exclude talkos-core
+          others=$(ls talkos-core/tests/*.rs | xargs -n1 basename -s .rs | grep -vx assistant)
+          cargo test -p talkos-core --lib --bins $(printf -- '--test %s ' $others)
+          cargo test -p talkos-core --doc
+          cargo test -p talkos-core --test assistant --no-run --message-format=json > built.json
+          talks=$(jq -r 'select(.executable != null and .target.name == "assistant") | .executable' built.json)
+          cd talkos-core
+          "$talks" --list --format terse | sed -n 's/: test$//p' > "$RUNNER_TEMP/all"
+          test "$(wc -l < "$RUNNER_TEMP/all")" -gt 300
+          running=()
+          for part in 0 1 2 3; do
+            awk "NR % 4 == $part" "$RUNNER_TEMP/all" > "$RUNNER_TEMP/part$part"
+            "$talks" --exact $(cat "$RUNNER_TEMP/part$part") > "$RUNNER_TEMP/part$part.log" 2>&1 &
+            running+=($!)
+          done
+          went=0
+          for part in 0 1 2 3; do
+            wait "${running[$part]}" || went=1
+            cat "$RUNNER_TEMP/part$part.log"
+          done
+          exit $went
 
 
   # ----------------------------------------------------------

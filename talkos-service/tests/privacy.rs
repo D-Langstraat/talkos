@@ -42,6 +42,10 @@ const MAY_CONNECT: &[(&str, &str)] = &[
     ),
     ("talkos-core/src/testing.rs", "a fake server for tests"),
     (
+        "talkos-service/tests/service.rs",
+        "a test with a fake model on this computer",
+    ),
+    (
         "talkos-core/tests/people/meanings.rs",
         "a test that asks the Ollama on this computer, when there is one",
     ),
