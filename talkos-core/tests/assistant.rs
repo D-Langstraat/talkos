@@ -8836,7 +8836,11 @@ fn a_line_is_typed_into_the_terminal_and_waits() {
     };
     let reply = s.say("open the terminal with sl -la && pwd already typed in");
     assert!(reply.ok && reply.text.contains("press Enter"), "{reply:?}");
-    assert!(s.pretended().last().unwrap().contains("sl -la && pwd"));
+    let line = s.pretended().last().unwrap().clone();
+    assert!(line.contains("sl -la && pwd"));
+    // In quotes, "~" is no place that a shell knows.
+    let home = s.home.display().to_string();
+    assert!(line.contains(&home) && !line.contains("'~"), "{line}");
     assert_eq!(typed(&s), 1);
     s.say("tell me how to see the space of my home");
     s.say("put it in the terminal, I'll run it myself");

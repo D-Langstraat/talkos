@@ -146,7 +146,7 @@ pub fn typed_in_a_terminal(text: &str, folder: &std::path::Path) -> String {
     use super::plan::quote;
     let start = format!("[ -f ~/.bashrc ] && . ~/.bashrc{TYPED_IN}");
     in_any_terminal(&format!(
-        "cd {} && TALKOS_TYPED={} exec bash --rcfile <(printf '%s\\n' {})",
+        "cd {}; TALKOS_TYPED={} exec bash --rcfile <(printf '%s\\n' {})",
         quote(&folder.to_string_lossy()),
         quote(text),
         quote(&start)

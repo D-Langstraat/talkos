@@ -166,7 +166,7 @@ impl Assistant {
                 .choice(t!("reply.no"), "no");
         }
         session.pending = None;
-        let folder = self.where_i_am(session);
+        let folder = self.cwd(session);
         let line = whole_screen::typed_in_a_terminal(&text, &folder);
         self.launch_with_text(&line)
     }
