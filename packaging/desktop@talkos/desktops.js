@@ -123,7 +123,6 @@ export class Desktops {
         // The numbers say nothing new when they count from left to right.
         if (all().every((one, i) => !one._talkosNumber || one._talkosNumber === i + 1))
             all().forEach(one => delete one._talkosNumber);
-        const home = this._where();
         if (this._isPlain()) {
             if (this._settings.get_value(KEPT).n_children()) {
                 this._settings.reset(KEPT);
@@ -132,6 +131,10 @@ export class Desktops {
             return;
         }
         const desktops = this.list().filter(one => !one.spare);
+        // The next sign-in starts there. Without our window that is the one
+        // with the lowest number, as it always was.
+        const first = desktops.reduce((a, b) => b.number < a.number ? b : a);
+        const home = this._where() ?? all()[first.at];
         const row = one => [one.number, one.name, one.kept, all()[one.at] === home];
         this._settings.set_value(KEPT, new GLib.Variant('a(usbb)', desktops.map(row)));
         this._preferences.set_strv(NAMES, desktops.map(one => one.name || `Desktop ${one.number}`));
