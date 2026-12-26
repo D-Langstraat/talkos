@@ -149,6 +149,14 @@ impl Reply {
         self
     }
 
+    /// Only where it would do something.
+    pub fn choice_if(self, does: bool, label: impl Into<String>, say: impl Into<String>) -> Self {
+        match does {
+            true => self.choice(label, say),
+            false => self,
+        }
+    }
+
     /// Nothing of the user's own is in it.
     pub fn for_anyone(mut self) -> Self {
         self.anyones = true;

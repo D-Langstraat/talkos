@@ -7,6 +7,8 @@
 //! easy to turn back. What comes from the user's own things stays with the
 //! voice here until the user says otherwise.
 
+use std::time::{Duration, Instant};
+
 use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::everyday::together;
 use super::gate::Refused;
@@ -360,6 +362,28 @@ pub fn key_wish(text: &str) -> Option<KeyWish> {
     (kind && has(&["have", "stored", "saved"])).then_some(KeyWish::IsThereOne)
 }
 
+/// "Test 1", and "test 2" when the slider moves again soon. It is said also
+/// when he is quiet otherwise: someone is setting his voice right then.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct VoiceTest {
+    pub(super) nth: u32,
+    pub(super) said: bool,
+    when: Instant,
+}
+
+impl VoiceTest {
+    const SOON: Duration = Duration::from_secs(10);
+
+    fn after(last: Option<Self>) -> Self {
+        let last = last.filter(|last| last.when.elapsed() < Self::SOON);
+        Self {
+            nth: last.map_or(1, |last| last.nth + 1),
+            said: false,
+            when: Instant::now(),
+        }
+    }
+}
+
 impl Assistant {
     /// The cloud voice, when it is on and there is a key.
     pub(super) fn cloud_voice(&self) -> Option<CloudVoice> {
@@ -423,8 +447,8 @@ impl Assistant {
             VoiceWish::HowLoud => {
                 let at = self.settings.voice.volume;
                 Reply::say(t!("cloud_voice.my_voice_is_at_70_is", at = at))
-                    .choice(t!("cloud_voice.louder"), "talk louder")
-                    .choice(t!("cloud_voice.softer"), "talk softer")
+                    .choice_if(at < 100, t!("cloud_voice.louder"), "talk louder")
+                    .choice_if(at > 0, t!("cloud_voice.softer"), "talk softer")
             }
             VoiceWish::Named(name) => {
                 let reply = self.set_voice(|v| v.cloud_voice.clone_from(&name), "");
@@ -459,6 +483,9 @@ impl Assistant {
             (Level::Set(_), _) => t!("cloud_voice.my_voice_is_at_now", now = now),
         };
         self.speaker.set_volume(now);
+        if self.by_menu {
+            self.voice_test = Some(VoiceTest::after(self.voice_test.take()));
+        }
         let reply = self.set_voice(|v| v.volume = now, &said).for_anyone();
         if self.settings.voice.speak {
             return reply;
@@ -838,6 +865,15 @@ pub fn usual_voice() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_counts_up_and_starts_again_after_a_while() {
+        let one = VoiceTest::after(None);
+        let two = VoiceTest::after(Some(one));
+        assert_eq!((one.nth, two.nth, two.said), (1, 2, false));
+        let when = two.when.checked_sub(VoiceTest::SOON).unwrap();
+        assert_eq!(VoiceTest::after(Some(VoiceTest { when, ..two })).nth, 1);
+    }
 
     #[test]
     fn his_volume_is_his_own() {

@@ -151,6 +151,9 @@ pub struct Row {
     /// What it means the way it is set now, in a few words under it.
     #[serde(default)]
     pub about: Option<String>,
+    /// For people who want to know more, behind a small "i" beside the name.
+    #[serde(default)]
+    pub more: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +177,8 @@ pub enum Kind {
     Opens,
     /// Buttons at the end of a line, each with an answer to show right there.
     Shows,
+    /// The same, and each just does it. The page shows what came of it.
+    Acts,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,6 +239,11 @@ pub(super) fn understand(text: &str) -> Option<Wanted> {
         .filter(|w| !AROUND.contains(w) && !TABS.iter().any(|(_, tab)| tab.contains(w)))
         .map(|w| w.to_string())
         .collect();
+    // "Remove the x from your menu" is about the menu, and no wish to see it.
+    let another_way = |w: &String| super::claims::CHANGES.contains(&w.as_str());
+    if about.iter().any(another_way) {
+        return None;
+    }
     let settings = has(&["settings", "setting"]);
     let menu = has(&["menu"]);
     // "Your" settings are not the ones of the computer or of an app.
@@ -289,12 +299,19 @@ fn row(label: &str, kind: Kind, choices: &[(&str, &str)], now: Option<usize>) ->
         now,
         beside: None,
         about: None,
+        more: None,
     }
 }
 
 impl Row {
     fn about(mut self, says: &str) -> Self {
         self.about = Some(says.to_string());
+        self
+    }
+
+    /// What it does and what each choice means, only for who asks.
+    fn more(mut self, says: &str) -> Self {
+        self.more = Some(says.to_string());
         self
     }
 }
@@ -333,7 +350,7 @@ fn away_means(now: u32) -> Row {
         &all,
         minutes.iter().position(|n| *n == now),
     )
-    .about(t!("menu.minutes_untouched"))
+    .more(t!("menu_more.away"))
 }
 
 fn commands_to_keep(keep: Keep) -> Row {
@@ -363,6 +380,7 @@ fn commands_to_keep(keep: Keep) -> Row {
             .collect(),
         beside: None,
         about: None,
+        more: None,
     }
 }
 
@@ -386,6 +404,7 @@ fn percents(label: &str, now: Option<u8>, say: impl Fn(u8) -> String) -> Row {
             .collect(),
         beside: None,
         about: None,
+        more: None,
     }
 }
 
@@ -530,15 +549,15 @@ impl Window {
             .iter()
             .map(|(_, name, say)| (lang::text(name), *say))
             .collect();
-        let mut rows = vec![pick(t!("menu.smart_terminal"), &sides, self.side)
-            .about(t!("menu.this_window_drag_it"))];
+        let mut rows =
+            vec![pick(t!("menu.smart_terminal"), &sides, self.side).more(t!("menu_more.window"))];
         // A loose one is as big as it was pulled.
         if self.side.is_some_and(|side| SIDES[side].0 != "free") {
             let mut sizes = SIZES.map(|(name, say)| (lang::text(name), say));
             if self.upright() {
                 sizes[1] = (t!("menu.half"), "make this window 50% of the screen");
             }
-            rows.push(pick(t!("menu.its_size"), &sizes, self.size()));
+            rows.push(pick(t!("menu.its_size"), &sizes, self.size()).more(t!("menu_more.size")));
         }
         if let Some((_, side)) = dock {
             let bars = BARS.map(|(_, name, say)| (lang::text(name), say));
@@ -546,24 +565,22 @@ impl Window {
                 true => Some(0),
                 false => BARS.iter().position(|(at, _, _)| *at == Some(side)),
             };
-            rows.push(pick(t!("menu.task_bar"), &bars, now).about(match opposite {
-                true => t!("menu.it_goes_across"),
-                false => t!("menu.the_bar_with_your_apps"),
-            }));
+            rows.push(pick(t!("menu.task_bar"), &bars, now).more(t!("menu_more.task_bar")));
         }
-        rows.push(switch(
+        let in_front = switch(
             t!("menu.in_front_of_other_windows"),
             "don't stay on top",
             "stay on top",
             self.above,
-        ));
+        );
+        rows.push(in_front.more(t!("menu_more.in_front")));
         let everywhere = switch(
             t!("menu.on_every_desktop"),
             "stay on one desktop only",
             "be on every desktop",
             self.everywhere,
         );
-        rows.push(everywhere.about(t!("menu.else_it_stays")));
+        rows.push(everywhere.more(t!("menu_more.everywhere")));
         section(t!("menu.where_things_sit"), rows)
     }
 }
@@ -775,15 +792,8 @@ impl Assistant {
                     AiMode::Cloud => 2,
                 }),
             )
-            .about(match mode {
-                AiMode::Local => t!("menu.nothing_leaves"),
-                AiMode::Auto => t!("menu.here_and_then_there"),
-                AiMode::Cloud => t!("menu.questions_go_out"),
-            }),
-            match set.voice.cloud {
-                true => voice.about(t!("menu.its_maker_gets_the_words")),
-                false => voice,
-            },
+            .more(t!("menu_more.thinks")),
+            voice.more(t!("menu_more.voice")),
             his_volume(set.voice.volume),
             switch(
                 t!("menu.paco_speaks_out_loud"),
@@ -810,7 +820,7 @@ impl Assistant {
                     BringsUp::Everything => 2,
                 }),
             )
-            .about(t!("menu.like_a_full_disk")),
+            .more(t!("menu_more.brings_up")),
         ]
     }
 
@@ -824,13 +834,7 @@ impl Assistant {
         };
         let sees = self.how_it_sees_the_terminal();
         let mut history = commands_to_keep(set.terminal.keep);
-        history.about = Some(
-            match sees {
-                Some(See::Always) => t!("menu.what_ran_in_both"),
-                _ => t!("menu.what_ran_here"),
-            }
-            .to_string(),
-        );
+        history.more = Some(t!("menu_more.history").to_string());
         vec![
             row(
                 t!("menu.inside_your_files"),
@@ -838,14 +842,14 @@ impl Assistant {
                 &[(&many, FOLDERS)],
                 None,
             )
-            .about(t!("menu.he_finds_things_there")),
+            .more(t!("menu_more.folders")),
             switch(
                 t!("menu.the_window_in_front_when_you"),
                 "don't look at my screen",
                 "look at my screen when I ask",
                 set.screen.look,
             )
-            .about(t!("menu.only_when_you_ask")),
+            .more(t!("menu_more.in_front_of_you")),
             pick(
                 t!("menu.system_terminal"),
                 &[
@@ -859,11 +863,7 @@ impl Assistant {
                     See::Never => 2,
                 }),
             )
-            .about(match sees {
-                Some(See::Always) => t!("menu.he_sees_and_writes"),
-                Some(See::ThisTime) => t!("menu.he_sees_until_you_log_out"),
-                _ => t!("menu.he_doesnt_see_it"),
-            }),
+            .more(t!("menu_more.system_terminal")),
             history,
             row(
                 "",
@@ -893,7 +893,15 @@ impl Assistant {
         let lines = folders.into_iter().map(|(folder, says)| {
             let off = format!("stop reading {folder}");
             let choices = [(t!("menu.remove"), off.as_str())];
-            row(&folder, Kind::Shows, &choices, None).about(&says)
+            let row = row(&folder, Kind::Acts, &choices, None);
+            // Only what is new about it stands there, and the rest is asked for.
+            match () {
+                () if !crate::core::paths::expand_home(&folder).is_dir() => row.about(&says),
+                () if self.has_to_read && self.is_the_newest(&folder) => {
+                    row.about(t!("read_in.reading_it")).more(&says)
+                }
+                () => row.more(&says),
+            }
         });
         let more = self.which_to_add();
         let more: Vec<(&str, &str)> = more
@@ -903,8 +911,13 @@ impl Assistant {
             .collect();
         vec![
             section(title, lines.collect()),
-            section(t!("menu.new_one"), vec![row("", Kind::Shows, &more, None)]),
+            section(t!("menu.new_one"), vec![row("", Kind::Acts, &more, None)]),
         ]
+    }
+
+    fn is_the_newest(&self, folder: &str) -> bool {
+        let newest = self.settings.files.indexed_folders.last();
+        newest.is_some_and(|newest| newest == folder)
     }
 
     fn about_commands(&self) -> Vec<Row> {
@@ -934,7 +947,7 @@ impl Assistant {
                     Typos::Always => 2,
                 }),
             )
-            .about(t!("menu.grpe_becomes_grep")),
+            .more(t!("menu_more.typos")),
             pick(
                 t!("menu.show_the_commands_behind_it"),
                 &[
@@ -954,14 +967,14 @@ impl Assistant {
                 clock::SHOW,
                 Theme::load().clock != Clock::Gone,
             )
-            .about(t!("menu.any_color")),
+            .more(t!("menu_more.time")),
             switch(
                 t!("menu.mic_button"),
                 "hide the mic button",
                 "show the mic button",
                 set.window.shows_mic,
             )
-            .about(t!("menu.talking_isnt_ready")),
+            .more(t!("menu_more.mic")),
         ]
     }
 
@@ -973,22 +986,21 @@ impl Assistant {
                 "ask before you change things",
                 "always approve changes",
                 approved.changes,
-            )
-            .about(t!("menu.you_can_undo_it")),
+            ),
             switch(
                 t!("menu.delete_with_a_way_back"),
                 "ask before you delete",
                 "always approve deletes",
                 approved.deletes,
             )
-            .about(t!("menu.you_get_them_back")),
+            .more(t!("menu_more.trash")),
             switch(
                 t!("menu.what_cant_come_back"),
                 "ask before what can't come back",
                 "always approve what can't come back",
                 approved.for_good,
             )
-            .about(t!("menu.like_emptying_the_trash")),
+            .more(t!("menu_more.for_good")),
         ]
     }
 
@@ -1017,11 +1029,8 @@ impl Assistant {
             same.map(place),
         );
         let alone = of.len() == 1 && !there.firmware;
-        all.about = Some(match same {
-            Some(_) if alone => t!("menu.the_system_and_its_apps").to_string(),
-            Some(_) => t!("menu.all_of_them").to_string(),
-            None => t!("menu.mixed").to_string(),
-        });
+        all.more = Some(t!("menu_more.updates").to_string());
+        all.about = same.is_none().then(|| t!("menu.mixed").to_string());
         let mut rows = vec![all];
         if !alone {
             rows.push(row(
@@ -1039,10 +1048,10 @@ impl Assistant {
     }
 
     fn row_of(&self, part: Part, there: There) -> Row {
-        let (label, about, says): (_, _, [&str; 3]) = match part {
+        let (label, more, says): (_, _, [&str; 3]) = match part {
             Part::System => (
                 t!("menu.talkos"),
-                t!("menu.the_system_and_its_apps"),
+                t!("menu_more.talkos"),
                 [
                     "stop updating TalkOS by yourself",
                     "ask me before you update TalkOS by yourself",
@@ -1051,10 +1060,7 @@ impl Assistant {
             ),
             Part::Snaps => (
                 t!("menu.snap_apps"),
-                match there.held {
-                    true => t!("menu.like_firefox"),
-                    false => t!("menu.ubuntu_does_it"),
-                },
+                t!("menu_more.snaps"),
                 [
                     "never update my snaps",
                     "ask me before you update my snaps by yourself",
@@ -1063,7 +1069,7 @@ impl Assistant {
             ),
             Part::Flatpaks => (
                 t!("menu.flatpak_apps"),
-                t!("menu.from_flathub"),
+                t!("menu_more.flatpaks"),
                 [
                     "never update my flatpaks",
                     "ask me before you update my flatpaks by yourself",
@@ -1072,7 +1078,7 @@ impl Assistant {
             ),
             Part::CleanUp => (
                 t!("menu.clean_up_after"),
-                t!("menu.what_goes"),
+                t!("menu_more.clean_up"),
                 [
                     "never clean up after updates",
                     "ask me before you clean up after updates",
@@ -1081,7 +1087,7 @@ impl Assistant {
             ),
             Part::Firmware => (
                 t!("menu.firmware"),
-                t!("menu.inside_the_hardware"),
+                t!("menu_more.firmware"),
                 [
                     "never update the firmware",
                     "ask me about firmware updates",
@@ -1099,7 +1105,11 @@ impl Assistant {
         } else {
             &choices[..]
         };
-        pick(label, choices, self.is_set(part, there).map(place)).about(about)
+        let row = pick(label, choices, self.is_set(part, there).map(place)).more(more);
+        match part == Part::Snaps && !there.held {
+            true => row.about(t!("menu.ubuntu_does_it")),
+            false => row,
+        }
     }
 
     fn by_himself(&self, there: There) -> Vec<Row> {
@@ -1121,7 +1131,7 @@ impl Assistant {
                 ],
                 Some(usize::from(snapshots.on)),
             )
-            .about(t!("menu.not_your_files"));
+            .more(t!("menu_more.snapshots"));
             // Nobody should feel safe while nothing makes one.
             if snapshots.on && !snapshots.can() {
                 row.about = Some(t!("menu.needs_timeshift").to_string());
@@ -1146,7 +1156,7 @@ impl Assistant {
                     ],
                     Some(usize::from(set.paco.backs_up)),
                 )
-                .about(t!("menu.onto_the_drive")),
+                .more(t!("menu_more.backup")),
             );
         }
         rows

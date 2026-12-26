@@ -5,6 +5,7 @@
 //! stops at once when told to.
 
 use crate::t;
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -61,6 +62,10 @@ impl Heard {
     }
 }
 
+/// What the cloud voice read for trying out its volume, by voice and words.
+/// The same two words aren't paid for again.
+type Clips = Arc<Mutex<HashMap<(String, String), Vec<u8>>>>;
+
 #[derive(Default)]
 pub struct Speaker {
     /// Set to stop what is being said.
@@ -68,9 +73,47 @@ pub struct Speaker {
     health: Arc<Mutex<Health>>,
     volume: Arc<Volume>,
     heard: Arc<Heard>,
+    clips: Clips,
 }
 
 impl Speaker {
+    /// A word or two at the volume that was just set, to hear how loud it is.
+    pub fn test(
+        &mut self,
+        cloud: Option<CloudVoice>,
+        gate: &Gate,
+        text: &str,
+        settings: &VoiceSettings,
+    ) -> Result<(), String> {
+        let Some(cloud) = cloud else {
+            return self.say(text, settings);
+        };
+        let name = (cloud.voice.clone(), text.to_string());
+        let clips = Arc::clone(&self.clips);
+        let kept = clips
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&name)
+            .cloned();
+        let Some(clip) = kept else {
+            return self.say_with(cloud, gate, text, settings, Some((clips, name)));
+        };
+        self.hush();
+        self.stop = Arc::new(AtomicBool::new(false));
+        self.volume.set(settings.volume);
+        let (stop, volume) = (Arc::clone(&self.stop), Arc::clone(&self.volume));
+        let heard = Arc::clone(&self.heard);
+        heard.begins();
+        std::thread::spawn(move || {
+            if let Some(mut speakers) = Speakers::open(RATE, volume) {
+                speakers.play(&clip);
+                speakers.finish(|| !stop.load(Ordering::Relaxed));
+            }
+            heard.ends();
+        });
+        Ok(())
+    }
+
     /// Start saying something, in place of whatever was being said.
     pub fn say(&mut self, text: &str, settings: &VoiceSettings) -> Result<(), String> {
         self.hush();
@@ -107,6 +150,7 @@ impl Speaker {
         gate: &Gate,
         text: &str,
         settings: &VoiceSettings,
+        keep: Option<(Clips, (String, String))>,
     ) -> Result<(), String> {
         let resting = match self.health().rests {
             Some(Rest::Until(time)) => Instant::now() < time,
@@ -126,7 +170,13 @@ impl Speaker {
         talks.begins();
         std::thread::spawn(move || {
             let mut heard = false;
-            let done = aloud(&cloud, &gate, &text, (&stop, &volume), &mut heard);
+            let mut clip = Vec::new();
+            let clip_to = keep.is_some().then_some(&mut clip);
+            let done = aloud(&cloud, &gate, &text, (&stop, &volume), &mut heard, clip_to);
+            if let Some((clips, name)) = keep.filter(|_| done.is_ok() && !clip.is_empty()) {
+                let mut clips = clips.lock().unwrap_or_else(|e| e.into_inner());
+                clips.insert(name, clip);
+            }
             let mut health = health.lock().unwrap_or_else(|e| e.into_inner());
             match done {
                 Ok(()) => *health = Health::default(),
@@ -171,7 +221,14 @@ impl Speaker {
     pub fn try_out(&mut self, cloud: &CloudVoice, gate: &Gate, text: &str) -> Result<(), Trouble> {
         self.hush();
         self.stop = Arc::new(AtomicBool::new(false));
-        aloud(cloud, gate, text, (&self.stop, &self.volume), &mut false)?;
+        aloud(
+            cloud,
+            gate,
+            text,
+            (&self.stop, &self.volume),
+            &mut false,
+            None,
+        )?;
         self.heard.ends();
         *self.health() = Health::default();
         Ok(())
@@ -196,6 +253,7 @@ fn aloud(
     text: &str,
     (stop, volume): (&AtomicBool, &Arc<Volume>),
     heard: &mut bool,
+    mut clip: Option<&mut Vec<u8>>,
 ) -> Result<(), Trouble> {
     let (text, permit) = gate.aloud(HOST, MODEL, text).map_err(Trouble::Other)?;
     let go_on = || !stop.load(Ordering::Relaxed);
@@ -205,6 +263,9 @@ fn aloud(
             return false;
         }
         if !sound.is_empty() {
+            if let Some(clip) = clip.as_deref_mut() {
+                clip.extend_from_slice(sound);
+            }
             // Without speakers there is nothing to hear, and it still counts
             // as an answer.
             if speakers.is_none() {

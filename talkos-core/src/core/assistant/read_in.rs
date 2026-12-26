@@ -207,6 +207,15 @@ impl Assistant {
                 reply = reply.choice(*name, format!("read my {} folder", name.to_lowercase()));
             }
         }
+        // One press too many is taken back with the next one.
+        if let Some(folder) = &self.just_removed {
+            let there = paths::expand_home(folder).is_dir();
+            let say = format!("read my folder {}", paths::expand_home(folder).display());
+            let known = USUAL.iter().any(|name| *folder == format!("~/{name}"));
+            if there && !known && !self.settings.files.indexed_folders.contains(folder) {
+                reply = reply.choice(name_of(folder), say);
+            }
+        }
         reply.choice(t!("read_in.another_one"), CHOOSE)
     }
 
@@ -231,7 +240,15 @@ impl Assistant {
             }
             return reply;
         }
+        // Pointed at in the window for folders, which is a yes already.
+        if self.by_menu && said.starts_with('/') {
+            return self.read_in_at_once(&path);
+        }
         session.pending = Some(Pending::ReadIn(path, then));
+        // One quick yes, right where it was pressed.
+        if self.by_menu {
+            return Reply::ask(t!("read_in.quick", name = name_of(&shown)), "yes");
+        }
         let cloud = match (self.status().mode, self.settings.voice.cloud) {
             (AiMode::Local, _) => t!("read_in.stays_here"),
             _ if self.settings.cloud.share_personal_context => t!("read_in.may_go_out"),
@@ -243,14 +260,17 @@ impl Assistant {
         )
     }
 
-    /// They said yes to exactly this folder.
-    pub(super) fn read_in_after_yes(
-        &mut self,
-        session: &mut Session,
-        path: &Path,
-        then: Option<String>,
-        progress: OnProgress,
-    ) -> Reply {
+    /// It is on the list from now on, and gets read as soon as nobody waits.
+    fn read_in_at_once(&mut self, path: &Path) -> Reply {
+        if let Err(reply) = self.put_on_the_list(path) {
+            return *reply;
+        }
+        self.has_to_read = true;
+        let shown = paths::friendly(path);
+        Reply::say(t!("read_in.added", name = name_of(&shown)))
+    }
+
+    fn put_on_the_list(&mut self, path: &Path) -> Result<(), Box<Reply>> {
         let shown = paths::friendly(path);
         let files = &mut self.settings.files;
         if !files.indexed_folders.contains(&shown) {
@@ -265,8 +285,27 @@ impl Assistant {
         if let Err(e) = self.settings.save() {
             self.settings.files.indexed_folders.retain(|f| *f != shown);
             self.settings.files.allowed.remove(&shown);
-            return Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
+            let sorry = Reply::sorry(t!("engine.i_couldnt_save_that", e = e));
+            return Err(Box::new(sorry));
         }
+        Ok(())
+    }
+
+    /// They said yes to exactly this folder.
+    pub(super) fn read_in_after_yes(
+        &mut self,
+        session: &mut Session,
+        path: &Path,
+        then: Option<String>,
+        progress: OnProgress,
+    ) -> Reply {
+        if self.by_menu && then.is_none() {
+            return self.read_in_at_once(path);
+        }
+        if let Err(reply) = self.put_on_the_list(path) {
+            return *reply;
+        }
+        let shown = paths::friendly(path);
         progress(Progress::Doing(t!("engine.reading", shown = shown)));
         if let Err(e) = self.update_files() {
             return Reply::sorry(t!("engine.i_couldnt_read_it", e = e));
@@ -331,6 +370,10 @@ impl Assistant {
             .collect();
         let files = &mut self.settings.files;
         files.indexed_folders.retain(|f| !gone.contains(f));
+        self.just_removed = match gone.as_slice() {
+            [one] if self.by_menu => Some(one.clone()),
+            _ => None,
+        };
         files.allowed.retain(|f, _| !gone.contains(f));
         if let Err(e) = self.settings.save() {
             // Not read any more from now on, but it would be after a restart.

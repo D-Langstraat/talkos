@@ -209,9 +209,9 @@ impl Assistant {
                     true => Reply::say(t!("set_now.the_sound_is_off_it_would", percent = percent))
                         .choice(t!("set_now.turn_it_on"), "unmute"),
                     false => Reply::say(t!("set_now.the_volume_is_at", percent = percent))
-                        .choice(t!("set_now.louder"), "louder")
-                        .choice(t!("set_now.quieter"), "quieter")
-                        .choice(t!("set_now.sound_off"), "mute"),
+                        .choice_if(percent < 100.0, t!("set_now.louder"), "louder")
+                        .choice_if(percent > 0.0, t!("set_now.quieter"), "quieter")
+                        .choice_if(percent > 0.0, t!("set_now.sound_off"), "mute"),
                 }
             }
             Thing::Brightness => {
@@ -229,8 +229,12 @@ impl Assistant {
                 match digits.parse::<i32>() {
                     Ok(percent) if read.success() && percent >= 0 => {
                         Reply::say(t!("set_now.the_screen_is_at_brightness", percent = percent))
-                            .choice(t!("set_now.brighter"), "make the screen brighter")
-                            .choice(t!("set_now.dimmer"), "dim the screen")
+                            .choice_if(
+                                percent < 100,
+                                t!("set_now.brighter"),
+                                "make the screen brighter",
+                            )
+                            .choice_if(percent > 0, t!("set_now.dimmer"), "dim the screen")
                     }
                     _ => Reply::sorry(t!("set_now.this_screen_doesnt_tell_me_how")),
                 }
