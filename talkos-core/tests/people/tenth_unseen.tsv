@@ -1,0 +1,22 @@
+# The tenth of ten again, made up by a model for counting only. Never looked at while writing code.
+files	Documents/Work/plan b.odt	Documents/Work/2026-03 budget.ods	Downloads/scan0012.pdf	Pictures/2026/IMG_4411.jpg
+apps	Libreoffice Calc=Spreadsheet	Document Viewer=Viewer
+make the volume quieter	Set audio to 5dB gain reduction.	Apply a -6dB filter to the headphone output.
+mute the sound	silence the audio output	mute the speakers
+make the screen darker	dark	screen
+make the text bigger	Set the resolution to 300 DPI.	Increase the canvas scale to 200%.
+make everything dark	darken	lights
+turn on night light	move_pawn_to_f3	set_enlightened_mode
+turn wifi off	Disconnect all wireless devices.	Power down Wi-Fi.
+turn on do not disturb	armament	armament
+lock the screen	Please lock the screen.	Activate the power state S5.
+hide the clock	Set alarm for 0800 tomorrow.	Mark calendar: sunrise in 4 hours.
+put the dock at the bottom	place	dock
+take a screenshot	Capture the scene.	Freeze the moment.
+update everything	patch all.	sync system
+what's taking up space?	My knight on g8 is trapped by my own queen and pawns.	The computer would love to see my knight on g8.
+how is my computer doing	Give me the health check report for my computer.	List all system performance metrics.
+set a timer for 20 minutes	Set alarm for 20 minutes	Schedule reminder in 20 minutes
+what is in the trash	Please list every file currently residing in the system's trash bin.	Query the trash directory and output the names of all deleted items.
+undo that	revert to previous state	roll back changes
+tidy up my downloads	organize	downloads

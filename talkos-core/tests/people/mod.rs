@@ -403,6 +403,16 @@ fn strangers_on_their_first_day() {
     println!("People never looked at: {all}");
 }
 
+/// Nine do it about the same way, and the tenth in a way of their own. They
+/// have a score of their own, so that the nine don't hide them.
+#[test]
+fn the_tenth_does_it_differently() {
+    let score = first_day(&person(include_str!("tenth.tsv")), true);
+    println!("the tenth: {score}");
+    let score = first_day(&person(include_str!("tenth_unseen.tsv")), false);
+    println!("a tenth never looked at: {score}");
+}
+
 /// One person's words, how they put it right, and the same wish later on.
 struct Fix<'a> {
     group: &'a str,
