@@ -417,3 +417,171 @@ fn a_private_chat_keeps_no_list() {
     assert!(reply.text.contains("Who's Got the Oars"), "{}", reply.text);
     assert!(!setup.home.join("../data/media.json").exists());
 }
+
+/// A music player that goes on without a window.
+fn heard(setup: &Setup, state: &str) {
+    setup.write(
+        ".players",
+        &format!(
+            "player\trhythmbox\n{state}\nsong\tFog\tThe Kites\tLow Wind\n\
+             ({{'CanQuit': <true>, 'DesktopEntry': <'player'>, 'Identity': <'Rhythmbox'>}},)\n"
+        ),
+    );
+}
+
+#[test]
+fn a_player_without_a_window_is_closed_and_says_where_it_plays() {
+    let mut s = with_media(SHOW);
+    for ask in ["what's playing?", "where is the music coming from?"] {
+        heard(&s, "Playing");
+        let reply = s.say(ask);
+        assert_eq!(
+            reply.text, "Fog by The Kites, from Low Wind. It plays in Rhythmbox.",
+            "{ask}"
+        );
+    }
+    for ask in [
+        "close player",
+        "close the player",
+        "quit the music player",
+        "close the music",
+        "exit the player",
+        "close rhythmbox",
+        "shut down the music app",
+    ] {
+        heard(&s, "Playing");
+        let reply = s.say(ask);
+        assert!(
+            reply.ok && reply.text.starts_with("Closed"),
+            "{ask}: {reply:?}"
+        );
+        assert!(reply.text.contains("Rhythmbox"), "{ask}: {reply:?}");
+        let ran = s.pretended();
+        assert!(ran.last().unwrap().ends_with("MediaPlayer2.Quit"), "{ask}");
+    }
+    // It wants to know something first.
+    heard(&s, "Playing");
+    s.write(".stays", "");
+    let reply = s.say("close the player");
+    assert!(!reply.ok && reply.text.contains("still there"), "{reply:?}");
+}
+
+#[test]
+fn the_player_comes_back_with_its_window() {
+    let mut s = with_media(SHOW);
+    heard(&s, "Paused");
+    *s.runner.windows.lock().unwrap() =
+        "([(uint64 7, 'Firefox', 'News', ''), (9, 'Rhythmbox', 'Music', 'hidden')],)".into();
+    for ask in [
+        "show the player",
+        "show me the music player",
+        "open the player",
+    ] {
+        let reply = s.say(ask);
+        assert_eq!(reply.text, "Here's Rhythmbox.", "{ask}");
+        assert!(s.pretended().last().unwrap().ends_with(" 9 show"), "{ask}");
+    }
+    // Without a window it is asked for one, and then started again. Nothing
+    // is claimed as long as none is there.
+    *s.runner.windows.lock().unwrap() = "([(uint64 7, 'Firefox', 'News', '')],)".into();
+    let from = s.pretended().len();
+    let reply = s.say("show the player");
+    let ran = s.pretended()[from..].join("\n");
+    assert!(
+        ran.contains("MediaPlayer2.Raise") && ran.contains("app-talkos-player"),
+        "{ran}"
+    );
+    assert!(!reply.ok && !reply.text.starts_with("Here's"), "{reply:?}");
+}
+
+#[test]
+fn a_page_that_plays_is_paused_and_the_browser_stays() {
+    let mut s = with_media(SHOW);
+    s.write(
+        ".players",
+        "player\tfirefox.instance_1\nPlaying\nsong\tFog\t\t\n\
+         ({'CanQuit': <false>, 'DesktopEntry': <'firefox'>, 'Identity': <'Firefox'>},)\n",
+    );
+    let reply = s.say("close the music player");
+    assert!(reply.text.contains("paused it there"), "{reply:?}");
+    let ran = s.pretended().join("\n");
+    assert!(
+        ran.contains("playerctl -p firefox.instance_1 pause") && !ran.contains("Quit"),
+        "{ran}"
+    );
+}
+
+#[test]
+fn the_words_of_a_button_do_what_it_did_later_on() {
+    let mut s = with_media(SHOW);
+    heard(&s, "Playing");
+    let reply = s.say("what's playing?");
+    let label = &reply.choices.last().unwrap().label.clone();
+    assert_eq!(label, "Show the player");
+    s.say("pause the music");
+    s.say("what time is it?");
+    *s.runner.windows.lock().unwrap() = "([(9, 'Rhythmbox', 'Music', '')],)".into();
+    assert_eq!(s.say(label).text, "Here's Rhythmbox.");
+
+    // One that is no sentence of its own.
+    heard(&s, "Playing");
+    s.say("where is the music coming from?");
+    s.say("what time is it?");
+    let from = s.pretended().len();
+    s.say("Next song");
+    assert!(s.pretended()[from..].iter().any(|c| c == "playerctl next"));
+}
+
+#[test]
+fn a_program_without_a_window_is_quit_after_a_yes() {
+    let mut s = with_media(SHOW);
+    s.write(
+        ".apps/kites.desktop",
+        "[Desktop Entry]\nName=Kites\nExec=kites\n",
+    );
+    s.write(".apps.tsv", "Player=AudioVideo\nKites=Network\n");
+    s.restart();
+    // Not running, so there is nothing to quit.
+    assert!(!s.say("close kites").asks);
+    s.write(".runs", "kites");
+    let reply = s.say("close kites");
+    assert!(reply.asks && reply.text.contains("still runs"), "{reply:?}");
+    let before = s.pretended().len();
+    s.say("no");
+    assert_eq!(s.pretended().len(), before);
+    s.say("close kites");
+    s.say("yes");
+    assert!(s
+        .pretended()
+        .join("\n")
+        .contains("pkill -u \"$(id -u)\" -x kites"));
+}
+
+#[test]
+fn what_he_thinks_on_is_looked_up() {
+    let mut s = with_media(SHOW);
+    s.write(".cards", "vm=vmware\ncard=vmwgfx\tVMware SVGA II Adapter\n");
+    let reply = s.say("do you use my graphics card?");
+    assert!(reply.text.contains("on your processor"), "{reply:?}");
+    assert!(reply.text.contains("virtual machine"), "{reply:?}");
+    assert!(s.say("do i have a gpu?").text.starts_with("No, "));
+    let reply = s.say("what model do you use?");
+    assert!(
+        reply
+            .text
+            .contains("runs on this computer, on your processor."),
+        "{reply:?}"
+    );
+    // No model is loaded in a test, so nobody can say.
+    s.write(
+        ".cards",
+        "card=nvidia\tNVIDIA Corporation AD104 [GeForce RTX 4070] (rev a1)\n",
+    );
+    let reply = s.say("do i have a graphics card?");
+    assert!(reply.text.starts_with("Yes, "), "{reply:?}");
+    assert!(
+        reply.text.contains("can't tell") && reply.text.contains("RTX 4070"),
+        "{reply:?}"
+    );
+    assert!(!s.say("what model do you use?").text.contains("if there is"));
+}

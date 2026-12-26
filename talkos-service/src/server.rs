@@ -26,6 +26,7 @@ use talkos_core::core::{paths, stores};
 
 use crate::client::Now;
 use crate::off_disk::{who_is, OffDisk};
+use crate::on_air::Air;
 use crate::protocol::{FromService, OnTimer, ToService};
 use crate::ring::ring;
 
@@ -49,6 +50,8 @@ struct Shared {
     matcher: RwLock<Matcher>,
     /// Not behind it either, because time doesn't wait for an answer.
     timers: Timers,
+    /// What plays without a window in sight.
+    air: Air,
     /// Milliseconds from `started` to the last look around, plus one.
     looked: AtomicU64,
     started: Instant,
@@ -128,6 +131,7 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
     assistant.note_the_version();
     let shared = Arc::new(Shared {
         timers: assistant.kept_timers(),
+        air: Air::default(),
         download: assistant.download(),
         assistant: Mutex::new(assistant),
         off_disk: Mutex::default(),
@@ -161,6 +165,8 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
             assistant.is_ok_and(|a| a.status().counts_to_24)
         });
     });
+    let listens = Arc::clone(&shared);
+    std::thread::spawn(move || listens.air.watch());
     // None of these may wait for the assistant, which may be what waits.
     std::thread::spawn(point_out_questions);
     std::thread::spawn(note_what_is_busy);
@@ -334,6 +340,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                     download: shared.download.going(),
                     question: now.question,
                     timers: shared.timers.all(),
+                    on_air: shared.air.on(),
                 })?;
             }
             ToService::Timer(id, what) => {
@@ -345,6 +352,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                     OnTimer::Stop => timer.state = State::Over,
                 });
             }
+            ToService::Player(what) => shared.air.press(what),
             ToService::Answer { id, text } => {
                 answers::answer(id, &text);
             }

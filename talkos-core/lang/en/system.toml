@@ -1348,7 +1348,7 @@ asks = [
     "which model are you using",
     "what ai model are you",
 ]
-says = "I'm Paco. For open questions I think with {model}, a language model that Ollama runs on this computer, without a graphics card if there is none. Opening things, finding files, settings, sums and common errors I do without it, which is why those are instant."
+says = "I'm Paco. For open questions I think with {model}, a language model that Ollama runs on this computer. Opening things, finding files, settings, sums and common errors I do without it, which is why those are instant."
 words = "model language llm ai brain ollama qwen chatgpt gpt claude gemini think smart artificial intelligence neural trained engine slow fast cpu gpu"
 checks = [
     ["talkos-core/src/core/settings.rs", "\"qwen3.5:4b\""],

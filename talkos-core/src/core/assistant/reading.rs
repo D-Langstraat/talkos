@@ -58,6 +58,8 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false meant::about_ways(text);
         false mic_button::understand(text);
         false clock::understand(text);
+        true runs_on::understand(text);
+        false players::understand(text);
         true suggest::understand(text);
         true suggest::any_of(text);
         false dns::understand(text);

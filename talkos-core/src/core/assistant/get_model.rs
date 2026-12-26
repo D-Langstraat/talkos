@@ -152,6 +152,32 @@ pub(super) fn wake(
     }
 }
 
+/// A model that is in memory right now.
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct Loaded {
+    pub(super) name: String,
+    pub(super) size: u64,
+    /// So much of it is on a graphics card.
+    #[serde(default)]
+    pub(super) size_vram: u64,
+}
+
+/// What Ollama has loaded. Asking loads nothing.
+pub(super) fn loaded_models(endpoint: &str) -> Vec<Loaded> {
+    #[derive(Deserialize)]
+    struct Running {
+        #[serde(default)]
+        models: Vec<Loaded>,
+    }
+    let endpoint = endpoint.trim_end_matches('/');
+    let http = Client::builder().timeout(Duration::from_secs(2)).build();
+    let answer = http
+        .ok()
+        .and_then(|http| http.get(format!("{endpoint}/api/ps")).send().ok());
+    let running = answer.and_then(|answer| answer.json::<Running>().ok());
+    running.map_or(Vec::new(), |r| r.models)
+}
+
 /// Whether it takes a connection and then says nothing. A busy one answers
 /// this at once, and one that isn't there refuses.
 pub(super) fn is_stuck(endpoint: &str) -> bool {

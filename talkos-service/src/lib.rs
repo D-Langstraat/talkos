@@ -3,6 +3,7 @@
 
 pub mod client;
 pub mod off_disk;
+mod on_air;
 pub mod protocol;
 mod ring;
 pub mod server;

@@ -241,6 +241,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         "now playing",
     ]
     .contains(&said.as_str())
+        || super::players::asks_where_from(&said)
     {
         return Some(Wish::WhatPlays);
     }
@@ -1328,10 +1329,7 @@ impl Assistant {
             return Reply::say(t!("playing.playing", name = name))
                 .choice(t!("playing.pause"), "pause the music")
                 .choice(t!("playing.next_song"), "next song")
-                .choice(
-                    t!("playing.show_the_player"),
-                    format!("switch to {}", app.name),
-                );
+                .choice(t!("playing.show_the_player"), "show the player");
         }
         let text = match plays {
             true => t!("playing.playing", name = name),
@@ -1428,45 +1426,6 @@ impl Assistant {
             t!("playing.search_the_web"),
             format!("search the web for {asked}"),
         ))
-    }
-
-    /// The song that is on, as the player tells it.
-    fn what_plays(&mut self) -> Reply {
-        let said = self.look_up(
-            "playerctl -a metadata --format '{{status}}\t{{title}}\t{{artist}}\t{{album}}' 2>/dev/null",
-        );
-        let all: Vec<Vec<&str>> = said
-            .stdout
-            .lines()
-            .map(|line| line.split('\t').map(str::trim).collect())
-            .collect();
-        let with = |status: &str| {
-            all.iter()
-                .find(|one| one.len() == 4 && one[0] == status && !one[1].is_empty())
-        };
-        let (one, paused) = match (with("Playing"), with("Paused")) {
-            (Some(one), _) => (one, false),
-            (None, Some(one)) => (one, true),
-            _ => return Reply::say(t!("playing.nothing_is_playing_right_now")),
-        };
-        let known = |part: &str| !part.is_empty() && !part.eq_ignore_ascii_case("unknown");
-        let mut text = one[1].to_string();
-        if known(one[2]) {
-            text += &format!(" by {}", one[2]);
-        }
-        if known(one[3]) {
-            text += &format!(", from {}", one[3]);
-        }
-        let reply = Reply::say(format!(
-            "{text}{}.",
-            if paused { ". It's paused" } else { "" }
-        ));
-        match paused {
-            true => reply.choice(t!("playing.go_on"), "play the music"),
-            false => reply
-                .choice(t!("playing.pause"), "pause the music")
-                .choice(t!("playing.next_song"), "next song"),
-        }
     }
 
     fn lacks_codecs(&self, app: &App) -> bool {

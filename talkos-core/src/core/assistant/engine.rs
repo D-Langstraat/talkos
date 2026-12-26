@@ -75,6 +75,7 @@ use super::own_parts;
 use super::pieces;
 use super::place;
 use super::places;
+use super::players;
 use super::playing;
 use super::private_chat::{self, Later};
 use super::read_in;
@@ -84,6 +85,7 @@ use super::removing;
 use super::reply::{Choice, Progress, Reply};
 use super::resolution;
 use super::running;
+use super::runs_on;
 use super::safe::Cover;
 use super::said_at::{self, Said};
 use super::said_before;
@@ -260,6 +262,9 @@ pub struct Session {
     pub(super) pending: Option<Pending>,
     /// What picking a number means.
     pub(super) choices: Vec<Choice>,
+    /// What stood on the buttons of the last answers, and what each did. The
+    /// answers to a question aren't among them: that one is over.
+    buttons: std::collections::VecDeque<Vec<Choice>>,
     /// The question that is open, as it was put.
     pub(super) question: String,
     /// A list to pick from is a question, and an "Undo" under an answer isn't.
@@ -275,6 +280,18 @@ pub struct Session {
 }
 
 impl Session {
+    /// The words of a button that isn't on the newest answer any more.
+    fn earlier_button(&self, text: &str) -> Option<String> {
+        let said = text.trim().trim_end_matches(['.', '!', '?']).to_lowercase();
+        // One word alone says too little about which one is meant.
+        if !said.contains(' ') {
+            return None;
+        }
+        let mut all = self.buttons.iter().rev().flatten();
+        let one = all.find(|c| c.label.trim_end_matches(['.', '?']).to_lowercase() == said)?;
+        (one.say.to_lowercase() != said).then(|| one.say.clone())
+    }
+
     pub fn in_folder(cwd: Option<PathBuf>) -> Self {
         Self {
             start: cwd.clone(),
@@ -536,6 +553,8 @@ pub struct Assistant {
     pub(super) scopes: Option<Option<&'static str>>,
     /// How long a window may take to come.
     pub patience: std::time::Duration,
+    /// The player that was heard last, by its name on the bus.
+    pub(super) last_player: RefCell<Option<String>>,
     /// Chats for which the model here had no name.
     pub(super) no_name_for: std::collections::HashSet<i64>,
     /// Chats were looked through for names that are only buttons.
@@ -645,6 +664,7 @@ impl Assistant {
             cut_off: None,
             scopes: None,
             patience: launch::PATIENCE,
+            last_player: RefCell::default(),
             no_name_for: Default::default(),
             looked_for_buttons: false,
             why_about: None,
@@ -1172,6 +1192,14 @@ impl Assistant {
             reply.took_ms = started.elapsed().as_millis() as u64;
         }
         session.choices = reply.choices.clone();
+        const BUTTONS_OF: usize = 6;
+        session.buttons.push_back(match reply.asks {
+            true => Vec::new(),
+            false => reply.choices.clone(),
+        });
+        if session.buttons.len() > BUTTONS_OF {
+            session.buttons.pop_front();
+        }
         session.question = match reply.asks {
             true => reply.text.clone(),
             false => String::new(),
@@ -1715,6 +1743,11 @@ impl Assistant {
                 None => {}
             }
         }
+        if session.pending.is_none() && !is_known_exactly(text) {
+            if let Some(say) = session.earlier_button(text) {
+                return self.answer(session, &say, progress);
+            }
+        }
         if let Some(any) = self.another_of_any(text) {
             if let Some(reply) = self.play_any(session, any, progress) {
                 return reply;
@@ -1857,6 +1890,20 @@ impl Assistant {
         }
         if let Some(wish) = clock::understand(text) {
             return self.set_clock(wish);
+        }
+        if let Some(wish) = runs_on::understand(text) {
+            return self.what_i_run_on(wish);
+        }
+        // Only while one runs. Else it is an app like any other.
+        let bare = unwrapped(text).map(|(bare, _)| bare);
+        if let Some((wish, said)) = players::understand(bare.as_deref().unwrap_or(text)) {
+            let reply = match wish {
+                players::Wish::Close => self.close_player(&said),
+                players::Wish::Show => self.show_player(&said),
+            };
+            if let Some(reply) = reply {
+                return reply;
+            }
         }
         if let Some(any) = suggest::any_of(text) {
             if let Some(reply) = self.play_any(session, any, progress) {
@@ -2256,13 +2303,13 @@ impl Assistant {
         }
         if let Some(answer) = self.canon_answer(text) {
             self.data_subject = my_data::is_about(text);
-            return Reply::say(answer).for_anyone();
+            return Reply::say(self.with_where_it_runs(answer)).for_anyone();
         }
         // How TalkOS works is known. A model would guess.
         match self.about(text) {
             Some(About::Known(answer)) => {
                 self.data_subject = my_data::is_about(text);
-                return Reply::say(answer).for_anyone();
+                return Reply::say(self.with_where_it_runs(answer)).for_anyone();
             }
             // What it sees and keeps is no matter of taste: the model isn't
             // even asked.
@@ -2391,19 +2438,36 @@ impl Assistant {
 
     fn carry_out(&mut self, session: &mut Session, intent: Intent, progress: OnProgress) -> Reply {
         match intent {
-            Intent::Open(target) => self.open(session, &target, progress),
+            Intent::Open(target) => {
+                // The one that runs, before any other app with that word.
+                let runs = match target.to_lowercase().contains("player") {
+                    true => self.show_player(&target),
+                    false => None,
+                };
+                match runs {
+                    Some(reply) => reply,
+                    None => self.open(session, &target, progress),
+                }
+            }
             Intent::FindFiles(request) => self.find_files(session, &request),
             Intent::SearchInFiles(topic) => self.search_in_files(session, &topic),
             Intent::SearchChats(topic) => self.search_chats(session, &topic),
             Intent::System(action) => self.switch(&action),
             Intent::Change(ask) => self.change_setting(&ask),
             Intent::ShowWindows => self.show_windows(),
-            Intent::ToWindow(said) => match self.switch_window(&said) {
-                Some(reply) => reply,
-                // Not open yet, so opening it is what was meant.
-                None => self.open(session, &said, progress),
-            },
-            Intent::Windows(order) => self.order_windows(session, order),
+            Intent::ToWindow(said) => {
+                let general = players::means_the_player(&said);
+                let shown = match general {
+                    true => self.show_player(&said),
+                    false => self.switch_window(&said),
+                };
+                match shown.or_else(|| self.show_player(&said).filter(|_| !general)) {
+                    Some(reply) => reply,
+                    // Not open yet, so opening it is what was meant.
+                    None => self.open(session, &said, progress),
+                }
+            }
+            Intent::Windows(order) => self.order_windows(session, order, progress),
             Intent::Scale(zoom) => self.scale(session, zoom),
             Intent::PutBack(what) => self.put_back(session, &what),
             Intent::WhatYouChanged => self.what_i_changed(),
@@ -8441,6 +8505,8 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || timer::understand(text, &[], false).is_some()
         || mic_button::understand(text).is_some()
         || clock::understand(text).is_some()
+        || runs_on::understand(text).is_some()
+        || players::understand(text).is_some()
         || suggest::understand(text).is_some()
         || setups::understand(text).is_some()
 }

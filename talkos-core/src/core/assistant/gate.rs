@@ -415,7 +415,7 @@ pub(crate) mod tests {
                 let gate = Gate::at(ledger.clone());
                 all.spawn(move || {
                     for n in 0..20 {
-                        gate.aloud("h", "m", &format!("{one} says {n}")).unwrap();
+                        gate.aloud("h", "m", &format!("line {n} of {one}")).unwrap();
                     }
                 });
             }
@@ -425,7 +425,7 @@ pub(crate) mod tests {
             std::fs::read_to_string(&ledger).unwrap().lines().count(),
             kept.len()
         );
-        let new = kept.iter().filter(|s| s.text.contains(" says ")).count();
+        let new = kept.iter().filter(|s| s.text.contains("line ")).count();
         assert_eq!(new, 160);
         assert!(kept.len() < many);
         let mode = std::fs::metadata(&ledger).unwrap().permissions().mode();

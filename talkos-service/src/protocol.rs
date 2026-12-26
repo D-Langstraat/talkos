@@ -8,6 +8,7 @@ use talkos_core::core::assistant::matches::Matches;
 use talkos_core::core::assistant::menu::Menu;
 use talkos_core::core::assistant::said_at::Said;
 use talkos_core::core::assistant::{Progress, Reply, Status};
+use talkos_core::core::desktop::players::OnAir;
 use talkos_core::core::exec::answers::Question;
 use talkos_core::core::exec::journal::Record;
 use talkos_core::core::keys::Secret;
@@ -60,6 +61,8 @@ pub enum ToService {
     Stop,
     /// A button beside a timer. Not answered.
     Timer(i64, OnTimer),
+    /// A button beside what plays. Not answered.
+    Player(OnPlayer),
     /// What a running command asked for. Not answered. It goes straight to
     /// the command, and into no chat and no log.
     Answer {
@@ -78,6 +81,16 @@ pub enum OnTimer {
     Stop,
     /// One more minute.
     More,
+}
+
+/// The buttons beside what plays without a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnPlayer {
+    Pause,
+    GoOn,
+    Next,
+    Quit,
 }
 
 /// Back from the service.
@@ -113,6 +126,9 @@ pub enum FromService {
         /// What counts down, runs or rings.
         #[serde(default)]
         timers: Vec<Timer>,
+        /// What plays while its window is out of sight.
+        #[serde(default)]
+        on_air: Option<OnAir>,
     },
     /// How things are set now, sent just before each reply.
     Status(Status),

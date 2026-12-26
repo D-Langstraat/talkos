@@ -12,6 +12,7 @@ use super::brain::Task;
 use super::engine::{Assistant, Session};
 use super::reply::Reply;
 use super::running::{self, size};
+use super::runs_on;
 use crate::core::settings::AiMode;
 use crate::t;
 
@@ -236,8 +237,6 @@ awk '/^MemTotal|^MemAvailable|^SwapTotal|^SwapFree/ { sub(":", "", $1); print $1
 echo "cores=$(nproc)"
 v=$(systemd-detect-virt --vm 2>/dev/null); [ -n "$v" ] && [ "$v" != none ] && echo "vm=$v"
 for c in /sys/class/drm/card[0-9]*/device/driver; do [ -e "$c" ] && d=$(readlink "$c") && echo "card=${d##*/}"; done | sort -u
-command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1 && echo compute=yes
-[ -e /dev/kfd ] && echo compute=yes
 df -Pk / | awk 'NR == 2 { sub("%", "", $5); print "full=" $5; print "free=" $4 }'
 echo "spins=$(lsblk -snro ROTA "$(findmnt -nro SOURCE /)" 2>/dev/null | tail -n 1)"
 echo "power=$(powerprofilesctl get 2>/dev/null)"
@@ -253,8 +252,6 @@ struct Found {
     cores: u64,
     vm: Option<String>,
     cards: Vec<String>,
-    /// A card that a model can think on.
-    compute: bool,
     full: u64,
     disk_free_kb: u64,
     spins: bool,
@@ -280,7 +277,6 @@ impl Found {
                 "cores" => found.cores = number,
                 "vm" => found.vm = Some(value.trim().to_string()),
                 "card" => found.cards.push(value.trim().to_string()),
-                "compute" => found.compute = true,
                 "full" => found.full = number,
                 "free" => found.disk_free_kb = number,
                 "spins" => found.spins = number == 1,
@@ -303,7 +299,7 @@ impl Found {
 
     /// What was found, the heaviest first, each with something to do about it
     /// where there is something.
-    fn causes(&self, thinks_here: bool) -> Vec<Cause> {
+    fn causes(&self, on_the_processor: bool) -> Vec<Cause> {
         let gb = |kb: u64| kb as f64 / 1_048_576.0;
         let mut all = Vec::new();
         if self.waits >= 5.0 || gb(self.swap_used_kb) >= 1.0 && self.free_kb * 8 < self.total_kb {
@@ -338,7 +334,7 @@ impl Found {
         if self.spins && self.vm.is_none() {
             all.push(Cause::new(t!("slow.old_disk").to_string()));
         }
-        if thinks_here && !self.compute {
+        if on_the_processor {
             all.push(Cause::new(t!("slow.i_think_on_the_processor").to_string()));
         }
         if self.draws_by_itself() {
@@ -380,6 +376,14 @@ impl Assistant {
         self.settings.ai.mode != AiMode::Cloud
     }
 
+    /// Only when that is certain.
+    fn thinks_on_the_processor(&self) -> bool {
+        self.thinks_here()
+            && self
+                .runs_on(self.brain.model_for(Task::Chat))
+                .is_the_processor()
+    }
+
     fn found_slow(&self) -> Found {
         Found::read(&self.look_up(LOOK).stdout)
     }
@@ -395,7 +399,7 @@ impl Assistant {
                 text.push_str(&earlier);
             }
         }
-        let causes = found.causes(self.thinks_here());
+        let causes = found.causes(self.thinks_on_the_processor());
         let lines: Vec<String> = causes
             .iter()
             .take(MOST)
@@ -433,7 +437,7 @@ impl Assistant {
             Wish::Now => self.what_works_the_hardest(session),
             Wish::Always => {
                 let found = self.found_slow();
-                let causes = found.causes(self.thinks_here());
+                let causes = found.causes(self.thinks_on_the_processor());
                 let todo = causes.iter().find_map(|cause| cause.todo);
                 let mut text = match causes.first() {
                     Some(cause) => t!("slow.most_likely", cause = cause.text),
@@ -449,17 +453,7 @@ impl Assistant {
                 reply.choice(t!("slow.its_slow_now"), NOW)
             }
             Wish::Answers => {
-                let found = self.found_slow();
-                let model = self.brain.model_for(Task::Chat).to_string();
-                let mut text = match (self.thinks_here(), found.compute) {
-                    (false, _) => t!("slow.the_cloud_thinks").to_string(),
-                    (true, true) => t!("slow.answers_with_a_card", model = model),
-                    (true, false) => t!(
-                        "slow.answers_without_a_card",
-                        model = model,
-                        cores = found.cores.max(1)
-                    ),
-                };
+                let mut text = self.what_i_run_on(runs_on::Wish::DoYouUseIt).text;
                 text.push_str("\n\n");
                 text.push_str(t!("slow.quicker_answers"));
                 Reply::say(text)
@@ -548,9 +542,9 @@ mod tests {
     #[test]
     fn only_what_is_there_is_a_cause() {
         let good = "MemTotal=33554432\nMemAvailable=20000000\nSwapTotal=0\nSwapFree=0\ncores=16\n\
-                    card=amdgpu\ncompute=yes\nfull=40\nfree=90000000\nspins=0\npower=balanced\n\
+                    card=amdgpu\nfull=40\nfree=90000000\nspins=0\npower=balanced\n\
                     starts=2\nwaits=0.00\n";
-        assert!(Found::read(good).causes(true).is_empty());
+        assert!(Found::read(good).causes(false).is_empty());
         let poor = "MemTotal=4000000\nMemAvailable=200000\nSwapTotal=4000000\nSwapFree=1000000\n\
                     cores=2\nvm=vmware\ncard=vmwgfx\nfull=95\nfree=1500000\nspins=1\n\
                     power=power-saver\nstarts=9\nwaits=12.5\nheat=91000\n";

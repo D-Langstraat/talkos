@@ -14,7 +14,8 @@ use talkos_core::core::exec::answers::{self, Question};
 use talkos_core::core::exec::runner;
 use talkos_core::core::keys::{wipe, Secret};
 
-use crate::protocol::{FromService, OnTimer, ToService};
+use crate::protocol::{FromService, OnPlayer, OnTimer, ToService};
+use talkos_core::core::desktop::players::OnAir;
 use talkos_core::core::timers::Timer;
 
 /// A line to the assistant: the running service, or one of our own when the
@@ -42,6 +43,8 @@ pub struct Now {
     pub question: Option<Question>,
     /// What counts down, runs or rings.
     pub timers: Vec<Timer>,
+    /// What plays while its window is out of sight.
+    pub on_air: Option<OnAir>,
 }
 
 impl Now {
@@ -58,6 +61,7 @@ impl Now {
             download: None,
             question: answers::question(),
             timers: Vec::new(),
+            on_air: None,
         }
     }
 }
@@ -268,11 +272,13 @@ impl Client {
                 download,
                 question,
                 timers,
+                on_air,
             } => Ok(Now {
                 job,
                 download,
                 question,
                 timers,
+                on_air,
             }),
             _ => Err(std::io::Error::other("the service gave an odd answer")),
         }
@@ -293,6 +299,14 @@ impl Client {
     pub fn on_timer(socket: &Path, id: i64, what: OnTimer) {
         if let Ok(mut stream) = UnixStream::connect(socket) {
             let line = serde_json::to_string(&ToService::Timer(id, what)).unwrap_or_default();
+            let _ = stream.write_all(format!("{line}\n").as_bytes());
+        }
+    }
+
+    /// A button beside what plays, the same way.
+    pub fn on_player(socket: &Path, what: OnPlayer) {
+        if let Ok(mut stream) = UnixStream::connect(socket) {
+            let line = serde_json::to_string(&ToService::Player(what)).unwrap_or_default();
             let _ = stream.write_all(format!("{line}\n").as_bytes());
         }
     }

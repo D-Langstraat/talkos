@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::engine::{Assistant, Pending, Session};
+use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::open_parts;
 use super::reply::Reply;
 use super::voice;
@@ -188,8 +188,26 @@ impl Assistant {
         found
     }
 
-    pub(super) fn order_windows(&mut self, session: &mut Session, order: Order) -> Reply {
+    pub(super) fn order_windows(
+        &mut self,
+        session: &mut Session,
+        order: Order,
+        progress: OnProgress,
+    ) -> Reply {
+        // A player goes on without its window, so it is asked to leave.
+        if let Order::Do(Move::Close | Move::Force, Which::Named(said)) = &order {
+            if let Some(reply) = self.close_player(said) {
+                return reply;
+            }
+        }
         let open = self.windows();
+        if let Order::Do(Move::Close | Move::Force, Which::Named(said)) = &order {
+            if self.named(&open, said).is_empty() {
+                if let Some(reply) = self.quit_without_a_window(session, said, progress) {
+                    return reply;
+                }
+            }
+        }
         // It has to be open before it can go somewhere.
         if let Order::Do(to @ (Move::Left | Move::Right | Move::Maximize), Which::Named(said)) =
             &order

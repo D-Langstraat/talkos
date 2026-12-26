@@ -9,6 +9,7 @@ mod fences;
 mod look;
 mod menu;
 mod mic;
+mod on_air;
 mod pictures;
 mod timers;
 mod toggle;
@@ -47,7 +48,7 @@ use talkos_core::core::paths;
 use talkos_core::core::theme::{next_size, Notches};
 use talkos_service::client::{Client, Now, PrivateOver, Updated, Welcome};
 use talkos_service::off_disk::no_crash_report;
-use talkos_service::protocol::OnTimer;
+use talkos_service::protocol::{OnPlayer, OnTimer};
 use toggle::Press;
 use words::{words, Piece, Words};
 
@@ -174,11 +175,13 @@ enum Message {
     Outdated(Option<String>),
     Key(keyboard::Key),
     /// Time has passed, and this is how far things are.
-    Tick(Now),
+    Tick(Box<Now>),
     /// To what a running command asked.
     Answer(String),
     /// A button beside a timer.
     OnTimer(i64, OnTimer),
+    /// A button beside what plays.
+    OnPlayer(OnPlayer),
     /// Something that one of the windows is told, and which.
     From(window::Id, Box<Message>),
     /// This window is there.
@@ -828,6 +831,19 @@ impl App {
                     }
                 }
                 std::thread::spawn(move || Client::on_timer(&paths::socket_path(), id, what));
+                Task::none()
+            }
+            Message::OnPlayer(what) => {
+                // It shows at once, and what the player says of it follows.
+                if let Some(on) = &mut self.now.on_air {
+                    match what {
+                        OnPlayer::Pause => on.plays = false,
+                        OnPlayer::GoOn => on.plays = true,
+                        OnPlayer::Next => {}
+                        OnPlayer::Quit => self.now.on_air = None,
+                    }
+                }
+                std::thread::spawn(move || Client::on_player(&paths::socket_path(), what));
                 Task::none()
             }
             Message::Drag => self.window.map_or_else(Task::none, window::drag),
@@ -2318,6 +2334,7 @@ impl App {
             let going = text(going).size(12).color(look::faint());
             match height < TIME_ABOVE {
                 true => column![row![line, going]
+                    .push(on_air::short(self.now.on_air.as_ref()))
                     .push(timers::first(&self.now.timers))
                     .push(self.time())
                     .spacing(16)
@@ -2327,11 +2344,13 @@ impl App {
         } else if self.status.newest_at_bottom {
             column![strip, self.middle()]
                 .push(timers::lines(&self.now.timers))
+                .push(on_air::line(self.now.on_air.as_ref()))
                 .push(line)
                 .spacing(4)
         } else {
             column![strip, line]
                 .push(timers::lines(&self.now.timers))
+                .push(on_air::line(self.now.on_air.as_ref()))
                 .push(self.middle())
                 .spacing(4)
         }
@@ -3383,16 +3402,17 @@ fn watch(waiting: &AtomicBool, send: &dyn Fn(Message)) {
             let news = (coming || is_coming(&newer)) && newer.download != now.download
                 || newer.question != now.question
                 || !newer.timers.is_empty()
-                || newer.timers != now.timers;
+                || newer.timers != now.timers
+                || newer.on_air != now.on_air;
             now = newer;
             if news && !someone_waits {
-                send(Message::Tick(now.clone()));
+                send(Message::Tick(Box::new(now.clone())));
             }
         }
         if someone_waits || is_coming(&now) {
             let mut shown = now.clone();
             shown.download = shown.download.filter(|d| !d.over);
-            send(Message::Tick(shown));
+            send(Message::Tick(Box::new(shown)));
         }
     }
 }

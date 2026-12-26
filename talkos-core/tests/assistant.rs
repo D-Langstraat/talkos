@@ -109,6 +109,7 @@ impl CarefulRunner {
                 false => format!("Default application for a/b: {p}.desktop"),
             }),
             c if c.starts_with("playerctl -a metadata") => read(".now-playing"),
+            c if c.starts_with("playerctl -l ") => read(".players"),
             c if c.contains("gstreamer1.0-libav 2>") => read(".codecs"),
             c if c.contains("CanRebootToFirmwareSetup") => read(".setup-screen"),
             c if c.contains("vmware-hgfsclient") => read(".shares"),
@@ -134,6 +135,16 @@ impl CarefulRunner {
             c if c.starts_with("busctl --json=short call org.freedesktop.UDisks2") => {
                 read(".drives")
             }
+            // Nothing runs but what a test says.
+            c if c.starts_with("pgrep ") => {
+                let runs = read(".runs").unwrap_or_default();
+                let one = c.rsplit(' ').next()?.trim_matches('\'');
+                return Some(Outcome {
+                    exit_code: Some(i32::from(!runs.lines().any(|name| name == one))),
+                    ..Outcome::default()
+                });
+            }
+            c if c.starts_with("# what can draw and think") => read(".cards"),
             c if c.starts_with("pkcheck") => {
                 return Some(Outcome {
                     exit_code: Some(i32::from(read(".may-not").is_some())),
@@ -179,7 +190,12 @@ impl Runner for CarefulRunner {
         if (!cwd.starts_with(&self.home) || first == "tail") && LOOKS.contains(&first) && !own {
             return BashRunner.run_for_someone(command, cwd, timeout);
         }
-        if command.contains("du -skxc") || command.contains("# what makes it slow") {
+        let told = [
+            "du -skxc",
+            "# what makes it slow",
+            "# what can draw and think",
+        ];
+        if told.iter().any(|part| command.contains(part)) {
             return self.player(command).unwrap_or_default();
         }
         if command.contains("/var/crash/") {
@@ -243,6 +259,10 @@ impl Runner for CarefulRunner {
                 let new = format!("([(uint64 {id}, '{app}', '{app}', ''), ");
                 *windows = windows.replacen("([", &new, 1);
             }
+        }
+        // A player that is asked to leave does, unless it has a question.
+        if command.ends_with("MediaPlayer2.Quit") && !self.home.join(".stays").exists() {
+            let _ = std::fs::write(self.home.join(".players"), "");
         }
         if command.contains("org.talkos.Desktop.Windows") {
             return Outcome {
@@ -703,6 +723,8 @@ impl Setup {
                     && *c != "command -v ollama >/dev/null"
                     && !c.contains("vmware-hgfsclient")
                     && !c.starts_with("playerctl -a ")
+                    && !c.starts_with("playerctl -l ")
+                    && !c.starts_with("pgrep ")
                     && !c.starts_with("snap changes")
             })
             .cloned()
@@ -7944,7 +7966,7 @@ fn what_kept_the_computer_busy_is_known_later() {
     assert!(reply.details.is_some_and(|list| list.contains("Processor")));
     s.say("why is my computer slow");
     let reply = s.say("when you answer");
-    assert!(reply.text.contains("on the 2 cores"), "{reply:?}");
+    assert!(reply.text.contains("on your processor"), "{reply:?}");
     s.say("why is my computer slow");
     let reply = s.say("in one app");
     assert!(reply.text.contains("Which app"), "{reply:?}");
