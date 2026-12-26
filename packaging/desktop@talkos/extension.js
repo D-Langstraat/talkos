@@ -41,6 +41,10 @@ const INTERFACE = `
       <arg type="s" name="key" direction="in"/>
       <arg type="a(tsss)" name="windows" direction="out"/>
     </method>
+    <method name="State">
+      <arg type="s" name="key" direction="in"/>
+      <arg type="s" name="state" direction="out"/>
+    </method>
     <method name="Act">
       <arg type="s" name="key" direction="in"/>
       <arg type="t" name="window" direction="in"/>
@@ -987,6 +991,34 @@ export default class TalkosDesktop extends Extension {
         ]);
     }
 
+    // All of it at once, for a question about it: the desktops and where we
+    // are, the screens, and each window with the desktop that it's on.
+    State(key) {
+        this._check(key);
+        const tracker = Shell.WindowTracker.get_default();
+        const manager = global.workspace_manager;
+        const here = manager.get_active_workspace_index();
+        const windows = this._windows();
+        const seen = w => !w.minimized && w.showing_on_its_workspace();
+        const front = windows.find(w => seen(w) && w.get_workspace()?.index() === here);
+        return JSON.stringify({
+            desktops: manager.get_n_workspaces(),
+            here: here + 1,
+            grows: Meta.prefs_get_dynamic_workspaces(),
+            screens: Main.layoutManager.monitors.map(m => {
+                const scale = global.display.get_monitor_scale(m.index);
+                return [Math.round(m.width * scale), Math.round(m.height * scale)];
+            }),
+            windows: windows.map(w => ({
+                app: tracker.get_window_app(w)?.get_name() ?? '',
+                title: w.get_title() ?? '',
+                desktop: (w.get_workspace()?.index() ?? here) + 1,
+                hidden: w.minimized,
+                front: w === front,
+            })),
+        });
+    }
+
     Act(key, id, action) {
         this._check(key);
         const window = this._windows().find(w => w.get_id() === id);
@@ -1098,9 +1130,9 @@ export default class TalkosDesktop extends Extension {
         return true;
     }
 
-    // The settings are a window of their own, right under the time and as big
-    // as what is in them, however slim our window is. They go to the side with
-    // room, and only a screen that is too small makes them smaller.
+    // The settings are a window of their own, right under the time, however slim
+    // our window is. They go to the side with room and take all of it: empty
+    // space on a short page is better than a long one that has to be scrolled.
     _placeMenu(menu) {
         const window = this._ours();
         if (!window)
@@ -1116,6 +1148,8 @@ export default class TalkosDesktop extends Extension {
         const place = this._settings.get_string('window-place');
         // An icon's own small menu hangs under that icon.
         const small = menu.get_title().includes(' small ');
+        if (!small)
+            height = area.height - 2 * GAP;
         const beside = small ? -1 : place === 'left' ? ours.x + ours.width + GAP
             : place === 'right' ? ours.x - GAP - width : -1;
         let x = ours.x + across - width / 2;

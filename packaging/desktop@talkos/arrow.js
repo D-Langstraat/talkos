@@ -36,16 +36,28 @@ export class Arrow {
         global.workspace_manager.connectObject(
             'active-workspace-changed', soon, 'notify::n-workspaces', soon, this);
         global.display.connectObject(
-            'window-created', soon, 'in-fullscreen-changed', soon,
+            'window-created', (_display, window) => this._follow(window),
+            'in-fullscreen-changed', soon,
             'workareas-changed', soon, 'notify::focus-window', soon, this);
         Main.overview.connectObject('showing', soon, 'hidden', soon, this);
         settings.connectObject('changed::desktop-arrow', soon,
             'changed::desktop-arrow-side', soon, this);
+        global.get_window_actors().forEach(actor => this._follow(actor.meta_window));
+        this._soon();
+    }
+
+    // An app opens in one place and is put in another a moment later, and what
+    // lay under it is free again.
+    _follow(window) {
+        const soon = () => this._soon();
+        window.connectObject('position-changed', soon, 'size-changed', soon,
+            'unmanaged', soon, this);
         this._soon();
     }
 
     destroy() {
         this._settings.disconnectObject(this);
+        global.get_window_actors().forEach(actor => actor.meta_window?.disconnectObject(this));
         global.workspace_manager.disconnectObject(this);
         global.display.disconnectObject(this);
         Main.overview.disconnectObject(this);
