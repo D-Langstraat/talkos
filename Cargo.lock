@@ -3534,7 +3534,7 @@ dependencies = [
 
 [[package]]
 name = "talkos-core"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "base64",
  "blake3",
@@ -3585,7 +3585,7 @@ dependencies = [
 
 [[package]]
 name = "talkos-overlay"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "chrono",
  "iced",
@@ -3596,7 +3596,7 @@ dependencies = [
 
 [[package]]
 name = "talkos-service"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "chrono",
  "libc",
@@ -3610,7 +3610,7 @@ dependencies = [
 
 [[package]]
 name = "talkos-shell"
-version = "0.5.9"
+version = "0.5.10"
 dependencies = [
  "chrono",
  "clap",
