@@ -100,14 +100,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
             && has(&["themes", "looks", "colors", "colours", "theme"]))
         .then_some(Wish::Which);
     }
-    let sizes = has(&[
-        "text",
-        "letters",
-        "font",
-        "size",
-        "writing",
-        "everything",
-    ]);
+    let sizes = has(&["text", "letters", "font", "size", "writing", "everything"]);
     // "Make this window bigger" is about how much of the screen it takes.
     if here && sizes {
         let share = words
