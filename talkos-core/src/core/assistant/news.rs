@@ -128,7 +128,10 @@ impl Assistant {
         Reply::say(t!("news.in_this_version", version = VERSION))
             .details(lines.join("\n"))
             .choice(t!("news.try_picture"), "get me a picture of a grass field")
-            .choice(t!("news.try_look_up"), "who was the first mayor of Chicago?")
+            .choice(
+                t!("news.try_look_up"),
+                "who was the first mayor of Chicago?",
+            )
     }
 
     /// After an update: a line in the chat, where it stays. Seen it is only
