@@ -579,6 +579,14 @@ impl Assistant {
         }
     }
 
+    /// The one folder with that name, to put something in.
+    pub(super) fn the_folder(&self, said: &str) -> Option<PathBuf> {
+        match self.spot(said) {
+            Spot::Here(folder) => Some(folder),
+            _ => None,
+        }
+    }
+
     /// A folder by name. Only an exact name counts, because something is
     /// about to be put there.
     fn spot(&self, said: &str) -> Spot {

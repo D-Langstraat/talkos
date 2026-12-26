@@ -107,6 +107,7 @@ pub fn assistant() -> Result<Assistant, String> {
         always: Always::at(stores::at("always.json")),
         episodes_from: talkos_core::core::assistant::episodes::SITE.to_string(),
         reads_from: talkos_core::core::encyclopedia::SITE.to_string(),
+        pictures_from: talkos_core::core::picture_site::SITE.to_string(),
         looked_up: talkos_core::core::assistant::looked_up::LookedUp::at(stores::at(
             "looked_up.json",
         )),

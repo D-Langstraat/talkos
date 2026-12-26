@@ -64,6 +64,8 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false players::understand(text);
         true suggest::understand(text);
         true suggest::any_of(text);
+        false get_picture::understand(text);
+        true read_page::understand(text);
         false dns::understand(text);
         false finish::understand(text);
         true news::understand(text).then_some(());

@@ -46,6 +46,7 @@ use super::finish;
 use super::firmware;
 use super::gate::{CloudModel, Gate, Personal, ALOUD};
 use super::get_model::{Download, Places};
+use super::get_picture;
 use super::hot_keys;
 use super::housekeeping;
 use super::icon_sizes;
@@ -80,6 +81,7 @@ use super::players;
 use super::playing;
 use super::private_chat::{self, Later};
 use super::read_in;
+use super::read_page;
 use super::reading;
 use super::recipes;
 use super::relabel;
@@ -225,6 +227,8 @@ pub struct Parts {
     pub episodes_from: String,
     /// The encyclopedia that things are looked up in.
     pub reads_from: String,
+    /// Where free pictures come from.
+    pub pictures_from: String,
     /// What was found there.
     pub looked_up: super::looked_up::LookedUp,
     pub gate: Gate,
@@ -1979,6 +1983,14 @@ impl Assistant {
                 return reply;
             }
             if let Some(reply) = self.about_what_is_kept(session, text) {
+                return reply;
+            }
+            if let Some(reply) = self.about_a_web_page(session, text, progress) {
+                session.choices = reply.choices.clone();
+                return reply;
+            }
+            if let Some(reply) = self.about_getting_a_picture(text, progress) {
+                session.choices = reply.choices.clone();
                 return reply;
             }
             if let Some(reply) = self.about_a_picture(text) {
@@ -8776,6 +8788,8 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
     let this_year = chrono::Datelike::year(&chrono::Local::now());
     exactly(text).is_some()
         || commands::understand(text).is_some()
+        || get_picture::understand(text).is_some()
+        || read_page::understand(text).is_some()
         || again::understand(text).is_some()
         || temper::understand(text).is_some()
         || speaks::understand(text).is_some()

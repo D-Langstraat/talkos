@@ -693,6 +693,7 @@ fn start(
         always: Always::at(home.join("always.json")),
         episodes_from: "http://127.0.0.1:9".into(),
         reads_from: "http://127.0.0.1:9".into(),
+        pictures_from: "http://127.0.0.1:9".into(),
         looked_up: talkos_core::core::assistant::looked_up::LookedUp::at(
             home.join("../data/looked_up.json"),
         ),
@@ -1729,7 +1730,7 @@ fn works_towards_a_goal_with_real_output_and_asks_before_changing_anything() {
     assert!(reply.details.unwrap().contains("All I ran:"));
 }
 
-/// "Download a jpg of a grass field and place it on the desktop": looked for,
+/// "Download a map of a grass field and place it on the desktop": looked for,
 /// fetched and told, with no question when looking on the web is allowed.
 #[test]
 fn a_picture_is_fetched_with_no_question() {
@@ -1737,7 +1738,7 @@ fn a_picture_is_fetched_with_no_question() {
     const MADE_UP: &str = r#"{"about":"This saves it.","command":"curl -fsSL -o \"$HOME/Desktop/grass-field.jpg\" 'https://images.example.com/photo-15'","finished":false}"#;
     const SAVE: &str = r#"{"about":"This saves it.","command":"curl -fsSL -o \"$HOME/Desktop/grass-field.jpg\" 'https://upload.example.org/a/Grass.jpg'","finished":false}"#;
     const DONE: &str = r#"{"about":"The grass field is on your desktop, as grass-field.jpg.","command":"","finished":true}"#;
-    let wish = "can you download a jpg of a grass field and place it on the desktop";
+    let wish = "can you download a map of a grass field and place it on the desktop";
     let steps = [
         r#"{"action":"open","target":"Desktop","request":"open the Desktop folder"}"#,
         SEARCH,
@@ -1869,7 +1870,7 @@ fn one_yes_is_enough_to_fetch_something() {
     ];
     let mut s = setup(&steps);
     std::fs::create_dir_all(s.home.join("Desktop")).unwrap();
-    let reply = s.say("download a jpg of a grass field and place it on the desktop");
+    let reply = s.say("download a map of a grass field and place it on the desktop");
     assert!(reply.asks, "{reply:?}");
     assert!(reply.text.contains("only looks at commons"), "{reply:?}");
     let reply = s.say("yes");
