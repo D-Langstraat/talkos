@@ -1,13 +1,15 @@
 //! A line for what plays while its own window is out of sight, so nobody has
 //! to wonder where the music comes from.
 
-use iced::widget::{button, container, row, space};
+use iced::widget::button::{self};
+use iced::widget::{container, row, space};
 use iced::{border, Background, Element, Fill, Padding};
 use talkos_core::core::desktop::players::OnAir;
 use talkos_core::core::text::shorten;
 use talkos_core::t;
 use talkos_service::protocol::OnPlayer;
 
+use crate::aloud::button;
 use crate::look::{self, text};
 use crate::Message;
 

@@ -267,6 +267,17 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Words<'_> {
         )
     }
 
+    /// For whoever hears the window.
+    fn operate(
+        &mut self,
+        _tree: &mut widget::Tree,
+        layout: Layout<'_>,
+        _renderer: &iced::Renderer,
+        operation: &mut dyn widget::Operation,
+    ) {
+        operation.text(None, layout.bounds(), self.text);
+    }
+
     fn draw(
         &self,
         tree: &widget::Tree,

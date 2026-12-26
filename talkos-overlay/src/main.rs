@@ -5,10 +5,12 @@
 //! quick key again, or Escape, puts it away. The conversation lives in the
 //! service, so closing the window loses nothing.
 
+mod aloud;
 mod fences;
 mod look;
 mod menu;
 mod mic;
+mod more;
 mod on_air;
 mod pictures;
 mod timers;
@@ -23,8 +25,9 @@ use talkos_core::t;
 
 use iced::futures::channel::mpsc;
 use iced::keyboard::{self, key};
+use iced::widget::button::{self};
 use iced::widget::{
-    button, column, container, hover, mouse_area, operation, pin, row, scrollable, space, stack,
+    column, container, hover, mouse_area, operation, pin, row, scrollable, space, stack,
     text_editor, text_input, Column,
 };
 use iced::{
@@ -32,6 +35,7 @@ use iced::{
     Padding, Point, Shadow, Shrink, Size, Subscription, Task, Theme,
 };
 
+use aloud::button;
 use look::text;
 use talkos_core::core::assistant::bash_or_talk;
 use talkos_core::core::assistant::brain::Source;
@@ -96,6 +100,8 @@ fn main() -> iced::Result {
         Some("--here") => Press::Here(std::env::args().skip(2).collect()),
         Some("--say") => Press::Say(std::env::args().skip(2).collect::<Vec<_>>().join(" ")),
         Some("--restart") if !toggle::start_over() => return Ok(()),
+        // A file that was opened with us, in Files.
+        Some(file) if !file.starts_with("--") => Press::Here(std::env::args().skip(1).collect()),
         _ => Press::Key,
     };
     // A second press of the quick key closes the window that is open.
@@ -104,6 +110,7 @@ fn main() -> iced::Result {
     };
     let presses = Arc::new(Mutex::new(Some(presses)));
     look::read();
+    look::goes_with(look::of_the_desktop());
     iced::daemon(
         move || App::new(Arc::clone(&presses), &press),
         App::update,
@@ -218,6 +225,9 @@ enum Message {
     Fill(&'static str),
     /// The side of the screen that the window belongs to, if any.
     Placed(Option<String>),
+    /// How big letters are on the whole desktop, and whether it has strong
+    /// contrast.
+    Desktop((f32, bool)),
     /// The left button went down, or up again.
     Pressed,
     Released,
@@ -291,9 +301,15 @@ enum Message {
     Louder(f32),
     /// The wheel stood still for a moment. The number says which moment.
     LoudEnough(u32),
+    /// The small "i" beside the name of a setting.
+    Explain(usize),
     /// The slider is held here.
     Slide(menu::Slid, usize),
     SlideDone,
+    /// From someone who hears the window.
+    Heard(aloud::Wants),
+    /// Everything that is in the window now, to be told to them.
+    Seen(Vec<aloud::Piece>),
     /// The next minute began.
     Older,
     Close,
@@ -437,7 +453,29 @@ struct App {
     side: Option<String>,
     /// A slim window that opened for an answer.
     opened: bool,
+    /// What someone hears who can't see it, and what was said to them last.
+    voice: aloud::Voice,
+    told: Told,
+    /// The window is being gone through for them, and changed since.
+    looks: bool,
+    changed: bool,
 }
+
+/// What was read out by itself, because it came without a key being pressed.
+#[derive(Default)]
+struct Told {
+    greeting: String,
+    answer: (i64, String),
+    question: u64,
+    not_yet: Option<&'static str>,
+    picked: String,
+    in_the_menu: String,
+    /// What it is doing, and when that was said.
+    doing: Option<(String, Instant)>,
+}
+
+/// Between two sentences about how far something is.
+const HOW_FAR: Duration = Duration::from_secs(10);
 
 /// What to say as soon as the window is there.
 const SAY_FIRST: &str = "TALKOS_SAY_FIRST";
@@ -715,6 +753,7 @@ impl App {
             _ => early,
         };
         let (window, opening) = window::open(main_window());
+        let (voice, hears) = aloud::Voice::begin();
         let app = Self {
             window: Some(window),
             greeting: t!("window.one_moment").to_string(),
@@ -728,6 +767,7 @@ impl App {
             },
             typing: Some(typing),
             waiting,
+            voice,
             status: Status {
                 counts_to_24: clock_file().exists(),
                 ..Status::as_set(&Settings::load().unwrap_or_default())
@@ -738,6 +778,7 @@ impl App {
             app,
             Task::batch([
                 opening.map(|_| Message::Opened),
+                hears.map(Message::Heard),
                 connect,
                 toggles,
                 matching,
@@ -829,8 +870,10 @@ impl App {
         let before = self.size.now();
         look::read();
         let secure = self.is_secure();
+        let only_seen = matches!(message, Message::Seen(_));
         let next = self.take(message);
-        let next = Task::batch([next, self.same_in_the_box(secure)]);
+        let same = self.same_in_the_box(secure);
+        let next = Task::batch([next, same, self.is_told(only_seen)]);
         if (look::size() - was).abs() < 0.01 {
             return next;
         }
@@ -881,7 +924,25 @@ impl App {
                 Task::none()
             }
             Message::Opened => Task::none(),
+            Message::Heard(aloud::Wants::Hear(listens)) => {
+                self.voice.is_heard(listens);
+                Task::none()
+            }
+            Message::Heard(aloud::Wants::Press(number)) => match self.voice.pressed(number) {
+                Some(message) => self.take(message),
+                None => Task::none(),
+            },
+            Message::Heard(aloud::Wants::Write(words)) => self.take(Message::Typed(words)),
+            Message::Seen(pieces) => {
+                self.looks = false;
+                self.voice.shows(&pieces);
+                Task::none()
+            }
             Message::From(id, told) if self.menu_window == Some(id) => match *told {
+                // Whoever hears the window hears the one that has the keys.
+                Message::Focused(is) if self.voice.is_new_there(is) => {
+                    self.take(Message::From(id, told))
+                }
                 Message::Gone => {
                     self.menu_closed = self.closed_now();
                     self.close_the_settings()
@@ -904,6 +965,11 @@ impl App {
                         send(Message::StillAway(now));
                     })
                 }
+                Message::Pressed => {
+                    self.settings.as_mut().map(menu::Open::no_more);
+                    Task::none()
+                }
+                told @ Message::Released => self.update(told),
                 // Pressed anywhere else.
                 Message::Focused(false) => {
                     self.menu_closed = self.closed_now();
@@ -928,12 +994,17 @@ impl App {
                 self.ctrl &= is;
                 CTRL.fetch_and(is, Ordering::Relaxed);
                 self.focused = is;
+                self.voice.has_the_keys(is);
                 match is {
                     true => ask_for_the_side(),
                     // The menu took the keys, and gives them back.
                     false if self.menu_window.is_some() => Task::none(),
                     false => self.slim_again(),
                 }
+            }
+            Message::Desktop(is) => {
+                look::goes_with(is);
+                Task::none()
             }
             Message::Placed(side) => {
                 self.side = side;
@@ -1187,6 +1258,15 @@ impl App {
                 }
                 Task::none()
             }
+            // Let go beside the slider, or beside the window.
+            Message::Released
+                if self
+                    .settings
+                    .as_ref()
+                    .is_some_and(|open| open.held.is_some()) =>
+            {
+                self.update(Message::SlideDone)
+            }
             Message::Released => {
                 // What is selected can be pasted with the middle button, as
                 // everywhere on Linux.
@@ -1313,7 +1393,7 @@ impl App {
                 Task::none()
             }
             Message::UsualLook => self.zoom(1.0),
-            Message::Zoom(bigger) => self.zoom(next_size(look::size(), bigger)),
+            Message::Zoom(bigger) => self.zoom(next_size(look::own_size(), bigger)),
             Message::Ctrl(held) => {
                 self.ctrl = held;
                 Task::none()
@@ -1325,7 +1405,7 @@ impl App {
                 };
                 match self.notches.turn(notches, Instant::now()) {
                     0 => Task::none(),
-                    steps => self.zoom(next_size(look::size(), steps > 0)),
+                    steps => self.zoom(next_size(look::own_size(), steps > 0)),
                 }
             }
             Message::SettleSize(which) if which == self.resized => self.settle_the_size(),
@@ -1438,7 +1518,7 @@ impl App {
                 };
                 let say = format!("read my folder {folder}");
                 match in_the_menu {
-                    true => self.pick(say, true),
+                    true => self.pick(say, false),
                     false => self.say(say),
                 }
             }
@@ -1461,7 +1541,7 @@ impl App {
                 let types = reply.secret.is_some();
                 if let Some(open) = &mut self.settings {
                     open.take(menu);
-                    open.held = None;
+                    open.answered();
                     let more = reply.details.is_some() || !reply.choices.is_empty() || !reply.ok;
                     // After a question, what came of it is a line below.
                     if reply.asks || types || shows && (more || open.page.is_none()) {
@@ -1532,7 +1612,9 @@ impl App {
                     return Task::batch([hide, self.pick(say, false)]);
                 }
                 self.settings = Some(menu::Open::alone(icon, places));
-                Task::batch([hide, operation::focus(NOWHERE), self.show_the_menu()])
+                // The keyboard or Ubuntu's own menu may have changed it since.
+                let now = self.update(Message::LookAgain);
+                Task::batch([hide, operation::focus(NOWHERE), self.show_the_menu(), now])
             }
             Message::Where(icon) => {
                 if let Some(open) = &mut self.settings {
@@ -1566,12 +1648,17 @@ impl App {
             Message::LoudEnough(_) => self.update(Message::SlideDone),
             Message::Slide(row, to) => {
                 if let Some(open) = &mut self.settings {
-                    open.held = Some((row, to));
+                    open.hold(row, to);
                 }
                 Task::none()
             }
+            Message::Explain(row) => {
+                let says = self.settings.as_mut().and_then(|open| open.explain(row));
+                self.voice.say(says.unwrap_or_default());
+                Task::none()
+            }
             Message::SlideDone => {
-                let say = self.settings.as_ref().and_then(menu::Open::slid);
+                let say = self.settings.as_mut().and_then(menu::Open::slid);
                 say.map_or_else(Task::none, |say| self.pick(say, false))
             }
             // Typing a password into the menu, where only Esc is a key.
@@ -1811,6 +1898,7 @@ impl App {
             .or_else(|| self.now.beside.iter().find(is))?;
         let down = self.shows_alone() == Some(corner);
         let press = button(pictures::draw(icon.picture, look::clock()))
+            .named(icon.about.as_str())
             .padding(Padding::from([
                 (28.0 - pictures::SIZE) / 2.0,
                 (BESIDE - pictures::SIZE) / 2.0,
@@ -1870,6 +1958,10 @@ impl App {
             // What is in it now may need more room, or less.
             menu::Does::Nothing if self.shows_alone().is_some() => self.show_the_menu(),
             menu::Does::Nothing => Task::none(),
+            menu::Does::Tell(says) => {
+                self.voice.say(says);
+                Task::none()
+            }
             menu::Does::Pick(say) => self.pick(say, false),
             menu::Does::Show(say) => self.pick(say, true),
             menu::Does::Say(say) => self.update(Message::FromMenu(say)),
@@ -1985,7 +2077,10 @@ impl App {
                 .size(14)
                 .into(),
         };
+        let time = said_at::now().format(clock).to_string();
         button(shows)
+            .named(t!("window_aloud.time", time = time))
+            .here(here)
             .padding(Padding::from([2, 14]))
             .on_press(Message::Settings)
             .style(move |_, status| {
@@ -2265,7 +2360,7 @@ impl App {
     /// under it.
     fn zoom(&mut self, size: f32) -> Task<Message> {
         self.zoomed = Some(Instant::now());
-        let was = look::size();
+        let was = look::own_size();
         if (size - was).abs() > 0.001 {
             let at = POINTER.lock().map(|at| *at).unwrap_or_default();
             let view = self.talk_view.filter(|_| self.away > NEAR);
@@ -2421,6 +2516,82 @@ impl App {
             // It is another box now, and the keys go on in it.
             false => operation::focus(INPUT).chain(operation::move_cursor_to_end(INPUT)),
         }
+    }
+
+    /// Whoever hears the window is told what came by itself, and how it looks
+    /// now. Costs nothing while nobody does.
+    fn is_told(&mut self, only_seen: bool) -> Task<Message> {
+        if !self.voice.listens() {
+            return Task::none();
+        }
+        for words in self.news_to_tell() {
+            self.voice.say(words);
+        }
+        self.changed |= !only_seen;
+        if self.looks || !std::mem::take(&mut self.changed) {
+            return Task::none();
+        }
+        self.looks = true;
+        aloud::look().map(Message::Seen)
+    }
+
+    /// What is there now and wasn't told yet.
+    fn news_to_tell(&mut self) -> Vec<String> {
+        let mut news = Vec::new();
+        let hello = self.client.is_some() && self.reply.is_none();
+        if hello && self.told.greeting != self.greeting {
+            self.told.greeting = self.greeting.clone();
+            news.push(self.greeting.clone());
+        }
+        if let Some((question, _)) = &self.question {
+            if self.told.question != question.id {
+                self.told.question = question.id;
+                let choices = question.choices.iter().map(|(label, _)| label.as_str());
+                news.push(waits_for(question));
+                news.extend(aloud::choices(choices));
+            }
+        }
+        if self.told.not_yet != self.not_yet {
+            self.told.not_yet = self.not_yet;
+            news.extend(self.not_yet.map(str::to_string));
+        }
+        if let Some(reply) = self.reply.as_ref().filter(|_| !self.busy) {
+            // When he reads his answers himself, two voices would be at it.
+            let answer = (self.number, reply.text.clone());
+            if self.told.answer != answer {
+                self.told.answer = answer;
+                news.extend((!self.status.speaks).then(|| aloud::answer(reply)));
+            }
+        }
+        // The match that Enter takes. The keys stay in the line.
+        let picked = self.picked.and_then(|at| self.shown_matches().get(at));
+        let picked = picked.map_or_else(String::new, |found| found.label.clone());
+        if self.told.picked != picked {
+            if !picked.is_empty() {
+                news.push(t!("window_aloud.picked", what = picked));
+            }
+            self.told.picked = picked;
+        }
+        let open = self.settings.as_ref();
+        let menu = open.and_then(|open| match (&open.page, &open.says) {
+            (Some(page), _) => Some(aloud::answer(page)),
+            (None, says) => says.clone(),
+        });
+        let menu = menu.unwrap_or_default();
+        if self.told.in_the_menu != menu {
+            self.told.in_the_menu.clone_from(&menu);
+            news.push(menu);
+        }
+        let last = self.told.doing.as_ref();
+        if let Some(doing) = self.doing.as_ref().filter(|_| self.busy) {
+            if last.is_none_or(|(was, at)| was != doing && at.elapsed() > HOW_FAR) {
+                self.told.doing = Some((doing.clone(), Instant::now()));
+                news.push(doing.clone());
+            }
+        } else if !self.busy {
+            self.told.doing = None;
+        }
+        news
     }
 
     fn match_input(&mut self) {
@@ -2593,7 +2764,8 @@ impl App {
             return match &self.settings {
                 Some(open) => {
                     let asks = self.types_in_the_menu().then(|| self.asks_in_the_menu());
-                    stack![open.view(date, asks), self.size_shown()].into()
+                    let all = stack![open.view(date, asks), self.size_shown()];
+                    aloud::window(t!("window_aloud.menu"), true, all)
                 }
                 None => space().into(),
             };
@@ -2642,6 +2814,7 @@ impl App {
         // Commands run in another folder than home. Pressing it goes back.
         let folder = self.status.folder.as_deref().map(|folder| {
             button(text(folder.to_string()).size(14))
+                .named(t!("window_aloud.folder", folder = folder))
                 .on_press_maybe((!self.busy).then(|| Message::Pick("cd ~".into())))
                 .padding(Padding::from([2, 6]))
                 .style(|_, state| button::Style {
@@ -2747,7 +2920,7 @@ impl App {
         if let Some(files) = &self.over {
             layers = layers.push(held_over(files, slim));
         }
-        layers.into()
+        aloud::window(t!("window_aloud.window"), false, layers)
     }
 
     /// What was pressed or dropped and has to wait: it is seen right away.
@@ -2772,7 +2945,7 @@ impl App {
     /// Ctrl is held it takes the wheel, so that nothing scrolls along.
     fn size_shown(&self) -> Element<'_, Message> {
         let size = self.zoomed.map(|_| {
-            container(text(format!("{:.0}%", look::size() * 100.0)).size(16))
+            container(text(format!("{:.0}%", look::own_size() * 100.0)).size(16))
                 .padding(Padding::from([6, 14]))
                 .style(|_| container::Style {
                     background: Some(Background::Color(look::inset())),
@@ -2821,7 +2994,7 @@ impl App {
 
     /// Where passwords and keys go. It shows dots, whatever is typed.
     fn hidden_box<'a>(&'a self, asks: &str, slim: bool) -> Element<'a, Message> {
-        text_input(asks, &self.input)
+        let field = text_input(asks, &self.input)
             .secure(true)
             .font(look::font())
             .id(INPUT)
@@ -2840,8 +3013,9 @@ impl App {
                     a: 0.35,
                     ..look::accent()
                 },
-            })
-            .into()
+            });
+        let letters = self.input.chars().count();
+        aloud::secret(asks.to_string(), letters, !self.on_the_time, field)
     }
 
     /// Where messages are written. It grows with them up to a third of the
@@ -2881,9 +3055,14 @@ impl App {
                 },
             });
         // What scrolled out at the top stays inside of the box.
-        container(container(editor).clip(true))
-            .padding(Padding::from([if slim { 2 } else { 9 }, 0]))
-            .into()
+        let field = container(container(editor).clip(true))
+            .padding(Padding::from([if slim { 2 } else { 9 }, 0]));
+        let at = self.editor.cursor().position;
+        let typed = self.editor.text();
+        let line = typed.split('\n').nth(at.line).unwrap_or_default();
+        let before = line.get(..at.column).unwrap_or(line).chars().count();
+        let here = !self.on_the_time;
+        aloud::field(asks.to_string(), typed, (at.line, before), here, field)
     }
 
     /// Several lines that were pasted, to look over first.
@@ -2927,7 +3106,7 @@ impl App {
         });
         let head = row![
             container(head).width(Fill).clip(true),
-            quiet("×", Message::DropBlock)
+            quiet("×", t!("window_aloud.drop_the_paste"), Message::DropBlock)
         ]
         .spacing(8)
         .align_y(iced::Center);
@@ -3143,8 +3322,10 @@ impl App {
         let buttons = (!reply.choices.is_empty() && !there).then(|| {
             column(reply.choices.iter().enumerate().map(|(i, choice)| {
                 let label = format!("{}  {}", i + 1, choice.label);
+                let name = format!("{}, {}", i + 1, choice.label);
                 let main = reply.asks && !reply.careful && is_a_yes(choice);
                 button(text(label).size(14))
+                    .named(name)
                     .padding(Padding::from([7, 14]))
                     .on_press(Message::Say(choice.say.clone()))
                     .style(move |_, status| choice_style(main, status))
@@ -3266,6 +3447,10 @@ impl App {
             .question
             .as_ref()
             .is_none_or(|(question, _)| question.hidden);
+        let name = match &self.question {
+            Some((question, _)) => waits_for(question),
+            None => String::new(),
+        };
         let field = text_input("", &self.input)
             .secure(hidden)
             .font(look::font())
@@ -3282,6 +3467,11 @@ impl App {
                 value: look::ink(),
                 selection: look::accent(),
             });
+        let letters = self.input.chars().count();
+        let field = match hidden {
+            true => aloud::secret(name, letters, true, field),
+            false => aloud::field(name, self.input.clone(), (0, letters), true, field),
+        };
         all.push(field).into()
     }
 
@@ -3291,22 +3481,12 @@ impl App {
         body: Column<'a, Message>,
         question: &'a Question,
     ) -> Column<'a, Message> {
-        let says = if question.password && question.text != t!("answers.your_password") {
-            [question.text.trim_end_matches(':'), "."].concat()
-        } else if question.password {
-            match &question.what_for {
-                Some(what_for) => t!("window.waiting_for_your_password_for", what_for = what_for),
-                None => t!("window.waiting_for_your_password").to_string(),
-            }
-        } else if question.hidden {
-            t!("window.im_waiting_for_you_type_it", text = question.text)
-        } else {
-            t!("window.im_waiting_for_your_answer", text = question.text)
-        };
+        let says = waits_for(question);
         let mut buttons = row![].spacing(8);
         for (i, (label, types)) in question.choices.iter().enumerate() {
             buttons = buttons.push(
                 button(text(format!("{}  {label}", i + 1)).size(14))
+                    .named(format!("{}, {label}", i + 1))
                     .padding(Padding::from([7, 14]))
                     .on_press(Message::Answer(types.clone()))
                     .style(move |_, status| choice_style(i == 0, status)),
@@ -3551,12 +3731,29 @@ impl App {
                 .on_press(Message::Say(say))
                 .style(plain(None)),
             button(text(t!("window.delete")).size(12))
+                .named(t!("window_aloud.delete_chat", title = chat.title))
                 .padding(Padding::from([9, 12]))
                 .on_press(Message::Say(format!("delete chat {}", chat.id)))
                 .style(plain(Some(look::cloud()))),
         ]
         .align_y(iced::Center)
         .into()
+    }
+}
+
+/// What a command waits for, in a sentence.
+fn waits_for(question: &Question) -> String {
+    if question.password && question.text != t!("answers.your_password") {
+        [question.text.trim_end_matches(':'), "."].concat()
+    } else if question.password {
+        match &question.what_for {
+            Some(what_for) => t!("window.waiting_for_your_password_for", what_for = what_for),
+            None => t!("window.waiting_for_your_password").to_string(),
+        }
+    } else if question.hidden {
+        t!("window.im_waiting_for_you_type_it", text = question.text)
+    } else {
+        t!("window.im_waiting_for_your_answer", text = question.text)
     }
 }
 
@@ -3577,11 +3774,9 @@ fn menu_item(label: &str, message: Message) -> Element<'_, Message> {
 }
 
 /// A word to press that stays in the background.
-fn quiet<'a>(
-    label: impl iced::widget::text::IntoFragment<'a>,
-    message: Message,
-) -> Element<'a, Message> {
+fn quiet<'a>(label: &'a str, name: &str, message: Message) -> Element<'a, Message> {
     button(text(label).size(12))
+        .named(name)
         .padding(0)
         .on_press(message)
         .style(|_, status| button::Style {
@@ -3906,6 +4101,8 @@ fn ask_for_the_side() -> Task<Message> {
             })
             .filter(|side| ["top", "bottom", "left", "right"].contains(&side.as_str()));
         send(Message::Placed(side));
+        // What was changed elsewhere, or by what was just asked for.
+        send(Message::Desktop(look::of_the_desktop()));
     })
 }
 
@@ -3921,8 +4118,8 @@ fn choice_style(main: bool, status: button::Status) -> button::Style {
     let (background, ink, line) = match (main, hovered) {
         (true, false) => (look::accent(), look::on_accent(), look::accent()),
         (true, true) => (look::accent_lit(), look::on_accent(), look::accent()),
-        (false, false) => (look::paper(), look::ink(), look::line()),
-        (false, true) => (look::line(), look::ink(), look::line()),
+        (false, false) => (look::paper(), look::ink(), look::edge()),
+        (false, true) => (look::line(), look::ink(), look::edge()),
     };
     button::Style {
         background: Some(Background::Color(background)),

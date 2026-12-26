@@ -2,9 +2,9 @@
 //! pictures, and under them every setting: one part at a time, and a press to
 //! change it. What there is comes from the service.
 
+use iced::widget::button::{self};
 use iced::widget::{
-    button, column, container, mouse_area, row, scrollable, slider, space, stack, tooltip, Column,
-    Row,
+    column, container, mouse_area, row, scrollable, slider, space, stack, tooltip, Column, Row,
 };
 use iced::{border, mouse, Background, Color, Element, Fill, Padding, Shrink, Size};
 use talkos_core::core::theme::Corner;
@@ -13,26 +13,23 @@ use talkos_core::t;
 use talkos_core::core::assistant::menu::{Icon, Kind, Menu, Picture, Row as Setting, Tab};
 use talkos_core::core::assistant::reply::Reply;
 
+use super::aloud::{self, button, Is};
 use super::look::{self, text};
+use super::more::more;
 use super::{pictures, Message};
 
 const WIDE: f32 = 660.0;
 /// What the pieces are high, to know how big the window has to be.
 const HEAD: f32 = 42.0;
 const TABS: f32 = 40.0;
-const FOOT: f32 = 34.0;
-const LINES: f32 = 5.0;
 const INSIDE: f32 = 14.0;
 const ROW: f32 = 26.0;
-/// The few words under a line.
-const ABOUT: f32 = 16.0;
 const BETWEEN_ROWS: f32 = 6.0;
 const BETWEEN_SECTIONS: f32 = 14.0;
-const TITLE: f32 = 16.0;
 /// What has a slider or words in it.
 const BROAD: f32 = 340.0;
-/// Something that drops down needs this much, whatever is behind it.
-const AT_LEAST: f32 = 260.0;
+/// To begin with. The desktop makes it as high as there is room.
+const HIGH: f32 = 640.0;
 
 /// Where the keys are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -46,6 +43,8 @@ pub enum At {
     Down(usize, usize),
     /// On a setting of the part in sight, and which of its choices.
     Row(usize, usize),
+    /// On the small "i" of a setting.
+    More(usize),
     /// On a button of the answer that is in sight, 0 being the way back.
     Page(usize),
 }
@@ -67,6 +66,8 @@ pub enum Does {
     Show(String),
     /// Say it in the chat, which is behind the menu.
     Say(String),
+    /// Nothing but words, for someone who hears the window.
+    Tell(String),
     /// Leave for something else.
     Leave(String),
     /// Close what was shown here. True when it still waits for a yes.
@@ -92,6 +93,11 @@ pub struct Open {
     pub page: Option<Box<Reply>>,
     /// The slider while it is held: which one, and where.
     pub held: Option<(Slid, usize)>,
+    /// It was let go there, and the computer hasn't answered yet.
+    let_go: bool,
+    /// The setting that is explained, and the one that was until this press.
+    explains: Option<usize>,
+    explained: Option<usize>,
     /// What a touchpad moved over the volume, until it is a whole step.
     moved: f32,
 }
@@ -123,6 +129,14 @@ impl Open {
             open.ask_where(0);
         }
         open
+    }
+
+    /// The computer answered, and a slider shows again how it is. One that is
+    /// held by now stays under the pointer.
+    pub fn answered(&mut self) {
+        if std::mem::take(&mut self.let_go) {
+            self.held = None;
+        }
     }
 
     /// How everything is now.
@@ -157,6 +171,7 @@ impl Open {
 
     pub fn show(&mut self, tab: usize) {
         self.tab = tab.min(self.menu.tabs.len().saturating_sub(1));
+        self.explains = None;
         self.at = At::Tabs;
         self.down = None;
         self.says = None;
@@ -269,8 +284,23 @@ impl Open {
         match self.at {
             At::Row(row, choice) => Some((self.rows().nth(row)?, choice)),
             At::Down(row, choice) => Some((self.below().get(row)?, choice)),
-            At::Tabs | At::Icon(_) | At::Page(_) => None,
+            At::Tabs | At::Icon(_) | At::Page(_) | At::More(_) => None,
         }
+    }
+
+    /// The "i" of a setting: what it says comes, or goes again. Gives back the
+    /// words, for someone who hears them.
+    pub fn explain(&mut self, row: usize) -> Option<String> {
+        let was = self.explains.take().or(self.explained.take());
+        self.explains = (was != Some(row)).then_some(row);
+        self.explained = None;
+        self.rows().nth(self.explains?)?.more.clone()
+    }
+
+    /// Any press puts it away. One on the same "i" may not bring it back.
+    pub fn no_more(&mut self) -> bool {
+        self.explained = self.explains.take();
+        self.explained.is_some()
     }
 
     /// Press a picture: what it does at once, or its things drop down.
@@ -302,6 +332,10 @@ impl Open {
             };
             return;
         }
+        self.explains = None;
+        if let At::More(row) = self.at {
+            self.at = At::Row(row, 0);
+        }
         self.at = match (self.at, down) {
             (At::Icon(icon), true) if self.down == Some(icon) => {
                 At::Down(0, now(self.below().first()))
@@ -319,7 +353,7 @@ impl Open {
             (At::Tabs | At::Page(_), true) if count == 0 => At::Tabs,
             (At::Tabs | At::Page(_), true) => At::Row(0, now(self.rows().next())),
             (At::Row(0, _), false) => At::Tabs,
-            (At::Row(row, _), _) => {
+            (At::Row(row, _) | At::More(row), _) => {
                 let next = match down {
                     true => (row + 1).min(count.saturating_sub(1)),
                     false => row - 1,
@@ -344,6 +378,14 @@ impl Open {
             At::Icon(icon) => {
                 self.down = None;
                 self.at = At::Icon(beside(icon, self.menu.icons.len()));
+            }
+            At::More(row) => {
+                self.explains = None;
+                self.at = At::Row(row, 0);
+            }
+            // The "i" stands before the choices.
+            At::Row(row, 0) if !right && self.rows().nth(row).is_some_and(|r| r.more.is_some()) => {
+                self.at = At::More(row);
             }
             At::Row(row, choice) => {
                 let count = self.row().map_or(0, |(row, _)| row.choices.len());
@@ -375,6 +417,7 @@ impl Open {
                 }
                 return does;
             }
+            At::More(row) => return self.explain(row).map_or(Does::Nothing, Does::Tell),
             At::Down(..) | At::Row(..) => {}
         }
         let Some((row, choice)) = self.row() else {
@@ -395,12 +438,16 @@ impl Open {
             Kind::Chat if choice == 1 => Does::Show(say),
             Kind::Deeds | Kind::Chat => Does::Say(say),
             Kind::Link | Kind::Shows => Does::Show(say),
+            Kind::Acts => Does::Pick(say),
             Kind::Switch | Kind::Pick | Kind::Slide | Kind::Deed => Does::Pick(say),
         }
     }
 
     /// Esc goes one step back first. `None` when there is none left.
     pub fn up(&mut self) -> Option<Does> {
+        if self.explains.take().is_some() {
+            return Some(Does::Nothing);
+        }
         if self.alone.is_some() {
             return self.page.is_some().then(|| self.back());
         }
@@ -431,48 +478,39 @@ impl Open {
         };
         let last = volume.choices.len().saturating_sub(1);
         let now = held.map(|(_, at)| at).or(volume.now).unwrap_or(0);
-        self.held = Some((Slid::Volume, now.saturating_add_signed(steps).min(last)));
+        self.hold(Slid::Volume, now.saturating_add_signed(steps).min(last));
         self.moved = self.moved.fract();
         true
     }
 
-    /// What the slider was let go at.
-    pub fn slid(&self) -> Option<String> {
+    /// The slider follows the pointer.
+    pub fn hold(&mut self, which: Slid, at: usize) {
+        self.held = Some((which, at));
+        self.let_go = false;
+    }
+
+    /// What the slider was let go at, once. It is said also when it seems to
+    /// be there already: something else may have moved it meanwhile.
+    pub fn slid(&mut self) -> Option<String> {
+        if std::mem::replace(&mut self.let_go, true) {
+            return None;
+        }
         let (which, held) = self.held?;
         let row = match which {
             Slid::Volume => self.volume()?,
             Slid::Row(row) => self.rows().nth(row)?,
         };
-        (row.now != Some(held)).then(|| row.choices.get(held).map(|c| c.say.clone()))?
+        row.choices.get(held).map(|c| c.say.clone())
     }
 
-    /// The same for every part, so that nothing jumps from one to the next.
-    /// The screen may have less room, and then it scrolls.
+    /// All the room there is, the same for every part, so that nothing jumps
+    /// from one to the next. Empty space is better than something to scroll,
+    /// and the desktop knows how much there is under the time.
     pub fn size(&self) -> Size {
         if self.alone.is_some() {
             return self.small();
         }
-        let high = |tab: &Tab| -> f32 {
-            let each = tab.sections.iter().map(|section| {
-                #[allow(clippy::cast_precision_loss)]
-                let rows = section.rows.len() as f32 * (ROW + BETWEEN_ROWS) - BETWEEN_ROWS
-                    + section
-                        .rows
-                        .iter()
-                        .filter(|row| row.about.is_some())
-                        .count() as f32
-                        * ABOUT;
-                let title = match section.title.is_empty() {
-                    true => 0.0,
-                    false => TITLE + BETWEEN_ROWS,
-                };
-                title + rows.max(0.0) + BETWEEN_SECTIONS
-            });
-            each.sum::<f32>() - BETWEEN_SECTIONS + 2.0 * INSIDE
-        };
-        // The desktop makes it less high where the screen has less room.
-        let inside = self.menu.tabs.iter().map(high).fold(AT_LEAST, f32::max);
-        Size::new(WIDE, HEAD + TABS + inside + FOOT + LINES)
+        Size::new(WIDE, HIGH)
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -623,6 +661,8 @@ impl Open {
         let to = self.menu.tabs.get(self.named());
         let to = to.map_or("", |tab| tab.title.as_str());
         button(text(format!("‹  {to}")).size(13))
+            .named(t!("window_aloud.back_to", to = to))
+            .here(here)
             .padding(Padding::from([3, 8]))
             .on_press(Message::Back)
             .style(move |_, status| lit_line(here, status))
@@ -652,6 +692,7 @@ impl Open {
             let here = self.at == At::Page(i + 1);
             let main = i == 0 && page.asks;
             button(text(look::word(&choice.label)).size(13))
+                .here(here)
                 .padding(Padding::from([5, 12]))
                 .on_press(Message::Show(choice.say.clone()))
                 .style(move |_, status| ringed(super::choice_style(main, status), here))
@@ -674,6 +715,7 @@ impl Open {
         // For whoever looks for one. Esc and a press beside the menu do it too.
         let away = container(
             button(text("×").size(17))
+                .named(t!("window_aloud.close"))
                 .padding(Padding::from([0, 8]))
                 .on_press(Message::CloseSettings)
                 .style(|_, status| button::Style {
@@ -705,6 +747,8 @@ impl Open {
         let down = self.down == Some(number);
         let here = self.at == At::Icon(number);
         let press = button(pictures::draw(picture, look::ink()))
+            .named(about.as_str())
+            .here(here)
             .padding(6)
             .on_press(Message::Icon(number))
             .style(move |_, status| {
@@ -748,6 +792,9 @@ impl Open {
             let now = self.named() == number;
             let here = now && self.at == At::Tabs;
             button(text(look::word(&tab.title)).size(14))
+                .is(Is::Tab)
+                .on(now)
+                .here(here)
                 .padding(Padding::from([5, 12]))
                 .on_press(Message::Tab(number))
                 .style(move |_, status| {
@@ -830,19 +877,34 @@ impl Open {
             Kind::Slide => self.slide(setting, slid, at),
             Kind::Link => link(setting, at.is_some()),
             Kind::Opens => opens(setting, at.is_some()),
-            Kind::Shows => shows(setting, at),
+            Kind::Shows | Kind::Acts => shows(setting, at),
             Kind::Deed => return deed(setting, at.is_some()),
             Kind::Deeds => return deeds(setting, at),
             Kind::Chat => return chat(setting, at),
         };
         let beside = setting.beside.as_ref().map(|choice| {
             button(text(&choice.label).size(12))
+                .named(named(setting, &choice.label))
                 .padding(Padding::from([4, 9]))
                 .on_press(Message::Pick(choice.say.clone()))
                 .style(|_, status| super::choice_style(false, status))
         });
-        let label = (!setting.label.is_empty())
-            .then(|| text(look::word(&setting.label)).size(14).width(Fill));
+        let label = (!setting.label.is_empty()).then(|| text(look::word(&setting.label)).size(14));
+        let more = match (slid, &setting.more) {
+            (Slid::Row(row), Some(says)) => {
+                let open = (self.explains == Some(row)).then_some(says.as_str());
+                Some(more(&setting.label, row, self.at == At::More(row), open))
+            }
+            _ => None,
+        };
+        let label = (label.is_some() || more.is_some()).then(|| {
+            Row::new()
+                .push(label)
+                .push(more)
+                .spacing(8)
+                .align_y(iced::Center)
+        });
+        let label = label.map(|label| container(label).width(Fill));
         let line = Row::new()
             .push(label)
             .push(beside)
@@ -867,26 +929,28 @@ impl Open {
         let value = u32::try_from(shown).unwrap_or(0);
         let label = setting.choices.get(shown).map_or("", |c| &c.label);
         let lit = at.is_some();
+        let held_here = slider(0..=last, value, move |to| Message::Slide(slid, to as usize))
+            .on_release(Message::SlideDone)
+            .width(150)
+            .style(|_, _| slider::Style {
+                rail: slider::Rail {
+                    backgrounds: (
+                        Background::Color(look::accent()),
+                        Background::Color(look::edge()),
+                    ),
+                    width: 4.0,
+                    border: border::rounded(2),
+                },
+                handle: slider::Handle {
+                    shape: slider::HandleShape::Circle { radius: 7.0 },
+                    background: Background::Color(look::ink()),
+                    border_width: 0.0,
+                    border_color: look::line(),
+                },
+            });
+        let name = look::word(&setting.label);
         row![
-            slider(0..=last, value, move |to| Message::Slide(slid, to as usize))
-                .on_release(Message::SlideDone)
-                .width(150)
-                .style(|_, _| slider::Style {
-                    rail: slider::Rail {
-                        backgrounds: (
-                            Background::Color(look::accent()),
-                            Background::Color(look::line())
-                        ),
-                        width: 4.0,
-                        border: border::rounded(2),
-                    },
-                    handle: slider::Handle {
-                        shape: slider::HandleShape::Circle { radius: 7.0 },
-                        background: Background::Color(look::ink()),
-                        border_width: 0.0,
-                        border_color: look::line(),
-                    },
-                }),
+            aloud::slider(name, label.to_string(), lit, held_here),
             container(text(label).size(13))
                 .width(72)
                 .padding(Padding::from([4, 0]))
@@ -908,11 +972,24 @@ impl Open {
 }
 
 /// Something that lies on top of the rest.
-fn raised(round: u32) -> container::Style {
+pub fn raised(round: u32) -> container::Style {
     container::Style {
         background: Some(Background::Color(look::paper())),
         border: border::rounded(round).width(1).color(look::line()),
         ..container::Style::default()
+    }
+}
+
+/// The "i" beside a name, which stays in the background until it is wanted.
+pub fn small_round(lit: bool, status: button::Status) -> button::Style {
+    let lit = lit || matches!(status, button::Status::Hovered | button::Status::Pressed);
+    let ink = if lit { look::ink() } else { look::faint() };
+    button::Style {
+        text_color: ink,
+        border: border::rounded(9)
+            .width(1)
+            .color(if lit { look::accent() } else { look::edge() }),
+        ..button::Style::default()
     }
 }
 
@@ -930,10 +1007,21 @@ fn lit_line(here: bool, status: button::Status) -> button::Style {
     }
 }
 
+/// What it is about comes first: "Yes" alone says nothing to someone who hears
+/// it.
+fn named(setting: &Setting, label: &str) -> String {
+    let [about, label] = [&setting.label, label].map(look::word);
+    match about.is_empty() || about == label {
+        true => label,
+        false => format!("{about}, {label}"),
+    }
+}
+
 /// One thing to do, as wide as what it stands in.
 fn deed(setting: &Setting, here: bool) -> Element<'_, Message> {
     let say = setting.choices.first().map(|choice| choice.say.clone());
     button(text(&setting.label).size(14))
+        .here(here)
         .width(Fill)
         .padding(Padding::from([6, 10]))
         .on_press_maybe(say.map(Message::Pick))
@@ -945,6 +1033,8 @@ fn deeds(setting: &Setting, at: Option<usize>) -> Element<'_, Message> {
     let choices = setting.choices.iter().enumerate().map(|(i, choice)| {
         let here = at == Some(i);
         button(text(look::word(&choice.label)).size(13))
+            .named(named(setting, &choice.label))
+            .here(here)
             .padding(Padding::from([5, 12]))
             .on_press(Message::FromMenu(choice.say.clone()))
             .style(move |_, status| ringed(super::choice_style(false, status), here))
@@ -966,11 +1056,17 @@ fn ringed(usual: button::Style, here: bool) -> button::Style {
 
 /// Buttons whose answers are read in the menu.
 fn shows(setting: &Setting, at: Option<usize>) -> Element<'_, Message> {
+    let press = match setting.kind {
+        Kind::Acts => Message::Pick,
+        _ => Message::Show,
+    };
     let choices = setting.choices.iter().enumerate().map(|(i, choice)| {
         let here = at == Some(i);
         button(text(look::word(&choice.label)).size(12))
+            .named(named(setting, &choice.label))
+            .here(here)
             .padding(Padding::from([4, 10]))
-            .on_press(Message::Show(choice.say.clone()))
+            .on_press(press(choice.say.clone()))
             .style(move |_, status| ringed(super::choice_style(false, status), here))
             .into()
     });
@@ -983,6 +1079,8 @@ fn opens(setting: &Setting, here: bool) -> Element<'_, Message> {
         return space().into();
     };
     button(text(format!("{}  ›", choice.label)).size(13))
+        .named(named(setting, &choice.label))
+        .here(here)
         .padding(Padding::from([4, 10]))
         .on_press(Message::Page(choice.say.clone()))
         .style(move |_, status| lit_line(here, status))
@@ -1014,11 +1112,14 @@ fn chat(setting: &Setting, at: Option<usize>) -> Element<'_, Message> {
     .align_y(iced::Center);
     row![
         button(title)
+            .here(at == Some(0))
             .width(Fill)
             .padding(Padding::from([4, 10]))
             .on_press_maybe(say(0))
             .style(move |_, status| lit_line(at == Some(0), status)),
         button(text(label(1)).size(12))
+            .named(named(setting, label(1)))
+            .here(at == Some(1))
             .padding(Padding::from([5, 10]))
             .on_press_maybe(say(1))
             .style(move |_, status| button::Style {
@@ -1065,6 +1166,10 @@ fn switch(setting: &Setting, lit: bool) -> Element<'_, Message> {
         false => container(knob).align_left(Fill),
     };
     button(knob.center_y(Fill))
+        .is(Is::Switch)
+        .named(look::word(&setting.label))
+        .on(on)
+        .here(lit)
         .width(34)
         .height(18)
         .padding(Padding::from([0, 2]))
@@ -1075,7 +1180,7 @@ fn switch(setting: &Setting, lit: bool) -> Element<'_, Message> {
                 background: Some(Background::Color(if on {
                     look::accent()
                 } else {
-                    look::line()
+                    look::edge()
                 })),
                 border: border::rounded(9)
                     .width(if lit || hovered { 1 } else { 0 })
@@ -1091,6 +1196,10 @@ fn pick(setting: &Setting, at: Option<usize>) -> Element<'_, Message> {
         let now = setting.now == Some(i);
         let here = at == Some(i);
         button(text(&choice.label).size(12))
+            .is(Is::Choice)
+            .named(named(setting, &choice.label))
+            .on(now)
+            .here(here)
             .padding(Padding::from([4, 9]))
             .on_press(Message::Pick(choice.say.clone()))
             .style(move |_, status| {
@@ -1115,7 +1224,7 @@ fn pick(setting: &Setting, at: Option<usize>) -> Element<'_, Message> {
     container(Row::with_children(choices))
         .style(|_| container::Style {
             background: Some(Background::Color(look::paper())),
-            border: border::rounded(8).width(1).color(look::line()),
+            border: border::rounded(8).width(1).color(look::edge()),
             ..container::Style::default()
         })
         .into()
@@ -1126,6 +1235,8 @@ fn link(setting: &Setting, lit: bool) -> Element<'_, Message> {
         return space().into();
     };
     button(text(&choice.label).size(13))
+        .named(named(setting, &choice.label))
+        .here(lit)
         .padding(0)
         .on_press(Message::Show(choice.say.clone()))
         .style(move |_, status| button::Style {
@@ -1158,6 +1269,7 @@ mod tests {
             now,
             beside: None,
             about: None,
+            more: None,
         }
     }
 
@@ -1175,6 +1287,7 @@ mod tests {
                 now: None,
                 beside: None,
                 about: None,
+                more: None,
             }],
         }
     }
@@ -1382,6 +1495,37 @@ mod tests {
         assert_eq!(open.name(), "look");
         open.to("nothing like it");
         assert_eq!(open.name(), "look");
+    }
+
+    /// By mouse and by keys: it comes, it goes, and one more press on the same
+    /// "i" doesn't bring it back.
+    #[test]
+    fn what_a_setting_does_comes_and_goes() {
+        let mut open = open();
+        let mut rows: Vec<&mut Setting> = open.menu.tabs[0]
+            .sections
+            .iter_mut()
+            .flat_map(|section| &mut section.rows)
+            .collect();
+        rows[0].more = Some("Words".into());
+        open.show(0);
+        assert_eq!(open.explain(0).as_deref(), Some("Words"));
+        // The press on it puts it away, and what the press does comes after.
+        assert!(open.no_more());
+        assert_eq!(open.explain(0), None);
+        assert_eq!(open.explain(0).as_deref(), Some("Words"));
+        assert_eq!(open.up(), Some(Does::Nothing));
+        assert!(open.explains.is_none());
+
+        open.step(true);
+        while open.at != At::Row(0, 0) {
+            open.along(false);
+        }
+        open.along(false);
+        assert_eq!(open.at, At::More(0));
+        assert_eq!(open.enter(), Does::Tell("Words".into()));
+        open.along(true);
+        assert_eq!((open.at, open.explains), (At::Row(0, 0), None));
     }
 
     #[test]

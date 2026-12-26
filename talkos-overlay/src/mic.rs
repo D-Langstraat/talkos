@@ -1,12 +1,13 @@
 //! The mic at the end of the line to type in, drawn here so that it needs no
 //! font and stays sharp at every size.
 
+use iced::widget::button::{self as pressed};
 use iced::widget::canvas::{self, Canvas, LineCap, Path, Stroke};
-use iced::widget::{button as pressed, tooltip};
+use iced::widget::tooltip;
 use iced::{border, mouse, Background, Color, Element, Point, Rectangle, Renderer, Size, Theme};
 use talkos_core::t;
 
-use crate::look;
+use crate::{aloud, look, Message};
 
 const SIZE: f32 = 22.0;
 
@@ -87,9 +88,10 @@ pub fn lock<'a, Message: 'a>() -> Element<'a, Message> {
     iced::widget::container(lock).padding(6).into()
 }
 
-pub fn button<'a, Message: Clone + 'a>(message: Message) -> Element<'a, Message> {
+pub fn button<'a>(message: Message) -> Element<'a, Message> {
     let mic = Canvas::new(Mic(look::faint())).width(SIZE).height(SIZE);
-    let press = pressed(mic)
+    let press = aloud::button(mic)
+        .named(t!("window.mic"))
         .padding(6)
         .on_press(message)
         .style(|_, status| pressed::Style {

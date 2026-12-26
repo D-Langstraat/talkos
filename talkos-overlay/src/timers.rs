@@ -2,13 +2,15 @@
 //! buttons, and beside the time when there is only room for that.
 
 use chrono::{DateTime, Local};
-use iced::widget::{button, container, row, space, Column};
+use iced::widget::button::{self};
+use iced::widget::{container, row, space, Column};
 use iced::{border, Background, Color, Element, Fill, Padding};
 use talkos_core::core::assistant::Choice;
 use talkos_core::core::timers::{Kind, State, Timer};
 use talkos_core::t;
 use talkos_service::protocol::OnTimer;
 
+use crate::aloud::button;
 use crate::look::{self, text};
 use crate::Message;
 
