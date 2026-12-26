@@ -6,6 +6,7 @@
 //! and after one yes it is installed. The same or an older one is only told.
 
 use std::cmp::Ordering;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::engine::{Assistant, OnProgress, Pending, Session};
@@ -16,10 +17,14 @@ use crate::t;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const US: &str = "talkos";
-const INSTALL: &str = "sudo apt-get install -y /tmp/";
+const INSTALL: &str = "sudo apt-get install -y /tmp/talkos-";
 const DESKTOP_PART: &str = "/usr/share/gnome-shell/extensions/desktop@talkos/extension.js";
 /// More than this in one folder, and only the newest files are read.
 const MOST: usize = 40;
+/// How many files are looked into at all, a few bytes of each.
+const LOOKED_INTO: usize = 3000;
+/// How many names are gone through on a big drive.
+const GONE_THROUGH: usize = 20_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Place {
@@ -153,6 +158,15 @@ const PLACES: &[(Place, &[&str])] = &[
 ];
 
 pub(super) fn understand(text: &str) -> Option<Wish> {
+    // A whole path, as the buttons say it, with its spaces and capitals.
+    let path = text.trim().strip_prefix("install ").map(str::trim);
+    if let Some(path) = path.filter(|p| p.starts_with('/') && is_an_installer(Path::new(p))) {
+        return Some(Wish {
+            what: What::File(Some(path.to_string())),
+            place: Place::Any,
+            only_looks: false,
+        });
+    }
     let low = text
         .to_lowercase()
         .replace(['\'', '’'], "")
@@ -177,7 +191,12 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     {
         return None;
     }
-    let file = words.iter().find(|w| w.ends_with(".deb") && w.len() > 4);
+    // "talkos_0.5.7_amd64.bin" is one, whatever the ending.
+    let is_file = |w: &&&str| {
+        let ends = |end: &str| w.len() > end.len() && w.ends_with(end);
+        ends(".deb") || ends(".bin") || w.contains('_') && w.contains('.')
+    };
+    let file = words.iter().find(is_file);
     let of_place = |w: &str| w == "folder" || PLACES.iter().any(|(_, all)| all.contains(&w));
     let place = PLACES.iter().find(|(_, all)| has(all));
     let place = place.map_or(Place::Any, |(place, _)| *place);
@@ -215,7 +234,7 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
             only_looks: asks,
         });
     }
-    let a_file = file.is_some() || has(&["deb", "installer"]);
+    let a_file = file.is_some() || has(&["deb", ".deb", "installer"]);
     if !a_file || asks || !(gets || first == "open") {
         return None;
     }
@@ -298,24 +317,55 @@ fn order(a: &str, b: &str) -> Ordering {
     Ordering::Equal
 }
 
-/// The installers in a folder and the folders in it, the newest file first.
+/// Whether the first bytes are those of an installer. A download can save it
+/// under any ending, so the name says nothing.
+fn is_an_installer(path: &Path) -> bool {
+    const STARTS: &[u8] = b"!<arch>\ndebian-binary";
+    let mut first = [0; STARTS.len()];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut first))
+        .is_ok_and(|()| first == STARTS)
+}
+
+/// What looks like one by its name and isn't one, or not yet: half of a copy,
+/// a page that was saved in its place.
+fn looks_like_one(path: &Path, part: Option<&str>) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = name.to_lowercase();
+    let ends = |all: &[&str]| all.iter().any(|end| name.ends_with(end));
+    match part {
+        Some(part) => {
+            name.contains(part) && ends(&[".deb", ".bin", ".part", ".crdownload", ".download"])
+        }
+        None => ends(&[".deb"]),
+    }
+}
+
+/// The files in a folder and the folders in it, the likely ones and then the
+/// newest first.
 fn files_in(folder: &Path) -> Vec<PathBuf> {
     let mut all = Vec::new();
     let mut left = vec![(folder.to_path_buf(), 0)];
     while let Some((folder, deep)) = left.pop() {
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            if all.len() >= GONE_THROUGH {
+                break;
+            }
             let path = entry.path();
             let hidden = entry.file_name().to_string_lossy().starts_with('.');
             if path.is_dir() && !hidden && deep < 2 {
                 left.push((path, deep + 1));
-            } else if path.extension().is_some_and(|e| e == "deb") && path.is_file() {
-                let changed = path.metadata().and_then(|m| m.modified()).ok();
-                all.push((changed, path));
+            } else if let Ok(about) = path.metadata() {
+                if about.is_file() {
+                    let likely = looks_like_one(&path, None);
+                    all.push((likely, about.modified().ok(), path));
+                }
             }
         }
     }
     all.sort_by(|a, b| b.cmp(a));
-    all.into_iter().take(MOST).map(|(_, path)| path).collect()
+    let all = all.into_iter().take(LOOKED_INTO);
+    all.map(|(_, _, path)| path).collect()
 }
 
 impl Assistant {
@@ -364,7 +414,7 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         progress(Progress::Doing(t!("installers.looking").into()));
-        let mut paths: Vec<PathBuf> = match &wish.what {
+        let paths: Vec<PathBuf> = match &wish.what {
             What::File(Some(name)) if name.contains('/') => {
                 vec![self.written_out(name)]
             }
@@ -377,29 +427,37 @@ impl Assistant {
             What::Us => Some(US.to_string()),
             What::File(name) => name.as_ref().map(|n| name_in(n).to_lowercase()),
         };
-        if let Some(part) = &part {
-            let named = |p: &PathBuf| {
-                let name = p.file_name().unwrap_or_default().to_string_lossy();
-                name.to_lowercase().contains(part.as_str())
-            };
-            paths.retain(named);
-        }
-        let read: Vec<_> = paths
+        let part = part.as_deref();
+        let (real, others): (Vec<_>, Vec<_>) =
+            paths.into_iter().partition(|path| is_an_installer(path));
+        let near = others.iter().find(|path| looks_like_one(path, part));
+        let near = near.map(|path| paths::friendly(path));
+        let named = |path: &Path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            part.is_none_or(|part| name.to_lowercase().contains(part))
+        };
+        // Those with the right name first, should there be very many.
+        let (first, rest): (Vec<_>, Vec<_>) = real.into_iter().partition(|path| named(path));
+        let read: Vec<_> = first
             .iter()
+            .chain(&rest)
+            .take(MOST)
             .map(|path| (path, self.read_installer(path)))
             .collect();
-        let half = read.iter().find(|(_, one)| one.is_none());
-        let half = half.map(|(path, _)| paths::friendly(path));
-        let mut found: Vec<Found> = read
+        let half = read.iter().find(|(path, one)| one.is_none() && named(path));
+        let half = half.map(|(path, _)| paths::friendly(path)).or(near);
+        let (mut found, strange): (Vec<Found>, Vec<Found>) = read
             .into_iter()
             .filter_map(|(_, one)| one)
-            .filter(|f| wish.what != What::Us || f.package == US)
-            .collect();
+            .partition(|f| match wish.what {
+                What::Us => f.package == US,
+                _ => named(&f.path) || part.is_some_and(|part| f.package.contains(part)),
+            });
         if wish.what == What::Us {
             found.sort_by(|a, b| order(&b.version, &a.version));
         }
         if found.is_empty() {
-            return self.no_installer(session, wish, said, paths.first());
+            return self.no_installer(session, wish, said, half, &strange);
         }
         if wish.what != What::Us && found.len() > 1 && !self.are_one_program(&found) {
             return self.which_installer(&found);
@@ -445,10 +503,11 @@ impl Assistant {
         session: &mut Session,
         wish: &Wish,
         said: &str,
-        unreadable: Option<&PathBuf>,
+        unreadable: Option<String>,
+        strange: &[Found],
     ) -> Reply {
-        if let Some(path) = unreadable {
-            return Reply::sorry(t!("installers.cant_be_read", file = paths::friendly(path)));
+        if let Some(file) = unreadable {
+            return Reply::sorry(t!("installers.cant_be_read", file = file));
         }
         // A virtual machine's shared folder is gone after each restart.
         let connected = (self.parts.drives)().iter().any(|p| p.ends_with("hgfs"));
@@ -463,14 +522,32 @@ impl Assistant {
         if wish.place == Place::Share && !connected {
             return Reply::sorry(t!("installers.no_share"));
         }
-        match us {
+        let mut reply = match us {
             true => Reply::say(t!(
                 "installers.nothing_newer_of_me",
                 place = place,
                 version = VERSION
             )),
             false => Reply::sorry(t!("installers.none_there", place = place)),
+        };
+        // What was there instead, so nobody has to go and look.
+        let mut names: Vec<&str> = strange.iter().map(|one| one.package.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        if !names.is_empty() {
+            let more = names.len().saturating_sub(3);
+            names.truncate(3);
+            let names = names.join(", ");
+            reply.text += &match more {
+                0 => t!("installers.only_others", names = names),
+                _ => t!(
+                    "installers.only_others_and_more",
+                    names = names,
+                    more = more
+                ),
+            };
         }
+        reply
     }
 
     fn place_in_words(&self, place: Place) -> &'static str {
@@ -523,8 +600,23 @@ impl Assistant {
             });
         }
         // The installer runs as another user, who may not look into a share
-        // or a home folder. So it gets a copy.
-        let copy = format!("/tmp/{}_{}.deb", one.package, one.version.replace(':', "."));
+        // or a home folder. So it gets a copy, in a new folder that nobody
+        // else can have put something into.
+        // A file can say anything about itself, so the name is kept plain.
+        let plain = |text: &str| -> String {
+            let fits = |c: char| c.is_ascii_alphanumeric() || "+-~".contains(c);
+            text.chars()
+                .map(|c| if fits(c) { c } else { '.' })
+                .collect()
+        };
+        let folder_for_it = uuid::Uuid::new_v4().simple().to_string();
+        let folder_for_it = format!("/tmp/talkos-{}", &folder_for_it[..8]);
+        let copy = format!(
+            "{folder_for_it}/{}_{}.deb",
+            plain(&one.package),
+            plain(&one.version)
+        );
+        let copy = quote(&copy);
         let from = quote(&one.path.to_string_lossy());
         let summary = match (us, now.is_empty()) {
             (true, _) => t!(
@@ -548,6 +640,7 @@ impl Assistant {
             ),
         };
         let commands = vec![
+            format!("mkdir -m 755 {folder_for_it}"),
             format!("cp -v {from} {copy}"),
             format!("sudo apt-get install -y {copy}"),
         ];
@@ -579,6 +672,7 @@ impl Assistant {
     /// What to say once it is in. `None` for any other plan.
     pub(super) fn after_an_installer(&self, plan: &Plan) -> Option<Reply> {
         let last = plan.commands.last()?.strip_prefix(INSTALL)?;
+        let (_, last) = last.split_once('/')?;
         let (package, version) = last.strip_suffix(".deb")?.split_once('_')?;
         if package != US {
             return Some(
