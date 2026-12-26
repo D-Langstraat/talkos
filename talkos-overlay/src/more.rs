@@ -44,12 +44,14 @@ pub fn more<'a>(name: &str, row: usize, here: bool, says: Option<&'a str>) -> El
     Element::new(More {
         mark: mark.into(),
         card,
+        row,
     })
 }
 
 struct More<'a> {
     mark: Element<'a, Message>,
     card: Option<Element<'a, Message>>,
+    row: usize,
 }
 
 impl Widget<Message, Theme, Renderer> for More<'_> {
@@ -155,6 +157,7 @@ impl Widget<Message, Theme, Renderer> for More<'_> {
             card,
             tree: tree.children.get_mut(1)?,
             mark: mark + translation,
+            row: self.row,
         })))
     }
 }
@@ -163,6 +166,7 @@ struct Card<'a, 'b> {
     card: &'b mut Element<'a, Message>,
     tree: &'b mut widget::Tree,
     mark: Rectangle,
+    row: usize,
 }
 
 impl overlay::Overlay<Message, Theme, Renderer> for Card<'_, '_> {
@@ -173,6 +177,24 @@ impl overlay::Overlay<Message, Theme, Renderer> for Card<'_, '_> {
         let node = card.layout(self.tree, renderer, &limits);
         let to = place(self.mark, node.size(), bounds);
         node.move_to(to)
+    }
+
+    /// A press anywhere puts it away. One on its "i" does that by itself, and
+    /// it is seen here, in the same breath: told from outside, a quick tap
+    /// opened it and closed it again.
+    fn update(
+        &mut self,
+        event: &Event,
+        _layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        let pressed = matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_)));
+        if pressed && !cursor.is_over(self.mark) {
+            shell.publish(Message::Explained(self.row));
+        }
     }
 
     fn draw(

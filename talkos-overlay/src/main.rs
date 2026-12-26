@@ -303,6 +303,8 @@ enum Message {
     LoudEnough(u32),
     /// The small "i" beside the name of a setting.
     Explain(usize),
+    /// It was read: pressed somewhere else.
+    Explained(usize),
     /// The slider is held here.
     Slide(menu::Slid, usize),
     SlideDone,
@@ -964,10 +966,6 @@ impl App {
                         std::thread::sleep(Duration::from_millis(400));
                         send(Message::StillAway(now));
                     })
-                }
-                Message::Pressed => {
-                    self.settings.as_mut().map(menu::Open::no_more);
-                    Task::none()
                 }
                 told @ Message::Released => self.update(told),
                 // Pressed anywhere else.
@@ -1655,6 +1653,10 @@ impl App {
             Message::Explain(row) => {
                 let says = self.settings.as_mut().and_then(|open| open.explain(row));
                 self.voice.say(says.unwrap_or_default());
+                Task::none()
+            }
+            Message::Explained(row) => {
+                self.settings.as_mut().map(|open| open.no_more(row));
                 Task::none()
             }
             Message::SlideDone => {

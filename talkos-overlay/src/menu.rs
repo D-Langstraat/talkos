@@ -95,9 +95,8 @@ pub struct Open {
     pub held: Option<(Slid, usize)>,
     /// It was let go there, and the computer hasn't answered yet.
     let_go: bool,
-    /// The setting that is explained, and the one that was until this press.
+    /// The setting that is explained.
     explains: Option<usize>,
-    explained: Option<usize>,
     /// What a touchpad moved over the volume, until it is a whole step.
     moved: f32,
 }
@@ -291,16 +290,14 @@ impl Open {
     /// The "i" of a setting: what it says comes, or goes again. Gives back the
     /// words, for someone who hears them.
     pub fn explain(&mut self, row: usize) -> Option<String> {
-        let was = self.explains.take().or(self.explained.take());
-        self.explains = (was != Some(row)).then_some(row);
-        self.explained = None;
+        self.explains = (self.explains != Some(row)).then_some(row);
         self.rows().nth(self.explains?)?.more.clone()
     }
 
-    /// Any press puts it away. One on the same "i" may not bring it back.
-    pub fn no_more(&mut self) -> bool {
-        self.explained = self.explains.take();
-        self.explained.is_some()
+    /// A press anywhere else puts it away, and only that one: the press may
+    /// just have opened the next.
+    pub fn no_more(&mut self, row: usize) {
+        self.explains = self.explains.filter(|open| *open != row);
     }
 
     /// Press a picture: what it does at once, or its things drop down.
@@ -1510,9 +1507,13 @@ mod tests {
         rows[0].more = Some("Words".into());
         open.show(0);
         assert_eq!(open.explain(0).as_deref(), Some("Words"));
-        // The press on it puts it away, and what the press does comes after.
-        assert!(open.no_more());
         assert_eq!(open.explain(0), None);
+        assert_eq!(open.explain(0).as_deref(), Some("Words"));
+        // Pressed somewhere else: only that one goes.
+        open.no_more(1);
+        assert_eq!(open.explains, Some(0));
+        open.no_more(0);
+        assert_eq!(open.explains, None);
         assert_eq!(open.explain(0).as_deref(), Some("Words"));
         assert_eq!(open.up(), Some(Does::Nothing));
         assert!(open.explains.is_none());
