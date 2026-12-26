@@ -6,7 +6,7 @@
 //! otherwise.
 
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use reqwest::blocking::{Client, Response};
@@ -174,11 +174,28 @@ impl OllamaClient {
         Ok(Some((beginning, body)))
     }
 
+    /// While the model reads ahead, the next one waits here. That can take a
+    /// minute on a slow computer, so whoever gives way still does.
+    fn ready(&self) -> Result<MutexGuard<'_, Ready>, LlmError> {
+        loop {
+            match self.ready.try_lock() {
+                Ok(ready) => return Ok(ready),
+                Err(TryLockError::Poisoned(broken)) => return Ok(broken.into_inner()),
+                Err(TryLockError::WouldBlock) if stopping() => {
+                    return Err(LlmError::Transport("stopped".into()))
+                }
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    }
+
     /// Let the model read a fixed beginning by itself once, so that it stops
     /// there and every question after it can start from that point.
     fn read_ahead(&self, beginning: &str, body: &Value) {
         const WORTH_IT: usize = 400;
-        let mut ready = self.ready.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(mut ready) = self.ready() else {
+            return;
+        };
         // Ollama has thrown the model out by then, with all it had read.
         if ready
             .last
@@ -371,9 +388,7 @@ impl LlmClient for OllamaClient {
         request: LlmRequest,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<LlmResponse, LlmError> {
-        self.ready
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        self.ready()?
             .used
             .insert(self.model_for(&request).to_string());
         let (path, body) = match self.written_out(&request)? {
@@ -645,6 +660,31 @@ mod tests {
         assert_eq!(sent["options"]["num_ctx"], 2048);
         assert_eq!(sent["messages"][0]["content"], "hi");
         assert_eq!(sent["format"]["type"], "object");
+    }
+
+    /// It held up everyone: somebody types, and what goes on in a quiet moment
+    /// waited for a model that was still reading.
+    #[test]
+    fn quiet_work_gives_way_while_the_model_reads() {
+        let ollama = OllamaClient::with_endpoint("http://127.0.0.1:9", "tiny", 1, 0.0, None);
+        let reading = ollama.ready.lock().unwrap();
+        std::thread::scope(|all| {
+            let quiet = all.spawn(|| {
+                runner::quietly(|| {
+                    ollama.generate(LlmRequest {
+                        prompt: "hi".into(),
+                        ..LlmRequest::default()
+                    })
+                })
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!quiet.is_finished());
+            let came = Instant::now();
+            runner::someone_came();
+            assert!(quiet.join().unwrap().is_err());
+            assert!(came.elapsed() < Duration::from_secs(1));
+        });
+        drop(reading);
     }
 
     #[test]
