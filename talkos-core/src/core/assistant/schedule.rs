@@ -274,6 +274,7 @@ pub(super) fn with_digits(text: &str) -> String {
         "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
         "twelve",
     ];
+    let text = super::typed_times::in_one_form(text);
     let words: Vec<&str> = text.split_whitespace().collect();
     let plain = |word: &str| {
         word.trim_matches(|c: char| ",.!?".contains(c))
@@ -639,6 +640,31 @@ pub fn understand(text: &str) -> Option<Draft> {
     Some(draft)
 }
 
+/// Whether an order names a time to do it at, or how often. "At seven" does,
+/// "in the morning paper" doesn't.
+pub(super) fn names_a_time(text: &str) -> bool {
+    let low = with_digits(text).to_lowercase();
+    let words: Vec<&str> = low
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| ",.!?\"".contains(c)))
+        .collect();
+    let at = |i: usize| words.get(i).copied().unwrap_or_default();
+    (0..words.len()).any(|i| match at(i) {
+        "at" => time_of_day(at(i + 1), at(i + 2))
+            .is_some_and(|(_, sure, _)| sure || at(i + 1).contains(':') || i + 2 >= words.len()),
+        "every" | "each" => {
+            weekday(at(i + 1)).is_some()
+                || [
+                    "day", "weekday", "morning", "evening", "night", "hour", "week", "month",
+                ]
+                .contains(&at(i + 1))
+                || minutes(at(i + 1), at(i + 2)).is_some()
+        }
+        "daily" | "weekly" | "hourly" | "weekdays" => true,
+        _ => false,
+    })
+}
+
 fn is_order(request: &str) -> bool {
     if super::engine::is_known_exactly(request) {
         return true;
@@ -721,6 +747,29 @@ fn weekday(word: &str) -> Option<Weekday> {
         "sunday",
     ];
     full.contains(&word).then(|| word.parse().ok())?
+}
+
+impl super::engine::Assistant {
+    /// Something to do at a time, that no rule read whole. It isn't done now,
+    /// and nobody says that it's set.
+    pub(super) fn for_a_time_i_didnt_get(&mut self, text: &str) -> Option<super::reply::Reply> {
+        use super::engine::{asks_how, is_writing, might_be_an_order, talks_or_asks};
+        let order = might_be_an_order(text) || is_order(text);
+        // To stop something needs no time.
+        let first = text.split_whitespace().next().unwrap_or_default();
+        let ends = [
+            "stop", "cancel", "remove", "delete", "forget", "skip", "don't",
+        ];
+        let ends = ends.contains(&first.to_lowercase().replace('\u{2019}', "'").as_str());
+        let asks = asks_how(text) || text.trim_end().ends_with('?');
+        let other = ends || is_writing(text) || asks;
+        if !order || other || talks_or_asks(text) || !names_a_time(text) {
+            return None;
+        }
+        Some(super::reply::Reply::ask_back(t!(
+            "schedule.didnt_get_it_all"
+        )))
+    }
 }
 
 impl Draft {
@@ -921,9 +970,10 @@ impl Assistant {
             )
         };
         if let Some(unclear) = draft.unclear {
-            let hour = draft
-                .at
-                .map_or(String::new(), |t| t.format("%-I").to_string());
+            let hour = draft.at.map_or(String::new(), |t| {
+                t.format(if t.minute() == 0 { "%-I" } else { "%-I:%M" })
+                    .to_string()
+            });
             let reply = match unclear {
                 Unclear::HalfOfDay => asked(
                     &t!("schedule.in_the_morning_or_in_the", hour = hour),
@@ -1522,6 +1572,51 @@ mod tests {
     fn now() -> DateTime<Local> {
         at("2026-12-23 12:00")
     }
+
+    /// How made-up people type a time, written before anything read it. Says
+    /// how many are right, and which aren't isn't looked at.
+    #[test]
+    fn times_that_nobody_looked_at() {
+        let day = |name: &str| weekday(DAYS.iter().find(|d| d.starts_with(name)).unwrap());
+        let (mut all, mut right) = (0, 0);
+        for line in include_str!("../../../tests/times_unseen.tsv").lines() {
+            let parts: Vec<&str> = line.split('\t').collect();
+            let [said, at, days, what] = parts[..] else {
+                continue;
+            };
+            let days: Vec<Weekday> = match days {
+                "w" => WORK_DAYS.to_vec(),
+                "d" => ALL_DAYS.to_vec(),
+                "e" => vec![Weekday::Sat, Weekday::Sun],
+                "1" => Vec::new(),
+                named => named.split(' ').filter_map(day).collect(),
+            };
+            let at = NaiveTime::parse_from_str(at, "%H:%M").ok();
+            let ring = ["wake me ", "set an alarm "];
+            let read = match ring.iter().find_map(|start| said.strip_prefix(start)) {
+                Some(rest) => alarm(rest, said.starts_with("wake")),
+                None => understand(said),
+            };
+            let fits = read.is_some_and(|draft| {
+                let unclear = draft.unclear.is_some_and(|u| u != Unclear::HalfOfDay);
+                draft.at == at && draft.days == days && draft.request == what && !unclear
+            });
+            all += 1;
+            right += i32::from(fits);
+        }
+        println!("times: {right} of {all}");
+        assert!(right >= 1, "{right} of {all}");
+    }
+
+    const DAYS: &[&str] = &[
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+    ];
 
     #[test]
     fn reads_what_and_when() {

@@ -32,6 +32,8 @@ pub enum Paper {
     Spreadsheet,
     Slides,
     Text,
+    /// Only a file, with the name and the ending they gave it.
+    Named,
 }
 
 impl Paper {
@@ -41,6 +43,7 @@ impl Paper {
             Paper::Spreadsheet => "xlsx",
             Paper::Slides => "odp",
             Paper::Text => "txt",
+            Paper::Named => "",
         }
     }
 
@@ -50,7 +53,7 @@ impl Paper {
             Paper::Document => include_bytes!("blank/document.docx"),
             Paper::Spreadsheet => include_bytes!("blank/spreadsheet.xlsx"),
             Paper::Slides => include_bytes!("blank/presentation.odp"),
-            Paper::Text => b"",
+            Paper::Text | Paper::Named => b"",
         }
     }
 
@@ -60,6 +63,7 @@ impl Paper {
             Paper::Spreadsheet => "spreadsheet",
             Paper::Slides => "presentation",
             Paper::Text => "text file",
+            Paper::Named => "file",
         }
     }
 }
@@ -118,6 +122,7 @@ pub fn understand(text: &str, this_year: i32) -> Option<Making> {
         return None;
     }
     paper(&said)
+        .or_else(|| only_a_file(&said))
         .map(Making::Paper)
         .or_else(|| tree(&said, this_year).map(Making::Tree))
 }
@@ -242,6 +247,93 @@ fn paper(said: &Heard) -> Option<NewPaper> {
             .map(|(_, name)| name),
     })
 }
+
+/// "Make a file called run.sh on my desktop", "create ideas.md in documents".
+/// With any word more it's about what is in it, or about a file that is there.
+fn only_a_file(said: &Heard) -> Option<NewPaper> {
+    const AROUND: &[&str] = &[
+        "please", "can", "could", "would", "you", "i", "want", "need", "id", "i'd", "like", "to",
+        "just", "me", "for", "a", "an", "the", "my", "one", "new", "blank", "empty", "plain",
+        "hey", "paco", "make", "create", "add", "put", "start", "generate", "have",
+    ];
+    let here = said.low.iter().position(|w| w == "here");
+    let mut words = said.words.clone();
+    let mut low = said.low.clone();
+    if let Some(at) = here {
+        words.remove(at);
+        low.remove(at);
+    }
+    let said = &Heard { words, low };
+    let makes = [
+        "make", "create", "add", "put", "start", "generate", "new", "need", "want",
+    ];
+    if !said.has(&makes) {
+        return None;
+    }
+    // Where its name begins, and what stands before that.
+    let named = (0..said.low.len()).find_map(|i| {
+        let word = |n: usize| said.low.get(i + n).map_or("", String::as_str);
+        match (word(0), word(1), word(2), word(3)) {
+            ("called" | "named" | "titled", ..) => Some((i, i + 1)),
+            ("and" | "to" | "then", "call" | "name", "it", _) => Some((i, i + 3)),
+            ("with", "the" | "a", "name", _) => Some((i, i + 3)),
+            _ => None,
+        }
+    });
+    let place = said.place();
+    let ends_the_name = |from: usize| match &place {
+        Some((at, _)) if *at > from => *at,
+        _ => said.low.len(),
+    };
+    let is_name = |word: &str| {
+        let bare = word
+            .trim_matches(|c: char| ",!?\"'".contains(c))
+            .trim_end_matches('.');
+        super::moving::has_an_ending(bare) && !bare.contains("//")
+    };
+    let (front_ends, name, all_used) = match named {
+        Some((at, from)) => (at, said.text(from, ends_the_name(from)), true),
+        None => {
+            let at = said.words.iter().position(|w| is_name(w))?;
+            let end = ends_the_name(at);
+            (at, said.text(at, at + 1), at + 1 == end)
+        }
+    };
+    // "Put it on the desktop called x": the place stood before the name.
+    let front_ends = match &place {
+        Some((at, _)) if *at < front_ends => *at,
+        _ => front_ends,
+    };
+    let front = &said.low[..front_ends];
+    let is_file = |w: &String| w == "file";
+    let fits = |w: &String| is_file(w) || AROUND.contains(&w.as_str());
+    let a_file = front.iter().any(is_file) || named.is_none();
+    if !all_used || !a_file || !front.iter().all(fits) || name.is_empty() {
+        return None;
+    }
+    let name = super::names::only_the_name(&name);
+    let paper = match name
+        .rsplit_once('.')
+        .map(|(_, end)| end.to_lowercase())
+        .as_deref()
+    {
+        Some("docx") => Paper::Document,
+        Some("xlsx") => Paper::Spreadsheet,
+        Some("odp") => Paper::Slides,
+        _ => Paper::Named,
+    };
+    Some(NewPaper {
+        paper,
+        name: Some(name),
+        place: match here {
+            Some(_) => Some(HERE.to_string()),
+            None => place.map(|(_, name)| name),
+        },
+    })
+}
+
+/// The folder they are in.
+const HERE: &str = "here";
 
 fn tree(said: &Heard, this_year: i32) -> Option<Tree> {
     if !said.has(&[
@@ -517,7 +609,11 @@ impl Assistant {
             .place
             .clone()
             .unwrap_or_else(|| "documents".to_string());
-        let (folder, new_folder) = match self.spot(place) {
+        let spot = match place == HERE {
+            true => Spot::Here(self.cwd(session)),
+            false => self.spot(place),
+        };
+        let (folder, new_folder) = match spot {
             Spot::Here(folder) => (folder, false),
             Spot::Missing(folder) if folder.parent().is_some_and(Path::is_dir) => (folder, true),
             Spot::Missing(_) => {
@@ -554,16 +650,22 @@ impl Assistant {
                 quote(&folder.to_string_lossy())
             ));
         }
-        let ending = wanted.paper.ending();
-        let stem = name
-            .strip_suffix(&format!(".{ending}"))
-            .unwrap_or(name)
-            .to_string();
+        let plain = wanted.paper == Paper::Named;
+        let (stem, ending) = match wanted.paper.ending() {
+            "" => match name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()) {
+                Some((stem, end)) => (stem, format!(".{end}")),
+                None => (name, String::new()),
+            },
+            end => {
+                let end = format!(".{end}");
+                (name.strip_suffix(&end).unwrap_or(name), end)
+            }
+        };
         // Never on top of something that is there.
         let made = (1..100).find_map(|n| {
             let file = match n {
-                1 => format!("{stem}.{ending}"),
-                n => format!("{stem} ({n}).{ending}"),
+                1 => format!("{stem}{ending}"),
+                n => format!("{stem} ({n}){ending}"),
             };
             let path = folder.join(file);
             let new = std::fs::OpenOptions::new()
@@ -589,9 +691,12 @@ impl Assistant {
             0,
             format!("gio trash -- {}", quote(&path.to_string_lossy())),
         );
-        // Made is one thing, open another. Say which of the two is true.
-        let opened = self.launch_target(&shown, &path.to_string_lossy()).ok;
-        let mut says = if opened {
+        // Made is one thing, open another. Say which of the two is true. Who
+        // asks for a file by its name wants it there, and not on the screen.
+        let opened = !plain && self.launch_target(&shown, &path.to_string_lossy()).ok;
+        let mut says = if plain {
+            t!("make.made_it", shown = shown)
+        } else if opened {
             t!("make.made_and_its_opening_now", shown = shown)
         } else {
             t!(
@@ -604,7 +709,9 @@ impl Assistant {
             says += &t!("make.there_was_already_a_so_this", stem = stem);
         }
         let mut reply = self.remember_change(&says, format!("made {shown}"), Vec::new(), undo);
-        if !opened && wanted.paper != Paper::Text {
+        if plain {
+            reply = reply.choice(t!("engine.open_it"), format!("open {shown}"));
+        } else if !opened && wanted.paper != Paper::Text {
             reply = reply.choice(t!("make.install_libreoffice"), "install libreoffice");
         }
         reply.step_aside = opened;
@@ -817,6 +924,39 @@ mod tests {
             doc(Paper::Text, Some("todo"), Some("desktop"))
         );
         assert_eq!(read("new document"), doc(Paper::Document, None, None));
+    }
+
+    /// Written before anything read them. Says how many are right, and which
+    /// aren't isn't looked at.
+    #[test]
+    fn files_that_nobody_looked_at() {
+        let (mut all, mut right, mut wrong) = (0, 0, 0);
+        for line in include_str!("../../../tests/files_unseen.tsv").lines() {
+            let parts: Vec<&str> = line.split('\t').collect();
+            let [said, name, place] = parts[..] else {
+                continue;
+            };
+            let made = match read(said) {
+                Some(Making::Paper(new)) => Some(new),
+                _ => None,
+            };
+            all += 1;
+            if name == "!" {
+                right += i32::from(made.is_none());
+                wrong += i32::from(made.is_some());
+                continue;
+            }
+            right += i32::from(made.is_some_and(|new| {
+                let ending = match new.paper.ending() {
+                    "txt" => ".txt",
+                    _ => "",
+                };
+                let there = new.place.as_deref().unwrap_or("-");
+                new.name.map(|n| format!("{n}{ending}")).as_deref() == Some(name) && there == place
+            }));
+        }
+        println!("files: {right} of {all}, {wrong} made that nobody asked for");
+        assert_eq!(wrong, 0);
     }
 
     #[test]
