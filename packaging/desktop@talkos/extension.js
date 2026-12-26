@@ -20,10 +20,15 @@ import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extension
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {Arrow} from './arrow.js';
 import {ScreenSize} from './size.js';
 
 const SIGTERM = 15;
 const PROGRAM = '/usr/bin/talkos-overlay';
+// How the icons of the desktop say that they take a border from others.
+const ICONS_TAKE_BORDERS = '130cbc66-235c-4bd6-8571-98d2d8bba5e2';
+// One row or column of them.
+const ICON_ROOM = 140;
 
 // Open windows, for "switch to the browser" and "close the calculator". There
 // is a fixed list of things to do with one, and no way to run anything else.
@@ -158,12 +163,17 @@ export default class TalkosDesktop extends Extension {
         this._dockMenu();
         this._appIcons();
         this._takeDrops();
+        this._iconsClear();
         this._size = new ScreenSize(this._settings);
+        this._arrow = new Arrow(this._settings, () => this._ours(), isBig);
     }
 
     disable() {
+        this._arrow.destroy();
+        this._arrow = null;
         this._size.destroy();
         this._size = null;
+        this._tellIcons(null);
         this._appIcons(USUAL_ICONS);
         this._dragEnds();
         global.display.get_selection().disconnectObject(this);
@@ -173,6 +183,7 @@ export default class TalkosDesktop extends Extension {
         global.display.disconnectObject(this);
         Main.overview.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
+        Main.extensionManager.disconnectObject(this);
         this._super(false);
         this._superTab(false);
         this._topBar(true);
@@ -293,20 +304,56 @@ export default class TalkosDesktop extends Extension {
 
     // The menu on our own icon in the dock. TalkOS belongs to the computer and
     // is there once, so of "All Windows", "New Window", "Unpin" and "Quit"
-    // nothing is of use. What is left is "Restart". The dock builds its menu
-    // new each time, right before it opens, and any other menu, or one that is
-    // built in another way, stays as it is.
+    // nothing is of use. What is left is "Restart", and to paste into the line
+    // from whatever desktop someone is on. The dock builds its menu new each
+    // time, right before it opens, and any other menu, or one that is built in
+    // another way, stays as it is.
     _dockMenu() {
         this._injected = new InjectionManager();
+        const paste = run => this._paste(run);
         this._injected.overrideMethod(PopupMenu.PopupMenu.prototype, 'open', original =>
             function (...args) {
                 try {
-                    onlyRestart(this);
+                    ourMenu(this, paste);
                 } catch (e) {
                     logError(e, 'the menu of TalkOS in the dock stays as it was');
                 }
                 return original.apply(this, args);
             });
+    }
+
+    // What was copied goes into the line of our window, which comes here for
+    // it. Files count as if they were dropped. Only a press in the menu does
+    // this, and it runs only when that is what was pressed.
+    _paste(run) {
+        const clipboard = St.Clipboard.get_default();
+        const kind = St.ClipboardType.CLIPBOARD;
+        const kinds = clipboard.get_mimetypes(kind);
+        if (kinds.includes(FILES)) {
+            clipboard.get_content(kind, FILES, (_, bytes) => {
+                const names = new TextDecoder().decode(bytes.get_data());
+                this._drop(names.split(/\r?\n/).filter(l => l && !l.startsWith('#')).slice(0, 500));
+            });
+            return;
+        }
+        const picture = kinds.some(k => k.startsWith('image/'));
+        clipboard.get_text(kind, (_, text) => {
+            const what = text ? run ? 'run' : 'paste' : picture ? 'a picture' : 'nothing';
+            const words = [what, text ?? ''].join('\n');
+            this._tellTalkos(words, () => {
+                this._openTalkos();
+                this._tellSoon(words, 50);
+            });
+            this._toFront();
+        });
+    }
+
+    // The window is on its way, and listens as soon as it is there.
+    _tellSoon(words, tries) {
+        GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, 200, () => {
+            if (this._settings && tries > 0)
+                this._tellTalkos(words, () => this._tellSoon(words, tries - 1));
+        });
     }
 
     // Files that are let go over our icon in the dock, on any desktop, or over
@@ -541,6 +588,58 @@ export default class TalkosDesktop extends Extension {
             'changed::window-place', follow, 'changed::task-bar', follow, this);
         this._dock.connectObject('changed::dock-position', placed, this);
         follow();
+    }
+
+    // The icons of the desktop stay beside our window and not behind it, on
+    // whatever side it is. Ubuntu's own icons take a border from others for
+    // that, the way the dock gives them one, and nothing of theirs is changed.
+    _iconsClear() {
+        const tell = () => this._tellIcons(this._besideOurs());
+        this._settings.connectObject(
+            'changed::window-place', tell,
+            'changed::height-share', tell,
+            'changed::width-share', tell, this);
+        global.display.connectObject('workareas-changed', tell, this);
+        // They may start after us, or again.
+        Main.extensionManager.connectObject('extension-state-changed', tell, this);
+        tell();
+    }
+
+    // How far our window reaches in from each border, or nothing where that
+    // would leave no room for an icon.
+    _besideOurs() {
+        const place = this._settings.get_string('window-place');
+        const at = this._ours()?.get_monitor() ?? Main.layoutManager.primaryIndex;
+        const monitor = Main.layoutManager.monitors[at];
+        const area = monitor && Main.layoutManager.getWorkAreaForMonitor(at);
+        if (!area || place === 'free')
+            return {};
+        const wide = place === 'top' || place === 'bottom';
+        const share = this._settings.get_double(wide ? 'height-share' : 'width-share');
+        const takes = wide ? Math.max(LEAST_HIGH, Math.round(area.height * share))
+            : Math.max(LEAST_WIDE, Math.round(area.width * share));
+        if ((wide ? area.height : area.width) - takes < ICON_ROOM)
+            return {};
+        const margins = {
+            top: area.y - monitor.y,
+            bottom: monitor.y + monitor.height - area.y - area.height,
+            left: area.x - monitor.x,
+            right: monitor.x + monitor.width - area.x - area.width,
+        };
+        margins[place] += takes;
+        return {[at]: margins};
+    }
+
+    _tellIcons(margins) {
+        const told = JSON.stringify(margins);
+        for (const uuid of Main.extensionManager.getUuids()) {
+            const area = Main.extensionManager.lookup(uuid)?.stateObj?.DesktopIconsUsableArea;
+            if (area?.uuid !== ICONS_TAKE_BORDERS || (area === this._toldIcons && told === this._told))
+                continue;
+            this._toldIcons = area;
+            this._told = told;
+            area.setMarginsForExtension(this.uuid, margins);
+        }
     }
 
     // Ubuntu's dock loses its icons when notifications were off as it started
@@ -832,11 +931,10 @@ export default class TalkosDesktop extends Extension {
         const to = {next: at + 1, previous: at - 1, other, new: last}[which] ?? Number(which) - 1;
         if (!Number.isInteger(to) || to < 0 || to > last)
             return 0;
-        const workspace = manager.get_workspace_by_index(to);
-        // TalkOS comes along, or it would be gone from sight.
-        this._ours()?.change_workspace(workspace);
-        workspace.activate(global.get_current_time());
-        return to + 1;
+        // The same as a click on it in the overview: every window stays where
+        // it is, ours too.
+        manager.get_workspace_by_index(to).activate(global.get_current_time());
+        return manager.get_active_workspace_index() + 1;
     }
 
     // A window to another workspace: a number, "here", "other", "next",
@@ -939,7 +1037,10 @@ export default class TalkosDesktop extends Extension {
                         this._placeMenu(menu);
                 };
                 if (isOurs(window))
-                    window.connectObject('size-changed', () => this._keepAtItsSideSoon(window), this);
+                    window.connectObject('size-changed', () => {
+                        this._keepAtItsSideSoon(window);
+                        this._arrow?.update();
+                    }, 'notify::minimized', () => this._arrow?.update(), this);
                 if (isMenu(window) || isOurs(window)) {
                     window.connectObject(
                         'size-changed', follow, 'position-changed', follow, this);
@@ -991,7 +1092,8 @@ export default class TalkosDesktop extends Extension {
         const window = this._ours();
         if (!window || (window.has_focus() && !Main.overview.visible))
             return false;
-        window.change_workspace(global.workspace_manager.get_active_workspace());
+        if (!window.is_on_all_workspaces())
+            window.change_workspace(global.workspace_manager.get_active_workspace());
         Main.activateWindow(window);
         return true;
     }
@@ -1012,7 +1114,9 @@ export default class TalkosDesktop extends Extension {
         const [across, down] = menu.get_title().split(' ').slice(-2).map(Number);
         const below = ours.y + down;
         const place = this._settings.get_string('window-place');
-        const beside = place === 'left' ? ours.x + ours.width + GAP
+        // An icon's own small menu hangs under that icon.
+        const small = menu.get_title().includes(' small ');
+        const beside = small ? -1 : place === 'left' ? ours.x + ours.width + GAP
             : place === 'right' ? ours.x - GAP - width : -1;
         let x = ours.x + across - width / 2;
         let y = below;
@@ -1129,6 +1233,13 @@ export default class TalkosDesktop extends Extension {
             window.make_above();
         else
             window.unmake_above();
+        if (this._settings.get_boolean('window-everywhere'))
+            window.stick();
+        else
+            window.unstick();
+        // It is over everything until someone wants it back.
+        if (isBig(window))
+            return;
         const area = window.get_work_area_current_monitor();
         let place = this._settings.get_string('window-place');
         // Up to 0.5 the window was only ever loose or half the screen. One that
@@ -1172,7 +1283,9 @@ export default class TalkosDesktop extends Extension {
     }
 
     // A side, "free", "middle", "bigger", "smaller", "slim", "usual", a number
-    // of percent, "open" and "settle" for a slim one, "above", "not-above" or
+    // of percent, "open" and "settle" for a slim one, "whole", "full" and
+    // "as-it-was" for all of the screen, "is-big" to ask whether it has that,
+    // "double" for a double click on its top, "away", "above", "not-above" or
     // "front", or "overview" for all windows at once.
     Place(key, how) {
         this._check(key);
@@ -1191,8 +1304,43 @@ export default class TalkosDesktop extends Extension {
             Main.overview.show();
             return true;
         }
+        // Only asked.
+        if (how === 'is-big')
+            return !!window && isBig(window);
+        if (how === 'double')
+            how = this._doubleClick(window);
+        if (how === 'away') {
+            window?.minimize();
+            return !!window;
+        }
+        if (how === 'nothing')
+            return true;
+        if (how === 'whole' || how === 'full') {
+            if (!window)
+                return false;
+            if (how === 'full')
+                window.make_fullscreen();
+            else
+                maximize(window);
+            Main.activateWindow(window);
+            return true;
+        }
+        const stays = ['above', 'not-above', 'everywhere', 'not-everywhere', 'open', 'settle'];
+        if (window && !stays.includes(how)) {
+            if (window.fullscreen)
+                window.unmake_fullscreen();
+            if (isMaximized(window))
+                unmaximize(window);
+        }
+        if (how === 'as-it-was') {
+            if (window)
+                this._applyPlace(window);
+            return !!window;
+        }
         if (how === 'above' || how === 'not-above') {
             this._settings.set_boolean('window-above', how === 'above');
+        } else if (how === 'everywhere' || how === 'not-everywhere') {
+            this._settings.set_boolean('window-everywhere', how === 'everywhere');
         } else if (how === 'open' || how === 'settle') {
             // Not a change of the place, so nothing is written down.
             this._open = how === 'open';
@@ -1397,6 +1545,17 @@ export default class TalkosDesktop extends Extension {
             });
     }
 
+    // What the desktop does for a double click on the top of any window.
+    _doubleClick(window) {
+        const wish = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'})
+            .get_string('action-double-click-titlebar');
+        if (wish === 'minimize')
+            return 'away';
+        if (!wish.startsWith('toggle-maximize'))
+            return 'nothing';
+        return window && isBig(window) ? 'as-it-was' : 'whole';
+    }
+
     _rememberPlace(window) {
         const {x, y, width, height} = window.get_frame_rect();
         this._places.set(window.get_id(), {x, y, width, height, full: isMaximized(window)});
@@ -1404,8 +1563,14 @@ export default class TalkosDesktop extends Extension {
 
     _backInPlace(window) {
         const was = this._places.get(window.get_id());
-        if (!was)
-            return false;
+        const big = isBig(window);
+        if (window.fullscreen)
+            window.unmake_fullscreen();
+        if (!was) {
+            if (isMaximized(window))
+                unmaximize(window);
+            return big;
+        }
         this._places.delete(window.get_id());
         if (was.full) {
             maximize(window);
@@ -1417,7 +1582,7 @@ export default class TalkosDesktop extends Extension {
     }
 }
 
-function onlyRestart(menu) {
+function ourMenu(menu, paste) {
     const app = menu.sourceActor?.app;
     if (app?.get_id?.() !== OUR_APP || typeof menu._rebuildMenu !== 'function')
         return;
@@ -1425,6 +1590,9 @@ function onlyRestart(menu) {
     if (!info?.list_actions().includes('restart'))
         return;
     menu.removeAll();
+    const name = (key, usual) => info.get_string(key) || usual;
+    menu.addAction(name('X-TalkOS-PasteAndRun', 'Paste and run'), () => paste(true));
+    menu.addAction(name('X-TalkOS-Paste', 'Paste'), () => paste(false));
     menu.addAction(info.get_action_name('restart'), () => {
         info.launch_action('restart', global.create_app_launch_context(0, -1));
     });
@@ -1462,6 +1630,10 @@ function isMenu(window) {
 
 function isMaximized(window) {
     return window.is_maximized?.() ?? window.get_maximized() === Meta.MaximizeFlags.BOTH;
+}
+
+function isBig(window) {
+    return window.fullscreen || isMaximized(window);
 }
 
 function maximize(window) {

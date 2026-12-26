@@ -52,3 +52,17 @@
 .talkos-size-question .keeps:focus {
     background-color: #38957f;
 }
+
+.talkos-arrow {
+    padding: 0;
+    margin: 0;
+    border: 0;
+    background-color: rgba(29, 34, 41, 0.72);
+    border-radius: 8px;
+    color: #eceff4;
+}
+
+.talkos-arrow:hover,
+.talkos-arrow:focus {
+    background-color: rgba(70, 82, 98, 0.95);
+}

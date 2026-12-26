@@ -10,6 +10,8 @@ Categories=Utility;
 Keywords=paco;ask;terminal;help;search;
 StartupWMClass=talkos-overlay
 Actions=restart;
+X-TalkOS-PasteAndRun=Paste and run
+X-TalkOS-Paste=Paste
 
 [Desktop Action restart]
 Name=Restart

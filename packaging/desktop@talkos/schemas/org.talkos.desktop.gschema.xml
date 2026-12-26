@@ -68,6 +68,10 @@
       <default>false</default>
       <summary>The TalkOS window stays on top of others</summary>
     </key>
+    <key name="window-everywhere" type="b">
+      <default>false</default>
+      <summary>The TalkOS window is on every desktop, and not only on the one where it was opened</summary>
+    </key>
     <key name="skip-overview" type="b">
       <default>true</default>
       <summary>Start without the overview, on a GNOME that has no such setting of its own</summary>
@@ -85,6 +89,15 @@
     <key name="size-lines" type="i">
       <default>0</default>
       <summary>How many lines the screen had when they chose that</summary>
+    </key>
+    <key name="desktop-arrow" type="b">
+      <default>true</default>
+      <summary>An arrow to the next desktop while TalkOS fills the screen</summary>
+    </key>
+    <key name="desktop-arrow-side" type="s">
+      <choices><choice value="right"/><choice value="left"/></choices>
+      <default>'right'</default>
+      <summary>Which end of the top row the arrow is at</summary>
     </key>
     <key name="icons-hidden" type="b">
       <default>false</default>

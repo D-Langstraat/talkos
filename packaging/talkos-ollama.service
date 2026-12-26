@@ -8,6 +8,9 @@ ConditionPathExists=%h/.local/share/talkos-ollama/program/bin/ollama
 # One that was installed for the whole computer comes first.
 ExecCondition=/bin/sh -c '! test -e /etc/systemd/system/ollama.service'
 Environment=OLLAMA_MODELS=%h/.local/share/talkos-ollama/models
+# It keeps the start of earlier questions for speed, up to 8 GB of them if
+# nobody says how much. That is more than many computers have.
+Environment=LLAMA_ARG_CACHE_RAM=1024
 ExecStart=%h/.local/share/talkos-ollama/program/bin/ollama serve
 Restart=on-failure
 RestartSec=3

@@ -36,7 +36,7 @@ for size in 16 24 32 48 64 128 256; do
     install -D -m 644 "packaging/icons/talkos-$size.png" "$icons/${size}x$size/apps/talkos.png"
 done
 extension="usr/share/gnome-shell/extensions/desktop@talkos"
-for file in extension.js size.js metadata.json stylesheet.css; do
+for file in extension.js arrow.js size.js metadata.json stylesheet.css; do
     install -D -m 644 "packaging/desktop@talkos/$file" "$stage/$extension/$file"
 done
 install -D -m 644 packaging/desktop@talkos/schemas/org.talkos.desktop.gschema.xml \
