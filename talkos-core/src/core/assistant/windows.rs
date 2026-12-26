@@ -376,6 +376,8 @@ impl Assistant {
         if !is_app && !is_browser && self.known_folder(said).is_none() {
             return None;
         }
+        // "On the right" is used, and isn't left over.
+        self.whole = None;
         let parts = open_parts::read(&format!("open {said} {place}"), &(self.parts.apps)())?;
         self.open_in_parts(&parts)
     }

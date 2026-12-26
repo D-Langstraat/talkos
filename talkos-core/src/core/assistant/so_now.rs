@@ -20,20 +20,41 @@ use crate::t;
 #[serde(default)]
 pub(super) struct Desktop {
     desktops: u32,
-    /// Counted from 1.
-    here: u32,
+    /// The number of the one they look at.
+    pub(super) here: u32,
     /// The desktop makes them as they are needed, and keeps an empty one last.
     grows: bool,
     screens: Vec<(u32, u32)>,
-    windows: Vec<Open>,
+    pub(super) windows: Vec<Open>,
+    /// From left to right.
+    pub(super) spaces: Vec<Space>,
+    /// An older part of the desktop only counts them from left to right.
+    #[serde(skip)]
+    pub(super) keeps_numbers: bool,
+}
+
+/// One desktop.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub(super) struct Space {
+    pub(super) number: u32,
+    pub(super) name: String,
+    /// Stays when nothing is on it.
+    pub(super) kept: bool,
+    /// The empty one that always waits at the end.
+    pub(super) spare: bool,
+    /// Where TalkOS is.
+    pub(super) home: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
-struct Open {
-    app: String,
+pub(super) struct Open {
+    pub(super) id: u64,
+    pub(super) app: String,
     title: String,
-    desktop: u32,
+    pub(super) desktop: u32,
+    pub(super) everywhere: bool,
     hidden: bool,
     front: bool,
 }
@@ -283,7 +304,20 @@ fn read(text: &str) -> Option<Desktop> {
             c => plain.push(c),
         }
     }
-    serde_json::from_str(&plain).ok()
+    let mut now: Desktop = serde_json::from_str(&plain).ok()?;
+    now.keeps_numbers = !now.spaces.is_empty();
+    if !now.keeps_numbers {
+        let empty = |n: u32| now.windows.iter().all(|w| w.desktop != n);
+        let spare = |n: u32| now.grows && n > 1 && n == now.desktops && n != now.here && empty(n);
+        now.spaces = (1..=now.desktops)
+            .map(|number| Space {
+                number,
+                spare: spare(number),
+                ..Space::default()
+            })
+            .collect();
+    }
+    Some(now)
 }
 
 pub(super) fn state_command() -> String {
@@ -390,13 +424,17 @@ impl Assistant {
             && hands_off::only_asks(text)
     }
 
-    fn desktop_now(&self) -> Option<Desktop> {
+    pub(super) fn desktop_now(&self) -> Option<Desktop> {
         let outcome = self.look_up(&state_command());
         outcome.success().then(|| read(&outcome.stdout)).flatten()
     }
 
     pub(super) fn what_is_so(&mut self, text: &str) -> Option<Reply> {
         let before = self.before.as_ref().map(|b| b.text.clone());
+        // "What's open on desktop 2?" is about what is on it.
+        if self.is_about_desktops(text) {
+            return None;
+        }
         let asked = understand(text, before.as_deref().unwrap_or_default())?;
         if asked == Asked::Installed {
             let count = (self.parts.apps)().len();

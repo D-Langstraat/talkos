@@ -7,6 +7,7 @@
 mod keys;
 mod people;
 mod playing;
+mod spaces;
 mod web;
 
 use std::collections::HashMap;
@@ -258,6 +259,10 @@ impl Runner for CarefulRunner {
                 ..Outcome::default()
             };
         }
+        if let Some(output) = spaces::answer(&self.home, command) {
+            self.pretended.lock().unwrap().push(command.to_string());
+            return output;
+        }
         // Three desktops, and which one it is.
         if let Some((_, which)) = command.split_once("Desktop.Workspace \"$key\" ") {
             let mut settings = self.settings.lock().unwrap();
@@ -294,7 +299,10 @@ impl Runner for CarefulRunner {
         if let Some(output) = self.updates(command) {
             return output;
         }
-        self.pretended.lock().unwrap().push(command.to_string());
+        // A look at the desktops is no deed.
+        if !command.contains("org.talkos.Desktop.State") {
+            self.pretended.lock().unwrap().push(command.to_string());
+        }
         if let Some(output) = self.player(command) {
             return output;
         }

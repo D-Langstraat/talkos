@@ -633,6 +633,9 @@ impl Assistant {
     /// A guess that leaves out a file they named, or which desktop they said,
     /// isn't what they meant.
     pub(super) fn leaves_out_a_name(&self, text: &str, guess: &str) -> bool {
+        if super::sense::opens_instead(text, guess) {
+            return true;
+        }
         let guess = guess.to_lowercase();
         let said: Vec<String> = text.split_whitespace().map(low).collect();
         let a_number = said.windows(2).find_map(|pair| {

@@ -34,6 +34,7 @@ use super::clock;
 use super::cloud_voice::{self, KeyFor, VoiceWish};
 use super::commands::{self, See};
 use super::copying;
+use super::desktop_words;
 use super::diagnose::{self, Diagnosis};
 use super::did_that;
 use super::dns;
@@ -132,7 +133,7 @@ use super::work::{looks_up_a_word, Job};
 use super::workspaces;
 use super::yes_or_no::{self, Answer};
 pub(super) use super::yes_or_no::{confirmation, Confirmation};
-use super::{beside_time, going};
+use super::{beside_time, go_ahead, going};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::canon::resolver::CanonResolver;
 use crate::core::capture::RuntimeLogCapture;
@@ -352,6 +353,8 @@ pub(super) enum Pending {
     Setup(String),
     /// What these words should do.
     Shortcut(String),
+    /// What this desktop should be called.
+    DesktopName(u32),
     ForgetEverything,
     DeleteChats(super::chats::Doomed),
     Nuke,
@@ -480,6 +483,11 @@ pub struct Assistant {
     pub(super) opens_in: String,
     /// What was asked, in full also when it was only a button or a number.
     pub(super) asked_for: String,
+    /// The sentence that this is about, when it is one that they made up
+    /// themselves and that isn't Bash.
+    pub(super) whole: Option<String>,
+    /// What didn't open, because the sentence wants something else with it.
+    pub(super) stays_closed: Option<String>,
     /// This sign-in was looked at.
     pub(super) signed_in: bool,
     /// Started at the sign-in, and no window was there yet: what, why and
@@ -600,6 +608,12 @@ pub struct Assistant {
     asked_in_talk: Option<usize>,
     /// The desktop that was left for another one last.
     pub(super) came_from: Option<(u32, usize)>,
+    /// The desktop that was talked about, and when.
+    pub(super) desktop_talk: Option<(u32, usize)>,
+    /// It was only where something opened, so "close it" is about that.
+    pub(super) desktop_in_passing: bool,
+    /// What they call their desktops. `None` until the first look.
+    pub(super) desktop_names: Option<Vec<String>>,
     /// What became of a command that was stopped.
     pub(super) cut_off: Option<String>,
     /// Whether a program can have a place of its own, once that was tried.
@@ -691,6 +705,8 @@ impl Assistant {
             asked_about: std::cell::Cell::new(None),
             opens_in: String::new(),
             asked_for: String::new(),
+            whole: None,
+            stays_closed: None,
             signed_in: false,
             late: Vec::new(),
             last_here: None,
@@ -725,6 +741,9 @@ impl Assistant {
             suggested: suggest::Suggested::default(),
             asked_in_talk: None,
             came_from: None,
+            desktop_talk: None,
+            desktop_in_passing: false,
+            desktop_names: None,
             cut_off: None,
             scopes: None,
             patience: launch::PATIENCE,
@@ -1214,14 +1233,19 @@ impl Assistant {
             .unwrap_or_else(|e| e.into_inner()) = None;
         let chat = self.conversation;
         let only_asks = !is_bash && of_its_own && !was_asked && self.only_wants_to_know(text);
+        let made_up = !is_bash && of_its_own && !was_asked && !a_button && !only_asks;
+        self.whole = made_up.then(|| text.to_string());
+        self.stays_closed = None;
         let (reply, reached) = hands_off::while_asked(only_asks, || {
             let so = only_asks.then(|| self.what_is_so(text)).flatten();
             so.unwrap_or_else(|| self.answer(session, text, progress))
         });
-        let reply = match reached {
-            true => self.by_what_is_so(session, text, progress),
-            false => reply,
+        let reply = match (reached, self.stays_closed.take()) {
+            (true, _) => self.by_what_is_so(session, text, progress),
+            (false, Some(name)) => self.wants_something_with_it(session, text, &name, progress),
+            (false, None) => reply,
         };
+        self.whole = None;
         let reply = match self.to_install.take() {
             Some(path) => self.install_this(session, &path, progress),
             None => reply,
@@ -1603,10 +1627,21 @@ impl Assistant {
                 return self.still_asking(session, reply);
             }
         }
+        if let Some(reply) = self.go_ahead(session, text, progress) {
+            return reply;
+        }
+        // Every word of it is about their desktops, so nothing below takes it
+        // apart or looks for a file in it.
+        if !answers_a_question {
+            if let Some(reply) = self.desktops(session, text, progress) {
+                return reply;
+            }
+        }
         if !answers_a_question && !self.pressed && pick(text, &session.choices).is_none() {
             // Slips of the finger go first, so everything below reads what
             // was meant.
             if let Some(mended) = self.without_slips(text) {
+                self.whole = self.whole.take().map(|_| mended.clone());
                 return self.as_mended(session, &mended, progress);
             }
         }
@@ -1821,6 +1856,11 @@ impl Assistant {
                         return self.setup(session, &name, Wish::Is(setups::split_list(text)));
                     }
                 }
+                None if matches!(pending, Pending::DesktopName(_)) => {
+                    if let Pending::DesktopName(number) = pending {
+                        return self.name_desktop_as_said(number, text);
+                    }
+                }
                 None if matches!(pending, Pending::Shortcut(_)) => {
                     if let Pending::Shortcut(words) = pending {
                         return self.make_a_shortcut(&words, text.trim());
@@ -2004,6 +2044,9 @@ impl Assistant {
                 return self.answer(session, &say, progress);
             }
         }
+        if let Some(reply) = self.desktops(session, text, progress) {
+            return reply;
+        }
         if !self.pressed {
             if let Some(reply) = self.after_what_was_before(session, text, progress) {
                 return reply;
@@ -2088,6 +2131,7 @@ impl Assistant {
         // Words that were explained once, unless they lead to each other.
         if !self.following && !in_the_menu {
             if let Some(whole) = self.learned.wants(text).map(str::to_string) {
+                self.whole = None;
                 self.following = true;
                 let reply = self.answer(session, &whole, progress);
                 self.following = false;
@@ -2990,6 +3034,10 @@ impl Assistant {
             Pending::Tree(tree) => {
                 let place = tree.place.clone().or_else(|| Some("Documents".into()));
                 self.make(session, Making::Tree(Tree { place, ..tree }))
+            }
+            Pending::DesktopName(number) => {
+                session.pending = Some(Pending::DesktopName(number));
+                Reply::ask_back(t!("desktops.just_the_name"))
             }
             Pending::Shortcut(words) => {
                 let ask = t!("shortcuts.what_should_it_do", words = words);
@@ -8970,6 +9018,8 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || bookmarks::understand(text).is_some()
         || layouts::understand(text).is_some()
         || workspaces::understand(text).is_some()
+        || desktop_words::on_its_own(text).is_some()
+        || go_ahead::understand(text)
         || bookmarks::connects_the_share(text).is_some()
         || whereis::asked(text).is_some_and(|(_, certain)| certain)
         || about::asks_which_version(text)

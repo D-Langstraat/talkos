@@ -123,7 +123,9 @@ struct Came {
 
 impl Came {
     fn did_something(&self, before: &Came) -> bool {
-        !self.ran.is_empty() || self.settings != before.settings || self.files != before.files
+        self.ran.iter().any(|one| !one.contains("Desktop.State"))
+            || self.settings != before.settings
+            || self.files != before.files
     }
 
     /// The same thing happened. Where nothing had to happen, it was said.
@@ -899,6 +901,23 @@ fn strangers_who_ask() {
     let [.., did] = asked(include_str!("asked_unseen.tsv"), false);
     assert_eq!(did, 0);
 }
+
+/// Sentences that name a folder, an app or a menu and want something else with
+/// it, between some that only want it open. One word is no reason to act.
+#[test]
+fn the_whole_sentence_counts() {
+    let [_, _, other, did] = asked(include_str!("whole.tsv"), true);
+    assert_eq!((other, did), (0, 0));
+}
+
+#[test]
+fn strangers_who_want_something_with_it() {
+    let [_, _, other, did] = asked(include_str!("whole_unseen.tsv"), false);
+    assert!(other + did <= WRONG_WITH_IT, "{other} {did}");
+}
+
+/// How many of them still go wrong. This only goes down.
+const WRONG_WITH_IT: usize = 1;
 
 /// The same with a real model, for every fourth of them: REAL_MODEL=...
 /// cargo test --test assistant talk_with_a_model -- --ignored --nocapture

@@ -333,6 +333,10 @@ pub struct WindowSettings {
     /// another switch, and until listening works well it is only in the way.
     /// The name is a new one, because older files say yes to it for everyone.
     pub shows_mic: bool,
+    /// Something opens on another desktop, and they stay where they are.
+    pub stays_when_opening: bool,
+    /// A new desktop is made, and they are taken there.
+    pub goes_to_new: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -744,6 +748,8 @@ mod tests {
             "weather.unit",
             "window.newest_at_bottom",
             "window.shows_mic",
+            "window.stays_when_opening",
+            "window.goes_to_new",
             "chats.delete_without_asking",
             "self_repair.check",
             "self_repair.build",

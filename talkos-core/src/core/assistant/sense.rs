@@ -170,7 +170,7 @@ const WORDS: &[(Mark, &str)] = &[
     (Find, "where|find|locate|search|search for|look for|looking for|lost|track down|whereabouts|cannot find|hunt|seek|went to|go missing|misplaced|dig up"),
     (Delete, "can go|may go|should go|is over|not needed|no longer needed|do not need|does not need|no use|is no good|useless|delete|erase|discard|bin|toss|throw away|throw out|trash|get rid of|scrap|dump|ditch|remove|destroy"),
     (Make, "create|new|make|build|set up|start"),
-    (Add, "add|put|include|write|jot|note|append|need|buy|get"),
+    (Add, "add|put|include|insert|attach|pin|stick|write|jot|note|append|need|buy|get"),
     (Close, "close|quit|exit|shut|end|kill|stop"),
     (Another, "move|copy|rename|send|mail|email|compare|convert|print|zip|share|install|uninstall|explain|translate|write|resize|upload|sort|merge"),
     (Lock, "lock|locked|block"),
@@ -296,6 +296,83 @@ pub(super) fn says_something_else(word: &str) -> bool {
     };
     Said::read(word)
         .is_some_and(|said| said.unplaced(&[]) > 0 && !said.low.iter().any(|low| half(low)))
+}
+
+/// Words that want something else than to have this opened: "add", "remove",
+/// "at the top left", "every morning". Where a thought of its own names it and
+/// says nothing against it, the rest of the sentence is about something else.
+pub(super) fn against_opening(text: &str, name: &str) -> Vec<String> {
+    left_over(text, name, true)
+}
+
+/// `strictly` counts words that nobody here knows too, when nothing in the
+/// sentence asks to have it open.
+fn left_over(text: &str, name: &str, strictly: bool) -> Vec<String> {
+    let Some(said) = Said::read(text) else {
+        return Vec::new();
+    };
+    let own: Vec<String> = plain_words(name).into_iter().map(|w| w.0).collect();
+    let of_the_name = |at: usize| own.contains(&said.low[at]);
+    let goes_along = |mark: &Mark, word: &str| match mark {
+        Open | Filler | Unknown | Kind | Find | Which | Well | Use | Undo | Newest | Next
+        | Others | Complaint | Bothers | Away | Before | Fills => true,
+        Go(On) => word != "on",
+        A(thing) => !matches!(thing, Clock | Dock | TopBar | Weather | Messages | List),
+        Is(Music, On) => true,
+        Wish => ![
+            "make", "put", "set", "change", "convert", "reset", "move", "align", "keep",
+        ]
+        .contains(&word),
+        _ => false,
+    };
+    let mut wrong: Vec<String> = Vec::new();
+    let mut start = 0;
+    for end in &said.breaks {
+        let of_it = |at: usize| (start..*end).contains(&at);
+        let (mut against, mut unknown) = (Vec::new(), Vec::new());
+        for at in start..*end {
+            let word = said.low[at].as_str();
+            let mut marks = said
+                .marks
+                .iter()
+                .filter(|(_, from, to)| (*from..*to).contains(&at));
+            let number = word.chars().all(|c| c.is_ascii_digit());
+            let says_nothing = marks.clone().all(|(mark, ..)| *mark == Unknown);
+            let fits = says_nothing
+                || marks.any(|(mark, from, to)| goes_along(mark, &said.low[*from..*to].join(" ")));
+            if of_the_name(at) {
+                continue;
+            }
+            if number || !fits {
+                against.push(word.to_string());
+            } else if says_nothing {
+                unknown.push(word.to_string());
+            }
+        }
+        let opens = said
+            .marks
+            .iter()
+            .any(|(mark, at, _)| matches!(mark, Open | Find | Use | Wish) && of_it(*at));
+        // "Settings menu shorter": nothing in it asks to see it, and I don't
+        // know what the rest wants.
+        if !opens && strictly {
+            against.append(&mut unknown);
+        }
+        let named = (start..*end).any(of_the_name);
+        if against.is_empty() && (opens || named) {
+            return Vec::new();
+        }
+        wrong.extend(against);
+        start = *end;
+    }
+    wrong
+}
+
+/// A guess that only opens what they want something else with. It may still be
+/// asked about when there is only a word that I don't know.
+pub(super) fn opens_instead(text: &str, request: &str) -> bool {
+    let name = request.strip_prefix("open ");
+    name.is_some_and(|name| !left_over(text, name, false).is_empty())
 }
 
 /// What people talk about along with each subject. Words that belong to what a
@@ -1470,6 +1547,15 @@ impl Said {
                 .iter()
                 .find(|(m, _, _)| *m == A(List))
                 .map(|m| m.2)?;
+            // "Add my list to the documents folder": the list itself goes there.
+            let goes = ["to", "into", "in", "onto", "at", "from"];
+            if self
+                .low
+                .get(end)
+                .is_some_and(|w| goes.contains(&w.as_str()))
+            {
+                return None;
+            }
             let stop = self
                 .breaks
                 .iter()
@@ -1550,6 +1636,14 @@ pub(super) fn is_known(word: &str) -> bool {
     all.iter().any(|mark| *mark != Filler)
 }
 
+/// A word for showing or for taking away, whichever one they use.
+pub(super) fn shows_or_hides(word: &str) -> Option<bool> {
+    let all = meanings(word);
+    let shows = all.iter().any(|m| matches!(m, Add | Open | Make));
+    let hides = all.contains(&Delete);
+    (shows != hides).then_some(shows)
+}
+
 /// Says nothing by itself: "the", "please".
 pub(super) fn is_filler(word: &str) -> bool {
     word.is_empty() || meanings(word) == [Filler]
@@ -1588,6 +1682,35 @@ fn opposite(way: Way) -> Way {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name in a sentence is no reason to open what has it.
+    #[test]
+    fn a_name_alone_opens_nothing() {
+        for (said, name, opens) in [
+            ("open my music folder", "Music", true),
+            ("music folder please", "Music", true),
+            ("i need the calculator", "Calculator", true),
+            ("get me firefox so i can read the news", "Firefox", true),
+            (
+                "close the notes and open the calculator",
+                "Calculator",
+                true,
+            ),
+            ("switch to firefox", "Firefox", true),
+            ("show the music folder", "Music", true),
+            ("add a star to the music folder", "Music", false),
+            ("remove the sidebar from files", "Files", false),
+            ("make the calculator bigger", "Calculator", false),
+            ("the date at the top right of firefox", "Firefox", false),
+            ("move firefox to 3", "Firefox", false),
+            ("sort the music folder by year", "Music", false),
+            ("open firefox every morning", "Firefox", false),
+            ("settings menu shorter please", "Settings", false),
+        ] {
+            let against = against_opening(said, name);
+            assert_eq!(against.is_empty(), opens, "{said}: {against:?}");
+        }
+    }
 
     fn read(text: &str) -> Option<(String, bool)> {
         let own = |_: &str| {

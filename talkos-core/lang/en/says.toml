@@ -1062,6 +1062,58 @@ no_such_one = "There's no desktop like that: {to}."
 go_there = "Go to desktop {number}"
 needs_the_new_part = "The desktop still runs an older part of me. Log out and in once, and I can move windows between desktops."
 
+[desktops]
+by_number = "desktop {number}"
+name_and_number = "{name} ({number})"
+about = "the desktops"
+me = "Smart Terminal"
+nothing = "nothing open"
+line = "{name}: {what}"
+line_here = "{name}: {what}, you're here"
+these = { one = "One desktop so far.", other = "{count} desktops, from left to right." }
+on_it = "On {name}: {what}."
+app_is_here = "{app} is right here on this desktop."
+app_is_on = "{app} is on {name}."
+which_one = "Which one?"
+no_such_one = "There's no desktop like that. These are there:"
+not_made = "I couldn't make another desktop."
+has_that_name = "There's a desktop called {name} already."
+made = "Made one {place}, called Desktop {number}. Rename it any time."
+made_called = "Made one called {name}."
+made_some = "Made desktops {numbers}. Rename them any time."
+at_the_start = "at the far left"
+at_the_end = "at the end"
+to_the_left = "to the left"
+to_the_right = "to the right"
+left_of_that = "to the left of that one"
+right_of_that = "to the right of that one"
+in_between = "in between"
+go_there = "Go there"
+go_back = "Go back"
+rename = "Rename it"
+what_name = "What should {name} be called?"
+just_the_name = "Just the name, like \"School\"."
+too_long = "A name can be up to 40 letters, on one line."
+renamed = "Desktop {number} is called {name} now."
+the_only_one = "That's the only desktop there is, so it stays."
+closed = "Closed {name}."
+closed_with = { one = "Closed {name}. Its window is on {beside} now.", other = "Closed {name}. Its {count} windows are on {beside} now." }
+closed_empty = { one = "Closed the empty one.", other = "Closed {count} empty ones." }
+none_empty = "None of them is empty."
+swapped = "Swapped."
+moved = "Moved."
+no_further = "It's at the end already."
+opened_on = { one = "{app} is on {name}.", other = "{app} are on {name}." }
+ill_take_you_there = "From now on I take you along when something opens on another desktop."
+youll_stay_here = "From now on you stay where you are when something opens on another desktop."
+needs_the_new_part = "The desktop still runs an older part of me. Log out and in once, and I can do that."
+same_on_all = "I can't have the {piece} on one desktop only yet. It's the same on all of them."
+hide_on_all = "Hide it on all"
+show_on_all = "Show it on all"
+
+[go_ahead]
+not_that = "I can't do that one yet: {order}. Nothing changed."
+
 [layouts]
 top = "Top layout"
 side = "Side layout"
@@ -2351,6 +2403,10 @@ cant_look_at = "I can't look at pictures yet, so I can't tell you what {name} sh
 cant_look_at_these = "I can't look at pictures yet, so I can't tell you what they show."
 cant_look_yet = "I can't look at pictures yet. Drop one here and I can open it, rename it or make it your wallpaper."
 
+[whole]
+what_with_it = "I'm not sure what you want with {name}, so I left it alone. What should happen?"
+open_it = "Just open it"
+
 [work]
 working_out_the_next_step = "Working out the next step"
 the_model_on_this_computer_isnt = "The model on this computer isn't available. For this job I'd send your goal, the kind of system this is and what the commands print to {host}. Okay?"
@@ -2964,6 +3020,10 @@ when_you_type = "when you type \"{words}\""
 
 [can]
 # Each skill, named by an example of asking for it. Follows "You can".
+make_a_new_desktop_to_the_left = "make another desktop wherever you want it, with a name if you like"
+list_my_desktops = "list your desktops with what's open on each"
+rename_this_desktop_to_school = "rename, move, swap and close your desktops, and no window closes with them"
+open_firefox_on_desktop_2 = "open something on another desktop, on one half of it or beside another app"
 look_up_the_highest_mountain_of_africa = "look something up in an encyclopedia on the web, and answer from what it says"
 get_me_a_picture_of_a_grass_field = "get a free picture from the web, save it, and make it your background if you like"
 what_does_https_example_com_say = "read a web page you give me the address of, and answer questions about it or compare two"
@@ -3667,6 +3727,10 @@ open = "Open the Wi-Fi page"
 whats_new = "what's new?"
 i_am_new = "I got an update, this is {version}.\n{best}.\n\"What's new?\" shows the rest."
 in_this_version = "New in {version}. Say any of these the way you like:"
+all_your_words = "I use your whole sentence before I open anything. When a word is left over that I don't get, I ask instead of guessing"
+make_a_desktop = "\"Make a new desktop to the left\" makes one that stays, with a name if you like. \"List my desktops\" shows what's on each, and you rename, move and close them the same way"
+open_it_there = "\"Open Firefox on desktop 2\" takes you there and opens it, also \"on the left half\" or \"next to Files\""
+that_change = "\"Go ahead and make that change\" does what we just talked about"
 enter_is_a_yes = "Bash that you type or paste runs when you press Enter. I only stop you when files would be gone for good"
 any_ending = "I install an app from its file whatever the name ends in: paste it, drop it on me, or open it in Files"
 only_an_answer = "A question gets an answer and opens nothing, like \"how many desktops are there?\""

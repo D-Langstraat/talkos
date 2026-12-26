@@ -119,6 +119,9 @@ impl Assistant {
 
     /// Run a command that opens something of its own.
     pub(super) fn launch(&mut self, name: &str, command: &str) -> Reply {
+        if self.speaks_against(name, None) {
+            return Reply::missed("");
+        }
         hands_off::stay_off();
         let before = self.window_list();
         let started = Instant::now();
@@ -204,6 +207,9 @@ impl Assistant {
     }
 
     fn open_it(&mut self, name: &str, app: Option<&App>, target: Option<&str>) -> Reply {
+        if self.speaks_against(name, target) {
+            return Reply::missed("");
+        }
         let before = self.window_list();
         let started = Instant::now();
         // An app starts with its own command. The other way goes through a

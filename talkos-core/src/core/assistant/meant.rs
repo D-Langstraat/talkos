@@ -481,6 +481,8 @@ impl Assistant {
         // How they said other things comes first.
         let theirs = self.learned.in_their_way(text).into_iter();
         if let Some(way) = theirs.into_iter().find(|way| self.would_find(way)) {
+            // They said themselves what these words stand for.
+            self.whole = None;
             let reply = self.as_mended(session, &way, progress);
             if !reply.missed {
                 return Some(reply);
@@ -1083,6 +1085,7 @@ impl Assistant {
         whole: &str,
         progress: OnProgress,
     ) -> Reply {
+        self.whole = None;
         let undone = match before.made {
             Some(Made::Plan(plan)) => self.cancel_plans(&schedule::Which::Number(plan)).ok,
             Some(Made::Timer(timer)) => self.parts.timers.stop(timer).is_some(),
@@ -1115,6 +1118,7 @@ impl Assistant {
         surely: bool,
         progress: OnProgress,
     ) -> Reply {
+        self.whole = None;
         // Asked "what did you mean?", people also move on to something else.
         let about_it = surely
             || before.missed

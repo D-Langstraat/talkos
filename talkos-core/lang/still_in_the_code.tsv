@@ -8,6 +8,7 @@
 1	talkos-core/src/core/assistant/commands.rs
 1	talkos-core/src/core/assistant/conversation.rs
 3	talkos-core/src/core/assistant/defaults.rs
+2	talkos-core/src/core/assistant/desktops.rs
 1	talkos-core/src/core/assistant/diagnose.rs
 21	talkos-core/src/core/assistant/engine.rs
 5	talkos-core/src/core/assistant/everyday.rs
@@ -39,6 +40,7 @@
 1	talkos-core/src/core/assistant/to_do.rs
 4	talkos-core/src/core/assistant/told.rs
 1	talkos-core/src/core/assistant/understand.rs
+1	talkos-core/src/core/assistant/whole.rs
 4	talkos-core/src/core/assistant/windows.rs
 28	talkos-core/src/core/assistant/work.rs
 1	talkos-core/src/core/capture/build_log.rs

@@ -56,6 +56,7 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false commands::understand(bare).filter(commands::Wish::changes);
         true commands::understand(bare);
         false meant::about_ways(text);
+        false desktop_words::on_its_own(text);
         false mic_button::understand(text).map(|shown| (shown, mic_button::by_name(text)));
         false clock::understand(bare);
         false beside_time::understand(text);

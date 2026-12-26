@@ -537,6 +537,7 @@ impl Assistant {
             // The next thing said is a name, a place or a time.
             Pending::Setup(_)
             | Pending::Shortcut(_)
+            | Pending::DesktopName(_)
             | Pending::When(_)
             | Pending::Town(_)
             | Pending::WhichNumber(..)
