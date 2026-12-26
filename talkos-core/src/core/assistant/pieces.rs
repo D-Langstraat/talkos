@@ -222,6 +222,13 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     if words.len() > 16 {
         return None;
     }
+    // "Remove the trash from the dock" has its verb, and there the trash is a
+    // thing.
+    if !words.iter().any(|w| USUAL.contains(w)) {
+        for word in &mut words {
+            *word = with_a_usual_word(word);
+        }
+    }
     if words.len() > 2 && ["what", "how"].contains(&words[0]) && words[1] == "about" {
         words.drain(..2);
     }
@@ -391,6 +398,23 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
             }
         }
     })
+}
+
+/// Words for a deed that the rules below know.
+const USUAL: &[&str] = &[
+    "show", "add", "want", "need", "back", "get", "bring", "have", "open", "put", "move", "place",
+    "set", "stick", "make", "switch", "change", "take", "hide", "remove", "lose", "no", "disable",
+    "kill", "delete", "close", "see", "display", "start", "go", "new", "turn", "keep", "grab",
+    "run",
+];
+
+/// "Include the time at the top left" is said with another word for showing it.
+fn with_a_usual_word(word: &str) -> &str {
+    match super::sense::shows_or_hides(word) {
+        Some(true) => "show",
+        Some(false) => "hide",
+        None => word,
+    }
 }
 
 /// "Turn the clock off" is "hide the clock", wherever the "off" stands, and

@@ -202,7 +202,7 @@ const PLACES: &[Place] = &[
     Place {
         title: "Listening for connections",
         asks: &["which ports are open", "is ssh running", "which program listens on this port", "is there a server running"],
-        words: "port ports listening open server servers ssh sshd service services exposed",
+        words: "port ports listening server servers ssh sshd service services exposed",
         command: "ss -tlnH | awk '{print $4}' | sort -u | head -n 20; ss -tlnH | grep -q ':22 ' \
                   && echo 'the ssh server is running' || echo 'no ssh server is running'",
     },
