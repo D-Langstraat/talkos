@@ -685,8 +685,39 @@ pub(super) fn goes_to_a_desktop(low: &str) -> Option<(u32, bool)> {
         && before
             .iter()
             .all(|w| small.contains(w) || GOING.contains(w));
+    // "Change to desktop 2", "show desktop 2", "desktop 2 please": nothing is
+    // named that could go there instead, so it is them.
+    const SEEING: &[&str] = &[
+        "show", "open", "see", "view", "display", "visit", "use", "swap", "skip", "slide",
+        "navigate", "scroll", "proceed", "enter", "load", "pull", "guide", "travel", "shift",
+        "turn", "step", "leap", "pop", "land", "continue", "start", "come", "look", "activate",
+        "select", "pick", "choose",
+    ];
+    const NEEDS_A_THING: &[&str] = &["move", "send", "put", "bring", "take", "transfer"];
+    let along = |w: &&&str| {
+        small.contains(*w)
+            || [
+                "me", "us", "over", "up", "onto", "into", "in", "number", "please", "thanks",
+                "straight", "right", "directly", "using", "fixin", "fixing", "going", "gonna",
+                "will", "so", "then", "well", "yo", "see",
+            ]
+            .contains(*w)
+    };
+    let left: Vec<&&str> = before.iter().filter(|w| !along(w)).collect();
+    let after = words[at + 1..]
+        .iter()
+        .filter(|w| number(w).is_none())
+        .all(|w| along(&w));
+    let nothing_else = after
+        && match left.as_slice() {
+            [] => true,
+            [verb] => {
+                !NEEDS_A_THING.contains(verb) && (GOING.contains(verb) || SEEING.contains(verb))
+            }
+            _ => false,
+        };
     // "And" may bring something else with it, so that is asked.
-    let sure = (carried || only_them) && !words.contains(&"and");
+    let sure = (carried || only_them || nothing_else) && !words.contains(&"and");
     Some((wanted, sure))
 }
 
@@ -1020,6 +1051,30 @@ impl Assistant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_with_a_number_is_a_place_to_go() {
+        let all = include_str!("../../../tests/people/to_desktops_unseen.tsv");
+        let lines: Vec<&str> = all.lines().filter(|l| !l.starts_with('#')).collect();
+        let (mut missed, mut wrong) = (Vec::new(), Vec::new());
+        for line in &lines {
+            let (said, wanted) = line.split_once('\t').unwrap();
+            let got = goes_to_a_desktop(said).filter(|(_, sure)| *sure);
+            let wanted = wanted.parse::<u32>().ok();
+            match got.map(|(n, _)| n) {
+                got if got == wanted => {}
+                None => missed.push(said),
+                Some(_) => wrong.push(said),
+            }
+        }
+        println!(
+            "{} of {}, missed {missed:?}",
+            lines.len() - missed.len(),
+            lines.len()
+        );
+        assert!(wrong.is_empty(), "{wrong:?}");
+        assert!(missed.len() <= 3, "{missed:?}");
+    }
 
     #[test]
     fn the_screen_is_shared() {
