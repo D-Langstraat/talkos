@@ -606,7 +606,14 @@ fn beyond(raw: &LlmError) -> Option<Beyond> {
     if has(&["context length", "context window", "context size"]) {
         return Some(Beyond::TooLong);
     }
-    has(&["system memory", "out of memory", "unable to allocate"]).then_some(Beyond::NoMemory)
+    // The system stops a program like that when memory runs out.
+    let killed = [
+        "signal: killed",
+        "system memory",
+        "out of memory",
+        "unable to allocate",
+    ];
+    has(&killed).then_some(Beyond::NoMemory)
 }
 
 /// "requires more system memory (5.5 GiB) than is available (3.2 GiB)".

@@ -446,6 +446,8 @@ struct App {
     asked_is_a_file: bool,
     /// Something was pressed that can't go on yet, and this says so.
     not_yet: Option<&'static str>,
+    /// Changes when a lot of what is seen changes, so all of it is drawn.
+    turned: bool,
     /// Asked about what runs, while it runs, and the answer.
     aside: Option<(String, Reply)>,
     /// Said while something else ran. It goes out when that is over.
@@ -885,6 +887,15 @@ impl App {
         look::read();
         let secure = self.is_secure();
         let only_seen = matches!(message, Message::Seen(_));
+        self.turned ^= matches!(
+            message,
+            Message::Answered(_)
+                | Message::Send
+                | Message::Say(_)
+                | Message::RunAgain(_)
+                | Message::Aside(..)
+                | Message::ShowAll(_)
+        );
         let next = self.take(message);
         let same = self.same_in_the_box(secure);
         let next = Task::batch([next, same, self.is_told(only_seen)]);
@@ -2985,11 +2996,17 @@ impl App {
                 .spacing(4)
         }
         .padding(Padding::from([4, 20]));
+        // Only the lines that changed are drawn again, and letters reach a bit
+        // over their edges. With another paper all of it is.
+        let mut paper = look::paper();
+        if self.turned {
+            paper.b += if paper.b > 0.5 { -1.0 } else { 1.0 } / 255.0;
+        }
         let page = container(page)
             .width(Fill)
             .height(Fill)
-            .style(|_| container::Style {
-                background: Some(Background::Color(look::paper())),
+            .style(move |_| container::Style {
+                background: Some(Background::Color(paper)),
                 border: border::width(1).color(look::line()),
                 ..container::Style::default()
             });

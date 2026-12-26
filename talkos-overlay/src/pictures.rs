@@ -161,6 +161,10 @@ impl<Message> canvas::Program<Message> for Drawn {
             one: bounds.width / 24.0,
             color: self.1,
         };
+        // What is drawn again is found by the shapes, and a straight line is
+        // none. This one covers all of it.
+        let all = Path::rectangle(Point::ORIGIN, bounds.size());
+        sheet.frame.fill(&all, Color::TRANSPARENT);
         let behind = crate::look::inset();
         match self.0 {
             Which::Paper => {

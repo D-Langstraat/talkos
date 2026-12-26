@@ -25,6 +25,9 @@ impl<Message> canvas::Program<Message> for Mic {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
+        // So that all of it is drawn again when it changes.
+        let all = Path::rectangle(Point::ORIGIN, bounds.size());
+        frame.fill(&all, Color::TRANSPARENT);
         let one = bounds.width / 24.0;
         let at = |x: f32, y: f32| Point::new(x * one, y * one);
         let line = Stroke::default()
@@ -63,6 +66,9 @@ impl<Message> canvas::Program<Message> for Lock {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
+        // So that all of it is drawn again when it changes.
+        let all = Path::rectangle(Point::ORIGIN, bounds.size());
+        frame.fill(&all, Color::TRANSPARENT);
         let one = bounds.width / 24.0;
         let at = |x: f32, y: f32| Point::new(x * one, y * one);
         let body = Path::rounded_rectangle(

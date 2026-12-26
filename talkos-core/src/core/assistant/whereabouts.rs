@@ -213,7 +213,9 @@ impl Assistant {
         }
         // A whole path says itself where it would be, and a slip in it is seen.
         let found = self.diagnose(&record)?;
-        if !Path::new(&name).is_absolute() && found.fix.is_none() {
+        let by_hand = ["rm", "rmdir", "unlink"];
+        let deletes = command.split_whitespace().any(|w| by_hand.contains(&w));
+        if (!Path::new(&name).is_absolute() || deletes) && found.fix.is_none() {
             return None;
         }
         match self.put_right(session, command, &found) {

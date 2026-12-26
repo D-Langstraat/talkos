@@ -432,6 +432,7 @@ theyre_empty = "They're empty."
 no_words_in_it = "There are no words in it that I can read. {known}"
 
 [engine]
+running = "Running {command}"
 it_uses_your_rights = "it uses your administrator rights"
 what_that_does = " What that does: {what}."
 was_that_a_name = "I couldn't tell if that was your answer, so I haven't done anything. If it was, say \"call it\" and then the name."

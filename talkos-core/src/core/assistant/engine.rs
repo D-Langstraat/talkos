@@ -3579,7 +3579,13 @@ impl Assistant {
             }
         }
         let desktop_part = installers::desktop_part(plan);
-        progress(Progress::Doing(plan.summary.clone()));
+        progress(Progress::Doing(match plan.typed {
+            true => t!(
+                "engine.running",
+                command = shorten(&plan.commands.join("; "), 60)
+            ),
+            false => plan.summary.clone(),
+        }));
         let mut cwd = self.cwd(session);
         self.ran.borrow_mut().extend(plan.commands.iter().cloned());
         let before = (plan.undo.is_none() && !plan.for_good)

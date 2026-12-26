@@ -225,8 +225,13 @@ impl Assistant {
     /// is left when it does.
     fn has_room_for(&self, tokens: u32) -> bool {
         if let Err(why) = self.brain.try_room(tokens) {
-            self.log("INFO", &format!("no room for {tokens}: {why}"));
-            return false;
+            // Without a model that runs, only the memory can say it.
+            let slot = &self.brain.beyond;
+            let beyond = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+            self.log("INFO", &format!("tried {tokens}, {beyond:?}: {why}"));
+            if beyond.is_some() {
+                return false;
+            }
         }
         let memory = self.run_quietly("grep MemAvailable /proc/meminfo").stdout;
         let free = memory.lines().find_map(|line| {

@@ -9699,7 +9699,7 @@ fn a_change_in_plain_sight_gets_a_word() {
         ),
         ("make the clock green", "Done."),
         ("hide the time", "Hidden."),
-        ("show the time again", "It's back."),
+        ("show the clock in the bar", "It's back."),
         ("make the background black", "Done."),
         ("snap to the left", "Moved."),
         ("bigger", "Bigger."),
