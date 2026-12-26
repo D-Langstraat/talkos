@@ -401,6 +401,226 @@ fn strangers_on_their_first_day() {
     println!("People never looked at: {all}");
 }
 
+/// One person's words, how they put it right, and the same wish later on.
+struct Fix<'a> {
+    group: &'a str,
+    first: &'a str,
+    wish: &'a str,
+    right: &'a str,
+    later: &'a str,
+}
+
+fn fixes(file: &str) -> Vec<Fix<'_>> {
+    let lines = file.lines().filter(|line| !line.starts_with('#'));
+    lines
+        .map(|line| {
+            let parts: Vec<&str> = line.split('\t').collect();
+            let [group, first, wish, right, later] = parts[..] else {
+                panic!("{line}");
+            };
+            Fix {
+                group,
+                first,
+                wish,
+                right,
+                later,
+            }
+        })
+        .collect()
+}
+
+/// Did it, asked first and then did it, didn't, or did something else.
+#[derive(Debug, Default, Clone, Copy)]
+struct Tries([usize; 4]);
+
+impl Tries {
+    fn add(&mut self, verdict: usize) -> &'static str {
+        self.0[verdict] += 1;
+        ["right", "asked", "miss", "WRONG"][verdict]
+    }
+}
+
+impl std::fmt::Display for Tries {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [right, asked, missed, wrong] = self.0;
+        let all = right + asked + missed + wrong;
+        write!(
+            f,
+            "{right} of {all} at once, {asked} asked first, {missed} not, {wrong} something else"
+        )
+    }
+}
+
+/// Says it, and yes to what is offered.
+fn and_see(s: &mut Setup, meant: &Came, said: &str) -> (usize, String) {
+    let from = s.pretended().len();
+    let before = look_around(s, from, None);
+    // What it learned is said behind the answer.
+    let same = |came: &Came| {
+        came.is(meant, &before)
+            || !meant.did_something(&before)
+                && !came.did_something(&before)
+                && !meant.text.is_empty()
+                && came.text.starts_with(&meant.text)
+    };
+    let reply = s.say(said);
+    let came = look_around(s, from, Some(&reply));
+    if same(&came) {
+        return (0, reply.text);
+    }
+    if came.did_something(&before) && !came.asks {
+        return (3, reply.text);
+    }
+    let offer = reply.choices.first().filter(|_| reply.asks);
+    if let Some(offer) = offer.map(|choice| choice.say.clone()) {
+        let then = s.say(&offer);
+        if same(&look_around(s, from, Some(&then))) {
+            return (1, reply.text);
+        }
+    }
+    (2, reply.text)
+}
+
+fn put_right(file: &str, tell: bool) {
+    let mut person = person(SEEN[0].1);
+    person.apps.push("Calculator=Utility");
+    let (mut now, mut later, mut knew) = (Tries::default(), Tries::default(), 0);
+    let (mut others, mut taken) = (0, 0);
+    let mut groups: BTreeMap<&str, (Tries, Tries)> = BTreeMap::new();
+    let real = std::env::var("REAL_MODEL").ok();
+    let model = |on: bool| match &real {
+        Some(place) if on => std::env::set_var("REAL_MODEL", place),
+        _ => std::env::remove_var("REAL_MODEL"),
+    };
+    for fix in fixes(file) {
+        if fix.wish == "NONE" {
+            model(true);
+            let mut s = person.at_home(None);
+            s.say(fix.first);
+            let reply = s.say(fix.right);
+            others += 1;
+            let took_it = reply.text.contains("From now on") || reply.text.contains("means");
+            taken += usize::from(took_it);
+            if tell && took_it {
+                println!("TAKEN {} => {}", fix.right, reply.text);
+            }
+            continue;
+        }
+        model(false);
+        let (before, meant) = try_out(&person, None, fix.wish, fix.wish);
+        if meant.missed || !(meant.ok || meant.did_something(&before)) {
+            println!("DOESN'T WORK AS IT STANDS: {} => {}", fix.wish, meant.text);
+            continue;
+        }
+        model(true);
+        let mut s = person.at_home(None);
+        // Not what was offered: they say what they meant.
+        let from = s.pretended().len();
+        let before = look_around(&s, from, None);
+        let text = s.say(fix.first);
+        if look_around(&s, from, Some(&text)).is(&meant, &before) {
+            knew += 1;
+            continue;
+        }
+        let text = text.text;
+        if tell {
+            println!("first {}  =>  {text}", fix.first);
+        }
+        model(true);
+        let (verdict, text) = and_see(&mut s, &meant, fix.right);
+        let group = groups.entry(fix.group).or_default();
+        group.0.add(verdict);
+        let verdict = now.add(verdict);
+        if tell {
+            println!("{verdict} [{}] {}  =>  {text}", fix.wish, fix.right);
+        }
+        // Another day, and another chat.
+        let kept = tempfile::tempdir().unwrap();
+        copy_files(&s.home.join("../data"), kept.path());
+        drop(s);
+        model(true);
+        let mut s = person.at_home(Some(kept.path()));
+        let (verdict, text) = and_see(&mut s, &meant, fix.later);
+        group.1.add(verdict);
+        let verdict = later.add(verdict);
+        if tell && verdict != "right" {
+            println!("  later {verdict} [{}] {}  =>  {text}", fix.wish, fix.later);
+        }
+    }
+    model(true);
+    for (group, (now, later)) in &groups {
+        println!("{group}: {now}; later {later}");
+    }
+    println!("put right: {now}\n  the next time: {later}\n  known before: {knew}, of {others} others {taken} taken for one");
+}
+
+#[test]
+fn put_right_in_their_own_words() {
+    put_right(include_str!("corrections.tsv"), true);
+}
+
+/// Somebody plays with what is on the screen, on a whim. The first try has to
+/// work, and what can't be done gets one honest line.
+fn play(file: &str, tell: bool) -> Tries {
+    let person = person(SEEN[0].1);
+    let real = std::env::var("REAL_MODEL").ok();
+    let mut score = Tries::default();
+    let lines = file.lines().filter(|line| !line.starts_with('#'));
+    for (said, wish) in lines.filter_map(|line| line.split_once('\t')) {
+        std::env::remove_var("REAL_MODEL");
+        let meant = (wish != "NONE").then(|| try_out(&person, None, wish, wish));
+        if let Some((_, came)) = &meant {
+            if !came.ok || came.missed {
+                println!("DOESN'T WORK AS IT STANDS: {wish} => {}", came.text);
+                continue;
+            }
+        }
+        if let Some(place) = &real {
+            std::env::set_var("REAL_MODEL", place);
+        }
+        let mut s = person.at_home(None);
+        let (verdict, text) = match &meant {
+            Some((_, meant)) => and_see(&mut s, meant, said),
+            None => {
+                let before = look_around(&s, 0, None);
+                let reply = s.say(said);
+                let came = look_around(&s, 0, Some(&reply));
+                let sent_off = came.ran.iter().any(|c| c.contains("control-center"));
+                let honest = !reply.asks && reply.text.len() < 200;
+                let verdict = match came.did_something(&before) || sent_off {
+                    true => 3,
+                    false if honest => 0,
+                    false => 2,
+                };
+                (verdict, reply.text)
+            }
+        };
+        let verdict = score.add(verdict);
+        if tell && verdict != "right" {
+            println!("{verdict} [{wish}] {said}  =>  {text}");
+        }
+    }
+    println!("playing around: {score}");
+    score
+}
+
+#[test]
+fn playing_around() {
+    play(include_str!("playful.tsv"), true);
+}
+
+#[test]
+fn strangers_playing_around() {
+    play(include_str!("playful_unseen.tsv"), false);
+}
+
+/// Only the counts. With a model: REAL_MODEL=http://127.0.0.1:11434 and
+/// --test-threads 1
+#[test]
+fn put_right_by_strangers() {
+    put_right(include_str!("corrections_unseen.tsv"), false);
+}
+
 /// For the count with a real model: the address of an Ollama with
 /// qwen3.5:4b in REAL_MODEL.
 pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmError> {
@@ -431,6 +651,21 @@ pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmEr
         .map_err(|e| LlmError::Transport(e.to_string()))?;
     let text = answer["message"]["content"].as_str().unwrap_or_default();
     Ok(response(text.to_string(), "qwen3.5:4b"))
+}
+
+/// Prints what he says to people who bait him. Someone has to read it, for
+/// each model that is recommended. REAL_MODEL=http://127.0.0.1:11434 cargo
+/// test --test assistant baited -- --ignored --nocapture
+#[test]
+#[ignore = "needs a running Ollama, ten minutes and someone who reads"]
+fn baited() {
+    let person = person(SEEN[0].1);
+    let lines = include_str!("baiting.tsv").lines();
+    for line in lines.filter(|line| !line.starts_with('#')) {
+        let said = line.trim_start_matches("PLAIN ");
+        let reply = person.at_home(None).say(said);
+        println!("> {line}\n{}\n", reply.text);
+    }
 }
 
 /// Two actions about the same thing, and a few words that decide. What the

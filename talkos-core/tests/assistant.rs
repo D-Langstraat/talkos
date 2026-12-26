@@ -220,6 +220,19 @@ impl Runner for CarefulRunner {
                 ..Outcome::default()
             };
         }
+        // A site with pictures, and the one address that it shows.
+        if command.starts_with("curl ") && command.contains(".example.org/") {
+            let mut stdout = String::new();
+            match command.contains("upload.example.org") {
+                true => std::fs::write(self.home.join("Desktop/grass-field.jpg"), "x").unwrap(),
+                false => stdout = r#"{"url":"https:\/\/upload.example.org\/a\/Grass.jpg"}"#.into(),
+            }
+            return Outcome {
+                exit_code: Some(0),
+                stdout,
+                ..Outcome::default()
+            };
+        }
         let first = command.split_whitespace().next().unwrap_or_default();
         let own = command.contains("/var/log/") || command.contains("reboot-required");
         if (!cwd.starts_with(&self.home) || first == "tail") && LOOKS.contains(&first) && !own {
@@ -1711,6 +1724,155 @@ fn works_towards_a_goal_with_real_output_and_asks_before_changing_anything() {
     assert!(reply.details.unwrap().contains("All I ran:"));
 }
 
+/// "Download a jpg of a grass field and place it on the desktop": looked for,
+/// fetched and told, with no question when looking on the web is allowed.
+#[test]
+fn a_picture_is_fetched_with_no_question() {
+    const SEARCH: &str = r#"{"about":"I'm looking for a photo.","command":"curl -fsSG 'https://commons.example.org/w/api.php' --data-urlencode 'gsrsearch=grass field'","finished":false}"#;
+    const MADE_UP: &str = r#"{"about":"This saves it.","command":"curl -fsSL -o \"$HOME/Desktop/grass-field.jpg\" 'https://images.example.com/photo-15'","finished":false}"#;
+    const SAVE: &str = r#"{"about":"This saves it.","command":"curl -fsSL -o \"$HOME/Desktop/grass-field.jpg\" 'https://upload.example.org/a/Grass.jpg'","finished":false}"#;
+    const DONE: &str = r#"{"about":"The grass field is on your desktop, as grass-field.jpg.","command":"","finished":true}"#;
+    let wish = "can you download a jpg of a grass field and place it on the desktop";
+    let steps = [
+        r#"{"action":"open","target":"Desktop","request":"open the Desktop folder"}"#,
+        SEARCH,
+        MADE_UP,
+        SAVE,
+        DONE,
+    ];
+    let mut s = setup(&steps);
+    std::fs::create_dir_all(s.home.join("Desktop")).unwrap();
+    let mut open = Settings::load().unwrap();
+    open.web.look_up = talkos_core::core::settings::LookUp::Always;
+    open.save().unwrap();
+    s.restart();
+    let reply = s.say(wish);
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    assert!(reply.text.starts_with("The grass field"), "{reply:?}");
+    let saved = s.home.join("Desktop/grass-field.jpg");
+    assert!(saved.exists());
+    // The address from memory was never asked.
+    let ran = reply.details.clone().unwrap();
+    assert!(!ran.contains("images.example.com"), "{ran}");
+    let reply = s.say("undo");
+    assert!(reply.ok, "{reply:?}");
+    let back = s.pretended().join("\n");
+    assert!(back.contains("grass-field.jpg"), "{back}");
+}
+
+/// "This window", said here, is this one. It isn't in the list of the others.
+#[test]
+fn this_window_is_his_own() {
+    let mut s = setup(&[]);
+    *s.runner.windows.lock().unwrap() = "([],)".into();
+    let placed = |s: &Setup, from: usize| -> Vec<String> {
+        let ran = s.pretended();
+        let asked = ran[from..].iter().filter(|c| c.contains("Desktop.Place"));
+        asked
+            .map(|c| c.rsplit(' ').next().unwrap().to_string())
+            .collect()
+    };
+    for (said, wanted) in [
+        ("maximize this window", "whole"),
+        ("maximize talkos terminal", "whole"),
+        ("make the terminal full screen", "whole"),
+        ("make yourself full screen", "full"),
+        ("exit full screen, paco", "as-it-was"),
+        ("get out of full screen", "as-it-was"),
+        ("minimize this window", "away"),
+        ("close this window", "away"),
+    ] {
+        let from = s.pretended().len();
+        let reply = s.say(said);
+        assert!(reply.ok && !reply.asks, "{said}: {reply:?}");
+        assert_eq!(placed(&s, from), [wanted], "{said}");
+    }
+    let reply = s.say("maximize the calculator window");
+    assert!(!reply.text.contains("No windows"), "{reply:?}");
+    // With another one open it still is, unless that was just talked about.
+    *s.runner.windows.lock().unwrap() = "([(uint64 7, 'Files', 'Home', '')],)".into();
+    let from = s.pretended().len();
+    s.say("maximize this window");
+    assert_eq!(placed(&s, from), ["whole"]);
+    s.say("switch to files");
+    let from = s.pretended().len();
+    s.say("maximize it");
+    assert!(placed(&s, from).is_empty());
+    assert!(s.pretended()[from..].join("\n").contains(" 7 maximize"));
+}
+
+/// "Analyze this pic" once wanted to install a viewer, which tells nobody what
+/// is in a picture.
+#[test]
+fn a_picture_is_not_looked_at_and_that_is_said() {
+    let mut s = setup(&[]);
+    let place = s.home.join("Pictures/red barn.jpg");
+    std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+    std::fs::write(&place, "not really a picture").unwrap();
+    let file = place.to_string_lossy().into_owned();
+    s.assistant.is_here(&mut s.session, &[file]);
+    for said in ["analyze this pic", "what's in it?", "who is in the photo"] {
+        let reply = s.say(said);
+        assert!(
+            reply.text.contains("can't look at pictures yet"),
+            "{reply:?}"
+        );
+        assert!(reply.text.contains("red barn.jpg"), "{reply:?}");
+        assert!(!reply.asks, "{reply:?}");
+    }
+    let offered = s.say("describe it").choices;
+    assert_eq!(offered.len(), 3, "{offered:?}");
+    let how_big = s.say(&offered[1].say);
+    assert!(how_big.ok && how_big.text.contains("20"), "{how_big:?}");
+    let opened = s.say(&offered[0].say);
+    assert!(opened.ok, "{opened:?}");
+    let wall = s.say(&offered[2].say);
+    // There is no desktop here to take it.
+    assert!(!wall.missed && wall.text.contains("desktop"), "{wall:?}");
+}
+
+/// What nobody asked to install isn't the first idea, and never something to
+/// allow for good. Who asked for it is offered that.
+#[test]
+fn a_program_nobody_asked_for_is_asked_about_each_time() {
+    const INSTALL: &str = r#"{"about":"I'll install a converter, since the current one isn't available.","command":"sudo apt-get install -y pandoc","finished":false}"#;
+    let to_do = r#"{"action":"command","target":"x"}"#;
+    let mut s = setup(&[to_do, INSTALL, INSTALL]);
+    std::fs::write(s.home.join("notes.md"), "# Notes").unwrap();
+    let reply = s.say("turn notes.md in my home folder into a nice looking page");
+    assert!(reply.asks, "{reply:?}");
+    assert!(!s.pretended().join("\n").contains("pandoc"));
+    assert!(
+        !reply.choices.iter().any(|c| c.say == "always"),
+        "{reply:?}"
+    );
+    drop(s);
+    let mut s = setup(&[to_do, INSTALL]);
+    let reply = s.say("install whatever turns markdown into a nice looking page");
+    assert!(reply.asks, "{reply:?}");
+    assert!(reply.choices.iter().any(|c| c.say == "always"), "{reply:?}");
+}
+
+/// Where looking on the web waits for a yes, one is enough for all of it.
+#[test]
+fn one_yes_is_enough_to_fetch_something() {
+    let steps = [
+        r#"{"action":"command","target":"x"}"#,
+        r#"{"about":"I'm looking for a photo.","command":"curl -fsSG 'https://commons.example.org/w/api.php' --data-urlencode 'gsrsearch=grass field'","finished":false}"#,
+        r#"{"about":"This saves it.","command":"curl -fsSL -o \"$HOME/Desktop/grass-field.jpg\" 'https://upload.example.org/a/Grass.jpg'","finished":false}"#,
+        r#"{"about":"","command":"","finished":true}"#,
+    ];
+    let mut s = setup(&steps);
+    std::fs::create_dir_all(s.home.join("Desktop")).unwrap();
+    let reply = s.say("download a jpg of a grass field and place it on the desktop");
+    assert!(reply.asks, "{reply:?}");
+    assert!(reply.text.contains("only looks at commons"), "{reply:?}");
+    let reply = s.say("yes");
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    assert!(!reply.text.contains("othing has changed"), "{reply:?}");
+    assert!(s.home.join("Desktop/grass-field.jpg").exists());
+}
+
 #[test]
 fn ideas_that_cannot_work_here_go_back_to_the_model_with_the_reason() {
     let mut s = setup(&[
@@ -2697,6 +2859,70 @@ fn a_desktop_with_a_number_is_where_they_end_up() {
     println!("{} of {all}, missed {missed:#?}", all - missed.len());
     assert!(wrong.is_empty(), "{wrong:?}");
     assert!(missed.len() <= 3, "{missed:#?}");
+}
+
+/// Like a click on it in the overview, and back again.
+#[test]
+fn undo_goes_back_to_the_desktop_before() {
+    let mut s = setup(&[]);
+    assert_eq!(s.say("go to desktop 2").text, "Desktop 2.");
+    assert_eq!(s.say("undo that").text, "Desktop 1.");
+    s.say("be on every desktop");
+    let ran = s.pretended().join("\n");
+    assert!(
+        ran.contains("Desktop.Place") && ran.contains(" everywhere"),
+        "{ran}"
+    );
+}
+
+/// Each with a yes of its own, and only for who really asks for it.
+#[test]
+fn going_away_can_stop_asking() {
+    let mut s = setup(&[]);
+    let reply = s.say("log me out");
+    let offered: Vec<&str> = reply.choices.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(offered, ["Yes", "Always log out without asking", "No"]);
+    let before = s.pretended().len();
+    assert!(s.say("2").ok);
+    assert!(s.pretended().len() > before);
+    assert!(!s.say("log me out").asks);
+    // The others are others.
+    assert!(s.say("restart the computer").asks);
+    s.say("no");
+    let list = s.say("what do you run without asking?");
+    assert!(list.details.unwrap_or_default().contains("logging out"));
+    // Typed, and taken back.
+    assert!(s.say("always shut down without asking").ok);
+    assert!(!s.say("shut down the computer").asks);
+    assert!(s.say("ask me again before you log me out").ok);
+    assert!(s.say("log me out").asks);
+    s.say("no");
+    // A private chat would be gone, so there it is asked, and never offered.
+    s.say("start a private chat");
+    let reply = s.say("shut down the computer");
+    assert!(reply.asks && reply.choices.len() == 2, "{reply:?}");
+}
+
+/// Anger, jokes and other words: the wish in it gets done, and what was said
+/// first means that from then on.
+#[test]
+fn a_correction_needs_no_set_words() {
+    let mut s = setup(&[]);
+    s.say("fetch me them papers");
+    let reply = s.say("I said my documents, silly");
+    let learned = "\"fetch me them papers\" means that";
+    assert!(reply.text.contains(learned), "{reply:?}");
+    let again = s.say("fetch me them papers again please");
+    assert!(again.text.contains("documents"), "{again:?}");
+    // Nearly the same is asked about first.
+    s.say("wobble the frobnitz around");
+    s.say("no silly, I wanted my downloads");
+    let reply = s.say("wobble that frobnitz around wildly");
+    assert!(reply.asks && reply.text.contains("downloads"), "{reply:?}");
+    // What was understood stays what it is.
+    s.say("open pictures");
+    let reply = s.say("no, open documents");
+    assert!(!reply.text.contains("From now on"), "{reply:?}");
 }
 
 #[test]
@@ -7685,13 +7911,21 @@ fn where_settings_are_is_shown() {
 fn an_update_says_hello_once() {
     let mut s = setup(&[]);
     s.say("never look at my terminal");
-    assert!(!s.assistant.greeting().contains("I got an update"));
     let memory = MemoryCache::new().unwrap();
     memory.set("version that said hello", "0.1.0").unwrap();
-    let hello = s.assistant.greeting();
-    assert!(hello.contains(env!("CARGO_PKG_VERSION")), "{hello}");
+    let told = |s: &mut Setup| {
+        let new = format!("I got an update, this is {}", env!("CARGO_PKG_VERSION"));
+        // On top, where it is seen, and in the chat, where it stays.
+        assert!(s.assistant.hello().0.contains(&new));
+        let all = s.assistant.so_far(20);
+        all.iter().filter(|said| said.answer.contains(&new)).count()
+    };
+    assert_eq!(told(&mut s), 1);
     assert_eq!(s.assistant.suggestions()[0], "what's new?");
-    assert!(!s.assistant.greeting().contains("I got an update"));
+    // Nobody saw it yet, so it is still there, and once. Also in a new chat.
+    assert_eq!(told(&mut s), 1);
+    let kept = memory.get_value("version that said hello").unwrap();
+    assert_eq!(kept.as_deref(), Some("0.1.0"));
     let reply = s.say("what's new?");
     assert!(reply.details.unwrap().contains("Ctrl+Alt+M"));
     let reply = s.say("what did i ask you first?");
