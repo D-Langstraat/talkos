@@ -300,24 +300,16 @@ pub struct WeatherSettings {
 }
 
 /// The Smart Terminal's own window.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct WindowSettings {
     /// The newest message, its buttons and the line to type in are at the
     /// bottom. Otherwise all three are at the top.
     pub newest_at_bottom: bool,
     /// The mic beside the line to type in. Whether TalkOS may listen is
-    /// another switch.
-    pub mic_button: bool,
-}
-
-impl Default for WindowSettings {
-    fn default() -> Self {
-        Self {
-            newest_at_bottom: false,
-            mic_button: true,
-        }
-    }
+    /// another switch, and until listening works well it is only in the way.
+    /// The name is a new one, because older files say yes to it for everyone.
+    pub shows_mic: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -720,7 +712,7 @@ mod tests {
             "terminal.keep",
             "weather.unit",
             "window.newest_at_bottom",
-            "window.mic_button",
+            "window.shows_mic",
             "chats.delete_without_asking",
             "self_repair.check",
             "self_repair.build",

@@ -44,14 +44,22 @@ Write only what was said. Do not add advice.";
 
 impl Assistant {
     /// Keep one side of the conversation, in memory and on disk.
-    pub(super) fn remember(&mut self, role: &'static str, text: &str, private: bool) {
+    /// Says which message it became, when it was written down.
+    pub(super) fn remember(
+        &mut self,
+        role: &'static str,
+        text: &str,
+        private: bool,
+    ) -> Option<i64> {
+        let mut message = None;
         if let Some(id) = self.conversation {
             let saved = self
                 .parts
                 .memory
                 .add_conversation_message(id, role, text, tokens(text));
-            if let Err(e) = saved {
-                self.log("WARN", &format!("message not saved: {e}"));
+            match saved {
+                Ok(id) => message = Some(id),
+                Err(e) => self.log("WARN", &format!("message not saved: {e}")),
             }
         }
         self.turns.push(Turn {
@@ -61,7 +69,22 @@ impl Assistant {
             stayed: self.brain.mode == AiMode::Local,
             sent: None,
             at: chrono::Utc::now().timestamp(),
+            cloud: None,
         });
+        message
+    }
+
+    /// The last answer is from the cloud, and stays marked as that.
+    pub(super) fn it_was_the_cloud(&mut self, message: Option<i64>, model: &str) {
+        let Some(turn) = self.turns.last_mut() else {
+            return;
+        };
+        turn.cloud = Some(model.to_string());
+        if let Some(id) = message {
+            if let Err(e) = self.parts.memory.came_from_the_cloud(id, model) {
+                self.log("WARN", &format!("not marked as from the cloud: {e}"));
+            }
+        }
     }
 
     /// Pick up where the last run left off: the newest summary and everything
@@ -90,6 +113,7 @@ impl Assistant {
                 stayed: true,
                 sent: None,
                 at: seconds(&m.timestamp).unwrap_or_default(),
+                cloud: m.cloud.clone(),
             })
             .collect();
     }
@@ -320,6 +344,7 @@ impl Assistant {
             private: true,
             stayed: true,
             sent: None,
+            cloud: None,
         }];
         self.turns.append(&mut kept);
         false

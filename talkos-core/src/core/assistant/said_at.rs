@@ -16,6 +16,9 @@ pub struct Said {
     /// They typed a command, so it can run again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bash: bool,
+    /// The model in the cloud that answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<String>,
 }
 
 /// How this desktop writes the time. One for the whole program, because it is

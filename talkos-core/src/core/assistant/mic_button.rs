@@ -6,6 +6,17 @@ use super::engine::Assistant;
 use super::reply::Reply;
 use crate::t;
 
+/// What it is called on the screen.
+const BUTTON: &[&str] = &["button", "icon", "symbol", "picture"];
+
+/// Whether they say "button", which isn't needed and isn't about something
+/// else either.
+pub(super) fn by_name(text: &str) -> bool {
+    text.to_lowercase()
+        .split_whitespace()
+        .any(|w| BUTTON.contains(&w))
+}
+
 /// Whether to show it, when that is what was asked.
 pub(super) fn understand(text: &str) -> Option<bool> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
@@ -14,7 +25,7 @@ pub(super) fn understand(text: &str) -> Option<bool> {
         .filter(|w| !w.is_empty() && !CHATTER.contains(w))
         .collect();
     let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
-    let the_button = has(&["button", "icon", "symbol", "picture"]);
+    let the_button = has(BUTTON);
     if !has(&["mic", "microphone", "mike"]) || words.len() > 12 {
         return None;
     }
@@ -53,9 +64,9 @@ pub(super) fn brings_back(words: &[&str]) -> bool {
 
 impl Assistant {
     pub(super) fn show_mic_button(&mut self, shown: bool) -> Reply {
-        let before = std::mem::replace(&mut self.settings.window.mic_button, shown);
+        let before = std::mem::replace(&mut self.settings.window.shows_mic, shown);
         if let Err(e) = self.settings.save() {
-            self.settings.window.mic_button = before;
+            self.settings.window.shows_mic = before;
             return Reply::sorry(t!("copying.i_couldnt_keep_that", e = e));
         }
         match shown {

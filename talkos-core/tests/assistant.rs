@@ -1574,6 +1574,22 @@ fn one_question_can_go_to_the_cloud_and_nothing_else_does() {
     assert_eq!(reply.source, Source::Local("small".into()), "{reply:?}");
     assert_eq!(s.cloud.got.lock().unwrap().len(), 2);
     assert_eq!(s.assistant.status().mode, AiMode::Local);
+    // Which ones it wrote stays to be seen, also after a restart.
+    let theirs = |s: &Setup| -> Vec<bool> {
+        let all = s.assistant.so_far(10);
+        all.iter().map(|said| said.cloud.is_some()).collect()
+    };
+    assert_eq!(theirs(&s), [false, true, true, false]);
+    s.restart();
+    assert_eq!(theirs(&s), [false, true, true, false]);
+}
+
+#[test]
+fn the_mic_button_is_there_once_someone_wants_it() {
+    let mut s = setup(&[]);
+    assert!(s.assistant.status().no_mic_button);
+    let reply = s.say("show the mic button");
+    assert!(!s.assistant.status().no_mic_button, "{reply:?}");
 }
 
 #[test]
@@ -2665,6 +2681,47 @@ fn small_words_need_no_model() {
     assert!(reply.ok && !reply.asks, "{}", reply.text);
     assert!(s.say("who are you?").text.contains("Paco"));
     assert_eq!(s.questions_to_the_model(), 0);
+}
+
+#[test]
+fn the_ending_in_a_name_decides_what_is_made() {
+    let mut s = setup(&[]);
+    let desktop = s.home.join("Desktop");
+    std::fs::create_dir_all(&desktop).unwrap();
+    for (said, there) in [
+        (
+            "create a md doc called recipes.md on the desktop",
+            "recipes.md",
+        ),
+        (
+            "make a markdown file called chores on the desktop",
+            "chores.md",
+        ),
+        ("make a new doc called plan.txt on the desktop", "plan.txt"),
+        (
+            "create a document called Letter.docx on the desktop",
+            "Letter.docx",
+        ),
+        (
+            "make a new text file called list.txt on the desktop",
+            "list.txt",
+        ),
+        (
+            "make a new spreadsheet called costs.csv on the desktop",
+            "costs.csv",
+        ),
+    ] {
+        let reply = s.say(said);
+        assert!(
+            reply.ok && desktop.join(there).is_file(),
+            "{said}: {reply:?}"
+        );
+        let kind = said.contains("called plan.txt") || said.contains("costs.csv");
+        assert_eq!(reply.text.contains("as its name says"), kind, "{reply:?}");
+    }
+    let mut all: Vec<_> = std::fs::read_dir(&desktop).unwrap().flatten().collect();
+    all.retain(|file| !file.file_name().to_string_lossy().ends_with(".desktop"));
+    assert_eq!(all.len(), 6, "{all:?}");
 }
 
 #[test]
@@ -5765,6 +5822,31 @@ fn what_a_page_says_to_say_is_understood() {
             missed.push((example, reply.text));
         } else if reply.asks {
             s.say("no");
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+
+/// What a press does, the same words typed by hand do too.
+#[test]
+fn what_the_menu_does_can_be_typed() {
+    let mut s = setup(&[]);
+    s.say("hello");
+    let menu = s.assistant.menu();
+    let mut missed = Vec::new();
+    for tab in menu.tabs.iter().skip(1) {
+        let rows = tab.sections.iter().flat_map(|section| &section.rows);
+        for choice in rows
+            .filter(|row| row.kind != Kind::Opens)
+            .flat_map(|row| &row.choices)
+        {
+            let reply = s.say(&choice.say);
+            if reply.missed || reply.text.starts_with("Did you mean") {
+                missed.push((choice.say.clone(), reply.text));
+            }
+            if reply.asks {
+                s.say("no");
+            }
         }
     }
     assert!(missed.is_empty(), "{missed:#?}");

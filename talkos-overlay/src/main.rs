@@ -250,7 +250,7 @@ enum Message {
     Picked(Result<(Box<Reply>, Status, Menu), String>),
     /// The same, and the answer is read right there.
     Show(String),
-    /// Said in the chat, which is behind the menu.
+    /// Said in the chat, so the menu gets out of its way.
     FromMenu(String),
     /// A page behind one of its tabs.
     Page(String),
@@ -536,6 +536,8 @@ struct Exchange {
     bash: bool,
     /// Files that were dropped.
     file: bool,
+    /// The model in the cloud that answered. This stays in sight.
+    cloud: Option<String>,
 }
 
 /// The whole window takes what is held over it, and says what that does.
@@ -1382,10 +1384,7 @@ impl App {
                 self.reply = Some(Reply::sorry(e));
                 self.hide_the_menu()
             }
-            Message::FromMenu(say) => {
-                self.menu_stays = Some(Instant::now());
-                self.say(say)
-            }
+            Message::FromMenu(say) => self.does(menu::Does::Leave(say)),
             Message::Tab(tab) => {
                 let Some(open) = &mut self.settings else {
                     return Task::none();
@@ -2052,6 +2051,7 @@ impl App {
                     details: None,
                     bash: said.bash,
                     file: false,
+                    cloud: said.cloud.clone(),
                 }
             })
             .collect();
@@ -2246,7 +2246,11 @@ impl App {
         if self.input.trim().is_empty() || self.busy || asked {
             return &[];
         }
-        &self.matches.found
+        // A few, so that the talk keeps most of the room.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let most = ((self.height() * 0.4 / 38.0) as usize).clamp(2, 5);
+        let found = &self.matches.found;
+        &found[..found.len().min(most)]
     }
 
     fn say(&mut self, words: String) -> Task<Message> {
@@ -2363,6 +2367,10 @@ impl App {
                 details: reply.details,
                 bash: reply.to_bash,
                 file: self.asked_is_a_file,
+                cloud: match reply.source {
+                    Source::Cloud(model) => Some(model),
+                    _ => None,
+                },
             });
             let extra = self.past.len().saturating_sub(SHOWN);
             self.past.drain(..extra);
@@ -2752,13 +2760,13 @@ impl App {
         if self.shown_matches().is_empty() {
             return self.talk();
         }
+        // Right at the line to type in, and what was said stays in sight.
         match self.status.newest_at_bottom {
-            true => container(self.offers())
-                .height(Fill)
-                .align_bottom(Fill)
-                .into(),
-            false => self.offers(),
+            true => column![self.talk(), self.offers()],
+            false => column![self.offers(), self.talk()],
         }
+        .spacing(4)
+        .into()
     }
 
     /// Apps, files and more that fit what is being typed.
@@ -2791,12 +2799,7 @@ impl App {
             None => t!("window.enter_says_it_as_it_is"),
         };
         column![
-            column(rows)
-                .spacing(2)
-                .height(match self.status.newest_at_bottom {
-                    true => Shrink,
-                    false => Fill,
-                }),
+            column(rows).spacing(2),
             text(hint).size(12).color(look::faint()),
             space().height(12),
         ]
@@ -3295,7 +3298,11 @@ impl App {
         if let Some(details) = &exchange.details {
             body = body.push(self.as_it_is(details, (place, DETAILS)));
         }
-        self.with_the_time(body, exchange.at, alone, String::new())
+        let cloud = exchange.cloud.clone().map(|model| {
+            let says = Source::Cloud(model).label();
+            text(says).size(12).color(look::cloud())
+        });
+        self.with_the_time(body.push(cloud), exchange.at, alone, String::new())
     }
 
     /// Commands and their output.

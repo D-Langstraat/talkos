@@ -405,6 +405,8 @@ pub(super) struct Turn {
     pub sent: Option<String>,
     /// In seconds since 1970.
     pub at: i64,
+    /// The model in the cloud that said it.
+    pub cloud: Option<String>,
 }
 
 /// How TalkOS is set right now, for whatever shows it.
@@ -738,7 +740,7 @@ impl Assistant {
                 && !self.is_private(),
             conversation: self.conversation,
             newest_at_bottom: self.settings.window.newest_at_bottom,
-            no_mic_button: !self.settings.window.mic_button,
+            no_mic_button: !self.settings.window.shows_mic,
             timers: self.parts.timers.all(),
             counts_to_24: self.counts_to_24,
             folder: None,
@@ -785,9 +787,13 @@ impl Assistant {
                     ..Said::default()
                 }),
                 "assistant" => match all.last_mut() {
-                    Some(said) if said.answer.is_empty() => said.answer = turn.text.clone(),
+                    Some(said) if said.answer.is_empty() => {
+                        said.answer.clone_from(&turn.text);
+                        said.cloud.clone_from(&turn.cloud);
+                    }
                     _ => all.push(Said {
                         answer: turn.text.clone(),
+                        cloud: turn.cloud.clone(),
                         at,
                         ..Said::default()
                     }),
@@ -1246,7 +1252,10 @@ impl Assistant {
         self.speak(&mut reply);
         let private = reply.details.is_some() || !reply.evidence.is_empty();
         if self.kept_request {
-            self.remember("assistant", &reply.text, private);
+            let message = self.remember("assistant", &reply.text, private);
+            if let Source::Cloud(model) = &reply.source {
+                self.it_was_the_cloud(message, model);
+            }
         }
         if reply.copy.is_none() {
             self.last_answer = Some((reply.text.clone(), reply.details.clone()));

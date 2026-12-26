@@ -913,7 +913,7 @@ impl Assistant {
                 t!("menu.mic_button"),
                 "hide the mic button",
                 "show the mic button",
-                set.window.mic_button,
+                set.window.shows_mic,
             )
             .about(t!("menu.talking_isnt_ready")),
         ]

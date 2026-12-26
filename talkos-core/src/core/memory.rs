@@ -145,6 +145,8 @@ pub struct ConversationMessage {
     pub message: String,
     pub timestamp: String,
     pub token_count: i64,
+    /// Which model in the cloud wrote it, if one did.
+    pub cloud: Option<String>,
 }
 
 // -------------------------------------------------------------
@@ -685,6 +687,17 @@ impl MemoryCache {
         Ok(message_id)
     }
 
+    /// The cloud wrote this message.
+    pub fn came_from_the_cloud(&self, message: i64, model: &str) -> Result<(), MemoryError> {
+        self.open_conn()?
+            .execute(
+                "update conversation_messages set cloud = ?1 where id = ?2",
+                params![model, message],
+            )
+            .map(|_| ())
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))
+    }
+
     /// Load all messages for a conversation
     pub fn load_conversation_messages(
         &self,
@@ -695,7 +708,7 @@ impl MemoryCache {
         let mut stmt = conn
             .prepare(
                 r#"
-                SELECT id, conversation_id, role, message, timestamp, token_count
+                SELECT id, conversation_id, role, message, timestamp, token_count, cloud
                 FROM conversation_messages
                 WHERE conversation_id = ?1
                 ORDER BY id ASC
@@ -712,6 +725,7 @@ impl MemoryCache {
                     message: row.get(3)?,
                     timestamp: row.get(4)?,
                     token_count: row.get(5)?,
+                    cloud: row.get(6)?,
                 })
             })
             .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
@@ -1556,6 +1570,15 @@ impl MemoryCache {
             "#,
         )
         .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+
+        // Chats from before 0.5.8 don't know it.
+        let has_it = conn
+            .prepare("SELECT cloud FROM conversation_messages LIMIT 0")
+            .is_ok();
+        if !has_it {
+            conn.execute_batch("alter table conversation_messages add column cloud TEXT")
+                .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        }
 
         Ok(())
     }
