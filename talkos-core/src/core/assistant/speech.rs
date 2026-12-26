@@ -379,7 +379,8 @@ fn program(name: &str) -> Option<PathBuf> {
 
 /// What is said out loud: the first sentence or two, and never code or output.
 pub fn out_loud(reply: &Reply) -> String {
-    let text = reply.text.split("```").next().unwrap_or_default();
+    let text = reply.aloud.as_deref().unwrap_or(&reply.text);
+    let text = text.split("```").next().unwrap_or_default();
     let mut said = String::new();
     for sentence in text.split_inclusive(['.', '?', '!', '\n']) {
         if !said.is_empty() && said.len() + sentence.len() > LONGEST {
@@ -387,8 +388,7 @@ pub fn out_loud(reply: &Reply) -> String {
         }
         said.push_str(sentence);
     }
-    let said = said.replace("°F", " degrees").replace("°C", " degrees");
-    let said: String = said.chars().filter(|c| !"*_`#".contains(*c)).collect();
+    let said = super::aloud::aloud(&said);
     crate::core::text::shorten(said.trim(), LONGEST * 2)
 }
 

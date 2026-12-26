@@ -163,6 +163,18 @@ pub fn text(key: &str) -> &'static str {
 
 /// The text of one thing from a list in the code, by its English name there:
 /// `named("holds", "memory.db")` is `holds.memory_db`.
+#[cfg(test)]
+pub(crate) fn every_sentence() -> Vec<String> {
+    let texts = languages()[NOW.load(Ordering::Relaxed)].values();
+    texts
+        .flat_map(|entry| match entry {
+            Entry::Same(text) => vec![text.clone()],
+            Entry::ByCount(all) => all.values().cloned().collect(),
+            Entry::List(all) => all.clone(),
+        })
+        .collect()
+}
+
 pub fn named(part: &str, name: &str) -> &'static str {
     text(&key_of(part, name))
 }

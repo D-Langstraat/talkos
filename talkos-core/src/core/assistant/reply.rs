@@ -51,6 +51,10 @@ pub struct Reply {
     /// For the clipboard. Only a window can put it there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<String>,
+    /// What a voice says in place of the text: the result in everyday words,
+    /// where the text only points at what is on the screen.
+    #[serde(skip)]
+    pub aloud: Option<String>,
     pub source: Source,
     pub took_ms: u64,
     /// The request was carried out or answered.

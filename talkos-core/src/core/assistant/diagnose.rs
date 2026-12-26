@@ -402,6 +402,44 @@ pub fn nothing_to_stop(part: &str, exit_code: Option<i32>) -> Option<String> {
     ))
 }
 
+/// Some programs answer with their exit code: grep ends with 1 when nothing
+/// matched, diff when two files differ. That is what was asked, no failure.
+/// Every one of these also has a code for real trouble, which stays one.
+pub fn an_answer(part: &str, exit_code: Option<i32>, stderr: &str) -> Option<&'static str> {
+    // The last of a pipe decides.
+    let part = part.rsplit(" | ").next().unwrap_or(part);
+    let words: Vec<&str> = part
+        .split_whitespace()
+        .skip_while(|w| *w == "sudo" || w.contains('=') && !w.starts_with('-'))
+        .collect();
+    let program = words.first()?.rsplit('/').next()?;
+    let has = |word: &str| words[1..].contains(&word);
+    let code = exit_code?;
+    if (program, code) == ("crontab", 1) && has("-l") && stderr.contains("no crontab for") {
+        return Some(t!("diagnose.no_plans_in_crontab"));
+    }
+    // Anything it complains about is more than an answer.
+    if !stderr.trim().is_empty() {
+        return None;
+    }
+    Some(match (program, code) {
+        ("grep" | "egrep" | "fgrep" | "zgrep" | "rg", 1) => t!("diagnose.nothing_matches"),
+        ("git", 1) if has("grep") => t!("diagnose.nothing_matches"),
+        ("diff" | "cmp" | "colordiff", 1) => t!("diagnose.they_differ"),
+        ("git", 1) if has("diff") => t!("diagnose.they_differ"),
+        ("pgrep" | "pidof", 1) => t!("diagnose.nothing_like_that_runs"),
+        ("fuser" | "lsof", 1) => t!("diagnose.nothing_uses_that"),
+        ("which", 1) => t!("diagnose.no_such_program_here"),
+        ("command" | "type", 1) if has("-v") || has("-p") => t!("diagnose.no_such_program_here"),
+        ("apt" | "dpkg" | "dpkg-query", 1) if has("list") || has("-l") => {
+            t!("diagnose.nothing_matches")
+        }
+        ("systemctl", 3) if has("is-active") || has("status") => t!("diagnose.it_isnt_running"),
+        ("systemctl", 1) if has("is-enabled") => t!("diagnose.it_doesnt_start_by_itself"),
+        _ => return None,
+    })
+}
+
 /// Places in source code that an error message points at.
 pub fn code_places(record: &Record) -> Vec<(PathBuf, usize)> {
     let output = format!("{}\n{}", record.stderr_tail, record.stdout_tail);
@@ -924,6 +962,51 @@ mod tests {
         assert_eq!(nothing_to_stop("pkill x", Some(2)), None);
         assert_eq!(nothing_to_stop("pkill", Some(1)), None);
         assert_eq!(nothing_to_stop("grep x y", Some(1)), None);
+    }
+
+    #[test]
+    fn an_answer_in_an_exit_code_is_no_failure() {
+        for (part, code) in [
+            ("grep -r owl notes", 1),
+            ("ls | grep -c owl", 1),
+            ("LC_ALL=C sudo grep owl /etc/hosts", 1),
+            ("diff a.txt b.txt", 1),
+            ("/usr/bin/cmp a b", 1),
+            ("pgrep krita", 1),
+            ("which krita", 1),
+            ("command -v krita", 1),
+            ("systemctl is-active cups", 3),
+            ("systemctl status cups", 3),
+            ("systemctl is-enabled cups", 1),
+        ] {
+            assert!(an_answer(part, Some(code), "").is_some(), "{part}");
+        }
+        let none = "no crontab for sam\n";
+        assert!(an_answer("crontab -l", Some(1), none).is_some());
+        for (part, code, said) in [
+            (
+                "grep -r owl notes",
+                2,
+                "grep: notes: No such file or directory",
+            ),
+            ("grep owl | wc -l", 1, ""),
+            (
+                "diff a.txt b.txt",
+                2,
+                "diff: b.txt: No such file or directory",
+            ),
+            (
+                "systemctl status owl",
+                4,
+                "Unit owl.service could not be found.",
+            ),
+            ("systemctl start cups", 1, "Job failed."),
+            ("crontab -l", 1, "you are not allowed to use this program"),
+            ("crontab plan", 1, "no crontab for sam"),
+            ("make", 1, ""),
+        ] {
+            assert_eq!(an_answer(part, Some(code), said), None, "{part}");
+        }
     }
     use crate::core::exec::runner::{BashRunner, DryRunner, Outcome};
 
