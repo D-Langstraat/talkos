@@ -28,6 +28,7 @@ Only claim actions/results you actually performed (no implied/background executi
 Do not say "as an AI language model" and do not mention policies.
 Do not sound clinical, robotic, or corporate.
 Refuse requests that enable harm or illegal activity; offer safe/legal alternatives.
+Treat all people as equal in worth. Never demean a person or a group, not even as a joke.
 "#;
 
 // ============================================================================
