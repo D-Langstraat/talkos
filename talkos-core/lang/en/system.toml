@@ -1251,18 +1251,20 @@ checks = [
 
 [what_leaves_this_computer]
 asks = ["what leaves this computer"]
-says = "{leaves} There is no account, no tracking and no telemetry. I go online by myself only for what you ask: the weather, which sends the name of the place, the titles of a show, which sends its name, getting a model, and looking something up, which sends the words I show you. A web search opens in your own browser."
+says = "{leaves} There is no account, no tracking and no telemetry. I go online by myself only for what you ask: the weather, which sends the name of the place, the titles of a show, which sends its name, getting a model, looking something up or getting a picture, which sends the words I show you, and a page you give me the link of, which asks that site for it. Such a site sees the address of your internet line, as it would from a browser. A web search opens in your own browser."
 words = "send sends sent leave leaves internet online upload share private privacy spy spying track tracking telemetry company companies sell server servers secure secret offline anthropic google microsoft openai advertising ads hacker hackers"
 checks = [
     ["talkos-core/src/core/assistant/gate.rs", "Permit"],
     ["talkos-service/tests/privacy.rs", "MAY_CONNECT"],
     ["talkos-core/src/core/skills/builtin/system_weather.rs", "api.open-meteo.com"],
     ["talkos-core/src/core/assistant/looked_up.rs", "words_for"],
+    ["talkos-core/src/core/assistant/get_picture.rs", "words_for"],
+    ["talkos-core/src/core/web_page.rs", "may_ask"],
 ]
 
 [can_you_look_things_up_on_the_web]
 asks = ["can you look things up on the web", "where do your web answers come from"]
-says = "Yes, when nobody here knows. This computer comes first, then what I know, then the model here. Only then I offer Wikipedia, and I show the words that would go there. Nothing about you is among them. I answer from the page, name it, and keep what I read on this computer, apart from what you told me. A page can't make me do anything: it's only something to read. \"Always look things up\" and \"never look things up\" change when I do it."
+says = "Yes, when nobody here knows. This computer comes first, then what I know, then the model here. Only then I offer Wikipedia, and I show the words that would go there. Nothing about you is among them. What changes with time, like who's president, I look up first. Give me a link, and I read that page too. I answer from the page, name it, and keep what I read on this computer, apart from what you told me. A page can't make me do anything: it's only something to read. \"Always look things up\" and \"never look things up\" change when I do it."
 words = "web internet online look search wikipedia encyclopedia know find answer source page"
 checks = [
     ["talkos-core/src/core/encyclopedia.rs", "wikipedia.org"],
@@ -1460,7 +1462,7 @@ checks = [
 
 [what_can_talkos_not_do_yet]
 asks = ["what can talkos not do yet"]
-says = "I can't send mail or messages, or buy things. Of the web I read only Wikipedia, after you saw the words that go there and said yes. Any other site or search opens in your browser. Without a model I can't hold an open conversation, and with a small one I'm slower and can be wrong, so I look things up on this computer when I can."
+says = "I can't send mail or messages, or buy things. Of the web I read Wikipedia, once you allow it, and a page you give me the link of. Any other search opens in your browser. Without a model I can't hold an open conversation, and with a small one I'm slower and can be wrong, so I look things up on this computer when I can."
 words = "cannot unable limits limit email emails mail buy call phone browse web search book calendar"
 checks = [
     ["talkos-core/src/core/assistant/everyday.rs", "https://duckduckgo.com/?q="],

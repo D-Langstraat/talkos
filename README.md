@@ -85,6 +85,8 @@ Tap **Super**, or type `talkos` in any terminal:
 | `change the background to all black` | Done, and `undo` brings your picture back. |
 | `will it snow this week?` | The weather, day by day. |
 | `who wrote Don Quixote?` | An answer from the AI on your computer when it knows for certain. When it doesn't, it says so and offers to look on Wikipedia, with the search words in sight. |
+| `get me a picture of a grass field` | A free picture from Wikimedia Commons in your Pictures folder, with who made it, and buttons for another one or to make it the background. |
+| `what does https://example.com say?` | What the page says. The next question can be about it too, and two links are compared. |
 | `copy that` | The last answer, ready to paste. Selecting with the mouse works too. |
 | `why is my computer slow?` | Real figures, what was busy earlier, what makes this computer slow in general, and one question to narrow it down. `what's running` shows the list. |
 | `back up the system` | A snapshot of programs, updates and settings, to go back to when an update breaks something. `back up my files` puts your own files on another drive. No AI can touch either. |

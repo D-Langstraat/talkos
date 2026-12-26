@@ -232,7 +232,7 @@ says = "Yes. I can write, review, and debug code. I prefer clear, working soluti
 
 [can_you_search_the_web]
 asks = ["can you search the web", "can you search online", "can you look things up"]
-says = "I can open a search in your browser: say search the web for, and what. Reading the pages myself, not yet."
+says = "I can look on Wikipedia, get free pictures, and read a page you give me the link of. For anything else, say search the web for, and what, and your browser shows it."
 
 [what_are_you_good_at]
 asks = ["what are you good at", "what are your strengths", "whats your specialty"]

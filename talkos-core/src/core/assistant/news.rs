@@ -47,7 +47,13 @@ pub(super) fn understand(text: &str) -> bool {
 }
 
 /// What each version brought, the newest first and the most useful on top.
-fn all() -> [(&'static str, Vec<&'static str>); 3] {
+fn all() -> [(&'static str, Vec<&'static str>); 4] {
+    let web = vec![
+        t!("news.whole_pages"),
+        t!("news.get_pictures"),
+        t!("news.your_link"),
+        t!("news.not_old"),
+    ];
     let newest = vec![
         t!("news.updates"),
         t!("news.tidying"),
@@ -75,7 +81,12 @@ fn all() -> [(&'static str, Vec<&'static str>); 3] {
         t!("news.on_time"),
         t!("news.in_words"),
     ];
-    [("0.5.10", newest), ("0.5.9", this), ("0.5.8", before)]
+    [
+        ("0.5.11", web),
+        ("0.5.10", newest),
+        ("0.5.9", this),
+        ("0.5.8", before),
+    ]
 }
 
 /// "0.5.10" is newer than "0.5.9".
@@ -116,8 +127,8 @@ impl Assistant {
             .collect();
         Reply::say(t!("news.in_this_version", version = VERSION))
             .details(lines.join("\n"))
-            .choice(t!("news.try_desktop"), "go to desktop 2")
-            .choice(t!("news.try_hot_keys"), "what are my hot keys")
+            .choice(t!("news.try_picture"), "get me a picture of a grass field")
+            .choice(t!("news.try_look_up"), "who was the first mayor of Chicago?")
     }
 
     /// After an update: a line in the chat, where it stays. Seen it is only
@@ -176,8 +187,8 @@ mod tests {
     fn what_is_new_is_what_they_did_not_have() {
         let versions = |from| since(from).into_iter().map(|(v, _)| v).collect::<Vec<_>>();
         assert_eq!(all()[0].0, VERSION, "what does this version bring?");
-        assert_eq!(versions(Some("0.5.9")), ["0.5.10"]);
-        assert_eq!(versions(Some("0.5.8")), ["0.5.10", "0.5.9"]);
+        assert_eq!(versions(Some("0.5.10")), ["0.5.11"]);
+        assert_eq!(versions(Some("0.5.9")), ["0.5.11", "0.5.10"]);
         assert_eq!(versions(None), [VERSION]);
         assert!(parts("0.5.10") > parts("0.5.9"));
     }

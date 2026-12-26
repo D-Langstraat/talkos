@@ -277,7 +277,6 @@ enum Message {
     StillAway(u32),
     /// Whether the desktop moves things about.
     Still(bool),
-    CountsTo24,
     /// The line swells once when it begins to wait for someone.
     Swell,
     /// A folder that was chosen in the desktop's own box, if one was.
@@ -525,6 +524,22 @@ fn keep_size(size: Size) {
     let _ = std::fs::write(size_file(), text);
 }
 
+/// There when the clock counted to 24 the last time, so that the window begins
+/// with the right one.
+fn clock_file() -> std::path::PathBuf {
+    paths::config_dir().join("clock-24")
+}
+
+fn keep_clock(counts_to_24: bool) {
+    let file = clock_file();
+    // Not worth a word when it fails: then it's right a moment later.
+    let _ = match counts_to_24 {
+        true if !file.exists() => std::fs::write(file, ""),
+        false if file.exists() => std::fs::remove_file(file),
+        _ => Ok(()),
+    };
+}
+
 /// Enter sends and Shift+Enter begins a new line. What is a key for the
 /// window, like Escape or Ctrl and +, isn't typed.
 fn keys_in_the_box(press: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
@@ -713,7 +728,10 @@ impl App {
             },
             typing: Some(typing),
             waiting,
-            status: Status::as_set(&Settings::load().unwrap_or_default()),
+            status: Status {
+                counts_to_24: clock_file().exists(),
+                ..Status::as_set(&Settings::load().unwrap_or_default())
+            },
             ..Self::default()
         };
         (
@@ -725,7 +743,6 @@ impl App {
                 matching,
                 watching,
                 ask_for_the_side(),
-                ask_how_the_clock_counts(),
                 ask_whether_to_keep_still(),
                 operation::focus(INPUT),
             ]),
@@ -846,6 +863,7 @@ impl App {
                 self.suggestions = welcome.suggestions.clone();
                 self.now.timers = welcome.status.timers.clone();
                 self.status = welcome.status.clone();
+                keep_clock(self.status.counts_to_24);
                 self.show_talk(&welcome.so_far);
                 if self.landed.is_some() {
                     return Task::batch([self.show_newest(), self.take_what_landed()]);
@@ -1101,6 +1119,7 @@ impl App {
                         }
                         self.now.timers = status.timers.clone();
                         self.status = status;
+                        keep_clock(self.status.counts_to_24);
                         let mut reply = *reply;
                         if let Some(talk) = reply.talk.take() {
                             self.show_talk(&talk);
@@ -1386,13 +1405,6 @@ impl App {
                 }
                 Task::none()
             }
-            Message::CountsTo24 => {
-                // Whoever answers knows it better.
-                if self.client.is_none() {
-                    self.status.counts_to_24 = true;
-                }
-                Task::none()
-            }
             Message::Still(still) => {
                 self.still = still;
                 Task::none()
@@ -1437,6 +1449,7 @@ impl App {
                 no_crash_report(status.private);
                 self.now.timers = status.timers.clone();
                 self.status = status;
+                keep_clock(self.status.counts_to_24);
                 self.menu_stays = Some(Instant::now());
                 let shows = std::mem::take(&mut self.shows);
                 let next = self.picked_next.take();
@@ -3866,18 +3879,6 @@ fn to_the_clipboard(text: String) -> Task<Message> {
 }
 
 /// Someone who switched moving things off doesn't want one here either.
-/// Until whoever answers has said it, which takes longer.
-fn ask_how_the_clock_counts() -> Task<Message> {
-    in_background(|send| {
-        let clock = std::process::Command::new("gsettings")
-            .args(["get", "org.gnome.desktop.interface", "clock-format"])
-            .output();
-        if clock.is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("24h")) {
-            send(Message::CountsTo24);
-        }
-    })
-}
-
 fn ask_whether_to_keep_still() -> Task<Message> {
     in_background(|send| {
         let moves = std::process::Command::new("gsettings")
