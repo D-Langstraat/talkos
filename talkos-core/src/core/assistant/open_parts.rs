@@ -1043,7 +1043,7 @@ fn place_in_words(parts: &Parts) -> &'static str {
 }
 
 /// A terminal starts where it was asked to.
-fn in_that_folder(app: &App, folder: &str) -> String {
+pub(super) fn in_that_folder(app: &App, folder: &str) -> String {
     let program = apps::program_of(&app.file).unwrap_or_else(|| app.program.clone());
     let folder = quote(folder);
     let is = |name: &str| {

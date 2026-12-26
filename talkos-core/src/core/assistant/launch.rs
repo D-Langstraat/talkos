@@ -167,6 +167,21 @@ impl Assistant {
         }
     }
 
+    /// A terminal with something at its prompt. Nothing runs there yet.
+    pub(super) fn launch_with_text(&mut self, line: &str) -> Reply {
+        let name = t!("launch.the_terminal");
+        let before = self.window_list();
+        let started = Instant::now();
+        let seen = self.start("terminal", line, before.as_deref(), None, PATIENCE);
+        if let Some(last) = self.ran.borrow_mut().last_mut() {
+            *last = t!("launch.opened_a_terminal").to_string();
+        }
+        match &seen {
+            Seen::Failed(..) | Seen::NoWindow => self.say_how(name, line, &seen, started),
+            _ => Reply::say(t!("typed_in.it_stands_there")).stepping_aside(),
+        }
+    }
+
     /// Open an address in this browser.
     pub(super) fn launch_in(&mut self, name: &str, app: &App, address: &str) -> Reply {
         self.open_it(name, Some(app), Some(address))
@@ -185,7 +200,15 @@ impl Assistant {
         let started = Instant::now();
         // An app starts with its own command. The other way goes through a
         // service of the desktop, which says yes and may still do nothing.
-        if let Some(command) = app.and_then(|app| apps::own_command(app, target)) {
+        // One that runs as a service already would open a terminal in the
+        // folder of that service, which is the top of the system.
+        let is_terminal = |app: &&App| app.categories.iter().any(|c| c == "TerminalEmulator");
+        let at_home = app
+            .filter(is_terminal)
+            .filter(|_| target.is_none())
+            .map(|app| super::open_parts::in_that_folder(app, &self.parts.home.to_string_lossy()));
+        let own = app.and_then(|app| apps::own_command(app, target));
+        if let Some(command) = own.map(|own| at_home.unwrap_or(own)) {
             let id = app.map_or("app", |app| app.id.as_str());
             let seen = self.start(id, &command, before.as_deref(), app, PATIENCE);
             if seen != Seen::Unknown {
@@ -362,7 +385,19 @@ impl Assistant {
                 kind.split_whitespace().next()?.to_string()
             }
         };
-        let answer = self.look_up(&format!("LC_ALL=C gio mime {}", quote(&kind)));
+        // A sound or film of a rare kind has no program of its own, and still
+        // plays in the one for all the others.
+        let like = match kind.split_once('/') {
+            Some(("audio", _)) => Some("audio/mpeg"),
+            Some(("video", _)) => Some("video/mp4"),
+            _ => None,
+        };
+        self.app_for_kind(&kind)
+            .or_else(|| self.app_for_kind(like?))
+    }
+
+    fn app_for_kind(&self, kind: &str) -> Option<App> {
+        let answer = self.look_up(&format!("LC_ALL=C gio mime {}", quote(kind)));
         let id = answer
             .stdout
             .lines()

@@ -226,7 +226,7 @@ fn read_or_empty(path: &Path) -> std::io::Result<String> {
 /// Shell code that tells TalkOS about commands that fail in a terminal, so
 /// "what went wrong?" works there too. Commands that start with a space stay
 /// out of the shell's history and out of this.
-pub const BASH_HOOK: &str = r#"# TalkOS sees what runs in this terminal, on this computer only, so that
+const BASH_HOOK: &str = r#"# TalkOS sees what runs in this terminal, on this computer only, so that
 # "what went wrong?" needs no copying. A command that starts with a space stays
 # private, and "stop watching my terminal" turns all of it off.
 if [ -z "$TALKOS_FEED" ] && [ -t 0 ] && [ -t 1 ] && command -v talkos >/dev/null; then
@@ -266,6 +266,14 @@ case "$PROMPT_COMMAND" in
     *) PROMPT_COMMAND="__talkos_failed${PROMPT_COMMAND:+; $PROMPT_COMMAND}" ;;
 esac
 "#;
+
+/// The hook, and what puts a typed-in line at the first prompt.
+pub fn bash_hook() -> String {
+    format!(
+        "{BASH_HOOK}{}",
+        talkos_core::core::exec::whole_screen::TYPED_IN
+    )
+}
 
 #[cfg(test)]
 mod tests {
@@ -347,7 +355,7 @@ mod tests {
             .status()
             .unwrap();
         let rc = dir.path().join("rc");
-        std::fs::write(&rc, format!("HISTCONTROL=ignorespace\n{BASH_HOOK}")).unwrap();
+        std::fs::write(&rc, format!("HISTCONTROL=ignorespace\n{}", bash_hook())).unwrap();
         let path = format!(
             "{}:{}",
             dir.path().display(),

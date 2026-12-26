@@ -3151,7 +3151,16 @@ impl App {
                         let what = Message::RunAgain(fences::commands(part.text));
                         small_button(look::word(t!("window.run")), what)
                     });
-                    let beside = row![].push(run).push(self.copy_button(piece)).spacing(6);
+                    // To read it once more, change it, and press Enter there.
+                    let one_line = part.runs && !part.text.trim().contains('\n');
+                    let there = one_line.then(|| {
+                        let code = fences::commands(part.text);
+                        let code = code.trim_start_matches("$ ");
+                        let say = format!("open the terminal with `{code}` typed in");
+                        small_button(look::word(t!("window.to_the_terminal")), Message::Say(say))
+                    });
+                    let copy = self.copy_button(piece);
+                    let beside = row![].push(run).push(there).push(copy).spacing(6);
                     let code = container(words.shrunk()).padding(12).style(inset);
                     row![code, beside].spacing(10).align_y(iced::Center).into()
                 }

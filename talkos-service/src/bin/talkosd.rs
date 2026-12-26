@@ -10,6 +10,8 @@ fn main() {
         println!("talkosd {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    // Whatever it opens starts where the person is at home.
+    let _ = std::env::set_current_dir(talkos_core::core::paths::home_dir());
     let changed = talkos_core::core::stores::at("self").join("bin/talkosd");
     switch_to_changed_version(&changed);
 

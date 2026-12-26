@@ -126,6 +126,33 @@ pub fn wanted_one(output: &str) -> bool {
         .any(|says| low.contains(says))
 }
 
+/// For the end of a shell's start: a text in `TALKOS_TYPED` stands at the
+/// first prompt, to be read and changed. Bash reads the line itself, so only
+/// Enter runs it, and Ctrl+C leaves an ordinary prompt.
+pub const TYPED_IN: &str = r#"
+if [ -n "$TALKOS_TYPED" ] && [ -t 0 ]; then
+    __talkos_typed=$TALKOS_TYPED
+    unset TALKOS_TYPED
+    if IFS= read -r -e -i "$__talkos_typed" -p "${PS1@P}" __talkos_line && [ -n "$__talkos_line" ]; then
+        history -s -- "$__talkos_line"
+        eval "$__talkos_line"
+    fi
+    unset __talkos_typed __talkos_line
+fi
+"#;
+
+/// A line that opens a terminal in this folder with the text at its prompt.
+pub fn typed_in_a_terminal(text: &str, folder: &std::path::Path) -> String {
+    use super::plan::quote;
+    let start = format!("[ -f ~/.bashrc ] && . ~/.bashrc{TYPED_IN}");
+    in_any_terminal(&format!(
+        "cd {} && TALKOS_TYPED={} exec bash --rcfile <(printf '%s\\n' {})",
+        quote(&folder.to_string_lossy()),
+        quote(text),
+        quote(&start)
+    ))
+}
+
 /// A line that opens a terminal and runs the command there. The window stays
 /// when it went wrong, so the reason can be read.
 pub fn in_a_terminal(command: &str, folder: &std::path::Path) -> String {
@@ -134,12 +161,17 @@ pub fn in_a_terminal(command: &str, folder: &std::path::Path) -> String {
         "cd {} && {{ {command}\n}} || {{ echo; read -rsn1 -p 'Press a key to close this.'; }}",
         quote(&folder.to_string_lossy())
     );
+    in_any_terminal(&inside)
+}
+
+fn in_any_terminal(inside: &str) -> String {
+    use super::plan::quote;
     let open =
         "for t in 'xdg-terminal-exec' 'ptyxis --new-window --' 'gnome-terminal --' 'kgx --' \
                 'konsole -e' 'xfce4-terminal -x' 'x-terminal-emulator -e'; do \
                 command -v ${t%% *} >/dev/null && exec $t bash -c \"$0\"; done; \
                 echo 'There is no terminal to open.' >&2; exit 1";
-    format!("bash -c {} {}", quote(open), quote(&inside))
+    format!("bash -c {} {}", quote(open), quote(inside))
 }
 
 #[cfg(test)]

@@ -19,7 +19,7 @@ use talkos_core::core::paths;
 use talkos_core::core::settings::Settings;
 use talkos_core::core::undo::{Hand, UndoLog};
 use talkos_service::client::{Client, Now, Updated};
-use talkos_service::setup::{Setup, BASH_HOOK};
+use talkos_service::setup::{bash_hook, Setup};
 use talkos_service::terminal;
 
 const USAGE: &str = "\
@@ -73,7 +73,7 @@ fn main() {
         ["--fresh", rest @ ..] => fresh(rest.contains(&"--yes")),
         ["--terminal"] => std::process::exit(terminal::run(&paths::socket_path())),
         ["--shell-hook"] => {
-            print!("{BASH_HOOK}");
+            print!("{}", bash_hook());
             Ok(())
         }
         ["--failed", code, folder, command] => {
