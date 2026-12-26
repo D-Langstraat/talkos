@@ -152,6 +152,7 @@ pub mod voice;
 mod was_busy;
 mod way_out;
 mod weather;
+mod what_file_it_is;
 mod what_it_is;
 mod whereabouts;
 mod whereis;
@@ -166,5 +167,5 @@ mod workspaces;
 mod yes_or_no;
 
 pub use engine::{Assistant, Parts, Session, Status};
-pub use reply::{Choice, Link, Progress, Reply};
+pub use reply::{Choice, InSight, Link, Progress, Reply};
 pub use yes_or_no::has_a_no;

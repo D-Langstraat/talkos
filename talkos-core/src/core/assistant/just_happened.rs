@@ -3,16 +3,32 @@
 //! right above the question, the one before it in a few lines, and older ones
 //! in a line each. What came last counts the most.
 
-use super::engine::{last_lines, tokens, Assistant};
+use super::brain::{NoAnswer, Question, Task};
+use super::engine::{last_lines, tokens, Assistant, OnProgress, Session, LOOK};
 use super::explain::Evidence;
-use crate::core::exec::journal::Record;
+use super::gate::Personal;
+use super::intent::Intent;
+use super::reply::{Progress, Reply};
+use super::understand::understand;
+use crate::core::ai_router::LlmChatMessage;
+use crate::core::exec::journal::{redact, Record};
 use crate::core::text::shorten;
+use crate::t;
 
 /// For how long something still counts as "just now" when nobody points to it.
 const STILL_NEW: i64 = 10 * 60;
 /// And when somebody does.
 const POINTED_AT: i64 = 60 * 60;
 const OLDER: usize = 3;
+
+/// The model's word for "that isn't what it's about".
+const NOT_THERE: &str = "NOT THERE";
+/// The newest output is read before anything else is tried.
+const TO_READ_IT: &str = "Someone looks at what a command just printed on this computer and asks \
+    about it. It has been looked up already: it's all here. Answer from it in one short sentence, \
+    with the names and numbers that are in there. \"The second one\" is the second thing in it, and \
+    \"it\" is what it is about. When they ask why, give the cause that stands in there: what was \
+    wrong, not how it ended.";
 
 /// What there is to read, and whether the question is about it.
 pub(super) struct JustHappened {
@@ -42,6 +58,109 @@ fn names_the_output(words: &[&str]) -> bool {
         "result", "results", "error", "errors", "failed", "ran", "run",
     ];
     words.iter().any(|w| OUTPUT.contains(w))
+}
+
+fn asks_something(text: &str) -> bool {
+    const ASKS: &[&str] = &[
+        "what", "what's", "whats", "which", "who", "who's", "whose", "when", "where", "why", "how",
+        "is", "are", "was", "were", "did", "does", "do", "has", "have", "so", "and",
+    ];
+    let low = text.trim().to_lowercase().replace('\u{2019}', "'");
+    let first = low.split_whitespace().next().unwrap_or_default();
+    // "Can you delete that?" is a wish.
+    const WISHES: &[&str] = &["can", "could", "would", "will", "please", "may"];
+    !WISHES.contains(&first) && (low.ends_with('?') || ASKS.contains(&first))
+}
+
+/// "What does that mean?", "is this bad?": what a log says stands in it, and
+/// what it means doesn't.
+fn wants_it_explained(text: &str) -> bool {
+    const EXPLAINED: &[&str] = &[
+        "mean",
+        "means",
+        "meant",
+        "meaning",
+        "explain",
+        "bad",
+        "normal",
+        "serious",
+        "worry",
+        "worried",
+        "dangerous",
+        "harmless",
+    ];
+    let low = text.to_lowercase();
+    low.split(|c: char| !c.is_alphanumeric())
+        .any(|w| EXPLAINED.contains(&w))
+}
+
+/// Whether it speaks of something that was printed: "what gate do I need?"
+fn shares_a_word(text: &str, printed: &str) -> bool {
+    let words = |of: &str| -> Vec<String> {
+        of.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() > 3)
+            .map(|w| w.trim_end_matches('s').to_string())
+            .collect()
+    };
+    const SAY_NOTHING: &[&str] = &[
+        "what", "which", "when", "where", "that", "this", "with", "from", "have", "doe", "wa",
+        "there", "they", "them", "your", "about", "will", "would", "could", "should", "need",
+    ];
+    let printed = words(printed);
+    words(text)
+        .iter()
+        .any(|w| !SAY_NOTHING.contains(&w.as_str()) && printed.contains(w))
+}
+
+/// "Is that more than before?" needs an older output beside the newest.
+fn asks_for_an_older(text: &str) -> bool {
+    const OLDER: &[&str] = &[
+        "before",
+        "earlier",
+        "previous",
+        "previously",
+        "both",
+        "than",
+        "difference",
+        "differ",
+        "changed",
+        "compare",
+        "compared",
+        "other",
+        "again",
+        "same",
+        "first",
+        "still",
+        "older",
+    ];
+    // "The first one" is in the newest, "the first time" isn't.
+    let low = text.to_lowercase().replace("first one", "");
+    low.split(|c: char| !c.is_alphanumeric())
+        .any(|w| OLDER.contains(&w))
+}
+
+/// "What's wrong with it?", "which one is off?": right after an output there
+/// is little else that could be meant, so that is read before anything that
+/// only knows some of the words. "What time is it?" points at nothing.
+pub(super) fn points_right_at_it(text: &str) -> bool {
+    const THINGS: &[&str] = &["that", "that's", "those", "these", "them", "this"];
+    const BEFORE_IT: &[&str] = &[
+        "with", "in", "of", "about", "for", "to", "on", "from", "did", "does", "say", "says",
+    ];
+    const WHICH: &[&str] = &["one", "first", "second", "third", "last"];
+    let low = text.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let it = words
+        .windows(2)
+        .any(|two| two[1] == "it" && BEFORE_IT.contains(&two[0]));
+    let which = words
+        .windows(2)
+        .any(|two| ["which", "the"].contains(&two[0]) && WHICH.contains(&two[1]));
+    it || which || words.iter().any(|w| THINGS.contains(w))
 }
 
 fn ago(seconds: i64) -> String {
@@ -77,6 +196,10 @@ fn nearly_whole(text: &str, lines: usize, room: usize) -> String {
     }
 }
 
+fn printed_by(record: &Record) -> String {
+    [record.stdout_tail.trim(), record.stderr_tail.trim()].join("\n")
+}
+
 fn in_a_line(record: &Record) -> String {
     let how = match record.failed() {
         false => "worked".to_string(),
@@ -89,6 +212,137 @@ fn in_a_line(record: &Record) -> String {
 }
 
 impl Assistant {
+    /// A question right after something was printed is about that, unless the
+    /// answer isn't in there. `None` leaves it to everything else.
+    pub(super) fn about_what_just_happened(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        if !asks_something(text) || text.split_whitespace().count() > 24 {
+            return None;
+        }
+        // "What does that mean?" and "why did it fail?" have ways of their own,
+        // which know what a log and an exit code say.
+        if matches!(understand(text), Some(Intent::Explain(_))) || wants_it_explained(text) {
+            return None;
+        }
+        let newest = self.commands_that_ran().pop()?;
+        let now = chrono::Utc::now().timestamp();
+        let printed = printed_by(&newest);
+        if printed.trim().is_empty() || now - newest.time_utc_ms / 1000 > STILL_NEW {
+            return None;
+        }
+        // Between then and now, only talk about that same output.
+        let said = self.turns.iter().rev().filter(|turn| turn.role == "user");
+        let before = said.skip(1).map(|turn| turn.at).next().unwrap_or(0);
+        let fresh = newest.time_utc_ms / 1000 >= before || self.still_on_it();
+        if !fresh || !(points_back(text) || shares_a_word(text, &printed)) {
+            return None;
+        }
+        let room = (self.brain.prompt_budget() / 2).min(2400);
+        // Nothing older is there to mix it up with, unless that is asked for.
+        let named = |one: &Record| {
+            let printed = printed_by(one);
+            shares_a_word(text, &printed)
+        };
+        let ran = self.commands_that_ran();
+        let an_older = !named(&newest) && ran.iter().rev().skip(1).take(OLDER).any(named);
+        let last = match an_older || asks_for_an_older(text) {
+            true => self.just_happened(text, room)?.text,
+            false => nearly_whole(&Evidence::command(&newest).text, 60, room),
+        };
+        progress(Progress::Doing(t!("engine.reading_what_it_printed").into()));
+        let cloud = self.brain.asks_the_cloud();
+        // "And the youngest?" goes on where the last question ended.
+        let mut said = self.turns.iter().rev();
+        said.next();
+        let so_far = match (self.still_on_it(), said.next(), said.next()) {
+            (true, Some(answer), Some(question)) => format!(
+                "They asked before: {}\nYou said: {}\n",
+                shorten(&question.text, 200),
+                shorten(&answer.text, 300)
+            ),
+            _ => String::new(),
+        };
+        let mut asked = format!(
+            "{TO_READ_IT}\n\n{}\n{so_far}Their question: {text}\n",
+            redact(&last)
+        );
+        // Over there it goes after a yes, and then an answer is due.
+        asked.push_str(&match cloud {
+            true => "If the answer isn't in there, say so in a few words.".to_string(),
+            false => format!("If it asks for something else than this, write only {NOT_THERE}."),
+        });
+        let question = Question {
+            task: Task::Chat,
+            messages: vec![
+                // The same beginning as in a talk. The model has read that one
+                // already, and another would push it out.
+                LlmChatMessage::new("system", self.how_to_talk()),
+                LlmChatMessage::new("user", asked),
+            ],
+            personal: vec![Personal(t!("engine.what_just_ran").into())],
+            max_tokens: Some(160),
+            ..Question::default()
+        };
+        let answer = match self.brain.ask(&question, false, &mut |_| {}) {
+            Ok(answer) => answer,
+            Err(NoAnswer::NeedsConsent(items)) => {
+                return Some(self.ask_to_send(session, question, items))
+            }
+            Err(NoAnswer::Unavailable(_)) => return None,
+        };
+        let says = answer.text.trim();
+        if says.is_empty() || says.to_uppercase().contains(NOT_THERE) || says.starts_with(LOOK) {
+            return None;
+        }
+        self.on_the_output = Some(self.asked_so_far);
+        // The newest one, unless the words of the answer stand in an older.
+        let mut from = Evidence::command(&newest).origin;
+        if !shares_a_word(says, &printed) {
+            let ran = self.commands_that_ran();
+            let mut older = ran.iter().rev().skip(1).take(OLDER);
+            if let Some(one) = older.find(|one| shares_a_word(says, &printed_by(one))) {
+                from = Evidence::command(one).origin;
+            }
+        }
+        Some(
+            Reply {
+                source: answer.source,
+                took_ms: answer.took_ms,
+                ..Reply::say(says)
+            }
+            .evidence(vec![from]),
+        )
+    }
+
+    /// "Why did it give up?" after something that ran well and said so. An
+    /// older failure is not what that is about, unless they say so.
+    pub(super) fn why_from_a_newer_output(
+        &mut self,
+        session: &mut Session,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        const A_FAILURE: &[&str] = &["fail", "wrong", "error", "broke", "didn't work", "not work"];
+        let said = self.turns.iter().rev().find(|turn| turn.role == "user");
+        let said = said.map(|turn| turn.text.clone())?;
+        let low = said.to_lowercase();
+        let ran = self.commands_that_ran();
+        let went_well = ran.last().is_some_and(|newest| !newest.failed());
+        if !went_well || A_FAILURE.iter().any(|word| low.contains(word)) {
+            return None;
+        }
+        self.about_what_just_happened(session, &said, progress)
+    }
+
+    /// The answer before this one came from an output too.
+    fn still_on_it(&self) -> bool {
+        self.on_the_output
+            .is_some_and(|at| at + 1 == self.asked_so_far)
+    }
+
     /// `room` is how many tokens it may take.
     pub(super) fn just_happened(&self, text: &str, room: usize) -> Option<JustHappened> {
         let now = chrono::Utc::now().timestamp();
@@ -121,20 +375,38 @@ impl Assistant {
         let newest = ran.pop();
         let mut parts: Vec<String> = Vec::new();
         let from = ran.len().saturating_sub(OLDER);
+        // Asked for by a word that only an older one printed.
+        let mut older = false;
         for (i, record) in ran.iter().enumerate().skip(from) {
-            let when = ago(now - at(record));
-            // The one before the last still has a few lines.
+            let mut when = ago(now - at(record));
+            // The one before the last still has a few lines, and one that
+            // they ask for by a word that only it printed has more.
             let printed = record.stdout_tail.trim();
-            parts.push(
-                match i + 1 == ran.len() && !talk_is_newer && !printed.is_empty() {
-                    true => format!("{when}: {}\n{}", in_a_line(record), last_lines(printed, 5)),
-                    false => format!("{when}: {}", in_a_line(record)),
-                },
-            );
+            let by_name = shares_a_word(text, printed)
+                && !newest
+                    .as_ref()
+                    .is_some_and(|n| shares_a_word(text, &printed_by(n)));
+            if by_name {
+                older = true;
+                when = format!("What they ask about, {}", when.to_lowercase());
+            }
+            let lines = match (by_name, i + 1 == ran.len() && !talk_is_newer) {
+                (true, _) => 25,
+                (false, true) => 5,
+                (false, false) => 0,
+            };
+            parts.push(match lines > 0 && !printed.is_empty() {
+                true => format!(
+                    "{when}: {}\n{}",
+                    in_a_line(record),
+                    last_lines(printed, lines)
+                ),
+                false => format!("{when}: {}", in_a_line(record)),
+            });
         }
         if let Some(record) = &newest {
             let whole = Evidence::command(record).text;
-            let (lines, share) = match (talk_is_newer && !named, points) {
+            let (lines, share) = match (talk_is_newer && !named && !self.still_on_it(), points) {
                 (true, _) => (16, room / 3),
                 (false, true) => (60, room),
                 (false, false) => (16, room / 2),
@@ -150,6 +422,7 @@ impl Assistant {
             ));
         }
         let how = match points {
+            _ if older => "Answer from the one marked as what they ask about.",
             true => {
                 "\"It\", \"that\", \"which one\" and a question that doesn't say about what are \
                  about the newest one. Answer from it, in a sentence or two."
@@ -170,6 +443,35 @@ impl Assistant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn right_at_it_is_more_than_an_it() {
+        for (text, wanted) in [
+            ("is anything odd about it?", true),
+            ("which one is the oldest", true),
+            ("who of them is late?", true),
+            ("what time is it?", false),
+            ("is it going to rain?", false),
+            ("how much memory do I have?", false),
+        ] {
+            assert_eq!(points_right_at_it(text), wanted, "{text}");
+        }
+        assert!(wants_it_explained("what does that mean?") && !wants_it_explained("which is it?"));
+        assert!(asks_something("is it whole?") && !asks_something("can you copy that?"));
+    }
+
+    #[test]
+    fn an_older_output_is_only_there_when_asked_for() {
+        assert!(asks_for_an_older("is that more than before?"));
+        assert!(asks_for_an_older("what changed since the first time?"));
+        for text in [
+            "what's the second one?",
+            "which is the first one",
+            "how many was that?",
+        ] {
+            assert!(!asks_for_an_older(text), "{text}");
+        }
+    }
 
     #[test]
     fn what_points_back_is_known() {

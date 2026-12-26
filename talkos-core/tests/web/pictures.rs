@@ -58,10 +58,14 @@ fn a_free_picture_comes_after_one_yes_and_says_where_from() {
     let reply = s.say("1");
     let file = s.home.join("Pictures/red barn.png");
     assert!(file.is_file(), "{reply:?}");
+    let whose = reply.credit.as_deref().unwrap_or_default();
+    assert_eq!(whose, "Wikimedia Commons · Ada Low, CC BY 4.0");
+    // It is seen in the answer, and opens when someone wants it bigger.
+    assert_eq!(reply.pictures.len(), 1);
+    assert_eq!(reply.pictures[0].path, file.to_string_lossy());
+    assert!(!reply.step_aside);
     assert!(
-        reply
-            .text
-            .contains("Wikimedia Commons (Ada Low, CC BY 4.0)"),
+        reply.choices.iter().any(|c| c.label == "Open it"),
         "{reply:?}"
     );
     // The page that said it was a picture isn't kept, and the one with both
@@ -82,7 +86,10 @@ fn it_goes_where_they_say() {
     assert!(reply.ok, "{reply:?}");
     assert!(s.home.join("Desktop/red barn.png").is_file());
     let reply = s.say("find me a photo of a purple submarine");
-    assert!(reply.text.contains("has no picture of that"), "{reply:?}");
+    assert!(
+        reply.text.contains("I found no free picture of that"),
+        "{reply:?}"
+    );
     // One of their own is meant when there is one.
     std::fs::write(s.home.join("Pictures/anna wedding.jpg"), "x").unwrap();
     let before = server.requests().len();
@@ -136,4 +143,72 @@ fn a_busy_encyclopedia_says_so_too() {
     s.say("always look things up without asking me");
     let reply = s.say("look up \"Pale Kites\"");
     assert!(reply.text.contains("too busy right now"), "{reply:?}");
+}
+
+/// How the other site answers. The address of the site where it found the
+/// picture is in there too, and nothing is ever asked for there.
+fn second_site() -> FakeServer {
+    FakeServer::with(|_, asked| {
+        let address = asked.site();
+        if asked.line.contains("/thumb/") {
+            return (200, b"\xff\xd8\xff and the rest".to_vec());
+        }
+        let one = |title: &str, thumb: &str, license: &str, wide: u32| {
+            format!(
+                r#"{{"title":"{title}","thumbnail":"{thumb}","url":"https://elsewhere.example/a.jpg",
+                "foreign_landing_url":"https://elsewhere.example/a","creator":"Bo Hill",
+                "license":"{license}","license_version":"2.0","width":{wide},"height":800}}"#
+            )
+        };
+        let thumb = format!("{address}/v1/images/1/thumb/");
+        let hits = [
+            one("Red barn, tiny", &thumb, "by", 90),
+            one(
+                "Red barn far away",
+                "https://elsewhere.example/b.jpg",
+                "by",
+                2000,
+            ),
+            one("Red barn at dawn", &thumb, "by-sa", 2000),
+        ];
+        let all = format!(r#"{{"result_count":3,"results":[{}]}}"#, hits.join(","));
+        (200, all.into_bytes())
+    })
+}
+
+#[test]
+fn a_second_site_helps_out() {
+    let nothing = FakeServer::with(|_, _| (200, b"{}".to_vec()));
+    let second = second_site();
+    let mut s = setup(&[]);
+    s.assistant.gets_pictures_from(&nothing.url());
+    s.assistant.then_gets_pictures_from(&second.url());
+    std::fs::create_dir_all(s.home.join("Pictures")).unwrap();
+    let asks = s.say("get me a picture of a red barn");
+    // One yes is for both, so both are named.
+    assert!(asks.text.contains("Openverse"), "{asks:?}");
+    assert!(second.requests().is_empty());
+    let reply = s.say("1");
+    assert!(s.home.join("Pictures/red barn.jpg").is_file(), "{reply:?}");
+    let whose = reply.credit.as_deref().unwrap_or_default();
+    assert_eq!(whose, "Openverse · Bo Hill, CC BY-SA 2.0");
+    assert_eq!(reply.pictures[0].what, "Red barn at dawn");
+}
+
+#[test]
+fn pictures_open_right_away_for_who_wants_that() {
+    let (mut s, _server) = with_pictures();
+    s.say("always look things up without asking me");
+    s.say("always open the pictures you get");
+    let reply = s.say("get me a picture of a red barn");
+    assert!(
+        reply.choices.iter().all(|c| c.label != "Open it"),
+        "{reply:?}"
+    );
+    s.say("don't open pictures right away");
+    let reply = s.say("get me a picture of a red barn");
+    assert!(
+        reply.choices.iter().any(|c| c.label == "Open it"),
+        "{reply:?}"
+    );
 }

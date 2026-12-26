@@ -18,6 +18,7 @@ use super::everyday::{self, Everyday};
 use super::intent::{FileChange, Intent};
 use super::kept::Kept;
 use super::pieces;
+use super::place;
 use super::playing;
 use super::reply::Reply;
 use super::to_do;
@@ -45,6 +46,8 @@ pub(super) enum Kind {
     List,
     /// The backups of the system, or that of the files.
     Backup(Kept),
+    /// The Smart Terminal itself: where it is, and how big.
+    Mine,
 }
 
 impl Kind {
@@ -634,6 +637,10 @@ impl Assistant {
                 Some(Subject::new(Kind::List, format!("my {list} list")))
             })
             .or_else(|| pieces::moved(whole).map(|p| Subject::new(Kind::Piece, format!("the {p}"))))
+            .or_else(|| {
+                let place = place::shares(whole).is_some() || place::understand(whole).is_some();
+                (place && reply.ok).then(|| Subject::new(Kind::Mine, "this window"))
+            })
             .or_else(|| intent.as_ref().and_then(|intent| of(intent, whole)))
             .or_else(|| named_in(whole));
         match new {
@@ -708,9 +715,18 @@ impl Assistant {
             };
             let window = (subject.kind == Kind::Window).then(|| of_a_window(text, about));
             let player = (subject.kind == Kind::Music).then(|| to_a_player(text));
+            let mine = (subject.kind == Kind::Mine).then(|| {
+                let way = turned(text, "it")?;
+                let size = match way.ends_with("up") {
+                    true => "bigger",
+                    false => "smaller",
+                };
+                Some(format!("make {about} {size}"))
+            });
             level
                 .then(|| turned(text, about))
                 .flatten()
+                .or_else(|| mine.flatten())
                 .or_else(|| player.flatten().map(str::to_string))
                 .or_else(|| window.flatten())
                 .or_else(other_side)
@@ -733,6 +749,7 @@ impl Assistant {
                 super::snapshots::understand(&whole).is_some()
                     || super::backup::understand(&whole).is_some()
             }
+            Kind::Mine => place::shares(&whole).is_some() || place::understand(&whole).is_some(),
             Kind::Control | Kind::Music => {
                 understand(&whole).is_some() || pieces::thing_and_place(&whole).is_some()
             }

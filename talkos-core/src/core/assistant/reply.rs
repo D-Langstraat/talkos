@@ -50,6 +50,9 @@ pub struct Reply {
     /// the web, or only a memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credit: Option<String>,
+    /// Shown small in the answer. A press opens one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<InSight>,
     /// The command that ran, when that isn't quite what was typed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ran: Option<String>,
@@ -105,6 +108,14 @@ pub struct Reply {
     /// The menu behind the time comes with it, at the part with this name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub menu: Option<String>,
+}
+
+/// A picture on this computer that can be seen in an answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InSight {
+    pub path: String,
+    /// What is on it, for whoever hears it instead.
+    pub what: String,
 }
 
 impl Reply {

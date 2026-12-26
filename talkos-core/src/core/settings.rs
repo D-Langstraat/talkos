@@ -82,6 +82,9 @@ pub struct WebSettings {
     /// Another encyclopedia that runs the same software, or the same one in
     /// another language. Empty for the usual one.
     pub site: String,
+    /// A picture he got opens right away. Otherwise it is small in his answer,
+    /// and a press opens it.
+    pub open_pictures: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -725,6 +728,7 @@ mod tests {
             "ai.max_answer_tokens",
             // Which encyclopedia, not when.
             "web.site",
+            "web.open_pictures",
             // Since when, and nothing is read because of it.
             "files.allowed",
             // Where a model is and which one. These alone send nothing.

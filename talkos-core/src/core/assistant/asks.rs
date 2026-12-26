@@ -156,7 +156,9 @@ impl Assistant {
                 break;
             }
             if !all.ok {
-                said.push(t!("asks.so_i_left_the_rest", rest = rest.join(", then ")));
+                let left = rest.join(", then ");
+                let left = left.trim_end_matches(['.', '?', '!', ' ']);
+                said.push(t!("asks.so_i_left_the_rest", rest = left));
                 break;
             }
         }

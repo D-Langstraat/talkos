@@ -741,6 +741,7 @@ fn start(
         episodes_from: "http://127.0.0.1:9".into(),
         reads_from: "http://127.0.0.1:9".into(),
         pictures_from: "http://127.0.0.1:9".into(),
+        pictures_second: "http://127.0.0.1:9".into(),
         looked_up: talkos_core::core::assistant::looked_up::LookedUp::at(
             home.join("../data/looked_up.json"),
         ),
@@ -5632,12 +5633,14 @@ fn a_setup_that_runs_once_has_no_always() {
 #[test]
 fn a_dont_ask_again_that_allowed_too_much_is_taken_back_and_told() {
     let mut s = setup(&[]);
-    let file = s.home.join("always.json");
-    std::fs::write(&file, r#"[{"kind":"gsettings"}]"#).unwrap();
     let mut known = Settings::load().unwrap();
     known.terminal.asked = true;
     known.save().unwrap();
     s.say("hi");
+    // It is there from before the start. Any hello after that tells of it, and
+    // only one does.
+    let file = s.home.join("always.json");
+    std::fs::write(&file, r#"[{"kind":"gsettings"}]"#).unwrap();
     s.restart();
     let (hello, _) = s.assistant.hello();
     assert!(
@@ -9711,6 +9714,8 @@ fn a_change_in_plain_sight_gets_a_word() {
         ("make the background black", "Done."),
         ("snap to the left", "Moved."),
         ("make this window bigger", "Bigger."),
+        ("bigger", "Bigger."),
+        ("a bit smaller", "Smaller."),
     ] {
         let from = s.pretended().len();
         let reply = s.say(ask);
@@ -9736,12 +9741,21 @@ fn a_change_in_plain_sight_gets_a_word() {
 #[test]
 fn what_happened_last_counts_the_most() {
     let talk = r#"{"action":"chat"}"#;
-    let mut s = setup(&[talk, "The second one.", talk, "Sure.", talk, "Yes."]);
+    let mut s = setup(&["The second one is blue 77.", "It is more.", talk, "Yes."]);
     s.say("$ printf 'plum 11\\nfig 22\\n'");
     s.say("$ printf 'oak 33\\nelm 44\\nash 55\\n'");
     s.say("$ ls /no-such-place-here");
     s.say("$ printf 'red 66\\nblue 77\\ngreen 88\\n'");
-    s.say("which one of those is the second?");
+    let reply = s.say("which one of those is the second?");
+    assert_eq!(reply.text, "The second one is blue 77.");
+    // What was there before can't get mixed up with it: it isn't there.
+    let asked = s.last_question();
+    assert!(asked.contains("blue 77"), "{asked}");
+    assert!(!asked.contains("elm") && !asked.contains("no-such-place"));
+
+    // Asked for, the older ones are there, and the newest is still nearest.
+    let reply = s.say("is that more than before?");
+    assert_eq!(reply.text, "It is more.", "{reply:?}");
     let asked = s.last_question();
     let at = |what: &str| {
         asked
@@ -9749,7 +9763,7 @@ fn what_happened_last_counts_the_most() {
             .unwrap_or_else(|| panic!("{what}: {asked}"))
     };
     assert!(at("no-such-place-here") < at("blue 77"), "{asked}");
-    assert!(at("blue 77") < at("which one of those"), "{asked}");
+    assert!(at("blue 77") < at("is that more"), "{asked}");
     // Of the oldest there is only the command, without what it printed.
     assert!(!asked.contains("\nfig 22"), "{asked}");
 

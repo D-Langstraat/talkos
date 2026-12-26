@@ -127,6 +127,23 @@ fn number_from_nowhere(answer: &str, job: &Job) -> bool {
     numbers(answer).iter().any(|n| !seen.contains(n))
 }
 
+/// What it says about a job that is done, without the sentences whose numbers
+/// nothing on this computer printed.
+fn only_what_was_seen(say: &str, job: &Job) -> String {
+    let mut sentences = Vec::new();
+    let mut from = 0;
+    for (at, _) in say.match_indices(['.', '!', '?', '\n']) {
+        let ends = say[at + 1..].chars().next();
+        if ends.is_none_or(char::is_whitespace) {
+            sentences.push(&say[from..=at]);
+            from = at + 1;
+        }
+    }
+    sentences.push(&say[from..]);
+    sentences.retain(|one| !one.trim().is_empty() && !number_from_nowhere(one, job));
+    sentences.concat().trim().to_string()
+}
+
 /// "There are two desktops", when all that was read is about the processor. A
 /// small number goes by unseen, so it has to stand in something that is about
 /// the question, or be what can be counted there.
@@ -1301,6 +1318,14 @@ impl Assistant {
         // Counted beats told.
         let updated = job.updated.as_ref().filter(|u| ok && u.is_one());
         let updated = updated.map(Updated::in_words);
+        let seen;
+        let say = match ok && !job.is_question {
+            true => {
+                seen = only_what_was_seen(say, job);
+                seen.as_str()
+            }
+            false => say,
+        };
         let text = match &updated {
             Some(says) => says.as_str(),
             None if say.is_empty() => "Done.",
@@ -1377,6 +1402,22 @@ mod tests {
                 !name_from_nowhere(seen, &job) && !number_from_nowhere(seen, &job),
                 "{seen}"
             );
+        }
+    }
+
+    #[test]
+    fn a_finished_job_is_told_with_the_numbers_it_printed() {
+        let mut job = Job::question("make the videos smaller");
+        job.done.push("3 files done, 1.5 GB saved".into());
+        for (told, left) in [
+            (
+                "I shrank them. That saved 1.5 GB.",
+                "I shrank them. That saved 1.5 GB.",
+            ),
+            ("I shrank them. That saved 22 GB.", "I shrank them."),
+            ("All 40 videos are smaller.", ""),
+        ] {
+            assert_eq!(only_what_was_seen(told, &job), left);
         }
     }
 

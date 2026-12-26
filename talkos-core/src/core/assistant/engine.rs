@@ -57,6 +57,7 @@ use super::in_use;
 use super::installers;
 use super::intent::Approval;
 use super::intent::{Fact, FileChange, FileRequest, Intent, What, MODEL_ACTIONS};
+use super::just_happened;
 use super::launch;
 use super::layouts;
 use super::learned::{Care, KeptAs, Learned, Lesson};
@@ -234,6 +235,7 @@ pub struct Parts {
     pub reads_from: String,
     /// Where free pictures come from.
     pub pictures_from: String,
+    pub pictures_second: String,
     /// What was found there.
     pub looked_up: super::looked_up::LookedUp,
     pub gate: Gate,
@@ -469,6 +471,8 @@ impl Status {
 pub struct Assistant {
     /// The newest answer and what it showed, for "copy that".
     pub(super) last_answer: Option<(String, Option<String>)>,
+    /// The request that was last answered from what a command printed.
+    pub(super) on_the_output: Option<usize>,
     /// What I brought up by myself in the last thing I said.
     pub(super) brought_up: RefCell<Option<Topic>>,
     /// What was said about a log, so that "is that bad?" is still about it.
@@ -687,6 +691,7 @@ impl Assistant {
             learned,
             speaker: Speaker::default(),
             last_answer: None,
+            on_the_output: None,
             brought_up: RefCell::default(),
             verdict: None,
             counts_to_24: false,
@@ -1854,6 +1859,11 @@ impl Assistant {
                 return reply;
             }
         }
+        if session.pending.is_none() && just_happened::points_right_at_it(text) {
+            if let Some(reply) = self.about_what_just_happened(session, text, progress) {
+                return reply;
+            }
+        }
         if session.pending.is_some() {
             if let Some(reply) = self.answer_later(text) {
                 session.pending = None;
@@ -2184,6 +2194,9 @@ impl Assistant {
         }
         if let Some(how) = few_words::understand(text) {
             return self.set_after_a_change(how);
+        }
+        if let Some(open) = get_picture::open_or_only_show(text) {
+            return self.set_open_pictures(open);
         }
         if let Some(how) = speaking_up::how_much(text) {
             return self.set_brings_up(how);
@@ -2650,6 +2663,9 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         if let Some(reply) = self.told_before(text) {
+            return reply;
+        }
+        if let Some(reply) = self.about_what_just_happened(session, text, progress) {
             return reply;
         }
         if !is_about_the_computer(text) {
@@ -3895,6 +3911,11 @@ impl Assistant {
         progress(Progress::Doing(
             t!("engine.looking_at_what_happened").into(),
         ));
+        if !in_depth {
+            if let Some(reply) = self.why_from_a_newer_output(session, progress) {
+                return reply;
+            }
+        }
         let Some(record) = self.last_failure() else {
             let reply = Reply::say(voice::nothing_failed());
             if let Some(reply) = self.why_about_something_else(None) {
@@ -7143,7 +7164,7 @@ impl Assistant {
     }
 
     /// The part of the talk with the model that stays the same.
-    fn how_to_talk(&self) -> String {
+    pub(super) fn how_to_talk(&self) -> String {
         let mut system = self.persona();
         system.push_str(&abilities::all_for_prompt());
         let temper = self.parts.memory.load_character_settings();
@@ -8410,7 +8431,7 @@ const THINGS_HERE: &[&str] = &[
 ];
 
 /// The model's way of saying that this has to be looked up.
-const LOOK: &str = "LOOK";
+pub(super) const LOOK: &str = "LOOK";
 
 fn wants_to_look(answer: &str) -> bool {
     let says = answer.trim_matches(|c: char| !c.is_alphanumeric());
@@ -9133,6 +9154,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || desktop_words::on_its_own(text).is_some()
         || reads_at_once::understand(text).is_some()
         || few_words::understand(text).is_some()
+        || get_picture::open_or_only_show(text).is_some()
         || reads_at_once::may_offer_the_cloud(text).is_some()
         || go_ahead::understand(text)
         || bookmarks::connects_the_share(text).is_some()

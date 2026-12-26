@@ -85,7 +85,7 @@ Tap **Super**, or type `talkos` in any terminal:
 | `change the background to all black` | Done, and `undo` brings your picture back. |
 | `will it snow this week?` | The weather, day by day. |
 | `who wrote Don Quixote?` | An answer from the AI on your computer when it knows for certain. When it doesn't, it says so and offers to look on Wikipedia, with the search words in sight. |
-| `get me a picture of a grass field` | A free picture from Wikimedia Commons in your Pictures folder, with who made it, and buttons for another one or to make it the background. |
+| `get me a picture of a grass field` | A free picture from Wikimedia Commons, or from Openverse if that has none, in your Pictures folder and small in the answer, with who made it, and buttons for another one or to make it the background. |
 | `what does https://example.com say?` | What the page says. The next question can be about it too, and two links are compared. |
 | `copy that` | The last answer, ready to paste. Selecting with the mouse works too. |
 | `why is my computer slow?` | Real figures, what was busy earlier, what makes this computer slow in general, and one question to narrow it down. `what's running` shows the list. |
@@ -96,6 +96,7 @@ Tap **Super**, or type `talkos` in any terminal:
 | `find the budget from last week` | Files, by name and date. |
 | `what's taking up space` | The biggest folders. |
 | `what's using port 8080` | It looks and tells you. |
+| `df -h`, then `which one is nearly full?` | An answer from what was just printed, with the command it stands in. |
 | `install vlc` | Shows the exact command, then asks. |
 | *a command fails* → `what went wrong?` | The real error in plain words, and a fix to approve. |
 | `what does tar -xzf a.tgz do?` | Each part explained, and whether it is safe. |

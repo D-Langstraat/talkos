@@ -353,7 +353,7 @@ pub fn diagnose(
         Some(130) => Some(Diagnosis::new(t!(
             "diagnose.it_was_interrupted_usually_with_ctrl"
         ))),
-        _ => None,
+        _ => super::what_file_it_is::why_not(record).map(Diagnosis::new),
     }
 }
 

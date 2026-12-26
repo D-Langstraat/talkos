@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use super::engine::{Assistant, OnProgress};
 use super::everyday;
 use super::looked_up::words_for;
-use super::reply::{Progress, Reply};
+use super::reply::{InSight, Progress, Reply};
 use crate::core::exec::plan::quote;
 use crate::core::paths;
-use crate::core::picture_site::{self, Picture};
+use crate::core::picture_site::{self, From, Picture};
 use crate::core::settings::LookUp;
 use crate::core::web_page::{self, Trouble};
 use crate::t;
@@ -285,6 +285,56 @@ fn place_in(own: &[String], low: &[String]) -> Option<String> {
     (!name.is_empty() && name.len() <= 4).then(|| name.join(" "))
 }
 
+/// Whether pictures he gets open right away: "always open the pictures you
+/// get", "just show me pictures here, don't open them".
+pub(super) fn open_or_only_show(text: &str) -> Option<bool> {
+    let low = words_of(text).join(" ").to_lowercase();
+    let words: Vec<&str> = low.split(' ').collect();
+    let has = |any: &[&str]| words.iter().any(|word| any.contains(word));
+    let part = |any: &[&str]| any.iter().any(|part| low.contains(part));
+    // All of them are meant, and none in particular.
+    if words.len() > 16 || !has(&["pictures", "photos", "images"]) || !has(OPENS) {
+        return None;
+    }
+    let from_now_on = has(&["always", "never", "don't", "stop", "instead", "immediately"])
+        || part(&[
+            "right away",
+            "every time",
+            "each time",
+            "from now on",
+            "you get",
+            "you fetch",
+            "you download",
+        ]);
+    let here = part(&[
+        "in the chat",
+        "in the answer",
+        "in your answer",
+        "right here",
+    ]);
+    let not = has(&["don't", "never", "stop", "without", "instead"]) || part(&["do not"]);
+    if !from_now_on && !here {
+        return None;
+    }
+    let show_only = !words
+        .iter()
+        .any(|w| w.starts_with("open") || *w == "viewer");
+    // "The images you get in Downloads" are some that are there.
+    if show_only && !here
+        || low.contains(" in my ")
+        || low.replace("instead of", "").contains(" of ")
+    {
+        return None;
+    }
+    // "Open pictures instead of only showing them."
+    let open_first = low.starts_with("open") || low.starts_with("always open");
+    Some(open_first || !here && !not)
+}
+
+const OPENS: &[&str] = &[
+    "open", "opens", "opening", "opened", "show", "showing", "viewer",
+];
+
 /// "Another one", right after a picture.
 fn wants_another(text: &str) -> bool {
     let low = words_of(text).join(" ").to_lowercase();
@@ -331,7 +381,8 @@ impl Assistant {
             return Some(
                 Reply::say(t!(
                     "get_picture.i_can_get",
-                    source = picture_site::source(),
+                    source = From::Commons.name(),
+                    second = From::Openverse.name(),
                     words = words
                 ))
                 .choice(t!("get_picture.get_it"), [ONCE, text].join(" "))
@@ -343,16 +394,39 @@ impl Assistant {
         }
         progress(Progress::Doing(t!(
             "looked_up.searching",
-            source = picture_site::source(),
+            source = From::Commons.name(),
             words = words
         )));
         let site = self.parts.pictures_from.clone();
-        let busy = t!("get_picture.still_at_it", source = picture_site::source());
+        let busy = t!("get_picture.still_at_it", source = From::Commons.name());
         let gave = web_page::patiently(
             &site,
             || progress(Progress::Doing(busy.clone())),
             || picture_site::search(&site, &words),
         );
+        // One yes was for both, and the other one hears the same words.
+        let gave = match gave {
+            Ok(gave) if !gave.pictures.is_empty() => Ok(gave),
+            // Without a line there is no other site either.
+            Err(Trouble::Unreachable(e)) => Err(Trouble::Unreachable(e)),
+            first => {
+                let second = self.parts.pictures_second.clone();
+                progress(Progress::Doing(t!(
+                    "looked_up.searching",
+                    source = From::Openverse.name(),
+                    words = words
+                )));
+                match picture_site::search_second(&second, &words) {
+                    Ok(gave) if !gave.pictures.is_empty() => Ok(gave),
+                    other => {
+                        if let Err(e) = other {
+                            self.log("WARN", &format!("no pictures from the second: {e}"));
+                        }
+                        first
+                    }
+                }
+            }
+        };
         let gave = match gave {
             Ok(gave) => gave,
             Err(trouble) => {
@@ -390,10 +464,10 @@ impl Assistant {
         self.log("WARN", &format!("no pictures: {trouble}"));
         Reply::sorry(match trouble {
             Trouble::Unreachable(_) => {
-                t!("get_picture.cant_reach", source = picture_site::source())
+                t!("get_picture.cant_reach", source = From::Commons.name())
             }
-            Trouble::Busy(_) => t!("get_picture.too_busy", source = picture_site::source()),
-            _ => t!("get_picture.no_answer", source = picture_site::source()),
+            Trouble::Busy(_) => t!("get_picture.too_busy", source = From::Commons.name()),
+            _ => t!("get_picture.no_answer", source = From::Commons.name()),
         })
     }
 
@@ -404,12 +478,7 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         if found.is_empty() {
-            return Reply::say(t!(
-                "get_picture.nothing_there",
-                source = picture_site::source(),
-                of = wish.of
-            ))
-            .choice(
+            return Reply::say(t!("get_picture.nothing_there", of = wish.of)).choice(
                 t!("looked_up.search_the_web"),
                 format!("search the web for {} pictures", wish.of),
             );
@@ -449,11 +518,7 @@ impl Assistant {
         if kept.is_empty() {
             return match trouble {
                 Some(trouble) => self.no_pictures(&trouble),
-                None => Reply::say(t!(
-                    "get_picture.nothing_there",
-                    source = picture_site::source(),
-                    of = wish.of
-                )),
+                None => Reply::say(t!("get_picture.nothing_there", of = wish.of)),
             };
         }
         self.here_they_are(wish, kept, found)
@@ -469,19 +534,25 @@ impl Assistant {
         let shown = paths::friendly(&first);
         let folder = first.parent().map(paths::friendly).unwrap_or_default();
         let says = match kept.as_slice() {
-            [(_, one)] => t!(
-                "get_picture.here_it_is",
-                shown = shown,
-                source = picture_site::source(),
-                by = one.by_whom()
-            ),
+            [_] => t!("get_picture.here_it_is", shown = shown),
             many => t!(
                 "get_picture.here_they_are",
                 count = many.len(),
-                folder = folder,
-                source = picture_site::source()
+                folder = folder
             ),
         };
+        // Whose it is stays in sight.
+        let mut whose: Vec<String> = kept.iter().map(|(_, one)| one.by_whom()).collect();
+        whose.retain(|one| !one.is_empty());
+        whose.dedup();
+        let credit = [&[kept[0].1.from.name().to_string()], whose.as_slice()].concat();
+        let in_sight: Vec<InSight> = kept
+            .iter()
+            .map(|(path, one)| InSight {
+                path: path.to_string_lossy().into_owned(),
+                what: one.title.clone(),
+            })
+            .collect();
         let about: Vec<String> = kept
             .iter()
             .map(|(path, one)| {
@@ -497,20 +568,26 @@ impl Assistant {
             .iter()
             .map(|(path, _)| format!("gio trash -- {}", quote(&path.to_string_lossy())))
             .collect();
-        // On the desktop it is in sight. Anywhere else it is opened.
-        let in_sight = self.known_folder("desktop").as_deref() == first.parent();
         let mut reply = self.remember_change(&says, format!("got {shown}"), Vec::new(), undo);
         if !reply.ok {
             return reply;
         }
         reply = reply.details(about.join("\n\n")).for_anyone();
+        reply.credit = Some(credit.join(" · "));
+        reply.pictures = in_sight;
         if wish.background {
             let set = self.use_picture(&first);
             reply.text.push(' ');
             reply.text.push_str(&set.text);
         } else {
-            if !in_sight && kept.len() == 1 {
-                reply.step_aside = self.launch_target(&shown, &first.to_string_lossy()).ok;
+            if kept.len() == 1 {
+                let opened = self.settings.web.open_pictures
+                    && self.launch_target(&shown, &first.to_string_lossy()).ok;
+                reply.step_aside = opened;
+                if !opened {
+                    let open = format!("open {}", first.display());
+                    reply = reply.choice(t!("get_picture.open_it"), open);
+                }
             }
             reply = reply.choice(
                 t!("get_picture.make_it_my_background"),
@@ -524,9 +601,26 @@ impl Assistant {
         reply
     }
 
-    /// Another site, for tests.
+    pub(super) fn set_open_pictures(&mut self, open: bool) -> Reply {
+        let mut settings = self.settings.clone();
+        settings.web.open_pictures = open;
+        if let Err(e) = settings.save() {
+            return Reply::sorry(t!("speaking_up.i_couldnt_save_that", e = e));
+        }
+        self.settings = settings;
+        Reply::say(match open {
+            true => t!("get_picture.they_open"),
+            false => t!("get_picture.they_stay_here"),
+        })
+    }
+
+    /// Other sites, for tests.
     pub fn gets_pictures_from(&mut self, site: &str) {
         self.parts.pictures_from = site.to_string();
+    }
+
+    pub fn then_gets_pictures_from(&mut self, site: &str) {
+        self.parts.pictures_second = site.to_string();
     }
 }
 
@@ -615,6 +709,32 @@ mod tests {
         ] {
             let wish = understand(text).unwrap_or_else(|| panic!("{text}"));
             assert_eq!(wish.of, of, "{text}: {wish:?}");
+        }
+    }
+
+    #[test]
+    fn whether_they_open_right_away_is_theirs_to_say() {
+        for (text, open) in [
+            ("always open the pictures you get", true),
+            ("open pictures right away", true),
+            ("open pictures instead of only showing them", true),
+            ("I want photos to open in the viewer every time", true),
+            ("don't open pictures right away", false),
+            ("stop opening the images you download", false),
+            ("show me the pictures in the chat instead", false),
+            ("just show pictures right here", false),
+        ] {
+            assert_eq!(open_or_only_show(text), Some(open), "{text}");
+        }
+        for text in [
+            "open my pictures",
+            "open the pictures in my downloads right away",
+            "always show me pictures of cats",
+            "show me pictures of boats",
+            "don't delete my photos",
+            "open the photo",
+        ] {
+            assert_eq!(open_or_only_show(text), None, "{text}");
         }
     }
 

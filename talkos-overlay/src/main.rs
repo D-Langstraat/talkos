@@ -7,6 +7,7 @@
 
 mod aloud;
 mod fences;
+mod in_sight;
 mod look;
 mod menu;
 mod mic;
@@ -46,7 +47,7 @@ use talkos_core::core::assistant::menu::{Icon, Menu};
 use talkos_core::core::assistant::read_in;
 use talkos_core::core::assistant::said_at::{self, Said};
 use talkos_core::core::assistant::schedule::notification;
-use talkos_core::core::assistant::{windows, Link, Progress, Reply, Status};
+use talkos_core::core::assistant::{windows, InSight, Link, Progress, Reply, Status};
 use talkos_core::core::exec::answers::Question;
 use talkos_core::core::keys::{self, Secret};
 use talkos_core::core::paths;
@@ -188,6 +189,8 @@ enum Message {
     /// Said while something ran, and what there is to say about that already.
     Aside(String, Option<Box<Reply>>),
     Progress(Progress),
+    /// A picture for an answer, small, or none when it can't be read.
+    Picture(String, Option<iced::widget::image::Handle>),
     Answered(Result<(Box<Reply>, Status), String>),
     /// The service is a newer version than this window. With what was said, if
     /// that may be handed on.
@@ -437,6 +440,8 @@ struct App {
     kept: String,
     focused: bool,
     said: Vec<String>,
+    /// Those in the answers, once they are read.
+    pictures: in_sight::Pictures,
     /// Said while the window was still opening. It goes first.
     early: Option<String>,
     /// Let go over TalkOS before it could take it.
@@ -629,6 +634,9 @@ struct Exchange {
     file: bool,
     /// The model in the cloud that answered. This stays in sight.
     cloud: Option<String>,
+    pictures: Vec<InSight>,
+    /// Where it is from, which stays in sight too.
+    credit: Option<String>,
 }
 
 /// A line of his that nobody answered, and that the hello on top says too.
@@ -1250,6 +1258,7 @@ impl App {
                     }
                     None => Task::none(),
                 };
+                let look = self.look_at_pictures(&reply.pictures);
                 self.reply = Some(reply);
                 self.news = self.away > NEAR;
                 let landed = self.take_what_landed();
@@ -1267,7 +1276,12 @@ impl App {
                     ask_for_the_side(),
                     landed,
                     next,
+                    look,
                 ])
+            }
+            Message::Picture(path, small) => {
+                self.pictures.insert(path, small);
+                Task::none()
             }
             Message::Aside(words, Some(reply)) => {
                 self.aside = Some((words, *reply));
@@ -2428,6 +2442,8 @@ impl App {
                     bash: said.bash,
                     file: false,
                     cloud: said.cloud.clone(),
+                    pictures: Vec::new(),
+                    credit: None,
                 }
             })
             .collect();
@@ -2814,6 +2830,24 @@ impl App {
         Task::batch([ask, self.show_newest()])
     }
 
+    fn look_at_pictures(&self, shown: &[InSight]) -> Task<Message> {
+        let new = |one: &&InSight| !self.pictures.contains_key(&one.path);
+        let paths: Vec<String> = shown
+            .iter()
+            .filter(new)
+            .map(|one| one.path.clone())
+            .collect();
+        if paths.is_empty() {
+            return Task::none();
+        }
+        in_background(move |send| {
+            for path in paths {
+                let small = in_sight::small(&path);
+                send(Message::Picture(path, small));
+            }
+        })
+    }
+
     /// The newest exchange joins the ones before it, and another begins.
     fn make_room_for(&mut self, asked: String) {
         if let Some(reply) = self.reply.take() {
@@ -2830,9 +2864,17 @@ impl App {
                     Source::Cloud(model) => Some(model),
                     _ => None,
                 },
+                pictures: reply.pictures,
+                credit: reply.credit,
             });
             let extra = self.past.len().saturating_sub(SHOWN);
             self.past.drain(..extra);
+            // Small as they are, only those in sight are kept.
+            let past = &self.past;
+            self.pictures.retain(|path, _| {
+                let mut shown = past.iter().flat_map(|one| &one.pictures);
+                shown.any(|one| one.path == *path)
+            });
         }
         self.number += 1;
         self.at = Some(now());
@@ -3462,8 +3504,9 @@ impl App {
             body = body.push(self.bubble(&self.asked, place, reply.to_bash, self.asked_is_a_file));
         }
         body = body.push(self.name(Some(place)));
+        let pictures = in_sight::all(&reply.pictures, &self.pictures, reply.credit.as_deref());
         if together {
-            body = body.push(answer);
+            body = body.push(answer).push(pictures);
             match details {
                 // The first lines of it above the buttons, and all below.
                 Some(all) if long && !self.status.newest_at_bottom => {
@@ -3490,7 +3533,7 @@ impl App {
                 None => {}
             }
         } else {
-            body = body.push(answer);
+            body = body.push(answer).push(pictures);
             if let Some(buttons) = buttons {
                 body = body.push(buttons);
             }
@@ -3795,6 +3838,12 @@ impl App {
             place,
             16.0,
         ));
+        let credit = exchange.credit.as_deref();
+        let below = match in_sight::all(&exchange.pictures, &self.pictures, credit) {
+            Some(pictures) => Some(pictures),
+            None => credit.map(|from| text(from).size(12).color(look::faint()).into()),
+        };
+        body = body.push(below);
         if let Some(details) = &exchange.details {
             let all = &exchange.all_details;
             body = body.push(self.as_it_is(details, all, (place, DETAILS)));
@@ -4019,7 +4068,11 @@ fn always_seen(reply: &Reply) -> Option<String> {
 }
 
 fn source_line(reply: &Reply) -> Option<Element<'_, Message>> {
-    let credit = reply.credit.as_deref();
+    // Beside a picture it stands right there.
+    let credit = reply
+        .credit
+        .as_deref()
+        .filter(|_| reply.pictures.is_empty());
     let credit = credit.map(|from| text(from).size(12).color(look::faint()));
     let who = who_line(reply);
     (credit.is_some() || who.is_some()).then(|| column![credit, who].spacing(4).into())

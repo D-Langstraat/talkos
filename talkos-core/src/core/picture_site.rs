@@ -1,8 +1,10 @@
 //! Pictures that anyone may use, from a site that collects them.
 //!
-//! The site is Wikimedia Commons. Only the words to search for go there. What
-//! comes back is a list of pictures, each with who made it and what may be
-//! done with it, and one of them is fetched.
+//! The site is Wikimedia Commons, and Openverse where that has none or too much
+//! to do. Only the words to search for go there. What comes back is a list of
+//! pictures, each with who made it and what may be done with it, and one of
+//! them is fetched. Openverse finds pictures on many other sites and hands them
+//! on itself, so none of those is ever asked.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -12,8 +14,25 @@ use super::web_page::{self, Follow, Trouble, MOST_BYTES};
 use crate::t;
 
 pub const SITE: &str = "https://commons.wikimedia.org";
-pub fn source() -> &'static str {
-    t!("get_picture.source")
+/// Looks through the free pictures of many sites. 20 at a time is the most that
+/// it gives to someone without an account.
+pub const SECOND_SITE: &str = "https://api.openverse.org";
+const SECOND_HITS: &str = "20";
+
+/// Whose list a picture is from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From {
+    Commons,
+    Openverse,
+}
+
+impl From {
+    pub fn name(self) -> &'static str {
+        match self {
+            From::Commons => t!("get_picture.source"),
+            From::Openverse => t!("get_picture.second_source"),
+        }
+    }
 }
 const HITS: &str = "30";
 /// As wide as most screens, and one of the sizes that the site keeps ready.
@@ -32,6 +51,7 @@ pub struct Picture {
     pub by: String,
     /// "CC BY-SA 4.0"
     pub terms: String,
+    pub from: From,
     wide: u32,
     high: u32,
 }
@@ -157,6 +177,78 @@ fn search_for(site: &str, asked: &str, words: &str) -> Result<Gave, Trouble> {
     })
 }
 
+#[derive(Deserialize)]
+struct Found {
+    results: Vec<Hit>,
+}
+
+#[derive(Deserialize)]
+struct Hit {
+    title: Option<String>,
+    thumbnail: Option<String>,
+    foreign_landing_url: Option<String>,
+    creator: Option<String>,
+    license: Option<String>,
+    license_version: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+/// The same from the other site.
+pub fn search_second(site: &str, words: &str) -> Result<Gave, Trouble> {
+    let got = web_page::get(
+        &format!("{site}/v1/images/"),
+        &[("q", words), ("page_size", SECOND_HITS), ("format", "json")],
+        Follow::SameSite,
+        MOST_BYTES,
+    )?;
+    let found: Found =
+        serde_json::from_slice(&got.bytes).map_err(|e| Trouble::Refused(e.to_string()))?;
+    let mut gave = Gave::default();
+    for hit in found.results {
+        match hit.picture(site) {
+            Ok(picture) => gave.pictures.push(picture),
+            Err(why) => *gave.left_out.entry(why).or_default() += 1,
+        }
+    }
+    gave.pictures
+        .sort_by_key(|p| (lacks(p, words), p.high > p.wide));
+    Ok(gave)
+}
+
+impl Hit {
+    fn picture(self, site: &str) -> Result<Picture, &'static str> {
+        let (wide, high) = (self.width.unwrap_or(0), self.height.unwrap_or(0));
+        if wide.max(high) < LEAST {
+            return Err("too small");
+        }
+        // Theirs, never the one of the site where they found it.
+        let handed_on = self.thumbnail.filter(|file| is_of(file, site));
+        let file = handed_on.ok_or("on another site")?;
+        let code = self.license.unwrap_or_default().to_uppercase();
+        let version = self.license_version.unwrap_or_default();
+        let terms = match code.as_str() {
+            "" => return Err("without a license"),
+            "PDM" => t!("get_picture.public_domain").to_string(),
+            "CC0" => format!("CC0 {version}"),
+            code => format!("CC {code} {version}"),
+        };
+        Ok(Picture {
+            title: plain(&self.title.unwrap_or_default()),
+            page: self
+                .foreign_landing_url
+                .filter(|page| page.starts_with("https://"))
+                .unwrap_or_default(),
+            file: format!("{file}?full_size=true"),
+            by: plain(&self.creator.unwrap_or_default()),
+            terms: plain(&terms),
+            from: From::Openverse,
+            wide,
+            high,
+        })
+    }
+}
+
 fn plain_words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
@@ -195,6 +287,7 @@ fn picture(one: One, site: &str) -> Result<Picture, &'static str> {
         file,
         by: of("Artist"),
         terms: of("LicenseShortName"),
+        from: From::Commons,
         wide: info.width,
         high: info.height,
     })
