@@ -159,7 +159,8 @@ impl Assistant {
         }
         let about = there.split_whitespace().any(desktop_words::is_space);
         if self.desktop_names.is_none() && (about || there.split_whitespace().count() <= 8) {
-            self.desktop_names = Some(Vec::new());
+            // Right after signing in the desktop may not answer yet, and then
+            // the next sentence asks again.
             self.desktops_now();
         }
         let names = self.desktop_names.clone().unwrap_or_default();

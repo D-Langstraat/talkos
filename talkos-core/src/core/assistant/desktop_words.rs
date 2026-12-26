@@ -1478,6 +1478,14 @@ mod tests {
                 "open my downloads on the school desktop",
                 open(&["downloads"], Named("School".into()), None),
             ),
+            (
+                "open files on the left half of desktop school",
+                open(&["files"], Named("School".into()), Some(Half::Left)),
+            ),
+            (
+                "open the calculator on the right half of school",
+                open(&["calculator"], Named("School".into()), Some(Half::Right)),
+            ),
         ] {
             assert_eq!(read(said), want, "{said}");
         }
