@@ -71,7 +71,7 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         true news::understand(text).then_some(());
         true wifi_password::understand(text).then_some(());
         true said_before::understand(text);
-        true menu::understand(text);
+        false menu::understand(text);
         false setup_screen::understand(text).then_some(());
         true firmware::understand(text).then_some(());
         true read_in::understand(text);

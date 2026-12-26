@@ -815,6 +815,91 @@ fn talk_changes_nothing() {
     assert!(score.wrong <= 1, "{score}");
 }
 
+fn only_looked(command: &str) -> bool {
+    use talkos_core::core::exec::safety::{assess, Risk};
+    command.contains("org.talkos.Desktop.State")
+        || command.contains("org.talkos.Desktop.Windows")
+        || command.contains("DBus.Properties.Get")
+        || command.starts_with("zcat -f /var/log")
+        || command.starts_with("journalctl ")
+        || command.starts_with("s=/var/lib/talkos/snapshots; ")
+        || command == "/usr/lib/talkos/backup look"
+        || command.starts_with("wpctl get-volume")
+        || !command.contains("gio open")
+            && !command.contains("gio launch")
+            && assess(command).risk <= Risk::Build
+}
+
+/// Questions about what is on the computer, between orders that only sound like
+/// one. A question gets an answer. It never opens or changes a thing.
+fn asked(file: &str, tell: bool) -> [usize; 4] {
+    let person = person(SEEN[0].1);
+    let mut score = [0; 4];
+    for (said, wish) in file.lines().filter_map(|line| line.split_once('\t')) {
+        let (before, came) = try_out(&person, None, "", said);
+        // Looking is what an answer is made of.
+        let did = came.settings != before.settings
+            || came.files != before.files
+            || came.ran.iter().any(|command| !only_looked(command));
+        let verdict = match wish {
+            "ASKED" if did => 3,
+            "ASKED" if came.asks || came.missed || !came.ok => 1,
+            "ASKED" => 0,
+            wish => {
+                let (_, meant) = try_out(&person, None, wish, wish);
+                match came.is(&meant, &before) {
+                    true => 0,
+                    false if came.did_something(&before) => 2,
+                    false => 1,
+                }
+            }
+        };
+        score[verdict] += 1;
+        for command in came.ran.iter().filter(|_| verdict == 3) {
+            let program = command.split_whitespace().next().unwrap_or_default();
+            let does: Vec<&str> = command
+                .split_whitespace()
+                .filter(|w| w.contains("get") || w.contains("set") || w.contains("status"))
+                .filter(|w| w.len() < 14)
+                .collect();
+            println!(
+                "ran {program} {does:?}, only looked: {}",
+                only_looked(command)
+            );
+        }
+        if verdict == 3 {
+            let settings = came.settings != before.settings;
+            println!(
+                "settings: {settings}, files: {}",
+                came.files != before.files
+            );
+        }
+        if tell {
+            let what = ["right", "not known", "SOMETHING ELSE", "DID SOMETHING"][verdict];
+            let text: String = came.text.chars().take(100).collect();
+            println!("{what} {said}  =>  {text} | {}", came.ran.join("; "));
+        }
+    }
+    let [right, unknown, other, did] = score;
+    println!(
+        "asked: {right} answered or done, {unknown} not known, {other} something else, \
+         {did} questions that opened or changed something"
+    );
+    score
+}
+
+#[test]
+fn a_question_gets_an_answer_and_changes_nothing() {
+    let [.., did] = asked(include_str!("asked.tsv"), true);
+    assert_eq!(did, 0);
+}
+
+#[test]
+fn strangers_who_ask() {
+    let [.., did] = asked(include_str!("asked_unseen.tsv"), false);
+    assert_eq!(did, 0);
+}
+
 /// The same with a real model, for every fourth of them: REAL_MODEL=...
 /// cargo test --test assistant talk_with_a_model -- --ignored --nocapture
 #[test]

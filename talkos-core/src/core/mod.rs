@@ -164,6 +164,7 @@ pub mod semantic_search;
 //   - Repository root discovery and path resolution
 //   - Safe path joining with security checks
 pub mod fs;
+pub mod hands_off;
 
 // ----------------------------------------------------------------------------
 // Capture Infrastructure

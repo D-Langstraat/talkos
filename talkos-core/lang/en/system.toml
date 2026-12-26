@@ -1234,6 +1234,22 @@ checks = [
     ["talkos-service/src/off_disk.rs", "memory.swap.max"],
 ]
 
+[does_it_work_with_a_screen_reader]
+asks = [
+    "does it work with a screen reader",
+    "do you work with a screen reader",
+    "does talkos work with a screen reader",
+    "can blind people use talkos",
+    "can someone who is blind use you",
+    "is talkos accessible",
+]
+says = "Yes, with the one that comes with Ubuntu. It reads what I say, my questions, every button, the settings and what you type. When I wait for a password it says what for, and never reads the password. \"Turn on the screen reader\" starts it, and so do Super, Alt and S. My window also follows Ubuntu's large text and high contrast, and everything works with the keyboard alone."
+words = "screen reader orca blind eyes sight see vision impaired accessible accessibility disability disabled hear read aloud keyboard"
+checks = [
+    ["talkos-overlay/src/aloud.rs", "fn tree_of"],
+    ["talkos-overlay/src/look.rs", "high-contrast"],
+]
+
 [where_is_my_data_stored]
 asks = [
     "where is my data stored",

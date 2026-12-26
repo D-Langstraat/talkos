@@ -324,6 +324,33 @@ impl Runner for CarefulRunner {
                 ..Outcome::default()
             };
         }
+        // Like a computer with a sound card, where a test asked for one.
+        let mut settings = self.settings.lock().unwrap();
+        if settings.contains_key("volume") {
+            let set = command.strip_prefix("wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ ");
+            if let Some(to) = set.and_then(|to| to.strip_suffix('%')?.parse::<f64>().ok()) {
+                settings.insert("volume".into(), format!("{:.2}", to / 100.0));
+                return Outcome {
+                    exit_code: Some(0),
+                    ..Outcome::default()
+                };
+            }
+            if command.starts_with("wpctl get-volume") {
+                return Outcome {
+                    exit_code: Some(0),
+                    stdout: format!("Volume: {}\n", settings["volume"]),
+                    ..Outcome::default()
+                };
+            }
+        }
+        drop(settings);
+        if command.contains("org.talkos.Desktop.State") {
+            return Outcome {
+                exit_code: Some(0),
+                stdout: r#"('{"desktops":3,"here":2,"grows":true,"screens":[[1920,1080]],"windows":[{"app":"Files","title":"Home","desktop":2,"front":true}]}',)"#.into(),
+                ..Outcome::default()
+            };
+        }
         if first == "gjs" {
             return Outcome {
                 exit_code: Some(0),
@@ -2500,11 +2527,11 @@ fn a_bigger_screen_can_go_back() {
     assert!(reply.copy.is_none(), "{reply:?}");
     assert_eq!(s.pretended().len(), from);
     // And to another question, it means: not that.
-    s.write("Documents/letter.txt", "dear");
-    let reply = s.say("$ rm Documents/letter.txt");
+    let from = s.pretended().len();
+    let reply = s.say("$ sudo rm -r /opt/letters");
     assert!(reply.asks, "{reply:?}");
     s.say("keep it");
-    assert!(s.home.join("Documents/letter.txt").exists());
+    assert_eq!(s.pretended().len(), from);
 }
 
 #[test]
@@ -2604,6 +2631,105 @@ fn a_new_version_comes_from_a_file() {
         !reply.asks && reply.text.contains("can't read"),
         "{reply:?}"
     );
+}
+
+/// "sudo apt install tool.deb", and the download was saved as "tool.bin".
+#[test]
+fn a_pasted_install_finds_the_file_under_its_other_ending() {
+    let mut s = setup(&[]);
+    let share = s.home.parent().unwrap().join("drives/hgfs/share");
+    std::fs::create_dir_all(&share).unwrap();
+    let inside = format!("{INSTALLER}talkos\t99.1.0\n");
+    std::fs::write(share.join("talkos_99.1.0_amd64.bin"), inside).unwrap();
+    for end in ["deb", "bin"] {
+        let line = format!(
+            "sudo apt install {}/talkos_99.1.0_amd64.{end}",
+            share.display()
+        );
+        let reply = s.say(&line);
+        assert!(!reply.asks, "Enter was the yes: {reply:?}");
+        let ran = s.pretended();
+        let ran = ran.last().unwrap();
+        assert!(
+            ran.starts_with("sudo apt install /tmp/talkos-")
+                && ran.ends_with("/talkos_99.1.0_amd64.deb"),
+            "{ran}"
+        );
+        assert!(
+            reply.text.contains("99.1.0 is in") && reply.text.contains("talkos_99.1.0_amd64.bin"),
+            "{reply:?}"
+        );
+    }
+}
+
+#[test]
+fn an_app_that_is_dropped_or_opened_is_installed_after_one_yes() {
+    for way in ["dropped", "install it", "open ~/Downloads/paint.bin"] {
+        let mut s = setup(&[]);
+        std::fs::create_dir_all(s.home.join("Downloads")).unwrap();
+        let file = s.home.join("Downloads/paint.bin");
+        std::fs::write(&file, format!("{INSTALLER}paint\t3.1\n")).unwrap();
+        let here = [file.to_string_lossy().into_owned()];
+        let reply = match way.starts_with("open") {
+            true => s.say(way),
+            false => s.assistant.is_here(&mut s.session, &here),
+        };
+        let reply = match way {
+            "install it" => s.say(way),
+            _ => reply,
+        };
+        assert!(
+            reply.asks && reply.text.contains("paint 3.1"),
+            "{way}: {reply:?}"
+        );
+        s.say("yes");
+        let ran = s.pretended();
+        assert!(
+            ran.iter().any(|c| c.starts_with("sudo apt-get install -y")),
+            "{way}: {ran:?}"
+        );
+    }
+}
+
+#[test]
+fn a_program_that_is_called_a_picture_is_not_opened() {
+    let mut s = setup(&[]);
+    std::fs::create_dir_all(s.home.join("Downloads")).unwrap();
+    std::fs::write(s.home.join("Downloads/beach.jpg"), b"\x7fELF\x02\x01").unwrap();
+    let reply = s.say("open ~/Downloads/beach.jpg");
+    assert!(
+        !reply.ok && reply.text.contains("it's a program"),
+        "{reply:?}"
+    );
+    assert!(!s.pretended().iter().any(|c| c.contains("gio open")));
+}
+
+/// Whoever writes a command and presses Enter has said yes to it.
+#[test]
+fn a_command_that_was_typed_runs_without_a_question() {
+    let mut s = setup(&[]);
+    s.write("notes.txt", "one");
+    for line in [
+        "mkdir stuff",
+        "mv notes.txt stuff/",
+        "curl -s \"https://example.com/a?b=c\" | head -c 100",
+        "sudo systemctl restart cups",
+        "python3 make_it.py --all",
+        "echo hi > here.txt",
+        "rm here.txt",
+    ] {
+        let reply = s.say(line);
+        assert!(!reply.asks, "{line}: {reply:?}");
+    }
+    for line in [
+        "sudo mkfs.ext4 /dev/sdz1",
+        "curl -s https://example.com/a.sh | sudo bash",
+        "sudo rm -r /opt/thing",
+    ] {
+        let reply = s.say(line);
+        assert!(reply.asks || !reply.ok, "{line}: {reply:?}");
+        s.say("no");
+    }
 }
 
 /// A browser can save an installer under any ending, or none.
@@ -3118,8 +3244,8 @@ fn commands_are_shown_the_way_the_user_likes() {
     assert!(reply.text.contains("administrator rights"), "{reply:?}");
     s.say("no");
     // Except where something would be lost for good.
-    let reply = s.say("$ rm Documents/plan.txt");
-    assert!(reply.asks && reply.details.unwrap().contains("rm Documents"));
+    let reply = s.say("$ sudo rm -r /opt/plans");
+    assert!(reply.asks && reply.details.unwrap().contains("rm -r /opt"));
     s.say("no");
     s.restart();
     assert!(s.say("open firefox").details.is_none());
@@ -3882,11 +4008,15 @@ fn a_kind_of_command_can_stop_asking() {
 fn a_loss_for_good_always_asks() {
     let mut s = setup(&[]);
     s.write("Documents/old", "x");
+    // There is a copy of it first, so it isn't lost.
+    let reply = s.say("$ rm -r Documents/old");
+    assert!(!reply.asks, "{reply:?}");
+    assert_eq!(s.pretended().last().unwrap(), "rm -r Documents/old");
     for _ in 0..2 {
-        let reply = s.say("$ rm -r Documents/old");
+        let reply = s.say("$ sudo rm -r /opt/old");
         assert!(reply.asks, "{reply:?}");
         assert!(!format!("{:?}", reply.choices).contains("don't ask again"));
-        s.say("delete for good");
+        s.say("no");
     }
 }
 
@@ -6192,6 +6322,222 @@ fn every_choice_in_the_menu_does_what_it_says() {
     );
 }
 
+/// Each of the four small pictures is in exactly one place, whichever way they
+/// were pressed there, one right after the other, with an undo and a new start
+/// in between.
+#[test]
+fn each_picture_of_the_bar_is_in_one_place() {
+    let mut s = setup(&[]);
+    s.setting("org.gnome.desktop.notifications show-banners", "true");
+    // What isn't offered is where it is.
+    const WHERE: [&str; 3] = ["at the left end", "at the right end", "back in the menu"];
+    let sorted = |s: &Setup| {
+        let menu = s.assistant.menu();
+        let mut all = [menu.icons, menu.in_the_bar].concat();
+        all.sort_by(|a, b| a.about.cmp(&b.about));
+        all
+    };
+    let to_say = |icon: &talkos_core::core::assistant::menu::Icon, to: usize| {
+        let says = icon.places.iter().map(|row| row.choices[0].say.clone());
+        says.into_iter().find(|say| say.contains(WHERE[to]))
+    };
+    let places = |s: &Setup| -> Vec<(String, usize)> {
+        let all = sorted(s);
+        all.iter()
+            .map(|icon| {
+                let here = (0..3).filter(|to| to_say(icon, *to).is_none());
+                let here: Vec<usize> = here.collect();
+                assert_eq!(here.len(), 1, "{icon:?}");
+                (icon.about.clone(), here[0])
+            })
+            .collect()
+    };
+    let count = places(&s).len();
+    let press = |s: &mut Setup, which: usize, to: usize| -> bool {
+        let Some(say) = to_say(&sorted(s)[which], to) else {
+            return false;
+        };
+        let reply = s
+            .assistant
+            .picked_in_the_menu(&mut s.session, &say, &mut |_| {});
+        assert!(reply.ok && !reply.asks, "{say}: {reply:?}");
+        true
+    };
+    let spots = WHERE.len();
+    let mut wrong = Vec::new();
+    let mut presses = 0;
+    let every: Vec<(usize, usize)> = (0..count)
+        .flat_map(|which| (0..spots).map(move |to| (which, to)))
+        .collect();
+    for (n, first) in every.iter().enumerate() {
+        for second in &every {
+            let mut meant = places(&s);
+            for (step, (which, to)) in [first, second].into_iter().enumerate() {
+                if press(&mut s, *which, *to) {
+                    presses += 1;
+                    meant[*which].1 = *to;
+                }
+                if places(&s) != meant {
+                    wrong.push(format!("{first:?} {second:?} {step}: {:?}", places(&s)));
+                    meant = places(&s);
+                }
+            }
+            if n % 3 == 0 {
+                s.restart();
+                assert_eq!(places(&s), meant);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {presses}: {wrong:#?}", wrong.len());
+    // An undo takes back one of them, and the others stay.
+    let before = places(&s);
+    let (which, to) = (0, (before[0].1 + 1) % spots);
+    assert!(press(&mut s, which, to));
+    s.say("undo that");
+    assert_eq!(places(&s), before);
+}
+
+/// A button does the same whatever was pressed before it: every one in the
+/// menu, each right after another one.
+#[test]
+fn a_button_means_the_same_after_any_other() {
+    let every = |s: &Setup| -> Vec<String> {
+        let menu = s.assistant.menu();
+        let rows = menu.tabs.iter().skip(1).flat_map(|tab| &tab.sections);
+        let rows = rows.flat_map(|section| &section.rows);
+        let rows = rows.filter(|row| row.kind != Kind::Opens);
+        let icons = menu.icons.iter().chain(&menu.in_the_bar);
+        let places = icons.flat_map(|icon| icon.rows.iter().chain(&icon.places));
+        let all = rows.chain(places).flat_map(|row| &row.choices);
+        all.map(|choice| choice.say.clone()).collect()
+    };
+    let fresh = || {
+        let s = setup(&[]);
+        s.setting("org.gnome.desktop.notifications show-banners", "true");
+        s
+    };
+    let press = |s: &mut Setup, say: &str| -> (bool, bool, String, Option<String>) {
+        let reply = s
+            .assistant
+            .picked_in_the_menu(&mut s.session, say, &mut |_| {});
+        let line = reply.text.lines().next().unwrap_or_default().to_string();
+        if reply.asks || reply.secret.is_some() {
+            s.say("no");
+        }
+        (reply.ok, reply.asks, line, reply.secret)
+    };
+    let all = every(&fresh());
+    let mut wrong = Vec::new();
+    let mut presses = 0;
+    for step in [1, 7, 23] {
+        let mut s = fresh();
+        for at in 0..all.len() {
+            let say = &all[at * step % all.len()];
+            let first = press(&mut s, say);
+            let back = first.2.starts_with("Undone") || first.2.starts_with("Did you mean");
+            // It says why this computer can't, and that is about the button.
+            let cant = first.2.contains("starts the older way");
+            if !first.0 && first.3.is_none() && !first.1 && !cant || back {
+                wrong.push(format!("{say} => {}", first.2));
+            }
+            presses += 1;
+        }
+    }
+    println!("buttons: {} of {presses} did something else", wrong.len());
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// In the menu a press is the permission. A question comes back only where
+/// something is gone for good, or where the system wants a password.
+#[test]
+fn one_press_in_the_menu_is_enough() {
+    let mut s = setup(&[]);
+    for folder in ["Documents", "Downloads", "Pictures"] {
+        std::fs::create_dir_all(s.home.join(folder)).unwrap();
+    }
+    s.write("Documents/roses.txt", "red roses\n");
+    s.setting("volume", "0.50");
+    s.setting("org.gnome.desktop.notifications show-banners", "true");
+    let page = |s: &Setup| -> Vec<(String, Vec<String>)> {
+        let menu = s.assistant.menu();
+        let tab = menu.tabs.into_iter().find(|tab| tab.name == "folders");
+        let rows = tab.unwrap().sections.into_iter().flat_map(|one| one.rows);
+        rows.map(|row| (row.label, row.choices.into_iter().map(|c| c.say).collect()))
+            .collect()
+    };
+    let press = |s: &mut Setup, say: &str| {
+        s.assistant
+            .picked_in_the_menu(&mut s.session, say, &mut |_| {})
+    };
+    let add = page(&s).last().unwrap().1[0].clone();
+    // One quick yes for what he may read, and nothing after it.
+    let reply = press(&mut s, &add);
+    assert!(reply.asks && reply.text.len() < 50, "{reply:?}");
+    let reply = press(&mut s, "yes");
+    assert!(
+        reply.ok && !reply.asks && reply.choices.is_empty(),
+        "{reply:?}"
+    );
+    let first = page(&s)[0].clone();
+    assert_eq!(first.0, "~/Documents");
+    // What it says is found, also when nobody waited for it to be read.
+    let reply = s.say("search my files for roses");
+    assert!(format!("{reply:?}").contains("roses.txt"), "{reply:?}");
+    let reply = press(&mut s, &first.1[0]);
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    assert_eq!(page(&s).len(), 1);
+
+    let menu = s.assistant.menu();
+    let rows = menu.tabs.iter().flat_map(|tab| &tab.sections);
+    let rows: Vec<_> = rows
+        .flat_map(|section| &section.rows)
+        .filter(|row| ![Kind::Opens, Kind::Chat].contains(&row.kind))
+        .cloned()
+        .collect();
+    let mut asks = Vec::new();
+    for row in &rows {
+        for choice in &row.choices {
+            let reply = press(&mut s, &choice.say);
+            if reply.asks {
+                asks.push(choice.say.clone());
+                press(&mut s, "no");
+            }
+        }
+    }
+    println!("asks after a press: {asks:#?}");
+    let may = |say: &String| {
+        ["delete", "away", "back up", "for good", "read my", "cloud"]
+            .iter()
+            .any(|w| say.contains(w))
+    };
+    assert!(asks.iter().all(may), "{asks:#?}");
+}
+
+/// A slider is let go many times in a row, and each time that is what gets
+/// set, also right back at what it was before.
+#[test]
+fn a_slider_sets_what_it_was_let_go_at() {
+    let mut s = setup(&[]);
+    let row = |s: &Setup| {
+        let menu = s.assistant.menu();
+        let mut icons = menu.icons.into_iter().chain(menu.in_the_bar);
+        let sound = icons.find(|icon| matches!(icon.picture, Picture::Sound(_)));
+        sound.unwrap().rows.remove(0)
+    };
+    s.setting("volume", "1.00");
+    let mut wrong = Vec::new();
+    for at in [0, 20, 0, 8, 0, 20, 19, 20, 0] {
+        let say = row(&s).choices[at].say.clone();
+        let reply = s
+            .assistant
+            .picked_in_the_menu(&mut s.session, &say, &mut |_| {});
+        if !reply.ok || row(&s).now != Some(at) {
+            wrong.push(format!("{say} => {} {}", reply.text, s.now("volume")));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Everything that can be switched on, switched on.
 fn without_asking(s: &mut Setup) {
     s.assistant.settings.commands.approved = Approved {
@@ -6463,10 +6809,12 @@ fn a_better_form_is_offered_and_never_swapped_in() {
     assert!(!reply.asks && reply.choices.iter().all(|c| !c.say.starts_with("$ tar")));
 }
 
-/// `rm` for one's own things offers the trash, and never "don't ask again".
+/// `rm` for one's own things offers the trash to someone who wants to be asked, and never "don't ask again".
 #[test]
 fn a_typed_removal_offers_the_trash() {
     let mut s = setup(&[]);
+    // Without this, Enter is the yes.
+    s.say("ask me before every change");
     std::fs::create_dir(s.home.join("shed")).unwrap();
     s.write("shed/a", "");
     s.write("shed/b", "");
@@ -7369,8 +7717,6 @@ fn a_wrecked_folder_comes_back_with_one_sentence() {
 fn deletes_can_be_approved_and_go_to_the_trash() {
     let mut s = setup(&[]);
     s.write("Documents/old.txt", "x");
-    assert!(s.say("rm Documents/old.txt").asks);
-    s.say("no");
     let reply = s.say("always approve deletes");
     assert!(reply.ok && reply.text.contains("come back"), "{reply:?}");
     let reply = s.say("rm Documents/old.txt");
@@ -7383,8 +7729,7 @@ fn deletes_can_be_approved_and_go_to_the_trash() {
     s.say("no");
     let shown = s.say("what do you run without asking?").details.unwrap();
     assert!(shown.contains("deleting, with a way back"), "{shown}");
-    s.say("ask before you delete");
-    assert!(s.say("rm Documents/old.txt").asks);
+    assert!(s.say("ask before you delete").ok);
 }
 
 /// A job may do what was approved, until a model has read something that

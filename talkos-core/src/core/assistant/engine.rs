@@ -147,12 +147,14 @@ use crate::core::exec::consent::{must_ask, Agreed, Approved, Asking, Author};
 use crate::core::exec::copies::{Copies, Without};
 use crate::core::exec::journal::{self, Journal, Record};
 use crate::core::exec::mistakes::{better_form, known_mistake};
+use crate::core::hands_off;
 
 use crate::core::exec::floor::{Fallen, Floor};
 use crate::core::exec::how_far::how_far;
 use crate::core::exec::packages::{without_noise, Updated};
 use crate::core::exec::plan::{quote, Plan, PlanResult};
 use crate::core::exec::preflight::{self, Problem, World};
+use crate::core::exec::right_name;
 use crate::core::exec::runner::{Outcome, Runner};
 use crate::core::exec::safety::{self, Risk};
 use crate::core::exec::situation::Situation;
@@ -493,9 +495,18 @@ pub struct Assistant {
     pub(super) no_meaning: Option<(Instant, String)>,
     pub(super) away_since: Option<chrono::DateTime<chrono::Local>>,
     pub(super) by_menu: bool,
+    /// A button was pressed, and what it does is known word for word. Then
+    /// nothing that was said or done before changes what it means.
+    pub(super) pressed: bool,
     pub(super) speaker: Speaker,
     /// This answer was said out loud on the way.
     pub(super) spoke_already: bool,
+    /// A folder was put on the list with a press, and nobody read it yet.
+    pub(super) has_to_read: bool,
+    /// The folder that a press took off the list, for the next press.
+    pub(super) just_removed: Option<String>,
+    /// The slider for his voice was moved, and he says how loud that is.
+    pub(super) voice_test: Option<super::cloud_voice::VoiceTest>,
     /// What carried out this request, for "show me what you ran". Only in
     /// memory, and without what TalkOS looks up for itself.
     pub(super) ran: RefCell<Vec<String>>,
@@ -566,6 +577,8 @@ pub struct Assistant {
     pub(super) says_what_he_reads: std::cell::Cell<bool>,
     /// The version that is offered brings another desktop part.
     pub(super) needs_a_new_sign_in: std::cell::Cell<bool>,
+    /// To be opened, and it is an app to install.
+    pub(super) to_install: Option<PathBuf>,
     /// The hello said that the system went back.
     pub(super) says_its_back: std::cell::Cell<bool>,
     /// The last hello had nothing in it that anyone has to know.
@@ -653,7 +666,11 @@ impl Assistant {
             counts_to_24: false,
             kept_request: true,
             by_menu: false,
+            pressed: false,
             spoke_already: false,
+            voice_test: None,
+            has_to_read: false,
+            just_removed: None,
             ran: RefCell::default(),
             seen: VecDeque::new(),
             conversation,
@@ -697,6 +714,7 @@ impl Assistant {
             said_its_new: std::cell::Cell::new(false),
             says_what_he_reads: std::cell::Cell::new(false),
             needs_a_new_sign_in: std::cell::Cell::new(false),
+            to_install: None,
             says_its_back: std::cell::Cell::new(false),
             only_small_talk: std::cell::Cell::new(false),
             in_the_hello: std::cell::Cell::new(None),
@@ -1131,6 +1149,11 @@ impl Assistant {
             );
         }
         self.note_own_changes();
+        if self.has_to_read && !self.by_menu {
+            if let Err(e) = self.update_files() {
+                self.log("WARN", &format!("file index update failed: {e}"));
+            }
+        }
         self.someone_is_here();
         self.asked_so_far += 1;
         self.parts.journal.chat = self.conversation;
@@ -1168,6 +1191,8 @@ impl Assistant {
             None => text.to_string(),
         };
         self.asked_for.clone_from(&theirs);
+        let a_button = self.by_menu || session.choices.iter().any(|c| c.say == text);
+        self.pressed = a_button && session.pending.is_none() && is_known_exactly(text);
         let changes = self.open_changes();
         self.made = None;
         self.may_look_up = self.to_look_up.take();
@@ -1188,7 +1213,19 @@ impl Assistant {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
         let chat = self.conversation;
-        let reply = self.answer(session, text, progress);
+        let only_asks = !is_bash && of_its_own && !was_asked && self.only_wants_to_know(text);
+        let (reply, reached) = hands_off::while_asked(only_asks, || {
+            let so = only_asks.then(|| self.what_is_so(text)).flatten();
+            so.unwrap_or_else(|| self.answer(session, text, progress))
+        });
+        let reply = match reached {
+            true => self.by_what_is_so(session, text, progress),
+            false => reply,
+        };
+        let reply = match self.to_install.take() {
+            Some(path) => self.install_this(session, &path, progress),
+            None => reply,
+        };
         if self.conversation != chat {
             session.cwd = session.start.clone();
         }
@@ -1444,7 +1481,22 @@ impl Assistant {
                 trouble = trouble
             );
         }
-        if std::mem::take(&mut self.spoke_already) || !self.settings.voice.speak {
+        let test = self
+            .voice_test
+            .take_if(|test| !std::mem::replace(&mut test.said, true));
+        if let Some(test) = test {
+            let words = t!("cloud_voice.test", n = test.nth);
+            self.voice_test = Some(test);
+            let (voice, gate) = (&self.settings.voice, &self.parts.gate);
+            let said = self.speaker.test(self.cloud_voice(), gate, &words, voice);
+            if let Err(e) = said {
+                self.log("WARN", &format!("could not speak: {e}"));
+            }
+            return;
+        }
+        // The menu shows what a press did, and nobody has to hear it as well.
+        let shown = std::mem::take(&mut self.spoke_already) || self.by_menu;
+        if shown || !self.settings.voice.speak {
             return;
         }
         let voice = &self.settings.voice;
@@ -1459,7 +1511,7 @@ impl Assistant {
         let said = match cloud {
             Some(cloud) => self
                 .speaker
-                .say_with(cloud, &self.parts.gate, &words, voice),
+                .say_with(cloud, &self.parts.gate, &words, voice, None),
             None => self.speaker.say(&words, voice),
         };
         if let Err(e) = said {
@@ -1551,7 +1603,7 @@ impl Assistant {
                 return self.still_asking(session, reply);
             }
         }
-        if !answers_a_question && pick(text, &session.choices).is_none() {
+        if !answers_a_question && !self.pressed && pick(text, &session.choices).is_none() {
             // Slips of the finger go first, so everything below reads what
             // was meant.
             if let Some(mended) = self.without_slips(text) {
@@ -1564,8 +1616,14 @@ impl Assistant {
             }
         }
         // Before a plain "undo", which takes the last change whatever it was.
-        let plain_undo = matches!(exactly(text), None | Some(Intent::PutBack(PutBack::Last)));
-        if !answers_a_question && plain_undo {
+        // What names one thing and one place for it is no way back, whatever
+        // was changed last: "put the network icon back in the menu".
+        let plain_undo = match exactly(text) {
+            Some(Intent::PutBack(PutBack::Last)) => true,
+            Some(_) => false,
+            None => !is_known_exactly(text) || again::understand(text).is_some(),
+        };
+        if !answers_a_question && !self.pressed && plain_undo {
             if let Some(reply) = self.back_to_before(session, text) {
                 return reply;
             }
@@ -1632,6 +1690,40 @@ impl Assistant {
         let low = text.to_lowercase();
         let theirs = low.split_whitespace().any(|w| ["my", "our"].contains(&w));
         was_talk && ends_open(text) && !theirs && !is_about_the_computer(text)
+    }
+
+    /// What can only be read in the light of what was said or done before.
+    fn after_what_was_before(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        if let Some(any) = self.another_of_any(text) {
+            if let Some(reply) = self.play_any(session, any, progress) {
+                return Some(reply);
+            }
+        }
+        if let Some(wish) = self.another_suggestion(text) {
+            return Some(self.suggest(session, wish, progress));
+        }
+        if let Some(before) = self.the_desktop_before(text) {
+            return Some(self.place(before));
+        }
+        if self.only_smaller_again(text) {
+            return Some(self.place(place::Place::To("as-it-was")));
+        }
+        if let Some(reply) = self.move_what_is_there(session, text, progress) {
+            return Some(reply);
+        }
+        // "I meant the folder" has a step of its own further down.
+        if meant::correction(text).is_none() {
+            if let Some(reply) = self.put_right_in_their_words(session, text, true, progress) {
+                return Some(reply);
+            }
+        }
+        self.roughly_meant(text)
+            .or_else(|| self.half_understood(session, text, progress))
     }
 
     pub(super) fn first_answer(
@@ -1912,35 +2004,10 @@ impl Assistant {
                 return self.answer(session, &say, progress);
             }
         }
-        if let Some(any) = self.another_of_any(text) {
-            if let Some(reply) = self.play_any(session, any, progress) {
+        if !self.pressed {
+            if let Some(reply) = self.after_what_was_before(session, text, progress) {
                 return reply;
             }
-        }
-        if let Some(wish) = self.another_suggestion(text) {
-            return self.suggest(session, wish, progress);
-        }
-        if let Some(before) = self.the_desktop_before(text) {
-            return self.place(before);
-        }
-        if self.only_smaller_again(text) {
-            return self.place(place::Place::To("as-it-was"));
-        }
-        if let Some(reply) = self.move_what_is_there(session, text, progress) {
-            return reply;
-        }
-        // "I meant the folder" has a step of its own further down.
-        let plainly = meant::correction(text).is_some();
-        if !plainly {
-            if let Some(reply) = self.put_right_in_their_words(session, text, true, progress) {
-                return reply;
-            }
-        }
-        if let Some(reply) = self.roughly_meant(text) {
-            return reply;
-        }
-        if let Some(reply) = self.half_understood(session, text, progress) {
-            return reply;
         }
         if is_a_hello(text) {
             let reply = Reply::say(self.greeting());
@@ -1969,8 +2036,11 @@ impl Assistant {
                 return reply;
             }
         }
-        if let Some(reply) = self.about_what_was_done(session, text, progress) {
-            return reply;
+        let in_the_menu = self.by_menu && self.pressed;
+        if !in_the_menu {
+            if let Some(reply) = self.about_what_was_done(session, text, progress) {
+                return reply;
+            }
         }
         if self.settings.voice.speak && self.speaker.was_just_heard() {
             if let Some(to) = cloud_voice::only_louder(text) {
@@ -1978,7 +2048,7 @@ impl Assistant {
             }
         }
         // Undo goes back through everything, one step at a time.
-        if !is_plain_undo(text) {
+        if !is_plain_undo(text) && !in_the_menu {
             if let Some(reply) = self.about_what_was_dropped(session, text, progress) {
                 return reply;
             }
@@ -2016,7 +2086,7 @@ impl Assistant {
             return reply;
         }
         // Words that were explained once, unless they lead to each other.
-        if !self.following {
+        if !self.following && !in_the_menu {
             if let Some(whole) = self.learned.wants(text).map(str::to_string) {
                 self.following = true;
                 let reply = self.answer(session, &whole, progress);
@@ -3126,6 +3196,7 @@ impl Assistant {
         }
         let mut plan = Plan::new(t!("engine.run_this_command"), vec![command.to_string()]);
         plan.typed = true;
+        plan.by_enter = true;
         // Said a second time, or picked: as it was typed.
         let again = session.as_typed.take().is_some_and(|c| c == command);
         if let Some((why, better)) = better_form(command).filter(|_| !again) {
@@ -3201,15 +3272,23 @@ impl Assistant {
             None => self.cover(session, &plan, &rating),
         };
         let way_back = plan.undo.is_some() && !rating.is_destructive() && asking != Asking::More;
-        let ask = !way_back
-            && must_ask(
-                &plan.commands.join(" && "),
-                &rating,
-                author,
-                asking,
-                &Agreed::default(),
-            )
-            || cover == Cover::None(Without::Unnamed);
+        // Whoever writes a command and presses Enter has said yes to it. Only
+        // what would be gone for good is worth a second look.
+        let own_words = plan.by_enter && asking != Asking::More;
+        let ask = match own_words {
+            true => rating.is_destructive() && !cover.is_safe(),
+            false => {
+                !way_back
+                    && must_ask(
+                        &plan.commands.join(" && "),
+                        &rating,
+                        author,
+                        asking,
+                        &Agreed::default(),
+                    )
+                    || cover == Cover::None(Without::Unnamed)
+            }
+        };
         let approved = self.settings.commands.approved;
         // The trash is where an approved delete goes, when it can.
         if rating.is_destructive() && plan.typed && approved.deletes {
@@ -3279,6 +3358,10 @@ impl Assistant {
         let cwd = self.cwd(session);
         let mut notes = String::new();
         for (i, command) in plan.commands.iter_mut().enumerate() {
+            if let Some(fitted) = right_name::fit(command, &cwd, &self.parts.home) {
+                notes.push_str(&t!("installers.this_is_the_one", file = fitted.file));
+                *command = fitted.command;
+            }
             match preflight::prepare(command, &cwd, &situation, self.parts.world.as_ref()) {
                 Ok((better, why)) => {
                     plan.raised |= preflight::raised_for_files(command, &better);
@@ -3412,6 +3495,7 @@ impl Assistant {
                 return Reply::sorry(t!("floor.not_without_a_way_back", why = why));
             }
         }
+        let desktop_part = installers::desktop_part(plan);
         progress(Progress::Doing(plan.summary.clone()));
         let mut cwd = self.cwd(session);
         self.ran.borrow_mut().extend(plan.commands.iter().cloned());
@@ -3434,9 +3518,18 @@ impl Assistant {
         }
         let after = before.map(|before| self.look_after(before));
         session.cwd = Some(cwd);
+        if desktop_part.is_some() && desktop_part != installers::desktop_part(plan) {
+            self.needs_a_new_sign_in.set(true);
+        }
         // What it printed is what "that" means now, and no older list.
         session.results.clear();
         let mut reply = self.report(session, plan, &result);
+        if let (Some(file), true) = (result.meant.last(), result.success()) {
+            reply.text.push(' ');
+            reply
+                .text
+                .push_str(t!("installers.this_is_the_one", file = file).trim_end());
+        }
         // Part of it may have happened. The way back skips what didn't.
         if plan.undo.is_some() && !result.success() {
             reply.text.push_str(t!("engine.if_part_of_it_went_through"));
@@ -4277,6 +4370,13 @@ impl Assistant {
     /// The same for what TalkOS checks for itself. Nobody asked for that, so
     /// it isn't shown.
     pub(super) fn look_up(&self, command: &str) -> crate::core::exec::runner::Outcome {
+        if hands_off::are_off() && !only_reads(command) && hands_off::stay_off() {
+            self.log("INFO", &format!("only asked, not run: {command}"));
+            return crate::core::exec::runner::Outcome {
+                exit_code: Some(1),
+                ..Default::default()
+            };
+        }
         let run = || {
             self.parts
                 .runner
@@ -6333,6 +6433,7 @@ impl Assistant {
             .iter()
             .map(|f| paths::expand_home(f))
             .collect();
+        self.has_to_read = false;
         match self.parts.files.as_mut() {
             Some(index) => {
                 index.update(&roots)?;
@@ -8369,6 +8470,58 @@ fn unfounded(sentence: &str, question: &str) -> bool {
 }
 
 /// Something ran that does more than look.
+/// The same for what TalkOS runs itself. Much of that only asks a program
+/// that nobody can vouch for in general. These here change something.
+fn only_reads(command: &str) -> bool {
+    const CHANGE: &[&str] = &[
+        "gsettings set",
+        "gsettings reset",
+        "wpctl set",
+        "gio open",
+        "gio launch",
+        "gio trash",
+        "gio set",
+        "xdg-open",
+        "xdg-mime default",
+        "gnome-control-center",
+        "gnome-extensions enable",
+        "gnome-extensions disable",
+        "bluetoothctl power",
+        "bluetoothctl connect",
+        "bluetoothctl disconnect",
+        "nmcli radio wifi o",
+        "nmcli connection up",
+        "nmcli device connect",
+        "playerctl play",
+        "playerctl pause",
+        "playerctl next",
+        "playerctl previous",
+        "playerctl stop",
+        "MediaPlayer2.Player.",
+        "MediaPlayer2.Quit",
+        "MediaPlayer2.Raise",
+        "loginctl",
+        "SetBrightness",
+        "Properties.Set",
+        "lpoptions -d",
+        "lp -",
+        "talkos-overlay",
+        "pkill",
+        "kill ",
+    ];
+    // These have a way to change nothing.
+    let tries = ["apt-get -s ", "snap refresh --time", "dpkg --audit"];
+    if windows::only_looks(command) || tries.iter().any(|one| command.contains(one)) {
+        return !CHANGE.iter().any(|verb| command.contains(verb));
+    }
+    if command.contains("org.talkos.Desktop.") {
+        return false;
+    }
+    let looked = crate::core::exec::safety::assess(command);
+    looked.risk <= Risk::Build
+        || looked.unsure && !looked.sudo && !CHANGE.iter().any(|verb| command.contains(verb))
+}
+
 pub(super) fn changes_something(command: &str) -> bool {
     crate::core::exec::safety::assess(command).risk > Risk::Build
 }
@@ -9341,4 +9494,42 @@ pub(super) fn indent(text: &str) -> String {
         .collect::<String>()
         .trim_end()
         .to_string()
+}
+
+#[cfg(test)]
+mod reads {
+    use super::*;
+
+    /// What a question makes him look at himself, and what it may never do.
+    #[test]
+    fn a_look_of_his_own_is_told_from_a_change() {
+        let looks = [
+            "wpctl get-volume @DEFAULT_AUDIO_SINK@",
+            "gsettings get org.gnome.desktop.interface color-scheme",
+            "apt-get -s autoremove",
+            "dpkg --audit",
+            "apt list --upgradable 2>/dev/null",
+            "pgrep -a 'apt|dpkg'",
+            super::super::update_rows::LOOK,
+        ];
+        for look in looks {
+            assert!(only_reads(look), "{look}: {:?}", safety::assess(look));
+        }
+        for change in [
+            "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 40%",
+            "gsettings set org.gnome.desktop.interface color-scheme prefer-dark",
+            "gio open ~/Desktop",
+            "gio trash ~/a.txt",
+            "mkdir -p ~/new",
+            "mv ~/a ~/b",
+            "sudo snap refresh",
+            "nmcli radio wifi off",
+            "systemctl --user stop talkos-upkeep",
+            "xdg-open https://example.org",
+            &windows::act_command(7, "close"),
+            &windows::place_command("top"),
+        ] {
+            assert!(!only_reads(change), "{change}");
+        }
+    }
 }
