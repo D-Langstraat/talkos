@@ -676,6 +676,24 @@ pub fn sure(panels: &[Panel], said: &str) -> Option<Panel> {
     })
 }
 
+/// Whether this word belongs to the page: one of its names, or a word that
+/// the page says about itself.
+pub fn knows(panel: &Panel, word: &str) -> bool {
+    let word = word.to_lowercase();
+    let page = panel.command.trim_start_matches("gnome-control-center ");
+    let same = |other: &str| other.trim_end_matches('s') == word.trim_end_matches('s');
+    let named = KNOWN
+        .iter()
+        .filter(|(known, ..)| *known == page)
+        .any(|(_, _, names)| names.iter().any(|name| name.split(' ').any(same)));
+    named
+        || panel.name.to_lowercase().split(' ').any(same)
+        || panel
+            .words
+            .iter()
+            .any(|w| w.to_lowercase().split(' ').any(same))
+}
+
 /// The page that fits what someone says best. A word in its name counts more
 /// than one it only mentions.
 pub fn best(panels: &[Panel], said: &str) -> Option<Panel> {

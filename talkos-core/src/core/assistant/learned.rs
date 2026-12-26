@@ -688,8 +688,21 @@ impl Learned {
     /// The request that these words stand for, if the user has said.
     pub fn wants(&self, text: &str) -> Option<&str> {
         let wanted = key(text);
-        self.lessons().find_map(|l| match l {
-            Lesson::Wants { said, meant } if key(said) == wanted => Some(meant.as_str()),
+        let find = |is: &dyn Fn(&str) -> bool| {
+            self.lessons().find_map(|l| match l {
+                Lesson::Wants { said, meant } if is(said) => Some(meant.as_str()),
+                _ => None,
+            })
+        };
+        // "Kill the lights" is still that without the "fam" of last time.
+        find(&|said| key(said) == wanted).or_else(|| find(&|said| manner::same(said, text)))
+    }
+
+    /// What something said nearly like this turned out to mean, the newest
+    /// first.
+    pub fn nearly_wants(&self, text: &str) -> Option<&str> {
+        self.kept.iter().rev().find_map(|kept| match &kept.lesson {
+            Lesson::Wants { said, meant } if manner::near(said, text) => Some(meant.as_str()),
             _ => None,
         })
     }
@@ -773,8 +786,13 @@ impl Learned {
 
     /// Their ways of saying things that I picked up.
     pub fn ways(&self) -> Vec<String> {
-        let picked = self.kept.iter().filter(|k| k.picked_up);
-        picked.map(|k| k.lesson.describe()).collect()
+        // Those that they put right are among them.
+        let theirs = |k: &&Kept| k.picked_up || matches!(k.lesson, Lesson::Wants { .. });
+        self.kept
+            .iter()
+            .filter(theirs)
+            .map(|k| k.lesson.describe())
+            .collect()
     }
 
     /// The same in two parts: what they say, and what it stands for.
@@ -791,7 +809,8 @@ impl Learned {
 
     pub fn forget_ways(&mut self, memory: &MemoryCache) -> Result<usize, String> {
         let before = self.kept.len();
-        self.kept.retain(|k| !k.picked_up);
+        self.kept
+            .retain(|k| !k.picked_up && !matches!(k.lesson, Lesson::Wants { .. }));
         self.save(memory)?;
         Ok(before - self.kept.len())
     }

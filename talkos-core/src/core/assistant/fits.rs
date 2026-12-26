@@ -135,6 +135,54 @@ pub(super) fn fit(text: &str, request: &str) -> Fit {
 /// Whether they said something that the request has no word for. It may be
 /// talk around it, or the very thing they are after.
 fn leaves_over(text: &str, request: &str) -> bool {
+    let has = every_word_for(request);
+    telling(text).iter().any(|word| !has.contains(word))
+}
+
+/// Whether a guess has nothing to say about most of what was said: "open the
+/// Desktop folder" for a picture of a grass field that should go there. Such
+/// a guess isn't worth a question.
+pub(super) fn leaves_most(text: &str, request: &str) -> bool {
+    let low = text.to_lowercase();
+    // What it is for says nothing against it.
+    let wish = [" so ", " because ", " since ", " cause "]
+        .iter()
+        .filter_map(|reason| low.find(reason))
+        .min()
+        .map_or(low.as_str(), |at| &low[..at]);
+    let said = telling(wish);
+    if said.len() < 4 {
+        return false;
+    }
+    let has = every_word_for(request);
+    let there = said.iter().filter(|word| has.contains(*word)).count();
+    // With no word in common it was read in another way, like "the world wide
+    // web" for a browser.
+    if there == 0 || there * 3 >= said.len() {
+        return false;
+    }
+    !matches!(fit(text, request), Fit::Rather(_) | Fit::OneOf(_))
+}
+
+/// "Why do some people have darker skin" and "turn on night light". Who asks
+/// why, and names nothing that the guess is about, doesn't want it done.
+pub(super) fn only_wonders(text: &str, request: &str) -> bool {
+    let low = text.trim_start().to_lowercase();
+    let wonders = ["why ", "why's ", "how come ", "what causes ", "what makes "];
+    if !wonders.iter().any(|start| low.starts_with(start)) {
+        return false;
+    }
+    // "Screen" tells little, but it does say what this is about.
+    let words = |text: &str| -> BTreeSet<String> {
+        let long = text.split_whitespace().map(stem);
+        let long = long.filter(|word| word.chars().count() > 4);
+        long.chain(telling(text)).collect()
+    };
+    words(text).is_disjoint(&words(request))
+}
+
+/// The words of a request, and of those that do the same.
+fn every_word_for(request: &str) -> BTreeSet<String> {
     let mut has: BTreeSet<String> = telling(request).into_iter().collect();
     let same = exactly(request);
     for known in known() {
@@ -144,7 +192,7 @@ fn leaves_over(text: &str, request: &str) -> bool {
             has.extend(known.words);
         }
     }
-    telling(text).iter().any(|word| !has.contains(word))
+    has
 }
 
 /// "Open the wallpaper settings"
@@ -433,6 +481,19 @@ impl Assistant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_only_wonders_wants_nothing_changed() {
+        assert!(only_wonders(
+            "why do some people have darker skin",
+            "turn on night light"
+        ));
+        assert!(!only_wonders(
+            "why is the screen so dark",
+            "make the screen brighter"
+        ));
+        assert!(!only_wonders("darken everything", "dark mode"));
+    }
 
     #[test]
     fn the_word_that_decides_is_never_left_out() {

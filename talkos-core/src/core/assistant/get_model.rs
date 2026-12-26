@@ -131,7 +131,10 @@ pub(super) fn wake(
             t!("get_model.it_got_stuck_restart_ollama_and").into(),
         ));
     } else if run("command -v ollama >/dev/null").success() {
-        run("systemd-run --user --quiet --collect --unit=talkos-ollama-by-hand ollama serve")
+        run(
+            "systemd-run --user --quiet --collect --unit=talkos-ollama-by-hand \
+         --setenv=LLAMA_ARG_CACHE_RAM=1024 ollama serve",
+        )
     } else {
         return Err(StillDown::Missing);
     };

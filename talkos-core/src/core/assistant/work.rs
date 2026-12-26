@@ -23,17 +23,20 @@ use super::safe::After;
 use super::said_as;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::exec::consent::{must_ask, Agreed, Asking, Author};
+use crate::core::exec::fetching::{self, Fetch};
 use crate::core::exec::harmless;
 use crate::core::exec::how_far::how_far;
 use crate::core::exec::journal::{redact, Record};
 use crate::core::exec::lexer;
 use crate::core::exec::mistakes::known_mistake_unattended;
+use crate::core::exec::package_work;
 use crate::core::exec::packages::Updated;
 use crate::core::exec::plan::Plan;
 use crate::core::exec::runner;
 use crate::core::exec::safety::Risk;
-use crate::core::exec::witness::Witness;
+use crate::core::exec::witness::{is_all_known, Witness};
 use crate::core::paths;
+use crate::core::settings::LookUp;
 
 /// Part of Bash itself, so never found as a file.
 const BUILTINS: &[&str] = &[
@@ -54,6 +57,8 @@ met or can't be met, set finished to true, leave the command empty and use \
 trash.\" Never mention a command, an output or a goal there.\n\
 - Use full paths from ~ instead of cd.\n\
 - Use programs that are already here before installing one.\n\
+- You can't look at pictures or listen to sound. If the goal needs that, \
+finish and say so.\n\
 - Give many files new names with a loop: \
 for f in ~/x/*.txt; do mv -n -- \"$f\" \"${f%/*}/new-${f##*/}\"; done\n\
 - Do something to every file in a folder in one go: \
@@ -209,6 +214,15 @@ pub struct Job {
     /// It has read what somebody wrote. That stays in front of the model until
     /// the end, so this is never taken back.
     has_read: bool,
+    /// What sites have shown, and what this computer has.
+    from_the_web: Vec<String>,
+    from_here: Vec<String>,
+    /// A yes to look on the web for this, which was asked for once.
+    may_look_there: bool,
+    /// It was told to look an address up and not to remember one.
+    told_to_search: bool,
+    /// It wanted to install something nobody asked for.
+    told_to_make_do: bool,
     /// Changes that failed.
     tried: Vec<String>,
     /// What came of the last of those.
@@ -468,7 +482,11 @@ impl Assistant {
             }
         }
         if let Some(plan) = job.next.take() {
-            job.allowed.add(&plan.commands.join(" && "));
+            let command = plan.commands.join(" && ");
+            // One yes to look there is enough for one wish.
+            job.may_look_there |=
+                fetching::only_fetches(&command, &self.cwd(session), &self.parts.home).is_some();
+            job.allowed.add(&command);
             self.do_step(session, &mut job, &plan, progress);
             if let Some(says) = self.cut_off.clone() {
                 return self.wrap_up(&job, &says, false);
@@ -476,7 +494,7 @@ impl Assistant {
         }
         // Someone who only asks something waits for it.
         let most = if job.is_question { 4 } else { MAX_STEPS };
-        while job.done.len() < most && !runner::stopping() {
+        while job.done.len() < most + job.from_the_web.len().min(2) && !runner::stopping() {
             progress(Progress::Doing(t!("work.working_out_the_next_step").into()));
             let answer =
                 match self
@@ -633,6 +651,23 @@ impl Assistant {
                 job.turned_down = None;
                 continue;
             }
+            let there = fetching::only_fetches(&command, &self.cwd(session), &self.parts.home);
+            let there = there.unwrap_or_default();
+            if self.remembers_an_address(&job, &there) && !job.told_to_search {
+                job.told_to_search = true;
+                job.turn_down(&command, t!("work.not_from_memory"));
+                job.turned_down = None;
+                continue;
+            }
+            // Something new on the computer is for who asked for it. A viewer
+            // doesn't tell anyone what is in a picture.
+            let brings = package_work::installs(&command);
+            plan.own_idea = !brings.is_empty() && !package_work::asked_for(&brings, &job.goal);
+            if plan.own_idea && !std::mem::replace(&mut job.told_to_make_do, true) {
+                job.turn_down(&command, t!("work.make_do"));
+                job.turned_down = None;
+                continue;
+            }
             let rating = plan.assess();
             if rating.is_forbidden() {
                 return Reply::sorry(t!("work.the_next_step_it_came_up")).details(command);
@@ -668,7 +703,9 @@ impl Assistant {
                     .covers(&rating, read_something, cover.is_safe());
             let ask = must_ask(&command, &rating, Author::Paco, asking, &job.allowed)
                 && !approved
+                && !(asking != Asking::More && self.may_fetch(&job, &there))
                 && (read_something
+                    || plan.own_idea
                     || !self.parts.always.covers(
                         &plan.commands,
                         Author::Paco,
@@ -703,7 +740,12 @@ impl Assistant {
                             .reasons
                             .iter()
                             .all(|r| can_come_back(r, &self.cwd(session)));
-                    let undo = if rating.sudo && rating.risk == Risk::ReadOnly {
+                    let gets = there.iter().find(|one| one.to.is_some());
+                    let undo = if let Some(one) = gets {
+                        &t!("work.it_gets_one_from", host = one.host)
+                    } else if let Some(one) = there.first() {
+                        &t!("work.it_only_reads_there", host = one.host)
+                    } else if rating.sudo && rating.risk == Risk::ReadOnly {
                         t!("work.it_only_looks_but_it_needs")
                     } else if undoable || cover.is_safe() {
                         t!("work.undo_should_work_for_it")
@@ -901,6 +943,37 @@ impl Assistant {
         None
     }
 
+    /// An address for a file that neither a site nor the person has shown.
+    fn remembers_an_address(&self, job: &Job, there: &[Fetch]) -> bool {
+        there.iter().any(|one| {
+            one.to.is_some()
+                && !fetching::was_shown(&one.address, &job.from_the_web)
+                && !fetching::was_shown(&one.address, std::slice::from_ref(&job.goal))
+        })
+    }
+
+    /// The wish is the yes when looking on the web is allowed, nothing that was
+    /// read here goes along, and what comes is one new file that undo takes
+    /// away again.
+    fn may_fetch(&self, job: &Job, there: &[Fetch]) -> bool {
+        let allowed = self.settings.web.look_up == LookUp::Always || job.may_look_there;
+        allowed
+            && !there.is_empty()
+            && !self.remembers_an_address(job, there)
+            && there
+                .iter()
+                .all(|one| fetching::carries(one, &job.goal, &self.read_here(job)).is_none())
+    }
+
+    /// Everything of this computer that the model has in front of it.
+    fn read_here(&self, job: &Job) -> Vec<String> {
+        let mut all = job.from_here.clone();
+        all.extend(job.known.iter().cloned());
+        all.extend(self.learned.name().map(str::to_string));
+        all.push(self.parts.home.to_string_lossy().into_owned());
+        all
+    }
+
     fn do_step(&mut self, session: &mut Session, job: &mut Job, plan: &Plan, progress: OnProgress) {
         let command = plan.commands.join(" && ");
         progress(Progress::Doing(t!("work.running", command = command)));
@@ -928,8 +1001,11 @@ impl Assistant {
                 .iter()
                 .any(|known| r.starts_with(known))
         });
+        // Nothing was seen where nobody looked: that says nothing.
+        let no_trace = no_trace && is_all_known(&command);
         let in_vain = no_trace && about_files;
         job.changed |= rating.risk > Risk::ReadOnly && result.success() && !no_trace;
+        let fetched = fetching::only_fetches(&command, &cwd, &self.parts.home);
         // The newest step goes back first.
         job.way_back.splice(0..0, back);
         // Part of it can't come back, so don't promise any of it.
@@ -946,6 +1022,10 @@ impl Assistant {
             let mut outcome = outcome.clone();
             if !about_me {
                 outcome.stdout = without_own_files(&outcome.stdout);
+            }
+            match fetched.is_some() {
+                true => job.from_the_web.push(outcome.stdout.clone()),
+                false => job.from_here.push(outcome.stdout.clone()),
             }
             let record = Record::new(command, &cwd, &outcome);
             job.done.push(Evidence::command(&record).text);

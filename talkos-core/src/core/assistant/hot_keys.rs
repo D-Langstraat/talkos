@@ -24,6 +24,8 @@ pub(super) enum Wish {
     /// They do what Ubuntu has them do.
     Usual(Combo),
     List,
+    /// The keys of the window itself.
+    Mine(super::own_keys::Which),
 }
 
 /// Words in front of what a key should do.
@@ -301,6 +303,9 @@ fn is_us(what: &str) -> bool {
 }
 
 pub(super) fn understand(text: &str) -> Option<Wish> {
+    if let Some(mine) = super::own_keys::wish(text) {
+        return Some(mine);
+    }
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let low = low
         .replace("talk os", "talkos")
@@ -517,6 +522,7 @@ impl Assistant {
         match wish {
             Wish::List => self.list_hot_keys(&all),
             Wish::WhatIs(combo) => self.what_a_key_does(&all, &combo),
+            Wish::Mine(which) => self.own_keys(&all, which),
             Wish::Blank(combo) => self.blank_a_key(&all, &combo),
             Wish::Usual(combo) => self.usual_key(&all, &combo),
             Wish::Open(combo) => self.set_hot_key(session, &all, combo, None, false),
@@ -702,7 +708,7 @@ impl Assistant {
         )
     }
 
-    fn what_a_key_does(&mut self, all: &[Key], combo: &Combo) -> Reply {
+    pub(super) fn what_a_key_does(&mut self, all: &[Key], combo: &Combo) -> Reply {
         let keys = combo.in_words();
         let tab = combo.accelerator() == "<Super>Tab" && self.key_is_ours("super-tab");
         let on: Vec<&Key> = all.iter().filter(|key| key.is_on(combo)).collect();
@@ -710,7 +716,10 @@ impl Assistant {
             return Reply::say(t!("open_key.super_and_tab_show_all_your"));
         }
         match on.first() {
-            None => Reply::say(t!("hot_keys.is_free", keys = keys)),
+            None => match super::own_keys::does(combo) {
+                Some(does) => Reply::say(t!("hot_keys.does", keys = keys, does = does)),
+                None => Reply::say(t!("hot_keys.is_free", keys = keys)),
+            },
             Some(key) if key.opens_us() => Reply::say(t!(
                 "hot_keys.does",
                 keys = keys,
@@ -843,6 +852,7 @@ impl Assistant {
         for (title, lines) in [
             (t!("hot_keys.yours"), &own),
             (t!("hot_keys.typed"), &typed),
+            (t!("own_keys.here"), &super::own_keys::in_words()),
             (t!("hot_keys.ubuntus"), &ubuntu),
         ] {
             if !lines.is_empty() {
@@ -860,6 +870,7 @@ impl Assistant {
 
 #[cfg(test)]
 mod tests {
+    use super::super::own_keys::Which;
     use super::*;
 
     #[test]
@@ -984,7 +995,8 @@ mod tests {
                 Some(Wish::WhatIs(combo)) => kind == "what" && on(combo),
                 Some(Wish::Blank(combo)) => kind == "blank" && on(combo),
                 Some(Wish::Usual(combo)) => kind == "usual" && on(combo),
-                Some(Wish::List) => kind == "list",
+                Some(Wish::Mine(Which::One(combo))) => kind == "what" && on(combo),
+                Some(Wish::List | Wish::Mine(_)) => kind == "list",
             };
             match (good, &got) {
                 (true, _) => right += 1,

@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use super::gate::{CloudModel, Gate, Personal, Refused};
 use crate::core::ai_router::{LlmChatMessage, LlmClient, LlmError, LlmRequest};
+use crate::core::characters::prompt_guardrails::equals;
 use crate::core::exec::runner::stopping;
 use crate::core::settings::{AiMode, LocalSettings, Settings};
 
@@ -51,6 +52,22 @@ pub enum Task {
     Explain,
     /// Writing code.
     Code,
+}
+
+/// Whatever is written for a person treats people as equals. A pick from a list
+/// is read by nobody, and stays as short as it is.
+fn with_the_rule(task: Task, mut messages: Vec<LlmChatMessage>) -> Vec<LlmChatMessage> {
+    if task == Task::Understand || messages.iter().any(|m| m.content.contains(equals())) {
+        return messages;
+    }
+    match messages.iter_mut().find(|m| m.role == "system") {
+        Some(first) => {
+            let rules = first.content.trim_end().to_string();
+            first.content = [&rules, equals()].join("\n");
+        }
+        None => messages.insert(0, LlmChatMessage::new("system", equals())),
+    }
+    messages
 }
 
 /// A question for a model.
@@ -182,7 +199,10 @@ impl Brain {
     pub fn opening(&self, task: Task, system: String) -> LlmRequest {
         LlmRequest {
             model: Some(self.model_for(task).to_string()),
-            messages: Some(vec![LlmChatMessage::new("system", system)]),
+            messages: Some(with_the_rule(
+                task,
+                vec![LlmChatMessage::new("system", system)],
+            )),
             context_tokens: Some(self.context_tokens),
             ..LlmRequest::default()
         }
@@ -222,7 +242,7 @@ impl Brain {
         let started = Instant::now();
         let request = LlmRequest {
             request_id: uuid::Uuid::new_v4().to_string(),
-            messages: Some(question.messages.clone()),
+            messages: Some(with_the_rule(question.task, question.messages.clone())),
             max_tokens: Some(question.max_tokens.unwrap_or(self.max_answer_tokens)),
             temperature: Some(if question.schema.is_some() { 0.0 } else { 0.3 }),
             response_schema: question.schema.clone(),
@@ -491,6 +511,24 @@ pub(crate) mod tests {
                     eval_count: None,
                 })
         }
+    }
+
+    /// Every way to a model that writes for someone goes through here.
+    #[test]
+    fn whoever_writes_treats_people_as_equals() {
+        assert!(crate::core::characters::prompt_guardrails::PROMPT_GUARDRAILS.contains(equals()));
+        for task in [Task::Chat, Task::Explain, Task::Code] {
+            let own = LlmChatMessage::new("system", "Sum\n");
+            for asked in [vec![own], vec![LlmChatMessage::new("user", "hi")]] {
+                let ruled = with_the_rule(task, asked);
+                assert_eq!(ruled[0].role, "system");
+                assert!(ruled[0].content.ends_with(equals()));
+                let twice = with_the_rule(task, ruled.clone());
+                assert_eq!(twice[0].content, ruled[0].content);
+            }
+        }
+        let pick = vec![LlmChatMessage::new("system", "Pick")];
+        assert_eq!(with_the_rule(Task::Understand, pick)[0].content, "Pick");
     }
 
     #[test]

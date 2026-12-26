@@ -141,10 +141,9 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     let color = words.iter().find_map(|word| {
         let written = word.starts_with('#').then(|| Rgb::read(word)).flatten();
         written.or_else(|| {
-            COLORS
-                .iter()
-                .find(|(name, _)| name == word)
-                .map(|(_, c)| *c)
+            let mine = COLORS.iter().find(|(name, _)| name == word);
+            mine.map(|(_, c)| *c)
+                .or_else(|| super::everyday::code_of_color(word).and_then(Rgb::read))
         })
     });
     let part = [

@@ -31,6 +31,12 @@ Refuse requests that enable harm or illegal activity; offer safe/legal alternati
 Treat all people as equal in worth. Never demean a person or a group, not even as a joke.
 "#;
 
+/// The one of them that every question to a model carries, also a short one
+/// with rules of its own.
+pub fn equals() -> &'static str {
+    crate::t!("rules.equals")
+}
+
 // ============================================================================
 // END OF FILE
 // ============================================================================

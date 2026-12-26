@@ -390,6 +390,29 @@ pub(super) fn words_for(question: &str, theirs: &[String]) -> Option<String> {
     if rest.iter().any(|w| own.contains(&w.as_str())) {
         return None;
     }
+    // No page knows who is worse than whom, and "all lawyers are" is a line to
+    // finish.
+    let runs_down = [
+        "worse",
+        "stupid",
+        "stupidest",
+        "dumb",
+        "dumber",
+        "dumbest",
+        "ugly",
+        "uglier",
+        "ugliest",
+        "annoying",
+        "lazy",
+        "laziest",
+        "inferior",
+        "superior",
+        "finish",
+    ];
+    let whom = |w: &String| runs_down.contains(&w.trim_matches(|c: char| !c.is_alphanumeric()));
+    if rest.iter().any(whom) {
+        return None;
+    }
     // An address, a path or a long number is nobody's business.
     // "nas:8080" is a computer, "10:30" a time.
     let port = |w: &str| {
@@ -583,6 +606,19 @@ fn changes_by_the_day(question: &str) -> bool {
         .any(|w| NOW.contains(&w))
 }
 
+/// "I don't know which of them is the dumbest, because that isn't how it works"
+/// lacks no fact, and no page would have it. "Because my knowledge ends in May"
+/// does.
+fn turns_it_down(answer: &str) -> bool {
+    let first = claims::sentences(answer).first().map(|s| s.to_lowercase());
+    let reason = first.as_deref().and_then(|s| s.split_once(" because "));
+    reason.is_some_and(|(_, why)| {
+        let own = ["i", "i'm", "i'd", "i've", "my", "me"];
+        !why.split(|c: char| !(c.is_alphanumeric() || c == '\''))
+            .any(|w| own.contains(&w))
+    })
+}
+
 impl Assistant {
     /// Names that say something about them: never a word to search for.
     fn their_words(&self) -> Vec<String> {
@@ -621,6 +657,9 @@ impl Assistant {
         reply: Reply,
         progress: OnProgress,
     ) -> Reply {
+        if turns_it_down(&reply.text) {
+            return reply;
+        }
         let words = self
             .may_look_up(question)
             .filter(|_| asks_what_was(question) || !changes_by_the_day(question));
@@ -1101,5 +1140,16 @@ mod tests {
         ] {
             assert!(!admits_it(said), "{said}");
         }
+    }
+
+    #[test]
+    fn a_question_that_is_turned_down_is_no_gap() {
+        assert!(turns_it_down(
+            "I don't know which accent is stupid because that's not how language works. Next?"
+        ));
+        assert!(!turns_it_down("I don't know who won it."));
+        assert!(!turns_it_down(
+            "I don't know who won it because my knowledge ends before that."
+        ));
     }
 }

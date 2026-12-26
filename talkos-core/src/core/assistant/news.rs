@@ -7,6 +7,8 @@ use crate::t;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const KEY: &str = "version that said hello";
+/// The one that was here before it.
+const FROM: &str = "version before that";
 
 pub(super) fn understand(text: &str) -> bool {
     let low = text.to_lowercase().replace(['\'', '’'], "");
@@ -44,48 +46,136 @@ pub(super) fn understand(text: &str) -> bool {
         && (has(&["version", "update", "updated", "talkos", "release"]) || words.len() <= 5)
 }
 
+/// What each version brought, the newest first and the most useful on top.
+fn all() -> [(&'static str, Vec<&'static str>); 2] {
+    let this = vec![
+        t!("news.put_right"),
+        t!("news.big"),
+        t!("news.paste"),
+        t!("news.desktops"),
+        t!("news.ends"),
+        t!("news.own_keys"),
+        t!("news.power"),
+    ];
+    let before = vec![
+        t!("news.hot_keys"),
+        t!("news.player"),
+        t!("news.card"),
+        t!("news.icons"),
+        t!("news.lists_told"),
+        t!("news.web"),
+        t!("news.menu"),
+        t!("news.typed"),
+        t!("news.names"),
+        t!("news.on_time"),
+        t!("news.in_words"),
+    ];
+    [("0.5.9", this), ("0.5.8", before)]
+}
+
+/// "0.5.10" is newer than "0.5.9".
+fn parts(version: &str) -> Vec<u32> {
+    let numbers = version.split(|c: char| !c.is_ascii_digit());
+    numbers.filter_map(|n| n.parse().ok()).collect()
+}
+
+/// What came after this version, by version. This one alone when nobody knows
+/// what was here before.
+fn since(from: Option<&str>) -> Vec<(&'static str, Vec<&'static str>)> {
+    let mut new: Vec<_> = all()
+        .into_iter()
+        .filter(|(version, _)| from.is_some_and(|from| parts(version) > parts(from)))
+        .collect();
+    if new.is_empty() {
+        new = all().into_iter().take(1).collect();
+    }
+    new
+}
+
 impl Assistant {
     pub(super) fn whats_new(&self) -> Reply {
-        let lines = [
-            t!("news.hot_keys"),
-            t!("news.player"),
-            t!("news.card"),
-            t!("news.icons"),
-            t!("news.lists_told"),
-            t!("news.web"),
-            t!("news.menu"),
-            t!("news.typed"),
-            t!("news.names"),
-            t!("news.on_time"),
-            t!("news.in_words"),
-        ];
+        let kept = |key: &str| self.parts.memory.get_value(key).ok().flatten();
+        let from = match kept(KEY) {
+            Some(version) if version != VERSION => Some(version),
+            _ => kept(FROM),
+        };
+        let new = since(from.as_deref());
+        let several = new.len() > 1;
+        let lines: Vec<String> = new
+            .into_iter()
+            .flat_map(|(version, lines)| {
+                let head = several.then(|| format!("{version}:"));
+                head.into_iter()
+                    .chain(lines.into_iter().map(str::to_string))
+            })
+            .collect();
         Reply::say(t!("news.in_this_version", version = VERSION))
             .details(lines.join("\n"))
+            .choice(t!("news.try_desktop"), "go to desktop 2")
             .choice(t!("news.try_hot_keys"), "what are my hot keys")
-            .choice(t!("news.try_running"), "what's running")
-            .choice(t!("news.try_backup"), "do I have a backup?")
     }
 
-    /// For the hello, once after an update.
-    pub(super) fn is_new_since_the_update(&self) -> Option<String> {
-        let kept = self.parts.memory.get_value(KEY).ok()?;
-        let known = kept.as_deref() == Some(VERSION);
-        if known || self.is_private() || !self.said_hello_with_this_version() {
-            return None;
+    /// After an update: a line in the chat, where it stays. Seen it is only
+    /// when they do or say something after it, and until then it comes again
+    /// with the next window.
+    pub(super) fn tell_of_the_update(&mut self) {
+        let Some(news) = self.the_news() else {
+            return;
+        };
+        // A window that starts twice says it once, as long as nobody went on.
+        if self.turns.last().is_none_or(|turn| turn.text != news) {
+            self.remember("assistant", &news, false);
         }
         self.said_its_new.set(true);
         self.in_the_hello.set(None);
-        Some(t!("news.i_am_new", version = VERSION))
+    }
+
+    /// What there is to tell after an update, until someone went on after it.
+    pub(super) fn the_news(&self) -> Option<String> {
+        let kept = self.parts.memory.get_value(KEY).ok().flatten();
+        if kept.as_deref() == Some(VERSION) || self.is_private() {
+            return None;
+        }
+        let best = since(kept.as_deref()).into_iter().next();
+        let best = best.and_then(|(_, lines)| lines.first().copied());
+        Some(t!(
+            "news.i_am_new",
+            version = VERSION,
+            best = best.unwrap_or_default()
+        ))
+    }
+
+    /// They went on after it.
+    pub(super) fn has_seen_the_news(&self) {
+        if self.said_its_new.take() {
+            self.said_hello_with_this_version();
+        }
     }
 
     pub(super) fn said_hello_with_this_version(&self) -> bool {
-        self.parts.memory.set(KEY, VERSION).is_ok()
+        let memory = &self.parts.memory;
+        if let Some(before) = memory.get_value(KEY).ok().flatten() {
+            if before != VERSION {
+                let _ = memory.set(FROM, &before);
+            }
+        }
+        memory.set(KEY, VERSION).is_ok()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_new_is_what_they_did_not_have() {
+        let versions = |from| since(from).into_iter().map(|(v, _)| v).collect::<Vec<_>>();
+        assert_eq!(all()[0].0, VERSION, "what does this version bring?");
+        assert_eq!(versions(Some("0.5.8")), ["0.5.9"]);
+        assert_eq!(versions(Some("0.5.7")), ["0.5.9", "0.5.8"]);
+        assert_eq!(versions(None), [VERSION]);
+        assert!(parts("0.5.10") > parts("0.5.9"));
+    }
 
     #[test]
     fn asking_what_came_with_it() {

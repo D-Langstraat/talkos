@@ -1125,6 +1125,20 @@ fn windows(said: &Said) -> Option<Intent> {
         "maximized",
         "maximised",
     ];
+    // "Get firefox out of full screen", "exit full screen".
+    let big = ["full screen", "fullscreen", "full-screen"];
+    let leaves = said.has_phrase("out of")
+        || said.has_any(&["exit", "leave", "stop", "end", "quit", "undo"])
+        || said.has_any(&["unmaximize", "unmaximise"]);
+    if leaves && (big.iter().any(|w| said.has_phrase(w)) || said.has("unmaximize")) {
+        let what = said.after_any(&["get", "take", "bring", "unmaximize", "unmaximise"]);
+        let what = what.map(|w| match w.position("out of") {
+            Some((at, _)) => w.slice(0, at),
+            None => w,
+        });
+        let which = what.map_or(Which::This, |w| w.which_window());
+        return order(Move::Back, which);
+    }
     let what = said.after_any(&["make", "put", "set"]).and_then(|w| {
         let ends = |e: &&str| w.position(e).filter(|(_, to)| *to == w.low.len());
         let (at, _) = whole.iter().find_map(ends)?;

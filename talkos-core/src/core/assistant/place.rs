@@ -3,7 +3,7 @@
 //! On Wayland only the desktop may place a window, so the TalkOS extension
 //! does it, and remembers it. Dragging and resizing work without it.
 
-use super::engine::Assistant;
+use super::engine::{is_plain_undo, Assistant};
 use super::reply::Reply;
 use super::windows::call;
 use crate::core::desktop::pieces::{self, Side};
@@ -119,6 +119,7 @@ pub(super) fn roughly(text: &str) -> Option<&'static str> {
 }
 
 pub(super) fn understand(text: &str) -> Option<Place> {
+    let text = super::to_him::reword(text).unwrap_or(text);
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
     let low = low.trim_end_matches(['.', '!', '?', ' ']);
     let words: Vec<&str> = low
@@ -166,6 +167,9 @@ pub(super) fn understand(text: &str) -> Option<Place> {
         | "don't stay in front"
         | "never on top" => return Some(Place::To("not-above")),
         _ => {}
+    }
+    if let Some(place) = on_every_desktop(low).or_else(|| all_of_the_screen(low)) {
+        return Some(place);
     }
     if let Some(place) = shares(low) {
         return Some(place);
@@ -636,6 +640,11 @@ fn going(low: &str) -> Option<(u32, bool, bool)> {
         "go", "going", "switch", "jump", "move", "hop", "get", "be", "head", "change", "over",
         "flip", "return", "transfer", "send", "take", "bring", "put", "work",
     ];
+    // "Desktop 2 is where I'm headed" says where to go.
+    let low = match low.split_once(" is where i") {
+        Some((place, _)) => &["go to ", place].concat(),
+        None => low,
+    };
     let words: Vec<&str> = low
         .split(|c: char| !(c.is_alphanumeric() || c == '\''))
         .filter(|w| !w.is_empty())
@@ -658,6 +667,20 @@ fn going(low: &str) -> Option<(u32, bool, bool)> {
         let next = words.get(at + 1).filter(|w| !["number", "no"].contains(w));
         let next = next.or_else(|| words.get(at + 2))?;
         is_one(w).then(|| number(next)).flatten().map(|n| (at, n))
+    });
+    // "The second desktop", "my 3rd desk".
+    let named = named.or_else(|| {
+        const PLACES: &[&[&str]] = &[
+            &["first", "1st"],
+            &["second", "2nd"],
+            &["third", "3rd"],
+            &["fourth", "4th"],
+        ];
+        let two = words
+            .windows(2)
+            .position(|two| is_one(two[1]) && PLACES.iter().any(|all| all.contains(&two[0])))?;
+        let n = PLACES.iter().position(|all| all.contains(&words[two]))?;
+        Some((two, n as u32 + 1))
     });
     if words.len() > 20 || words.iter().any(|w| ELSE.contains(w)) {
         return None;
@@ -719,7 +742,7 @@ fn going(low: &str) -> Option<(u32, bool, bool)> {
     let after = words[at + 1..]
         .iter()
         .filter(|w| number(w).is_none())
-        .all(|w| along(&w));
+        .all(|w| along(&w) || is_one(w));
     let nothing_else = after
         && match left.as_slice() {
             [] => true,
@@ -855,6 +878,110 @@ fn as_big_as(words: &[&str]) -> Option<Place> {
     })
 }
 
+/// Its own window by name. "The terminal" may be another one, and which it is
+/// depends on what is open.
+pub(super) fn is_itself(said: &str) -> bool {
+    const NAMES: &[&str] = &["talkos", "smart", "paco", "yourself", "you", "taco"];
+    const WITH_THEM: &[&str] = &[
+        "the",
+        "this",
+        "your",
+        "own",
+        "my",
+        "window",
+        "app",
+        "terminal",
+        "box",
+        "chat",
+        "bar",
+        "assistant",
+        "itself",
+        "guy",
+    ];
+    let low = said.to_lowercase();
+    let words: Vec<&str> = low
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let names = |w: &&str| NAMES.contains(w);
+    words.iter().any(&names) && words.iter().all(|w| names(w) || WITH_THEM.contains(w))
+}
+
+/// "Fill the whole screen, Paco", "smart terminal full screen", and the way
+/// back. Only with a name: "full screen" can be about any window.
+fn all_of_the_screen(low: &str) -> Option<Place> {
+    let words: Vec<&str> = low
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let joined = [" ", &words.join(" "), " "].concat();
+    let says = |any: &[&'static str]| -> Option<&'static str> {
+        any.iter()
+            .find(|part| joined.contains(&[" ", part, " "].concat()))
+            .copied()
+    };
+    let full = says(&["full screen", "fullscreen", "full-screen"]);
+    let whole = says(&[
+        "maximize",
+        "maximise",
+        "maximized",
+        "maximised",
+        "the whole screen",
+        "the entire screen",
+        "all of the screen",
+        "whole screen",
+        "entire screen",
+        "as big as you can",
+        "as big as it goes",
+        "as big as it gets",
+        "as big as possible",
+    ]);
+    let back = says(&[
+        "exit",
+        "leave",
+        "stop",
+        "end",
+        "quit",
+        "out of",
+        "not",
+        "no more",
+        "undo",
+        "unmaximize",
+        "unmaximise",
+        "restore",
+        "don't",
+        "off",
+    ]);
+    let again = says(&["unmaximize", "unmaximise", "restore"]);
+    if full.is_none() && whole.is_none() && again.is_none() {
+        return None;
+    }
+    // What is left names the window, and has to be this one.
+    let mut rest = joined.clone();
+    for part in [full, whole, back, again].into_iter().flatten() {
+        rest = rest.replacen(&[" ", part, " "].concat(), "  ", 1);
+    }
+    const AROUND: &[&str] = &[
+        "make", "be", "go", "get", "take", "up", "fill", "cover", "use", "want", "i", "to", "in",
+        "on", "of", "it", "please", "now", "and", "just", "can", "could", "would", "put", "set",
+        "turn", "into", "mode", "a", "size", "anymore", "more", "back", "being", "screen", "all",
+        "right", "hey", "like", "so", "open",
+    ];
+    let rest: Vec<&str> = rest
+        .split_whitespace()
+        .filter(|w| !AROUND.contains(w))
+        .collect();
+    // "Can you maximize firefox" is asked of him, and not about him.
+    let itself = is_itself(&rest.join(" "));
+    let only_asked = joined.starts_with(" can you ") || joined.starts_with(" could you ");
+    let named = rest.iter().any(|w| *w != "you") || !only_asked;
+    (itself && named).then_some(Place::To(match (back.or(again), full) {
+        (Some(_), _) => "as-it-was",
+        (None, Some(_)) => "full",
+        (None, None) => "whole",
+    }))
+}
+
 /// "Put it along the bar", "smart terminal opposite the bar".
 fn beside_the_dock(words: &[&str]) -> Option<Place> {
     if !words.iter().any(|w| ["bar", "dock", "taskbar"].contains(w))
@@ -879,12 +1006,161 @@ fn beside_the_dock(words: &[&str]) -> Option<Place> {
     place
 }
 
+/// "Be on every desktop", "follow me to each workspace" and "stay on one
+/// desktop only": whether this window comes along.
+fn on_every_desktop(low: &str) -> Option<Place> {
+    let low = low.replace("smart terminal", "yourself");
+    let words: Vec<&str> = low
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |any: &[&str]| words.iter().any(|w| any.contains(w));
+    let desktops = has(&["desktops", "desktop", "workspaces", "workspace"]);
+    let every = has(&[
+        "every",
+        "all",
+        "each",
+        "any",
+        "whatever",
+        "whichever",
+        "everywhere",
+    ]);
+    let one = has(&["one", "single"]);
+    let off = has(&["don't", "dont", "not", "stop", "only", "never", "no"]);
+    // Only words that say this, so none of them is about something else.
+    const SAYS: &[&str] = &[
+        "be",
+        "stay",
+        "show",
+        "up",
+        "appear",
+        "sit",
+        "keep",
+        "put",
+        "follow",
+        "come",
+        "along",
+        "with",
+        "me",
+        "yourself",
+        "you",
+        "to",
+        "on",
+        "in",
+        "the",
+        "a",
+        "always",
+        "please",
+        "paco",
+        "i",
+        "i'm",
+        "im",
+        "want",
+        "go",
+        "when",
+        "switch",
+        "change",
+        "move",
+        "talkos",
+        "window",
+        "your",
+        "this",
+        "terminal",
+        "of",
+        "them",
+        "my",
+        "should",
+        "can",
+        "could",
+        "have",
+        "stick",
+        "and",
+        "just",
+        "being",
+        "staying",
+        "showing",
+        "following",
+        "coming",
+        "that",
+        "it",
+    ];
+    const ALSO: &[&str] = &[
+        "desktops",
+        "desktop",
+        "workspaces",
+        "workspace",
+        "every",
+        "all",
+        "each",
+        "any",
+        "whatever",
+        "whichever",
+        "everywhere",
+        "one",
+        "single",
+        "don't",
+        "dont",
+        "not",
+        "stop",
+        "only",
+        "never",
+        "no",
+    ];
+    // "Show me all desktops" wants to see them.
+    let mine = has(&[
+        "be", "stay", "staying", "being", "yourself", "you", "your", "follow",
+    ]) || has(&[
+        "following",
+        "coming",
+        "come",
+        "talkos",
+        "terminal",
+        "appear",
+    ]);
+    let known = words.iter().all(|w| SAYS.contains(w) || ALSO.contains(w));
+    if !desktops || !mine || !known || !(every || one && off) {
+        return None;
+    }
+    Some(Place::To(match every && !off {
+        true => "everywhere",
+        false => "not-everywhere",
+    }))
+}
+
 impl Assistant {
+    /// "Restore", "back to your normal size": only while the window fills the
+    /// screen. Else it is about something else.
+    pub(super) fn only_smaller_again(&self, text: &str) -> bool {
+        const KNOWN: &[&str] = &[
+            "restore", "window", "this", "the", "it", "size", "back", "to", "normal", "usual",
+            "old", "smaller", "again", "make", "get", "go", "small", "your", "yourself", "you",
+            "down", "please", "be", "were", "was", "how", "where", "a",
+        ];
+        let low = text.to_lowercase();
+        let mut words = low
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .peekable();
+        let mut back = false;
+        let known = words.peek().is_some()
+            && words.all(|w| {
+                back |= ["restore", "normal", "usual", "again"].contains(&w);
+                KNOWN.contains(&w)
+            });
+        known
+            && back
+            && self
+                .look_up(&call("Place", " is-big"))
+                .stdout
+                .contains("true")
+    }
+
     /// "Go back", right after another desktop was asked for, is the one before.
     pub(super) fn the_desktop_before(&self, text: &str) -> Option<Place> {
         let (from, asked) = self.came_from?;
         let right_after = asked + 1 == self.asked_so_far;
-        (right_after && only_back(text)).then_some(Place::WorkspaceNumber(from))
+        (right_after && (only_back(text) || is_plain_undo(text)))
+            .then_some(Place::WorkspaceNumber(from))
     }
 
     fn switch_workspace(&mut self, place: Place) -> Reply {
@@ -911,9 +1187,9 @@ impl Assistant {
             None | Some("0") => Reply::sorry(match which.as_str() {
                 "previous" => t!("place.this_is_the_first_workspace").to_string(),
                 "next" => t!("place.this_is_the_last_workspace_theres").to_string(),
-                number => t!("place.theres_no_workspace_yet", number = number),
+                number => t!("place.no_such_desktop_yet", number = number),
             }),
-            Some(now) => Reply::say(t!("place.workspace", now = now)),
+            Some(now) => Reply::say(t!("place.desktop", now = now)),
         }
     }
 
@@ -1002,6 +1278,7 @@ impl Assistant {
         };
         let was = self.look_up("gsettings get org.talkos.desktop window-place");
         let above = self.look_up("gsettings get org.talkos.desktop window-above");
+        let everywhere = self.look_up("gsettings get org.talkos.desktop window-everywhere");
         let rect = self.look_up("gsettings get org.talkos.desktop window-rect");
         let shares = ["height-share", "width-share"].map(|key| {
             let now = self.look_up(&format!("gsettings get org.talkos.desktop {key}"));
@@ -1012,7 +1289,9 @@ impl Assistant {
         }
         let outcome = self.run_quietly(&call("Place", &format!(" {how}")));
         let sized = matches!(place, Place::Size(..) | Place::To("slim" | "usual"));
-        if outcome.success() && sized && outcome.stdout.contains("false") {
+        let over_all = ["whole", "full", "as-it-was"].contains(&how);
+        let newer = sized || over_all || how.ends_with("everywhere");
+        if outcome.success() && newer && outcome.stdout.contains("false") {
             return Reply::sorry(t!("place.the_desktop_still_runs_an_older"));
         }
         if !outcome.success() {
@@ -1020,9 +1299,14 @@ impl Assistant {
         }
         let was = was.stdout.trim().trim_matches('\'').to_string();
         let back = match how {
+            "whole" | "full" => call("Place", " as-it-was"),
             "above" | "not-above" => match above.stdout.trim() {
                 "true" => call("Place", " above"),
                 _ => call("Place", " not-above"),
+            },
+            "everywhere" | "not-everywhere" => match everywhere.stdout.trim() {
+                "true" => call("Place", " everywhere"),
+                _ => call("Place", " not-everywhere"),
             },
             _ if ["top", "bottom", "left", "right"].contains(&was.as_str()) => {
                 let mut back = String::new();
@@ -1039,8 +1323,13 @@ impl Assistant {
             ),
         };
         let says = match how {
+            "whole" => t!("place.as_big_as_it_goes"),
+            "full" => t!("place.the_whole_screen"),
+            "as-it-was" => return Reply::say(t!("place.as_i_was")),
             "above" => t!("place.i_stay_on_top_of_other"),
             "not-above" => t!("place.other_windows_can_cover_me_now"),
+            "everywhere" => t!("place.on_every_desktop"),
+            "not-everywhere" => t!("place.on_one_desktop"),
             "free" => t!("place.loose_again_drag_me_where_you"),
             "bigger" => t!("place.bigger_ill_remember_it"),
             "smaller" => t!("place.smaller_ill_remember_it"),
@@ -1128,6 +1417,48 @@ mod tests {
     }
 
     #[test]
+    fn a_desktop_can_be_counted_too() {
+        for (text, wanted) in [
+            ("over to the second desktop is where i'm headed, hon", 2),
+            ("go to the 3rd desktop", 3),
+            ("take me to my first desktop please", 1),
+            ("desktop 2 is where i want to be", 2),
+        ] {
+            assert_eq!(goes_to_a_desktop(text), Some((wanted, true)), "{text}");
+        }
+        assert_eq!(
+            goes_to_a_desktop("put firefox on the second desktop").filter(|w| w.1),
+            None
+        );
+    }
+
+    #[test]
+    fn the_whole_screen_is_for_who_is_named() {
+        for (text, wanted) in [
+            ("maximize talkos terminal", "whole"),
+            ("maximize yourself", "whole"),
+            ("make the smart terminal as big as possible", "whole"),
+            ("Paco, take up the whole screen", "whole"),
+            ("smart terminal full screen", "full"),
+            ("go full screen paco", "full"),
+            ("exit full screen, talkos", "as-it-was"),
+            ("restore the smart terminal", "as-it-was"),
+        ] {
+            assert_eq!(understand(text), Some(Place::To(wanted)), "{text}");
+        }
+        for text in [
+            "maximize firefox",
+            "can you maximize firefox",
+            "make the video full screen",
+            "restore my files",
+            "restore the talkos backup",
+            "can you maximize it",
+        ] {
+            assert_eq!(all_of_the_screen(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn its_own_window_and_no_other() {
         for (said, place) in [
             ("snap to the top", Some("top")),
@@ -1182,6 +1513,25 @@ mod tests {
             ("snap next to the dock", Some(Place::AlongTheDock)),
             ("put firefox next to the dock", None),
             ("next workspace", Some(Place::Workspace("next"))),
+            ("be on every desktop", Some(Place::To("everywhere"))),
+            (
+                "I want you to follow me to all desktops",
+                Some(Place::To("everywhere")),
+            ),
+            (
+                "smart terminal should stay on every workspace please",
+                Some(Place::To("everywhere")),
+            ),
+            (
+                "stay on one desktop only",
+                Some(Place::To("not-everywhere")),
+            ),
+            (
+                "stop following me to every desktop",
+                Some(Place::To("not-everywhere")),
+            ),
+            ("show me all desktops", None),
+            ("put my photos on every desktop", None),
             ("switch to workspace 2", Some(Place::WorkspaceNumber(2))),
             ("give me 6 workspaces", None),
             ("open a new virtual desktop", Some(Place::Workspace("new"))),

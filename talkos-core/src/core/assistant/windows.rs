@@ -16,6 +16,7 @@ use super::voice;
 use crate::core::text::shorten;
 
 use crate::core::desktop::apps::{self, Found};
+use crate::core::desktop::spoken_key;
 
 /// What to do with a window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,6 +202,11 @@ impl Assistant {
             }
         }
         let open = self.windows();
+        if let Order::Do(action, which) = &order {
+            if self.is_my_window(which, &open) {
+                return self.with_my_window(*action);
+            }
+        }
         if let Order::Do(Move::Close | Move::Force, Which::Named(said)) = &order {
             if self.named(&open, said).is_empty() {
                 if let Some(reply) = self.quit_without_a_window(session, said, progress) {
@@ -219,8 +225,14 @@ impl Assistant {
             }
         }
         if open.is_empty() {
-            return if self.look_up(&list_command()).success() {
-                Reply::say(t!("windows.no_windows_are_open"))
+            let all = matches!(&order, Order::Do(_, Which::All | Which::AllBut(_)));
+            return if self.look_up(&list_command()).success() && all {
+                Reply::say(t!("windows.theres_nothing_else_open"))
+            } else if self.look_up(&list_command()).success() {
+                Reply::say(t!("windows.only_me"))
+                    .choice(t!("windows.as_big_as_it_goes"), "maximize yourself")
+                    .choice(t!("windows.to_the_left"), "snap to the left")
+                    .choice(t!("windows.out_of_the_way"), "minimize yourself")
             } else {
                 Reply::sorry(t!("windows.i_cant_reach_the_windows_on"))
             };
@@ -291,6 +303,47 @@ impl Assistant {
                 self.finish_windows(&shown, action)
             }
         }
+    }
+
+    /// "This window", typed here, is the one it is typed in, unless an app was
+    /// just talked about. "The terminal" is this one when no other is open.
+    fn is_my_window(&self, which: &Which, open: &[Window]) -> bool {
+        let another = || {
+            let about = self.subject.as_ref().filter(|s| s.is_fresh());
+            about.is_some_and(|s| {
+                s.kind == super::subject::Kind::Window && !self.named(open, &s.name).is_empty()
+            })
+        };
+        match which {
+            Which::This => !another(),
+            Which::Named(said) if ["terminal", "the terminal"].contains(&said.as_str()) => {
+                self.named(open, "terminal").is_empty()
+            }
+            Which::Named(said) => super::place::is_itself(said),
+            Which::All | Which::AllBut(_) => false,
+        }
+    }
+
+    fn with_my_window(&mut self, action: Move) -> Reply {
+        let how = match action {
+            Move::Maximize => "whole",
+            Move::Left => "left",
+            Move::Right => "right",
+            Move::Back => "as-it-was",
+            // It goes on working, and the key brings it back.
+            Move::Minimize | Move::Close | Move::Force => {
+                let gone = self.run_quietly(&call("Place", " away"));
+                if !gone.success() || gone.stdout.contains("false") {
+                    return Reply::sorry(t!("place.the_desktop_still_runs_an_older"));
+                }
+                let key = match self.key_is_ours("super-key") {
+                    true => "Super".to_string(),
+                    false => spoken_key(&self.settings.desktop.hotkey),
+                };
+                return Reply::say(t!("windows.the_key_brings_me_back", key = key));
+            }
+        };
+        self.place(super::place::Place::To(how))
     }
 
     /// An app, folder or site that isn't open yet, opened where it was asked to

@@ -617,6 +617,7 @@ impl Assistant {
         let near = match self.nearest(text, progress)? {
             Near::Sure(request) | Near::Maybe(request)
                 if self.learned.is_known_wrong(text, &request)
+                    || super::fits::only_wonders(text, &request) && !only_looks(&request)
                     || self.only_asks && !only_looks(&request) =>
             {
                 return None

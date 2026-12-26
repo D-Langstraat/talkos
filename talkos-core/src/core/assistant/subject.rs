@@ -402,6 +402,8 @@ fn of_a_window(text: &str, about: &str) -> Option<String> {
         "close",
         "minimize",
         "away",
+        "leave",
+        "out",
     ];
     let shows = [
         "show it again",
@@ -419,7 +421,12 @@ fn of_a_window(text: &str, about: &str) -> Option<String> {
     {
         return None;
     }
+    let whole = has(&["full", "fullscreen", "maximized"]);
     let one = [
+        (
+            whole && has(&["exit", "leave", "quit", "out"]),
+            format!("get {about} out of full screen"),
+        ),
         (
             has(&["shut", "kill", "quit", "exit", "close"]),
             format!("close {about}"),

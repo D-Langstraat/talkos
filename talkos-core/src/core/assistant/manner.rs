@@ -9,7 +9,7 @@
 //! It only ever turns one request into another, which goes the same way as if
 //! it had been typed. Nothing learned here can skip a question.
 
-use super::sense;
+use super::{righted, sense};
 
 /// What someone wants who says `text`, going by what `said` turned out to mean.
 pub(super) fn read(said: &str, meant: &str, text: &str) -> Option<String> {
@@ -86,19 +86,56 @@ fn telling(words: &[String]) -> bool {
 }
 
 /// The same words that matter, in any order and with any politeness.
-fn same(said: &str, text: &str) -> bool {
-    let words = |text: &str| {
-        let mut all: Vec<String> = split(text)
-            .iter()
-            .map(|w| plain(w))
-            .filter(|w| !w.is_empty() && !sense::is_filler(w))
-            .collect();
-        all.sort_unstable();
-        all.dedup();
-        all
-    };
-    let (a, b) = (words(said), words(text));
+pub(super) fn same(said: &str, text: &str) -> bool {
+    let (a, b) = (telling_words(said), telling_words(text));
     !a.is_empty() && a == b
+}
+
+/// Nearly the same: most of what was said, a word of their own in it, and
+/// nothing that turns it around. That is worth a question, and no more.
+pub(super) fn near(said: &str, text: &str) -> bool {
+    let (a, b) = (telling_words(said), telling_words(text));
+    let both: Vec<&String> = a.iter().filter(|w| b.contains(w)).collect();
+    let all = a.len() + b.len() - both.len();
+    let turns = |words: &[String]| -> Vec<String> {
+        let turns =
+            |w: &&String| TURNS.contains(&w.as_str()) || w.chars().any(|c| c.is_ascii_digit());
+        words.iter().filter(turns).cloned().collect()
+    };
+    let own = both.iter().any(|w| !sense::is_known(w));
+    own && both.len() * 5 >= all * 3 && turns(&a) == turns(&b)
+}
+
+/// With one of these it says something else.
+const TURNS: &[&str] = &[
+    "no", "not", "never", "dont", "on", "off", "up", "down", "more", "less", "in", "out", "back",
+];
+
+/// What is left without the small words, the same however it's written.
+fn telling_words(text: &str) -> Vec<String> {
+    let mut all: Vec<String> = split(text)
+        .iter()
+        .map(|word| plain(word).replace('\'', ""))
+        .filter(|word| {
+            TURNS.contains(&word.as_str())
+                || !word.is_empty()
+                    && !sense::is_filler(word)
+                    && !righted::is_around(word)
+                    && ![
+                        "my", "me", "this", "that", "them", "would", "ya", "of", "already", "yet",
+                        "finally", "rn", "quick", "quickly", "asap",
+                    ]
+                    .contains(&word.as_str())
+        })
+        // "Runnin" is "running".
+        .map(|word| match word.len() > 5 && word.ends_with("in") {
+            true => word + "g",
+            false => word,
+        })
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
 fn split(text: &str) -> Vec<String> {

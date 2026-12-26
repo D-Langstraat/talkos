@@ -35,7 +35,8 @@ const AROUND: &[&str] = &[
     "paint", "smart", "terminal", "text", "all", "use", "for", "get", "rid", "take", "off", "out",
     "away", "put", "don't", "dont", "stop", "showing", "again", "back", "there", "where", "was",
     "need", "up", "letters", "numbers", "its", "it's", "into", "as", "talkos", "by", "can",
-    "could", "would", "you", "like", "i'd", "see", "is",
+    "could", "would", "you", "like", "i'd", "see", "is", "but", "bright", "really", "super",
+    "nice", "go", "with", "one",
 ];
 const USUAL: &[&str] = &["normal", "usual", "default", "original", "standard"];
 

@@ -97,6 +97,9 @@ pub enum Everyday {
 
 /// Another way to say something TalkOS already knows.
 pub fn reword(text: &str) -> Option<String> {
+    if let Some(known) = super::to_him::all_dark_or_light(text) {
+        return Some(known.to_string());
+    }
     let words = words(text);
     let said = words.join(" ");
     // "Give me a reminder in ten minutes to stretch."
@@ -928,6 +931,49 @@ pub(super) const COLORS: &[(&str, &str)] = &[
     ("dark green", "#123f2a"),
     ("light green", "#8ff0a4"),
     ("dark red", "#5c0f14"),
+    ("turquoise", "#30b5a6"),
+    ("cyan", "#17a2b8"),
+    ("aqua", "#2bc4c9"),
+    ("magenta", "#c2188f"),
+    ("fuchsia", "#c2188f"),
+    ("violet", "#7b3fb5"),
+    ("lavender", "#b9a7e0"),
+    ("lilac", "#c3a1d9"),
+    ("indigo", "#3f2a8c"),
+    ("maroon", "#6b1220"),
+    ("burgundy", "#6e1a32"),
+    ("crimson", "#b0122b"),
+    ("scarlet", "#d3261a"),
+    ("coral", "#f1705a"),
+    ("salmon", "#ee8f7c"),
+    ("peach", "#f6b48f"),
+    ("gold", "#d4a528"),
+    ("golden", "#d4a528"),
+    ("silver", "#b8bec6"),
+    ("bronze", "#9c6b30"),
+    ("copper", "#b06a3b"),
+    ("beige", "#e3d5b8"),
+    ("cream", "#faf4e2"),
+    ("ivory", "#fbf8ea"),
+    ("tan", "#c9a97a"),
+    ("khaki", "#a89f68"),
+    ("olive", "#6b6b1f"),
+    ("lime", "#9bd029"),
+    ("mint", "#9fe0bd"),
+    ("emerald", "#1f9d68"),
+    ("amber", "#f0a31a"),
+    ("mustard", "#cf9f1c"),
+    ("charcoal", "#33383d"),
+    ("rose", "#d8627c"),
+    ("plum", "#6d2f63"),
+    ("sky blue", "#7cc3ee"),
+    ("royal blue", "#2f55c8"),
+    ("midnight blue", "#10183f"),
+    ("hot pink", "#ef4797"),
+    ("light pink", "#f5b9d3"),
+    ("light purple", "#bfa0df"),
+    ("dark purple", "#38194f"),
+    ("dark orange", "#b34700"),
 ];
 
 fn new_ending(words: &[String]) -> Option<Everyday> {

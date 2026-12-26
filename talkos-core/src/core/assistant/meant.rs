@@ -8,8 +8,8 @@
 
 use super::again;
 use super::engine::{
-    confirmation, is_built_in, is_known_exactly, might_be_an_order, Assistant, Confirmation,
-    OnProgress, Pending, Session,
+    confirmation, is_built_in, is_known_exactly, might_be_an_order, talks_or_asks, Assistant,
+    Confirmation, OnProgress, Pending, Session,
 };
 use super::everyday::{self, Everyday};
 use super::icons;
@@ -25,7 +25,8 @@ use super::open_parts;
 use super::pieces;
 use super::place;
 use super::reading::{self, Verdict};
-use super::reply::Reply;
+use super::reply::{Progress, Reply};
+use super::righted;
 use super::schedule;
 use super::sense;
 use super::settings;
@@ -81,11 +82,24 @@ pub(super) enum Made {
 /// What was asked last, for "I meant the other one".
 #[derive(Debug, Clone, Default)]
 pub(super) struct Before {
+    /// The request, as it was understood.
     pub text: String,
+    /// What they said, when that was something else.
+    pub said: Option<String>,
     pub missed: bool,
     /// It changed something that can be put back.
     pub changed: bool,
     pub made: Option<Made>,
+    /// Nothing came of it but words.
+    pub nothing: bool,
+    /// Which one it was, counted from the start.
+    pub nth: usize,
+}
+
+impl Before {
+    fn in_their_words(&self) -> &str {
+        self.said.as_deref().unwrap_or(&self.text)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +114,14 @@ pub(super) enum Correction {
     NotThat,
     /// Don't keep what was just learned.
     DontKeep,
+}
+
+/// What a model makes of a message right after an answer.
+enum Putting {
+    /// The same wish as before, in plain words.
+    Right(String),
+    /// A new one, or only talk.
+    Else,
 }
 
 pub(super) fn correction(text: &str) -> Option<Correction> {
@@ -464,6 +486,11 @@ impl Assistant {
                 return Some(reply);
             }
         }
+        // Nearly how they said it once: I ask the first time.
+        let nearly = self.learned.nearly_wants(text).map(str::to_string);
+        if let Some(whole) = nearly.filter(|whole| !self.learned.is_known_wrong(text, whole)) {
+            return Some(self.ask_whether(text, whole));
+        }
         let way = other_ways(text)
             .into_iter()
             .find(|way| self.would_find(way));
@@ -687,7 +714,8 @@ impl Assistant {
         let looks = self
             .hunch
             .clone()
-            .filter(|request| only_looks(request) && !reply.ok && !reply.asks && !self.sensing);
+            .filter(|request| only_looks(request) && !reply.ok && !reply.asks && !self.sensing)
+            .filter(|request| !super::fits::leaves_most(text, request));
         if let Some(request) = looks {
             self.sensing = true;
             let mut shown = self.as_mended(session, &request, progress);
@@ -706,7 +734,12 @@ impl Assistant {
         let hunch = self.hunch.take();
         // Something they named is really there, and the guess is about
         // something else.
-        match hunch.filter(|request| !self.leaves_out_a_name(text, request)) {
+        let fits = |r: &String| {
+            !self.leaves_out_a_name(text, r)
+                && !super::fits::leaves_most(text, r)
+                && !super::fits::only_wonders(text, r)
+        };
+        match hunch.filter(fits) {
             Some(request) if !reply.ok && !reply.asks => {
                 self.offered = Some((text.to_string(), request.clone()));
                 let next = self.next_best.take().filter(|next| *next != request);
@@ -847,10 +880,159 @@ impl Assistant {
         let whole = put_right(&before.text, &meant)
             .or_else(|| self.put_right_by_model(&before.text, &meant));
         let Some(whole) = whole else {
-            session.pending = Some(Pending::Meant(before.text));
+            session.pending = Some(Pending::Meant(before.in_their_words().to_string()));
             return Some(Reply::ask_back(t!("meant.im_not_following_yet_can_you")));
         };
         Some(self.do_what_was_meant(session, &before, &whole, true, progress))
+    }
+
+    /// They put the last answer right in words of their own: scolding,
+    /// joking, or with the wish again in other words. `None` when it is
+    /// something new.
+    pub(super) fn put_right_in_their_words(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        surely: bool,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        if self.sensing || self.by_menu || self.following || self.stood_for.is_some() {
+            return None;
+        }
+        let before = self.before.clone()?;
+        // Right after it, and with one word in between at most.
+        if before.text.is_empty() || self.asked_so_far.saturating_sub(before.nth) > 2 {
+            return None;
+        }
+        let read = righted::read(text);
+        // What I know word for word meant what it says. Then they changed
+        // their mind, and nothing is learned from that.
+        let own = before.in_their_words();
+        let knew = !before.nothing && before.said.is_none() && is_known_exactly(own);
+        let says_so = read.says_so || read.against && !knew && !talks_or_asks(own);
+        // Without a word against the last answer it is the next request. The
+        // same goes for what is only asked in the middle of a talk.
+        if !says_so && !read.against {
+            return None;
+        }
+        // Said as I know it, it is simply the next request.
+        if !says_so && (is_known_exactly(text) || self.knows(text)) {
+            return None;
+        }
+        let found = read.wishes.iter().find_map(|wish| self.a_wish_of(wish));
+        // "That's not the one with the boat" belongs to who played it.
+        if found.is_none() && (is_known_exactly(text) || self.knows(text)) {
+            return None;
+        }
+        // Something else may know more about it first.
+        if surely && !(found.is_some() && says_so) {
+            return None;
+        }
+        let whole = match found {
+            Some(whole) if says_so => whole,
+            Some(whole) if read.against => {
+                // "No, turn it up more" goes on, and says nothing about words.
+                self.before = None;
+                return Some(self.done_right(session, &before, &whole, progress));
+            }
+            // About an answer in a talk there is nothing to do again.
+            _ if before.nothing && !before.missed && talks_or_asks(own) => return None,
+            _ => match self.look_at_what_was_put_right(&before, text, progress) {
+                Some(Putting::Right(wish)) => self.a_wish_of(&wish).unwrap_or(wish),
+                Some(Putting::Else) => return None,
+                None if read.says_so => return Some(self.which_then(session, &before)),
+                None => return None,
+            },
+        };
+        if whole.eq_ignore_ascii_case(before.text.trim()) {
+            return None;
+        }
+        if self.would_hurt(&whole) || sense::writes(&whole) {
+            return Some(self.ask_whether(own, whole));
+        }
+        // It is put right once.
+        self.before = None;
+        Some(match knew {
+            true => self.done_right(session, &before, &whole, progress),
+            false => self.do_what_was_meant(session, &before, &whole, true, progress),
+        })
+    }
+
+    /// "Did you mean that?", and a yes keeps it.
+    fn ask_whether(&mut self, said: &str, whole: String) -> Reply {
+        self.offered = Some((said.to_string(), whole.clone()));
+        Reply::ask_back(t!("meant.did_you_mean", request = whole))
+            .choice(t!("meant.yes_do_that"), whole)
+            .choice(t!("reply.no"), "no")
+    }
+
+    /// The request that a part of a sentence is, in words that do it.
+    fn a_wish_of(&mut self, part: &str) -> Option<String> {
+        let reading = reading::of(part);
+        let whole = reading.is_some_and(|reading| reading::left_over(part, &reading).is_empty());
+        if whole || is_known_exactly(part) && part.contains(' ') {
+            return Some(part.to_string());
+        }
+        if let Found::One(app) = self.app_called(part) {
+            return Some(format!("open {}", app.name));
+        }
+        let named = open_parts::read(part, &(self.parts.apps)()).is_some()
+            || names::folder_named(part).is_some();
+        if named {
+            return Some(part.to_string());
+        }
+        let sense = self.sense_of(part).filter(|sense| sense.sure)?;
+        (self.leaves_lying(part, &sense.request) == 0).then_some(sense.request)
+    }
+
+    /// One look by a model, when nothing here can read it.
+    fn look_at_what_was_put_right(
+        &mut self,
+        before: &Before,
+        text: &str,
+        progress: OnProgress,
+    ) -> Option<Putting> {
+        use super::brain::{json_in, Question, Task};
+        use crate::core::ai_router::LlmChatMessage;
+        progress(Progress::Doing(
+            t!("engine.working_out_what_you_mean").into(),
+        ));
+        let did = self.last_answer.as_ref().map_or("", |(said, _)| said);
+        let did: String = did.chars().take(200).collect();
+        let question = Question {
+            task: Task::Understand,
+            messages: vec![
+                LlmChatMessage::new("system", t!("righted.how_to_look")),
+                LlmChatMessage::new(
+                    "user",
+                    t!(
+                        "righted.what_was_said",
+                        first = before.in_their_words(),
+                        did = did,
+                        then = text
+                    ),
+                ),
+            ],
+            schema: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "is": { "type": "string", "enum": ["A", "B", "C"] },
+                    "wish": { "type": "string" }
+                },
+                "required": ["is", "wish"]
+            })),
+            max_tokens: Some(80),
+            ..Question::default()
+        };
+        let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
+        let answer = json_in(&answer.text);
+        let wish = answer["wish"].as_str().unwrap_or_default().trim();
+        let wish = wish.trim_end_matches(['.', '!']);
+        let sensible = !wish.is_empty() && wish.split_whitespace().count() <= 20;
+        Some(match answer["is"].as_str()? {
+            "A" if sensible => Putting::Right(wish.to_string()),
+            _ => Putting::Else,
+        })
     }
 
     /// Whether they put right what was asked last.
@@ -911,9 +1093,12 @@ impl Assistant {
         // What they put right next is this one.
         self.before = Some(Before {
             text: whole.to_string(),
+            said: None,
             missed: reply.missed,
             changed: self.open_changes() > changes,
             made: None,
+            nothing: false,
+            nth: self.asked_so_far,
         });
         if undone {
             reply.text = t!("meant.i_took_the_first_one_back", text = reply.text);
@@ -945,18 +1130,19 @@ impl Assistant {
             // Asking whether to shut down is what was meant, when they say so.
             && (!reply.asks || surely)
             && !self.is_private()
-            && worth_keeping(&before.text)
+            && worth_keeping(before.in_their_words())
             && worth_keeping(whole);
         if learns {
             let lesson = Lesson::Wants {
-                said: before.text.clone(),
+                said: before.in_their_words().to_string(),
                 meant: whole.to_string(),
             };
             match self.learned.add(lesson, false, &self.parts.memory) {
                 Ok(_) => {
                     reply.text.push_str(&t!(
                         "meant.from_now_on_means_that",
-                        trim_end_matches = before.text.trim_end_matches(['.', '!', '?'])
+                        trim_end_matches =
+                            before.in_their_words().trim_end_matches(['.', '!', '?'])
                     ));
                     reply = reply.choice(t!("meant.dont_remember_that"), "forget that meaning");
                 }
@@ -984,7 +1170,7 @@ impl Assistant {
         if reply.choices.is_empty() {
             reply.text = t!("meant.what_did_you_mean_then_say").into();
         }
-        session.pending = Some(Pending::Meant(before.text.clone()));
+        session.pending = Some(Pending::Meant(before.in_their_words().to_string()));
         reply
     }
 

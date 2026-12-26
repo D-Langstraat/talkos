@@ -8,6 +8,7 @@ Made from the code by a test. TalkOS changes these by itself, and "undo" puts th
 | animations | turn animations on |
 | app icon size | make the app icons bigger |
 | apps button in the dock | turn apps button in the dock on |
+| arrow to the next desktop | turn arrow to the next desktop on |
 | automatic brightness | turn automatic brightness on |
 | automatic screen lock | turn automatic screen lock on |
 | automatic sleep | turn automatic sleep on |
@@ -54,6 +55,7 @@ Made from the code by a test. TalkOS changes these by itself, and "undo" puts th
 | screen timeout | set screen timeout to 10 minutes |
 | scroll direction | turn natural scrolling on |
 | seconds on the clock | turn seconds on the clock on |
+| side of the arrow | set side of the arrow to right |
 | slow keys | turn slow keys on |
 | sticky keys | turn sticky keys on |
 | super key | turn super key on |

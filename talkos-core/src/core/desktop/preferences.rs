@@ -344,6 +344,26 @@ const SETTINGS: &[Setting] = &[
         ]),
     },
     Setting {
+        name: "arrow to the next desktop",
+        said: &[
+            "arrow to the next desktop",
+            "arrow to desktop two",
+            "arrow to desktop 2",
+            "desktop arrow",
+            "arrow at the top right",
+            "arrow in the corner",
+            "arrow at the top",
+        ],
+        places: &[(OURS, "desktop-arrow")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
+        name: "side of the arrow",
+        said: &["side of the arrow", "side of the desktop arrow"],
+        places: &[(OURS, "desktop-arrow-side")],
+        kind: Kind::Choice(&[("right", "'right'"), ("left", "'left'")]),
+    },
+    Setting {
         name: "super key",
         said: &["super key", "windows key", "win key", "start key"],
         places: &[(OURS, "super-key")],

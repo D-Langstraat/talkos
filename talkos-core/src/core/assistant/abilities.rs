@@ -117,7 +117,8 @@ const ABILITIES: &[Ability] = &[
     can(LOOKS, "undo revert back mistake", "undo that"),
     can(LOOKS, "clock time hide show off on away corner move", "hide the clock"),
     can(LOOKS, "clock time bar color colour black green disappear", "make the clock green"),
-    can(LOOKS, "icon icons volume network power bell notifications beside time bar left right", "put the volume icon left of the time"),
+    can(MACHINE, "always log out restart shut down off without asking", "always log out without asking"),
+    can(LOOKS, "icon icons volume network power bell notifications beside time bar left right", "put the volume icon at the left end of the bar"),
     can(LOOKS, "more less room space desktop screen window smaller bigger share", "give me a little more desktop"),
     can(LOOKS, "desktop bare empty clean usual dock taskbar bar clock icons hide show move pieces", "what can I change on the desktop?"),
     can(LOOKS, "default browser mail pdf player opens start startup login program", "change my default browser"),
@@ -290,7 +291,8 @@ pub(super) fn sayings() -> String {
 pub(super) fn all_for_prompt() -> String {
     let all: Vec<String> = ABILITIES.iter().map(to_the_model).collect();
     format!(
-        "What you can do on this computer: {}. Never deny one of these, and claim nothing else.\n",
+        "What you can do on this computer: {}. Never deny one of these, and claim to do nothing \
+         else on it. Talking is no part of that list: chat, explain, tell a joke or a story yourself.\n",
         all.join("; ")
     )
 }

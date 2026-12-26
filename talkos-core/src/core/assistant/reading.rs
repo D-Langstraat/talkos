@@ -57,8 +57,9 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         true commands::understand(bare);
         false meant::about_ways(text);
         false mic_button::understand(text).map(|shown| (shown, mic_button::by_name(text)));
-        false clock::understand(text);
+        false clock::understand(bare);
         false beside_time::understand(text);
+        false going::understand(text);
         true runs_on::understand(text);
         false players::understand(text);
         true suggest::understand(text);
@@ -102,7 +103,7 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false own_parts::put(bare);
         false pieces::understand(bare);
         false browser::understand(text);
-        true hot_keys::understand(bare).filter(|w| matches!(w, hot_keys::Wish::List | hot_keys::Wish::WhatIs(_)));
+        true hot_keys::understand(bare).filter(|w| matches!(w, hot_keys::Wish::List | hot_keys::Wish::WhatIs(_) | hot_keys::Wish::Mine(_)));
         false hot_keys::understand(bare);
         false typed_in::understand(text);
         false open_key::understand(bare);

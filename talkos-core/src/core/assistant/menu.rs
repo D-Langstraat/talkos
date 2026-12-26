@@ -25,6 +25,10 @@ pub struct Menu {
     /// pictures in the corner.
     #[serde(default)]
     pub icons: Vec<Icon>,
+    /// The ones that someone put in the bar. They are there and not here, like
+    /// an app in the dock isn't in the list of apps.
+    #[serde(default)]
+    pub in_the_bar: Vec<Icon>,
     /// One of them is in sight at a time.
     #[serde(default)]
     pub tabs: Vec<Tab>,
@@ -415,6 +419,7 @@ struct Window {
     /// Of the height, or of the width at a side.
     share: Option<f64>,
     above: bool,
+    everywhere: bool,
 }
 
 const SIDES: &[(&str, &str, &str)] = &[
@@ -468,6 +473,7 @@ impl Window {
             side: SIDES.iter().position(|(name, _, _)| *name == side),
             share: value(share).and_then(|share| share.parse().ok()),
             above: value("window-above").as_deref() == Some("true"),
+            everywhere: value("window-everywhere").as_deref() == Some("true"),
         }
     }
 
@@ -519,6 +525,13 @@ impl Window {
             "stay on top",
             self.above,
         ));
+        let everywhere = switch(
+            t!("menu.on_every_desktop"),
+            "stay on one desktop only",
+            "be on every desktop",
+            self.everywhere,
+        );
+        rows.push(everywhere.about(t!("menu.else_it_stays")));
         section(t!("menu.where_things_sit"), rows)
     }
 }
@@ -1062,8 +1075,12 @@ impl Assistant {
             section(t!("menu.without_asking_first"), self.without_asking()),
             section(t!("menu.by_itself"), self.by_himself()),
         ];
+        let (in_the_bar, icons) = the_computer(&|command| self.look_up(command))
+            .into_iter()
+            .partition(|icon| look.beside(icon.picture.corner()).is_some());
         Menu {
-            icons: the_computer(&|command| self.look_up(command)),
+            icons,
+            in_the_bar,
             tabs: vec![
                 tab("chats", t!("menu.chats"), self.chats_to_open()),
                 tab(
@@ -1188,6 +1205,7 @@ mod tests {
             )
         };
         let menu = Menu {
+            in_the_bar: Vec::new(),
             icons: Vec::new(),
             tabs: vec![
                 tabs("paco", "Paco", "Volume of his voice"),

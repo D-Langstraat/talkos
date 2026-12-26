@@ -683,17 +683,22 @@ impl Assistant {
             }
             self.at_hand.is_new();
             self.subject_before = self.subject.take();
-            self.dropped = Some(Dropped {
-                places: vec![found],
-                since: Instant::now(),
-                asks: 0,
-                read: false,
-            });
+            self.lies_here(found);
         }
         session.choices = reply.choices.clone();
         // Words that follow are about it, and no answer to a list.
         session.asked_to_pick = false;
         reply
+    }
+
+    /// From here on "it" is this.
+    pub(super) fn lies_here(&mut self, files: Vec<PathBuf>) {
+        self.dropped = Some(Dropped {
+            places: vec![files],
+            since: Instant::now(),
+            asks: 0,
+            read: false,
+        });
     }
 
     fn say_it_is_here(&self, found: &[PathBuf]) -> Reply {
@@ -854,6 +859,12 @@ impl Assistant {
                 Some(picture) => Some(self.use_picture(&picture)),
                 None => Some(Reply::sorry(t!("dropped.no_picture", names = shown))),
             },
+            Deed::Read | Deed::Else
+                if files.iter().all(|p| super::pictures::is_one(p))
+                    && (deed == Deed::Read || super::pictures::wants_a_look(text)) =>
+            {
+                Some(super::pictures::cant_look_at(&files))
+            }
             Deed::Read => Some(self.read_dropped(session, &files, text, progress)),
             Deed::Else => {
                 let list: Vec<String> = files
