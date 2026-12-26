@@ -441,6 +441,20 @@ pub struct Status {
     pub folder: Option<String>,
 }
 
+impl Status {
+    /// What the settings alone say, so that a window looks right from its
+    /// first moment, before there is anyone to ask.
+    pub fn as_set(settings: &Settings) -> Self {
+        Self {
+            speaks: settings.voice.speak,
+            cloud_voice: settings.voice.speak && settings.voice.cloud,
+            newest_at_bottom: settings.window.newest_at_bottom,
+            no_mic_button: !settings.window.shows_mic,
+            ..Self::default()
+        }
+    }
+}
+
 pub struct Assistant {
     /// The newest answer and what it showed, for "copy that".
     pub(super) last_answer: Option<(String, Option<String>)>,
@@ -729,22 +743,18 @@ impl Assistant {
     }
 
     pub fn status(&self) -> Status {
+        let set = Status::as_set(&self.settings);
         Status {
             mode: match self.is_private() {
                 true => AiMode::Local,
                 false => self.brain.mode,
             },
             private: self.is_private(),
-            speaks: self.settings.voice.speak,
-            cloud_voice: self.settings.voice.speak
-                && self.settings.voice.cloud
-                && !self.is_private(),
             conversation: self.conversation,
-            newest_at_bottom: self.settings.window.newest_at_bottom,
-            no_mic_button: !self.settings.window.shows_mic,
             timers: self.parts.timers.all(),
             counts_to_24: self.counts_to_24,
-            folder: None,
+            cloud_voice: set.cloud_voice && !self.is_private(),
+            ..set
         }
     }
 
@@ -1128,7 +1138,7 @@ impl Assistant {
         if self.kept_request {
             self.remember("user", text, false);
         }
-        runner::carry_on();
+        runner::begin();
 
         if !matches!(understand(text), Some(Intent::WhatYouRan)) {
             self.ran.borrow_mut().clear();

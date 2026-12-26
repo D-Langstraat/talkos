@@ -58,7 +58,29 @@ static STOP: AtomicBool = AtomicBool::new(false);
 /// Stop what is running for the user, from any thread. It stays stopped until
 /// [`carry_on`], so the next step of a job doesn't start either.
 pub fn stop() {
+    *STOPPED_AT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
     STOP.store(true, Ordering::Relaxed);
+}
+
+/// When that was last asked for.
+static STOPPED_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// A request came in, and may have to wait for its turn on this thread.
+pub fn a_request_came() {
+    CAME.set(Some(Instant::now()));
+}
+
+/// Its turn. A stop from before it was asked was for something else, and one
+/// that came while it waited is for this one.
+pub fn begin() {
+    let stopped = *STOPPED_AT.lock().unwrap_or_else(|e| e.into_inner());
+    let is_for_this = CAME
+        .take()
+        .zip(stopped)
+        .is_some_and(|(came, stopped)| stopped >= came);
+    if !is_for_this {
+        carry_on();
+    }
 }
 
 pub fn stopping() -> bool {
@@ -90,6 +112,7 @@ pub fn someone_came() {
 }
 
 thread_local! {
+    static CAME: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     static ON_MY_OWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static QUIETLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static UNSHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -119,7 +142,7 @@ pub fn without_showing<T>(look: impl FnOnce() -> T) -> T {
     found
 }
 
-/// A new request begins. Returns whether the last one was stopped.
+/// Goes on after a request. Returns whether it was stopped.
 pub fn carry_on() -> bool {
     STOP.swap(false, Ordering::Relaxed)
 }

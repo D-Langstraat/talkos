@@ -222,13 +222,17 @@ fn a_changed_version_that_cannot_start_never_locks_the_user_out() {
 #[test]
 fn ctrl_c_stops_the_command_and_not_the_service() {
     let service = Service::start("http://127.0.0.1:9");
-    let started = Instant::now();
+    let begun = service.home().join("begun");
     let client = service
         .command(env!("CARGO_BIN_EXE_talkos"))
-        .args(["$ sleep 30"])
+        .arg(format!("$ touch '{}'; sleep 30", begun.display()))
         .spawn()
         .unwrap();
-    std::thread::sleep(Duration::from_millis(700));
+    let asked = Instant::now();
+    while !begun.exists() && asked.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let started = Instant::now();
     let id = client.id().to_string();
     Command::new("kill").args(["-INT", &id]).status().unwrap();
     let out = client.wait_with_output().unwrap();

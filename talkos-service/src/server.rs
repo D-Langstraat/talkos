@@ -379,6 +379,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
             | ToService::Secret(_)
             | ToService::Pick(_) => {
                 let mut gone = false;
+                runner::a_request_came();
                 let mut assistant = shared.assistant();
                 let mut on_progress = |progress| {
                     gone |= gone || send(&FromService::Progress(progress)).is_err();

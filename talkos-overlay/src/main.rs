@@ -46,6 +46,7 @@ use talkos_core::core::assistant::{windows, Progress, Reply, Status};
 use talkos_core::core::exec::answers::Question;
 use talkos_core::core::keys::{self, Secret};
 use talkos_core::core::paths;
+use talkos_core::core::settings::Settings;
 use talkos_core::core::theme::{next_size, Corner, Notches};
 use talkos_service::client::{Client, Now, PrivateOver, Updated, Welcome};
 use talkos_service::off_disk::no_crash_report;
@@ -276,6 +277,7 @@ enum Message {
     StillAway(u32),
     /// Whether the desktop moves things about.
     Still(bool),
+    CountsTo24,
     /// The line swells once when it begins to wait for someone.
     Swell,
     /// A folder that was chosen in the desktop's own box, if one was.
@@ -711,6 +713,7 @@ impl App {
             },
             typing: Some(typing),
             waiting,
+            status: Status::as_set(&Settings::load().unwrap_or_default()),
             ..Self::default()
         };
         (
@@ -722,6 +725,7 @@ impl App {
                 matching,
                 watching,
                 ask_for_the_side(),
+                ask_how_the_clock_counts(),
                 ask_whether_to_keep_still(),
                 operation::focus(INPUT),
             ]),
@@ -1379,6 +1383,13 @@ impl App {
                     if !self.busy {
                         open.take(menu);
                     }
+                }
+                Task::none()
+            }
+            Message::CountsTo24 => {
+                // Whoever answers knows it better.
+                if self.client.is_none() {
+                    self.status.counts_to_24 = true;
                 }
                 Task::none()
             }
@@ -3855,6 +3866,18 @@ fn to_the_clipboard(text: String) -> Task<Message> {
 }
 
 /// Someone who switched moving things off doesn't want one here either.
+/// Until whoever answers has said it, which takes longer.
+fn ask_how_the_clock_counts() -> Task<Message> {
+    in_background(|send| {
+        let clock = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "clock-format"])
+            .output();
+        if clock.is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("24h")) {
+            send(Message::CountsTo24);
+        }
+    })
+}
+
 fn ask_whether_to_keep_still() -> Task<Message> {
     in_background(|send| {
         let moves = std::process::Command::new("gsettings")
