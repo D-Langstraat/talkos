@@ -670,7 +670,7 @@ impl Assistant {
                         true => "",
                         false => name.as_str(),
                     };
-                    let wish = as_text(&format!("{number} {how} {app}"));
+                    let wish = as_text(&[&number.to_string(), how, app].join(" "));
                     self.run_quietly(&call("Send", &format!(" 0 {wish}")));
                     self.on_its_way = false;
                     self.opens_elsewhere = !follows && number != now.here;
