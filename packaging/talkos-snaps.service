@@ -1,0 +1,12 @@
+[Unit]
+Description=Newer snap apps while nobody is at the computer, started by TalkOS
+Documentation=https://github.com/D-Langstraat/talkos
+ConditionACPower=true
+ConditionPathExists=/usr/bin/snap
+
+[Service]
+Type=oneshot
+# The work is done by snapd, one app after the other. An app that is open gets
+# its new version when it is closed.
+ExecStart=/usr/bin/snap refresh
+Nice=19

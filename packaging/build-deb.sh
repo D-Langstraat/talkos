@@ -45,8 +45,10 @@ install -D -m 644 packaging/desktop@talkos/schemas/org.talkos.desktop.gschema.xm
 install -D -m 644 packaging/20_talkos.gschema.override \
     "$stage/usr/share/glib-2.0/schemas/20_talkos.gschema.override"
 # Does nothing until someone says yes to it.
-install -D -m 644 packaging/talkos-housekeeping.service \
-    "$stage/usr/lib/systemd/system/talkos-housekeeping.service"
+for unit in housekeeping snaps clean-up; do
+    install -D -m 644 "packaging/talkos-$unit.service" \
+        "$stage/usr/lib/systemd/system/talkos-$unit.service"
+done
 # Snapshots of the system. The service only runs when a start was asked to go
 # back, and that link is there to call it.
 install -D -m 755 packaging/snapshot.sh "$stage/usr/lib/talkos/snapshot"
@@ -56,7 +58,7 @@ install -D -m 644 packaging/talkos-go-back.service \
 install -d "$stage/usr/lib/systemd/system/system-update.target.wants"
 ln -s ../talkos-go-back.service \
     "$stage/usr/lib/systemd/system/system-update.target.wants/talkos-go-back.service"
-for file in housekeeping.conf housekeeping.rules; do
+for file in housekeeping.conf housekeeping.rules ollama.conf; do
     install -D -m 644 "packaging/$file" "$stage/usr/share/talkos/$file"
 done
 install -D -m 644 packaging/copyright "$stage/usr/share/doc/talkos/copyright"

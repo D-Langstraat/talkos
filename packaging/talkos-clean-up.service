@@ -1,0 +1,19 @@
+[Unit]
+Description=Removes packages that nothing needs anymore, started by TalkOS
+Documentation=https://github.com/D-Langstraat/talkos
+ConditionACPower=true
+
+[Service]
+Type=oneshot
+Environment=DEBIAN_FRONTEND=noninteractive
+# Only what the system itself lists. The kernel in use and the newest ones are
+# never on that list, and settings files stay.
+ExecStart=/usr/bin/apt-get autoremove -y -q
+Nice=19
+CPUWeight=1
+IOSchedulingClass=idle
+# It takes seconds, and halfway is the worst place to stop.
+KillMode=process
+KillSignal=SIGCONT
+SendSIGKILL=no
+TimeoutStopSec=600
