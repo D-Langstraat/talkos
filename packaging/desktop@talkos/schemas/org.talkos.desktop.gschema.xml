@@ -103,6 +103,10 @@
       <default>false</default>
       <summary>TalkOS switched Ubuntu's desktop icons off, on request</summary>
     </key>
+    <key name="kept-desktops" type="a(usbb)">
+      <default>[]</default>
+      <summary>The desktops from left to right: number, name, stays when empty, and where TalkOS is</summary>
+    </key>
     <key name="bare" type="b">
       <default>false</default>
       <summary>Up to 0.2, one switch for several pieces. Only read once, to carry it over</summary>

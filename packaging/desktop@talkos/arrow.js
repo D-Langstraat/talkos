@@ -16,9 +16,11 @@ const FROM_THE_TOP = 4;
 const TITLE = 48;
 
 export class Arrow {
-    // `ours` finds our own window, `isBig` says whether one fills the screen.
-    constructor(settings, ours, isBig) {
+    // `ours` finds our own window, `isBig` says whether one fills the screen,
+    // and `desktops` knows what each one is called.
+    constructor(settings, ours, isBig, desktops) {
         this._settings = settings;
+        this._desktops = desktops;
         this._ours = ours;
         this._isBig = isBig;
         this._icon = new St.Icon({icon_size: 16});
@@ -87,11 +89,10 @@ export class Arrow {
     _to() {
         const manager = global.workspace_manager;
         const at = manager.get_active_workspace_index();
-        const inUse = i => manager.get_workspace_by_index(i).list_windows()
-            .some(window => !window.is_on_all_workspaces() && !window.is_skip_taskbar());
+        const spare = i => this._desktops.list()[i]?.spare ?? false;
         let last = manager.get_n_workspaces() - 1;
         if (Meta.prefs_get_dynamic_workspaces()) {
-            while (last > 1 && !inUse(last))
+            while (last > 1 && spare(last))
                 last--;
         }
         if (at < last)
@@ -156,7 +157,7 @@ export class Arrow {
         }
         const forward = this._to() > manager.get_active_workspace_index();
         this._icon.icon_name = forward ? 'go-next-symbolic' : 'go-previous-symbolic';
-        this._button.accessible_name = `Desktop ${this._to() + 1}`;
+        this._button.accessible_name = this._desktops.label(this._to());
         this._button.set_position(Math.round(x), Math.round(y));
         this._button.show();
     }

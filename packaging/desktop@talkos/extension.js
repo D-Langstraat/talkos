@@ -21,6 +21,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {Arrow} from './arrow.js';
+import {Desktops} from './desktops.js';
 import {ScreenSize} from './size.js';
 
 const SIGTERM = 15;
@@ -63,6 +64,14 @@ const INTERFACE = `
       <arg type="s" name="key" direction="in"/>
       <arg type="s" name="which" direction="in"/>
       <arg type="u" name="now" direction="out"/>
+    </method>
+    <method name="Desktops">
+      <arg type="s" name="key" direction="in"/>
+      <arg type="s" name="what" direction="in"/>
+      <arg type="s" name="which" direction="in"/>
+      <arg type="s" name="value" direction="in"/>
+      <arg type="b" name="go" direction="in"/>
+      <arg type="u" name="number" direction="out"/>
     </method>
     <method name="Send">
       <arg type="s" name="key" direction="in"/>
@@ -157,6 +166,7 @@ let openedOnce = false;
 export default class TalkosDesktop extends Extension {
     enable() {
         this._settings = this.getSettings();
+        this._desktops = new Desktops(this._settings, () => this._ours());
         this._startWithoutOverview();
         this._openAtTheStart();
         this._takeSuper();
@@ -169,12 +179,14 @@ export default class TalkosDesktop extends Extension {
         this._takeDrops();
         this._iconsClear();
         this._size = new ScreenSize(this._settings);
-        this._arrow = new Arrow(this._settings, () => this._ours(), isBig);
+        this._arrow = new Arrow(this._settings, () => this._ours(), isBig, this._desktops);
     }
 
     disable() {
         this._arrow.destroy();
         this._arrow = null;
+        this._desktops.destroy(!Main.sessionMode.isLocked);
+        this._desktops = null;
         this._size.destroy();
         this._size = null;
         this._tellIcons(null);
@@ -921,8 +933,8 @@ export default class TalkosDesktop extends Extension {
         return true;
     }
 
-    // "next", "previous", "new", "here" or a number. What comes back is where we are,
-    // counted from 1, or 0 when there is no such one.
+    // "next", "previous", "new", "here" or a number. What comes back is the
+    // number of where we are, or 0 when there is no such one.
     Workspace(key, which) {
         this._check(key);
         const manager = global.workspace_manager;
@@ -931,20 +943,27 @@ export default class TalkosDesktop extends Extension {
         const other = at > 0 ? at - 1 : at + 1;
         // Only asked about, nothing moves.
         if (which === 'here')
-            return at + 1;
-        const to = {next: at + 1, previous: at - 1, other, new: last}[which] ?? Number(which) - 1;
+            return this._desktops.number(at);
+        const to = {next: at + 1, previous: at - 1, other, new: last}[which] ??
+            this._desktops.at(Number(which));
         if (!Number.isInteger(to) || to < 0 || to > last)
             return 0;
         // The same as a click on it in the overview: every window stays where
         // it is, ours too.
         manager.get_workspace_by_index(to).activate(global.get_current_time());
-        return manager.get_active_workspace_index() + 1;
+        return this._desktops.number(manager.get_active_workspace_index());
+    }
+
+    // Makes, names, closes and moves a desktop. No window closes by it.
+    Desktops(key, what, which, value, go) {
+        this._check(key);
+        return this._desktops.change(what, which, value, go);
     }
 
     // A window to another workspace: a number, "here", "other", "next",
     // "previous" or "new", or "screen 2" for a monitor when there is one. What
-    // comes back is where it was, where it is and where we are, counted from
-    // 1, and a monitor from 101. There is no such place when "now" is 0.
+    // comes back is the number of where it was, where it is and where we are,
+    // and a monitor from 101. There is no such place when "now" is 0.
     Send(key, id, to) {
         this._check(key);
         const window = this._windows().find(w => w.get_id() === id);
@@ -952,7 +971,7 @@ export default class TalkosDesktop extends Extension {
         const here = manager.get_active_workspace_index();
         const last = manager.get_n_workspaces() - 1;
         if (!window)
-            return [0, 0, here + 1];
+            return [0, 0, this._desktops.number(here)];
         const [first, number] = to.split(' ');
         const monitors = global.display.get_n_monitors();
         if (first === 'screen' && monitors > 1) {
@@ -966,17 +985,19 @@ export default class TalkosDesktop extends Extension {
         const was = window.get_workspace().index();
         // With two in use, "the other one" is the one it isn't on.
         const other = was !== here ? here : was > 0 ? was - 1 : was + 1;
+        const called = Number(number ?? first);
         let there = {here, other, next: was + 1, previous: was - 1, new: last}[first] ??
-            Number(number ?? first) - 1;
+            (called >= 1 && this._desktops.at(called) < 0 ? last : this._desktops.at(called));
         // There is always an empty one at the end, and that is as far as a new
         // number goes.
         if (!Number.isInteger(there) || there < 0)
-            return [was + 1, 0, here + 1];
+            return [this._desktops.number(was), 0, this._desktops.number(here)];
         there = Math.min(there, last);
+        const numbers = [was, there, here].map(at => this._desktops.number(at));
         window.change_workspace_by_index(there, false);
         if (there === here)
             Main.activateWindow(window);
-        return [was + 1, there + 1, here + 1];
+        return numbers;
     }
 
     // Number, app, title, and "hidden" or "".
@@ -1001,9 +1022,11 @@ export default class TalkosDesktop extends Extension {
         const windows = this._windows();
         const seen = w => !w.minimized && w.showing_on_its_workspace();
         const front = windows.find(w => seen(w) && w.get_workspace()?.index() === here);
+        const spaces = this._desktops.list();
         return JSON.stringify({
-            desktops: manager.get_n_workspaces(),
-            here: here + 1,
+            desktops: spaces.length,
+            here: spaces[here].number,
+            spaces,
             grows: Meta.prefs_get_dynamic_workspaces(),
             screens: Main.layoutManager.monitors.map(m => {
                 const scale = global.display.get_monitor_scale(m.index);
@@ -1012,7 +1035,8 @@ export default class TalkosDesktop extends Extension {
             windows: windows.map(w => ({
                 app: tracker.get_window_app(w)?.get_name() ?? '',
                 title: w.get_title() ?? '',
-                desktop: (w.get_workspace()?.index() ?? here) + 1,
+                desktop: spaces[w.get_workspace()?.index() ?? here].number,
+                everywhere: w.is_on_all_workspaces(),
                 hidden: w.minimized,
                 front: w === front,
             })),
