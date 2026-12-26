@@ -522,6 +522,13 @@ mod terminal {
             }
             // On a busy computer the last answer may still wait to be read.
             if self.answered.is_some() && terminal.holds_an_answer() {
+                self.quiet_since = Instant::now();
+                return;
+            }
+            // It was read, and nothing new came since. What would ask again
+            // says so. This one is only slow to go on.
+            let same = self.answered.is_some_and(|(at, _)| at == changes);
+            if same && self.quiet_since.elapsed() < Duration::from_secs(2) {
                 return;
             }
             let quiet = self.quiet_since.elapsed();
