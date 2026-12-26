@@ -32,6 +32,7 @@ pub enum Paper {
     Spreadsheet,
     Slides,
     Text,
+    Markdown,
     /// Only a file, with the name and the ending they gave it.
     Named,
 }
@@ -43,6 +44,7 @@ impl Paper {
             Paper::Spreadsheet => "xlsx",
             Paper::Slides => "odp",
             Paper::Text => "txt",
+            Paper::Markdown => "md",
             Paper::Named => "",
         }
     }
@@ -53,7 +55,7 @@ impl Paper {
             Paper::Document => include_bytes!("blank/document.docx"),
             Paper::Spreadsheet => include_bytes!("blank/spreadsheet.xlsx"),
             Paper::Slides => include_bytes!("blank/presentation.odp"),
-            Paper::Text | Paper::Named => b"",
+            Paper::Text | Paper::Markdown | Paper::Named => b"",
         }
     }
 
@@ -63,9 +65,30 @@ impl Paper {
             Paper::Spreadsheet => "spreadsheet",
             Paper::Slides => "presentation",
             Paper::Text => "text file",
+            Paper::Markdown => "markdown file",
             Paper::Named => "file",
         }
     }
+
+    /// The kind that an ending stands for.
+    fn of_ending(end: &str) -> Self {
+        let all = [
+            Paper::Document,
+            Paper::Spreadsheet,
+            Paper::Slides,
+            Paper::Text,
+            Paper::Markdown,
+        ];
+        let end = end.to_lowercase();
+        let known = all.into_iter().find(|paper| paper.ending() == end);
+        known.unwrap_or(Paper::Named)
+    }
+}
+
+/// The ending in a name like "flush.md". "Version 2.1" has none.
+fn ending_in(name: &str) -> Option<&str> {
+    let (_, end) = name.rsplit_once('.')?;
+    (super::moving::has_an_ending(name) && end.starts_with(char::is_alphabetic)).then_some(end)
 }
 
 /// "a blank document called rock and roll in my personal folder"
@@ -193,7 +216,10 @@ fn paper(said: &Heard) -> Option<NewPaper> {
     if !said.has(&makes) || said.has(&["folders", "copy", "existing"]) {
         return None;
     }
+    // "A markdown doc" is a markdown file, and "doc" only says document when
+    // no other kind is said.
     let kinds: &[(&[&str], Paper)] = &[
+        (&["md", "markdown"], Paper::Markdown),
         (&["spreadsheet", "excel", "sheet"], Paper::Spreadsheet),
         (
             &["presentation", "powerpoint", "slides", "slideshow"],
@@ -312,15 +338,10 @@ fn only_a_file(said: &Heard) -> Option<NewPaper> {
         return None;
     }
     let name = super::names::only_the_name(&name);
-    let paper = match name
-        .rsplit_once('.')
-        .map(|(_, end)| end.to_lowercase())
-        .as_deref()
-    {
-        Some("docx") => Paper::Document,
-        Some("xlsx") => Paper::Spreadsheet,
-        Some("odp") => Paper::Slides,
-        _ => Paper::Named,
+    let paper = match ending_in(&name).map(Paper::of_ending) {
+        // Nobody said to write in it, so it's only made.
+        None | Some(Paper::Text | Paper::Markdown) => Paper::Named,
+        Some(paper) => paper,
     };
     Some(NewPaper {
         paper,
@@ -594,7 +615,9 @@ impl Assistant {
     }
 
     pub(super) fn make_paper(&mut self, session: &mut Session, wanted: NewPaper) -> Reply {
-        let kind = wanted.paper.in_words();
+        let said = wanted.paper;
+        let mut wanted = wanted;
+        let kind = said.in_words();
         let Some(name) = wanted.name.clone() else {
             session.pending = Some(Pending::Name(wanted));
             return Reply {
@@ -604,6 +627,14 @@ impl Assistant {
         };
         if name.contains('/') || name.starts_with('.') {
             return Reply::sorry(t!("make.a_file_name_cant_have_a"));
+        }
+        // The ending they gave it decides, whatever they called the file, and
+        // it never gets a second one.
+        let mut by_name = None;
+        if let Some(end) = ending_in(&name).filter(|_| said != Paper::Named) {
+            wanted.paper = Paper::of_ending(end);
+            let other = wanted.paper != said && said != Paper::Text;
+            by_name = other.then(|| t!("make.as_its_name_says", end = end, kind = kind));
         }
         let place = &wanted
             .place
@@ -636,7 +667,11 @@ impl Assistant {
                 "yes",
             );
         }
-        self.put_paper(&wanted, &name, &folder)
+        let mut reply = self.put_paper(&wanted, &name, &folder);
+        if let Some(says) = by_name.filter(|_| reply.ok) {
+            reply.text = format!("{} {says}", reply.text);
+        }
+        reply
     }
 
     pub(super) fn put_paper(&mut self, wanted: &NewPaper, name: &str, folder: &Path) -> Reply {
@@ -650,7 +685,7 @@ impl Assistant {
                 quote(&folder.to_string_lossy())
             ));
         }
-        let plain = wanted.paper == Paper::Named;
+        let plain = matches!(wanted.paper, Paper::Named | Paper::Markdown);
         let (stem, ending) = match wanted.paper.ending() {
             "" => match name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()) {
                 Some((stem, end)) => (stem, format!(".{end}")),
@@ -658,7 +693,9 @@ impl Assistant {
             },
             end => {
                 let end = format!(".{end}");
-                (name.strip_suffix(&end).unwrap_or(name), end)
+                let at = name.len().saturating_sub(end.len());
+                let has = name.is_char_boundary(at) && name[at..].eq_ignore_ascii_case(&end);
+                (if has { &name[..at] } else { name }, end)
             }
         };
         // Never on top of something that is there.
@@ -924,6 +961,12 @@ mod tests {
             doc(Paper::Text, Some("todo"), Some("desktop"))
         );
         assert_eq!(read("new document"), doc(Paper::Document, None, None));
+        assert_eq!(
+            read("make a markdown doc called recipes on the desktop"),
+            doc(Paper::Markdown, Some("recipes"), Some("desktop"))
+        );
+        assert_eq!(ending_in("recipes.md"), Some("md"));
+        assert_eq!(ending_in("budget 2.1"), None);
     }
 
     /// Written before anything read them. Says how many are right, and which
