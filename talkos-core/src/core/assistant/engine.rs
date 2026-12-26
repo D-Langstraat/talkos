@@ -3658,12 +3658,8 @@ impl Assistant {
                         .choice(t!("engine.install_it_again"), format!("install {name}"));
                 }
             }
-            if let Some(says) = result
-                .steps
-                .iter()
-                .rev()
-                .find_map(|(c, o)| Updated::of(c, o))
-            {
+            let steps = result.steps.iter().map(|(c, o)| (c.as_str(), o));
+            if let Some(says) = Updated::of_all(steps).map(|updated| updated.in_words()) {
                 return self.after_updates(Reply::say(says).details_from_the_end(&whole, 6));
             }
             let changed = plan.assess().needs_confirmation();

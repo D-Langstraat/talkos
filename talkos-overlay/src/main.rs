@@ -185,6 +185,8 @@ enum Message {
     /// A command from further up, once more.
     RunAgain(String),
     Say(String),
+    /// Said while something ran, and what there is to say about that already.
+    Aside(String, Option<Box<Reply>>),
     Progress(Progress),
     Answered(Result<(Box<Reply>, Status), String>),
     /// The service is a newer version than this window. With what was said, if
@@ -444,6 +446,10 @@ struct App {
     asked_is_a_file: bool,
     /// Something was pressed that can't go on yet, and this says so.
     not_yet: Option<&'static str>,
+    /// Asked about what runs, while it runs, and the answer.
+    aside: Option<(String, Reply)>,
+    /// Said while something else ran. It goes out when that is over.
+    then: Option<String>,
     /// The time was pressed, and the menu is on its way.
     menu_comes: bool,
     /// Opened from "TalkOS settings".
@@ -1220,6 +1226,19 @@ impl App {
                 };
                 let copy = reply.copy.take().map_or_else(Task::none, to_the_clipboard);
                 let menu = reply.menu.take();
+                self.aside = None;
+                // A question is for them to answer first, and what waited goes
+                // back into the line.
+                let then = self.then.take();
+                let goes = !reply.asks && reply.secret.is_none() && menu.is_none();
+                let next = match then {
+                    Some(words) if goes => Task::done(Message::Say(words)),
+                    Some(words) => {
+                        self.input = words;
+                        Task::none()
+                    }
+                    None => Task::none(),
+                };
                 self.reply = Some(reply);
                 self.news = self.away > NEAR;
                 let landed = self.take_what_landed();
@@ -1236,7 +1255,19 @@ impl App {
                     open,
                     ask_for_the_side(),
                     landed,
+                    next,
                 ])
+            }
+            Message::Aside(words, Some(reply)) => {
+                self.aside = Some((words, *reply));
+                Task::none()
+            }
+            // It was over in the meantime.
+            Message::Aside(words, None) if !self.busy => self.say(words),
+            Message::Aside(words, None) => {
+                // One waits, and a second one takes its place.
+                self.then = Some(words);
+                Task::none()
             }
             Message::Outdated(words) => {
                 self.busy = false;
@@ -1745,6 +1776,7 @@ impl App {
                 if self.busy || self.question.is_some() =>
             {
                 self.no_more_questions();
+                self.then = None;
                 self.doing = Some("Stopping".to_string());
                 in_background(|_| Client::stop(&paths::socket_path()))
             }
@@ -2673,8 +2705,14 @@ impl App {
             return Task::none();
         }
         if self.busy {
-            self.not_yet = Some(t!("window.one_at_a_time"));
-            return Task::none();
+            self.input.clear();
+            self.matches = Matches::default();
+            self.picked = None;
+            // "How far is it?" is no use when it is over. The rest waits.
+            return in_background(move |send| {
+                let answer = Client::aside(&paths::socket_path(), &words);
+                send(Message::Aside(words, answer.map(Box::new)));
+            });
         }
         if self.client.is_none() {
             self.input.clear();
@@ -2968,6 +3006,11 @@ impl App {
 
     /// What was pressed or dropped and has to wait: it is seen right away.
     fn waits_its_turn(&self) -> Option<Element<'_, Message>> {
+        if let Some(words) = &self.then {
+            let words = talkos_core::core::text::shorten(words, 80);
+            let says = t!("while_it_runs.after_this", words = words);
+            return Some(text(says).size(14).color(look::accent()).into());
+        }
         let says = match (&self.landed, &self.early, self.not_yet) {
             (Some(files), _, _) => {
                 t!("dropped.waits_its_turn", name = dropped::shown(files))
@@ -3355,6 +3398,14 @@ impl App {
             if self.streaming.is_empty() {
                 let share = self.now.job.as_ref().and_then(|job| job.share);
                 body = body.push(bar(share, self.ticks)).push(self.output());
+                if let Some((asked, reply)) = &self.aside {
+                    body = body
+                        .push(text(asked).size(14).color(look::faint()))
+                        .push(text(&reply.text).size(16).color(look::ink()));
+                    if let Some(details) = &reply.details {
+                        body = body.push(text(details).size(13).font(look::code()));
+                    }
+                }
             }
             return body.into();
         };

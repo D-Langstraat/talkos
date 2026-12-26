@@ -121,29 +121,78 @@ pub struct Updated {
     /// The list of what is new couldn't be fetched, or not all of it.
     /// apt-get counts that as a success.
     old_list: bool,
+    /// Apps that came as a snap or a flatpak and are newer now. `None` when
+    /// nobody looked.
+    apps: Option<Vec<String>>,
+    /// A snapshot was made first.
+    snapshot: bool,
+    /// Something else ran along, and what it said nobody here understands.
+    more: bool,
 }
 
 impl Updated {
     /// `None` for anything but an update that went through.
-    pub fn of(command: &str, outcome: &Outcome) -> Option<String> {
+    pub fn of(command: &str, outcome: &Outcome) -> Option<Self> {
         let said = format!("{}\n{}", outcome.stdout, outcome.stderr);
-        let found = Self::read(command, &said).filter(|_| outcome.success())?;
-        Some(found.in_words())
+        Self::read(command, &said).filter(|_| outcome.success())
+    }
+
+    /// All the steps of one job, told once.
+    pub fn of_all<'a>(steps: impl Iterator<Item = (&'a str, &'a Outcome)>) -> Option<Self> {
+        steps.fold(None, |all, (command, outcome)| {
+            Self::with(all, Self::of(command, outcome))
+        })
+    }
+
+    /// What another step brought joins what is known.
+    pub fn with(one: Option<Self>, other: Option<Self>) -> Option<Self> {
+        let (Some(one), Some(other)) = (one.clone(), other.clone()) else {
+            return one.or(other);
+        };
+        let tally = match (one.tally, other.tally) {
+            (Some(a), Some(b)) => Some(Tally {
+                newer: a.newer + b.newer,
+                added: a.added + b.added,
+                gone: a.gone + b.gone,
+                waiting: b.waiting,
+            }),
+            (a, b) => a.or(b),
+        };
+        let apps = match (one.apps, other.apps) {
+            (Some(a), Some(b)) => Some([a, b].concat()),
+            (a, b) => a.or(b),
+        };
+        Some(Self {
+            tally,
+            left_over: other.left_over.or(one.left_over),
+            old_list: one.old_list || other.old_list,
+            apps,
+            snapshot: one.snapshot || other.snapshot,
+            more: one.more || other.more,
+        })
     }
 
     fn read(command: &str, output: &str) -> Option<Self> {
         // Each of these says once how it went, in this order.
         let mut told: Vec<bool> = Vec::new();
+        let (mut snaps, mut flatpaks, mut snapshot, mut more) = (false, false, false, false);
         for part in command.split(['&', ';', '|', '\n']) {
             let mut words = part.split_whitespace().skip_while(|w| *w == "sudo");
-            if !matches!(words.next(), Some("apt" | "apt-get")) {
-                continue;
-            }
-            match words.find(|w| !w.starts_with('-')) {
-                Some("upgrade" | "full-upgrade" | "dist-upgrade") => told.push(true),
-                Some("autoremove") => told.push(false),
-                Some("update" | "clean" | "autoclean") | None => {}
-                Some(_) => return None,
+            let program = words.next();
+            let what = words.find(|w| !w.starts_with('-'));
+            match (program, what) {
+                (None, _) => {}
+                (Some("snap"), Some("refresh")) => snaps = true,
+                (Some("flatpak"), Some("update")) => flatpaks = true,
+                (Some("timeshift"), _) if part.contains("--create") => snapshot = true,
+                (Some("apt" | "apt-get"), what) => match what {
+                    Some("upgrade" | "full-upgrade" | "dist-upgrade") => told.push(true),
+                    Some("autoremove") => told.push(false),
+                    Some("update" | "clean" | "autoclean") | None => {}
+                    Some(_) => return None,
+                },
+                (Some("true" | "echo" | "cd"), _) => {}
+                _ => more = true,
             }
         }
         let tallies: Vec<(usize, Tally)> = output
@@ -151,7 +200,8 @@ impl Updated {
             .enumerate()
             .filter_map(|(i, line)| Some((i, Tally::read(line)?)))
             .collect();
-        if told.is_empty() || told.len() != tallies.len() {
+        let apps = apps_in(output, snaps, flatpaks)?;
+        if told.is_empty() && apps.is_none() || told.len() != tallies.len() {
             return None;
         }
         let of = |updates| {
@@ -167,10 +217,13 @@ impl Updated {
             left_over,
             old_list: output.contains("Failed to fetch")
                 || output.contains("Some index files failed to download"),
+            apps,
+            snapshot,
+            more,
         })
     }
 
-    fn in_words(&self) -> String {
+    pub fn in_words(&self) -> String {
         let cleaned = match &self.left_over {
             None => String::new(),
             Some((0, _)) => t!("packages.nothing_was_left_over_to_clean").to_string(),
@@ -185,15 +238,38 @@ impl Updated {
                 }
             }
         };
-        let Some(tally) = self.tally else {
-            return cleaned;
+        let mut says = match self.tally {
+            Some(tally) => self.updates_in_words(tally),
+            None if self.apps.is_some() => self.apps_in_words(true),
+            None => return cleaned,
         };
-        let mut says = self.updates_in_words(tally);
+        if self.snapshot {
+            says.push(' ');
+            says.push_str(t!("packages.snapshot_first"));
+        }
         if !cleaned.is_empty() {
             says.push(' ');
             says.push_str(&cleaned);
         }
         says
+    }
+
+    /// "6 apps are newer too: Firefox, Thunderbird and 4 more."
+    fn apps_in_words(&self, alone: bool) -> String {
+        const NAMED: usize = 3;
+        let apps = self.apps.as_deref().unwrap_or_default();
+        let more = apps.len().saturating_sub(NAMED);
+        let names = apps.iter().take(NAMED).cloned().collect::<Vec<_>>();
+        let names = match more {
+            0 => names.join(", "),
+            more => t!("packages.and_more", names = names.join(", "), count = more),
+        };
+        match (apps.len(), alone) {
+            (0, true) => t!("packages.the_apps_are_new_already").into(),
+            (0, false) => String::new(),
+            (count, true) => t!("packages.apps_updated", count = count, names = names),
+            (count, false) => t!("packages.apps_too", count = count, names = names),
+        }
     }
 
     fn updates_in_words(&self, tally: Tally) -> String {
@@ -204,7 +280,15 @@ impl Updated {
             ..
         } = tally;
         let mut says = match newer {
-            0 if self.old_list => return t!("packages.i_couldnt_reach_the_internet_to").into(),
+            0 if self.old_list && self.apps.as_deref().unwrap_or_default().is_empty() => {
+                return t!("packages.i_couldnt_reach_the_internet_to").into()
+            }
+            // What the apps did comes first, and "everything" only when
+            // nothing else ran along.
+            0 if self.apps.as_ref().is_some_and(|apps| !apps.is_empty()) => {
+                [&self.apps_in_words(true), t!("packages.the_rest_is_new")].join(" ")
+            }
+            0 if self.more => t!("packages.the_packages_are_new").to_string(),
             0 => t!("packages.everything_that_can_be_updated_already").to_string(),
             1 => t!("packages.done_1_package_has_its_newest").to_string(),
             n => t!(
@@ -212,6 +296,10 @@ impl Updated {
                 count = n
             ),
         };
+        if newer > 0 {
+            says = [says, self.apps_in_words(false)].join(" ");
+            says.truncate(says.trim_end().len());
+        }
         match added {
             0 => {}
             1 => says.push_str(t!("packages.1_new_one_came_with_them")),
@@ -227,6 +315,72 @@ impl Updated {
         }
         says
     }
+}
+
+/// The newest line about one package or app, and whether it is through. "Setting
+/// up" is the last that apt does.
+pub fn how_it_went(output: &str, name: &str) -> Option<(bool, String)> {
+    let name = name.to_lowercase();
+    let is_it = |word: &str| {
+        let word = word.to_lowercase();
+        // "firefox:amd64", "org.gimp.GIMP", "libreoffice-core" for LibreOffice.
+        let word = word.split(':').next().unwrap_or_default();
+        word == name
+            || word.rsplit('.').next() == Some(name.as_str())
+            || word
+                .strip_prefix(&name)
+                .is_some_and(|rest| rest.starts_with('-'))
+    };
+    let about: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.split_whitespace().any(is_it))
+        .collect();
+    let line = about.last()?;
+    let through = line.starts_with("Setting up ")
+        || line.ends_with(" refreshed")
+        || line.ends_with(" installed")
+        || line.contains("[✓]")
+        || line.starts_with("Removing ")
+        || line.contains("is already the newest version");
+    Some((through, line.to_string()))
+}
+
+/// The apps that are newer now, by their names. The outer `None` is for an
+/// answer that nobody here understands.
+fn apps_in(output: &str, snaps: bool, flatpaks: bool) -> Option<Option<Vec<String>>> {
+    if !snaps && !flatpaks {
+        return Some(None);
+    }
+    let mut apps = Vec::new();
+    let mut told = [!snaps, !flatpaks];
+    for line in output.lines().map(str::trim) {
+        // "firefox 133.0-1 from Mozilla** refreshed"
+        if line.ends_with(" refreshed") && line.contains(" from ") {
+            apps.extend(line.split_whitespace().next().map(str::to_string));
+            told[0] = true;
+        }
+        told[0] |= line.contains("All snaps up to date");
+        // " 1. [✓] org.gimp.GIMP  stable  u  flathub"
+        let mark = ["[✓] ", "[x] "].iter().find_map(|m| line.split_once(m));
+        if let Some((_, rest)) = mark.filter(|_| flatpaks) {
+            let id = rest.split_whitespace().next().unwrap_or_default();
+            let part = [
+                ".Platform",
+                ".Locale",
+                ".Sdk",
+                ".GL.",
+                ".Extension",
+                ".Codecs",
+            ];
+            if !part.iter().any(|p| id.contains(p)) {
+                apps.extend(id.rsplit('.').next().map(str::to_string));
+            }
+        }
+        told[1] |= line.contains("Nothing to do") || line.contains("Updates complete");
+    }
+    // Snaps say nothing at all when there was nothing and no terminal.
+    told.iter().all(|t| *t).then_some(Some(apps))
 }
 
 /// "After this operation, 210 MB disk space will be freed." and the newer
@@ -337,6 +491,59 @@ mod tests {
         assert_eq!(Updated::read("sudo apt-get install -y vlc", line), None);
         assert_eq!(Updated::read("echo apt upgrade", line), None);
         assert_eq!(Updated::read(BOTH, "no such line"), None);
+    }
+
+    #[test]
+    fn every_part_of_an_update_is_told() {
+        const ALL: &str = "sudo timeshift --create --scripted && sudo apt-get update && \
+                           sudo apt-get upgrade -y && sudo snap refresh";
+        let none = "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n";
+        let some = "2 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n";
+        let snaps = "reader 1.2 from Vell Books** refreshed\nkites 3 from Low Wind✓ refreshed\n";
+        for (output, words) in [
+            (
+                format!("{none}{snaps}"),
+                "Done. 2 apps are newer now: reader, kites. The rest had its newest version. There's a snapshot from before it.",
+            ),
+            (
+                format!("{some}{snaps}"),
+                "Done. 2 packages have their newest version. 2 apps too: reader, kites. There's a snapshot from before it.",
+            ),
+            (
+                format!("{none}All snaps up to date.\n"),
+                "Everything that can be updated already is. There's a snapshot from before it.",
+            ),
+        ] {
+            assert_eq!(Updated::read(ALL, &output).unwrap().in_words(), words);
+        }
+        // What the apps did isn't in there, so nothing is said about them.
+        assert_eq!(Updated::read(ALL, none), None);
+        // Another tool ran along.
+        let also = "sudo apt upgrade -y && sudo fwupdmgr update";
+        assert_eq!(
+            Updated::read(also, none).unwrap().in_words(),
+            "The packages have their newest version already."
+        );
+        // The same in steps.
+        let step = |out: &str| Outcome {
+            exit_code: Some(0),
+            stdout: out.into(),
+            ..Outcome::default()
+        };
+        let (first, then) = (step(none), step(snaps));
+        let steps = [
+            ("sudo apt upgrade -y", &first),
+            ("sudo snap refresh", &then),
+        ];
+        assert_eq!(
+            Updated::of_all(steps.into_iter()).unwrap().in_words(),
+            "Done. 2 apps are newer now: reader, kites. The rest had its newest version."
+        );
+        let flat = "Looking for updates…\n 1.  [✓] org.vell.Reader  stable  u  flathub\n 2.  [✓] org.vell.Platform.Locale  1  u  flathub\nUpdates complete.";
+        assert_eq!(
+            Updated::read("flatpak update -y", flat).unwrap().in_words(),
+            "Done. 1 app is newer now: Reader."
+        );
     }
 
     #[test]

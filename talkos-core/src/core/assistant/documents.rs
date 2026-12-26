@@ -808,6 +808,46 @@ fn wants_every_page(ask: &str) -> bool {
     .any(|w| low.contains(w))
 }
 
+/// A table with hundreds of numbers takes minutes to read and says little about
+/// what a text says. A few of its rows show what is in it.
+fn without_long_tables(text: &str) -> String {
+    const LONG: usize = 14;
+    const SHOWN_ROWS: usize = 6;
+    let is_a_row = |line: &str| {
+        let digits = line.chars().filter(char::is_ascii_digit).count();
+        let numbers = line
+            .split_whitespace()
+            .filter(|w| w.contains(|c: char| c.is_ascii_digit()))
+            .count();
+        numbers >= 2 && line.len() < 240 && digits * 10 >= line.trim().len() * 3
+    };
+    let mut kept: Vec<String> = Vec::new();
+    let mut rows: Vec<&str> = Vec::new();
+    let close = |rows: &mut Vec<&str>, kept: &mut Vec<String>| {
+        let some = match rows.len() < LONG {
+            true => rows.len(),
+            false => SHOWN_ROWS,
+        };
+        kept.extend(rows.iter().take(some).map(ToString::to_string));
+        if some < rows.len() {
+            kept.push(t!("documents.more_rows", count = rows.len() - some));
+        }
+        rows.clear();
+    };
+    for line in text.lines() {
+        // An empty line between two rows ends no table.
+        match is_a_row(line) || line.trim().is_empty() && !rows.is_empty() {
+            true => rows.push(line),
+            false => {
+                close(&mut rows, &mut kept);
+                kept.push(line.to_string());
+            }
+        }
+    }
+    close(&mut rows, &mut kept);
+    kept.join("\n")
+}
+
 impl Assistant {
     /// Answer from what they say, and from nothing else.
     pub(super) fn read_documents(
@@ -852,6 +892,12 @@ impl Assistant {
         self.has_read = true;
         progress(Progress::Doing(t!("documents.reading").into()));
         let every_page = wants_every_page(ask);
+        let mut evidence = evidence;
+        if about != About::OneThing && !every_page && !self.brain.asks_the_cloud() {
+            for one in &mut evidence {
+                one.text = without_long_tables(&one.text);
+            }
+        }
         let ask = ask
             .split_once("all of it:")
             .map_or(ask, |(_, ask)| ask.trim());
@@ -1047,6 +1093,25 @@ fn unread(why: &str, evidence: &[Evidence]) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_table_is_told_by_a_few_of_its_rows() {
+        let row = |n: usize| format!("Harbor {n}: 2026-12-21, 412.18, 418.90, 18,220,113");
+        let table = (1..=90).map(row).collect::<Vec<_>>().join("\n");
+        let text = format!("The tides of Vell\n{table}\nMeasured by hand.");
+        let short = without_long_tables(&text);
+        assert!(
+            short.starts_with("The tides of Vell\nHarbor 1: "),
+            "{short}"
+        );
+        assert!(short.contains("84 more rows") && short.ends_with("Measured by hand."));
+        assert!(!short.contains("Harbor 7:"), "{short}");
+        // A short one, and a text with years in it, stay as they are.
+        let few = (1..=9).map(row).collect::<Vec<_>>().join("\n");
+        assert_eq!(without_long_tables(&few), few);
+        let story = "In 1911 the bridge opened, and in 1932 it burned down.\n".repeat(40);
+        assert_eq!(without_long_tables(&story), story.trim_end());
+    }
 
     const LEASE: &str = include_str!("../../../tests/people/lease.md");
     const NOTE: &str = "Back at four, soup is in the fridge. M.";

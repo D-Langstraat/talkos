@@ -52,6 +52,7 @@ fn all() -> [(&'static str, Vec<&'static str>); 7] {
         t!("news.long_pages"),
         t!("news.where_from"),
         t!("news.fewer_words"),
+        t!("news.how_far"),
         t!("news.lines_above"),
         t!("news.reads_more"),
         t!("news.their_order"),

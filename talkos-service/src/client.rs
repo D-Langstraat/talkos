@@ -289,6 +289,17 @@ impl Client {
         }
     }
 
+    /// A question about what runs right now, over a line of its own. Nothing
+    /// when it is about something else, or nothing runs.
+    pub fn aside(socket: &Path, text: &str) -> Option<Reply> {
+        let mut client = Self::for_typing(socket).ok()?;
+        client.send(&ToService::Aside(text.to_string())).ok()?;
+        match client.receive().ok()? {
+            FromService::Aside(answer) => answer.map(|reply| *reply),
+            _ => None,
+        }
+    }
+
     /// Stop what is running. Goes over a line of its own, because the usual
     /// one is waiting for the answer.
     pub fn stop(socket: &Path) {
@@ -439,6 +450,7 @@ impl Client {
                 FromService::Hello { .. }
                 | FromService::Matches(_)
                 | FromService::Menu(_)
+                | FromService::Aside(_)
                 | FromService::Going { .. } => {}
             }
         }

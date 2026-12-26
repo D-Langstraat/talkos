@@ -321,7 +321,7 @@ pub struct Job {
     /// It has come up with a step that was already tried.
     repeated: bool,
     /// How an update of everything ended, in Ubuntu's own numbers.
-    updated: Option<String>,
+    updated: Option<Updated>,
     /// The step waiting for a yes.
     next: Option<Plan>,
     /// What the built-in way found, or rather didn't.
@@ -1094,7 +1094,7 @@ impl Assistant {
         }
         let about_me = asks_about_talkos(&job.goal);
         for (command, outcome) in &result.steps {
-            job.updated = Updated::of(command, outcome).or(job.updated.take());
+            job.updated = Updated::with(job.updated.take(), Updated::of(command, outcome));
             let mut outcome = outcome.clone();
             if !about_me {
                 outcome.stdout = without_own_files(&outcome.stdout);
@@ -1293,9 +1293,9 @@ impl Assistant {
             shown.push(format!("All I ran:\n{}", job.ran.join("\n")));
         }
         // Counted beats told.
-        let updated = job.updated.as_deref().filter(|_| ok);
-        let text = match updated {
-            Some(says) => says,
+        let updated = job.updated.as_ref().filter(|_| ok).map(Updated::in_words);
+        let text = match &updated {
+            Some(says) => says.as_str(),
             None if say.is_empty() => "Done.",
             None => say,
         };

@@ -86,10 +86,15 @@ fn two_pages_are_compared_and_a_link_alone_still_opens() {
     assert_eq!(server.requests().len(), before);
 }
 
-/// A page where nearly every letter is a digit, which a model reads one by one.
-fn a_table(lines: usize) -> FakeServer {
+/// A page with many numbers, which a model reads digit by digit.
+fn a_report(lines: usize) -> FakeServer {
+    page_of(lines, |at| {
+        format!("<p>At harbor {at} the water rose to 412.18 at noon and fell to 118.90 at night, says the harbor master.</p>")
+    })
+}
+
+fn page_of(lines: usize, row: fn(usize) -> String) -> FakeServer {
     FakeServer::with(move |_, _| {
-        let row = |at: usize| format!("<p>Harbor {at}: 2026-12-21, 412.18, 418.90, 18,220,113</p>");
         let rows: String = (1..=lines).map(row).collect();
         let page = format!(
             "<html><title>Tides at Vell</title><body><h1>Tides at Vell</h1>{rows}</body></html>"
@@ -100,7 +105,7 @@ fn a_table(lines: usize) -> FakeServer {
 
 #[test]
 fn a_long_page_is_read_in_parts_and_never_all_at_once() {
-    let server = a_table(120);
+    let server = a_report(120);
     let notes = ["Harbor 1 to 50.", "Harbor 51 to 100.", "Harbor 101 to 120."];
     let mut s = setup(&[
         notes[0],
@@ -119,13 +124,26 @@ fn a_long_page_is_read_in_parts_and_never_all_at_once() {
         "{:?}",
         asked.iter().map(digits).collect::<Vec<_>>()
     );
-    assert!(asked[2].contains("Harbor 120"));
+    assert!(asked[2].contains("harbor 120"));
     assert!(reply.links.is_empty());
 }
 
 #[test]
+fn a_table_of_numbers_is_told_by_a_few_rows() {
+    let server = page_of(300, |at| {
+        format!("<p>Harbor {at}: 2026-12-21, 412.18, 418.90, 18,220,113</p>")
+    });
+    let mut s = setup(&["It lists the tides of many harbors."]);
+    let reply = s.say(&format!("what does {}/tides say?", server.url()));
+    assert!(reply.text.contains("many harbors"), "{reply:?}");
+    assert!(reply.links.is_empty(), "{reply:?}");
+    assert_eq!(s.questions_to_the_model(), 1);
+    assert!(s.last_question().contains("294 more rows like these"));
+}
+
+#[test]
 fn what_is_too_much_here_is_offered_to_the_cloud_with_one_word() {
-    let server = a_table(900);
+    let server = a_report(900);
     let mut s = setup(&["It lists tides.", "It lists tides.", "It lists tides."]);
     let link = format!("{}/tides", server.url());
     let reply = s.say(&format!("what does {link} say?"));
@@ -149,7 +167,7 @@ fn what_is_too_much_here_is_offered_to_the_cloud_with_one_word() {
         "{reply:?}"
     );
     let got = s.cloud.got.lock().unwrap().clone();
-    assert!(got[0].contains("Harbor 900"), "all of it is read there");
+    assert!(got[0].contains("harbor 900"), "all of it is read there");
     // One question went there, and the next one stays.
     assert_eq!(s.assistant.status().mode, AiMode::Local);
 

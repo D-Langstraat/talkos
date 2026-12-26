@@ -155,6 +155,7 @@ mod what_it_is;
 mod whereabouts;
 mod whereis;
 mod which_one;
+pub mod while_it_runs;
 mod whole;
 mod why;
 mod wifi_password;

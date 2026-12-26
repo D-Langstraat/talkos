@@ -228,7 +228,7 @@ impl Assistant {
             self.log("INFO", &format!("no room for {tokens}: {why}"));
             return false;
         }
-        let memory = self.run_quietly("cat /proc/meminfo").stdout;
+        let memory = self.run_quietly("grep MemAvailable /proc/meminfo").stdout;
         let free = memory.lines().find_map(|line| {
             let line = line.strip_prefix("MemAvailable:")?;
             line.split_whitespace().next()?.parse::<u64>().ok()

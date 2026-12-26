@@ -52,7 +52,7 @@
 2	talkos-core/src/core/desktop/pieces.rs
 1	talkos-core/src/core/desktop/preferences.rs
 2	talkos-core/src/core/exec/mistakes.rs
-8	talkos-core/src/core/exec/packages.rs
+12	talkos-core/src/core/exec/packages.rs
 2	talkos-core/src/core/exec/plan.rs
 1	talkos-core/src/core/exec/runner.rs
 12	talkos-core/src/core/exec/situation.rs

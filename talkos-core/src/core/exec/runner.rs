@@ -189,6 +189,16 @@ pub fn live() -> Option<Live> {
     })
 }
 
+/// All that the running command has printed, as far as it is kept.
+pub fn printed_so_far() -> String {
+    let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(running) = live.as_ref() else {
+        return String::new();
+    };
+    let screen = running.screen.lock().unwrap_or_else(|e| e.into_inner());
+    without_noise(&screen.last(usize::MAX))
+}
+
 /// Whether a command runs that the user started.
 pub fn is_running() -> bool {
     LIVE.lock().unwrap_or_else(|e| e.into_inner()).is_some()

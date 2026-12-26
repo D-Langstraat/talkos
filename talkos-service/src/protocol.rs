@@ -57,6 +57,9 @@ pub enum ToService {
     /// How far is what is going on? Answered with [`FromService::Going`],
     /// whatever else is going on.
     Going,
+    /// Said while something else runs. Answered with [`FromService::Aside`]
+    /// right away.
+    Aside(String),
     /// Stop what is running, for whoever started it. Not answered.
     Stop,
     /// A button beside a timer. Not answered.
@@ -136,4 +139,6 @@ pub enum FromService {
     /// How things are set now, sent just before each reply.
     Status(Status),
     Reply(Box<Reply>),
+    /// Nothing when it isn't about what runs, so it has to wait.
+    Aside(Option<Box<Reply>>),
 }

@@ -14,6 +14,7 @@ use talkos_core::core::assistant::get_model::Download;
 use talkos_core::core::assistant::matches::Matcher;
 use talkos_core::core::assistant::schedule::notification;
 use talkos_core::core::assistant::setups::Setups;
+use talkos_core::core::assistant::while_it_runs;
 use talkos_core::core::assistant::{Assistant, Session};
 use talkos_core::core::desktop::apps;
 use talkos_core::core::exec::answers;
@@ -372,6 +373,12 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
             ToService::Menu => {
                 let menu = shared.assistant().menu();
                 send(&FromService::Menu(menu))?;
+            }
+            // Without waiting either: it is about what runs right now, which is
+            // no use once that is over.
+            ToService::Aside(text) => {
+                let answer = while_it_runs::answer(&text).map(Box::new);
+                send(&FromService::Aside(answer))?;
             }
             ToService::Say(_)
             | ToService::Again(_)

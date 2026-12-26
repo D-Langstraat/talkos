@@ -225,6 +225,14 @@ impl Runner for CarefulRunner {
                 ..Outcome::default()
             };
         }
+        // How much is free here right now is another number every minute.
+        if command == "grep MemAvailable /proc/meminfo" {
+            return Outcome {
+                exit_code: Some(0),
+                stdout: "MemAvailable:    9000000 kB".into(),
+                ..Outcome::default()
+            };
+        }
         // A site with pictures, and the one address that it shows.
         if command.starts_with("curl ") && command.contains(".example.org/") {
             let mut stdout = String::new();
@@ -6448,8 +6456,7 @@ fn a_button_means_the_same_after_any_other() {
             let first = press(&mut s, say);
             let back = first.2.starts_with("Undone") || first.2.starts_with("Did you mean");
             // It says why this computer can't, and that is about the button.
-            let why = ["starts the older way", "hasn't enough memory free"];
-            let cant = why.iter().any(|why| first.2.contains(why));
+            let cant = first.2.contains("starts the older way");
             if !first.0 && first.3.is_none() && !first.1 && !cant || back {
                 wrong.push(format!("{say} => {}", first.2));
             }
