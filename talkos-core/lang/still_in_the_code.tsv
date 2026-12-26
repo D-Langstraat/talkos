@@ -19,7 +19,7 @@
 1	talkos-core/src/core/assistant/learned.rs
 2	talkos-core/src/core/assistant/logs.rs
 1	talkos-core/src/core/assistant/look.rs
-25	talkos-core/src/core/assistant/machine.rs
+26	talkos-core/src/core/assistant/machine.rs
 1	talkos-core/src/core/assistant/make.rs
 1	talkos-core/src/core/assistant/matches.rs
 3	talkos-core/src/core/assistant/meant.rs
