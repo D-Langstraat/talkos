@@ -342,9 +342,14 @@ mod tests {
         let session = a_session(home.path());
         let keeper = session.keeper.lock().unwrap().id();
         let socket = format!("/proc/{keeper}/fd/{}", keeper::SOCKET);
-        // It takes its place a moment after it was started.
+        // It takes its place a moment after it was started. By then it is
+        // closed to everyone but the administrator, who can still see it.
         let begun = std::time::Instant::now();
-        while std::fs::symlink_metadata(&socket).is_err() {
+        let nothing_there = || {
+            let seen = std::fs::symlink_metadata(&socket);
+            seen.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        };
+        while nothing_there() {
             assert!(begun.elapsed() < Duration::from_secs(20));
             std::thread::sleep(Duration::from_millis(10));
         }
