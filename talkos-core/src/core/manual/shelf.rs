@@ -141,7 +141,19 @@ impl Shelf {
         for folder in folders {
             let stamp = changed_ms(folder);
             let tx = self.db.transaction()?;
-            let prefix = format!("{}/", key(folder));
+            let list = folder.is_file().then(|| super::text_of(folder));
+            let list = list.map(Option::unwrap_or_default);
+            let prefix = match list {
+                Some(_) => format!("{}{}", key(folder), super::ONE_OF),
+                None => format!("{}/", key(folder)),
+            };
+            // One long file is read once and not for each of its pages.
+            let one = |path: &Path| match &list {
+                Some(list) => {
+                    super::others::package(list, path.to_str()?.split_once(super::ONE_OF)?.1)
+                }
+                None => read(path),
+            };
             let mut here: HashMap<String, (i64, i64)> = HashMap::new();
             known.retain(|path, facts| {
                 let is_here = path.starts_with(&prefix);
@@ -153,25 +165,14 @@ impl Shelf {
             if before.get(&key(folder)) == Some(&stamp) {
                 continue;
             }
-            let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path())
-                .collect();
-            files.sort();
+            let files = super::pages_in(folder);
             let mut stopped = false;
-            for (nth, path) in files.iter().enumerate() {
+            for (nth, (path, changed)) in files.iter().enumerate() {
                 if nth % 32 == 0 && !goes_on() {
                     stopped = true;
                     break;
                 }
-                // Another name for a page that is here already.
-                let is_link = path.symlink_metadata().is_ok_and(|m| m.is_symlink());
-                if is_link {
-                    continue;
-                }
-                let changed = changed_ms(path);
+                let changed = *changed;
                 let old = here.remove(&key(path));
                 if old.is_some_and(|(_, before)| before == changed) {
                     continue;
@@ -179,7 +180,7 @@ impl Shelf {
                 if let Some((id, _)) = old {
                     forget(&tx, id)?;
                 }
-                if let Some(page) = read(path) {
+                if let Some(page) = one(path) {
                     keep(&tx, path, changed, &page)?;
                     change.added += 1;
                 }
@@ -328,9 +329,14 @@ impl Shelf {
         };
         // Of two that fit alike, the one written for everyone.
         for hit in &mut hits {
-            if hit.kind == Kind::Help {
-                hit.far *= 1.25;
-            }
+            hit.far *= match hit.kind {
+                Kind::Help => 1.25,
+                Kind::Man => 1.0,
+                Kind::Package => 0.9,
+                Kind::Setting => 0.8,
+                // Mostly for who builds the program.
+                Kind::Notes => 0.6,
+            };
         }
         hits.sort_by(|a, b| a.far.total_cmp(&b.far));
         self.together(&mut hits, near)?;
@@ -477,7 +483,7 @@ fn key(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn changed_ms(path: &Path) -> i64 {
+pub(super) fn changed_ms(path: &Path) -> i64 {
     let changed = path.metadata().and_then(|m| m.modified()).ok();
     changed
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -574,7 +580,7 @@ mod tests {
             ".SH NAME\npot \\- warm some soup\n.SH DESCRIPTION\nWarms soup, not water.\n",
         )
         .unwrap();
-        let folders = super::super::folders(&share);
+        let folders = super::super::folders(&share, &dir.path().join("status"));
         assert_eq!(folders.len(), 2);
         let mut shelf = Shelf::open(&dir.path().join("m.db")).unwrap();
         assert!(shelf.is_behind(&folders));
@@ -616,7 +622,7 @@ mod tests {
             let text = help(&format!("Page {nth}"), "Tea.");
             std::fs::write(pages.join(format!("{nth}.page")), text).unwrap();
         }
-        let folders = super::super::folders(dir.path());
+        let folders = super::super::folders(dir.path(), &dir.path().join("status"));
         let mut shelf = Shelf::open(&dir.path().join("m.db")).unwrap();
         let asked = std::cell::Cell::new(0);
         let first = |_: ()| {

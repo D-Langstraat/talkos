@@ -759,6 +759,7 @@ fn start(
         pictures_second: "http://127.0.0.1:9".into(),
         manuals: talkos_core::core::assistant::in_manuals::Manuals::at(
             home.join("../share"),
+            home.join("../packages"),
             home.join("../manuals.db"),
         ),
         looked_up: talkos_core::core::assistant::looked_up::LookedUp::at(

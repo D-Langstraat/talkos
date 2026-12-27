@@ -25,21 +25,34 @@ const AT_A_TIME: usize = 32;
 #[derive(Debug, Clone)]
 pub struct Manuals {
     share: PathBuf,
+    packages: PathBuf,
     index: PathBuf,
 }
 
 impl Manuals {
     pub fn usual() -> Self {
-        Self::at("/usr/share".into(), crate::core::stores::at("manuals.db"))
+        Self::at(
+            "/usr/share".into(),
+            "/var/lib/dpkg/status".into(),
+            crate::core::stores::at("manuals.db"),
+        )
     }
 
-    pub fn at(share: PathBuf, index: PathBuf) -> Self {
-        Self { share, index }
+    pub fn at(share: PathBuf, packages: PathBuf, index: PathBuf) -> Self {
+        Self {
+            share,
+            packages,
+            index,
+        }
+    }
+
+    fn folders(&self) -> Vec<PathBuf> {
+        manual::folders(&self.share, &self.packages)
     }
 
     /// The index, in line with what is installed now.
     fn open(&self, goes_on: &dyn Fn() -> bool) -> Result<Shelf, String> {
-        let folders = manual::folders(&self.share);
+        let folders = self.folders();
         let mut shelf = Shelf::open(&self.index)?;
         if shelf.is_behind(&folders) {
             shelf.update(&folders, goes_on)?;
@@ -51,7 +64,7 @@ impl Manuals {
     pub fn read_on(&self, model: Option<&dyn Embedder>) -> Result<bool, String> {
         use crate::core::exec::runner::gives_way;
         let mut shelf = self.open(&|| !gives_way())?;
-        if shelf.is_behind(&manual::folders(&self.share)) {
+        if shelf.is_behind(&self.folders()) {
             return Ok(true);
         }
         match model {
@@ -76,7 +89,7 @@ fn opens(found: &Found) -> Option<String> {
             let (name, section) = name.trim_end_matches(".gz").rsplit_once('.')?;
             Some(format!("man {section} {name}"))
         }
-        Kind::Package => None,
+        Kind::Package | Kind::Notes | Kind::Setting => None,
     }
 }
 
@@ -85,6 +98,8 @@ fn source(found: &Found) -> String {
         Kind::Help => t!("in_manuals.from_the_help", title = found.page),
         Kind::Man => t!("in_manuals.from_the_manual", title = found.page),
         Kind::Package => t!("in_manuals.from_the_package", title = found.page),
+        Kind::Notes => t!("in_manuals.from_the_notes", title = found.page),
+        Kind::Setting => t!("in_manuals.from_a_setting", title = found.part),
     }
 }
 

@@ -8,6 +8,7 @@
 //! they are needed, so what he says is always what stands there now.
 
 mod man;
+mod others;
 mod page;
 mod shelf;
 
@@ -31,10 +32,20 @@ pub enum Kind {
     Man,
     /// What a package says of itself.
     Package,
+    /// What came with it, in the folder for documents.
+    Notes,
+    /// What a setting does.
+    Setting,
 }
 
 impl Kind {
-    const ALL: [Kind; 3] = [Kind::Help, Kind::Man, Kind::Package];
+    const ALL: [Kind; 5] = [
+        Kind::Help,
+        Kind::Man,
+        Kind::Package,
+        Kind::Notes,
+        Kind::Setting,
+    ];
 
     fn number(self) -> i64 {
         Self::ALL.iter().position(|k| *k == self).unwrap_or(0) as i64
@@ -73,9 +84,55 @@ fn text_of(path: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// Between the list of packages and the name of one of them.
+const ONE_OF: char = '#';
+
+/// The pages in one of the [`folders`], each with a number that changes when
+/// the page does.
+pub fn pages_in(folder: &Path) -> Vec<(PathBuf, i64)> {
+    if folder.is_file() {
+        let status = text_of(folder).unwrap_or_default();
+        let place = |name: &str| PathBuf::from(format!("{}{ONE_OF}{name}", folder.display()));
+        return others::packages(&status)
+            .into_iter()
+            .map(|(name, version)| (place(name), version))
+            .collect();
+    }
+    let notes = folder.parent().is_some_and(|up| up.ends_with("doc"));
+    let is_one = |path: &Path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        // Another name for a page that is here already.
+        let is_link = path.symlink_metadata().is_ok_and(|m| m.is_symlink());
+        let about_it = ["README", "FAQ", "NEWS.Debian"];
+        !is_link && (!notes || about_it.iter().any(|start| name.starts_with(start)))
+    };
+    let mut all: Vec<(PathBuf, i64)> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| is_one(path))
+        .map(|path| (path.clone(), shelf::changed_ms(&path)))
+        .collect();
+    all.sort();
+    all
+}
+
 /// Read one page from the disk.
 pub fn read(path: &Path) -> Option<Page> {
+    if let Some((list, name)) = path.to_str()?.split_once(ONE_OF) {
+        return others::package(&text_of(Path::new(list))?, name);
+    }
     let text = text_of(path)?;
+    let file = path.file_name()?.to_str()?;
+    if file.ends_with(".gschema.xml") {
+        return others::settings(&text);
+    }
+    let folder = path.parent()?;
+    if folder.parent().is_some_and(|up| up.ends_with("doc")) {
+        let package = folder.file_name()?.to_str()?;
+        return Some(others::notes(package, file, &text));
+    }
     if path.extension().is_some_and(|e| e == "page") {
         let (title, parts) = page::read(&text)?;
         return Some(Page {
@@ -105,8 +162,9 @@ pub fn read(path: &Path) -> Option<Page> {
     })
 }
 
-/// The folders pages are kept in, below `/usr/share` and the like.
-pub fn folders(share: &Path) -> Vec<PathBuf> {
+/// The folders pages are kept in, below `/usr/share` and the like, and the
+/// list of packages.
+pub fn folders(share: &Path, packages: &Path) -> Vec<PathBuf> {
     let below = |folder: PathBuf| -> Vec<PathBuf> {
         let read = std::fs::read_dir(&folder).into_iter().flatten().flatten();
         let mut all: Vec<PathBuf> = read.map(|e| e.path()).filter(|p| p.is_dir()).collect();
@@ -119,6 +177,10 @@ pub fn folders(share: &Path) -> Vec<PathBuf> {
         name.strip_prefix("man")
             .is_some_and(|nth| ["1", "4", "5", "6", "7", "8"].contains(&nth))
     }));
+    all.extend(below(share.join("doc")));
+    let settings = share.join("glib-2.0/schemas");
+    all.extend(settings.is_dir().then_some(settings));
+    all.extend(packages.is_file().then(|| packages.to_path_buf()));
     all
 }
 
