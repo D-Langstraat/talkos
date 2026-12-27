@@ -45,6 +45,9 @@ const AT_LAST = 120;
 
 const manager = () => global.workspace_manager;
 
+// On its way out it counts as gone, or what waits for that comes too late.
+const overviewIsUp = () => Main.overview.visibleTarget ?? Main.overview.visible;
+
 // For how many seconds a program runs.
 function ageOf(pid) {
     const read = path => new TextDecoder().decode(GLib.file_get_contents(path)[1]);
@@ -78,7 +81,12 @@ export class OwnDesktop {
         this._bared = new Map();
         const look = () => this._look(true);
         manager().connectObject('active-workspace-changed', () => this._went(), this);
-        Main.overview.connectObject('showing', look, 'hiding', look, this);
+        // The dock has ideas of its own about when the overview is over, so once
+        // more after it.
+        Main.overview.connectObject('showing', look, 'hiding', look, 'hidden', () => {
+            look();
+            this._soon();
+        }, this);
         // In its first picture a window is still too small to be seen. Moving
         // it has to wait for the end of that, or the desktop goes down.
         this._turns = new Set();
@@ -119,6 +127,7 @@ export class OwnDesktop {
         if (this._later)
             GLib.source_remove(this._later);
         this._later = 0;
+        this._watched?.forEach(piece => piece.disconnectObject(this));
         this._cover([]);
         this._show();
     }
@@ -391,7 +400,7 @@ export class OwnDesktop {
         const beside = this._besides();
         if (beside.join('\n') !== this._settings.get_strv('beside-him').join('\n'))
             this._settings.set_strv('beside-him', beside);
-        const hide = bare.includes(manager().get_active_workspace()) && !Main.overview.visible;
+        const hide = bare.includes(manager().get_active_workspace()) && !overviewIsUp();
         if (hide)
             this._hide(slowly);
         else
@@ -401,6 +410,7 @@ export class OwnDesktop {
     _hide(slowly) {
         this._hidden = true;
         for (const piece of this._pieces()) {
+            this._keepAway(piece);
             piece.remove_transition('opacity');
             piece.ease({
                 opacity: 0,
@@ -409,6 +419,19 @@ export class OwnDesktop {
                 onComplete: () => this._hidden && piece.hide(),
             });
         }
+    }
+
+    // Others bring them back too: the overview, a film that ends, a screen that
+    // comes. What counts is only which desktop is in sight.
+    _keepAway(piece) {
+        this._watched ??= new Set();
+        if (this._watched.has(piece))
+            return;
+        this._watched.add(piece);
+        piece.connectObject('notify::visible', () => {
+            if (this._hidden && piece.visible)
+                this._soon();
+        }, 'destroy', () => this._watched.delete(piece), this);
     }
 
     _show(slowly) {

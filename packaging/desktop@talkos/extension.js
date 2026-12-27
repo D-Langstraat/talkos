@@ -1160,6 +1160,10 @@ export default class TalkosDesktop extends Extension {
                     }, 'notify::minimized', () => {
                         this._arrow?.update();
                         this._own?.look();
+                    }, 'workspace-changed', () => {
+                        // Another desktop may have more room, with no dock on it.
+                        if (this._own?.on && window.get_workspace())
+                            this._nextTurn(() => this._stayClear(window), window);
                     }, this);
                 if (isMenu(window) || isOurs(window)) {
                     window.connectObject(
