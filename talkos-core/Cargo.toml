@@ -16,7 +16,7 @@
 
 [package]
 name = "talkos-core"
-version = "0.5.18"
+version = "0.5.19"
 edition = "2021"
 rust-version.workspace = true
 
@@ -88,6 +88,8 @@ base64 = "0.22"
 rusqlite = { version = "0.31", features = ["bundled"] }
 dirs = "5.0"
 toml = "0.8"
+# Manual pages lie packed on the disk.
+flate2 = "1"
 log = "0.4"
 blake3 = "1.5"
 hex = "0.4"

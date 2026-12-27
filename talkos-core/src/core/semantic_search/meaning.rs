@@ -84,7 +84,7 @@ pub fn catch_up(conn: &Connection, model: &dyn Embedder, limit: usize) -> Result
     Ok(done)
 }
 
-fn normalise(vector: &mut [f32]) {
+pub(crate) fn normalise(vector: &mut [f32]) {
     let length = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
     if length > 0.0 {
         vector.iter_mut().for_each(|x| *x /= length);
@@ -288,7 +288,7 @@ impl MeaningIndex {
     }
 }
 
-fn floats(bytes: &[u8]) -> Vec<f32> {
+pub(crate) fn floats(bytes: &[u8]) -> Vec<f32> {
     let numbers = bytes.as_chunks::<4>().0.iter();
     numbers.map(|b| f32::from_le_bytes(*b)).collect()
 }

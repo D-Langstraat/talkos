@@ -128,8 +128,7 @@ pub fn erase_chats(ids: &[i64]) -> Result<(), String> {
              DROP TABLE gone;",
         )?;
         tx.commit()?;
-        // Old pages stay readable in the journal until it is written back.
-        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        write_it_back(&conn)
     };
     remove().map_err(|e| e.to_string())
 }
@@ -137,8 +136,13 @@ pub fn erase_chats(ids: &[i64]) -> Result<(), String> {
 fn erase(which: &str, args: &[&dyn rusqlite::ToSql]) -> Result<(), String> {
     let conn = database::open_database().map_err(|e| e.to_string())?;
     conn.execute(&format!("DELETE FROM chunks WHERE {which}"), args)
-        .map(drop)
+        .and_then(|_| write_it_back(&conn))
         .map_err(|e| e.to_string())
+}
+
+/// Old pages stay readable in the journal until it is written back.
+fn write_it_back(conn: &Connection) -> rusqlite::Result<()> {
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
 }
 
 /// Drop every indexed passage that contains a wording. The rest of those
@@ -156,7 +160,7 @@ pub fn erase_text(text: &str) -> Result<(), String> {
         conn.execute("DELETE FROM meta WHERE key = ?1", [LAST_ID_KEY])
             .map_err(|e| e.to_string())?;
     }
-    Ok(())
+    write_it_back(&conn).map_err(|e| e.to_string())
 }
 
 /// A conversation the user deleted must not live on in search results.
