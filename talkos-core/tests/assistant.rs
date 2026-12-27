@@ -8522,7 +8522,10 @@ fn what_changed_is_told_with_who_did_it() {
     std::fs::create_dir_all(&etc).unwrap();
     std::fs::write(etc.join("hosts"), "127.0.0.1 localhost\n").unwrap();
     std::fs::write(etc.join("fstab"), "UUID=1 / ext4\n").unwrap();
+    std::fs::create_dir_all(etc.join("ufw")).unwrap();
+    std::fs::write(etc.join("ufw/ufw.conf"), "ENABLED=yes\n").unwrap();
     s.assistant.quiet_work();
+    s.say("what changed on this computer since yesterday?");
     let ago = |hours: i64| {
         let time = chrono::Local::now() - chrono::TimeDelta::hours(hours);
         time.format("%Y-%m-%d  %H:%M:%S").to_string()
@@ -8542,9 +8545,11 @@ fn what_changed_is_told_with_who_did_it() {
     s.write("apt-log", &log.concat());
     std::thread::sleep(std::time::Duration::from_millis(30));
     std::fs::write(etc.join("hosts"), "127.0.0.1 localhost\n10.0.0.5 nas\n").unwrap();
+    std::fs::write(etc.join("ufw/ufw.conf"), "ENABLED=no\n").unwrap();
 
     let reply = s.say("what changed on this computer since last week?");
     let details = reply.details.clone().unwrap();
+    assert!(details.contains("firewall:  yes, now no"), "{details}");
     assert!(reply.text.contains("1 update"), "{reply:?}");
     assert!(reply.text.contains("1 new program"), "{reply:?}");
     assert!(details.contains("cowsay"), "{details}");

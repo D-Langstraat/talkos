@@ -19,6 +19,7 @@ use talkos_core::core::assistant::schedule::notification;
 use talkos_core::core::assistant::setups::Setups;
 use talkos_core::core::assistant::while_it_runs;
 use talkos_core::core::assistant::{Assistant, Session};
+use talkos_core::core::day_by_day::{watch::Watch, Area};
 use talkos_core::core::desktop::apps;
 use talkos_core::core::exec::answers;
 use talkos_core::core::exec::one_job;
@@ -215,6 +216,7 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
     one_job::is_watched_by(closes::looks_out);
     std::thread::spawn(point_out_questions);
     std::thread::spawn(note_what_is_busy);
+    std::thread::spawn(note_changed_settings);
     let update = Arc::clone(&shared);
     std::thread::spawn(move || become_the_new_version(&update));
     for stream in listener.incoming().flatten() {
@@ -234,6 +236,7 @@ fn quiet_work(shared: &Shared) {
         more = one_piece(shared);
     }
     let mut upkeep = Instant::now();
+    let record = SystemRecord::open_default(&paths::home_dir());
     loop {
         let here = shared.quiet_for() < QUIET_AFTER;
         if here {
@@ -243,6 +246,9 @@ fn quiet_work(shared: &Shared) {
         } else if shared.quiet_for() > AWAY_AFTER {
             // One at a time, so that whoever comes back doesn't wait.
             runner::quietly(|| shared.assistant().do_one_while_away());
+            // Without holding on to the assistant.
+            let back = || shared.quiet_for() < QUIET_AFTER;
+            let _ = record.look_once_a_day(&ask_quietly, &back);
         }
         // Also when someone is back, so that it ends. That is the only thing
         // that can't wait, and someone who is here shouldn't notice the rest.
@@ -291,6 +297,28 @@ fn note_what_is_busy() {
         // Without a place to write there is nothing to say about it either.
         let _ = record.note_busy(&before, &now);
         before = now;
+    }
+}
+
+/// A look at the computer that nobody sees.
+fn ask_quietly(command: &str) -> Option<String> {
+    let said = BashRunner.run(command, Path::new("/"), Duration::from_secs(20));
+    said.success().then_some(said.stdout)
+}
+
+/// So that "what changed before it broke?" knows the moment. The rest of that
+/// record is written once a day.
+fn note_changed_settings() {
+    let record = SystemRecord::open_default(&paths::home_dir());
+    loop {
+        // The folder comes with the first setting that somebody changes.
+        let watch = Watch::on(&paths::home_dir().join(".config/dconf"));
+        while watch.as_ref().is_ok_and(|watch| watch.wait().is_ok()) {
+            if record.known(Area::Settings).is_some() {
+                let _ = record.settings_changed_now(&ask_quietly);
+            }
+        }
+        std::thread::sleep(Duration::from_secs(600));
     }
 }
 

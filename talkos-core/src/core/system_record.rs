@@ -18,7 +18,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::busy::{self, Look, Minute};
 use super::exec::journal::redact;
-use super::{paths, stores};
+use super::{day_by_day, paths, stores};
 
 /// Bigger files are lists that programs make, and nobody reads them.
 const MOST_TEXT: u64 = 64 * 1024;
@@ -218,7 +218,7 @@ impl SystemRecord {
         }
     }
 
-    fn open(&self) -> rusqlite::Result<Connection> {
+    pub(super) fn open(&self) -> rusqlite::Result<Connection> {
         let new = !self.db.exists();
         if let Some(folder) = self.db.parent() {
             let _ = paths::create_private_dir(folder);
@@ -231,7 +231,13 @@ impl SystemRecord {
         conn.pragma_update(None, "secure_delete", true)?;
         conn.execute_batch(TABLE)?;
         conn.execute_batch(busy::TABLE)?;
+        conn.execute_batch(day_by_day::TABLE)?;
         Ok(conn)
+    }
+
+    /// The whole computer, and the home folder in it.
+    pub(super) fn places(&self) -> (&Path, &Path) {
+        (&self.root, &self.home)
     }
 
     /// Everything that runs right now.

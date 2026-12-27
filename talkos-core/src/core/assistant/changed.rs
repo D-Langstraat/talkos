@@ -17,6 +17,7 @@ use super::everyday::day_before;
 use super::reply::{Progress, Reply};
 use super::upkeep::{self, Act, Run};
 use super::{commands, said_at};
+use crate::core::day_by_day::{words, Area, Turned};
 use crate::core::exec::journal::{redact, Record};
 use crate::core::lang;
 use crate::core::system_record::{difference, Changed};
@@ -608,6 +609,8 @@ struct Found {
     runs: Vec<Run>,
     ran: Vec<Ran>,
     through_me: Vec<Change>,
+    /// Settings, parts, what listens and who may do what.
+    turned: Vec<Turned>,
 }
 
 /// The cause that fits the time, the most certain one first.
@@ -793,6 +796,10 @@ impl Assistant {
                     other != path && other.file_name() == path.file_name() && its == cause
                 })
         });
+        let turned = match about {
+            About::All => self.what_turned(from),
+            _ => Vec::new(),
+        };
         let mut through_me = self.parts.undo.all();
         through_me.retain(|change| {
             let back = change.asked.to_lowercase().starts_with("undo");
@@ -804,7 +811,61 @@ impl Assistant {
             runs,
             ran,
             through_me,
+            turned,
         }
+    }
+
+    /// What became another since then in how this computer is set up, the
+    /// newest first. Looked at now, so that the last hours are in it.
+    fn what_turned(&self, from: DateTime<Local>) -> Vec<Turned> {
+        let ask = |command: &str| {
+            let said = self.look_up(command);
+            said.success().then_some(said.stdout)
+        };
+        let system = &self.parts.system;
+        for area in [Area::Settings, Area::Parts, Area::Network, Area::Safety] {
+            if let Err(e) = system.look_at_area(area, &ask) {
+                self.log("WARN", &["the record of the days failed:", &e].join(" "));
+            }
+        }
+        let mut all = system.turned(from.timestamp_millis(), i64::MAX);
+        // These have words of their own.
+        all.retain(|one| !matches!(one.area, Area::Programs | Area::Startup));
+        all
+    }
+
+    /// "Blank screen: 300, now 900  (Tuesday, 3:12 PM)"
+    fn turned_in_words(&self, one: &Turned) -> String {
+        let name = match one.area {
+            Area::Settings => {
+                let told = words::what_it_does(&one.name, Path::new(words::TOLD_IN));
+                told.unwrap_or_else(|| {
+                    let key = one.name.rsplit('/').next().unwrap_or(&one.name);
+                    key.replace('-', " ")
+                })
+            }
+            _ => one.name.clone(),
+        };
+        let value = |value: &Option<String>| match (value, one.area) {
+            (Some(value), _) => shorten(words::plain(value), 60),
+            (None, Area::Settings) => t!("changed.as_it_comes").to_string(),
+            (None, _) => t!("changed.not_there").to_string(),
+        };
+        let at = |ms: i64| {
+            let when = Local.timestamp_millis_opt(ms).single();
+            when.map_or(String::new(), |when| self.at(when))
+        };
+        let when = match one.after_ms {
+            Some(after) => t!("changed.between", from = at(after), to = at(one.at_ms)),
+            None => at(one.at_ms),
+        };
+        t!(
+            "changed.line_turned",
+            name = name,
+            old = value(&one.old),
+            new = value(&one.new),
+            when = when
+        )
     }
 
     /// Fits inside a sentence: "yesterday at 7:42 AM", "on Dec 21, 9:06 PM".
@@ -871,6 +932,28 @@ impl Assistant {
                 count = packages,
                 when = self.at(last)
             ));
+        }
+        if !found.turned.is_empty() {
+            let count = |settings: bool| {
+                let of = |t: &&Turned| (t.area == Area::Settings) == settings;
+                found.turned.iter().filter(of).count()
+            };
+            let (settings, others) = (count(true), count(false));
+            if settings > 0 {
+                counted.push(t!("changed.settings", count = settings));
+            }
+            if others > 0 {
+                counted.push(t!("changed.of_the_computer", count = others));
+            }
+            // The computer itself before the looks of it.
+            let mut turned: Vec<&Turned> = found.turned.iter().collect();
+            turned.sort_by_key(|one| one.area == Area::Settings);
+            let shown = turned.iter().take(MOST_FILES);
+            lines.extend(shown.map(|one| self.turned_in_words(one)));
+            if turned.len() > MOST_FILES {
+                let more = turned.len() - MOST_FILES;
+                lines.push(t!("changed.line_more", count = more));
+            }
         }
         let (came, went) = came_and_went(&found.runs);
         if !came.is_empty() {

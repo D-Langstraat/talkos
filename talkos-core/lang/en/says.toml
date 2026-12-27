@@ -3372,7 +3372,7 @@ memory_db = "our chats, what you've told me, your lists and plans, and the comma
 semantic_index = "the index I search chats, logs and code with"
 files_db = "the text of files in folders you let me read"
 manuals_db = "which words are on which help page of this computer, nothing of yours"
-system_db = "how the settings files of this computer looked, to say what changed, and for two weeks which programs kept it busy"
+system_db = "how this computer was set up over time: settings, programs, parts, what starts by itself and a reading of heat and space each day, to say what changed, and for two weeks which programs kept it busy"
 logs = "errors, and every word that went to the cloud"
 history = "what you typed in the old shell"
 self = "changes I made to my own code"
@@ -3528,6 +3528,13 @@ new_programs = { one = "1 new program", other = "{count} new programs" }
 gone_programs = { one = "1 program that went", other = "{count} programs that went" }
 newer_programs = { one = "1 newer one", other = "{count} newer ones" }
 snaps = { one = "1 app that updated itself", other = "{count} apps that updated themselves" }
+settings = { one = "1 setting", other = "{count} settings" }
+of_the_computer = { one = "1 thing about the computer itself", other = "{count} things about the computer itself" }
+line_turned = "{name}:  {old}, now {new}  ({when})"
+line_more = { one = "and 1 more", other = "and {count} more" }
+as_it_comes = "as Ubuntu sets it"
+not_there = "not there"
+between = "between {from} and {to}"
 through_me = { one = "1 change through me", other = "{count} changes through me" }
 files_unknown = { one = "1 system file where I can't tell who changed it", other = "{count} system files where I can't tell who changed them" }
 all = "{since}: {what}."
