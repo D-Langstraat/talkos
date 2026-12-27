@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use talkos_core::core::assistant::asked_there::Here;
 use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::Matches;
 use talkos_core::core::assistant::menu::{Icon, Menu};
@@ -49,6 +50,8 @@ pub enum ToService {
     /// One of the sentences of the menu, picked there. Answered like
     /// something said, and kept out of the chat.
     Pick(String),
+    /// Typed into the line of the menu, with where that was.
+    AskThere(Here, String),
     /// What the user has typed so far. Answered with
     /// [`FromService::Matches`], whatever else is going on.
     Typing(String),

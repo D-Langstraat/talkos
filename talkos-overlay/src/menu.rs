@@ -4,12 +4,14 @@
 
 use iced::widget::button::{self};
 use iced::widget::{
-    column, container, mouse_area, row, scrollable, slider, space, stack, tooltip, Column, Row,
+    column, container, mouse_area, row, scrollable, slider, space, stack, text_input, tooltip,
+    Column, Row,
 };
 use iced::{border, mouse, Background, Color, Element, Fill, Padding, Shrink, Size};
 use talkos_core::core::theme::Corner;
 use talkos_core::t;
 
+use talkos_core::core::assistant::asked_there::Here;
 use talkos_core::core::assistant::menu::{Icon, Kind, Menu, Picture, Row as Setting, Tab};
 use talkos_core::core::assistant::reply::Reply;
 
@@ -47,6 +49,8 @@ pub enum At {
     More(usize),
     /// On a button of the answer that is in sight, 0 being the way back.
     Page(usize),
+    /// In the line at the bottom, and the setting they came from.
+    Ask(Option<usize>),
 }
 
 /// Which slider is held.
@@ -70,6 +74,8 @@ pub enum Does {
     Tell(String),
     /// Leave for something else.
     Leave(String),
+    /// Put it into the line, for them to change or send.
+    Write(String),
     /// Close what was shown here. True when it still waits for a yes.
     Back(bool),
 }
@@ -85,8 +91,12 @@ pub struct Open {
     pub down: Option<usize>,
     /// Where that picture can go, after a press with the right button.
     places: Option<Icon>,
+    /// F1 opened it.
+    pub helps: bool,
     /// Only this picture's things, under where it stands in the bar.
     pub alone: Option<Corner>,
+    /// What is in the line at the bottom.
+    pub asks_here: String,
     /// What came back when it wasn't just done.
     pub says: Option<String>,
     /// An answer or a question that is read right here.
@@ -107,6 +117,17 @@ impl Open {
             menu,
             ..Self::default()
         };
+        open.to(tab);
+        open
+    }
+
+    /// The other menu: Help and About.
+    pub fn help(menu: Menu, tab: &str) -> Self {
+        let mut open = Self {
+            helps: true,
+            ..Self::default()
+        };
+        open.take(menu);
         open.to(tab);
         open
     }
@@ -141,6 +162,10 @@ impl Open {
     /// How everything is now.
     pub fn take(&mut self, menu: Menu) {
         self.menu = match self.alone {
+            None if self.helps => Menu {
+                tabs: menu.help,
+                ..Menu::default()
+            },
             None => menu,
             Some(corner) => Menu {
                 icons: menu
@@ -283,7 +308,7 @@ impl Open {
         match self.at {
             At::Row(row, choice) => Some((self.rows().nth(row)?, choice)),
             At::Down(row, choice) => Some((self.below().get(row)?, choice)),
-            At::Tabs | At::Icon(_) | At::Page(_) | At::More(_) => None,
+            At::Tabs | At::Icon(_) | At::Page(_) | At::More(_) | At::Ask(_) => None,
         }
     }
 
@@ -346,6 +371,8 @@ impl Open {
             (At::Down(0, on), false) if self.alone.is_some() => At::Down(0, on),
             (At::Down(0, _), false) => At::Icon(self.down.unwrap_or(0)),
             (At::Down(row, _), false) => At::Down(row - 1, now(self.below().get(row - 1))),
+            (At::Ask(Some(row)), _) => At::Row(row, now(self.rows().nth(row))),
+            (At::Ask(None), _) => At::Tabs,
             (At::Tabs | At::Page(_), false) => At::Icon(0),
             (At::Tabs | At::Page(_), true) if count == 0 => At::Tabs,
             (At::Tabs | At::Page(_), true) => At::Row(0, now(self.rows().next())),
@@ -372,6 +399,7 @@ impl Open {
         match self.at {
             At::Tabs => self.show(beside(self.named(), self.above())),
             At::Page(_) => self.step(right),
+            At::Ask(_) => {}
             At::Icon(icon) => {
                 self.down = None;
                 self.at = At::Icon(beside(icon, self.menu.icons.len()));
@@ -402,6 +430,8 @@ impl Open {
                 let leads = self.leads(self.tab).map(str::to_string);
                 return leads.map_or(Does::Nothing, Does::Leave);
             }
+            // The line sends what is in it by itself.
+            At::Ask(_) => return Does::Nothing,
             At::Page(0) => return self.back(),
             At::Page(button) => {
                 let choice = self.page.as_ref().and_then(|p| p.choices.get(button - 1));
@@ -436,7 +466,28 @@ impl Open {
             Kind::Deeds | Kind::Chat => Does::Say(say),
             Kind::Link | Kind::Shows => Does::Show(say),
             Kind::Acts => Does::Pick(say),
+            Kind::Try => Does::Write(say),
+            Kind::Fact => Does::Nothing,
             Kind::Switch | Kind::Pick | Kind::Slide | Kind::Deed => Does::Pick(say),
+        }
+    }
+
+    /// They type into the line at the bottom.
+    pub fn typed_there(&mut self, text: String) {
+        self.asks_here = text;
+        self.at = At::Ask(self.here().row);
+    }
+
+    /// Which page is open, and the setting they are on or read about.
+    pub fn here(&self) -> Here {
+        let row = match self.at {
+            At::Row(row, _) | At::More(row) => Some(row),
+            At::Ask(row) => row,
+            _ => self.explains,
+        };
+        Here {
+            tab: self.part().map_or(String::new(), |tab| tab.name.clone()),
+            row,
         }
     }
 
@@ -617,21 +668,18 @@ impl Open {
         if let Some(page) = &self.page {
             sections = self.answer(page);
         }
+        let types_elsewhere = asks.is_some();
         if let Some(asks) = asks {
             sections = column![asks];
         }
+        let line_here = (!types_elsewhere).then(|| self.line_here());
         // What was said belongs where it was asked for.
         let says = self.says.as_deref().filter(|_| self.down.is_none());
-        let like = self.part().and_then(|tab| tab.example.as_deref());
-        let hint = match (says, like) {
-            (Some(says), _) => says.to_string(),
-            (None, Some(like)) => t!("window_menu.just_say_it_like", example = like),
-            (None, None) => t!("window_menu.you_can_also_just_say_it").to_string(),
-        };
-        let color = match says {
-            Some(_) => look::ink(),
-            None => look::faint(),
-        };
+        let says = says.map(|says| {
+            let says = text(look::word(says)).size(14).color(look::ink());
+            // A long one leaves room for what it is about.
+            container(scrollable(container(says).width(Fill))).max_height(130)
+        });
         let inside = column![
             self.head(date, no_x),
             line(),
@@ -641,7 +689,8 @@ impl Open {
                 .width(Fill)
                 .height(Fill),
             line(),
-            container(text(hint).size(12).color(color)).padding(Padding::from([10, 22])),
+            container(column![].push(says).push(line_here).spacing(8))
+                .padding(Padding::from([10, 14])),
         ];
         let card = container(inside)
             .width(Fill)
@@ -653,6 +702,43 @@ impl Open {
             });
         let down = self.dropped().map(|icon| self.what_drops_down(icon));
         stack![card].push(down).into()
+    }
+
+    /// Whoever doesn't get something asks right there, and stays on the page.
+    fn line_here(&self) -> Element<'_, Message> {
+        let like = self.part().and_then(|tab| tab.example.as_deref());
+        let hint = match like {
+            Some(like) => t!("window_menu.or_say_it_like", example = like),
+            None => t!("window_menu.ask_here").to_string(),
+        };
+        let letters = self.asks_here.chars().count();
+        let field = text_input(&hint, &self.asks_here)
+            .font(look::font())
+            .id(super::MENU_ASK)
+            .on_input(Message::TypedThere)
+            .on_submit(Message::AskThere)
+            .size(14)
+            .padding(Padding::from([7, 12]))
+            .style(|_, status| text_input::Style {
+                background: Background::Color(look::field()),
+                border: border::rounded(9).width(1).color(match status {
+                    text_input::Status::Focused { .. } => look::accent(),
+                    _ => look::line(),
+                }),
+                icon: look::faint(),
+                placeholder: look::faint(),
+                value: look::ink(),
+                selection: look::accent(),
+            });
+        let name = t!("window_menu.ask_here").to_string();
+        let here = matches!(self.at, At::Ask(_));
+        aloud::field(
+            name,
+            self.asks_here.clone(),
+            (letters, letters),
+            here,
+            field,
+        )
     }
 
     fn way_back(&self, here: bool) -> Element<'_, Message> {
@@ -878,6 +964,8 @@ impl Open {
             Kind::Opens => opens(setting, at.is_some()),
             Kind::Shows | Kind::Acts => shows(setting, at),
             Kind::Deed => return deed(setting, at.is_some()),
+            Kind::Try => return to_try(setting, at.is_some()),
+            Kind::Fact => return fact(setting, at.is_some()),
             Kind::Deeds => return deeds(setting, at),
             Kind::Chat => return chat(setting, at),
         };
@@ -1026,6 +1114,46 @@ fn deed(setting: &Setting, here: bool) -> Element<'_, Message> {
         .on_press_maybe(say.map(Message::Pick))
         .style(move |_, status| lit_line(here, status))
         .into()
+}
+
+/// What to say, and under it what that does.
+fn to_try(setting: &Setting, here: bool) -> Element<'_, Message> {
+    let say = setting.choices.first().map_or("", |choice| &choice.say);
+    let words = column![
+        text(say).size(14),
+        text(look::word(&setting.label))
+            .size(12)
+            .color(look::faint()),
+    ];
+    button(words.spacing(2))
+        .named(format!("{say}. {}", setting.label))
+        .here(here)
+        .width(Fill)
+        .padding(Padding::from([6, 10]))
+        .on_press(Message::Write(say.to_string()))
+        .style(move |_, status| lit_line(here, status))
+        .into()
+}
+
+/// There is nothing to press, and the keys go over it all the same: that is
+/// how someone who hears the window reads it.
+fn fact(setting: &Setting, here: bool) -> Element<'_, Message> {
+    let is = setting.choices.first().map_or("", |choice| &choice.label);
+    let line = row![
+        container(text(is).size(13).color(look::accent())).width(170),
+        text(look::word(&setting.label)).size(13),
+    ];
+    let line = container(line.spacing(16))
+        .width(Fill)
+        .padding(Padding::from([6, 10]));
+    line.style(move |_| container::Style {
+        border: border::rounded(8).width(1).color(match here {
+            true => look::accent(),
+            false => Color::TRANSPARENT,
+        }),
+        ..container::Style::default()
+    })
+    .into()
 }
 
 fn deeds(setting: &Setting, at: Option<usize>) -> Element<'_, Message> {

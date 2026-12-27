@@ -305,7 +305,8 @@ fn groups() -> Vec<libc::gid_t> {
     }
 }
 
-fn system() -> String {
+/// "Ubuntu 26.04 LTS", as the system calls itself.
+pub fn system() -> String {
     std::fs::read_to_string("/etc/os-release")
         .unwrap_or_default()
         .lines()

@@ -432,7 +432,8 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
             | ToService::Again(_)
             | ToService::Here(_)
             | ToService::Secret(_)
-            | ToService::Pick(_) => {
+            | ToService::Pick(_)
+            | ToService::AskThere(..) => {
                 let mut gone = false;
                 runner::a_request_came();
                 let over = UntilOver(Arc::default());
@@ -454,6 +455,9 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                     ToService::Here(files) => assistant.is_here(&mut session, files),
                     ToService::Pick(say) => {
                         assistant.picked_in_the_menu(&mut session, say, &mut on_progress)
+                    }
+                    ToService::AskThere(here, text) => {
+                        assistant.asked_in_the_menu(&mut session, here, text, &mut on_progress)
                     }
                     _ => continue,
                 };

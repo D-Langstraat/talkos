@@ -24,6 +24,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Page_Down", "own_keys.page_down"),
     ("Tab", "own_keys.tab"),
     ("space", "own_keys.space"),
+    ("F1", "own_keys.f1"),
     ("F10", "own_keys.f10"),
     ("F11", "own_keys.f11"),
     ("<Control>plus", "own_keys.bigger"),
@@ -196,6 +197,12 @@ pub(super) fn does(combo: &Combo) -> Option<&'static str> {
 
 fn line(combo: &Combo, does: &str) -> String {
     t!("hot_keys.does", keys = combo.in_words(), does = does)
+}
+
+/// Each key and what it does.
+pub(super) fn pairs() -> impl Iterator<Item = (String, &'static str)> {
+    KEYS.iter()
+        .filter_map(|(key, does)| Some((Combo::read(key)?.in_words(), lang::text(does))))
 }
 
 /// All of them, for the list.

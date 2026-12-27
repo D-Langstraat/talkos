@@ -6395,6 +6395,84 @@ fn every_choice_in_the_menu_does_what_it_says() {
     );
 }
 
+/// Whoever doesn't get a line of the menu asks right there, in their words.
+#[test]
+fn a_question_is_answered_on_the_page_it_is_about() {
+    use talkos_core::core::assistant::asked_there::Here;
+    let mut s = setup(&[]);
+    s.say("hello");
+    let row_of = |s: &Setup, tab: &str, label: &str| {
+        let menu = s.assistant.menu();
+        let page = menu.tabs.iter().chain(&menu.help).find(|t| t.name == tab);
+        let rows = page.unwrap().sections.iter().flat_map(|s| &s.rows);
+        let labels: Vec<String> = rows.map(|row| row.label.clone()).collect();
+        let at = labels.iter().position(|one| one == label);
+        at.unwrap_or_else(|| panic!("{label}: {labels:?}"))
+    };
+    let ask = |s: &mut Setup, tab: &str, row: Option<usize>, text: &str| {
+        let here = Here {
+            tab: tab.to_string(),
+            row,
+        };
+        let from = s.pretended().len();
+        let reply = s
+            .assistant
+            .asked_in_the_menu(&mut s.session, &here, text, &mut |_| {});
+        (reply, s.pretended()[from..].join("; "))
+    };
+    // On a line, the smallest question is about that line.
+    let typos = row_of(&s, "terminal", "When I mistype a command");
+    for text in [
+        "what does this do?",
+        "huh, what is that",
+        "i don't get it, what does this one mean",
+        "explain this please",
+    ] {
+        let (reply, ran) = ask(&mut s, "terminal", Some(typos), text);
+        assert!(reply.text.contains("grep"), "{text}: {reply:?}");
+        assert!(!ran.contains(" set ") && !reply.asks, "{text}: {ran}");
+    }
+    // By its name from anywhere on the page.
+    let (reply, _) = ask(&mut s, "terminal", None, "what is the mistype thing for");
+    assert!(reply.text.contains("grep"), "{reply:?}");
+    // Said there, and about nothing there.
+    let (reply, _) = ask(&mut s, "terminal", Some(typos), "what time is it?");
+    assert!(reply.ok && !reply.text.contains("grep"), "{reply:?}");
+    // Nothing named: the whole page, one after the other.
+    let (reply, _) = ask(&mut s, "terminal", None, "what does all this mean?");
+    assert!(reply.details.is_some_and(|d| d.contains("grep")));
+    // An order is a press on the button.
+    let was = s.assistant.menu();
+    let now = |s: &Setup| {
+        let menu = s.assistant.menu();
+        let tab = menu
+            .tabs
+            .into_iter()
+            .find(|t| t.name == "terminal")
+            .unwrap();
+        let row = tab.sections.into_iter().flat_map(|s| s.rows).nth(typos);
+        row.unwrap().now
+    };
+    let before = now(&s);
+    let other = was.tabs.iter().find(|t| t.name == "terminal").unwrap();
+    let other = &other
+        .sections
+        .iter()
+        .flat_map(|s| &s.rows)
+        .nth(typos)
+        .unwrap();
+    let to = (0..other.choices.len())
+        .find(|at| Some(*at) != before)
+        .unwrap();
+    let say = format!("set it to {}", other.choices[to].label.to_lowercase());
+    let (reply, _) = ask(&mut s, "terminal", Some(typos), &say);
+    assert!(reply.ok, "{say}: {reply:?}");
+    assert_eq!(now(&s), Some(to), "{say}: {reply:?}");
+    // Something else that can be done is done, and the chat knows of it.
+    let (reply, ran) = ask(&mut s, "look", None, "open firefox");
+    assert!(reply.ok && ran.contains("firefox"), "{reply:?} {ran}");
+}
+
 /// Each of the four small pictures is in exactly one place, whichever way they
 /// were pressed there, one right after the other, with an undo and a new start
 /// in between.

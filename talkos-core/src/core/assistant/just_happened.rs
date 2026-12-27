@@ -22,7 +22,7 @@ const POINTED_AT: i64 = 60 * 60;
 const OLDER: usize = 3;
 
 /// The model's word for "that isn't what it's about".
-const NOT_THERE: &str = "NOT THERE";
+pub(super) const NOT_THERE: &str = "NOT THERE";
 /// The newest output is read before anything else is tried.
 const TO_READ_IT: &str = "Someone looks at what a command just printed on this computer and asks \
     about it. It has been looked up already: it's all here. Answer from it in one short sentence, \

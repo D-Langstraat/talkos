@@ -34,6 +34,9 @@ pub struct Menu {
     /// One of them is in sight at a time.
     #[serde(default)]
     pub tabs: Vec<Tab>,
+    /// What F1 opens, in the same kind of menu.
+    #[serde(default)]
+    pub help: Vec<Tab>,
 }
 
 /// A picture that shows how something is, and drops down what can be done.
@@ -178,6 +181,10 @@ pub enum Kind {
     Shows,
     /// The same, and each just does it. The page shows what came of it.
     Acts,
+    /// Something to say. A press writes it in the line, and nothing runs.
+    Try,
+    /// Only to read: what it is, and how it is.
+    Fact,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1381,6 +1388,7 @@ impl Assistant {
             icons,
             in_the_bar,
             tabs,
+            help: self.help_menu(),
         }
     }
 
@@ -1505,6 +1513,7 @@ mod tests {
             )
         };
         let menu = Menu {
+            help: Vec::new(),
             in_the_bar: Vec::new(),
             icons: Vec::new(),
             tabs: vec![

@@ -138,7 +138,7 @@ use super::workspaces;
 use super::yes_or_no::{self, Answer};
 pub(super) use super::yes_or_no::{confirmation, Confirmation};
 use super::{after_drop, close_button, save_it};
-use super::{asked_first, beside_time, go_ahead, going};
+use super::{asked_first, beside_time, go_ahead, going, help_menu};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::canon::resolver::CanonResolver;
 use crate::core::capture::RuntimeLogCapture;
@@ -2364,6 +2364,16 @@ impl Assistant {
         }
         if let Some(which) = said_before::understand(text) {
             return self.said_before(which);
+        }
+        if let Some(part) = help_menu::understand(text) {
+            let says = match part == help_menu::HELP {
+                true => abilities::skills(),
+                false => self.what_this_is_in_words(),
+            };
+            return Reply {
+                menu: Some(part.to_string()),
+                ..says
+            };
         }
         if let Some(wanted) = menu::understand(text) {
             return self.show_the_menu(&wanted);
@@ -9265,6 +9275,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || beside_time::understand(text).is_some()
         || going::understand(text).is_some()
         || asked_first::understand(text).is_some()
+        || help_menu::understand(text).is_some()
         || runs_on::understand(text).is_some()
         || players::understand(text).is_some()
         || suggest::understand(text).is_some()

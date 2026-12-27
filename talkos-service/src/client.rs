@@ -5,6 +5,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use talkos_core::core::assistant::asked_there::Here;
 use talkos_core::core::assistant::get_model::Going;
 use talkos_core::core::assistant::matches::Matches;
 use talkos_core::core::assistant::menu::{Icon, Menu};
@@ -409,6 +410,16 @@ impl Client {
             return Ok((reply, assistant.status()));
         }
         self.wait_for_answer(ToService::Pick(say.to_string()), &mut |_| {})
+    }
+
+    /// Typed into the line of the menu.
+    pub fn ask_there(&mut self, here: Here, text: &str) -> std::io::Result<(Reply, Status)> {
+        if let Client::Own(own) = self {
+            let (assistant, session) = own.as_mut();
+            let reply = assistant.asked_in_the_menu(session, &here, text, &mut |_| {});
+            return Ok((reply, assistant.status()));
+        }
+        self.wait_for_answer(ToService::AskThere(here, text.to_string()), &mut |_| {})
     }
 
     /// What was typed into the hidden box that a reply asked for.

@@ -2708,8 +2708,8 @@ something_asks_you_a_question_press = "Something asks you a question. Press the 
 [window_menu]
 more_about = "More about {name}"
 enter_opens_them = "Enter opens the settings of the whole computer."
-you_can_also_just_say_it = "You can also just say it."
-just_say_it_like = "You can also just say it, like \"{example}\"."
+ask_here = "Ask me about this"
+or_say_it_like = "Ask me about this, or say it: \"{example}\""
 
 [brain]
 isnt_running = "My language model isn't running, so I can't talk that one through."
@@ -2853,6 +2853,28 @@ none_of_yours = "{opens} You have no keys of your own yet. Say something like \"
 these = "{opens} You have {count} of your own."
 
 # The keys of the window itself, each after its name: "Esc: stops ..."
+[asked_there]
+its_on = "It's on now."
+its_off = "It's off now."
+set_to = "Now it's set to \"{now}\"."
+this_page = "What each of these does:"
+
+[help_menu]
+help = "Help"
+about = "About"
+see = "See"
+keys = "Keys"
+keys_in_short = "what each key does in my window"
+version = "Version"
+based_on = "Based on"
+thinks_with = "Thinks with"
+in_the_cloud = "{model}, in the cloud"
+on_this_computer = "{model}, on this computer"
+no_model = "no model yet"
+license = "License"
+made_by = "Made by"
+whats_new = "What's new in this version?"
+
 [own_keys]
 here = "In my window:"
 these = "{opens} In my window these do something too:"
@@ -2867,6 +2889,7 @@ right = "goes to the tab on the right in the settings menu"
 page_up = "scrolls the conversation up"
 page_down = "scrolls the conversation down"
 tab = "goes from the line you type in to the time and back"
+f1 = "opens Help and About, and closes them"
 space = "opens the settings menu while the time is lit"
 f10 = "opens the settings menu"
 f11 = "gives me the whole screen, and the next one puts me back"

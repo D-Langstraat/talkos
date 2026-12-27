@@ -178,6 +178,29 @@ pub(super) fn requests() -> impl Iterator<Item = &'static str> {
     ABILITIES.iter().map(|ability| ability.say)
 }
 
+/// Each group: what it is called here, for people, and what is in it.
+pub(super) fn groups() -> Vec<(&'static str, &'static str, &'static str)> {
+    GROUPS
+        .iter()
+        .map(|group| {
+            let some = lang::named("skills", &format!("{group} in short"));
+            (*group, lang::named("skills", group), some)
+        })
+        .collect()
+}
+
+/// What can be done in one group, and what to say for it.
+pub(super) fn to_try(group: &str) -> impl Iterator<Item = (String, &'static str)> + '_ {
+    let these = ABILITIES.iter().filter(move |a| a.group == group);
+    these.map(|ability| {
+        let mut what = ability.what().to_string();
+        if let Some(first) = what.get_mut(0..1) {
+            first.make_ascii_uppercase();
+        }
+        (what, ability.say)
+    })
+}
+
 /// "What skills do you have?" One line for each group, to press.
 pub(super) fn skills() -> Reply {
     GROUPS.iter().fold(

@@ -42,6 +42,7 @@ use talkos_core::core::assistant::bash_or_talk;
 use talkos_core::core::assistant::brain::Source;
 use talkos_core::core::assistant::chats::ChatLine;
 use talkos_core::core::assistant::dropped;
+use talkos_core::core::assistant::help_menu::{ABOUT, HELP};
 use talkos_core::core::assistant::matches::{Match, Matches};
 use talkos_core::core::assistant::menu::{Icon, Menu};
 use talkos_core::core::assistant::said_at::{self, Said};
@@ -75,6 +76,8 @@ const EDGE: f32 = 6.0;
 const GRIP: f32 = 10.0;
 const INPUT: &str = "say";
 const MENU_LINE: &str = "asked in the menu";
+/// Where they ask, on every page of it.
+const MENU_ASK: &str = "ask in the menu";
 /// More than this of a paste is folded into a small card.
 const MANY_LINES: usize = 14;
 const MANY_LETTERS: usize = 1500;
@@ -290,6 +293,11 @@ enum Message {
     FromMenu(String),
     /// A page behind one of its tabs.
     Page(String),
+    /// Put it into the line, for them to change or send.
+    Write(String),
+    /// In the line of the menu.
+    TypedThere(String),
+    AskThere,
     /// From an answer or a page to where it was opened.
     Back,
     CloseSettings,
@@ -407,6 +415,10 @@ struct App {
     /// What the menu had the last time, so that it opens at once. How things
     /// are now is a moment behind.
     last_menu: Option<Menu>,
+    /// F1 was pressed before there was a menu, and this part of it opens.
+    helps_with: Option<&'static str>,
+    /// The answer that comes next was asked for in the line of the menu.
+    asked_there: bool,
     /// Counts what the wheel does over the volume.
     scrolled_at: u32,
     /// The answer to what was picked is shown there.
@@ -793,6 +805,8 @@ impl App {
             unseen: false,
             early,
             last_menu: None,
+            helps_with: None,
+            asked_there: false,
             settings_first: *press == Press::Settings,
             picked_next: None,
             landed: match press {
@@ -1283,6 +1297,9 @@ impl App {
                 let landed = self.take_what_landed();
                 // The menu was asked for, or a part of it.
                 if let Some(tab) = menu.filter(|_| self.settings.is_none()) {
+                    if [HELP, ABOUT].contains(&tab.as_str()) {
+                        return Task::batch([open, landed, self.open_the_help(&tab)]);
+                    }
                     if !tab.is_empty() {
                         self.last_tab = tab;
                     }
@@ -1548,6 +1565,10 @@ impl App {
             Message::SettingsAre(Ok(menu)) => {
                 self.menu_comes = false;
                 self.keep_the_menu(&menu);
+                if let Some(part) = self.helps_with.take() {
+                    self.settings = Some(menu::Open::help(menu, part));
+                    return Task::batch([operation::focus(NOWHERE), self.show_the_menu()]);
+                }
                 self.settings = Some(menu::Open::new(menu, &self.last_tab));
                 // The arrows are for the menu now, and not for the line.
                 Task::batch([operation::focus(NOWHERE), self.show_the_menu()])
@@ -1623,7 +1644,10 @@ impl App {
                 self.status = status;
                 keep_clock(self.status.counts_to_24);
                 self.menu_stays = Some(Instant::now());
-                let shows = std::mem::take(&mut self.shows);
+                let there = std::mem::take(&mut self.asked_there);
+                // More than a few words gets the page, with a way back.
+                let long = reply.details.is_some() || !reply.choices.is_empty();
+                let shows = std::mem::take(&mut self.shows) || there && long;
                 let next = self.picked_next.take();
                 self.no_more_questions();
                 // The settings of the computer opened, or the screen is locked.
@@ -1671,6 +1695,20 @@ impl App {
                 self.no_more_questions();
                 self.reply = Some(Reply::sorry(e));
                 self.hide_the_menu()
+            }
+            Message::TypedThere(text) => {
+                if let Some(open) = &mut self.settings {
+                    open.typed_there(text);
+                }
+                Task::none()
+            }
+            Message::AskThere => self.ask_there(),
+            Message::Write(say) => {
+                self.input = say;
+                Task::batch([
+                    self.hide_the_menu(),
+                    operation::focus(INPUT).chain(operation::move_cursor_to_end(INPUT)),
+                ])
             }
             Message::FromMenu(say) => self.does(menu::Does::Leave(say)),
             Message::Tab(tab) => {
@@ -1811,6 +1849,7 @@ impl App {
                 self.read_the_settings()
             }
             Message::Key(keyboard::Key::Named(key::Named::F10)) => self.read_the_settings(),
+            Message::Key(keyboard::Key::Named(key::Named::F1)) => self.open_the_help(HELP),
             Message::Key(keyboard::Key::Named(key::Named::F11)) => {
                 self.update(Message::Fill("full"))
             }
@@ -1887,6 +1926,15 @@ impl App {
                     self.input.push_str(&text);
                 }
                 operation::focus(INPUT).chain(operation::move_cursor_to_end(INPUT))
+            }
+            Message::Stray(text) if self.settings.is_some() && self.shows_alone().is_none() => {
+                if text.chars().all(|c| !c.is_control()) {
+                    if let Some(open) = &mut self.settings {
+                        let line = [open.asks_here.as_str(), text.as_str()].concat();
+                        open.typed_there(line);
+                    }
+                }
+                operation::focus(MENU_ASK).chain(operation::move_cursor_to_end(MENU_ASK))
             }
             Message::Stray(text) if self.settings.is_some() => {
                 let hide = self.hide_the_menu();
@@ -2079,6 +2127,41 @@ impl App {
         Task::batch([operation::focus(NOWHERE), self.show_the_menu(), reads])
     }
 
+    /// What was typed on a page of the menu is answered there.
+    fn ask_there(&mut self) -> Task<Message> {
+        let Some(open) = self.settings.as_mut().filter(|_| !self.busy) else {
+            return Task::none();
+        };
+        let text = open.asks_here.trim().to_string();
+        if text.is_empty() {
+            return Task::none();
+        }
+        open.asks_here.clear();
+        open.says = Some(t!("window.one_moment").to_string());
+        let here = open.here();
+        self.asked_there = true;
+        self.pick_with(false, move |client| client.ask_there(here, &text))
+    }
+
+    /// F1, and "help" in words. The same key closes it again.
+    fn open_the_help(&mut self, part: &str) -> Task<Message> {
+        if self.settings.as_ref().is_some_and(|open| open.helps) {
+            return self.close_the_settings();
+        }
+        let part = match part == ABOUT {
+            true => ABOUT,
+            false => HELP,
+        };
+        let hide = self.hide_the_menu();
+        let Some(menu) = self.last_menu.clone() else {
+            self.helps_with = Some(part);
+            return Task::batch([hide, self.read_the_settings()]);
+        };
+        // Nothing in it changes from one minute to the next.
+        self.settings = Some(menu::Open::help(menu, part));
+        Task::batch([hide, operation::focus(NOWHERE), self.show_the_menu()])
+    }
+
     /// The chats are read again before they are shown: one of them may be
     /// deleted by then.
     fn keep_the_menu(&mut self, menu: &Menu) {
@@ -2120,6 +2203,7 @@ impl App {
             menu::Does::Pick(say) => self.pick(say, false),
             menu::Does::Show(say) => self.pick(say, true),
             menu::Does::Say(say) => self.update(Message::FromMenu(say)),
+            menu::Does::Write(say) => self.update(Message::Write(say)),
             menu::Does::Leave(say) => {
                 Task::batch([self.hide_the_menu(), operation::focus(INPUT), self.say(say)])
             }
