@@ -183,7 +183,7 @@ mod work;
 mod workspaces;
 mod yes_or_no;
 
-pub use engine::{Assistant, Parts, Session, Status};
+pub use engine::{Ahead, Assistant, Parts, Seen, Session, Status};
 pub use reply::{Choice, InSight, Link, Progress, Reply};
 pub use update_rows::Part;
 pub use yes_or_no::has_a_no;

@@ -288,7 +288,33 @@ impl There {
     }
 }
 
+/// Prints what waits, and may ask the store for that first.
+fn list_of_updates(part: Part) -> Option<&'static str> {
+    match part {
+        Part::System => Some("apt list --upgradable 2>/dev/null"),
+        Part::Snaps => Some("snap refresh --list 2>/dev/null"),
+        Part::Flatpaks => Some("flatpak remote-ls --updates --app --columns=name 2>/dev/null"),
+        Part::CleanUp | Part::Firmware => None,
+    }
+}
+
 impl Assistant {
+    /// What the hello asks about updates, when it asks at all.
+    pub(super) fn looks_for_updates(&self) -> Vec<String> {
+        let paco = &self.settings.paco;
+        let parts = [
+            (paco.housekeeping, Part::System),
+            (paco.snaps, Part::Snaps),
+            (paco.flatpaks, Part::Flatpaks),
+        ];
+        let asks = parts
+            .into_iter()
+            .filter(|(how, _)| *how == Housekeeping::AskFirst)
+            .filter_map(|(_, part)| list_of_updates(part));
+        let left = (paco.clean_up == Housekeeping::AskFirst).then_some(super::upkeep::LEFT_OVER);
+        asks.chain(left).map(str::to_string).collect()
+    }
+
     pub(super) fn what_gets_updated(&self) -> There {
         let said = self.look_up(LOOK).stdout;
         let some = |what: &str| {
@@ -365,15 +391,10 @@ impl Assistant {
 
     /// The names of what is newer somewhere.
     pub(super) fn what_waits_for(&self, part: Part) -> Vec<String> {
-        let (command, skip) = match part {
-            Part::System => ("apt list --upgradable 2>/dev/null", 0),
-            Part::Snaps => ("snap refresh --list 2>/dev/null", 1),
-            Part::Flatpaks => (
-                "flatpak remote-ls --updates --app --columns=name 2>/dev/null",
-                0,
-            ),
-            Part::CleanUp | Part::Firmware => return Vec::new(),
+        let Some(command) = list_of_updates(part) else {
+            return Vec::new();
         };
+        let skip = usize::from(part == Part::Snaps);
         let said = self.look_up(command).stdout;
         let lines = said.lines().skip(skip).filter(|l| !l.trim().is_empty());
         lines

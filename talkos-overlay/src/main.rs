@@ -201,6 +201,8 @@ enum Message {
     Say(String),
     /// Said while something ran, and what there is to say about that already.
     Aside(String, Option<Box<Reply>>),
+    /// What he adds to the hello, and what is worth saying to it.
+    ByTheWay(String, Vec<String>),
     Progress(Progress),
     /// A picture for an answer, small, or none when it can't be read.
     Picture(String, Option<iced::widget::image::Handle>),
@@ -1064,6 +1066,14 @@ impl App {
                 self.no_more_questions();
                 self.greeting = welcome.greeting.clone();
                 self.unseen = welcome.news;
+                let more = match welcome.more {
+                    true => in_background(|send| {
+                        if let Some((says, then)) = Client::by_the_way(&paths::socket_path()) {
+                            send(Message::ByTheWay(says, then));
+                        }
+                    }),
+                    false => Task::none(),
+                };
                 self.suggestions = welcome.suggestions.clone();
                 self.now.timers = welcome.status.timers.clone();
                 self.status = welcome.status.clone();
@@ -1085,7 +1095,7 @@ impl App {
                     }
                     None => Task::batch([self.show_newest(), self.show_the_news()]),
                 };
-                Task::batch([first, reads])
+                Task::batch([first, reads, more])
             }
             Message::Connected(Err(e)) => {
                 self.finding = false;
@@ -1557,6 +1567,15 @@ impl App {
             Message::Picture(path, small) => {
                 self.pictures.insert(path, small);
                 Task::none()
+            }
+            Message::ByTheWay(says, then) => {
+                if self.busy || self.reply.is_some() {
+                    return Task::none();
+                }
+                self.greeting = [self.greeting.trim_end(), &says].join("\n\n");
+                self.suggestions = then;
+                self.unseen = true;
+                self.show_the_news()
             }
             Message::Aside(words, Some(reply)) => {
                 self.aside = Some((words, *reply));
@@ -3140,8 +3159,10 @@ impl App {
         let mut news = Vec::new();
         let hello = self.client.is_some() && self.reply.is_none();
         if hello && self.told.greeting != self.greeting {
+            // What he adds a moment later is said without the rest again.
+            let new = self.greeting.strip_prefix(self.told.greeting.as_str());
+            news.push(new.unwrap_or(&self.greeting).trim().to_string());
             self.told.greeting = self.greeting.clone();
-            news.push(self.greeting.clone());
         }
         if let Some((question, _)) = &self.question {
             if self.told.question != question.id {

@@ -388,6 +388,9 @@ pub(super) const LOOK: &str = "sudo apt-get update";
 pub(super) const GET: &str = "sudo apt-get upgrade -y";
 pub(super) const CLEAN_UP: &str = "sudo apt-get autoremove -y";
 
+/// Lists what could go, and takes nothing away.
+pub(super) const LEFT_OVER: &str = "apt-get -s autoremove";
+
 impl Assistant {
     pub(super) fn upkeep(
         &mut self,
@@ -418,7 +421,7 @@ impl Assistant {
 
     /// `Err` says why nothing may go.
     pub(super) fn left_over(&self) -> Result<LeftOver, String> {
-        let list = self.look_up("apt-get -s autoremove");
+        let list = self.look_up(LEFT_OVER);
         if !list.success() {
             return Err(t!("upkeep.i_cant_tell_what_is_left").into());
         }

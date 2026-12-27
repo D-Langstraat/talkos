@@ -10,7 +10,7 @@
 
 use crate::t;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -273,6 +273,42 @@ pub(super) struct Checked {
     services: Vec<String>,
     complaints: String,
     restart: bool,
+}
+
+/// What commands said, by the command.
+pub type Seen = HashMap<String, Outcome>;
+
+/// Looks at the computer that take a while. Nobody has to wait for them, so
+/// they need no assistant.
+pub struct Ahead {
+    commands: Vec<String>,
+    runner: Arc<dyn Runner>,
+    home: PathBuf,
+}
+
+impl Ahead {
+    pub fn look(self) -> Seen {
+        let look = |command: String| {
+            let said = match only_asks(&command) {
+                true => not_run(),
+                false => self.runner.run(&command, &self.home, PROBE_TIMEOUT),
+            };
+            (command, said)
+        };
+        self.commands.into_iter().map(look).collect()
+    }
+}
+
+/// While hands are off, what isn't sure to only read is not run either.
+fn only_asks(command: &str) -> bool {
+    hands_off::are_off() && !only_reads(command) && hands_off::stay_off()
+}
+
+fn not_run() -> Outcome {
+    Outcome {
+        exit_code: Some(1),
+        ..Default::default()
+    }
 }
 
 /// One place someone is talking from: a terminal or the pop-up window. The
@@ -684,6 +720,8 @@ pub struct Assistant {
     pub(super) says_its_back: std::cell::Cell<bool>,
     /// The last hello had nothing in it that anyone has to know.
     only_small_talk: std::cell::Cell<bool>,
+    /// What was looked up ahead for the hello.
+    known: RefCell<Seen>,
     /// What the greeting offered, until the first thing said after it.
     pub(super) in_the_hello: std::cell::Cell<Option<super::untouched::Offer>>,
     /// What was just said in their own words, and what I took it for. Kept
@@ -842,6 +880,7 @@ impl Assistant {
             to_install: None,
             says_its_back: std::cell::Cell::new(false),
             only_small_talk: std::cell::Cell::new(false),
+            known: RefCell::default(),
             in_the_hello: std::cell::Cell::new(None),
             took_it_for: None,
             only_asks: false,
@@ -1001,18 +1040,104 @@ impl Assistant {
         }
     }
 
+    /// For a window that opens: what is at hand, and at once. The third is
+    /// whether there may be more to say, which [`Self::by_the_way`] finds out.
+    pub fn hello_at_once(&mut self) -> (String, bool, bool) {
+        if !self.is_new_here() {
+            self.tell_of_the_update();
+        }
+        self.only_small_talk.set(false);
+        match self.at_hand() {
+            Some(text) => {
+                let news = !self.only_small_talk.get() || self.said_its_new.get();
+                (text, news, false)
+            }
+            None => (self.small_talk(), self.said_its_new.get(), true),
+        }
+    }
+
+    /// The looks that [`Self::by_the_way`] needs and that take a while.
+    pub fn looks_ahead(&self) -> Ahead {
+        let mut commands = vec![super::at_sign_in::list_of_starts(&self.parts.home)];
+        commands.extend(self.looks_for_updates());
+        Ahead {
+            commands,
+            runner: self.parts.runner.clone(),
+            home: self.parts.home.clone(),
+        }
+    }
+
+    /// What can only be said after a look around. For the hello, a moment
+    /// after it, with what was seen ahead.
+    pub fn by_the_way(&self, seen: Seen) -> Option<String> {
+        self.known.replace(seen);
+        let says = self.looked_for();
+        self.known.take();
+        says
+    }
+
     /// Picking up where things were left beats any other line, so that is
     /// tried first; then Paco has something to say about the hour.
     pub fn greeting(&self) -> String {
+        let says = self.at_hand();
+        let says = says.or_else(|| {
+            let hey = self.hey();
+            self.looked_for().map(|says| [hey, says].concat())
+        });
+        says.unwrap_or_else(|| self.small_talk())
+    }
+
+    fn hey(&self) -> String {
+        let name = self.learned.name();
+        name.map_or(String::new(), |name| t!("engine.hey", name = name))
+    }
+
+    /// What he knows without looking around.
+    fn at_hand(&self) -> Option<String> {
         if self.is_new_here() {
             // Nothing is new about it for them.
             self.only_small_talk.set(true);
             self.said_hello_with_this_version();
             let key = spoken_key(&self.settings.desktop.hotkey);
-            return t!("engine.im_paco_say_what_you_want", key = key);
+            return Some(t!("engine.im_paco_say_what_you_want", key = key));
         }
-        let name = self.learned.name();
-        let hey = name.map_or(String::new(), |name| t!("engine.hey", name = name));
+        let hey = |says: String| Some([self.hey(), says].concat());
+        if let Some(news) = self.went_back() {
+            return hey(news);
+        }
+        if let Some(news) = self.trouble_to_tell() {
+            return hey(news);
+        }
+        if let Some(news) = self.folders_from_before() {
+            return hey(news);
+        }
+        // It is in the chat too, so it stays when they go on. One thing at a
+        // time is enough.
+        if self.said_its_new.get() {
+            if let Some(news) = self.the_news() {
+                return hey(news);
+            }
+        }
+        // Until there is an answer, once after each start.
+        let asked = self.asked_for_the_terminal.get();
+        if self.may_ask_for_the_terminal() && asked != Some(false) {
+            self.asked_for_the_terminal.set(Some(true));
+            return hey(t!("commands.may_i_see_it").into());
+        }
+        if let Some(news) = self.took_back() {
+            return hey(news);
+        }
+        if let Some(news) = self.learned.coming_up(chrono::Local::now().date_naive()) {
+            return hey(news);
+        }
+        if let Some(open) = self.what_waits_on_my_list() {
+            return hey(open);
+        }
+        self.something_unfinished().and_then(hey)
+    }
+
+    /// What takes a look at the computer first.
+    fn looked_for(&self) -> Option<String> {
         // Once is enough: it may be how someone wants it.
         let add_ons = Topic::all(speaking_up::Kind::AddOns);
         if self.add_ons_are_off()
@@ -1023,66 +1148,26 @@ impl Assistant {
             self.parts
                 .journal
                 .note("The desktop switched all add-ons off, the TalkOS one too");
-            return t!("engine.the_desktop_crashed_and_switched_all", hey = hey);
+            return Some(t!("engine.the_desktop_crashed_and_switched_all").into());
         }
-        if let Some(news) = self.went_back() {
-            return format!("{hey}{news}");
-        }
-        if let Some(news) = self.trouble_to_tell() {
-            return format!("{hey}{news}");
-        }
-        if let Some(news) = self.folders_from_before() {
-            return format!("{hey}{news}");
-        }
-        // It is in the chat too, so it stays when they go on. One thing at a
-        // time is enough.
-        if self.said_its_new.get() {
-            if let Some(news) = self.the_news() {
-                return format!("{hey}{news}");
-            }
-        }
-        // Until there is an answer, once after each start.
-        let asked = self.asked_for_the_terminal.get();
-        if self.may_ask_for_the_terminal() && asked != Some(false) {
-            self.asked_for_the_terminal.set(Some(true));
-            return format!("{hey}{}", t!("commands.may_i_see_it"));
-        }
-        let now = chrono::Local::now();
-        if let Some(news) = self.took_back() {
-            return format!("{hey}{news}");
-        }
-        if let Some(says) = self.model_could_come_now() {
-            return format!("{hey}{says}");
-        }
-        if let Some(news) = self.learned.coming_up(now.date_naive()) {
-            return format!("{hey}{news}");
-        }
-        if let Some(open) = self.what_waits_on_my_list() {
-            return format!("{hey}{open}");
-        }
-        if let Some(unfinished) = self.something_unfinished() {
-            return format!("{hey}{unfinished}");
-        }
-        if let Some(news) = self.settings_an_update_changed() {
-            return format!("{hey}{news}");
-        }
-        if let Some(news) = self.something_starts_now() {
-            return format!("{hey}{news}");
-        }
-        if let Some(news) = self.snapshots_that_failed() {
-            return format!("{hey}{news}");
-        }
-        if let Some(news) = self.backup_that_failed() {
-            return format!("{hey}{news}");
-        }
-        if let Some(news) = self.updates_that_wait() {
-            return format!("{hey}{news}");
-        }
-        if let Some((offer, says)) = self.something_untouched() {
-            self.in_the_hello.set(Some(offer));
-            return format!("{hey}{says}");
-        }
+        self.model_could_come_now()
+            .map(str::to_string)
+            .or_else(|| self.settings_an_update_changed())
+            .or_else(|| self.something_starts_now())
+            .or_else(|| self.snapshots_that_failed())
+            .or_else(|| self.backup_that_failed())
+            .or_else(|| self.updates_that_wait())
+            .or_else(|| {
+                let (offer, says) = self.something_untouched()?;
+                self.in_the_hello.set(Some(offer));
+                Some(says.to_string())
+            })
+    }
+
+    fn small_talk(&self) -> String {
         self.only_small_talk.set(true);
+        let name = self.learned.name();
+        let hey = self.hey();
         let own = Theme::load();
         if let Some(greeting) = own.words.get("greeting") {
             return greeting.clone();
@@ -4870,12 +4955,12 @@ impl Assistant {
     /// The same for what TalkOS checks for itself. Nobody asked for that, so
     /// it isn't shown.
     pub(super) fn look_up(&self, command: &str) -> crate::core::exec::runner::Outcome {
-        if hands_off::are_off() && !only_reads(command) && hands_off::stay_off() {
+        if let Some(known) = self.known.borrow().get(command) {
+            return known.clone();
+        }
+        if only_asks(command) {
             self.log("INFO", &format!("only asked, not run: {command}"));
-            return crate::core::exec::runner::Outcome {
-                exit_code: Some(1),
-                ..Default::default()
-            };
+            return not_run();
         }
         let run = || {
             self.parts

@@ -18,7 +18,7 @@ use talkos_core::core::timers::Timer;
 impl ToService {
     /// Sent by a window that is only open. Nobody did anything.
     pub fn is_only_a_look(&self) -> bool {
-        matches!(self, Self::Going)
+        matches!(self, Self::Going | Self::ByTheWay)
     }
 }
 
@@ -34,6 +34,9 @@ pub enum ToService {
         #[serde(default)]
         in_passing: bool,
     },
+    /// What else there is to say with the hello, once he has looked around.
+    /// Answered with [`FromService::ByTheWay`], and that can take a while.
+    ByTheWay,
     Say(String),
     /// The run button beside a command that was typed before. Answered like
     /// something said.
@@ -124,7 +127,14 @@ pub enum FromService {
         /// There is something in the greeting that has to be seen.
         #[serde(default)]
         news: bool,
+        /// There may be more to say, for whoever asks with
+        /// [`ToService::ByTheWay`].
+        #[serde(default)]
+        more: bool,
     },
+    /// Nothing when there is nothing, or when somebody said something first.
+    /// With what is worth saying to it.
+    ByTheWay(Option<(String, Vec<String>)>),
     Progress(Progress),
     Matches(Matches),
     Menu(Menu),

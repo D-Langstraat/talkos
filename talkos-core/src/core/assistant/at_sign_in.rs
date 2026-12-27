@@ -7,6 +7,7 @@
 //! `defaults.rs`, and "what starts by itself?" shows both.
 
 use std::collections::VecDeque;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Datelike, Local};
@@ -309,6 +310,18 @@ fn thing_of(todo: &Todo) -> &str {
     todo.text.strip_prefix("open ").unwrap_or(&todo.text)
 }
 
+/// Prints the names of what the desktop starts at sign-in.
+pub(super) fn list_of_starts(home: &Path) -> String {
+    let own = quote(&home.join(".config/autostart").to_string_lossy());
+    format!(
+        "for f in {own}/*.desktop /etc/xdg/autostart/*.desktop; do \
+         [ -f \"$f\" ] || continue; b=${{f##*/}}; \
+         case \"$f\" in /etc/*) [ -f {own}/\"$b\" ] && continue ;; esac; \
+         grep -qiE '^(Hidden|NoDisplay)=true|^X-GNOME-Autostart-enabled=false|^X-GNOME-Autostart-Phase=|^OnlyShowIn=' \"$f\" && continue; \
+         grep -m1 '^Name=' \"$f\" | cut -d= -f2-; done"
+    )
+}
+
 impl Assistant {
     pub(super) fn at_sign_in(&self) -> Vec<Todo> {
         let all = self.parts.todos.open().unwrap_or_default();
@@ -569,14 +582,7 @@ impl Assistant {
     /// The desktop's own list, without what belongs to the desktop itself:
     /// the name of each program.
     pub(super) fn started_by_the_desktop(&self) -> Vec<String> {
-        let own = quote(&self.parts.home.join(".config/autostart").to_string_lossy());
-        let looked = self.look_up(&format!(
-            "for f in {own}/*.desktop /etc/xdg/autostart/*.desktop; do \
-             [ -f \"$f\" ] || continue; b=$(basename \"$f\"); \
-             case \"$f\" in /etc/*) [ -f {own}/\"$b\" ] && continue ;; esac; \
-             grep -qiE '^(Hidden|NoDisplay)=true|^X-GNOME-Autostart-enabled=false|^X-GNOME-Autostart-Phase=|^OnlyShowIn=' \"$f\" && continue; \
-             grep -m1 '^Name=' \"$f\" | cut -d= -f2-; done"
-        ));
+        let looked = self.look_up(&list_of_starts(&self.parts.home));
         let mut names: Vec<String> = Vec::new();
         for name in looked.stdout.lines().map(str::trim) {
             if !name.is_empty() && !names.iter().any(|n| n == name) {

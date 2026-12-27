@@ -161,6 +161,8 @@ pub struct Welcome {
     pub version: String,
     /// There is something in the greeting that has to be seen.
     pub news: bool,
+    /// There may be more to say, and [`Client::by_the_way`] says it.
+    pub more: bool,
 }
 
 /// Start the service of this person, when it isn't running. Everything works
@@ -208,6 +210,7 @@ impl Client {
                 status,
                 version,
                 news,
+                more,
             } => Ok((
                 client.in_private(status.private),
                 Welcome {
@@ -217,6 +220,7 @@ impl Client {
                     status,
                     version,
                     news,
+                    more,
                 },
             )),
             // It doesn't want to hear from this one, and says why.
@@ -305,6 +309,7 @@ impl Client {
         let welcome = Welcome {
             greeting,
             news,
+            more: false,
             suggestions: assistant.suggestions(),
             so_far: assistant.so_far(crate::server::SHOWN_BEFORE),
             status: assistant.status(),
@@ -369,6 +374,17 @@ impl Client {
                 open_for,
             }),
             _ => Err(std::io::Error::other("the service gave an odd answer")),
+        }
+    }
+
+    /// What else there is to say with the hello, and what is worth saying to
+    /// it. Over a line of its own, because looking around takes a while.
+    pub fn by_the_way(socket: &Path) -> Option<(String, Vec<String>)> {
+        let mut client = Self::for_typing(socket).ok()?;
+        client.send(&ToService::ByTheWay).ok()?;
+        match client.receive().ok()? {
+            FromService::ByTheWay(says) => says,
+            _ => None,
         }
     }
 
@@ -560,6 +576,7 @@ impl Client {
                 | FromService::Matches(_)
                 | FromService::Menu(_)
                 | FromService::Aside(_)
+                | FromService::ByTheWay(_)
                 | FromService::Going { .. } => {}
             }
         }

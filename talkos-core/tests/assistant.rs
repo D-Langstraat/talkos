@@ -8650,6 +8650,34 @@ fn a_program_that_begins_to_start_by_itself_is_brought_up_once() {
 }
 
 #[test]
+fn a_hello_comes_first_and_what_takes_a_look_comes_after_it() {
+    let mut s = setup(&[]);
+    s.say("never look at my terminal");
+    let folder = s.home.join(".config/autostart");
+    std::fs::create_dir_all(&folder).unwrap();
+    let starts = |name: &str| {
+        let entry = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=true\n");
+        std::fs::write(folder.join(format!("{name}.desktop")), entry).unwrap();
+    };
+    starts("Old One");
+    s.assistant.greeting();
+
+    starts("Spotify");
+    let (hello, _, more) = s.assistant.hello_at_once();
+    assert!(more && !hello.contains("Spotify"), "{hello}");
+    // Nobody waits for the look, and it isn't done a second time.
+    let seen = s.assistant.looks_ahead().look();
+    starts("Discord");
+    let news = s.assistant.by_the_way(seen).unwrap();
+    assert!(news.contains("Spotify starts by itself now"), "{news}");
+    assert!(!news.contains("Discord"), "{news}");
+    let buttons = s.assistant.suggestions();
+    assert_eq!(buttons[1], "Stop Spotify from starting by itself");
+    // The next time he looks for himself again.
+    assert!(s.assistant.greeting().contains("Discord"));
+}
+
+#[test]
 fn a_failing_drive_is_brought_up_and_the_rest_waits() {
     let mut s = setup(&[]);
     let drives = r#"{"data":[{"/d/Old": {

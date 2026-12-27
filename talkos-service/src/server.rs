@@ -78,6 +78,8 @@ struct Shared {
     started: Instant,
     /// Milliseconds from `started` to the last request.
     last_request: AtomicU64,
+    /// How often somebody said something.
+    said: AtomicU64,
 }
 
 impl Shared {
@@ -179,6 +181,7 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
         looked: AtomicU64::new(0),
         started: Instant::now(),
         last_request: AtomicU64::new(0),
+        said: AtomicU64::new(0),
     });
     {
         let mut assistant = shared.assistant();
@@ -473,17 +476,18 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 let mut assistant = shared.assistant();
                 assistant.look_at_the_clock();
                 shared.keep_off_disk(assistant.status().private, who);
-                let (greeting, news) = match in_passing {
+                let (greeting, news, more) = match in_passing {
                     true => {
                         assistant.hello_in_passing();
-                        (String::new(), false)
+                        (String::new(), false, false)
                     }
-                    false => assistant.hello(),
+                    false => assistant.hello_at_once(),
                 };
                 let status = assistant.status_in(&session);
                 send(&FromService::Hello {
                     greeting,
                     news,
+                    more: more && is_ours,
                     suggestions: assistant.suggestions(),
                     // A private chat is only for the window that it is in.
                     so_far: match is_ours && shared.may_see(status.private, who) {
@@ -494,6 +498,22 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                     version: env!("CARGO_PKG_VERSION").to_string(),
                 })?;
                 assistant.get_ready();
+            }
+            // Said once, so it goes to the window or stays for later.
+            ToService::ByTheWay => {
+                let before = shared.said.load(Ordering::Relaxed);
+                let nobody = || shared.said.load(Ordering::Relaxed) == before;
+                let mut says = None;
+                if is_ours {
+                    let ahead = shared.assistant().looks_ahead();
+                    let seen = ahead.look();
+                    let assistant = shared.assistant();
+                    if nobody() {
+                        let more = assistant.by_the_way(seen);
+                        says = more.map(|more| (more, assistant.suggestions()));
+                    }
+                }
+                send(&FromService::ByTheWay(says))?;
             }
             // Without waiting for the assistant: it is busy, that is the point.
             ToService::Stop => runner::stop(),
@@ -568,6 +588,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
             | ToService::AskThere(..) => {
                 let mut gone = false;
                 runner::a_request_came();
+                shared.said.fetch_add(1, Ordering::Relaxed);
                 let over = UntilOver(Arc::default());
                 if for_one {
                     watch_for_a_hang_up(&line_out, over.0.clone());
