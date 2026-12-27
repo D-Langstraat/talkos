@@ -213,4 +213,7 @@ pub mod files;
 /// The assistant itself.
 pub mod assistant;
 
+/// What this person's words stand for.
+pub mod ways;
+
 pub mod web_page;

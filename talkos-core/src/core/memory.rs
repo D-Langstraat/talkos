@@ -225,6 +225,12 @@ impl MemoryCache {
         engine.init_tables()?;
         Ok(engine)
     }
+
+    /// Where the database is, for tables that look after themselves.
+    pub fn path(&self) -> &std::path::Path {
+        &self.db_path
+    }
+
     // -------------------------------------------------------------
     // Export: Full Episodic Memory Dump (JSON)
     // -------------------------------------------------------------
