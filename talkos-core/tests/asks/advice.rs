@@ -12,38 +12,39 @@ const COMPUTERS: &[(&str, &[&str])] = &[
         "coder",
         &[
             "Visual Studio Code=Development",
-            "GIMP=Graphics",
-            "VLC media player=Video",
+            "GIMP=Graphics;graphic;design;illustration;painting;photo",
+            "VLC media player=Video;Player;Capture;DVD;Audio;Video;Server",
             "Thunderbird=Email",
             "Firefox=WebBrowser",
             "Terminal=TerminalEmulator",
-            "Files=FileManager",
-            "Disk Usage Analyzer=System",
+            "Files=FileManager;folder;manager;explore;disk;filesystem",
+            "Disk Usage Analyzer=System;storage;space;cleanup",
         ],
     ),
     (
         "plain",
         &[
             "Firefox=WebBrowser",
-            "LibreOffice Writer=WordProcessor",
-            "LibreOffice Calc=Spreadsheet",
-            "Files=FileManager",
-            "Text Editor=TextEditor",
-            "Document Viewer=Viewer",
-            "Document Scanner=Scanning",
+            "LibreOffice Writer=WordProcessor;Text;Letter;Fax;Document;odt;doc;docx;rtf",
+            "LibreOffice Calc=Spreadsheet;Accounting;Stats;Chart;ods;xls;xlsx",
+            "Files=FileManager;folder;manager;explore;disk;filesystem",
+            "LibreOffice Draw=Graphics;Vector;Schema;Diagram;Layout;svg;pdf",
+            "Text Editor=TextEditor;write;notepad",
+            "Document Viewer=Viewer;pdf;ps;postscript;djvu;tiff;document;presentation",
+            "Document Scanner=Scanning;scan;scanner;flatbed;adf",
             "Thunderbird=Email",
         ],
     ),
     (
         "maker",
         &[
-            "Blender=3DGraphics",
-            "Inkscape=Graphics",
-            "Audacity=Audio",
-            "Kdenlive=Video",
+            "Blender=3DGraphics;3d;modeling;animation;painting;sculpting;video;rendering",
+            "Inkscape=Graphics;image;editor;vector;drawing",
+            "Audacity=Audio;sound;music;editing;noise;trim;wav;mp3",
+            "Kdenlive=Video;video;editing;montage",
             "Steam=Game",
             "Firefox=WebBrowser",
-            "Files=FileManager",
+            "Files=FileManager;folder;manager;explore;disk;filesystem",
         ],
     ),
 ];
@@ -88,7 +89,9 @@ fn advice_fits_the_computer() {
     let (mut fits, mut true_, mut does, mut all) = (0, 0, 0, 0);
     let mut seconds = Vec::new();
     let lines = include_str!("../people/asks_advice.tsv").lines();
-    for line in lines.filter(|l| !l.starts_with('#')) {
+    // ONLY=(a part of what they ask) looks at those alone.
+    let only = std::env::var("ONLY").unwrap_or_default();
+    for line in lines.filter(|l| !l.starts_with('#') && l.contains(&only)) {
         let cells: Vec<_> = line.split('\t').collect();
         let apps = COMPUTERS
             .iter()

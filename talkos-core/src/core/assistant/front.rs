@@ -541,6 +541,14 @@ impl Assistant {
             if only_asks(&request) && !is_about_the_computer(&request) {
                 return Some(self.chat(session, text, progress));
             }
+            // "Open the ebook reader", and there is none yet.
+            if let Some(Intent::Open(wanted)) = exactly(orders[0]).filter(|_| orders.len() == 1) {
+                let look = [lookups::Lookup::Programs(wanted)];
+                let told = self.with_what_was_looked_up(session, text, &look, false, progress);
+                if told.as_ref().is_some_and(|told| !told.choices.is_empty()) {
+                    return told;
+                }
+            }
             return Some(self.work_on(session, Job::new(text), progress));
         }
         // Whether to ask first is decided in one place, for every order.

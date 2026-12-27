@@ -16,6 +16,7 @@ use super::reply::{Progress, Reply};
 use super::said_at::by_the_clock;
 use super::sense;
 use crate::core::ai_router::LlmChatMessage;
+use crate::core::desktop::apps::App;
 use crate::core::paths;
 use crate::core::stores;
 use crate::t;
@@ -177,7 +178,8 @@ fn made_up(answer: &str, known: &str) -> Vec<f64> {
 /// Packages that nobody starts: parts, sources and manuals.
 fn is_a_program(name: &str) -> bool {
     let parts = [
-        "lib", "python3-", "golang-", "node-", "ruby-", "r-cran-", "fonts-", "php-",
+        "lib", "qml", "gir1.2-", "python3-", "golang-", "node-", "ruby-", "r-cran-", "fonts-",
+        "php-",
     ];
     let ends = [
         "-dev",
@@ -192,10 +194,73 @@ fn is_a_program(name: &str) -> bool {
     !parts.iter().any(|p| name.starts_with(p)) && !ends.iter().any(|e| name.ends_with(e))
 }
 
+/// What was looked up, and what could be done with it: "open GIMP", "install
+/// krita".
+#[derive(Default)]
+struct Known {
+    facts: Vec<String>,
+    here: Vec<String>,
+    to_be_had: Vec<String>,
+}
+
+/// "Photos" and "photo", "scan" and "scanner".
+fn akin(one: &str, other: &str) -> bool {
+    let (short, long) = match one.len() < other.len() {
+        true => (one, other),
+        false => (other, one),
+    };
+    short == long || short.len() > 3 && long.starts_with(short)
+}
+
+/// What many programs call themselves, whatever they are for.
+const ANY_PROGRAM: &[&str] = &[
+    "editor", "viewer", "reader", "player", "manager", "maker", "creator", "recorder", "program",
+    "software", "app", "tool", "file", "files",
+];
+
+/// Whether a program says of itself that it is for this.
+fn is_for(app: &App, words: &[String]) -> bool {
+    let says = [&app.name, &app.generic_name].into_iter();
+    let says = says.chain(&app.keywords).chain(&app.categories);
+    says.flat_map(|says| says.split(|c: char| !c.is_alphanumeric()))
+        .map(str::to_lowercase)
+        .any(|says| words.iter().any(|word| akin(word, &says)))
+}
+
+/// Whether a text has this name in it, by itself.
+fn names(text: &str, name: &str) -> bool {
+    let (text, name) = (text.to_lowercase(), name.to_lowercase());
+    let part = |c: char| c.is_alphanumeric() || c == '-';
+    text.match_indices(&name)
+        .any(|(at, _)| !text[..at].ends_with(part) && !text[at + name.len()..].starts_with(part))
+}
+
 impl Assistant {
-    /// Programs for something: those that are here, and what Ubuntu has.
-    fn programs_for(&self, words: &str) -> String {
-        let mut here: Vec<String> = (self.parts.apps)()
+    /// Programs for something: those here that are made for it, and what
+    /// Ubuntu has.
+    fn programs_for(&self, words: &str, known: &mut Known) -> String {
+        let words: Vec<String> = words
+            .split(|c: char| !c.is_alphanumeric())
+            .map(str::to_lowercase)
+            .filter(|word| word.len() > 1 && !is_small(word) && !sense::is_filler(word))
+            // "Ebooks" are read by an ebook reader.
+            .map(|word| match word.strip_suffix('s') {
+                Some(one) if one.len() > 3 && !one.ends_with('s') => one.to_string(),
+                _ => word,
+            })
+            .collect();
+        let mut apps = (self.parts.apps)();
+        // The others would only be taken for it.
+        // "Editor" alone doesn't make it one for photos.
+        let telling: Vec<String> = words
+            .iter()
+            .filter(|word| !ANY_PROGRAM.contains(&word.as_str()))
+            .cloned()
+            .collect();
+        let telling = if telling.is_empty() { &words } else { &telling };
+        apps.retain(|app| is_for(app, telling));
+        known.here.extend(apps.iter().map(|app| app.name.clone()));
+        let mut here: Vec<String> = apps
             .iter()
             .map(
                 |app| match app.generic_name.is_empty() || app.generic_name == app.name {
@@ -206,11 +271,9 @@ impl Assistant {
             .collect();
         here.sort_unstable();
         here.dedup();
-        let words: Vec<String> = words
-            .split(|c: char| !c.is_alphanumeric())
-            .map(str::to_lowercase)
-            .filter(|word| word.len() > 1 && !is_small(word) && !sense::is_filler(word))
-            .collect();
+        if here.is_empty() {
+            here.push(t!("lookups.none_here").to_string());
+        }
         let mut found: Vec<String> = Vec::new();
         // All of the words first, and then with one of them left out.
         let mut tries = vec![words.clone()];
@@ -236,7 +299,9 @@ impl Assistant {
             lines.sort_by_key(|line| {
                 let name = line.split(' ').next().unwrap_or_default();
                 let named = words.iter().any(|word| name.contains(word.as_str()));
-                (!named, line.len())
+                // "Audio editor" comes before "audio tag editor".
+                let as_one = line.to_lowercase().contains(&words.join(" "));
+                (!as_one, !named, line.len())
             });
             for line in lines {
                 if found.len() < TO_BE_HAD && !found.iter().any(|f| f == line) {
@@ -244,6 +309,14 @@ impl Assistant {
                 }
             }
         }
+        let packages = found.iter().filter_map(|line| line.split(' ').next());
+        let is_here = |name: &&str| {
+            let mut all = known.here.iter();
+            all.any(|here| here.to_lowercase().replace(' ', "-") == *name)
+        };
+        let packages = packages.filter(|name| !is_here(name));
+        let packages = packages.map(str::to_string).collect::<Vec<_>>();
+        known.to_be_had.extend(packages);
         let to_be_had = match found.is_empty() {
             true => t!("lookups.nothing_to_be_had").to_string(),
             false => found.join("\n"),
@@ -255,16 +328,22 @@ impl Assistant {
         )
     }
 
-    fn look_one_up(&mut self, session: &mut Session, lookup: &Lookup, ask: &str) -> Option<String> {
-        Some(match lookup {
+    fn look_one_up(
+        &mut self,
+        session: &mut Session,
+        lookup: &Lookup,
+        ask: &str,
+        known: &mut Known,
+    ) -> Option<()> {
+        let fact = match lookup {
             Lookup::Sum(sum) => format!("{sum} = {}", worked_out(sum)?),
             Lookup::Here(what) => {
                 let found = self.known_here(&format!("{what} {ask}"), None);
                 let found: Vec<String> = found.into_iter().map(|(_, says)| says).collect();
                 (!found.is_empty()).then(|| found.join("\n"))?
             }
-            Lookup::Programs(words) if words.is_empty() => self.programs_for(ask),
-            Lookup::Programs(words) => self.programs_for(words),
+            Lookup::Programs(words) if words.is_empty() => self.programs_for(ask, known),
+            Lookup::Programs(words) => self.programs_for(words, known),
             Lookup::Kept => {
                 let place = paths::friendly(&paths::data_dir());
                 let kept = stores::list().join("\n");
@@ -277,7 +356,9 @@ impl Assistant {
                 session.pending = None;
                 how.text
             }
-        })
+        };
+        known.facts.push(fact);
+        Some(())
     }
 
     /// An answer with what was looked up for it. `None` when nothing came of
@@ -291,11 +372,11 @@ impl Assistant {
         progress: OnProgress,
     ) -> Option<Reply> {
         progress(Progress::Doing(t!("lookups.looking").into()));
-        let mut facts: Vec<String> = Vec::new();
+        let mut looked_up = Known::default();
         for lookup in lookups {
-            facts.extend(self.look_one_up(session, lookup, text));
+            self.look_one_up(session, lookup, text, &mut looked_up);
         }
-        if facts.is_empty() {
+        if looked_up.facts.is_empty() {
             return None;
         }
         let before = self.what_came_before(text);
@@ -306,7 +387,7 @@ impl Assistant {
         let mut told_off = false;
         let mut sums = 0;
         loop {
-            let known = facts.join("\n\n");
+            let known = looked_up.facts.join("\n\n");
             let mut ask = t!(
                 "lookups.ask",
                 now = now,
@@ -341,8 +422,10 @@ impl Assistant {
                 .and_then(|all| all.into_iter().find(|l| matches!(l, Lookup::Sum(_))));
             if let Some(wants) = wants.filter(|_| sums < MORE_SUMS) {
                 sums += 1;
-                let sum = self.look_one_up(session, &wants, text);
-                facts.push(sum.unwrap_or_else(|| t!("lookups.no_sum").to_string()));
+                let sum = self.look_one_up(session, &wants, text, &mut looked_up);
+                if sum.is_none() {
+                    looked_up.facts.push(t!("lookups.no_sum").to_string());
+                }
                 continue;
             }
             let known = format!("{now}\n{known}\n{before}\n{text}");
@@ -352,26 +435,58 @@ impl Assistant {
                 told_off = true;
                 continue;
             }
-            return Some(self.with_its_buttons(said, answer.source, answer.took_ms));
+            // "You already have it", and it isn't here.
+            let low = said.to_lowercase();
+            let says_its_here = ["already", "built-in", "you have"]
+                .iter()
+                .any(|says| low.contains(says));
+            let not_here = looked_up.to_be_had.iter().find(|name| names(said, name));
+            if let (true, Some(name), false) = (says_its_here, not_here, told_off) {
+                let isnt = t!("lookups.isnt_here", name = name);
+                looked_up.facts.push(isnt);
+                told_off = true;
+                continue;
+            }
+            return Some(self.with_its_buttons(said, &looked_up, answer.source, answer.took_ms));
         }
     }
 
     /// "do: install gimp" at the end is a button, when it is something that
     /// can be done here.
-    fn with_its_buttons(&self, said: &str, source: Source, took_ms: u64) -> Reply {
+    fn with_its_buttons(
+        &self,
+        said: &str,
+        looked_up: &Known,
+        source: Source,
+        took_ms: u64,
+    ) -> Reply {
+        // At the end of a line it is a line of its own.
+        let said = said.replace(" do: ", "\ndo: ");
         let mut words = Vec::new();
         let mut orders: Vec<String> = Vec::new();
         for line in said.lines() {
             let low = line.trim_start_matches(['-', '*', ' ', '>']);
             match low.strip_prefix("do:").or_else(|| low.strip_prefix("Do:")) {
                 Some(order) => {
-                    let order = order.trim().trim_matches(['"', '`', '.']).to_string();
+                    let order = order.replace(['"', '`', '(', ')'], "");
+                    let order = order.trim().trim_end_matches('.').to_string();
                     if self.knows(&order) && !orders.contains(&order) && orders.len() < 3 {
                         orders.push(order);
                     }
                 }
                 None if low.to_lowercase().starts_with(SUM) => {}
                 None => words.push(line),
+            }
+        }
+        // What is recommended can be done, whether it says so or not.
+        let here = looked_up.here.iter().map(|name| ("open", name));
+        let had = looked_up.to_be_had.iter().map(|name| ("install", name));
+        let said = words.join("\n");
+        for (deed, name) in here.chain(had) {
+            let order = [deed, name.as_str()].join(" ");
+            let there = orders.iter().any(|o| o.eq_ignore_ascii_case(&order));
+            if !there && orders.len() < 2 && names(&said, name) && self.knows(&order) {
+                orders.push(order);
             }
         }
         let mut reply = Reply {

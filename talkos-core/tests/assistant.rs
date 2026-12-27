@@ -767,8 +767,11 @@ fn start(
     // Someone else's computer has other programs.
     let theirs = std::fs::read_to_string(home.join(".apps.tsv")).unwrap_or_default();
     installed.extend(theirs.lines().filter_map(|line| {
-        let (name, category) = line.split_once('=')?;
-        Some(app(&name.to_lowercase().replace(' ', "-"), name, category))
+        let (name, about) = line.split_once('=')?;
+        let mut about = about.split(';');
+        let mut app = app(&name.to_lowercase().replace(' ', "-"), name, about.next()?);
+        app.keywords = about.map(str::to_string).collect();
+        Some(app)
     }));
     std::fs::create_dir_all(home.join("../data")).unwrap();
     let parts = Parts {

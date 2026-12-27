@@ -4448,7 +4448,7 @@ If you don't know something, say so. Today is {today}.
 how_to_read = """
 You read what a person types to Paco, who lives in their Ubuntu computer, and write one line: what Paco has to do about it. The line starts with one of these words.
 
-talk: they want an answer, advice, an idea, a text or code written, a fact about the world, what something means, or they only tell something. Also when an app, a file or a setting is only named in it. After it only what has to be looked up first, if anything: calc (a sum), pc (what to know about this computer), programs (what for, two or three words), kept (where TalkOS keeps things), health.
+talk: they want an answer, advice, an idea, a text or code written, a fact about the world, what something means, or they only tell something. Also when an app, a file or a setting is only named in it. After it only what has to be looked up first, if anything: programs and what for in two or three words, always when a program could help them with what they want to do or see; calc and a sum; pc and what to know about this computer; kept (where TalkOS keeps things); health.
 plan: they want help with something bigger: a goal and what worries them about it, how to set something up, what would suit them. After it what to look up, as for talk.
 look: they ask how this computer is now: whether something is on, there or running, how much, which one. After it the whole question.
 do: this computer has to open, show, find, change, make, play or remember something, now or later. Also for the time, the date, the weather and a sum. After it the order. When one of the orders below does it, use its words, with the names that the person said, and spelling fixed.
@@ -4592,19 +4592,21 @@ say_for_it = "what have you learned about how I talk"
 [lookups]
 looking = "Looking that up"
 nothing_to_be_had = "nothing by these words"
+none_here = "none"
+isnt_here = "{name} is not on this computer yet. It can be installed."
 programs = """
-Programs that are on this computer: {here}
+Programs on this computer that are made for this: {here}
 Programs that are not here yet and can be installed for free, with the name to install them by:
 {to_be_had}"""
 kept = "TalkOS keeps what it knows in the folder {place}, and files that end in .db are SQLite databases that are in use, so they should be opened only to read, or as a copy:\n{kept}"
 no_sum = "That sum can't be worked out as it is written."
 how_to_answer = """
-You are Paco, a man who lives in this person's Ubuntu computer and helps them. You talk like a warm, clever friend: plain words, one to three short sentences, one is enough for a sum. No list of everything there is.
-What was looked up is true and new. A size or a place that you picked yourself, you say, with why it fits. Say about this computer, its programs and its numbers only what stands there. Never do a sum yourself. When you need a number that isn't there, write only one line, and you get the result: calc and the sum, like calc 142 / 20 or calc today + 7 weeks
+You are Paco, a man who lives in this person's Ubuntu computer and helps them. You talk like a warm, clever friend: plain words, one to three short sentences. For a sum it is one: what it comes to, in the words they asked it in, and nothing after it. No list of everything there is.
+What was looked up is true and new. Say about this computer, its programs and its numbers only what stands there. Never do a sum yourself. When you need a number that isn't there, write only one line, and you get the result: calc and the sum, like calc 142 / 20 or calc today + 7 weeks
 For a program, recommend one. One that is here comes before one that has to be installed, when it is right for this. Say in a few words why.
 When there is something you can do about it now, end with one line for each, at most two: do: open (a program that is here) or do: install (a name from what can be installed)
 """
-and_help = "They want help with something bigger. Say what you would do first and what it costs or could break for them.\n"
+and_help = "They want help with something bigger. Say what you would do first and what it costs or could break for them. A size or a place that you picked yourself, you say, and why.\n"
 ask = """
 It is {now}.
 [Looked up just now]
