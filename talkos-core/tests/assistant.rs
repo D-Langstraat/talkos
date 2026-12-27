@@ -1047,7 +1047,20 @@ fn with_no_model_a_guess_is_only_offered() {
     assert_eq!(s.questions_to_the_model(), before);
 }
 
-/// Nobody reads, so nothing changes before a yes, whatever is said.
+/// Orders that say what to do and what with. The rules take in every word.
+const NAMED: &[&str] = &[
+    "make everything dark and turn the sound up",
+    "please lower music volume",
+    "please mute my speaker",
+    "turn up the volume on my speakers",
+    "can you turn up your volume",
+    "make evrything drak",
+    "volum dwon a litle",
+    "louder",
+];
+
+/// Nobody reads, so nothing changes before a yes, whatever is said. Only what
+/// is named is no guess.
 fn nothing_is_done_on_a_guess(half: usize) {
     let mut done = Vec::new();
     for ask in asks::all_of_them().into_iter().skip(half).step_by(2) {
@@ -1070,6 +1083,7 @@ fn nothing_is_done_on_a_guess(half: usize) {
             .iter()
             .any(|c| changes.iter().any(|does| c.contains(does)))
             && !reply.asks
+            && !NAMED.contains(&ask)
         {
             done.push(format!("{ask}: {}", ran.last().unwrap()));
         }

@@ -89,10 +89,26 @@ const FORM: &[&str] = &[
 const HOW_EXACTLY: &[&str] = &["in", "on", "at", "by", "called", "named", "for", "until"];
 
 /// "It's too loud" says how things are, and leaves the rest to him.
-fn only_states(text: &str) -> bool {
+pub(super) fn only_states(text: &str) -> bool {
     const HOW_IT_IS: &[&str] = &[
-        "too", "it", "it's", "its", "i", "i'm", "im", "my", "the", "there", "this", "that",
-        "that's", "thats",
+        "too",
+        "it",
+        "it's",
+        "its",
+        "i",
+        "i'm",
+        "im",
+        "my",
+        "the",
+        "there",
+        "this",
+        "that",
+        "that's",
+        "thats",
+        "something",
+        "everything",
+        "nothing",
+        "somebody",
     ];
     const WISHES: &[&str] = &["want", "need", "would", "wish", "like"];
     let mut all = words(text);

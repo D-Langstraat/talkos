@@ -9,7 +9,7 @@
 use super::abilities;
 use super::again;
 use super::ambiguity::{Decision, Gap, Reason};
-use super::asking::NOT_THAT;
+use super::asking::{only_states, NOT_THAT};
 use super::brain::{Carries, Question, Task};
 use super::desktop_words;
 use super::did_that;
@@ -634,8 +634,8 @@ impl Assistant {
             .is_some_and(|since| since.elapsed() < NOBODY_READS)
     }
 
-    /// Without a model there are only the guesses of a rule that didn't take in
-    /// every word. It may look, and what it would change waits for a yes.
+    /// Without a model there are the rules. What they read in every word is
+    /// done, and with a word left over it is a guess that waits for a yes.
     fn only_offered(
         &mut self,
         session: &mut Session,
@@ -655,6 +655,7 @@ impl Assistant {
         if only_asks_all_along(text) || reading.as_ref().is_some_and(|reading| reading.looks) {
             return None;
         }
+        let left = reading.as_ref().map(|r| reading::left_over(text, r));
         let heard = reading.map(|reading| reading::heard(text, &reading));
         let heard = heard.filter(|heard| self.knows(heard));
         let heard = heard.or_else(|| exactly(text)?.in_words());
@@ -665,7 +666,17 @@ impl Assistant {
         if nearest::only_looks(&heard) {
             return None;
         }
-        Some(self.ask_whether(text, heard))
+        // "Remember that the key is under the pot" is named, whoever reads it.
+        let gap = match left {
+            Some(left) if !left.is_empty() => Some(Gap::Deed),
+            _ if only_states(text) => Some(Gap::Deed),
+            _ => self.left_open(text, "", &heard),
+        };
+        match self.decide(&heard, gap, false) {
+            Decision::Do | Decision::AlwaysAsk => None,
+            // Without anybody who understands it, a guess stays a question.
+            Decision::DoAndSay | Decision::Ask => Some(self.ask_whether(text, heard)),
+        }
     }
 
     /// One plain word that he can't, and what comes nearest.
@@ -709,7 +720,7 @@ impl Assistant {
         for turn in turns.into_iter().rev() {
             let line = turn.text.split_whitespace().collect::<Vec<_>>().join(" ");
             let line = crate::core::text::shorten(&line, 160);
-            let who = match &*turn.role {
+            let who = match turn.role {
                 "user" => t!("front.they"),
                 _ => t!("front.paco"),
             };
