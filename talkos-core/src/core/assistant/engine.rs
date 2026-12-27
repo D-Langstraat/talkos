@@ -682,6 +682,8 @@ pub struct Assistant {
     pub(super) was_read: Option<String>,
     /// What was taken for something was read together with what came before it.
     pub(super) came_after: bool,
+    /// It was read by itself since, and means something else then.
+    pub(super) only_there: bool,
     /// Wordings to read once more by themselves, when nobody waits. Those that
     /// mean the same then are kept.
     pub(super) to_read_alone: Vec<(String, String)>,
@@ -939,6 +941,7 @@ impl Assistant {
             is_talk: false,
             was_read: None,
             came_after: false,
+            only_there: false,
             to_read_alone: Vec::new(),
             unread: None,
             asked_so_far: 0,

@@ -1349,6 +1349,30 @@ fn what_says_all_of_it_is_known_the_second_time() {
     assert_eq!(s.say("open firefox").text, "Opening Firefox.");
     let now = s.model.readings.load(std::sync::atomic::Ordering::Relaxed);
     assert_eq!(now, read, "it was read twice");
+
+    // What may lean on the lines before is read by itself in a quiet moment,
+    // and then it is known just as well.
+    s.reads(&["do: open firefox", "do: open firefox"]);
+    s.say("crank that web thingy open for me");
+    assert!(s.assistant.has_one_to_read());
+    s.assistant.reads_one_alone();
+    assert!(!s.assistant.has_one_to_read());
+    assert_eq!(
+        s.say("crank that web thingy open for me").text,
+        "Opening Firefox."
+    );
+
+    // By itself it is something else, so it isn't learned, and not read again.
+    s.reads(&["do: open firefox", "talk:"]);
+    s.say("go on with that same one");
+    s.assistant.reads_one_alone();
+    assert!(!s.assistant.has_one_to_read());
+    s.say("thanks");
+    assert!(!s.assistant.has_one_to_read());
+    assert_eq!(
+        s.assistant.what_it_learned("go on with that same one"),
+        None
+    );
 }
 
 #[test]

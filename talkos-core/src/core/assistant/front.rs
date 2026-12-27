@@ -632,6 +632,7 @@ impl Assistant {
             self.note_what_it_meant(text, orders[0], reply);
             // "Open Firefox" says all of it, whatever came before. "The
             // cheaper one" only means something behind another line.
+            self.only_there = false;
             self.came_after = super::asking::leans_on_the_last(text)
                 || takes_from_before(orders[0], text, &before_it, 0);
         }
@@ -790,10 +791,22 @@ impl Assistant {
     /// Whether something waits to be read by itself, so that it is known the
     /// next time.
     pub fn has_one_to_read(&self) -> bool {
-        !self.to_read_alone.is_empty()
+        let last = self.took_it_for.is_some() && self.came_after && !self.only_there;
+        last || !self.to_read_alone.is_empty()
     }
 
     pub fn reads_one_alone(&mut self) -> bool {
+        let last = self.took_it_for.clone();
+        let last = last.filter(|_| self.came_after && !self.only_there);
+        // What was said last isn't known to be right before they say more. Read
+        // now, it is known as soon as they do.
+        if let Some((said, meant)) = last {
+            let alone = self.ask_what_they_want(&said, "");
+            let same = |alone: Understood| alone.wants == Wants::Act && alone.request == meant;
+            self.came_after = !alone.is_some_and(same);
+            self.only_there = self.came_after;
+            return true;
+        }
         let Some((said, meant)) = self.to_read_alone.pop() else {
             return false;
         };

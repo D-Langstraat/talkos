@@ -682,6 +682,7 @@ impl Assistant {
         let came_after = std::mem::take(&mut self.came_after);
         match self.took_it_for.take() {
             // "And in London" means something else after another line.
+            Some(_) if !objects && came_after && self.only_there => {}
             Some(pair) if !objects && came_after => self.to_read_alone.push(pair),
             Some((said, meant)) if !objects => self.pick_up(&said, &meant, How::Done),
             // The same guess isn't made twice.
