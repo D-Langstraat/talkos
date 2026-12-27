@@ -81,9 +81,11 @@ impl SemanticSearchService {
         if path_lower.contains(&query_lower) {
             boost += 0.20;
         }
-        if text_lower.contains(&query_lower) {
-            boost += 0.20;
+        // Every pattern below has the query in it.
+        if !text_lower.contains(&query_lower) {
+            return boost;
         }
+        boost += 0.20;
 
         // Definition-pattern boost (one-time max)
         // Check for definition patterns: pub struct/enum/trait/fn, impl
@@ -141,6 +143,10 @@ impl SemanticSearchService {
     /// Scans text line-by-line, case-sensitive for exact identifier match.
     /// Returns boost in [0.0, 0.80].
     fn rust_definition_boost(query: &str, text: &str) -> f32 {
+        // Every pattern below has the query in it.
+        if !text.contains(query) {
+            return 0.0;
+        }
         // Scan line-by-line for definition patterns
         for line in text.lines() {
             let line_trimmed = line.trim_start();
@@ -381,7 +387,7 @@ impl SemanticSearchService {
         options: &SearchOptions,
     ) -> (Vec<(f32, database::CandidateRow)>, u32) {
         use crate::core::semantic_search::database;
-        use crate::core::semantic_search::vectorizer::{cosine, vectorize_text, VECTOR_VERSION};
+        use crate::core::semantic_search::vectorizer::{vectorize_text, VECTOR_VERSION};
 
         // Increment query counter
         let count = self.query_count.fetch_add(1, Ordering::Relaxed) + 1;
@@ -405,7 +411,7 @@ impl SemanticSearchService {
             return (vec![], 0);
         }
 
-        // Step 3: Fetch candidates with scope filtering (ST-0301)
+        // Step 3: Open the database
         let conn = match database::open_database() {
             Ok(conn) => conn,
             Err(e) => {
@@ -413,24 +419,6 @@ impl SemanticSearchService {
                 return (vec![], 0);
             }
         };
-
-        let (candidates, skipped_invalid_vectors) =
-            match database::fetch_candidates(&conn, scope, VECTOR_VERSION) {
-                Ok((candidates, skipped)) => (candidates, skipped),
-                Err(e) => {
-                    log::debug!("[SemanticSearchService] Failed to fetch candidates: {}", e);
-                    return (vec![], 0);
-                }
-            };
-
-        log::debug!(
-            "[SemanticSearchService] Found {} candidates after scope filtering",
-            candidates.len()
-        );
-
-        if candidates.is_empty() {
-            return (vec![], skipped_invalid_vectors);
-        }
 
         // Step 4: Compute cosine similarity for each candidate
         // Bounds clamping (ST-0304E)
@@ -446,9 +434,15 @@ impl SemanticSearchService {
 
         let mut scored_candidates: Vec<(f32, database::CandidateRow)> = Vec::new();
 
-        for candidate in candidates {
+        let question: Vec<(usize, f32)> = query_vector
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, weight)| *weight != 0.0)
+            .collect();
+        let score = |candidate: &database::Seen<'_>| {
             // Compute cosine similarity (dot product since both are normalized)
-            let mut cosine_score = cosine(&query_vector, &candidate.vector);
+            let mut cosine_score = candidate.close_to(&question);
 
             // Guard against NaN/inf (ST-0304E)
             // Note: We clamp to 0.0, not skip, so this doesn't count as skipped (ST-0304F)
@@ -457,12 +451,12 @@ impl SemanticSearchService {
             }
 
             // ST-0304G: Apply lexical boost
-            let lexical_boost = Self::lexical_boost(query, &candidate.path, &candidate.text);
+            let lexical_boost = Self::lexical_boost(query, candidate.path, candidate.text);
 
             // ST-0304H: Apply definition boost, usage penalty, and test penalty
-            let definition_boost = Self::rust_definition_boost(query, &candidate.text);
-            let usage_penalty = Self::usage_penalty(query, &candidate.text);
-            let test_penalty = Self::test_chunk_penalty(&candidate.text);
+            let definition_boost = Self::rust_definition_boost(query, candidate.text);
+            let usage_penalty = Self::usage_penalty(query, candidate.text);
+            let test_penalty = Self::test_chunk_penalty(candidate.text);
 
             // Combine all boosts and penalties
             let final_score =
@@ -470,19 +464,30 @@ impl SemanticSearchService {
                     .clamp(0.0, 1.0);
 
             // Guard against non-finite final score
-            let final_score = if final_score.is_finite() {
+            if final_score.is_finite() {
                 final_score
             } else {
                 0.0
-            };
-
-            // Filter by min_score (using final_score)
-            if final_score >= min_score {
-                scored_candidates.push((final_score, candidate));
             }
-        }
+        };
 
-        // Step 5: Sort with deterministic tie-breakers
+        // Step 5: Go through what is in scope (ST-0301), and keep only what
+        // passes min_score (using final_score)
+        let went = database::each_candidate(&conn, scope, VECTOR_VERSION, false, |candidate| {
+            let final_score = score(candidate);
+            if final_score >= min_score {
+                scored_candidates.push((final_score, candidate.to_row()));
+            }
+        });
+        let skipped_invalid_vectors = match went {
+            Ok(skipped) => skipped,
+            Err(e) => {
+                log::debug!("[SemanticSearchService] Failed to fetch candidates: {}", e);
+                return (vec![], 0);
+            }
+        };
+
+        // Step 6: Sort with deterministic tie-breakers
         // Sort by: final_score DESC, path ASC, start_line ASC, end_line ASC, workspace ASC, source ASC, chunk_id ASC
         // Use f32::total_cmp for deterministic float comparison
         scored_candidates.sort_by(|a, b| {
@@ -621,28 +626,40 @@ fn by_rare_words(
             |r| r.get(0),
         )
         .unwrap_or(0.0);
-    let mut scores: HashMap<String, f64> = HashMap::new();
-    let mut whole = 0.0;
-    for word in words.iter().take(8) {
-        let with_it = || -> rusqlite::Result<Vec<String>> {
-            conn.prepare_cached(&format!(
-                "SELECT id FROM chunks WHERE source IN ({sources})
-                 AND instr(lower(text), ' ' || ?1) > 0"
-            ))?
-            .query_map([word], |r| r.get(0))?
-            .collect()
-        };
-        let Ok(ids) = with_it() else {
-            continue;
-        };
-        let weight = (1.0 + all / (ids.len() as f64 + 1.0)).ln();
-        whole += weight;
-        for id in ids {
-            *scores.entry(id).or_default() += weight;
+    words.truncate(8);
+    let inside: Vec<String> = words.iter().map(|word| format!(" {word}")).collect();
+    // One walk through the texts, however many words there are.
+    let mut with: Vec<(String, Vec<bool>)> = Vec::new();
+    let mut walk = || -> rusqlite::Result<()> {
+        let mut all = conn.prepare_cached(&format!(
+            "SELECT id, text FROM chunks WHERE source IN ({sources})"
+        ))?;
+        let mut rows = all.query([])?;
+        while let Some(row) = rows.next()? {
+            let text = row.get_ref(1)?.as_str()?.to_ascii_lowercase();
+            let has: Vec<bool> = inside.iter().map(|word| text.contains(word)).collect();
+            if has.contains(&true) {
+                with.push((row.get(0)?, has));
+            }
         }
+        Ok(())
+    };
+    if let Err(e) = walk() {
+        log::debug!("rare words skipped: {e}");
+        return Vec::new();
     }
+    let weights: Vec<f64> = (0..words.len())
+        .map(|at| {
+            let having = with.iter().filter(|(_, has)| has[at]).count();
+            (1.0 + all / (having as f64 + 1.0)).ln()
+        })
+        .collect();
+    let whole: f64 = weights.iter().sum();
+    let scores = with.into_iter().map(|(id, has)| {
+        let there = has.iter().zip(&weights).filter(|(has, _)| **has);
+        (id, there.map(|(_, weight)| weight).sum::<f64>())
+    });
     let mut ranked: Vec<(String, f32)> = scores
-        .into_iter()
         .map(|(id, score)| (id, (score / whole) as f32))
         .collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));

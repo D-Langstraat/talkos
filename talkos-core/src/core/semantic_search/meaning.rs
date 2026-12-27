@@ -8,12 +8,13 @@
 //! Vectors are kept in the same database as the word index, under a version
 //! number of their own, and only new or changed text is ever sent to the model.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{params, Connection};
 
 use super::database;
 use super::hnsw::Hnsw;
+use super::packed::Packed;
 use crate::interprocess_communication::messages::SearchSource;
 
 /// Version number of these vectors in the database.
@@ -101,6 +102,31 @@ struct Graph {
 }
 
 impl Graph {
+    /// Linked anew once most of it is left over from what was replaced or
+    /// deleted. It takes up room, and it stands in the way of the rest.
+    fn make_small(&mut self) {
+        if self.chunks.len() < 2 * self.current.len() + 64 {
+            return;
+        }
+        let mut links = Hnsw::new(self.links.dims());
+        let (mut chunks, mut current) = (Vec::new(), HashMap::new());
+        for (items, vector) in self.links.vectors() {
+            for item in items {
+                let chunk = &self.chunks[*item as usize];
+                if self.current.get(chunk) != Some(item) {
+                    continue;
+                }
+                if let Ok(new) = links.insert(&vector) {
+                    chunks.resize(new as usize + 1, String::new());
+                    chunks[new as usize].clone_from(chunk);
+                    current.insert(chunk.clone(), new);
+                }
+            }
+        }
+        self.current = current;
+        (self.links, self.chunks) = (links, chunks);
+    }
+
     fn nearest(&mut self, to: &[f32], limit: usize) -> Vec<(String, f32)> {
         let wanted = limit * 2;
         let found = self.links.search(to, wanted, wanted.max(64));
@@ -234,20 +260,6 @@ impl MeaningIndex {
                 ..Self::default()
             };
         }
-        // Something was deleted, and it may not hold a place any longer.
-        let known: usize = self.graphs.values().map(|g| g.current.len()).sum();
-        let there: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM vectors v JOIN chunks c ON c.id = v.chunk_id
-                 WHERE v.version = ?1",
-                [MEANING_VERSION],
-                |r| r.get(0),
-            )
-            .map_err(text)?;
-        if usize::try_from(there).is_ok_and(|there| there < known) {
-            self.graphs.clear();
-            self.seen_until = 0;
-        }
         // Rows from the same millisecond as the last look are read again; the
         // chunk map keeps that harmless.
         let mut statement = conn
@@ -284,13 +296,34 @@ impl MeaningIndex {
             graph.current.insert(chunk, item);
             self.seen_until = updated;
         }
+        self.let_go(conn).map_err(text)
+    }
+
+    /// What was deleted may not hold a place any longer. With all that is new
+    /// in here, more than there is means that something went.
+    fn let_go(&mut self, conn: &Connection) -> rusqlite::Result<()> {
+        const THERE: &str = "from vectors v join chunks c on c.id = v.chunk_id
+             where v.version = ?1";
+        let known: usize = self.graphs.values().map(|g| g.current.len()).sum();
+        let count = format!("SELECT COUNT(*) {THERE}");
+        let there: i64 = conn.query_row(&count, [MEANING_VERSION], |r| r.get(0))?;
+        if usize::try_from(there).is_ok_and(|there| there < known) {
+            let mut all = conn.prepare(&format!("SELECT v.chunk_id {THERE}"))?;
+            let ids = all.query_map([MEANING_VERSION], |r| r.get::<_, String>(0))?;
+            let ids: HashSet<String> = ids.collect::<rusqlite::Result<_>>()?;
+            for graph in self.graphs.values_mut() {
+                graph.current.retain(|chunk, _| ids.contains(chunk));
+            }
+        }
+        for graph in self.graphs.values_mut() {
+            graph.make_small();
+        }
         Ok(())
     }
 }
 
 pub(crate) fn floats(bytes: &[u8]) -> Vec<f32> {
-    let numbers = bytes.as_chunks::<4>().0.iter();
-    numbers.map(|b| f32::from_le_bytes(*b)).collect()
+    Packed::of(bytes).unpack()
 }
 
 /// The vector of one chunk, when it has one.
@@ -423,5 +456,33 @@ pub(crate) mod tests {
         assert_eq!((health.texts, health.waiting), (101, 1));
         assert!(health.tried >= 20, "{health:?}");
         assert_eq!(health.found, health.nearest);
+    }
+
+    /// Chats are rewritten and deleted all the time. Neither what is gone nor
+    /// what was replaced takes the place of anything, or piles up.
+    #[test]
+    fn what_is_gone_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = database::open_database_at(&dir.path().join("i.sqlite")).unwrap();
+        let model = ToyModel::default();
+        let mut index = MeaningIndex::default();
+        for round in 0..100 {
+            add(&conn, "changes", &format!("bread, for the time {round}"));
+            add(&conn, &format!("goes {round}"), "the flight to Lisbon");
+            catch_up(&conn, &model, 100).unwrap();
+            index.read(&conn, &model, "bread").unwrap();
+            let gone = format!("goes {round}");
+            conn.execute("DELETE FROM chunks WHERE id = ?1", [&gone])
+                .unwrap();
+            // Something new comes at the same time, so the number is the same.
+            add(&conn, &format!("stays {}", round % 5), "a loud sound");
+            catch_up(&conn, &model, 100).unwrap();
+            let question = index.read(&conn, &model, "aeroplane").unwrap();
+            let found = index.nearest(&question, &[], 10);
+            assert!(found.iter().all(|(id, _)| *id != gone), "{found:?}");
+        }
+        let graph = index.graphs.values().next().unwrap();
+        assert_eq!(graph.current.len(), 6);
+        assert!(graph.chunks.len() < 100, "{}", graph.chunks.len());
     }
 }

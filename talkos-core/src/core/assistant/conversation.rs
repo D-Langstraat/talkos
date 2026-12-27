@@ -23,6 +23,8 @@ const KEEP_AFTER_SUMMARY: usize = 4;
 const WORTH_SUMMING_UP: usize = 6;
 /// Texts embedded per quiet moment, so a new question never waits long.
 const EMBED_AT_A_TIME: usize = 4;
+/// Vectors from an older version that are made shorter per quiet moment.
+const PACK_AT_A_TIME: usize = 200;
 
 /// What background work comes to next.
 pub enum Quiet {
@@ -35,10 +37,15 @@ pub enum Quiet {
 
 pub fn read_meaning(model: &dyn Embedder) -> Result<usize, String> {
     let conn = database::open_database().map_err(|e| e.to_string())?;
+    let smaller = database::pack_some(&conn, PACK_AT_A_TIME).unwrap_or(false);
     let read = meaning::catch_up(&conn, model, EMBED_AT_A_TIME)?;
     // Their own things first, and then the manuals.
     let goes_on = read < EMBED_AT_A_TIME && Manuals::usual().read_on(Some(model))?;
-    Ok(if goes_on { EMBED_AT_A_TIME } else { read })
+    Ok(if goes_on || smaller {
+        EMBED_AT_A_TIME
+    } else {
+        read
+    })
 }
 
 /// Fewer messages than this keep the first guess as their name.

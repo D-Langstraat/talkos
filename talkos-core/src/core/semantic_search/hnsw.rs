@@ -70,6 +70,19 @@ impl StoredVector {
         }
     }
 
+    fn to_dense(&self, dims: usize) -> Vec<f32> {
+        match self {
+            StoredVector::Dense(v) => v.to_vec(),
+            StoredVector::Sparse { indices, values } => {
+                let mut all = vec![0.0; dims];
+                for (at, value) in indices.iter().zip(values.iter()) {
+                    all[usize::from(*at)] = *value;
+                }
+                all
+            }
+        }
+    }
+
     /// Fingerprint used to spot exact repeats.
     fn fingerprint(&self) -> u64 {
         let mut h = DefaultHasher::new();
@@ -249,6 +262,13 @@ impl Hnsw {
 
     pub fn dims(&self) -> usize {
         self.dims
+    }
+
+    /// Every vector, with the items that have it.
+    pub fn vectors(&self) -> impl Iterator<Item = (&[u32], Vec<f32>)> {
+        self.nodes
+            .iter()
+            .map(|node| (node.items.as_slice(), node.vector.to_dense(self.dims)))
     }
 
     /// Exact similarity between a query and one stored node.

@@ -31,6 +31,7 @@ pub mod log_discovery;
 pub mod log_indexer;
 pub mod log_ingestion;
 pub mod meaning;
+mod packed;
 pub mod reindex;
 pub mod service;
 pub mod tokenizer;

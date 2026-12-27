@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use blake3;
 use rusqlite::{params, Connection, OptionalExtension, Result as SqlResult};
 
+use super::packed::{self, Packed};
 use crate::interprocess_communication::messages::SearchSource;
 
 // ============================================================================
@@ -605,11 +606,7 @@ pub fn insert_vector(
         )));
     }
 
-    // Convert f32 slice to little-endian bytes
-    let mut bytes = Vec::with_capacity(dims * 4);
-    for &val in vector {
-        bytes.extend_from_slice(&val.to_le_bytes());
-    }
+    let bytes = packed::pack(vector);
 
     let updated_at = chrono::Utc::now().timestamp_millis();
 
@@ -659,6 +656,42 @@ pub fn get_chunk(conn: &Connection, chunk_id: &str) -> SqlResult<Option<ChunkRow
     .optional()
 }
 
+/// Vectors from before zeros were left out, a few at a time. True while there
+/// may be more of them.
+pub fn pack_some(conn: &Connection, most: usize) -> SqlResult<bool> {
+    let whole = crate::core::semantic_search::vectorizer::VECTOR_DIMS * 4;
+    let old: Vec<(i64, Vec<u8>)> = conn
+        .prepare_cached("SELECT rowid, vector FROM vectors WHERE length(vector) = ?1 LIMIT ?2")?
+        .query_map(params![whole as i64, most as i64], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<SqlResult<_>>()?;
+    let all = conn.unchecked_transaction()?;
+    let mut smaller = 0;
+    for (row, bytes) in &old {
+        let packed = packed::pack(&Packed::of(bytes).unpack());
+        if packed.len() < whole {
+            all.execute(
+                "UPDATE vectors SET vector = ?1 WHERE rowid = ?2",
+                params![packed, row],
+            )?;
+            smaller += 1;
+        }
+    }
+    all.commit()?;
+    if smaller > 0 && old.len() == most {
+        return Ok(true);
+    }
+    // The room is given back once most of the file is empty.
+    let pages =
+        |what: &str| conn.query_row(&["PRAGMA ", what].concat(), [], |r| r.get::<_, i64>(0));
+    let (all, free) = (pages("page_count")?, pages("freelist_count")?);
+    if all > 1_000 && free * 2 > all {
+        conn.execute_batch("VACUUM")?;
+    }
+    Ok(false)
+}
+
 /// Get a vector by chunk_id and version.
 pub fn get_vector(conn: &Connection, chunk_id: &str, version: u32) -> SqlResult<Option<VectorRow>> {
     conn.query_row(
@@ -668,17 +701,10 @@ pub fn get_vector(conn: &Connection, chunk_id: &str, version: u32) -> SqlResult<
             let dims: i64 = row.get(1)?;
             let vector_bytes: Vec<u8> = row.get(2)?;
 
-            // Convert bytes back to f32 slice
-            let mut vector = Vec::with_capacity(dims as usize);
-            for chunk in vector_bytes.as_chunks::<4>().0 {
-                let val = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                vector.push(val);
-            }
-
             Ok(VectorRow {
                 chunk_id: row.get(0)?,
                 dims: dims as usize,
-                vector,
+                vector: Packed::of(&vector_bytes).unpack(),
                 version: row.get(3)?,
                 updated_at: row.get(4)?,
             })
@@ -801,6 +827,27 @@ pub fn fetch_candidates(
     scope: &crate::interprocess_communication::messages::SearchScope,
     vector_version: u32,
 ) -> Result<(Vec<CandidateRow>, u32), DatabaseError> {
+    let mut candidates = Vec::new();
+    let skipped = each_candidate(conn, scope, vector_version, true, |seen| {
+        let vector = seen.vector.unpack();
+        candidates.push(CandidateRow {
+            vector,
+            ..seen.to_row()
+        });
+    })?;
+    Ok((candidates, skipped))
+}
+
+/// The same, one after the other, and nothing is kept: after a year of talk
+/// all of them together are hundreds of megabytes. `in_order` is by path and
+/// line, which costs a copy of everything.
+pub fn each_candidate(
+    conn: &Connection,
+    scope: &crate::interprocess_communication::messages::SearchScope,
+    vector_version: u32,
+    in_order: bool,
+    mut each: impl FnMut(&Seen<'_>),
+) -> Result<u32, DatabaseError> {
     // Build SQL query incrementally
     let mut sql = String::from(
         r#"
@@ -913,7 +960,9 @@ pub fn fetch_candidates(
     }
 
     // Add deterministic ordering
-    sql.push_str(" ORDER BY c.path ASC, c.start_line ASC");
+    if in_order {
+        sql.push_str(" ORDER BY c.path ASC, c.start_line ASC");
+    }
 
     // Execute query - build params vector with owned values
     let mut stmt = conn
@@ -949,69 +998,76 @@ pub fn fetch_candidates(
         .map(|v| v as &dyn rusqlite::ToSql)
         .collect();
 
-    let rows = stmt
-        .query_map(rusqlite::params_from_iter(param_refs.iter()), |row| {
-            let chunk_id: String = row.get(0)?;
-            let source: String = row.get(1)?;
-            let workspace: String = row.get(2)?;
-            let path: String = row.get(3)?;
-            let start_line: i64 = row.get(4)?;
-            let end_line: i64 = row.get(5)?;
-            let text: String = row.get(6)?;
-            let dims: i64 = row.get(7)?;
-            let vector_bytes: Vec<u8> = row.get(8)?;
-
-            // Decode vector from bytes
-            let mut vector = Vec::with_capacity(dims as usize);
-            for chunk in vector_bytes.as_chunks::<4>().0 {
-                let val = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                vector.push(val);
-            }
-
-            Ok(CandidateRow {
-                chunk_id,
-                source,
-                workspace,
-                path,
-                start_line,
-                end_line,
-                text,
-                dims: dims as usize,
-                vector,
-            })
-        })
-        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to execute query: {}", e)))?;
-
-    // Collect results with dims/version sanity checks (ST-0304F: count skipped invalid vectors)
+    // Rows with a vector of the wrong size are counted and left out
+    // (ST-0304F): the version is checked above.
     use crate::core::semantic_search::vectorizer::VECTOR_DIMS;
-    let mut candidates = Vec::new();
+    let failed = |e| DatabaseError::SqlFailed(format!("Failed to read candidate row: {e}"));
+    let mut rows = stmt
+        .query(rusqlite::params_from_iter(param_refs.iter()))
+        .map_err(|e| DatabaseError::SqlFailed(format!("Failed to execute query: {}", e)))?;
     let mut skipped_invalid_vectors: u32 = 0;
-
-    for row_result in rows {
-        let row = row_result.map_err(|e| {
-            DatabaseError::SqlFailed(format!("Failed to read candidate row: {}", e))
-        })?;
-
-        // Guard: Skip candidates with wrong dims or version (sanity check)
-        // Note: version is already filtered in SQL, but we double-check dims here
-        if row.dims != VECTOR_DIMS {
-            // Skip this candidate (don't crash, don't log per-row - ST-0304F)
+    while let Some(row) = rows.next().map_err(failed)? {
+        let seen = Seen::of(row).map_err(failed)?;
+        let dims: i64 = row.get(7).map_err(failed)?;
+        if dims != VECTOR_DIMS as i64 || seen.vector.len() != VECTOR_DIMS {
             skipped_invalid_vectors += 1;
             continue;
         }
+        each(&seen);
+    }
+    Ok(skipped_invalid_vectors)
+}
 
-        // Verify vector length matches dims
-        if row.vector.len() != VECTOR_DIMS {
-            // Skip this candidate (don't crash, don't log per-row - ST-0304F)
-            skipped_invalid_vectors += 1;
-            continue;
-        }
+/// A chunk where it lies in the database, only for as long as it is looked at.
+pub struct Seen<'a> {
+    pub chunk_id: &'a str,
+    pub source: &'a str,
+    pub workspace: &'a str,
+    pub path: &'a str,
+    pub start_line: i64,
+    pub end_line: i64,
+    pub text: &'a str,
+    vector: Packed<'a>,
+}
 
-        candidates.push(row);
+impl<'a> Seen<'a> {
+    fn of(row: &'a rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let words = |at: usize| row.get_ref(at)?.as_str().map_err(rusqlite::Error::from);
+        Ok(Self {
+            chunk_id: words(0)?,
+            source: words(1)?,
+            workspace: words(2)?,
+            path: words(3)?,
+            start_line: row.get(4)?,
+            end_line: row.get(5)?,
+            text: words(6)?,
+            vector: Packed::of(row.get_ref(8)?.as_blob()?),
+        })
     }
 
-    // Return candidates and skipped count
-    Ok((candidates, skipped_invalid_vectors))
+    /// How close it is to a question, of which only the places that aren't
+    /// zero are given. Both have a length of one.
+    pub fn close_to(&self, question: &[(usize, f32)]) -> f32 {
+        let shared = question
+            .iter()
+            .map(|(at, weight)| weight * self.vector.at(*at));
+        shared.sum()
+    }
+
+    /// To keep, without its vector: whoever compares has done that by now.
+    pub fn to_row(&self) -> CandidateRow {
+        CandidateRow {
+            chunk_id: self.chunk_id.to_string(),
+            source: self.source.to_string(),
+            workspace: self.workspace.to_string(),
+            path: self.path.to_string(),
+            start_line: self.start_line,
+            end_line: self.end_line,
+            text: self.text.to_string(),
+            dims: self.vector.len(),
+            vector: Vec::new(),
+        }
+    }
 }
 
 /// Check if a file is unchanged (same mtime_ns and size_bytes).
@@ -2134,5 +2190,47 @@ pub mod tests {
             db_path_str, temp_path,
             "Default path should not equal temp override path"
         );
+    }
+
+    /// Written by an older version, with every zero. It becomes shorter and
+    /// says the same.
+    #[test]
+    fn an_old_vector_is_packed_and_stays_what_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_database_at(&dir.path().join("i.sqlite")).unwrap();
+        let vector = crate::core::semantic_search::vectorizer::vectorize_text("a red kettle");
+        let whole: Vec<u8> = vector.iter().flat_map(|n| n.to_le_bytes()).collect();
+        for id in ["one", "two", "three"] {
+            insert_chunk(
+                &conn,
+                id,
+                &SearchSource::Chat,
+                "global",
+                "chat/1",
+                1,
+                1,
+                "a red kettle",
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            insert_vector(&conn, id, vector.len(), &vector, 1).unwrap();
+        }
+        conn.execute("UPDATE vectors SET vector = ?1", [&whole])
+            .unwrap();
+        assert!(pack_some(&conn, 2).unwrap());
+        assert!(!pack_some(&conn, 2).unwrap());
+        let size = "SELECT MAX(length(vector)) FROM vectors";
+        let size: i64 = conn.query_row(size, [], |row| row.get(0)).unwrap();
+        assert!(size < 100, "{size}");
+        for id in ["one", "two", "three"] {
+            assert_eq!(get_vector(&conn, id, 1).unwrap().unwrap().vector, vector);
+        }
     }
 }
