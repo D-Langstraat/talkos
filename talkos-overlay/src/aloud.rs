@@ -1066,6 +1066,7 @@ mod tests {
             ("menu.rs", include_str!("menu.rs")),
             ("mic.rs", include_str!("mic.rs")),
             ("on_air.rs", include_str!("on_air.rs")),
+            ("open_now.rs", include_str!("open_now.rs")),
             ("timers.rs", include_str!("timers.rs")),
             ("pictures.rs", include_str!("pictures.rs")),
         ] {

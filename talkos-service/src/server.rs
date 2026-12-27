@@ -21,6 +21,7 @@ use talkos_core::core::assistant::while_it_runs;
 use talkos_core::core::assistant::{Assistant, Session};
 use talkos_core::core::desktop::apps;
 use talkos_core::core::exec::answers;
+use talkos_core::core::exec::one_job;
 use talkos_core::core::exec::right_name::clear_leftovers;
 use talkos_core::core::exec::runner::{self, BashRunner, Runner};
 use talkos_core::core::keys::wipe;
@@ -30,6 +31,7 @@ use talkos_core::core::timers::{State, Timers};
 use talkos_core::core::{paths, stores};
 
 use crate::client::Now;
+use crate::closes;
 use crate::corner::Corner;
 use crate::off_disk::OffDisk;
 use crate::on_air::Air;
@@ -210,6 +212,7 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
     let looks = Arc::clone(&shared);
     std::thread::spawn(move || looks.corner.watch());
     // None of these may wait for the assistant, which may be what waits.
+    one_job::is_watched_by(closes::looks_out);
     std::thread::spawn(point_out_questions);
     std::thread::spawn(note_what_is_busy);
     let update = Arc::clone(&shared);
@@ -432,6 +435,8 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
             ToService::Hello { cwd, in_passing } => {
                 for_one = in_passing;
                 session = Session::in_folder(cwd.filter(|folder| folder.is_dir()));
+                session.is_a_window = is_ours && !in_passing;
+                session.is_from_elsewhere = !caller.is_some_and(Caller::is_the_window);
                 shared.look_around();
                 let mut assistant = shared.assistant();
                 assistant.look_at_the_clock();
@@ -465,10 +470,11 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 send(&FromService::Going {
                     job: now.job,
                     download: shared.download.going(),
-                    question: now.question.filter(|_| is_ours),
+                    question: now.question.filter(|_| is_ours).map(Box::new),
                     timers: shared.timers.all(),
                     on_air: shared.air.on(),
                     beside: shared.corner.now(),
+                    open_for: one_job::open_for(),
                 })?;
             }
             ToService::Timer(id, what) => {
@@ -481,6 +487,8 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 });
             }
             ToService::Player(what) => shared.air.press(what),
+            // Whoever it is: to close something harms nobody.
+            ToService::LockNow => one_job::close_all(),
             // Only what shows a question can bring its answer.
             ToService::Answer { id, text } => {
                 if is_ours {

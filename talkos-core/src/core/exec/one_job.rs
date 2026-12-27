@@ -6,6 +6,8 @@
 //! from the first of them to the end of the job. The password itself is kept
 //! nowhere. When the job is over, `sudo` is told to forget it, so nothing that
 //! goes on afterwards can use it.
+//!
+//! Or it stays open for a while, when that is what they want: see [`Kept`].
 
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, PipeReader, Read};
@@ -16,16 +18,23 @@ use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use super::answers::{From as Source, Screen, Terminal};
-use super::keeper;
+use super::{keeper, only_sudo};
 
 thread_local! {
     static DEEP: Cell<usize> = const { Cell::new(0) };
     static SESSION: RefCell<Option<Arc<Session>>> = const { RefCell::new(None) };
     static WHAT_FOR: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The one that may stay open when the job is over.
+    static OPEN: RefCell<Option<Arc<Session>>> = const { RefCell::new(None) };
+    /// It is wanted that one stays open.
+    static STAYS: Cell<bool> = const { Cell::new(false) };
+    /// These very lines came from the person's own hand.
+    static BY_HAND: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -63,6 +72,99 @@ pub(super) fn is_for() -> Option<String> {
     WHAT_FOR.with_borrow(Clone::clone)
 }
 
+/// Every session that stays open, so that one press closes them all.
+static STAYING: Mutex<Vec<Weak<Session>>> = Mutex::new(Vec::new());
+/// Makes sure that somebody looks out for the lock screen and for sleep, and
+/// closes them then. Without it nothing stays open.
+static LOOKS_OUT: OnceLock<fn() -> bool> = OnceLock::new();
+/// Goes up each time that all were closed.
+static CLOSED: AtomicU64 = AtomicU64::new(0);
+/// For as long as they like.
+pub const UNTIL_LOCKED: u64 = u64::MAX;
+
+/// What a password opened, for one window and no one else.
+///
+/// It is a time and not a password: that is kept nowhere. `sudo` itself
+/// remembers that somebody typed it, for one terminal and the process that
+/// began it, and here both stay a while longer. Everything else on this
+/// computer has another terminal, and is asked there. When the window goes,
+/// this goes.
+#[derive(Default)]
+pub struct Kept(Option<Arc<Session>>);
+
+impl Kept {
+    /// Do a job, with what is open from before. When a password was typed for
+    /// it, that stays open for so many seconds, or not at all.
+    pub fn through<T>(&mut self, seconds: Option<u64>, work: impl FnOnce() -> T) -> (T, bool) {
+        if DEEP.get() > 0 {
+            return (work(), false);
+        }
+        let seconds = seconds.filter(|_| LOOKS_OUT.get().is_some());
+        let before = self.0.take().filter(|open| open.seconds_left().is_some());
+        let had_one = before.is_some();
+        let closed = CLOSED.load(Ordering::SeqCst);
+        OPEN.set(before);
+        STAYS.set(seconds.is_some());
+        let done = as_one_job(work);
+        STAYS.set(false);
+        let Some(session) = OPEN.take() else {
+            return (done, false);
+        };
+        let stays = match (had_one, seconds) {
+            (true, _) => session.seconds_left().is_some(),
+            // The screen was locked while the job went on.
+            (false, Some(seconds)) if CLOSED.load(Ordering::SeqCst) == closed => {
+                session.stay_open(seconds)
+            }
+            (false, _) => false,
+        };
+        self.0 = stays.then_some(session);
+        (done, stays && !had_one)
+    }
+}
+
+/// For a program that can tell when all has to be closed. The answer is
+/// whether it does from now on.
+pub fn is_watched_by(looks_out: fn() -> bool) {
+    let _ = LOOKS_OUT.set(looks_out);
+}
+
+fn staying() -> Vec<Arc<Session>> {
+    let mut all = STAYING.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|one| one.upgrade().is_some_and(|s| s.seconds_left().is_some()));
+    all.iter().filter_map(Weak::upgrade).collect()
+}
+
+/// The next command is asked for a password again. What runs is finished.
+pub fn close_all() {
+    CLOSED.fetch_add(1, Ordering::SeqCst);
+    for session in staying() {
+        session.let_go_after(0);
+    }
+}
+
+/// How long the last of them stays open, in seconds.
+pub fn open_for() -> Option<u64> {
+    staying().iter().filter_map(|s| s.seconds_left()).max()
+}
+
+/// Whether these lines would be asked for a password in this window, after a
+/// yes.
+pub fn asks_for_these(lines: &[String]) -> bool {
+    let is_open =
+        STAYS.get() && OPEN.with_borrow(|s| s.as_ref().is_some_and(|s| s.seconds_left().is_some()));
+    !is_open || !lines.iter().all(|line| only_sudo::is_all_there_is(line))
+}
+
+/// Run what the person typed here, or what was shown to them here and got a
+/// yes. Only that may use what is open.
+pub fn by_hand<T>(it_is: bool, work: impl FnOnce() -> T) -> T {
+    let before = BY_HAND.replace(it_is);
+    let done = work();
+    BY_HAND.set(before);
+    done
+}
+
 /// The session that this command shares with the rest of its job. `None` for
 /// one that doesn't need it.
 pub(super) fn session_for(command: &str) -> Option<Arc<Session>> {
@@ -72,15 +174,37 @@ pub(super) fn session_for(command: &str) -> Option<Arc<Session>> {
     if !needs || DEEP.get() == 0 {
         return None;
     }
-    SESSION.with_borrow_mut(|session| {
-        if session.as_ref().is_none_or(|s| !s.is_there()) {
-            *session = Session::open()
-                .inspect_err(|e| log::warn!("a job without a session of its own: {e}"))
-                .ok()
-                .map(Arc::new);
+    let of_the_job = SESSION.with_borrow(|s| s.clone().filter(|s| s.is_there()));
+    if of_the_job.is_some() {
+        return of_the_job;
+    }
+    let open = OPEN.with_borrow(|s| s.clone().filter(|s| s.is_there()));
+    // Anything else in the line would sit in the same terminal, and could ask
+    // `sudo` for more.
+    if BY_HAND.get() && STAYS.get() && only_sudo::is_all_there_is(command) {
+        if let Some(open) = open.filter(|s| s.is_new() || s.seconds_left().is_some()) {
+            return Some(open);
         }
-        session.clone()
-    })
+        OPEN.set(a_new_one());
+        return OPEN.with_borrow(Clone::clone);
+    }
+    // One password is enough for a job. But then it ends with it.
+    let of_the_job = match open.filter(|s| s.is_new()) {
+        Some(new) => {
+            OPEN.set(None);
+            Some(new)
+        }
+        None => a_new_one(),
+    };
+    SESSION.set(of_the_job.clone());
+    of_the_job
+}
+
+fn a_new_one() -> Option<Arc<Session>> {
+    Session::open()
+        .inspect_err(|e| log::warn!("a job without a session of its own: {e}"))
+        .ok()
+        .map(Arc::new)
 }
 
 pub(super) struct Session {
@@ -90,6 +214,8 @@ pub(super) struct Session {
     news: Mutex<mpsc::Receiver<String>>,
     /// Where it shows what a program writes past its output.
     shows: Arc<Mutex<Option<Arc<Mutex<Screen>>>>>,
+    /// When what stays open is over, in seconds since the computer started.
+    until: Mutex<Option<u64>>,
 }
 
 impl Session {
@@ -128,10 +254,18 @@ impl Session {
                     keeper::SOCKET => libc::fcntl(socket, libc::F_SETFD, 0),
                     _ => libc::dup2(socket, keeper::SOCKET),
                 };
-                match there {
-                    -1 => Err(std::io::Error::last_os_error()),
-                    _ => Ok(()),
+                if there == -1 {
+                    return Err(std::io::Error::last_os_error());
                 }
+                // Nothing else that happens to be open here goes along: what
+                // runs in there would have it too.
+                libc::syscall(
+                    libc::SYS_close_range,
+                    keeper::SOCKET as libc::c_uint + 1,
+                    libc::c_uint::MAX,
+                    libc::CLOSE_RANGE_CLOEXEC,
+                );
+                Ok(())
             });
         }
         let started = keeper.spawn()?;
@@ -166,6 +300,7 @@ impl Session {
             orders: Mutex::new(orders),
             news: Mutex::new(told),
             shows,
+            until: Mutex::default(),
         };
         // Nothing goes to it before nobody can look into it any more.
         match session.next_news()?.as_str() {
@@ -187,6 +322,56 @@ impl Session {
     fn is_there(&self) -> bool {
         let mut keeper = self.keeper.lock().unwrap_or_else(|e| e.into_inner());
         matches!(keeper.try_wait(), Ok(None))
+    }
+
+    fn until(&self) -> MutexGuard<'_, Option<u64>> {
+        self.until.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// It belongs to the job that goes on now.
+    fn is_new(&self) -> bool {
+        self.until().is_none()
+    }
+
+    /// `None` for one that is over, or that was never to stay.
+    fn seconds_left(&self) -> Option<u64> {
+        let until = (*self.until())?;
+        let left = until.saturating_sub(keeper::since_the_start().as_secs());
+        // The very last moment is too late to begin something.
+        (left > 1 && self.is_there()).then_some(left)
+    }
+
+    /// Whether it does: not when nobody typed a password in it.
+    fn stay_open(self: &Arc<Self>, seconds: u64) -> bool {
+        {
+            let orders = self.orders.lock().unwrap_or_else(|e| e.into_inner());
+            if keeper::ask_if_open(&orders).is_err() {
+                return false;
+            }
+        }
+        if !self.next_news().is_ok_and(|said| said == "open") {
+            return false;
+        }
+        let now = keeper::since_the_start().as_secs();
+        *self.until() = Some(now.saturating_add(seconds));
+        self.let_go_after(seconds);
+        let mut all = STAYING.lock().unwrap_or_else(|e| e.into_inner());
+        all.push(Arc::downgrade(self));
+        drop(all);
+        LOOKS_OUT.get().is_some_and(|looks_out| looks_out())
+    }
+
+    /// It ends by itself then, whatever becomes of this program.
+    fn let_go_after(&self, seconds: u64) {
+        let at = keeper::since_the_start().as_secs().saturating_add(seconds);
+        let mut until = self.until();
+        *until = Some(until.map_or(at, |until| until.min(at)));
+        drop(until);
+        let orders = self.orders.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = keeper::let_go_after(&orders, seconds) {
+            log::warn!("a session doesn't hear that it's over: {e}");
+            let _ = orders.shutdown(std::net::Shutdown::Both);
+        }
     }
 
     /// Start one more command in it.

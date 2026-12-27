@@ -72,6 +72,8 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false going::understand(text);
         false asked_first::understand(text);
         false permissions::understand(text);
+        false one_password::understand(text);
+        false drawn_here::understand(text);
         true runs_on::understand(text);
         false players::understand(text);
         true suggest::understand(text);

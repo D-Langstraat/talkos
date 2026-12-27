@@ -69,6 +69,8 @@ pub enum ToService {
     Timer(i64, OnTimer),
     /// A button beside what plays. Not answered.
     Player(OnPlayer),
+    /// What a password opened is closed again.
+    LockNow,
     /// What a running command asked for. Not answered. It goes straight to
     /// the command, and into no chat and no log.
     Answer {
@@ -128,7 +130,7 @@ pub enum FromService {
         download: Option<Going>,
         /// What the command waits for.
         #[serde(default)]
-        question: Option<Question>,
+        question: Option<Box<Question>>,
         /// What counts down, runs or rings.
         #[serde(default)]
         timers: Vec<Timer>,
@@ -138,6 +140,10 @@ pub enum FromService {
         /// Pictures that stand beside the time, as things are now.
         #[serde(default)]
         beside: Vec<Icon>,
+        /// For so many seconds one click is enough for the administrator's
+        /// work.
+        #[serde(default)]
+        open_for: Option<u64>,
     },
     /// How things are set now, sent just before each reply.
     Status(Status),

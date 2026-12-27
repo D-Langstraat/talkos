@@ -56,6 +56,15 @@ impl Caller {
         }
     }
 
+    /// Of ours, the one with the window. Asked when it says hello: from then on
+    /// it may be closed to a look.
+    pub fn is_the_window(self) -> bool {
+        self.is_ours()
+            && self
+                .program()
+                .is_some_and(|program| program.ends_with("talkos-overlay"))
+    }
+
     fn lies_here(self) -> bool {
         let me = Self {
             pid: std::process::id() as i32,

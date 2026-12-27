@@ -29,9 +29,37 @@ pub mod mistakes;
 pub mod one_bar;
 #[cfg(unix)]
 pub mod one_job;
+pub mod only_sudo;
 /// Where nothing asks for a password at a terminal.
 #[cfg(not(unix))]
 pub mod one_job {
+    pub const UNTIL_LOCKED: u64 = u64::MAX;
+
+    #[derive(Default)]
+    pub struct Kept;
+
+    impl Kept {
+        pub fn through<T>(&mut self, _: Option<u64>, work: impl FnOnce() -> T) -> (T, bool) {
+            (work(), false)
+        }
+    }
+
+    pub fn is_watched_by(_: fn() -> bool) {}
+
+    pub fn close_all() {}
+
+    pub fn open_for() -> Option<u64> {
+        None
+    }
+
+    pub fn asks_for_these(_: &[String]) -> bool {
+        true
+    }
+
+    pub fn by_hand<T>(_: bool, work: impl FnOnce() -> T) -> T {
+        work()
+    }
+
     pub fn as_one_job<T>(work: impl FnOnce() -> T) -> T {
         work()
     }

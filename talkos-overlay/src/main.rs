@@ -14,6 +14,7 @@ mod menu;
 mod mic;
 mod more;
 mod on_air;
+mod open_now;
 mod pictures;
 mod timers;
 mod toggle;
@@ -46,6 +47,7 @@ use talkos_core::core::assistant::dropped;
 use talkos_core::core::assistant::help_menu::{ABOUT, HELP};
 use talkos_core::core::assistant::matches::{Match, Matches};
 use talkos_core::core::assistant::menu::{Icon, Menu};
+use talkos_core::core::assistant::one_password::left;
 use talkos_core::core::assistant::said_at::{self, Said, Things};
 use talkos_core::core::assistant::schedule::notification;
 use talkos_core::core::assistant::{read_in, save_it};
@@ -212,6 +214,16 @@ enum Message {
     OnTimer(i64, OnTimer),
     /// A button beside what plays.
     OnPlayer(OnPlayer),
+    /// What the password opened is closed.
+    LockNow,
+    /// About the program that has the window: news of it, a key and the wheel
+    /// for it, how many letters fit, and an end to it.
+    FromDrawn(drawn::News),
+    DrawnKey(keyboard::Key, Option<String>, keyboard::Modifiers),
+    DrawnWheel(bool),
+    DrawnFits(usize, usize),
+    DrawnPaste(Option<String>),
+    CloseDrawn,
     /// Files are held over the window, or not any more.
     Over(Option<Vec<String>>),
     /// Something that one of the windows is told, and which.
@@ -3430,6 +3442,7 @@ impl App {
                 true => {
                     let [left, right] = ends;
                     column![row![left, line, going]
+                        .push(open_now::short(self.now.open_for))
                         .push(on_air::short(self.now.on_air.as_ref()))
                         .push(timers::first(&self.now.timers))
                         .push(row![self.time(), right].align_y(iced::Center))
@@ -3446,6 +3459,7 @@ impl App {
                 .push(self.waits_its_turn())
                 .push(timers::lines(&self.now.timers))
                 .push(on_air::line(self.now.on_air.as_ref()))
+                .push(open_now::line(self.now.open_for))
                 .push(line)
                 .spacing(4)
         } else {
@@ -3453,6 +3467,7 @@ impl App {
                 .push(self.waits_its_turn())
                 .push(timers::lines(&self.now.timers))
                 .push(on_air::line(self.now.on_air.as_ref()))
+                .push(open_now::line(self.now.open_for))
                 .push(self.middle())
                 .spacing(4)
         }
@@ -4709,7 +4724,8 @@ fn watch(waiting: &AtomicBool, send: &dyn Fn(Message)) {
                 || !newer.timers.is_empty()
                 || newer.timers != now.timers
                 || newer.on_air != now.on_air
-                || newer.beside != now.beside;
+                || newer.beside != now.beside
+                || newer.open_for.map(left) != now.open_for.map(left);
             now = newer;
             if news && !someone_waits {
                 send(Message::Tick(Box::new(now.clone())));

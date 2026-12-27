@@ -142,7 +142,9 @@ use super::workspaces;
 use super::yes_or_no::{self, Answer};
 pub(super) use super::yes_or_no::{confirmation, Confirmation};
 use super::{after_drop, close_button, save_it};
-use super::{asked_first, beside_time, go_ahead, going, help_menu, permissions};
+use super::{
+    asked_first, beside_time, drawn_here, go_ahead, going, help_menu, one_password, permissions,
+};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::canon::resolver::CanonResolver;
 use crate::core::capture::RuntimeLogCapture;
@@ -305,9 +307,32 @@ pub struct Session {
     pub(super) results: Vec<Evidence>,
     /// Lists of episodes from a private chat, which are never written down.
     pub(super) episodes: std::collections::BTreeMap<String, episodes::ShowList>,
+    /// What a password opened for this window, for a while.
+    open: one_job::Kept,
+    /// Someone sits at it, for as long as it goes on.
+    pub is_a_window: bool,
+    /// It came over a line that isn't the window's.
+    pub is_from_elsewhere: bool,
+    /// What was typed or pressed just now, letter for letter.
+    heard: String,
+    /// The lines of the question that just got a yes.
+    said_yes_to: Vec<String>,
 }
 
 impl Session {
+    /// Whether the person here wrote these very lines, or saw them and said
+    /// yes. A phrase that somebody taught, a schedule or a yes for always
+    /// doesn't count.
+    fn came_by_hand(&self, plan: &Plan) -> bool {
+        let typed = self.heard.strip_prefix('$').unwrap_or(&self.heard).trim();
+        let update = !plan.own_idea && snapshots::is_an_update(plan);
+        update
+            || plan
+                .commands
+                .iter()
+                .all(|line| line == typed || self.said_yes_to.contains(line))
+    }
+
     /// The words of a button that isn't on the newest answer any more.
     fn earlier_button(&self, text: &str) -> Option<String> {
         let said = text.trim().trim_end_matches(['.', '!', '?']).to_lowercase();
@@ -325,6 +350,24 @@ impl Session {
             start: cwd.clone(),
             cwd,
             ..Self::default()
+        }
+    }
+}
+
+impl Pending {
+    /// The commands that a yes is about.
+    fn lines(&self) -> Vec<String> {
+        match self {
+            Self::Plan(plan)
+            | Self::AfterInstalling(plan)
+            | Self::PowerAfter(plan, _)
+            | Self::Then(plan, _)
+            | Self::First(plan, _)
+            | Self::Room(plan, _)
+            | Self::PlayAfter(plan, _) => plan.commands.clone(),
+            Self::Remove(plan, trashes) => [&*plan.commands, &*trashes.commands].concat(),
+            Self::Job(job) => job.waiting().map_or(Vec::new(), |p| p.commands.clone()),
+            _ => Vec::new(),
         }
     }
 }
@@ -1219,7 +1262,22 @@ impl Assistant {
 
     /// Answer what someone said.
     pub fn handle(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
-        one_job::as_one_job(|| self.handle_it(session, text, progress))
+        let lasts = self.settings.commands.password_lasts;
+        session.heard = text.trim().to_string();
+        let mut open = std::mem::take(&mut session.open);
+        // Another chat may begin in here, in the same window.
+        let (is_a_window, from_elsewhere) = (session.is_a_window, session.is_from_elsewhere);
+        let seconds = lasts.seconds().filter(|_| is_a_window);
+        let (mut reply, opened) = open.through(seconds, || self.handle_it(session, text, progress));
+        session.open = open;
+        session.is_a_window = is_a_window;
+        session.is_from_elsewhere = from_elsewhere;
+        session.heard.clear();
+        session.said_yes_to.clear();
+        if opened {
+            one_password::is_enough(lasts, &mut reply);
+        }
+        reply
     }
 
     fn handle_it(&mut self, session: &mut Session, text: &str, progress: OnProgress) -> Reply {
@@ -2375,6 +2433,12 @@ impl Assistant {
         if let Some(wish) = permissions::understand(text) {
             return self.set_bash(wish);
         }
+        if let Some(wish) = one_password::understand(text) {
+            return self.password_wish(wish);
+        }
+        if let Some(wish) = drawn_here::understand(text) {
+            return self.draw_apart(wish.apart);
+        }
         if let Some(wish) = asked_first::understand(text) {
             return self.asked_first(&wish);
         }
@@ -3138,6 +3202,7 @@ impl Assistant {
             }
             return Reply::say(voice::left_alone());
         }
+        session.said_yes_to = pending.lines();
         match pending {
             Pending::SeeTerminal => self.see_the_terminal(See::Always),
             Pending::Offered(request) => self.answer(session, &request, progress),
@@ -3615,7 +3680,7 @@ impl Assistant {
         }
         let mut text = notes;
         text.push_str(&format!("{}?", plan.summary.trim_end_matches('.')));
-        if rating.sudo {
+        if rating.sudo && one_job::asks_for_these(&plan.commands) {
             text.push_str(t!("engine.it_needs_your_password"));
         }
         // Not when the question itself says what goes.
@@ -3861,7 +3926,17 @@ impl Assistant {
             ),
             false => t!("engine.password_to", what = mid_sentence(&plan.summary)),
         };
-        let result = one_job::what_for(&what_for, || self.run_noted(plan, &mut cwd));
+        // Whoever sits here may not know of it.
+        let what_for = match session.is_from_elsewhere {
+            true => t!("engine.password_not_from_here", what_for = what_for),
+            false => what_for,
+        };
+        let by_hand = session.came_by_hand(plan);
+        let result = one_job::by_hand(by_hand, || {
+            their_shell::as_typed(plan.by_enter, || {
+                one_job::what_for(&what_for, || self.run_noted(plan, &mut cwd))
+            })
+        });
         if plan.undo.is_some() {
             self.parts.undo.happened_now();
         }
@@ -9572,6 +9647,8 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || going::understand(text).is_some()
         || asked_first::understand(text).is_some()
         || permissions::understand(text).is_some()
+        || one_password::understand(text).is_some()
+        || drawn_here::understand(text).is_some()
         || help_menu::understand(text).is_some()
         || runs_on::understand(text).is_some()
         || players::understand(text).is_some()
@@ -10145,6 +10222,39 @@ pub(super) fn indent(text: &str) -> String {
 #[cfg(test)]
 mod reads {
     use super::*;
+
+    /// What a password opened is only for these.
+    #[test]
+    fn only_what_they_wrote_or_saw_is_by_their_own_hand() {
+        let line = "sudo systemctl restart cups";
+        let plan = |lines: &[&str]| {
+            let lines = lines.iter().map(|line| (*line).to_string()).collect();
+            Plan::new("Do it", lines)
+        };
+        let mut session = Session::default();
+        for (heard, by_hand) in [
+            (line, true),
+            ("$ sudo systemctl restart cups", true),
+            // A phrase that means it, or a part of a longer line.
+            ("the usual", false),
+            ("echo hi; sudo systemctl restart cups", false),
+            ("", false),
+        ] {
+            session.heard = heard.into();
+            assert_eq!(session.came_by_hand(&plan(&[line])), by_hand, "{heard}");
+        }
+        session.heard = "yes".into();
+        session.said_yes_to = Pending::Plan(plan(&[line])).lines();
+        assert!(session.came_by_hand(&plan(&[line])));
+        assert!(!session.came_by_hand(&plan(&[line, "sudo true"])));
+        // An update is the same whoever starts it, and not one that a model
+        // wrote.
+        let mut update = plan(&["sudo apt-get update && sudo apt-get upgrade -y"]);
+        session = Session::default();
+        assert!(session.came_by_hand(&update));
+        update.own_idea = true;
+        assert!(!session.came_by_hand(&update));
+    }
 
     #[test]
     fn a_slip_before_enter_is_no_part_of_a_question() {

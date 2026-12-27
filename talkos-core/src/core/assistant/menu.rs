@@ -335,7 +335,7 @@ pub(super) fn switch(label: &str, off: &str, on: &str, now: bool) -> Row {
     row(label, Kind::Switch, &choices, Some(usize::from(now)))
 }
 
-fn pick(label: &str, choices: &[(&str, &str)], now: Option<usize>) -> Row {
+pub(super) fn pick(label: &str, choices: &[(&str, &str)], now: Option<usize>) -> Row {
     row(label, Kind::Pick, choices, now)
 }
 

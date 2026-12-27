@@ -933,7 +933,9 @@ case "$1" in
 esac
 for try in 1 2 3; do
   [ -e "$mark" ] && exec "$@"
+  stty -echo < /dev/tty
   read -rsp '[sudo] password for sam: ' p < /dev/tty 2> /dev/tty; echo > /dev/tty
+  stty echo < /dev/tty
   [ "$p" = sesame ] && touch "$mark" || echo 'Sorry, try again.' > /dev/tty
 done
 exit 1
@@ -1009,6 +1011,69 @@ exit 1
         // A wrong one is asked for again, and the right one still counts.
         let (out, asked, left) = a_job(true, &steps[..1], &["simsim", "sesame"]);
         assert_eq!((asked, left, out[0].success()), (2, 0, true), "{out:?}");
+    }
+
+    /// What a password opened is there for the next job of the same window,
+    /// for its own lines and for its time, and for nothing else.
+    #[cfg(unix)]
+    #[test]
+    fn one_password_is_enough_for_a_while() {
+        use super::super::answers::{answer, question};
+        use super::super::one_job::{by_hand, close_all, is_watched_by, open_for, Kept, PRETEND};
+        use crate::core::keys::Secret;
+        use std::os::unix::fs::PermissionsExt;
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().unwrap();
+        let sudo = home.path().join("sudo");
+        std::fs::write(&sudo, SUDO).unwrap();
+        std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pretend = home.path().to_path_buf();
+        let (says, said) = std::sync::mpsc::channel();
+        let work = std::thread::spawn(move || {
+            on_my_own();
+            PRETEND.set(Some(pretend));
+            is_watched_by(|| true);
+            let (mut mine, mut other) = (Kept::default(), Kept::default());
+            let job = |kept: &mut Kept, seconds, hand, line: &str| {
+                let long = Duration::from_secs(20);
+                let run = || BashRunner.run_for_someone(line, Path::new("/tmp"), long);
+                let (done, opened) = kept.through(seconds, || by_hand(hand, run));
+                assert!(done.success(), "{line}: {done:?}");
+                says.send(opened).unwrap();
+                opened
+            };
+            let minute = Some(60);
+            assert!(job(&mut mine, minute, true, "sudo echo 1"), "opened");
+            assert!(open_for().is_some_and(|left| left <= 60));
+            assert!(!job(&mut mine, minute, true, "sudo echo 2"), "was open");
+            // Nobody else has it, and nothing they didn't see here.
+            job(&mut other, None, true, "sudo echo 3");
+            job(&mut mine, minute, false, "sudo echo 4");
+            job(&mut mine, minute, true, "sudo echo 5; echo mine");
+            assert!(!job(&mut mine, minute, true, "sudo echo 6"), "still open");
+            close_all();
+            assert_eq!(open_for(), None);
+            assert!(job(&mut mine, Some(3), true, "sudo echo 7"));
+            std::thread::sleep(Duration::from_secs(3));
+            assert_eq!(open_for(), None);
+            assert!(job(&mut mine, minute, true, "sudo echo 8"));
+            drop(mine);
+            assert_eq!(open_for(), None);
+        });
+        let (mut asked, mut all) = (0, Vec::new());
+        while !work.is_finished() {
+            let asks = question();
+            // Those that were over before this one was put.
+            all.extend(said.try_iter().map(|_| std::mem::take(&mut asked)));
+            if let Some(q) = asks {
+                asked += 1;
+                assert!(answer(q.id, &Secret::new("sesame")));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        work.join().unwrap();
+        all.extend(said.try_iter().map(|_| std::mem::take(&mut asked)));
+        assert_eq!(all, [1, 0, 1, 1, 1, 0, 1, 1], "asked for each");
     }
 
     /// One that is stopped ends its job, and the next one still works.

@@ -131,7 +131,7 @@ fn joined(word: &str) -> Option<f64> {
 }
 
 /// The length in these words, in seconds, and the words that aren't about it.
-fn length_in(words: &[String]) -> (Option<i64>, Vec<String>) {
+pub(super) fn length_in(words: &[String]) -> (Option<i64>, Vec<String>) {
     let at = |i: usize| words.get(i).map_or("", String::as_str);
     let (mut all, mut rest) = (None::<f64>, Vec::new());
     let mut i = 0;

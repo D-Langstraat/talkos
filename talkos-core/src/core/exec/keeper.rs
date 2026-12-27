@@ -93,13 +93,43 @@ pub(super) fn order(
     (&mut &*to).write_all(&all)
 }
 
+/// Let the password go after so many seconds.
+const LET_GO: u8 = b'u';
+/// Is there a password that counts?
+const IS_IT_OPEN: u8 = b'q';
+const ORDER: u8 = b'o';
+
+/// Whatever is at work is finished first. What it starts after that is asked
+/// for a password again.
+pub(super) fn let_go_after(to: &UnixStream, seconds: u64) -> std::io::Result<()> {
+    let mut all = [LET_GO; 9];
+    all[1..].copy_from_slice(&seconds.to_ne_bytes());
+    (&mut &*to).write_all(&all)
+}
+
+/// It says "open" or "shut".
+pub(super) fn ask_if_open(to: &UnixStream) -> std::io::Result<()> {
+    (&mut &*to).write_all(&[IS_IT_OPEN])
+}
+
+/// Goes on while the computer sleeps, and nobody can set it.
+pub(super) fn since_the_start() -> Duration {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: plain system call on one local.
+    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) };
+    Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+}
+
 const ROOM: usize = 64;
 
 #[repr(align(8))]
 struct Room([u8; ROOM]);
 
 fn send_files(to: &UnixStream, files: [RawFd; 3]) -> std::io::Result<()> {
-    let mut byte = *b"o";
+    let mut byte = [ORDER];
     let mut part = libc::iovec {
         iov_base: byte.as_mut_ptr().cast(),
         iov_len: 1,
@@ -127,8 +157,9 @@ fn send_files(to: &UnixStream, files: [RawFd; 3]) -> std::io::Result<()> {
     }
 }
 
-/// `None` when the other end is gone.
-fn receive_files(from: &UnixStream) -> std::io::Result<Option<[OwnedFd; 3]>> {
+/// The first byte, with the files that belong to an order. `None` when the
+/// other end is gone.
+fn receive(from: &UnixStream) -> std::io::Result<Option<(u8, Option<[OwnedFd; 3]>)>> {
     let mut byte = [0u8];
     let mut part = libc::iovec {
         iov_base: byte.as_mut_ptr().cast(),
@@ -150,6 +181,9 @@ fn receive_files(from: &UnixStream) -> std::io::Result<Option<[OwnedFd; 3]>> {
         if got == 0 {
             return Ok(None);
         }
+        if byte[0] != ORDER {
+            return Ok(Some((byte[0], None)));
+        }
         let head = libc::CMSG_FIRSTHDR(&message);
         let size = std::mem::size_of_val(&files) as u32;
         if head.is_null()
@@ -163,8 +197,15 @@ fn receive_files(from: &UnixStream) -> std::io::Result<Option<[OwnedFd; 3]>> {
             files.as_mut_ptr(),
             files.len(),
         );
-        Ok(Some(files.map(|fd| OwnedFd::from_raw_fd(fd))))
+        let files = files.map(|fd| OwnedFd::from_raw_fd(fd));
+        Ok(Some((ORDER, Some(files))))
     }
+}
+
+enum Said {
+    Run(Order),
+    LetGoAfter(u64),
+    IsItOpen,
 }
 
 struct Order {
@@ -173,10 +214,18 @@ struct Order {
     ends: [OwnedFd; 3],
 }
 
-fn next_order(from: &UnixStream) -> std::io::Result<Option<Order>> {
+fn next_order(from: &UnixStream) -> std::io::Result<Option<Said>> {
     use std::os::unix::ffi::OsStringExt;
-    let Some(ends) = receive_files(from)? else {
-        return Ok(None);
+    let ends = match receive(from)? {
+        None => return Ok(None),
+        Some((_, Some(ends))) => ends,
+        Some((IS_IT_OPEN, _)) => return Ok(Some(Said::IsItOpen)),
+        Some((LET_GO, _)) => {
+            let mut seconds = [0u8; 8];
+            (&mut &*from).read_exact(&mut seconds)?;
+            return Ok(Some(Said::LetGoAfter(u64::from_ne_bytes(seconds))));
+        }
+        Some(_) => return Err(std::io::Error::other("nothing I know")),
     };
     let part = || -> std::io::Result<Vec<u8>> {
         let mut long = [0u8; 4];
@@ -191,7 +240,7 @@ fn next_order(from: &UnixStream) -> std::io::Result<Option<Order>> {
     };
     let cwd = PathBuf::from(OsString::from_vec(part()?));
     let line = OsString::from_vec(part()?);
-    Ok(Some(Order { line, cwd, ends }))
+    Ok(Some(Said::Run(Order { line, cwd, ends })))
 }
 
 /// Make this process one that others can't look into, before it says that it's
@@ -235,6 +284,7 @@ fn keep_on(socket: &UnixStream) -> std::io::Result<()> {
     let mut at_work: Option<Child> = None;
     // Nothing to forget before the first command.
     let mut begun = false;
+    let mut until: Option<Duration> = None;
     loop {
         if let Some(status) = at_work.as_mut().and_then(|c| c.try_wait().transpose()) {
             at_work = None;
@@ -245,6 +295,15 @@ fn keep_on(socket: &UnixStream) -> std::io::Result<()> {
         }
         if let Some(Ok(Some(_)) | Err(_)) = making.as_mut().map(Child::try_wait) {
             making = None;
+        }
+        if until.is_some_and(|until| since_the_start() >= until) {
+            if begun {
+                begun = false;
+                forget();
+            }
+            if at_work.is_none() {
+                return Ok(());
+            }
         }
         if begun && making.is_none() && made_new.elapsed() >= MADE_NEW {
             made_new = Instant::now();
@@ -264,13 +323,30 @@ fn keep_on(socket: &UnixStream) -> std::io::Result<()> {
         if unsafe { libc::poll(&mut looks, 1, wait) } <= 0 {
             continue;
         }
-        let Some(order) = next_order(socket).unwrap_or_default() else {
+        let order = match next_order(socket).unwrap_or_default() {
+            Some(Said::Run(order)) => order,
+            Some(Said::LetGoAfter(seconds)) => {
+                let at = since_the_start().saturating_add(Duration::from_secs(seconds));
+                // It can only get shorter.
+                until = Some(until.map_or(at, |until| until.min(at)));
+                continue;
+            }
+            Some(Said::IsItOpen) => {
+                let counts = begun
+                    && sudo(&["-n", "-v"])
+                        .and_then(|mut looks| looks.wait())
+                        .is_ok_and(|status| status.success());
+                say(if counts { "open\n" } else { "shut\n" }.into())?;
+                continue;
+            }
             // Whoever wanted something is gone, or is done. What still runs
             // goes on, and has nobody's password any more.
-            if begun {
-                let _ = sudo(&["-k"]).and_then(|mut forgets| forgets.wait());
+            None => {
+                if begun {
+                    forget();
+                }
+                return Ok(());
             }
-            return Ok(());
         };
         if !begun {
             begun = true;
@@ -284,6 +360,10 @@ fn keep_on(socket: &UnixStream) -> std::io::Result<()> {
             Err(e) => say(format!("n {}\n", e.to_string().replace('\n', " ")))?,
         }
     }
+}
+
+fn forget() {
+    let _ = sudo(&["-k"]).and_then(|mut forgets| forgets.wait());
 }
 
 fn sudo(arguments: &[&str]) -> std::io::Result<Child> {

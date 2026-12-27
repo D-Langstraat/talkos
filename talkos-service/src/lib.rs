@@ -2,6 +2,7 @@
 //! talk to it.
 
 pub mod client;
+mod closes;
 mod corner;
 mod looked_at;
 pub mod off_disk;

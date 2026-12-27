@@ -390,6 +390,66 @@ pub struct CommandSettings {
     /// Nothing runs that is written in Bash, whoever wrote it. What he can do
     /// without it goes on.
     pub no_bash: bool,
+    /// "every time", "15 minutes" or "until locked": how long one click is
+    /// enough for the administrator's work after a password was typed. The
+    /// password itself is never kept.
+    pub password_lasts: PasswordLasts,
+}
+
+/// For how long nobody is asked for the password again, in the same window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum PasswordLasts {
+    /// For one job.
+    EveryTime,
+    Seconds(u64),
+    /// The screen being locked counts too.
+    UntilLocked,
+}
+
+impl Default for PasswordLasts {
+    fn default() -> Self {
+        Self::Seconds(15 * 60)
+    }
+}
+
+/// What can't be read is the strictest there is.
+impl From<String> for PasswordLasts {
+    fn from(text: String) -> Self {
+        let text = text.trim().to_lowercase();
+        if text == "until locked" {
+            return Self::UntilLocked;
+        }
+        let mut words = text.split_whitespace();
+        let count: Option<u64> = words.next().and_then(|count| count.parse().ok());
+        let each = match words.next().map(|unit| unit.trim_end_matches('s')) {
+            Some("second") => 1,
+            Some("minute") => 60,
+            Some("hour") => 3600,
+            _ => 0,
+        };
+        match count.and_then(|count| count.checked_mul(each)) {
+            Some(seconds @ 1..) if words.next().is_none() => Self::Seconds(seconds),
+            _ => Self::EveryTime,
+        }
+    }
+}
+
+impl From<PasswordLasts> for String {
+    fn from(lasts: PasswordLasts) -> Self {
+        let seconds = match lasts {
+            PasswordLasts::EveryTime => return "every time".into(),
+            PasswordLasts::UntilLocked => return "until locked".into(),
+            PasswordLasts::Seconds(seconds) => seconds,
+        };
+        let (count, unit) = match seconds {
+            s if s % 3600 == 0 => (s / 3600, "hour"),
+            s if s % 60 == 0 => (s / 60, "minute"),
+            s => (s, "second"),
+        };
+        let many = if count == 1 { "" } else { "s" };
+        [count.to_string().as_str(), " ", unit, many].concat()
+    }
 }
 
 /// What happens with a command that was typed with a slip in it.
@@ -764,6 +824,7 @@ mod tests {
             "commands.typos",
             "commands.approved",
             "commands.no_bash",
+            "commands.password_lasts",
             "paco.brings_up",
             "paco.after_a_change",
             // Off until someone says yes, with their password.

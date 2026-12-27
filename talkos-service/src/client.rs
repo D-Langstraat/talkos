@@ -49,6 +49,8 @@ pub struct Now {
     pub on_air: Option<OnAir>,
     /// Pictures that stand beside the time, as things are now.
     pub beside: Vec<Icon>,
+    /// How long one click is enough for the administrator's work, in seconds.
+    pub open_for: Option<u64>,
 }
 
 impl Now {
@@ -70,6 +72,7 @@ impl Now {
             timers: Vec::new(),
             on_air: None,
             beside: Vec::new(),
+            open_for: None,
         }
     }
 }
@@ -345,13 +348,15 @@ impl Client {
                 timers,
                 on_air,
                 beside,
+                open_for,
             } => Ok(Now {
                 job,
                 download,
-                question,
+                question: question.map(|question| *question),
                 timers,
                 on_air,
                 beside,
+                open_for,
             }),
             _ => Err(std::io::Error::other("the service gave an odd answer")),
         }
@@ -391,6 +396,14 @@ impl Client {
     pub fn on_player(socket: &Path, what: OnPlayer) {
         if let Ok(mut stream) = UnixStream::connect(socket) {
             let line = serde_json::to_string(&ToService::Player(what)).unwrap_or_default();
+            let _ = stream.write_all(format!("{line}\n").as_bytes());
+        }
+    }
+
+    /// The button beside the time that is left. The same way.
+    pub fn lock_now(socket: &Path) {
+        if let Ok(mut stream) = UnixStream::connect(socket) {
+            let line = serde_json::to_string(&ToService::LockNow).unwrap_or_default();
             let _ = stream.write_all(format!("{line}\n").as_bytes());
         }
     }

@@ -44,6 +44,7 @@ fn opens(before: &Settings, after: &Settings) -> bool {
         || more(old.approved.deletes, new.approved.deletes)
         || more(old.approved.for_good, new.approved.for_good)
         || old.no_bash && !new.no_bash
+        || new.password_lasts > old.password_lasts
         || more(old.ask == Asking::Less, new.ask == Asking::Less)
         || more(old.typos == Typos::Always, new.typos == Typos::Always)
 }
@@ -228,6 +229,7 @@ impl Assistant {
                 !self.settings.commands.no_bash,
             )
             .more(t!("menu_more.bash")),
+            self.about_the_password(),
             list,
         ]
     }
