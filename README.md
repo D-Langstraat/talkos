@@ -47,7 +47,7 @@ talkos --setup
 
 `--setup` binds Super+Space, starts the background service, and adds one line to `~/.bashrc` so TalkOS notices when a command fails in a terminal. Log out and in once, so the desktop picks TalkOS up.
 
-TalkOS takes no room from your work. It has a desktop of its own, web pages open on the one on its left, and your usual desktop with the dock and the top bar is on its right. The Windows key goes there and back. `be a window among my others` puts it on your usual desktop instead, and `take your own desktop` brings the three back.
+TalkOS takes no room from your work. It has a desktop of its own, web pages open on the one on its left, and your usual desktop with the dock and the top bar is on its right. The Windows key goes there and back. `be a window among my others` puts it on your usual desktop instead, and `take your own desktop` brings the three back. The dock reads the same way: the browser left of the taco, the other apps after it. An order you make yourself stays, and `put firefox left of the taco` moves one icon.
 
 Your own settings stay the way they are. Only two keys change: a tap of Super, the Windows key, opens TalkOS from anywhere, and Super+Tab shows all your windows. Every piece of the desktop is yours to set by asking: `put the dock at the bottom`, `hide the top bar`, `a clock in the corner`, `make the clock green`, `give me a little more desktop`, or `hide everything` for a bare screen, which `--minimal` does right at setup. `what can I change on the desktop?` lists the pieces. `talkos --remove` undoes everything.
 
@@ -112,7 +112,7 @@ Tap **Super**, or type `talkos` in any terminal:
 | `private chat` | A chat that is never written down, and gone when you end it. |
 | `how long do you keep my chats?` | Until you delete them. |
 | `what do you store?` | Every place, with sizes. |
-| `nuke everything` | All of it gone. |
+| `delete my data` | All of it gone. |
 
 ---
 

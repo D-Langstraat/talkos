@@ -45,7 +45,7 @@ If that lists nothing, leave the update out.
 
 8. **With a model.** Type `df -h`, then ask `which one is nearly full?`. He answers from what was just printed. Then ask something open, like `why does a full disk make a computer slow?`. Try it beforehand on the computer you'll show it on, because a computer without a graphics card can take a while. The line at the bottom says which model answered, and that it was local.
 
-9. **It is yours.** `what do you store?` lists every place. `how long do you keep my chats?`, then `nuke everything`, and press **Yes**.
+9. **It is yours.** `what do you store?` lists every place. `how long do you keep my chats?`, then `delete my data`, and press **Yes**.
 
 ## If something goes wrong
 
