@@ -112,6 +112,8 @@ pub struct Question {
     pub out: Option<Vec<LlmChatMessage>>,
     /// Better answered here, because it is about their own life.
     pub here: bool,
+    /// One line for the program to read, the same one each time.
+    pub one_line: bool,
 }
 
 impl Question {
@@ -124,7 +126,13 @@ impl Question {
             max_tokens: None,
             out: None,
             here: false,
+            one_line: false,
         }
+    }
+
+    /// Read by the program, so there is one right way to say it.
+    fn is_for_the_program(&self) -> bool {
+        self.schema.is_some() || self.one_line
     }
 }
 
@@ -383,7 +391,14 @@ impl Brain {
             request_id: uuid::Uuid::new_v4().to_string(),
             messages: Some(with_the_rule(question.task, question.messages.clone())),
             max_tokens: Some(question.max_tokens.unwrap_or(self.max_answer_tokens)),
-            temperature: Some(if question.schema.is_some() { 0.0 } else { 0.3 }),
+            temperature: Some(match question.is_for_the_program() {
+                true => 0.0,
+                false => 0.3,
+            }),
+            stop_sequences: match question.one_line {
+                true => vec!["\n".to_string()],
+                false => Vec::new(),
+            },
             response_schema: question.schema.clone(),
             context_tokens: Some(self.context_tokens),
             quick: question.task == Task::Understand,
@@ -407,7 +422,7 @@ impl Brain {
             };
             match self.ask_local(here, on_text) {
                 Ok((text, model)) => {
-                    let as_is = question.schema.is_some();
+                    let as_is = question.is_for_the_program();
                     return Ok(Answer {
                         text: if as_is { text } else { without_marks(&text) },
                         source: Source::Local(model),

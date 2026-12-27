@@ -1859,10 +1859,57 @@ pub(super) fn sum_goes_on(text: &str, last: f64) -> Option<String> {
         "÷",
         "^",
     ];
-    let goes_on = SIGNS.iter().any(|sign| rest.starts_with(sign));
-    goes_on
-        .then(|| arithmetic(&format!("({last}) {rest}")))
-        .flatten()
+    if SIGNS.iter().any(|sign| rest.starts_with(sign)) {
+        return arithmetic(&format!("({last}) {rest}"));
+    }
+    // "Add 7 to that", "half of it", "20% of that": that is the last one.
+    let rest = ["what is ", "what's ", "take ", "now "]
+        .iter()
+        .fold(rest, |rest, first| rest.strip_prefix(first).unwrap_or(rest));
+    let of_it = |rest: &str| {
+        let end = [" to", " from", " off", " by", " of", ""]
+            .iter()
+            .find_map(|word| {
+                ["that", "it", "this", "the result"]
+                    .iter()
+                    .find_map(|it| rest.strip_suffix(&[word, " ", it].concat()))
+            });
+        end.unwrap_or(rest).trim().to_string()
+    };
+    for (first, sign) in [
+        ("add ", "+"),
+        ("subtract ", "-"),
+        ("away ", "-"),
+        ("multiply ", "*"),
+        ("divide ", "/"),
+        ("split ", "/"),
+    ] {
+        let Some(by) = rest.strip_prefix(first) else {
+            continue;
+        };
+        let by = ["that by ", "it by ", "this by ", "the result by "]
+            .iter()
+            .find_map(|it| by.strip_prefix(it))
+            .map_or_else(|| of_it(by), str::to_string);
+        return arithmetic(&format!("({last}) {sign} {by}"));
+    }
+    if let Some(less) = rest.strip_suffix(" off") {
+        return arithmetic(&format!("({last}) - {less}"));
+    }
+    let share = of_it(rest);
+    if share == rest {
+        return None;
+    }
+    match share.as_str() {
+        "half" | "halve" => arithmetic(&format!("({last}) / 2")),
+        "twice" | "double" => arithmetic(&format!("({last}) * 2")),
+        "a third" => arithmetic(&format!("({last}) / 3")),
+        "a quarter" => arithmetic(&format!("({last}) / 4")),
+        share if share.ends_with(['%']) || share.ends_with(" percent") => {
+            arithmetic(&[share, " of (", &last.to_string(), ")"].concat())
+        }
+        _ => None,
+    }
 }
 
 /// Turn spoken arithmetic into an expression, or `None` if it is anything else.
@@ -2922,11 +2969,15 @@ impl Said {
         if self.has_any(&["min", "minimum", "lowest"]) || self.has_phrase("all the way down") {
             return Some(Level::Set(0));
         }
-        if self.has_any(&["up", "increase", "raise", "higher", "more"]) {
+        if self.has_any(&["up", "increase", "raise", "higher"]) {
             return Some(Level::Up);
         }
         if self.has_any(&["down", "decrease", "lower", "reduce", "less"]) {
             return Some(Level::Down);
+        }
+        // "Down more" is further down.
+        if self.has("more") {
+            return Some(Level::Up);
         }
         None
     }
@@ -3237,10 +3288,16 @@ mod tests {
             ("divided by 2 plus 1", Some("(13000)/2+1")),
             ("squared", Some("(13000)^2")),
             ("- 5", Some("(13000) - 5")),
+            ("add 7 to that", Some("(13000) + 7")),
+            ("half of it", Some("(13000) / 2")),
+            ("20% of that", Some("20*0.01* (13000)")),
+            ("split that by 4", Some("(13000) / 4")),
             // Words on their own, or a sum of its own.
             ("minus sign on a keyboard", None),
             ("times square", None),
             ("plus size clothes", None),
+            ("add 7 songs to my list", None),
+            ("half of the pictures", None),
             ("what is 5 plus 5", None),
             ("100", None),
             ("no", None),
@@ -3298,6 +3355,7 @@ mod tests {
         system("turn it up louder", Volume(Level::Up));
         system("volume up", Volume(Level::Up));
         system("turn the volume down a bit", Volume(Level::Down));
+        system("volume down more", Volume(Level::Down));
         system("set the volume to 30%", Volume(Level::Set(30)));
         system("volume 45", Volume(Level::Set(45)));
         system("put the sound at half", Volume(Level::Set(50)));

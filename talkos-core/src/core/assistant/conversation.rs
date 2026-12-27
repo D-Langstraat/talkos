@@ -204,7 +204,7 @@ impl Assistant {
         }
         self.no_button_for_a_name();
         // A name takes a moment and is seen at once. The rest can take a while.
-        if self.name_a_chat() || gives_way() {
+        if self.name_a_chat() || self.reads_one_alone() || gives_way() {
             return Quiet::More(true);
         }
         match self.reads_meaning() {

@@ -841,7 +841,7 @@ pub(super) fn answer((what, wants): (What, Wants), now: &Now) -> String {
             t!("my_data.say_forget_and_the_thing_like")
         }
         (Wants::Delete, _) => {
-            t!("my_data.say_nuke_everything_it_deletes_every")
+            t!("my_data.say_delete_my_data_it_deletes_every")
         }
         (Wants::Copy, _) => {
             t!("my_data.yes_by_copying_one_folder_local")
@@ -862,7 +862,6 @@ pub(super) fn answer((what, wants): (What, Wants), now: &Now) -> String {
 
 /// Where a subject differs from all the others.
 fn of_its_own(what: What, wants: Wants, now: &Now) -> Option<String> {
-    use crate::core::assistant::learned::MOST_WAYS;
     use crate::core::undo::KEPT as CHANGES;
     let keep = now.settings.terminal.keep;
     let elsewhere = match now.sees_the_terminal {
@@ -913,8 +912,7 @@ fn of_its_own(what: What, wants: Wants, now: &Now) -> Option<String> {
         (What::Facts | What::Ways, Wants::HowMany) => t!(
             "my_data.i_know_about_you_and_of",
             facts = t!("counted.things", count = now.facts),
-            ways = t!("counted.ways", count = now.ways),
-            most = MOST_WAYS
+            ways = t!("counted.ways", count = now.ways)
         ),
         (What::Facts | What::Ways, Wants::Sees) => t!("my_data.yes_what_you_tell_me_about").into(),
         (What::Changes, Wants::HowMany) => t!(

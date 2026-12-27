@@ -23,6 +23,7 @@
 1	talkos-core/src/core/assistant/learned.rs
 2	talkos-core/src/core/assistant/logs.rs
 1	talkos-core/src/core/assistant/look.rs
+1	talkos-core/src/core/assistant/lookups.rs
 26	talkos-core/src/core/assistant/machine.rs
 1	talkos-core/src/core/assistant/make.rs
 1	talkos-core/src/core/assistant/matches.rs
@@ -100,6 +101,9 @@
 6	talkos-core/src/core/tts/router.rs
 1	talkos-core/src/core/undo.rs
 6	talkos-core/src/core/voice_input/cpal_backend.rs
+1	talkos-core/src/core/ways/mod.rs
+2	talkos-core/src/core/ways/near.rs
+5	talkos-core/src/core/ways/tests.rs
 1	talkos-core/src/core/web_page.rs
 27	talkos-core/src/interprocess_communication/bus.rs
 2	talkos-core/src/interprocess_communication/codec.rs

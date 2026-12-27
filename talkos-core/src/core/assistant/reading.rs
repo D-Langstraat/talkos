@@ -30,7 +30,7 @@ use serde_json::json;
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Reading {
     /// Everything the rule took from the words.
-    took: String,
+    pub(super) took: String,
     /// It would show something, and change nothing.
     pub(super) looks: bool,
 }
@@ -371,7 +371,7 @@ fn begins_with_a_thing(text: &str) -> bool {
 
 /// What the rule heard, as a request that can be shown: the usual words for
 /// it, or those of theirs that it needed.
-fn heard(text: &str, reading: &Reading) -> String {
+pub(super) fn heard(text: &str, reading: &Reading) -> String {
     if let Some(usual) = exactly(text).and_then(|intent| intent.in_words()) {
         return usual;
     }

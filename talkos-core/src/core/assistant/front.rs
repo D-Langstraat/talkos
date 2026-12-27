@@ -6,26 +6,48 @@
 //! anyone says that it can't be done or found. Whatever comes of it, what is
 //! about to happen passes the same checks as ever, and those are last.
 
-use super::brain::{json_in, Carries, Question, Task};
-use super::engine::{confirmation, pick, Assistant, OnProgress, Session};
+use super::abilities;
+use super::again;
+use super::ambiguity::{Decision, Gap, Reason};
+use super::asking::NOT_THAT;
+use super::brain::{Carries, Question, Task};
+use super::desktop_words;
+use super::did_that;
+use super::engine::{
+    asks_about_this_computer, confirmation, is_about_the_computer, is_told_to, might_be_an_order,
+    pick, Assistant, OnProgress, Pending, Session,
+};
+use super::go_ahead;
+use super::intent::Intent;
+use super::lookups;
+use super::meant::{self, Correction};
+use super::nearest;
 use super::reading;
-use super::reply::{Progress, Reply};
+use super::reply::{Choice, Progress, Reply};
+use super::slips;
+use super::so_now;
+use super::understand::exactly;
 use super::work::Job;
-use super::{abilities, sense};
 use crate::core::ai_router::LlmChatMessage;
+use crate::core::ways::How;
 use crate::t;
-use serde_json::json;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Way {
     /// The rules first, whatever they leave lying.
-    #[default]
     Rules,
-    /// The model first, for everything.
+    /// The model first, for everything that is said in words, until they said
+    /// it once: from then on these very words are known. Nobody's idea of how
+    /// people talk is built in.
+    #[default]
     Model,
-    /// A rule when it is a sure thing, and else the model.
+    /// A rule when it takes in every word, and else the model.
     Sure,
 }
+
+/// How long the rules read alone when no model answered.
+const NOBODY_READS: Duration = Duration::from_secs(60);
 
 /// Words that make an order smaller than it looks.
 const LIMITS: &[&str] = &[
@@ -39,26 +61,160 @@ const LIMITS: &[&str] = &[
 enum Wants {
     /// An answer in words: advice, what something means, a chat.
     Talk,
+    /// Help with something bigger, talked through before anything is done.
+    Plan,
     /// How this computer is now.
     Look,
     Act,
+    /// To act on less than the order would.
+    Part,
+    /// Something that no order here does.
+    Cannot,
 }
 
 /// What the model made of a sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Understood {
     wants: Wants,
+    /// For what can't be done, what comes nearest.
     request: String,
-    too_wide: bool,
 }
 
-/// Whether a rule may answer this without anyone else having read it.
-pub(super) fn is_a_sure_thing(text: &str) -> bool {
-    let Some(reading) = reading::of(text) else {
+/// "do: open the calendar".
+fn read_line(line: &str) -> Option<Understood> {
+    let line = line.trim().trim_start_matches("-> ");
+    let (kind, request) = line.split_once(':').unwrap_or((line, ""));
+    let wants = match kind.trim().to_lowercase().as_str() {
+        "talk" => Wants::Talk,
+        "plan" => Wants::Plan,
+        "look" => Wants::Look,
+        "do" => Wants::Act,
+        "part" => Wants::Part,
+        "cannot" => Wants::Cannot,
+        _ => return None,
+    };
+    let request = request.trim().trim_end_matches('.').to_string();
+    Some(Understood { wants, request })
+}
+
+/// A question, by how it is built. "Can you" asks for something to be done.
+fn only_asks(text: &str) -> bool {
+    let low = text.trim().to_lowercase();
+    let mut words = low.split(|c: char| !c.is_alphanumeric() && c != '\'');
+    let first = words.next().unwrap_or_default();
+    [
+        "is", "are", "was", "were", "does", "do", "did", "has", "have", "should", "why", "which",
+        "how", "what", "what's", "who", "when", "where", "am",
+    ]
+    .contains(&first)
+        && !low.starts_with("are you able to ")
+}
+
+/// "What time is it and turn on the light" asks first and then says what to do.
+fn only_asks_all_along(text: &str) -> bool {
+    let low = text.to_lowercase();
+    let then = low
+        .split(',')
+        .flat_map(|part| part.split(" and "))
+        .skip(1)
+        .map(|part| part.trim().trim_start_matches("then "));
+    only_asks(text) && !then.into_iter().any(is_told_to)
+}
+
+/// "Is it possible to hide the clock" asks about it. "Can you hide the clock"
+/// is how people say it politely.
+fn whether_he_can(text: &str) -> bool {
+    let low = text.trim().to_lowercase();
+    [
+        "are you able to ",
+        "would you be able to ",
+        "is it possible to ",
+        "is there a way to ",
+        "is there any way to ",
+        "do you know how to ",
+    ]
+    .iter()
+    .any(|start| low.starts_with(start))
+}
+
+/// A small model at a loss copies what it was shown. It gives itself away by a
+/// number or a file that nobody spoke of.
+fn is_only_an_example(request: &str, said: &[&str]) -> bool {
+    let said = said.join(" ").to_lowercase();
+    let made_up = request.split_whitespace().any(|word| {
+        let names =
+            word.chars().any(|c| c.is_ascii_digit()) || word.trim_matches('.').contains('.');
+        names && !said.contains(&word.to_lowercase())
+    });
+    made_up && how_to_read().contains(request)
+}
+
+/// Whether an order has every word in it that says something.
+fn says_all_of(request: &str, text: &str) -> bool {
+    const SMALL: &[&str] = &[
+        "can", "could", "would", "will", "you", "please", "hey", "paco", "i", "want", "need", "me",
+        "for", "a", "an", "the", "some", "to", "of", "my", "get", "find", "show", "give", "look",
+        "up",
+    ];
+    let words = |said: &str| -> Vec<String> {
+        said.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty() && !SMALL.contains(w))
+            .map(str::to_string)
+            .collect()
+    };
+    let there = words(request);
+    let said = words(text);
+    !said.is_empty() && said.iter().all(|word| there.contains(word))
+}
+
+pub(super) fn is_small(word: &str) -> bool {
+    SMALL.contains(&word)
+}
+
+/// Words that say nothing about what is wanted. All others do, also those that
+/// no rule here ever heard of.
+const SMALL: &[&str] = &[
+    "a", "an", "the", "my", "your", "me", "i", "you", "it", "its", "to", "of", "in", "on", "at",
+    "for", "with", "and", "is", "are", "be", "please", "hey", "hi", "ok", "okay", "paco", "can",
+    "could", "would", "will", "do", "does", "want", "i'd", "id", "like", "let", "let's", "lets",
+    "thanks", "thank", "now", "what", "what's", "whats", "show", "tell", "give", "get", "go",
+    "there", "here", "this", "that",
+];
+
+/// Whether what a rule makes of a sentence takes in every word that means
+/// something. In the place of each, a word that nobody knows has to make a
+/// difference: a rule that reads the same with it never looked at that word,
+/// and has no right to answer for the whole.
+fn takes_in_every_word<T: PartialEq>(text: &str, reads: &dyn Fn(&str) -> Option<T>) -> bool {
+    let Some(reading) = reads(text) else {
         return false;
     };
-    reading::left_over(text, &reading).is_empty() && !has_a_limit(text) && !asks_for_advice(text)
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() > MANY {
+        return false;
+    }
+    words.iter().enumerate().all(|(at, word)| {
+        let bare = word
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+            .replace('\u{2019}', "'");
+        if bare.is_empty() || SMALL.contains(&bare.as_str()) {
+            return true;
+        }
+        let mut other = words.clone();
+        other[at] = "qzxwv";
+        reads(&other.join(" ")).as_ref() != Some(&reading)
+    })
 }
+
+/// "12 times 30" isn't wording.
+fn is_a_plain_sum(text: &str) -> bool {
+    matches!(exactly(text), Some(Intent::Calculate(_))) && takes_in_every_word(text, &reading::of)
+}
+
+/// Whoever says this much has more to say than one order.
+const MANY: usize = 25;
 
 /// "Which settings would you recommend", "is it worth it": an answer in words,
 /// whatever else is named in it.
@@ -67,7 +223,7 @@ pub(super) fn asks_for_advice(text: &str) -> bool {
         " {} ",
         text.to_lowercase().replace(['?', ',', '.', '!'], " ")
     );
-    [
+    let advice = [
         " recommend ",
         " recommended ",
         " advice ",
@@ -86,8 +242,34 @@ pub(super) fn asks_for_advice(text: &str) -> bool {
         " how do i tell ",
     ]
     .iter()
-    .any(|sign| low.contains(sign))
-        && !low.contains(" would you please ")
+    .any(|sign| low.contains(sign));
+    advice && !low.contains(" would you please ") || only_asks(text) && low.contains(" should ")
+}
+
+/// "Only the second one", "all except the browser": what comes after such a
+/// word has to be in the order too, or it does more than was asked.
+fn leaves_out_the_limit(text: &str, request: &str) -> bool {
+    const HALVES: &[&str] = &["only", "just", "except", "but", "without", "besides"];
+    let words = |said: &str| -> Vec<String> {
+        said.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let (said, there) = (words(text), words(request));
+    let Some(at) = said.iter().position(|w| LIMITS.contains(&w.as_str())) else {
+        return false;
+    };
+    // An edge or a half is itself what the order has to name.
+    let after = match HALVES.contains(&said[at].as_str()) {
+        true => &said[at + 1..],
+        false => &said[at..],
+    };
+    let there = there.join(" ");
+    let missing =
+        |word: &&String| !SMALL.contains(&word.as_str()) && !there.contains(word.as_str());
+    after.iter().take(4).any(|word| missing(&word))
 }
 
 fn has_a_limit(text: &str) -> bool {
@@ -96,21 +278,7 @@ fn has_a_limit(text: &str) -> bool {
         .any(|w| LIMITS.contains(&w))
 }
 
-/// A word that limits what they want, and that the request doesn't have.
-fn limit_left_out(text: &str, request: &str) -> bool {
-    let words = |text: &str| -> Vec<String> {
-        text.to_lowercase()
-            .split(|c: char| !c.is_alphanumeric())
-            .map(str::to_string)
-            .collect()
-    };
-    let has = words(request);
-    words(text)
-        .iter()
-        .any(|w| LIMITS.contains(&w.as_str()) && !has.contains(w))
-}
-
-fn how_to_read() -> String {
+pub(super) fn how_to_read() -> String {
     t!("front.how_to_read", known = abilities::sayings())
 }
 
@@ -136,6 +304,54 @@ impl Assistant {
         self.way = way;
     }
 
+    /// Whether a rule may answer this without anyone else having read it.
+    /// Every one that could speak up before the model is in here.
+    fn is_a_sure_thing(&self, text: &str) -> bool {
+        if has_a_limit(text) || asks_for_advice(text) {
+            return false;
+        }
+        let said = |wish: &dyn std::fmt::Debug| format!("{wish:?}");
+        let before = self.before.as_ref().map(|b| b.text.clone());
+        let before = before.unwrap_or_default();
+        let names = self.desktop_names.clone().unwrap_or_default();
+        takes_in_every_word(text, &reading::of)
+            || takes_in_every_word(text, &|t| so_now::understand(t, &before).map(|w| said(&w)))
+            || takes_in_every_word(text, &|t| did_that::understand(t).map(|w| said(&w)))
+            || takes_in_every_word(text, &|t| did_that::asks_what_he_did(t).map(|w| said(&w)))
+            || takes_in_every_word(text, &|t| go_ahead::understand(t).then_some(()))
+            || takes_in_every_word(text, &|t| {
+                desktop_words::understand(t, &names).map(|deed| said(&deed))
+            })
+            || takes_in_every_word(text, &|t| self.wants_a_shortcut(t).map(|wish| said(&wish)))
+    }
+
+    /// Whether the model gets this before any rule may act on it.
+    pub(super) fn needs_reading(&self, session: &Session, text: &str) -> bool {
+        // "Why?", said to his question.
+        if self.offered.is_some() && did_that::asks_what_for(text) {
+            return false;
+        }
+        self.way != Way::Rules
+            && session.pending.is_none()
+            && !self.settled
+            && !self.pressed
+            && !self.by_menu
+            && !self.following
+            && !self.sensing
+            && !self.in_a_shortcut
+            // "I meant the other one" has a place of its own.
+            && !matches!(
+                meant::correction(text),
+                Some(Correction::Meant(_) | Correction::NotThat | Correction::DontKeep)
+            )
+            // The hello asked for it.
+            && !(self.first_words && self.first_name(text).is_some())
+            && confirmation(text).is_none()
+            && pick(text, &session.choices).is_none()
+            && !is_a_plain_sum(text)
+            && !(self.way == Way::Sure && self.is_a_sure_thing(text))
+    }
+
     /// The whole sentence, read by the model. `None` leaves it to the rules.
     pub(super) fn read_whole(
         &mut self,
@@ -143,57 +359,212 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Option<Reply> {
-        let theirs = session.pending.is_none()
-            && !self.settled
-            && !self.pressed
-            && !self.by_menu
-            && !self.following
-            && !self.sensing
-            && !self.in_a_shortcut
-            && confirmation(text).is_none()
-            && pick(text, &session.choices).is_none();
-        if !theirs || self.way == Way::Rules {
-            return None;
-        }
-        if self.way == Way::Sure && is_a_sure_thing(text) {
-            return None;
-        }
-        // Understood before, and nobody took it back: no need to read it again.
-        let ways = self.learned.in_their_way(text);
-        if let Some(way) = ways.into_iter().find(|way| self.knows(way)) {
+        // These very words, understood before, and nobody took it back.
+        let theirs = self.learned.wants_word_for_word(text);
+        if let Some(way) = theirs.filter(|way| self.knows(way)) {
+            self.decide(&way, None, true);
             self.settled = true;
             let reply = self.answer(session, &way, progress);
             self.settled = false;
+            if !self.is_private() {
+                self.learned.was_used(text);
+            }
             return Some(reply);
         }
+        if self.nobody_reads() {
+            return self.only_offered(session, text, progress);
+        }
+        // "And again" is about what was just done, and that is kept elsewhere.
+        if self.way == Way::Sure && again::understand(text).is_some() {
+            return None;
+        }
+        self.by_the_model(session, text, progress)
+    }
+
+    /// What the model makes of a sentence that no rule is sure about, or that
+    /// a rule was sure about and got nowhere with. `None` leaves it to them.
+    pub(super) fn by_the_model(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        self.was_read = Some(text.to_string());
         progress(Progress::Doing(
             t!("engine.working_out_what_you_mean").into(),
         ));
-        let understood = self.ask_what_they_want(text)?;
+        let before = self.what_came_before(text);
+        let before_it = before.clone();
+        let Some(mut understood) = self.ask_what_they_want(text, &before) else {
+            return self.only_offered(session, text, progress);
+        };
         self.log("INFO", &format!("read as {understood:?}"));
-        if understood.wants == Wants::Talk || understood.request.is_empty() {
+        // A question gets an answer, whatever is named in it. So what it was
+        // taken for only runs when it does nothing but look.
+        let looks = |request: &str| reading::of(request).is_none_or(|reading| reading.looks);
+        if understood.wants == Wants::Act
+            && only_asks_all_along(text)
+            && !looks(&understood.request)
+        {
+            understood.wants = Wants::Look;
+        }
+        // One of the examples, word for word, for something that is no order.
+        if understood.wants == Wants::Act
+            && !might_be_an_order(text)
+            && is_only_an_example(&understood.request, &[&before, text])
+        {
+            understood.wants = Wants::Talk;
+        }
+        // "Lock the screen" is an order, whatever it was called.
+        if understood.wants == Wants::Look
+            && !only_asks(text)
+            && !only_asks(&understood.request)
+            && self.knows(&understood.request)
+            && !looks(&understood.request)
+        {
+            understood.wants = Wants::Act;
+        }
+        // "All but the browser" and the order says nothing of a browser.
+        let limited = has_a_limit(text);
+        let changes = !looks(&understood.request);
+        if understood.wants == Wants::Act
+            && changes
+            && leaves_out_the_limit(text, &understood.request)
+        {
+            understood.wants = Wants::Part;
+        } else if understood.wants == Wants::Part
+            && limited
+            && !leaves_out_the_limit(text, &understood.request)
+        {
+            understood.wants = Wants::Act;
+        }
+        // "How do I make a call from here" is a question about it.
+        if understood.wants == Wants::Cannot && only_asks(text) {
+            understood.wants = Wants::Talk;
+        }
+        // The nearest thing may be the very thing they said.
+        if understood.wants == Wants::Cannot
+            && says_all_of(&understood.request, text)
+            && self.knows(&understood.request)
+        {
+            understood.wants = Wants::Act;
+        }
+        // "What is this computer called" is no chat.
+        if understood.wants == Wants::Talk
+            && asks_about_this_computer(text)
+            && !asks_for_advice(text)
+        {
+            understood.wants = Wants::Look;
+        }
+        // "Why did you ask me that?" is answered from what is on record, in
+        // their words and not in the example that it was taken for.
+        if did_that::understand(&understood.request).is_some()
+            && did_that::understand(text).is_some()
+        {
+            return None;
+        }
+        let Understood { wants, request } = understood;
+        // A word that nobody knows says what to do, or he took it for this
+        // before and was wrong: asked once, and known from then on.
+        let new = self.new_word_in(text, &request).is_some();
+        let wrong = self.learned.is_known_wrong(text, &request);
+        let talks = matches!(wants, Wants::Talk | Wants::Plan);
+        if !talks && (wrong || new && (wants != Wants::Act || !self.knows(&request))) {
+            return Some(self.what_should_i_do(session, text, &request));
+        }
+        match wants {
+            Wants::Talk | Wants::Plan if !lookups::read(&request).is_empty() => {
+                let all = lookups::read(&request);
+                let helping = wants == Wants::Plan;
+                let told = self.with_what_was_looked_up(session, text, &all, helping, progress);
+                return Some(told.unwrap_or_else(|| self.chat(session, text, progress)));
+            }
+            Wants::Talk => return Some(self.chat(session, text, progress)),
+            Wants::Plan => {
+                self.helping = true;
+                let reply = self.chat(session, text, progress);
+                self.helping = false;
+                return Some(reply);
+            }
+            Wants::Look if request.is_empty() || !self.knows(&request) || !looks(&request) => {
+                let about = match request.is_empty() || !only_asks(&request) {
+                    true => text,
+                    false => request.as_str(),
+                };
+                return Some(self.work_on(session, Job::question(about), progress));
+            }
+            // A rule may know the whole of it all the same.
+            Wants::Cannot if exactly(text).is_some() && self.knows(text) => return None,
+            Wants::Cannot => return Some(self.not_yet(&request)),
+            Wants::Part if self.knows(&request) => {
+                return Some(
+                    Reply::ask_back(t!("front.only_all_of_it", request = request))
+                        .choice(t!("engine.yes_do_that"), request),
+                )
+            }
+            // Nothing that he does is any part of it, so it may be no order.
+            Wants::Part if might_be_an_order(text) => return Some(self.not_yet("")),
+            Wants::Part => return Some(self.chat(session, text, progress)),
+            Wants::Look | Wants::Act => {}
+        }
+        if request.is_empty() {
             return Some(self.chat(session, text, progress));
         }
-        if understood.wants == Wants::Look && !self.knows(&understood.request) {
-            return Some(self.work_on(session, Job::question(&understood.request), progress));
+        // "Is it possible to hide the clock": yes, and it waits for the word.
+        if whether_he_can(text) && self.knows(&request) && !looks(&request) {
+            return Some(
+                Reply::ask_back(t!("front.yes_i_can"))
+                    .choice(t!("engine.yes_do_that"), request)
+                    .choice(t!("reply.no"), "no"),
+            );
         }
-        let orders: Vec<&str> = understood.request.split("&&").map(str::trim).collect();
-        let wide = understood.too_wide || limit_left_out(text, &understood.request);
-        if wide && sense::writes(&understood.request) | (orders.len() == 1) {
-            let known = orders.iter().all(|order| self.knows(order));
-            return Some(match known {
-                true => Reply::ask_back(t!("front.only_all_of_it", request = understood.request))
-                    .choice(t!("engine.yes_do_that"), understood.request),
-                false => Reply::sorry(t!("front.not_yet")),
+        // What was done for the line before isn't done again.
+        let mut before: Vec<String> = self
+            .did_before
+            .replace(request.clone())
+            .into_iter()
+            .collect();
+        before.extend(self.their_line_before(text));
+        let mut orders: Vec<&str> = request.split("&&").map(str::trim).collect();
+        if orders.len() > 1 {
+            // Unless they name it again.
+            let low = text.to_lowercase();
+            orders.retain(|order| {
+                let named = order
+                    .split(' ')
+                    .any(|word| word.len() > 3 && low.contains(word));
+                named || !before.iter().any(|done| done.eq_ignore_ascii_case(order))
             });
         }
         if !orders.iter().all(|order| self.knows(order)) {
+            // "What about February" asks for no work on this computer.
+            if only_asks(&request) && !is_about_the_computer(&request) {
+                return Some(self.chat(session, text, progress));
+            }
             return Some(self.work_on(session, Job::new(text), progress));
+        }
+        // Whether to ask first is decided in one place, for every order.
+        let named = match &orders[..] {
+            [order] => self.by_its_name(text, order),
+            _ => None,
+        };
+        let one = named.unwrap_or_else(|| orders.join(" and "));
+        let gap = match new {
+            _ if orders.iter().all(|order| looks(order)) => None,
+            true => Some(Gap::Deed),
+            false => self.left_open(text, &before_it, &one),
+        };
+        let decision = self.decide(&one, gap, false);
+        if decision == Decision::Ask {
+            return Some(self.ask_whether(text, one));
         }
         self.settled = true;
         let mut whole: Option<Reply> = None;
-        for order in orders {
-            let one = self.answer(session, order, progress);
+        let one_order = orders.len() == 1;
+        for order in &orders {
+            // Asked how things are, nothing gets ready to change them.
+            let so = looks(order).then(|| self.what_is_so(order)).flatten();
+            let one = so.unwrap_or_else(|| self.answer(session, order, progress));
             whole = Some(match whole {
                 None => one,
                 Some(mut before) => {
@@ -209,73 +580,267 @@ impl Assistant {
             }
         }
         self.settled = false;
-        if let (Some(reply), false) = (&whole, understood.request.contains("&&")) {
-            self.note_what_it_meant(text, &understood.request, reply);
+        if let (Some(reply), Decision::DoAndSay) = (&mut whole, decision) {
+            if reply.ok && !reply.missed && !reply.asks {
+                reply.text = t!("meant.taken_as", request = one, answer = reply.text);
+                let not_that = Choice::new(t!("asking.not_what_i_meant"), NOT_THAT);
+                reply.choices.push(not_that);
+            }
+        }
+        if let (Some(reply), true) = (&whole, one_order) {
+            self.note_what_it_meant(text, orders[0], reply);
+            self.came_after = !before_it.is_empty();
         }
         whole
     }
 
-    /// The last thing they said and what came of it, in one line each.
-    fn what_came_before(&self, text: &str) -> Option<(String, String)> {
+    /// What these very words stand for, when he learned that.
+    pub fn what_it_learned(&self, text: &str) -> Option<String> {
+        self.learned.wants_word_for_word(text)
+    }
+
+    /// Nobody was there to read a moment ago, so the rules do what they can.
+    pub(super) fn nobody_reads(&self) -> bool {
+        self.unread
+            .is_some_and(|since| since.elapsed() < NOBODY_READS)
+    }
+
+    /// Without a model there are only the guesses of a rule that didn't take in
+    /// every word. It may look, and what it would change waits for a yes.
+    fn only_offered(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        progress: OnProgress,
+    ) -> Option<Reply> {
+        // How they put it before is a word of theirs and no guess.
+        let theirs = self.learned.in_their_way(text).into_iter();
+        if let Some(way) = theirs.into_iter().find(|way| self.knows(way)) {
+            self.settled = true;
+            let reply = self.answer(session, &way, progress);
+            self.settled = false;
+            return Some(reply);
+        }
+        // A question changes nothing, whoever reads it.
+        let reading = reading::of(text);
+        if only_asks_all_along(text) || reading.as_ref().is_some_and(|reading| reading.looks) {
+            return None;
+        }
+        let heard = reading.map(|reading| reading::heard(text, &reading));
+        let heard = heard.filter(|heard| self.knows(heard));
+        let heard = heard.or_else(|| exactly(text)?.in_words());
+        let heard = heard.or_else(|| Some(self.sense_of(text)?.request));
+        let mended = || slips::likeliest(text).filter(|mended| self.knows(mended));
+        let heard = heard.or_else(mended);
+        let heard = heard.or_else(|| self.knows(text).then(|| text.to_string()))?;
+        if nearest::only_looks(&heard) {
+            return None;
+        }
+        Some(self.ask_whether(text, heard))
+    }
+
+    /// One plain word that he can't, and what comes nearest.
+    fn not_yet(&self, nearest: &str) -> Reply {
+        let reply = Reply::sorry(t!("front.not_yet"));
+        match !nearest.is_empty() && self.knows(nearest) {
+            true => reply.choice(nearest, nearest),
+            false => reply,
+        }
+    }
+
+    /// Their own line before this one.
+    fn their_line_before(&self, text: &str) -> Option<String> {
+        let mut theirs = self.turns.iter().rev().filter(|turn| turn.role == "user");
+        let newest = theirs.next()?;
+        match newest.text == text {
+            true => theirs.next().map(|turn| turn.text.clone()),
+            false => Some(newest.text.clone()),
+        }
+    }
+
+    /// The last things they said and what came of each, in one line each.
+    pub(super) fn what_came_before(&self, text: &str) -> String {
+        self.last_turns(text, false)
+    }
+
+    /// The same, without what the cloud was never told.
+    fn what_came_before_out_there(&self, text: &str) -> String {
+        self.last_turns(text, true)
+    }
+
+    fn last_turns(&self, text: &str, out: bool) -> String {
+        const TURNS: usize = 3;
         // The newest turn may be this very sentence.
         let mut turns = self.turns.iter().rev().peekable();
         turns.next_if(|turn| turn.role == "user" && turn.text == text);
-        let one_line = |text: &str| {
-            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            crate::core::text::shorten(&line, 160)
-        };
-        let answer = turns.next().filter(|turn| turn.role == "assistant")?;
-        let before = turns.next().filter(|turn| turn.role == "user")?;
-        Some((one_line(&before.text), one_line(&answer.text)))
+        let shares = self.brain.share_personal;
+        let turns = turns.filter(|turn| !out || !turn.private && (!turn.stayed || shares));
+        let turns: Vec<_> = turns.take(2 * TURNS).collect();
+        let mut said = String::new();
+        for turn in turns.into_iter().rev() {
+            let line = turn.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let line = crate::core::text::shorten(&line, 160);
+            let who = match &*turn.role {
+                "user" => t!("front.they"),
+                _ => t!("front.paco"),
+            };
+            said.push_str(&format!("{who}: {line}\n"));
+        }
+        said
     }
 
-    fn ask_what_they_want(&mut self, text: &str) -> Option<Understood> {
-        let before = self.what_came_before(text);
-        let had_more = before.is_some();
-        let said = match before {
-            Some((before, answer)) => t!(
-                "front.said_after",
-                before = before,
-                answer = answer,
-                text = text
+    /// Whether a wording means the same without what came before it. Then it is
+    /// theirs, and the next time nobody has to read it.
+    /// No guess that is worth a yes: what comes near is on buttons, and they
+    /// can say it in their own words.
+    fn what_should_i_do(&mut self, session: &mut Session, text: &str, not: &str) -> Reply {
+        self.decided = Some(Reason::NewDeed);
+        let mut reply = Reply::ask_back(t!("asking.what_should_i_do"));
+        for other in self.what_else_it_may_be(text, not) {
+            reply = reply.choice(other.clone(), other);
+        }
+        if reply.choices.is_empty() {
+            reply.text = t!("asking.say_it_another_way").into();
+        }
+        self.before = None;
+        session.pending = Some(Pending::Meant(text.to_string()));
+        reply
+    }
+
+    pub(super) fn reads_one_alone(&mut self) -> bool {
+        let Some((said, meant)) = self.to_read_alone.pop() else {
+            return false;
+        };
+        let alone = self.ask_what_they_want(&said, "");
+        if alone.is_some_and(|alone| alone.wants == Wants::Act && alone.request == meant) {
+            self.pick_up(&said, &meant, How::Done);
+        }
+        true
+    }
+
+    fn ask_what_they_want(&mut self, text: &str, before: &str) -> Option<Understood> {
+        // What the cloud hasn't read doesn't go there with the next line. When
+        // a model on this computer can read it, that one does.
+        let theirs = self.what_their_words_meant(text);
+        let (before, carries) = match self.brain.asks_the_cloud() && self.brain.local.is_none() {
+            true => (
+                self.what_came_before_out_there(text),
+                Carries::OnlyTheirWords,
             ),
-            None => t!("front.said", text = text),
+            false if theirs.is_empty() && before.is_empty() => {
+                (String::new(), Carries::OnlyTheirWords)
+            }
+            false => (theirs + before, Carries::StaysHere("what was said before")),
         };
         let question = Question {
             task: Task::Understand,
             messages: vec![
                 LlmChatMessage::new("system", how_to_read()),
-                LlmChatMessage::new("user", said),
+                LlmChatMessage::new("user", t!("front.said", before = before, text = text)),
             ],
-            schema: Some(json!({
-                "type": "object",
-                "properties": {
-                    "wants": { "type": "string", "enum": ["talk", "look", "do"] },
-                    "request": { "type": "string" },
-                    "too_wide": { "type": "string", "enum": ["no", "yes"] }
-                },
-                "required": ["wants", "request", "too_wide"]
-            })),
-            max_tokens: Some(90),
-            ..Question::with(match had_more {
-                true => Carries::StaysHere("what was said before"),
-                false => Carries::OnlyTheirWords,
-            })
+            one_line: true,
+            max_tokens: Some(60),
+            ..Question::with(carries)
         };
-        let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
-        let said = json_in(&answer.text);
-        Some(Understood {
-            wants: match said["wants"].as_str()? {
-                "talk" => Wants::Talk,
-                "look" => Wants::Look,
-                _ => Wants::Act,
-            },
-            request: said["request"]
-                .as_str()
-                .unwrap_or_default()
-                .trim()
-                .to_string(),
-            too_wide: said["too_wide"].as_str() == Some("yes"),
-        })
+        let answer = self.brain.ask_once(&question, false, &mut |_| {});
+        self.unread = answer.is_err().then(Instant::now);
+        // A line that makes no sense is no order.
+        Some(read_line(&answer.ok()?.text).unwrap_or(Understood {
+            wants: Wants::Talk,
+            request: String::new(),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_is_read_and_anything_else_is_not() {
+        let read = |line: &str| read_line(line).map(|u| (u.wants, u.request));
+        assert_eq!(
+            read("do: open the calendar && volume up"),
+            Some((Wants::Act, "open the calendar && volume up".into()))
+        );
+        assert_eq!(read("talk:"), Some((Wants::Talk, String::new())));
+        assert_eq!(read("Cannot"), Some((Wants::Cannot, String::new())));
+        assert_eq!(read("I would open it: now"), None);
+        assert_eq!(read(""), None);
+    }
+
+    #[test]
+    fn an_example_that_nobody_asked_for_is_none() {
+        let copied = "remind me at 5 pm to call the bank";
+        assert!(how_to_read().contains(copied), "the example went");
+        assert!(is_only_an_example(
+            copied,
+            &["my fish is ill", "since monday"]
+        ));
+        assert!(!is_only_an_example(
+            copied,
+            &["the bank, at 5", "remind me of it"]
+        ));
+        assert!(!is_only_an_example("volume down", &["", "my ears hurt"]));
+    }
+
+    #[test]
+    fn the_nearest_thing_may_be_what_they_said() {
+        let near = "get me a picture of a windmill";
+        assert!(says_all_of(near, "can you find me a picture of a windmill"));
+        assert!(!says_all_of(near, "paint a picture of a windmill"));
+        assert!(!says_all_of("", "please"));
+    }
+
+    #[test]
+    fn what_is_left_out_makes_it_a_part() {
+        for (said, order) in [
+            (
+                "make everything light except the terminal",
+                "make everything light",
+            ),
+            ("dim just the left monitor", "make the screen darker"),
+            (
+                "paint only the edge of the window red",
+                "make the window red",
+            ),
+        ] {
+            assert!(leaves_out_the_limit(said, order), "{said}");
+        }
+        assert!(!leaves_out_the_limit(
+            "delete only the letter",
+            "delete letter.txt"
+        ));
+        assert!(!leaves_out_the_limit("make it louder", "volume up"));
+    }
+
+    #[test]
+    fn a_rule_that_skips_a_word_is_not_sure() {
+        // Reads "quiet" wherever it stands.
+        let reads = |said: &str| said.contains("quiet").then_some(());
+        assert!(takes_in_every_word("please be quiet", &reads));
+        assert!(!takes_in_every_word(
+            "find me a quiet place to read",
+            &reads
+        ));
+        assert!(takes_in_every_word("volume down", &reading::of));
+        assert!(!takes_in_every_word(
+            "volume down when the news comes on",
+            &reading::of
+        ));
+    }
+
+    #[test]
+    fn a_question_is_known_by_how_it_is_built() {
+        for asks in ["is it on", "What's running?", "should i turn it off"] {
+            assert!(only_asks(asks), "{asks}");
+        }
+        for orders in [
+            "can you turn it on",
+            "turn it on",
+            "are you able to open it",
+        ] {
+            assert!(!only_asks(orders), "{orders}");
+        }
     }
 }

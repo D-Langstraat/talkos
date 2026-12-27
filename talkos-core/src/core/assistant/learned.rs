@@ -11,13 +11,14 @@ use serde::{Deserialize, Serialize};
 
 use super::facts::{self, Fact, Statement, Tense};
 use super::manner;
+use super::order_about;
 use super::speaking_up::Topic;
 use super::told;
 use crate::core::memory::MemoryCache;
+use crate::core::ways::{tidy, How, New, Ways};
+pub(super) use crate::core::ways::{Questions, Way};
 
 const KEY: &str = "assistant.learned";
-/// As many of their ways of saying things are kept.
-pub(super) const MOST_WAYS: usize = 300;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -381,9 +382,75 @@ fn key(text: &str) -> String {
         .join(" ")
 }
 
+/// As many of their phrases are put on one page, or gone through at once.
+const MOST_IN_A_LIST: usize = 300;
+
+impl Lesson {
+    /// What the words of such a lesson stand for.
+    fn is_a_way(&self) -> Option<&str> {
+        match self {
+            Lesson::Wants { meant, .. } => Some(meant),
+            Lesson::NotThat { took_for, .. } => Some(took_for),
+            _ => None,
+        }
+    }
+
+    fn said(&self) -> &str {
+        match self {
+            Lesson::Wants { said, .. } | Lesson::NotThat { said, .. } => said,
+            _ => "",
+        }
+    }
+}
+
+impl Way {
+    fn lesson(&self) -> Lesson {
+        let (said, meant) = (self.said.clone(), self.meant.clone());
+        match self.works {
+            true => Lesson::Wants { said, meant },
+            false => Lesson::NotThat {
+                said,
+                took_for: meant,
+            },
+        }
+    }
+
+    pub fn in_words(&self) -> String {
+        self.lesson().describe()
+    }
+
+    /// Or else they said it the way I'd put it.
+    pub fn is_their_own(&self) -> bool {
+        tidy(&self.said) != tidy(&self.meant)
+    }
+}
+
+fn keep_way(
+    ways: &Ways,
+    lesson: &Lesson,
+    how: How,
+    chat: Option<i64>,
+) -> Result<Option<String>, String> {
+    let Some(meant) = lesson.is_a_way() else {
+        return Ok(None);
+    };
+    let new = New {
+        said: lesson.said(),
+        meant,
+        words: manner::telling_words(lesson.said()),
+        about: order_about::things(meant),
+        only_here: order_about::only_here(meant),
+        chat,
+    };
+    ways.learn(&new, how, matches!(lesson, Lesson::Wants { .. }))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Learned {
     kept: Vec<Kept>,
+    /// What their words stand for, in tables of its own. `None` when only
+    /// what was told in a talk is looked at.
+    ways: Option<Ways>,
 }
 
 impl Learned {
@@ -394,13 +461,42 @@ impl Learned {
             .flatten()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        let mut learned = Self { kept };
+        let ways = match Ways::at(memory.path()) {
+            Ok(ways) => Some(ways),
+            Err(e) => {
+                eprintln!("their ways of saying things can't be read: {e}");
+                None
+            }
+        };
+        let mut learned = Self { kept, ways };
+        learned.move_the_ways(memory);
         // Notes from before facts were read, or by older rules.
         for kept in learned.kept.iter_mut().filter(|k| k.fact.is_none()) {
             let read = kept.lesson.statement();
             kept.fact = read.filter(|s| s.tense == Tense::Now).map(|s| s.fact);
         }
         learned
+    }
+
+    /// Until 0.5.18 they were lines among the facts, 300 at most.
+    fn move_the_ways(&mut self, memory: &MemoryCache) {
+        let Some(ways) = &self.ways else { return };
+        let is_one = |k: &Kept| matches!(k.lesson, Lesson::Wants { .. } | Lesson::NotThat { .. });
+        if !self.kept.iter().any(is_one) {
+            return;
+        }
+        let moved = self.kept.iter().filter(|k| is_one(k)).all(|kept| {
+            let how = match kept.picked_up {
+                true => How::Done,
+                false => How::Corrected,
+            };
+            keep_way(ways, &kept.lesson, how, kept.chat).is_ok()
+        });
+        // Only when all of them arrived. Twice does no harm.
+        if moved {
+            self.kept.retain(|k| !is_one(k));
+            let _ = self.save(memory);
+        }
     }
 
     fn current(&self) -> impl Iterator<Item = &Kept> {
@@ -452,7 +548,7 @@ impl Learned {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.kept.is_empty()
+        self.kept.is_empty() && self.ways.as_ref().is_none_or(|ways| ways.count() == 0)
     }
 
     fn lessons(&self) -> impl Iterator<Item = &Lesson> {
@@ -463,12 +559,15 @@ impl Learned {
     pub fn list(&self) -> Vec<String> {
         let now = self
             .current()
-            .filter(|k| !k.picked_up)
             .map(|k| format!("{}  ({})", k.lesson.describe(), k.since));
         let before = self
             .history()
             .map(|k| t!("learned.before", in_the_past = k.in_the_past()));
-        now.chain(before).collect()
+        let mut all: Vec<String> = now.chain(before).collect();
+        // Words that mean what they say are no news to them.
+        let ways = self.ways_from(0, MOST_IN_A_LIST);
+        all.extend(ways.iter().filter(|w| w.is_their_own()).map(Way::in_words));
+        all
     }
 
     /// Keep a lesson, closing or replacing what it makes untrue. `another`
@@ -489,6 +588,27 @@ impl Learned {
         now: chrono::DateTime<chrono::Local>,
         memory: &MemoryCache,
     ) -> Result<KeptAs, String> {
+        if let Some(meant) = lesson.is_a_way() {
+            let Some(ways) = &self.ways else {
+                return Ok(KeptAs::New);
+            };
+            let was = ways.exactly(lesson.said()).map(|way| way.meant);
+            if was.as_deref() == Some(meant) {
+                return Ok(KeptAs::Same);
+            }
+            let chat = memory.get_or_create_active_conversation().ok();
+            let before = keep_way(ways, &lesson, How::Corrected, chat)?;
+            return Ok(before.map_or(KeptAs::New, |before| {
+                let said = lesson.said().to_string();
+                KeptAs::Corrected(
+                    Lesson::Wants {
+                        said,
+                        meant: before,
+                    }
+                    .describe(),
+                )
+            }));
+        }
         let today = now.format("%b %-d, %Y").to_string();
         let said = lesson.statement();
         let mut kept = Kept {
@@ -615,13 +735,39 @@ impl Learned {
                         .as_ref()
                         .is_some_and(|f| closed.iter().any(|c| c.same_question(f)))
         };
+        let mut forgotten = Vec::new();
+        if let Some(ways) = &self.ways {
+            // Everything goes when they name nothing, and else what has all
+            // of these words in it.
+            let found = match wanted.first() {
+                None => ways.all("", 0, usize::MAX >> 1),
+                Some(word) => ways.all(word, 0, usize::MAX >> 1),
+            };
+            let found = found.into_iter();
+            let found = found.filter(|way| fits(&wanted, &key_words(&way.in_words())));
+            let (ids, lessons): (Vec<i64>, Vec<Lesson>) =
+                found.map(|way| (way.id, way.lesson())).unzip();
+            for id in &ids {
+                let before = ways.history(*id).into_iter().map(|event| event.meant);
+                forgotten.extend(before.map(|meant| Lesson::Wants {
+                    said: String::new(),
+                    meant,
+                }));
+            }
+            match wanted.is_empty() {
+                true => ways.forget_all().map(|_| ())?,
+                false => ways.forget(&ids)?,
+            }
+            // The meanings before it are only wanted where they still stand.
+            forgotten.retain(|before| !lessons.iter().any(|l| l.is_a_way() == before.is_a_way()));
+            forgotten.splice(0..0, lessons);
+        }
         let (gone, stay): (Vec<Kept>, Vec<Kept>) = self.kept.drain(..).partition(goes);
         self.kept = stay;
         self.save(memory)?;
-        Ok(gone
-            .into_iter()
-            .flat_map(|k| std::iter::once(k.lesson).chain(k.before))
-            .collect())
+        let gone = gone.into_iter();
+        let gone = gone.flat_map(|k| std::iter::once(k.lesson).chain(k.before));
+        Ok(gone.chain(forgotten).collect())
     }
 
     /// What was learned in these conversations, in words.
@@ -630,11 +776,19 @@ impl Learned {
             .iter()
             .filter(|k| k.chat.is_some_and(|chat| chats.contains(&chat)))
             .map(|k| k.lesson.describe())
+            .chain(self.ways.iter().flat_map(|ways| {
+                let from = ways.from_chats(chats).into_iter();
+                from.map(|way| way.in_words())
+            }))
             .collect()
     }
 
     /// Forget what was learned in a conversation that is being deleted.
     pub fn forget_chat(&mut self, chat: i64, memory: &MemoryCache) -> Result<(), String> {
+        if let Some(ways) = &self.ways {
+            let from = ways.from_chats(&[chat]);
+            ways.forget(&from.iter().map(|way| way.id).collect::<Vec<_>>())?;
+        }
         self.kept.retain(|k| k.chat != Some(chat));
         self.save(memory)
     }
@@ -685,39 +839,74 @@ impl Learned {
         })
     }
 
+    /// Phrases of theirs that share a word with this, by what matters in them.
+    fn akin(&self, text: &str) -> Vec<Way> {
+        const LOOKED_AT: usize = 40;
+        let words = manner::telling_words(text);
+        let ways = self.ways.as_ref();
+        ways.map_or_else(Vec::new, |ways| ways.with_words(&words, LOOKED_AT))
+    }
+
     /// The request that these words stand for, if the user has said.
-    pub fn wants(&self, text: &str) -> Option<&str> {
-        let wanted = key(text);
-        let find = |is: &dyn Fn(&str) -> bool| {
-            self.lessons().find_map(|l| match l {
-                Lesson::Wants { said, meant } if is(said) => Some(meant.as_str()),
-                _ => None,
-            })
-        };
+    pub fn wants(&self, text: &str) -> Option<String> {
         // "Kill the lights" is still that without the "fam" of last time.
-        find(&|said| key(said) == wanted).or_else(|| find(&|said| manner::same(said, text)))
+        self.wants_word_for_word(text).or_else(|| {
+            let akin = self.akin(text).into_iter().filter(|way| way.works);
+            akin.map(|way| (way.said, way.meant))
+                .find(|(said, _)| manner::same(said, text))
+                .map(|(_, meant)| meant)
+        })
+    }
+
+    /// The same, and only for these very words.
+    pub fn wants_word_for_word(&self, text: &str) -> Option<String> {
+        Some(self.ways.as_ref()?.exactly(text)?.meant)
+    }
+
+    /// These very words did it again.
+    pub fn was_used(&self, text: &str) {
+        if let Some((ways, way)) = self.ways.as_ref().and_then(|w| Some((w, w.exactly(text)?))) {
+            let _ = ways.used(way.id);
+        }
+    }
+
+    /// What they said with one of the same words in it, what it stood for,
+    /// and whether it did: those that share the most first.
+    pub fn said_like(&self, text: &str) -> Vec<(String, String, bool)> {
+        const MOST: usize = 4;
+        let akin = self.akin(text).into_iter();
+        akin.filter(Way::is_their_own)
+            .take(MOST)
+            .map(|way| (way.said, way.meant, way.works))
+            .collect()
     }
 
     /// What something said nearly like this turned out to mean, the newest
     /// first.
-    pub fn nearly_wants(&self, text: &str) -> Option<&str> {
-        self.kept.iter().rev().find_map(|kept| match &kept.lesson {
-            Lesson::Wants { said, meant } if manner::near(said, text) => Some(meant.as_str()),
-            _ => None,
-        })
+    pub fn nearly_wants(&self, text: &str) -> Option<String> {
+        let akin = self.akin(text).into_iter();
+        akin.filter(|way| way.works && way.is_their_own())
+            .find(|way| manner::near(&way.said, text))
+            .map(|way| way.meant)
     }
 
     /// Keep what a request in their own words turned out to mean.
-    pub fn pick_up(&mut self, said: &str, meant: &str, memory: &MemoryCache) -> Result<(), String> {
+    pub fn pick_up(
+        &mut self,
+        said: &str,
+        meant: &str,
+        how: How,
+        memory: &MemoryCache,
+    ) -> Result<(), String> {
+        // What they told me themselves stays as it is.
+        if self.wants_word_for_word(said).is_some() {
+            return Ok(());
+        }
         let lesson = Lesson::Wants {
             said: said.to_string(),
             meant: meant.to_string(),
         };
-        // What they told me themselves stays as it is.
-        if self.wants(said).is_some() {
-            return Ok(());
-        }
-        self.keep_the_way(lesson, memory)
+        self.keep_the_way(&lesson, how, memory)
     }
 
     /// Keep that these words, or others said the same way, are no wish for
@@ -726,45 +915,39 @@ impl Learned {
         &mut self,
         said: &str,
         took_for: &str,
+        how: How,
         memory: &MemoryCache,
     ) -> Result<(), String> {
         if self.is_known_wrong(said, took_for) {
             return Ok(());
         }
         let (said, took_for) = (said.to_string(), took_for.to_string());
-        self.keep_the_way(Lesson::NotThat { said, took_for }, memory)
+        self.keep_the_way(&Lesson::NotThat { said, took_for }, how, memory)
     }
 
     pub fn is_known_wrong(&self, text: &str, request: &str) -> bool {
-        self.lessons().any(|lesson| match lesson {
-            Lesson::NotThat { said, took_for } => manner::read(said, took_for, text)
-                .is_some_and(|guess| guess.eq_ignore_ascii_case(request)),
-            _ => false,
+        let akin = self.akin(text);
+        akin.iter().filter(|way| !way.works).any(|way| {
+            manner::read(&way.said, &way.meant, text)
+                .is_some_and(|guess| guess.eq_ignore_ascii_case(request))
         })
     }
 
-    fn keep_the_way(&mut self, lesson: Lesson, memory: &MemoryCache) -> Result<(), String> {
-        self.add(lesson, false, memory)?;
-        if let Some(newest) = self.kept.last_mut() {
-            newest.picked_up = true;
-        }
-        // The oldest make room. Nobody has this many ways to say things.
-        let ways = self.kept.iter().filter(|k| k.picked_up).count();
-        if ways > MOST_WAYS {
-            if let Some(oldest) = self.kept.iter().position(|k| k.picked_up) {
-                self.kept.remove(oldest);
-            }
-        }
-        self.save(memory)
+    fn keep_the_way(&self, lesson: &Lesson, how: How, memory: &MemoryCache) -> Result<(), String> {
+        let Some(ways) = &self.ways else {
+            return Ok(());
+        };
+        let chat = memory.get_or_create_active_conversation().ok();
+        keep_way(ways, lesson, how, chat).map(|_| ())
     }
 
-    /// What this may mean, going by how they said other things. The newest
-    /// lesson first.
+    /// What this may mean, going by how they said other things. What shares
+    /// the most words with it first.
     pub fn in_their_way(&self, text: &str) -> Vec<String> {
         let mut all = Vec::new();
-        for kept in self.kept.iter().rev() {
-            if let Lesson::Wants { said, meant } = &kept.lesson {
-                all.extend(manner::read(said, meant, text).filter(|m| !all.contains(m)));
+        for way in self.akin(text) {
+            if way.works && way.is_their_own() {
+                all.extend(manner::read(&way.said, &way.meant, text).filter(|m| !all.contains(m)));
             }
         }
         all
@@ -784,52 +967,61 @@ impl Learned {
         self.save(memory)
     }
 
-    /// Their ways of saying things that I picked up.
+    /// Their ways of saying things, the ones used last first.
+    pub fn ways_from(&self, from: usize, most: usize) -> Vec<Way> {
+        let ways = self.ways.as_ref();
+        ways.map_or_else(Vec::new, |ways| ways.all("", from, most))
+    }
+
+    pub fn how_many_ways(&self) -> usize {
+        self.ways.as_ref().map_or(0, Ways::count)
+    }
+
     pub fn ways(&self) -> Vec<String> {
-        // Those that they put right are among them.
-        let theirs = |k: &&Kept| k.picked_up || matches!(k.lesson, Lesson::Wants { .. });
-        self.kept
-            .iter()
-            .filter(theirs)
-            .map(|k| k.lesson.describe())
-            .collect()
+        let all = self.ways_from(0, MOST_IN_A_LIST);
+        all.iter().map(Way::in_words).collect()
     }
 
-    /// The same in two parts: what they say, and what it stands for.
+    /// The same in two parts: what they say, and what it stands for. The
+    /// newest last.
     pub fn said_and_meant(&self) -> Vec<(String, String)> {
-        self.kept
-            .iter()
-            .filter(|k| k.picked_up)
-            .filter_map(|k| match &k.lesson {
-                Lesson::Wants { said, meant } => Some((said.clone(), meant.clone())),
-                _ => None,
-            })
-            .collect()
+        let mut all = self.ways_from(0, MOST_IN_A_LIST);
+        all.reverse();
+        let all = all.into_iter().filter(|way| way.works);
+        all.map(|way| (way.said, way.meant)).collect()
     }
 
-    pub fn forget_ways(&mut self, memory: &MemoryCache) -> Result<usize, String> {
-        let before = self.kept.len();
-        self.kept
-            .retain(|k| !k.picked_up && !matches!(k.lesson, Lesson::Wants { .. }));
-        self.save(memory)?;
-        Ok(before - self.kept.len())
+    /// What came of the questions he asked, by their kind.
+    pub fn questions(&self) -> Vec<Questions> {
+        self.ways.as_ref().map_or_else(Vec::new, Ways::questions)
+    }
+
+    pub fn answered(&self, kind: &str, right: bool) -> Result<(), String> {
+        let ways = self.ways.as_ref();
+        ways.map_or(Ok(()), |ways| ways.answered(kind, right))
+    }
+
+    pub fn forget_questions(&self) -> Result<(), String> {
+        self.ways.as_ref().map_or(Ok(()), Ways::forget_questions)
+    }
+
+    pub fn forget_ways(&mut self) -> Result<usize, String> {
+        self.ways.as_ref().map_or(Ok(0), Ways::forget_all)
+    }
+
+    /// Forget one of them.
+    pub fn forget_way(&mut self, id: i64) -> Result<(), String> {
+        self.ways.as_ref().map_or(Ok(()), |ways| ways.forget(&[id]))
     }
 
     /// Forget the newest of those, and say which it was.
-    pub fn forget_meaning(&mut self, memory: &MemoryCache) -> Result<Option<String>, String> {
-        let Some(at) = self
-            .kept
-            .iter()
-            .rposition(|k| matches!(k.lesson, Lesson::Wants { .. }))
-        else {
+    pub fn forget_meaning(&mut self) -> Result<Option<String>, String> {
+        let mut all = self.ways_from(0, MOST_IN_A_LIST).into_iter();
+        let Some(way) = all.find(|way| way.works) else {
             return Ok(None);
         };
-        let gone = self.kept.remove(at);
-        self.save(memory)?;
-        Ok(match gone.lesson {
-            Lesson::Wants { said, .. } => Some(said),
-            _ => None,
-        })
+        self.forget_way(way.id)?;
+        Ok(Some(way.said))
     }
 
     /// Answer a question from what the user has told, word for word. Only for
@@ -967,7 +1159,7 @@ impl Learned {
                 before: Vec::new(),
             });
         }
-        Self { kept }
+        Self { kept, ways: None }
     }
 
     /// When the newest of them was told.

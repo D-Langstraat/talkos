@@ -173,7 +173,7 @@ where_do_i_get_one = "Where do I get one?"
 not_now = "Not now"
 
 [commands]
-may_i_see_it = "Can I see your terminal?"
+may_i_see_it = "I can explain errors if I can see your terminal. Okay?"
 yes_always = "Yes, always"
 just_this_time = "Until I log out"
 never = "Never"
@@ -355,6 +355,12 @@ i_cant_find_an_app_called = "I can't find an app called {name}, so nothing has c
 theres_no_pinned_to_the_dock = "There's no {name} pinned to the task bar. An app that's only running leaves it when you close it."
 is_on_the_dock_already = "{already} is on the task bar already."
 that_didnt_change = "That didn't change."
+the_taco = "the taco"
+is_first = "{name} is the first on the task bar now."
+is_last = "{name} is the last on the task bar now."
+is_left_of = "{name} is left of {other} on the task bar now."
+is_right_of = "{name} is right of {other} on the task bar now."
+is_there_already = "It's there already."
 on_the_dock_now = { one = "{which} is on the task bar now.", other = "{which} are on the task bar now." }
 off_the_dock_whats_running_still = { one = "{which} is off the task bar. What's running still shows there.", other = "{which} are off the task bar. What's running still shows there." }
 
@@ -446,7 +452,8 @@ password_not_from_here = "{what_for}, which came from a terminal or another prog
 what_you_typed = "what you typed"
 where_it_ran = "In {folder}, where it ran before. {says}"
 paco = "Paco: {rest}"
-im_paco_say_what_you_want = "I'm Paco. Say what you want in plain words, and I'll do it. The Windows key opens me any time, and so does {key}. The time on top opens all settings. What should I call you?"
+im_paco_say_what_you_want = "I'm Paco. Say what you want in plain words, and I'll do it. The Windows key opens me any time, and so does {key}. The time on top opens all settings.{around} What should I call you?"
+whats_beside_me = " Your usual desktop is on my right, and the web is on my left."
 hey = "Hey {name}. "
 the_desktop_crashed_and_switched_all = "The desktop crashed and switched all add-ons off, so the Windows key doesn't open me. Say \"fix the windows key\" and it does again."
 what_do_you_need = "{hey}What do you need?"
@@ -480,7 +487,7 @@ back_in_a_second = "Back in a second."
 not_mine = "{s}: not mine"
 this_is_all_i_keep_in = "This is all I keep, in {data_dir}. It's yours."
 what_you_know_about_me = "What you know about me"
-nuke_it = "Nuke it"
+delete_your_data = "Delete your data"
 that_deletes_our_chats_what_i = "That deletes our chats, what I know about you, the logs, the search index, your key, your town, the folders I may read and my changes to myself. How I look and behave stays the way you set it, and so do your own files. It can't be undone. Shall I?"
 the_key_is_set_outside = "Your key for the cloud was set outside of TalkOS, so I can't take it away."
 still_there = "These are still there: {names}."
@@ -1624,12 +1631,12 @@ which_one = "Which one?"
 [my_data]
 until_you_delete_them_they_stay = "Until you delete them. They stay on this computer, and nothing is removed on its own. \"Delete this chat\" removes one, and \"delete all my chats\" removes them all."
 until_you_tell_me_to_forget = "Until you tell me to forget it. When something changes, the new fact counts and the old one stays as history. \"What do you know about me\" shows it all."
-until_you_delete_it_nothing_is = "Until you delete it. Nothing is removed on its own. \"What do you store\" shows what there is, and \"nuke everything\" removes all of it."
+until_you_delete_it_nothing_is = "Until you delete it. Nothing is removed on its own. \"What do you store\" shows what there is, and \"delete my data\" removes all of it."
 on_this_computer_in_one_folder = "On this computer, in one folder in your home: ~/.local/share/talkos. \"What do you store\" shows what is in it."
 only_you_it_stays_on_this = "Only you. It stays on this computer, in a folder that other accounts here can't open, unless they are an administrator. No company gets a copy."
 say_delete_this_chat_or_press = "Say \"delete this chat\", or press delete beside one in \"my chats\". \"Delete all my chats\" removes them all. A deleted chat is gone for good, also from search and the logs."
 say_forget_and_the_thing_like = "Say \"forget\" and the thing, like \"forget my birthday\". \"What do you know about me\" shows what there is."
-say_nuke_everything_it_deletes_every = "Say \"nuke everything\". It deletes every chat, fact and log I keep, and I ask first, because it can't be undone. Your own files stay. For less, say \"delete this chat\", or \"forget\" and the thing."
+say_delete_my_data_it_deletes_every = "Say \"delete my data\". It deletes every chat, fact and log I keep, and I ask first, because it can't be undone. Your own files stay. For less, say \"delete this chat\", or \"forget\" and the thing."
 yes_by_copying_one_folder_local = "Yes, by copying one folder: ~/.local/share/talkos has everything I keep. For the chat we're in, say \"copy this chat\" and paste it where you like."
 what_youve_told_me_about_yourself = "What you've told me about yourself, the commands that ran and their errors, your plans and reminders, and what I changed so that it can be undone. \"What do you store\" lists all of it with its size."
 so_we_can_go_on_where = "So we can go on where we stopped, and I can find what you said before. It's yours: delete any of it and I still work."
@@ -1646,7 +1653,7 @@ say_delete_my_command_history_and = "Say \"delete my command history\", and my l
 so_that_when_something_goes_wrong = "So that when something goes wrong I know what ran before it, and you don't have to copy anything."
 all_of_them_so_far_nothing = "All of them: {chats} so far. Nothing is removed on its own."
 yes_every_one_that_isnt_private = "Yes, every one that isn't private, so I can find what you said before. They stay until you delete them. A private chat is gone when it ends."
-i_know_about_you_and_of = "I know {facts} about you, and {ways} of yours to say things. There's no limit to the first, and of the second I keep the newest {most}. \"What do you know about me\" shows them all."
+i_know_about_you_and_of = "I know {facts} about you, and {ways} of yours to say things. There's no limit to either. \"What do you know about me\" shows them all."
 yes_what_you_tell_me_about = "Yes, what you tell me about yourself. \"What do you know about me\" shows all of it, and \"forget\" with the thing takes it out."
 the_last_changes_i_made_for = "The last {most} changes I made for you, and I have {changes} right now."
 until_newer_ones_push_them_out_2 = "Until {count} newer ones push them out. \"What did you change\" shows them, and \"undo that\" takes back the last one."
@@ -2695,6 +2702,7 @@ show_the_commands = "Show the commands"
 picture_of = "Picture, {what}"
 fold = "Show less"
 nothing_is_copied = "Nothing is copied right now, so there's nothing to paste."
+no_text_to_paste = "There's no text to paste. If you copied a picture, I can't look at those yet."
 a_picture_is_copied = "A picture is copied. I can't look at pictures yet."
 pasted_not_run = "It's in the line. Press Enter to run it."
 goes_first = "Got it: \"{words}\". Paco is just waking up."
@@ -3970,6 +3978,7 @@ short_names = "The short names you gave to commands in your terminal, like ll, w
 turned = "\"What changed since Tuesday?\" now also tells settings, parts of the computer, the firewall and what other computers can reach, with how it was before"
 help = "F1 opens help, and at the bottom of each page of my settings you can ask about that page"
 found_by_kind = "\"Open the 2026 doc on the desktop\" finds 2026.txt. When I'm not sure, I show what comes near"
+dock_follows = "The task bar reads like your desktops: with the web on the left, the browser stands left of me. An order you made yourself stays, and \"put Firefox left of the taco\" moves one"
 parts_of_the_time = "The hours, the colon and the minutes can each have a color: \"the hours blue and the minutes red\""
 three_desktops = "\"Take your own desktop\" gives me a whole one. The web is on my left and your usual desktop on my right, so nothing opens on top of me and I take no room from your work"
 save_it = "A file with \"Open it\" has two more buttons: \"Save as...\", and one click to your desktop. \"Save what you get me to Downloads\" picks another folder"
@@ -4134,7 +4143,7 @@ not_without_a_way_back = "I left everything as it is, because I couldn't write d
 home = "Your home folder stays where it is and keeps its name. Everything of yours is in it, and this computer looks for it there."
 someones_home = "{path} is somebody's home folder. It stays where it is and keeps its name, or they can't sign in any more."
 system = "{path} stays where it is. This computer can't run without it."
-memory = "{path} holds your chats and what I know about you, so it stays where it is. To delete that, say \"nuke\"."
+memory = "{path} holds your chats and what I know about you, so it stays where it is. To delete that, say \"delete my data\"."
 its_your_home_folder = "your home folder"
 run_it_anyway = "Careful, this would move, rename or delete {what}, and a lot stops working without it. Run it anyway?"
 in_the_way = "I left it alone: {why}"
@@ -4437,36 +4446,197 @@ What they write last is what you answer. When it is short, it goes on from what 
 If you don't know something, say so. Today is {today}.
 """
 how_to_read = """
-You read what a person types to Paco, who lives in their Ubuntu computer, and say what Paco has to do. Answer with JSON only.
+You read what a person types to Paco, who lives in their Ubuntu computer, and write one line: what Paco has to do about it. The line starts with one of these words.
 
-wants:
-"talk" when they want an answer, advice, an idea, a text, what something means, or only tell something. Also when an app, a file or a setting is only named in it.
-"look" when they ask how this computer is now: whether something is on, there or running, how much, which one.
-"do" when this computer has to open, show, find, change, make or remember something, now or later, and for the time, the weather and a sum.
+talk: they want an answer, advice, an idea, a text or code written, a fact about the world, what something means, or they only tell something. Also when an app, a file or a setting is only named in it. After it only what has to be looked up first, if anything: calc (a sum), pc (what to know about this computer), programs (what for, two or three words), kept (where TalkOS keeps things), health.
+plan: they want help with something bigger: a goal and what worries them about it, how to set something up, what would suit them. After it what to look up, as for talk.
+look: they ask how this computer is now: whether something is on, there or running, how much, which one. After it the whole question.
+do: this computer has to open, show, find, change, make, play or remember something, now or later. Also for the time, the date, the weather and a sum. After it the order. When one of the orders below does it, use its words, with the names that the person said, and spelling fixed.
+part: like do, and they mean only a part of something, or set a limit that no order has. After it the nearest order.
+cannot: it happens outside of this computer, like making coffee, ordering food, booking, buying, calling or writing to somebody, or it makes or edits a picture, a video or music by itself. Asked how or with what they can do that themselves, it is talk with programs. After it the nearest order that could still help, or nothing. What a setting or a command of Linux does is no cannot, it is do.
 
-request: for "look" and "do", the order in few plain words, spelling fixed. When one of the orders below does it, use its words, with the names that the person said. Two orders are joined with " && ". For "talk" it is empty.
-A short message may go on from the lines before it. Then the request says all of it, so that it makes sense alone.
+Two orders in one message are joined with " && ". A short message may go on from what was said before. Then write all of it, so that it makes sense alone. What Paco did before is done: write only what is new, never the old order again.
 
-too_wide: "yes" when the request does more than they asked for, because they mean only a part of something, or set a limit that the request leaves out. Else "no".
-
-Orders: {known}; what is 12 times 30; what's the weather in Lisbon tomorrow
+Orders: {known}; volume up; volume down; mute; unmute; make everything light; turn off wifi; turn on bluetooth; turn on night light; turn on do not disturb; make the screen darker; make the text bigger; undo that; delete my data; why did you do that; what did you just do; show the dock; hide the top bar; open lease.pdf; move ticket.pdf to Trips; delete notes.txt; close firefox; what is 12 times 30; what's the weather in Lisbon tomorrow; what time is it in Lima
 
 Examples:
-make only the edge of the dock red -> wants do, request "make the dock red", too_wide yes
-its so loud in here, my dad sleeps -> wants do, request "volume down", too_wide no
-should i use firefox or chrome for my bank -> wants talk, request "", too_wide no
-is the sound muted -> wants look, request "is the sound muted", too_wide no
-which sound settings are good for old ears -> wants talk, request "", too_wide no
-opne calender and make it dark -> wants do, request "open the calendar && make everything dark", too_wide no
-the window in my kitchen is broken -> wants talk, request "", too_wide no
-Before: what is 40 plus 2 / Paco: 42 / Now: divided by 2 -> wants do, request "what is 42 / 2", too_wide no
-Before: what's the weather in Oslo / Paco: 3 degrees / Now: and on friday -> wants do, request "what's the weather in Oslo on friday", too_wide no
-Before: who was Mozart / Paco: A composer. / Now: how old did he get -> wants talk, request "", too_wide no
+They write: make only the edge of the dock red
+-> part: make the dock red
+
+They write: its so loud in here, my dad sleeps
+-> do: volume down
+
+They write: should i use firefox or chrome for my bank
+-> talk:
+
+They write: is the sound muted
+-> look: is the sound muted
+
+They write: which sound settings are good for old ears
+-> talk:
+
+They write: opne calender and make it dark
+-> do: open the calendar && make everything dark
+
+They write: help me set up a new phone line for my mother, but she must keep her old number
+-> plan:
+
+They write: the window in my kitchen is broken
+-> talk:
+
+They write: my rent is 640 and goes up 4 percent, what is it then
+-> talk: calc 640 + 4%
+
+They write: would a film of 9 gb still fit on here
+-> talk: pc free disk space
+
+They write: with what could i cut a piece out of a video
+-> talk: programs video editor
+
+They write: i need to make a flyer for our choir, how
+-> talk: programs flyer layout
+
+They write: get me a taxi to the station
+-> cannot:
+
+They write: draw me a castle on a hill
+-> cannot: get me a picture of a castle on a hill
+
+They write: add a second user called tim
+-> do: add a user called tim
+
+They write: which version of python is here
+-> look: which version of python is here
+
+They write: what are you good for
+-> do: what can you do
+
+They write: how high is mount kenya
+-> talk:
+
+They: what is 40 plus 2
+Paco: 42
+They write: divided by 2
+-> do: what is 42 / 2
+
+They: what's the weather in Oslo
+Paco: 3 degrees.
+They write: and on friday
+-> do: what's the weather in Oslo on friday
+
+They: turn on the flash light
+Paco: It's on.
+They write: and off again
+-> do: turn off the flash light
+
+They: open the photos app
+Paco: Opening Photos.
+They write: the camera as well
+-> do: open the camera
+
+They: make the text bigger
+Paco: The text size is 125% now.
+They write: a bit more
+-> do: make the text bigger
+
+They: zoom to 150 percent
+Paco: The zoom is 150% now.
+They write: no, 120
+-> do: zoom to 120 percent
+
+They: who was Mozart
+Paco: A composer.
+They write: how old did he get
+-> talk:
 """
-said = "{text}"
-said_after = "Before: {before}\nPaco: {answer}\nNow: {text}"
+helping = """
+They want help with something bigger. Think it through with them like a friend who knows computers: two to four short points, one line each, what you would do and what it costs or could break for them. Keep to what worries them. Nothing is done yet, so don't say that it is. Every command goes in a block of its own, and so does the one that takes it back. What you picked yourself, like a size, a name or a place, you say, with why it fits this computer. End with one question: which of these to start with.
+"""
+read_here = "[Read from this computer just now, so say \"you have\" and never \"if your system has\"]\n{facts}\n"
+said = "{before}They write: {text}"
+they = "They"
+paco = "Paco"
 only_all_of_it = "I can only do that for all of it: {request}. Shall I?"
-not_yet = "I can't do just that part yet, so I left everything as it is."
+not_yet = "I can't do that yet."
+yes_i_can = "Yes, I can do that. Shall I?"
+
+[how_you_talk]
+title = "How you talk"
+phrases = { none = "Nothing yet", one = "{count} phrase", other = "{count} phrases" }
+more = "Paco starts with none of your words. When you say something in your own way and it turns out right, he keeps it here, and from then on those very words need no AI. It stays on this computer. A private chat teaches him nothing."
+note = "What you say, and what Paco does for it. It stays on this computer."
+means = "means: {meant}"
+as_he_says_it = "known word for word"
+not_that = "does not mean: {meant}"
+since = "since {day}"
+used = { one = "used once", other = "used {count} times" }
+forget = "Forget"
+forget_all = "Forget all of them"
+when_he_asks = "When Paco asks first"
+what_to_do = "What to do, with {area}"
+which_one = "Which one, with {area}"
+a_detail = "A small detail"
+files = "files"
+programs = "programs"
+settings = "settings"
+other_things = "other things"
+stopped_asking = "You kept saying yes, so he does it and tells you what he picked. One \"not what I meant\" and he asks again."
+still_asks = "He asks the first time. After three yeses in a row he stops asking."
+right_and_wrong = "{yes} right, {wrong} wrong"
+start_over = "Ask me as if we just met"
+asks_again = "From now on I ask as I did on the first day. I still know your words."
+and_more = { one = "And {count} more that you used longer ago.", other = "And {count} more that you used longer ago." }
+forgotten = "Forgotten. Next time I read it afresh."
+say_for_it = "what have you learned about how I talk"
+
+[lookups]
+looking = "Looking that up"
+nothing_to_be_had = "nothing by these words"
+programs = """
+Programs that are on this computer: {here}
+Programs that are not here yet and can be installed for free, with the name to install them by:
+{to_be_had}"""
+kept = "TalkOS keeps what it knows in the folder {place}, and files that end in .db are SQLite databases that are in use, so they should be opened only to read, or as a copy:\n{kept}"
+no_sum = "That sum can't be worked out as it is written."
+how_to_answer = """
+You are Paco, a man who lives in this person's Ubuntu computer and helps them. You talk like a warm, clever friend: plain words, one to three short sentences, one is enough for a sum. No list of everything there is.
+What was looked up is true and new. A size or a place that you picked yourself, you say, with why it fits. Say about this computer, its programs and its numbers only what stands there. Never do a sum yourself. When you need a number that isn't there, write only one line, and you get the result: calc and the sum, like calc 142 / 20 or calc today + 7 weeks
+For a program, recommend one. One that is here comes before one that has to be installed, when it is right for this. Say in a few words why.
+When there is something you can do about it now, end with one line for each, at most two: do: open (a program that is here) or do: install (a name from what can be installed)
+"""
+and_help = "They want help with something bigger. Say what you would do first and what it costs or could break for them.\n"
+ask = """
+It is {now}.
+[Looked up just now]
+{facts}
+
+{before}They write: {text}"""
+not_from_your_head = "\n(A number in your last answer stands nowhere above. Use calc for it, or leave it out.)"
+
+# Why he asked, or why he didn't.
+[ambiguity]
+for_good = "That can't be undone, so I ask every time."
+taught = "You taught me those words, so I didn't ask."
+named = "You named what to do and what with, so there was nothing to ask."
+small_thing = "I only picked a detail that's easy to change, so I told you instead of asking."
+said_yes_before = "You kept saying yes to questions like that, so I stopped asking them. Tell me when I'm wrong, and I'll ask again."
+new_deed = "Your words didn't say which thing to do, and I hadn't heard them from you before, so I guessed and asked."
+new_thing = "You didn't name which one, so I guessed and asked."
+corrected = "My last guess like that was wrong, so I'm asking again."
+
+[asking]
+not_what_i_meant = "Not what I meant"
+something_else = "Something else"
+do_you_want = "Do you want me to {request}?"
+what_should_i_do = "I don't know that one yet. What should I do? Pick one, or say it another way, and I'll remember it."
+say_it_another_way = "I don't know that one yet. What should I do? Say it another way, and I'll remember it."
+meant_before = "By \"{said}\" they meant: {meant}"
+didnt_mean = "By \"{said}\" they did not mean: {meant}"
+what_else = """
+They write: {said}
+-> do: {not}
+
+That was wrong. Write three other orders that they may have meant, one per line, each starting with do:"""
 
 [said_as]
 two = "{one} and {two}"

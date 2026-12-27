@@ -41,11 +41,6 @@ pub(super) fn read(said: &str, meant: &str, text: &str) -> Option<String> {
     Some(whole.trim_end_matches([',', '.', '!', '?']).to_string())
 }
 
-/// Whether a lesson says anything about other requests, or only names things.
-pub(super) fn has_a_slot(said: &str, meant: &str) -> bool {
-    shared(&split(said), &split(meant)).is_some()
-}
-
 struct Slot {
     in_said: usize,
     in_meant: usize,
@@ -112,7 +107,7 @@ const TURNS: &[&str] = &[
 ];
 
 /// What is left without the small words, the same however it's written.
-fn telling_words(text: &str) -> Vec<String> {
+pub(super) fn telling_words(text: &str) -> Vec<String> {
     let mut all: Vec<String> = split(text)
         .iter()
         .map(|word| plain(word).replace('\'', ""))

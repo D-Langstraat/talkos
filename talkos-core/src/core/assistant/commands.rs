@@ -353,7 +353,7 @@ fn asked_if_it_ran(words: &[&str]) -> Option<String> {
     (!what.is_empty() && !["out", "into", "away"].contains(&what[0])).then(|| what.join(" "))
 }
 
-/// An answer to "Can I see your terminal?".
+/// An answer to whether I can see their terminal.
 pub(super) fn answer(text: &str) -> Option<See> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let bare: String = low
@@ -454,7 +454,7 @@ impl Assistant {
         }
     }
 
-    /// Whether to ask "Can I see your terminal?": until there is an answer.
+    /// Whether to ask to see their terminal: until there is an answer.
     pub(super) fn may_ask_for_the_terminal(&self) -> bool {
         !self.settings.terminal.asked && !self.sees_the_terminal()
     }

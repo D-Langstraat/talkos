@@ -64,7 +64,7 @@ pub(super) struct Open {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Thing {
+pub(super) enum Thing {
     Desktops,
     Windows,
     Apps,
@@ -72,7 +72,7 @@ enum Thing {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Asked {
+pub(super) enum Asked {
     HowMany(Thing),
     /// "How many apps do I have?"
     Installed,
@@ -227,7 +227,7 @@ fn which_one(words: &[&str]) -> Option<u32> {
 }
 
 /// `before` is what was talked about last, for "and how many are there?".
-fn understand(text: &str, before: &str) -> Option<Asked> {
+pub(super) fn understand(text: &str, before: &str) -> Option<Asked> {
     let low = text.to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
         .split(|c: char| c.is_whitespace() || ",.?!".contains(c))

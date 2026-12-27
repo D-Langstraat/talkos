@@ -20,7 +20,9 @@ use serde_json::json;
 use super::abilities;
 use super::about::{self, About};
 use super::again::{self, Acted};
+use super::ambiguity::Reason;
 use super::around;
+use super::asking;
 use super::asks;
 use super::backup;
 use super::bash_or_talk::{self, Read};
@@ -165,6 +167,7 @@ use crate::core::exec::lock;
 use crate::core::exec::mistakes::{better_form, known_mistake};
 use crate::core::hands_off;
 use crate::core::numbers::Marks;
+use crate::core::ways::How;
 
 use crate::core::exec::floor::{Fallen, Floor};
 use crate::core::exec::how_far::how_far;
@@ -475,7 +478,7 @@ pub(super) enum Pending {
     PowerAfter(Plan, PowerAction),
     /// Everything has another size now. Keep it?
     Size,
-    /// "Can I see your terminal?"
+    /// Whether I can see their terminal.
     SeeTerminal,
     /// Read inside this folder, and then answer what they were after.
     ReadIn(PathBuf, Option<String>),
@@ -666,7 +669,22 @@ pub struct Assistant {
     /// list.
     pub(super) lean: bool,
     /// What came out of the sum that was just asked.
-    last_sum: Option<f64>,
+    /// And how many lines ago that was.
+    last_sum: Option<(f64, u8)>,
+    /// What the line before was read as.
+    pub(super) did_before: Option<String>,
+    /// They asked for help with something bigger, and this answer talks it
+    /// through.
+    pub(super) helping: bool,
+    /// What the model read last, so that nobody asks it twice.
+    pub(super) was_read: Option<String>,
+    /// What was taken for something was read together with what came before it.
+    pub(super) came_after: bool,
+    /// Wordings to read once more by themselves, when nobody waits. Those that
+    /// mean the same then are kept.
+    pub(super) to_read_alone: Vec<(String, String)>,
+    /// Since when no model was there to read what they say.
+    pub(super) unread: Option<std::time::Instant>,
     /// Words in the window that got others, and at which question that was.
     pub(super) relabelled: Option<(&'static crate::core::theme::Shown, usize)>,
     pub(super) asked_so_far: usize,
@@ -701,7 +719,7 @@ pub struct Assistant {
     pub(super) learned: Learned,
     pub(super) turns: Vec<Turn>,
     /// The words being answered are the first ones ever said here.
-    first_words: bool,
+    pub(super) first_words: bool,
     pub(super) conversation: Option<i64>,
     /// What was asked last, for "I meant the folder".
     pub(super) before: Option<Before>,
@@ -777,6 +795,10 @@ pub struct Assistant {
     /// What was just said in their own words, and what I took it for. Kept
     /// for good when the next thing they say doesn't object.
     pub(super) took_it_for: Option<(String, String)>,
+    /// The kind of guess that the last answer went by, or asked about.
+    pub(super) guess_of: Option<String>,
+    /// Why he asked, or didn't, for the answer that is on its way.
+    pub(super) decided: Option<Reason>,
     /// A look at the whole sentence said that it wants an answer, and nothing
     /// done.
     pub(super) only_asks: bool,
@@ -907,6 +929,12 @@ impl Assistant {
             settled: false,
             lean: false,
             last_sum: None,
+            did_before: None,
+            helping: false,
+            was_read: None,
+            came_after: false,
+            to_read_alone: Vec::new(),
+            unread: None,
             asked_so_far: 0,
             in_a_shortcut: false,
             no_meaning: None,
@@ -935,6 +963,8 @@ impl Assistant {
             known: RefCell::default(),
             in_the_hello: std::cell::Cell::new(None),
             took_it_for: None,
+            guess_of: None,
+            decided: None,
             only_asks: false,
             asked_which_background: None,
             offered: None,
@@ -1151,7 +1181,16 @@ impl Assistant {
             self.only_small_talk.set(true);
             self.said_hello_with_this_version();
             let key = spoken_key(&self.settings.desktop.hotkey);
-            return Some(t!("engine.im_paco_say_what_you_want", key = key));
+            // Someone new sees one of three, and nothing on it tells of the others.
+            let around = match self.has_its_own_desktop() {
+                Some(true) => t!("engine.whats_beside_me"),
+                _ => "",
+            };
+            return Some(t!(
+                "engine.im_paco_say_what_you_want",
+                key = key,
+                around = around
+            ));
         }
         let hey = |says: String| Some([self.hey(), says].concat());
         if let Some(news) = self.went_back() {
@@ -1170,9 +1209,11 @@ impl Assistant {
                 return hey(news);
             }
         }
-        // Until there is an answer, once after each start.
+        // Once. Who says something else has better things to do, and it comes
+        // up again when it would help.
         let asked = self.asked_for_the_terminal.get();
-        if self.may_ask_for_the_terminal() && asked != Some(false) {
+        let before = self.settings.terminal.brought_up;
+        if self.may_ask_for_the_terminal() && !before && asked != Some(false) {
             self.asked_for_the_terminal.set(Some(true));
             return hey(t!("commands.may_i_see_it").into());
         }
@@ -1247,7 +1288,7 @@ impl Assistant {
     }
 
     /// The answer to "what should I call you?", which is only asked once.
-    fn first_name(&self, text: &str) -> Option<String> {
+    pub(super) fn first_name(&self, text: &str) -> Option<String> {
         let said = text.trim().trim_end_matches(['.', '!']);
         let low = said.to_lowercase();
         let start = ["i'm ", "i am ", "it's ", "just "]
@@ -1312,7 +1353,8 @@ impl Assistant {
             || other.contains(&name.to_lowercase().as_str())
             || names::folder_named(name).is_some()
             // "End day" is an order, and "Mary Jane" isn't one.
-            || (start == 0
+            // "It's too dark" is no name either.
+            || ((start == 0 || name == name.to_lowercase())
                 && (slips::any_everyday_word(name) || name.split(' ').any(sense::is_known)))
             || apps::kind_of(name).is_some()
             || crate::core::desktop::gnome::settings_page(&name.to_lowercase()).is_some()
@@ -1448,6 +1490,7 @@ impl Assistant {
         }
         self.someone_is_here();
         self.asked_so_far += 1;
+        self.was_read = None;
         self.parts.journal.chat = self.conversation;
         let accepted = self.what_it_meant(text);
         self.speaker.hush();
@@ -1485,6 +1528,9 @@ impl Assistant {
         self.asked_for.clone_from(&theirs);
         let a_button = self.by_menu || session.choices.iter().any(|c| c.say == text);
         self.pressed = a_button && session.pending.is_none() && is_known_exactly(text);
+        // What is written on a button of mine needs no reading, and neither
+        // does what they just said yes to.
+        self.settled = accepted.is_some() || a_button && session.pending.is_none();
         let changes = self.open_changes();
         self.made = None;
         self.may_look_up = self.to_look_up.take();
@@ -1513,7 +1559,8 @@ impl Assistant {
         self.whole = made_up.then(|| text.to_string());
         self.stays_closed = None;
         let (reply, reached) = hands_off::while_asked(only_asks, || {
-            let so = only_asks.then(|| self.what_is_so(text)).flatten();
+            let so = only_asks && !self.needs_reading(session, text);
+            let so = so.then(|| self.what_is_so(text)).flatten();
             so.unwrap_or_else(|| self.answer(session, text, progress))
         });
         let reply = match (reached, self.stays_closed.take()) {
@@ -1541,7 +1588,12 @@ impl Assistant {
         }
         let mut reply = self.with_something_to_see(session, text, reply, progress);
         if let Some((said, meant)) = accepted.filter(|_| reply.ok && !reply.missed) {
-            self.pick_up(&said, &meant);
+            // "The other one" stands for something else each time, unless it
+            // means the same by itself.
+            match asking::leans_on_the_last(&said) {
+                true => self.to_read_alone.push((said, meant)),
+                false => self.pick_up(&said, &meant, How::Yes),
+            }
         }
         // Also where a model only worked out what was meant: that is what the
         // time went to.
@@ -1690,6 +1742,7 @@ impl Assistant {
         if !reply.choices.is_empty() {
             return Reply {
                 text: t!("engine.did_you_mean_one_of_these").into(),
+                by_key: true,
                 ..reply
             };
         }
@@ -1840,12 +1893,21 @@ impl Assistant {
     fn calculate(&mut self, expression: &str) -> Reply {
         match meval::eval_str(expression) {
             Ok(value) if value.is_finite() => {
-                self.last_sum = Some(value);
+                self.last_sum = Some((value, 0));
                 Reply::say(Marks::here().write(value))
             }
             Ok(_) => Reply::sorry(t!("engine.that_has_no_answer_something_is")),
             Err(_) => Reply::sorry(t!("engine.i_couldnt_make_sense_of_that")),
         }
+    }
+
+    /// What a button of mine says. Those are words of mine, and nobody has to
+    /// read them.
+    fn press(&mut self, session: &mut Session, say: &str, progress: OnProgress) -> Reply {
+        self.settled = true;
+        let reply = self.answer(session, say, progress);
+        self.settled = false;
+        reply
     }
 
     pub(super) fn answer(
@@ -1856,13 +1918,18 @@ impl Assistant {
     ) -> Reply {
         // Only right after it. Later the model sees what was said.
         let last = self.last_sum.take().filter(|_| session.pending.is_none());
-        if let Some(sum) = last.and_then(|last| sum_goes_on(text, last)) {
-            return self.calculate(&sum);
+        if let Some((last, ago)) = last {
+            if let Some(sum) = sum_goes_on(text, last) {
+                return self.calculate(&sum);
+            }
+            // One other thing in between, and it still goes on from there.
+            self.last_sum = (ago < 1).then_some((last, ago + 1));
         }
         if let Some(reply) = self.by_shortcut(session, text, progress) {
             return reply;
         }
-        if session.pending.is_none() && !self.in_a_shortcut {
+        let needs_reading = self.needs_reading(session, text);
+        if session.pending.is_none() && !self.in_a_shortcut && !needs_reading {
             // Keys that are pressed together come before words that are typed.
             let bare = unwrapped(text).map(|(bare, _)| bare);
             if let Some(wish) = hot_keys::understand(bare.as_deref().unwrap_or(text)) {
@@ -1915,6 +1982,12 @@ impl Assistant {
             }
             _ => {}
         }
+        // No rule comes before this one, unless it takes in every word.
+        if needs_reading {
+            if let Some(reply) = self.read_whole(session, text, progress) {
+                return reply;
+            }
+        }
         // Letter by letter as it was written, so before any slip is mended.
         if let Some(wish) = typed_in::understand(text) {
             return self.type_it_in(session, wish);
@@ -1930,7 +2003,7 @@ impl Assistant {
             let reply = self.what_i_just_did(&asked);
             return self.still_asking(session, reply);
         }
-        if answers_a_question && did_that::asks_what_for(text) {
+        if (answers_a_question || self.offered.is_some()) && did_that::asks_what_for(text) {
             if let Some(reply) = self.why_i_ask() {
                 return self.still_asking(session, reply);
             }
@@ -1944,9 +2017,6 @@ impl Assistant {
             if let Some(reply) = self.desktops(session, text, progress) {
                 return reply;
             }
-        }
-        if let Some(reply) = self.read_whole(session, text, progress) {
-            return reply;
         }
         if !answers_a_question && !self.pressed && pick(text, &session.choices).is_none() {
             // Slips of the finger go first, so everything below reads what
@@ -2082,6 +2152,10 @@ impl Assistant {
         let asked_in_the_greeting = self.asked_for_the_terminal.get() == Some(true);
         if asked_in_the_greeting {
             self.asked_for_the_terminal.set(Some(false));
+            self.settings.terminal.brought_up = true;
+            if let Err(e) = self.settings.save() {
+                self.log("WARN", &format!("the settings stay as they were: {e}"));
+            }
         }
         // "Later" is about the download, and nothing for the list.
         if let Some(Pending::FirstModel(needs)) = &session.pending {
@@ -2351,16 +2425,18 @@ impl Assistant {
                     }
                 }
                 // It is done, and they are glad: no reason to take it back.
-                Some(_) if matches!(&session.choices[..], [one] if takes_it_back(one)) => {
+                Some(_)
+                    if !session.choices.is_empty() && session.choices.iter().all(takes_it_back) =>
+                {
                     return Reply::say(t!("engine.okay"));
                 }
                 // One button is an offer, and this takes it.
                 Some(_)
-                    if session.choices.len() == 1
-                        || session.choices.last().is_some_and(|last| last.say == "no") =>
+                    if session.choices.iter().filter(|c| !takes_it_back(c)).count() == 1
+                        || session.choices.iter().any(|c| c.say == "no") =>
                 {
                     let only = session.choices.remove(0).say;
-                    return self.answer(session, &only, progress);
+                    return self.press(session, &only, progress);
                 }
                 // I did ask, in my own words, and a yes goes on from there.
                 Some(_) if self.asked_in_talk == Some(self.asked_so_far - 1) => {
@@ -2371,11 +2447,19 @@ impl Assistant {
                 None => {}
             }
         }
+        // What waited for an answer got something new instead. It is read as
+        // anything else that they say.
+        let unread = self.was_read.as_deref() != Some(text);
+        if unread && self.needs_reading(session, text) {
+            if let Some(reply) = self.read_whole(session, text, progress) {
+                return reply;
+            }
+        }
         // The number on a button is that button, whatever was talked about
         // before it.
         if let Some(say) = numbered(text, &session.choices) {
             session.choices.clear();
-            return self.answer(session, &say, progress);
+            return self.press(session, &say, progress);
         }
         let slipped = text.trim().parse().is_ok_and(|n: usize| n > 0 && n < 30);
         let talking = self.asked_in_talk == Some(self.asked_so_far.saturating_sub(1));
@@ -2486,7 +2570,8 @@ impl Assistant {
         }
         // Words that were explained once, unless they lead to each other.
         if !self.following && !in_the_menu {
-            if let Some(whole) = self.learned.wants(text).map(str::to_string) {
+            let theirs = self.learned.wants(text);
+            if let Some(whole) = theirs.filter(|whole| !whole.eq_ignore_ascii_case(text)) {
                 self.whole = None;
                 self.following = true;
                 let reply = self.answer(session, &whole, progress);
@@ -3251,7 +3336,7 @@ impl Assistant {
                     t!("engine.what_you_know_about_me"),
                     "what do you know about me",
                 )
-                .choice(t!("engine.nuke_it"), "nuke everything")
+                .choice(t!("engine.delete_your_data"), "delete my data")
             }
             Intent::Nuke => {
                 session.pending = Some(Pending::Nuke);
@@ -7806,7 +7891,7 @@ impl Assistant {
             return;
         }
         let requests: Vec<_> = [
-            (Task::Understand, how_to_understand()),
+            (Task::Understand, super::front::how_to_read()),
             (Task::Chat, self.how_to_talk()),
         ]
         .into_iter()
@@ -7885,7 +7970,7 @@ impl Assistant {
         }
         self.offered = Some((text.to_string(), request.to_string()));
         Some(
-            Reply::ask_back(t!("engine.did_you_mean_2", request = request))
+            Reply::did_you_mean(t!("engine.did_you_mean_2", request = request))
                 .choice(t!("engine.yes_do_that"), request),
         )
     }
@@ -7899,7 +7984,7 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         if self.would_hurt(mended) {
-            return Reply::ask_back(t!("engine.did_you_mean", mended = mended))
+            return Reply::did_you_mean(t!("engine.did_you_mean", mended = mended))
                 .choice(t!("engine.yes_do_that"), mended);
         }
         self.stood_for = Some(mended.to_string());
@@ -7943,6 +8028,16 @@ impl Assistant {
     ) -> Option<Reply> {
         if asks_what_was(text) {
             return None;
+        }
+        // Read once is enough, and an order of his own needs no reading.
+        let was_read = self.was_read.as_deref() == Some(text);
+        if self.way != super::front::Way::Rules
+            && !was_read
+            && !self.settled
+            && !self.sensing
+            && !self.nobody_reads()
+        {
+            return self.by_the_model(session, text, progress);
         }
         progress(Progress::Doing(
             t!("engine.working_out_what_you_mean").into(),
@@ -7994,7 +8089,7 @@ impl Assistant {
         if let Some(request) = request.filter(|r| writes(r) || !self.lies_near(text, r)) {
             self.offered = Some((text.to_string(), request.clone()));
             return Some(
-                Reply::ask_back(t!("engine.did_you_mean_2", request = request))
+                Reply::did_you_mean(t!("engine.did_you_mean_2", request = request))
                     .choice(t!("engine.yes_do_that"), request)
                     .choice(t!("reply.no"), "no"),
             );
@@ -8379,6 +8474,9 @@ impl Assistant {
                  everything that was said in it, as in any chat.\n",
             );
         }
+        if self.helping {
+            extra.push_str(t!("front.helping"));
+        }
         extra.push_str(&abilities::for_prompt(text));
         extra.push_str(&same_name::for_prompt(text).unwrap_or_default());
         if about.is_none() && self.learned.brief() != Some(true) {
@@ -8393,6 +8491,12 @@ impl Assistant {
                  write {LOOK}.\n{facts}\n"
             ));
         }
+        // Who asks him for help here gets it for this computer, and not for
+        // any computer.
+        let here = match self.helping {
+            true => self.known_here(text, None),
+            false => Vec::new(),
+        };
         // For the cloud there is a second version, without what is theirs.
         let goes_out = !self.brain.keeps_it_here();
         let bare = extra.clone();
@@ -8401,6 +8505,10 @@ impl Assistant {
                 "What you know about the user. Use it when it helps, without reciting \
                  it:\n{facts}\n"
             ));
+        }
+        if !here.is_empty() {
+            let here: Vec<String> = here.into_iter().map(|(_, says)| says).collect();
+            extra.push_str(&t!("front.read_here", facts = here.join("\n")));
         }
         let recalled = if about.is_none() && asks_about_their_life(text) {
             self.recall_talk(text)
@@ -8431,7 +8539,15 @@ impl Assistant {
         if let Some(last) = &last {
             extra.push_str(&journal::redact(&last.text));
         }
-        let messages = match self.lean {
+        // A short line goes on from the one before. A small model loses that
+        // when it has much to read first.
+        let goes_on = self.way != super::front::Way::Rules
+            && about.is_none()
+            && recalled.is_empty()
+            && last.is_none()
+            && self.turns.len() > 2
+            && text.split_whitespace().count() <= 8;
+        let messages = match self.lean || goes_on {
             true => self.few_words_first(&facts, text),
             false => self.with_what_was_said(&system, &extra, text, true),
         };
@@ -8934,6 +9050,7 @@ pub(super) fn is_plain_undo(text: &str) -> bool {
 fn takes_it_back(button: &Choice) -> bool {
     [
         t!("engine.undo"),
+        t!("asking.not_what_i_meant"),
         t!("engine.take_that_back"),
         t!("leaving.undo"),
         t!("mic_button.show_it"),
@@ -9114,7 +9231,7 @@ fn wants_to_look(answer: &str) -> bool {
 
 /// "When did I install this os?", "is ssh running here": about this one, not
 /// about computers in general, and something to find out rather than to do.
-fn asks_about_this_computer(text: &str) -> bool {
+pub(super) fn asks_about_this_computer(text: &str) -> bool {
     let low = text.trim().to_lowercase().replace('\u{2019}', "'");
     let words: Vec<&str> = low
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
@@ -9616,7 +9733,7 @@ fn wishes_at_length(text: &str) -> bool {
 }
 
 /// "Add the bar", not "can you add a bar?"
-fn is_told_to(text: &str) -> bool {
+pub(super) fn is_told_to(text: &str) -> bool {
     let low = text.trim().to_lowercase();
     let asks = [
         "can ", "could ", "do ", "does ", "is ", "are ", "will ", "would ", "what", "how", "why",

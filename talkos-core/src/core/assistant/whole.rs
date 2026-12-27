@@ -11,6 +11,7 @@ use super::desktop_words;
 use super::engine::{Assistant, OnProgress, Session};
 use super::reply::Reply;
 use super::sense;
+use super::slips;
 use crate::t;
 use std::path::Path;
 
@@ -46,7 +47,11 @@ impl Assistant {
             .find(|w| searched && desktop_words::is_space(w))
         {
             Some(space) => vec![space.to_string()],
-            None => sense::against_opening(said, name),
+            None => {
+                // A slip like "plese" speaks against nothing.
+                let mended = slips::likeliest(said);
+                sense::against_opening(mended.as_deref().unwrap_or(said), name)
+            }
         };
         if against.is_empty() {
             return false;

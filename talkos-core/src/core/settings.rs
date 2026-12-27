@@ -511,6 +511,8 @@ pub struct TerminalSettings {
     pub watch: bool,
     /// The user was asked about it and answered.
     pub asked: bool,
+    /// The hello asked about it once, whatever was said then.
+    pub brought_up: bool,
     /// How many commands stay in the list, those that ran through TalkOS too.
     pub keep: Keep,
 }
@@ -522,6 +524,8 @@ struct TerminalAsWritten {
     watch: Option<bool>,
     asked: Option<bool>,
     #[serde(default)]
+    brought_up: bool,
+    #[serde(default)]
     keep: Keep,
 }
 
@@ -531,6 +535,7 @@ impl From<TerminalAsWritten> for TerminalSettings {
         Self {
             watch: asked && written.watch == Some(true),
             asked,
+            brought_up: written.brought_up,
             keep: written.keep,
         }
     }
@@ -858,6 +863,7 @@ mod tests {
             // How long the list of commands gets, and whether someone was
             // asked. What may be in it is "terminal.watch".
             "terminal.asked",
+            "terminal.brought_up",
             "terminal.keep",
             "weather.unit",
             "window.newest_at_bottom",
@@ -906,6 +912,7 @@ mod tests {
                 terminal: TerminalSettings {
                     watch: true,
                     asked: true,
+                    brought_up: false,
                     keep,
                 },
                 ..Settings::default()

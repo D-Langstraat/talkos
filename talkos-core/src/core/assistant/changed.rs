@@ -385,7 +385,12 @@ fn understand_at(text: &str, now: DateTime<Local>) -> Option<Wish> {
         || pair(&["your"], &["mind"]);
     let not_same = pair(&["not"], &["the", "same"]) && has(&["same"]);
     let changed = has(CHANGE) || not_same;
-    if about_me || !has(ASKS) && !said_when || !(changed || has(NEW) || has(PUT_ON) || said_when) {
+    let named = changed || has(NEW) || has(PUT_ON);
+    if about_me || !has(ASKS) && !said_when || !(named || said_when) {
+        return None;
+    }
+    // "Since yesterday" by itself goes on from anything.
+    if !named && !has(ASKS) {
         return None;
     }
     let wish = |about| {

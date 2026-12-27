@@ -222,6 +222,9 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     if words.len() > 16 {
         return None;
     }
+    if let Some(wish) = dock::beside(&words) {
+        return Some(Wish::OnTheDock(wish));
+    }
     // "Remove the trash from the dock" has its verb, and there the trash is a
     // thing.
     if !words.iter().any(|w| USUAL.contains(w)) {

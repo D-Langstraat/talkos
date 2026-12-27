@@ -14,6 +14,7 @@ use super::commands::{keep_in_words, See};
 use super::drawn_here;
 use super::engine::{Assistant, OnProgress, Session};
 use super::folder_levels::said_for;
+use super::how_they_talk;
 use super::permissions;
 use super::reads_at_once;
 use super::reply::Reply;
@@ -690,6 +691,7 @@ fn example(tab: &str) -> Option<&'static str> {
         "privacy" => t!("menu.say_for_privacy"),
         EACH => t!("menu.say_for_updates"),
         FOLDERS => t!("menu.say_for_folders"),
+        how_they_talk::PAGE => t!("how_you_talk.say_for_it"),
         permissions::ALWAYS => t!("menu.say_for_always"),
         _ => return None,
     })
@@ -876,7 +878,7 @@ impl Assistant {
             ],
             Some(usize::from(set.voice.cloud)),
         );
-        vec![
+        let mut rows = vec![
             pick(
                 t!("menu.he_thinks"),
                 &[
@@ -912,12 +914,6 @@ impl Assistant {
                 "speak out loud",
                 set.voice.speak,
             ),
-            switch(
-                t!("menu.microphone"),
-                "microphone off",
-                "microphone on",
-                set.voice.listen,
-            ),
             pick(
                 t!("menu.paco_brings_things_up"),
                 &[
@@ -933,7 +929,22 @@ impl Assistant {
             )
             .more(t!("menu_more.brings_up")),
             self.where_the_save_button_goes(),
-        ]
+        ];
+        // Listening doesn't work well enough yet to be offered. Who has it on
+        // finds the way to turn it off.
+        if set.voice.listen {
+            let after = rows.len() - 2;
+            rows.insert(
+                after,
+                switch(
+                    t!("menu.microphone"),
+                    "microphone off",
+                    "microphone on",
+                    true,
+                ),
+            );
+        }
+        rows
     }
 
     /// The two that most people want, the one they chose, and any other.
@@ -994,6 +1005,7 @@ impl Assistant {
                 None,
             )
             .more(t!("menu_more.folders")),
+            self.row_for_how_they_talk(),
             switch(
                 t!("menu.the_window_in_front_when_you"),
                 "don't look at my screen",
@@ -1461,6 +1473,15 @@ impl Assistant {
                     FOLDERS,
                     t!("menu.inside_your_files"),
                     self.folders_he_reads(),
+                )
+            },
+            Tab {
+                inside: Some("privacy".to_string()),
+                note: Some(t!("how_you_talk.note").to_string()),
+                ..tab(
+                    how_they_talk::PAGE,
+                    t!("how_you_talk.title"),
+                    self.page_of_how_they_talk(),
                 )
             },
         ];

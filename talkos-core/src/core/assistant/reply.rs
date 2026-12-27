@@ -87,6 +87,10 @@ pub struct Reply {
     /// The assistant waits for a yes or no.
     #[serde(default)]
     pub asks: bool,
+    /// One key with the number of a button picks it. For any other question a
+    /// number may be the start of the answer.
+    #[serde(default)]
+    pub by_key: bool,
     /// What it asks about can't be undone, so no answer stands out.
     #[serde(default)]
     pub careful: bool,
@@ -163,6 +167,14 @@ impl Reply {
         Self {
             asks: true,
             ..Self::say(text)
+        }
+    }
+
+    /// "Did you mean this?", with what it may have been on buttons.
+    pub fn did_you_mean(text: impl Into<String>) -> Self {
+        Self {
+            by_key: true,
+            ..Self::ask_back(text)
         }
     }
 

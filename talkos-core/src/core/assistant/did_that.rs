@@ -6,6 +6,7 @@
 //! sign in to the voice again?" is answered with how a voice works. When
 //! nothing on record fits, he says that he doesn't know.
 
+use super::ambiguity::Reason;
 use super::brain::Source;
 use super::engine::{Assistant, Session};
 use super::reply::Reply;
@@ -23,6 +24,8 @@ pub(super) struct Deed {
     pub at: Option<i64>,
     /// Why it went that way, in a sentence. Only when that is certain.
     pub because: Option<String>,
+    /// Why he asked before it, or why he didn't.
+    pub decided: Option<Reason>,
     /// More words that it can be called by.
     pub also: Vec<&'static str>,
     /// What was done, from the list of changes.
@@ -557,14 +560,16 @@ pub(super) fn asks_what_for(text: &str) -> bool {
 impl Assistant {
     /// Why the question that waits is asked. `None` when that isn't known.
     pub(super) fn why_i_ask(&mut self) -> Option<Reply> {
-        let because = self.deeds.last()?.because.clone()?;
+        let last = self.deeds.last()?;
+        let decided = last.decided.map(|why| why.in_words().to_string());
+        let because = last.because.clone().or(decided)?;
         self.told_why = true;
         Some(Reply::say(because))
     }
 
     /// The question that waits goes on waiting, with its buttons or its box.
     pub(super) fn still_asking(&self, session: &Session, mut reply: Reply) -> Reply {
-        if session.pending.is_some() {
+        if session.pending.is_some() || self.offered.is_some() {
             reply.choices = session.choices.clone();
             reply.asks = true;
             reply.secret = self.deeds.last().and_then(|deed| deed.secret.clone());
@@ -580,6 +585,7 @@ impl Assistant {
     /// Put on record what was just done.
     pub(super) fn note_the_deed(&mut self, session: &Session, asked: &str, reply: &Reply) {
         let because = self.because.borrow_mut().take();
+        let decided = self.decided.take();
         if std::mem::take(&mut self.told_why) {
             return;
         }
@@ -615,6 +621,7 @@ impl Assistant {
             answered: reply.text.clone(),
             at: Some(now.timestamp()),
             because,
+            decided,
             also,
             about: change.map(|c| c.about),
             undone: false,
@@ -692,6 +699,15 @@ impl Assistant {
     pub(super) fn why_i_did_that(&mut self, asked: &Asked) -> Reply {
         self.told_why = true;
         let all = self.all_deeds();
+        // "Why didn't you ask?" is about how he decided.
+        let about_asking = !asked.words.is_empty()
+            && asked.words.iter().all(|word| {
+                ["ask", "asked", "asking", "question", "first", "check"].contains(&word.as_str())
+            });
+        let last = all.last().filter(|deed| deed.because.is_none());
+        if let (true, Some(why)) = (about_asking, last.and_then(|deed| deed.decided)) {
+            return Reply::say(why.in_words());
+        }
         let Some(deed) = which(asked, &all) else {
             return match asked.not {
                 true => Reply::say(t!("did_that.you_didnt_ask")),

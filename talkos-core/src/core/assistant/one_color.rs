@@ -11,6 +11,7 @@ use super::everyday::{code_of_color, COLORS};
 use super::reply::Reply;
 use crate::core::theme::Rgb;
 use crate::core::undo::LOOK;
+use crate::core::ways::How;
 use crate::t;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,7 +257,10 @@ impl Assistant {
         if let Some(said) = asked.filter(|_| reply.ok && wish.of != Of::Either) {
             // Kept with everything else that I know about how they talk, so
             // it can be seen and forgotten there.
-            if let Err(e) = self.learned.pick_up(&said, &wish.said, &self.parts.memory) {
+            if let Err(e) = self
+                .learned
+                .pick_up(&said, &wish.said, How::Yes, &self.parts.memory)
+            {
                 self.log("WARN", &format!("their word isn't kept: {e}"));
                 return reply;
             }
