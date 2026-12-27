@@ -2595,6 +2595,18 @@ fn a_new_version_comes_from_a_file() {
     let reply = s.say("update talkos to the newest version");
     assert!(reply.text.contains(now), "{reply:?}");
     assert!(!reply.asks, "{reply:?}");
+    // A small word doesn't make it an update of everything else.
+    for said in [
+        "update talkos again",
+        "ok update talkos again real quick, please!",
+        "update yourself right now",
+        "so update talk os once more, thanks",
+    ] {
+        let reply = s.say(said);
+        assert!(reply.text.contains(now) && !reply.asks, "{said}: {reply:?}");
+    }
+    let reply = s.say("mute the sound again please");
+    assert!(reply.text.contains("ute"), "{reply:?}");
 
     // The shared folder of a virtual machine, not connected yet.
     s.write(".shares", "share\n");

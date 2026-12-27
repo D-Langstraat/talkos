@@ -167,6 +167,9 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
             only_looks: false,
         });
     }
+    // "Right now" says when, and the rules that come later may take it for more.
+    let plain = super::engine::without_small_words(text);
+    let text = plain.as_deref().unwrap_or(text);
     let low = text
         .to_lowercase()
         .replace(['\'', '’'], "")

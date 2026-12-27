@@ -2671,6 +2671,11 @@ impl Assistant {
             self.stood_for = other.in_words();
             return self.act(session, other, progress);
         }
+        // "Again" and "real quick" change nothing about what it is. Read with
+        // them, only a guess would be left, and that could be another job.
+        if let Some(plain) = without_small_words(text).filter(|plain| is_built_in(plain)) {
+            return self.first_answer(session, &plain, progress);
+        }
         // The same request in a politer or more careful wrapping.
         if let Some((bare, only_asks)) = unwrapped(text).filter(|(bare, _)| is_built_in(bare)) {
             if only_asks {
@@ -9236,6 +9241,43 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || players::understand(text).is_some()
         || suggest::understand(text).is_some()
         || setups::understand(text).is_some()
+}
+
+/// "Update talkos again real quick" without the words at its end and its start
+/// that say when, or how nicely. `None` when there are none.
+pub(super) fn without_small_words(text: &str) -> Option<String> {
+    const SMALL: &[&str] = &[
+        "again", "please", "pls", "plz", "now", "quickly", "asap", "already", "then", "too",
+        "also", "thanks", "ok", "okay", "hey", "paco", "so", "well", "just",
+    ];
+    // One of these alone may be the whole point.
+    const PAIRS: &[[&str; 2]] = &[
+        ["right", "now"],
+        ["real", "quick"],
+        ["really", "quick"],
+        ["once", "more"],
+        ["for", "me"],
+        ["thank", "you"],
+    ];
+    let all: Vec<&str> = text.split_whitespace().collect();
+    let low: Vec<String> = all
+        .iter()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .map(str::to_lowercase)
+        .collect();
+    let small = |word: &String| SMALL.contains(&word.as_str());
+    let from = low.iter().position(|word| !small(word))?;
+    let mut to = low.len();
+    while to > from + 1 {
+        if to > from + 2 && PAIRS.contains(&[&low[to - 2], &low[to - 1]]) {
+            to -= 2;
+        } else if small(&low[to - 1]) {
+            to -= 1;
+        } else {
+            break;
+        }
+    }
+    (to - from < all.len()).then(|| all[from..to].join(" "))
 }
 
 /// What is asked for in "can I ask you to open Firefox", and whether it only
