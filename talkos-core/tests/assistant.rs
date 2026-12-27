@@ -2114,6 +2114,38 @@ fn says_what_a_command_does() {
     assert_eq!(s.questions_to_the_model(), 0);
 }
 
+/// The window gives a program that draws all of its room, and everywhere else
+/// it is told as text or gets a terminal.
+#[test]
+fn a_program_that_draws_gets_the_window() {
+    let mut s = setup(&[]);
+    s.write("a.txt", "one\ntwo\n");
+    s.session.is_a_window = true;
+    for (line, name) in [("top", "top"), ("less a.txt", "less"), ("vi a.txt", "vi")] {
+        let reply = s.say(line);
+        let screen = reply
+            .screen
+            .unwrap_or_else(|| panic!("{line}: {}", reply.text));
+        assert_eq!((screen.name.as_str(), screen.line.as_str()), (name, line));
+        assert!(!reply.asks);
+    }
+    // What it may do is looked at all the same.
+    let reply = s.say("sudo vi /etc/fstab && rm -rf ~");
+    assert!(reply.screen.is_none(), "{reply:?}");
+    s.say("no");
+    let reply = s.say("open programs like htop in their own window");
+    assert!(reply.ok, "{reply:?}");
+    assert!(s.say("less a.txt").screen.is_none());
+    assert!(s.say("run programs like htop in your window").ok);
+    assert!(
+        s.say("from now on open tools like vim in their own terminal")
+            .ok
+    );
+    assert!(s.say("vi a.txt").screen.is_none());
+    s.session.is_a_window = false;
+    assert!(s.say("top").screen.is_none());
+}
+
 #[test]
 fn several_requests_at_once() {
     let mut s = setup(&[]);

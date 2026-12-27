@@ -108,6 +108,18 @@ pub struct Reply {
     /// The menu behind the time comes with it, at the part with this name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub menu: Option<String>,
+    /// A program that draws takes the whole window until it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<OnScreen>,
+}
+
+/// What the window starts itself, because only there can it be drawn. The line
+/// went through every check before it got in here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnScreen {
+    pub name: String,
+    pub line: String,
+    pub folder: std::path::PathBuf,
 }
 
 /// A picture on this computer that can be seen in an answer.

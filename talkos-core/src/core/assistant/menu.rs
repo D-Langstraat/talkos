@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::clock;
 use super::commands::{keep_in_words, See};
+use super::drawn_here;
 use super::engine::{Assistant, OnProgress, Session};
 use super::permissions;
 use super::reads_at_once;
@@ -1109,6 +1110,13 @@ impl Assistant {
                     Showing::Never => 2,
                 }),
             ),
+            switch(
+                t!("drawn.in_here"),
+                drawn_here::APART,
+                drawn_here::HERE,
+                !set.window.programs_apart,
+            )
+            .more(t!("menu_more.drawn")),
             switch(
                 t!("menu.time_in_the_bar"),
                 clock::HIDE,

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use super::engine::Assistant;
 use super::everyday;
-use super::reply::Reply;
+use super::reply::{OnScreen, Reply};
 use super::windows::{self, Window};
 use crate::core::desktop::apps::{self, App};
 use crate::core::exec::door;
@@ -163,6 +163,7 @@ impl Assistant {
         command: &str,
         folder: &Path,
         agreed: bool,
+        in_the_window: bool,
     ) -> Reply {
         // In there nothing of mine looks at it any more.
         let home = self.parts.home.clone();
@@ -170,6 +171,16 @@ impl Assistant {
             Ok(checked) => checked,
             Err(fallen) => return Reply::sorry(fallen.why()).details(command.to_string()),
         };
+        if in_the_window && !self.settings.window.programs_apart {
+            return Reply {
+                screen: Some(OnScreen {
+                    name: program.to_string(),
+                    line: checked.command().to_string(),
+                    folder: folder.to_path_buf(),
+                }),
+                ..Reply::say(t!("drawn.was_here", name = program))
+            };
+        }
         let before = self.window_list();
         let started = Instant::now();
         let line = in_a_terminal(&checked, folder);

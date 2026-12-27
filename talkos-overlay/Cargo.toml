@@ -20,6 +20,8 @@ libc = "0.2"
 # What a screen reader is told, over the desktop's own line for that.
 accesskit = "0.25"
 accesskit_unix = "0.24"
+# What a program draws on a terminal, for the ones that need a whole one.
+alacritty_terminal = { version = "0.25", default-features = false }
 # To ask the desktop for its window that asks where to save.
 zbus = "5"
 

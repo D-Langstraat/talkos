@@ -115,3 +115,14 @@ talk	figlet it
 talk	cowthink the clock away
 talk	open the terminal with du -sh ~ already typed in
 talk	open a terminal with ls -lt typed in but not run
+bash	man grep
+bash	man 5 fstab
+bash	which python3
+bash	whereis sort
+bash	which python3 ssh
+talk	man that was slow
+talk	man grep is hard
+talk	which one is bigger
+talk	which file did I open
+talk	which python do I have
+talk	man, find my notes

@@ -362,6 +362,9 @@ pub struct WindowSettings {
     pub stays_when_opening: bool,
     /// A new desktop is made, and they are taken there.
     pub goes_to_new: bool,
+    /// Programs that draw on a whole terminal, like htop, get a terminal
+    /// window of their own. Otherwise they run in here.
+    pub programs_apart: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -847,6 +850,7 @@ mod tests {
             "window.no_x_in_the_menu",
             "window.stays_when_opening",
             "window.goes_to_new",
+            "window.programs_apart",
             "chats.delete_without_asking",
             "self_repair.check",
             "self_repair.build",

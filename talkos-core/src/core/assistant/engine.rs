@@ -3418,8 +3418,13 @@ impl Assistant {
         }
     }
 
-    /// `htop` can't be drawn in the box for answers. Where a program has its
-    /// answer as text too, that comes first.
+    /// Whether a program that draws gets the window it was typed in.
+    fn draws_here(&self, session: &Session) -> bool {
+        session.is_a_window && !self.settings.window.programs_apart
+    }
+
+    /// `htop` can't be drawn in the box for answers. The window gives it all of
+    /// its room, and elsewhere its answer as text comes first, where it has one.
     fn on_a_whole_screen(
         &mut self,
         session: &mut Session,
@@ -3449,7 +3454,8 @@ impl Assistant {
         }
         let live = session.as_typed.take().is_some_and(|c| c == command);
         let alone = whole_screen::before_the_last(command).is_none();
-        if let Some(once) = needs.once.filter(|_| !live && alone) {
+        let here = self.draws_here(session);
+        if let Some(once) = needs.once.filter(|_| !live && !here && alone) {
             let mut plan = Plan::new(t!("engine.look_at_what_runs"), vec![once]);
             plan.instead_of = Some(command.to_string());
             let mut reply = self.run_plan(session, &plan, progress);
@@ -3876,7 +3882,10 @@ impl Assistant {
             let folder = self.cwd(session);
             let command = plan.commands.join(" && ");
             self.ran.borrow_mut().push(command.clone());
-            return self.launch_in_a_terminal(program, &command, &folder, plan.over_the_floor);
+            // Only a window of mine can be drawn on.
+            let in_the_window = session.is_a_window && !session.is_from_elsewhere;
+            let agreed = plan.over_the_floor;
+            return self.launch_in_a_terminal(program, &command, &folder, agreed, in_the_window);
         }
         // Only once it is here can be seen whether it needs a terminal.
         if let [install, line] = plan.commands.as_slice() {

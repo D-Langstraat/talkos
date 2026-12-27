@@ -4593,6 +4593,32 @@ still_comes = "{name} is still downloading. Try again when that's done."
 text = "plain text"
 zip = "a zip file"
 
+[drawn]
+was_here = "That was {name}."
+ended_with = "{name} ended with {code}. A key brings you back."
+was_ended = "{name} was ended. A key brings you back."
+close = "Close it"
+in_here = "Programs like htop and vim run in here"
+apart = "Programs like htop and vim open in a terminal window of their own now."
+here = "Programs like htop and vim run right in my window now."
+
+[one_password]
+one_is_enough = "One password is enough for"
+ask_each_time = "One job"
+till_i_lock_it = "Until I lock it"
+is_enough_for = "For the next {time} one click is enough, and I don't keep your password."
+is_enough_until_locked = "One click is enough until you lock it, and I don't keep your password."
+every_time = "Every job asks for your password again."
+from_the_next_on = "After your next password, one click is enough for {time}. I don't keep the password itself."
+from_the_next_on_until = "After your next password, one click is enough until you lock it or the screen is locked. I don't keep the password itself."
+locked = "Locked. The next time I need your password I'll ask."
+was_locked = "It's locked already. I don't keep your password."
+unlocked = "No password needed"
+lock_now = "Lock it now"
+left = "{time} left"
+less_than_a_minute = "less than a minute left"
+until_locked = "until you lock it"
+
 [permissions]
 in_control = "You're in control. Paco can't change any of this himself."
 say_it_yourself = "That would let me do more without asking, so I only do it when you say it yourself or press it under Permissions."

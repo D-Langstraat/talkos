@@ -7,6 +7,7 @@
 
 mod aloud;
 mod ask_where;
+mod drawn;
 mod fences;
 mod in_sight;
 mod look;
@@ -100,6 +101,8 @@ const DETAILS: u8 = 200;
 /// Where the pointer was last seen.
 static POINTER: Mutex<Point> = Mutex::new(Point::ORIGIN);
 static CTRL: AtomicBool = AtomicBool::new(false);
+/// A program has the whole window and all the keys.
+static DRAWN: AtomicBool = AtomicBool::new(false);
 /// How long the size stays on the screen after it changed.
 const SIZE_SHOWN: Duration = Duration::from_millis(1300);
 /// Older exchanges than this many stay in the chat, not in the window.
@@ -378,6 +381,8 @@ struct App {
     /// Something in the greeting has to be seen, and wasn't yet.
     unseen: bool,
     suggestions: Vec<String>,
+    /// A program that draws on the whole window.
+    drawn: Option<drawn::Drawn>,
     status: Status,
     input: String,
     /// The same text with its lines and the place where the next letter goes.
@@ -752,6 +757,22 @@ fn typed_or_moved(event: Event, status: event::Status) -> Option<Message> {
             key,
             text,
             modifiers,
+            ..
+        }) if DRAWN.load(Ordering::Relaxed) => Some(Message::DrawnKey(
+            key,
+            text.map(|t| t.to_string()),
+            modifiers,
+        )),
+        Event::Mouse(mouse::Event::WheelScrolled { delta }) if DRAWN.load(Ordering::Relaxed) => {
+            let up = match delta {
+                mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => y,
+            };
+            (up != 0.0).then_some(Message::DrawnWheel(up > 0.0))
+        }
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            text,
+            modifiers,
             repeat,
             ..
         }) => {
@@ -860,6 +881,7 @@ impl App {
             typing: Some(typing),
             waiting,
             voice,
+            drawn: None,
             status: Status {
                 counts_to_24: clock_file().exists(),
                 ..Status::as_set(&Settings::load().unwrap_or_default())
@@ -1183,6 +1205,60 @@ impl App {
                 std::thread::spawn(move || Client::on_player(&paths::socket_path(), what));
                 Task::none()
             }
+            Message::FromDrawn(news) => {
+                if let (Some(drawn), drawn::News::Ended(code)) = (&mut self.drawn, news) {
+                    drawn.ended = Some(code);
+                    // Why it couldn't begin is read before it goes.
+                    if code == Some(0) {
+                        return self.close_drawn();
+                    }
+                }
+                Task::none()
+            }
+            Message::DrawnKey(key, text, held) => {
+                let Some(drawn) = &self.drawn else {
+                    return Task::none();
+                };
+                let own = held.control() && held.shift();
+                match &key {
+                    _ if drawn.ended.is_some() => return self.close_drawn(),
+                    keyboard::Key::Character(c) if own && c.eq_ignore_ascii_case("v") => {
+                        return clipboard::read().map(Message::DrawnPaste);
+                    }
+                    keyboard::Key::Character(c) if own && c.eq_ignore_ascii_case("c") => {
+                        return to_the_clipboard(drawn.words());
+                    }
+                    _ => {}
+                }
+                if let Some(bytes) = drawn.key(&key, text.as_deref(), held) {
+                    drawn.types(&bytes);
+                }
+                Task::none()
+            }
+            Message::DrawnPaste(text) => {
+                if let (Some(drawn), Some(text)) = (&self.drawn, text) {
+                    drawn.pastes(&text);
+                }
+                Task::none()
+            }
+            Message::DrawnWheel(up) => {
+                if let Some(drawn) = &self.drawn {
+                    drawn.scrolls(up);
+                }
+                Task::none()
+            }
+            Message::DrawnFits(wide, high) => {
+                if let Some(drawn) = &self.drawn {
+                    drawn.fits(wide, high);
+                }
+                Task::none()
+            }
+            Message::CloseDrawn => self.close_drawn(),
+            Message::LockNow => {
+                self.now.open_for = None;
+                std::thread::spawn(|| Client::lock_now(&paths::socket_path()));
+                Task::none()
+            }
             Message::Drag => match self.held.take() {
                 Some(_) => self.window.map_or_else(Task::none, window::drag),
                 None => Task::none(),
@@ -1355,6 +1431,19 @@ impl App {
                     }
                     Err(e) => Reply::sorry(e),
                 };
+                let begins = reply.screen.take().map_or_else(Task::none, |what| {
+                    match drawn::Drawn::start(&what) {
+                        Ok((drawn, told)) => {
+                            self.drawn = Some(drawn);
+                            DRAWN.store(true, Ordering::Relaxed);
+                            Task::run(told, Message::FromDrawn)
+                        }
+                        Err(e) => {
+                            reply = Reply::sorry(e.to_string());
+                            Task::none()
+                        }
+                    }
+                });
                 let aside = reply.step_aside && reply.ok && !reply.asks;
                 // One that belongs to a side of the screen stays there, and
                 // lets what was opened come in front of it.
@@ -1406,6 +1495,7 @@ impl App {
                     landed,
                     next,
                     look,
+                    begins,
                 ])
             }
             Message::Picture(path, small) => {
@@ -3472,6 +3562,12 @@ impl App {
                 .spacing(4)
         }
         .padding(Padding::from([4, 20]));
+        let page: Element<'_, Message> = match &self.drawn {
+            Some(drawn) => container(self.drawn_view(drawn))
+                .padding(Padding::from([4, 12]).bottom(12))
+                .into(),
+            None => page.into(),
+        };
         // Only the lines that changed are drawn again, and letters reach a bit
         // over their edges. With another paper all of it is.
         let mut paper = look::paper();
@@ -3495,6 +3591,44 @@ impl App {
             layers = layers.push(held_over(files, slim));
         }
         aloud::window(t!("window_aloud.window"), false, layers)
+    }
+
+    /// The program is gone, or goes now, and the talk is back.
+    fn close_drawn(&mut self) -> Task<Message> {
+        self.drawn = None;
+        DRAWN.store(false, Ordering::Relaxed);
+        operation::focus(INPUT)
+    }
+
+    /// The program that has the window, with its name and a way to end it.
+    fn drawn_view<'a>(&'a self, drawn: &'a drawn::Drawn) -> Element<'a, Message> {
+        let ends = self.at_the_ends();
+        let says = match drawn.ended {
+            Some(Some(code)) => t!("drawn.ended_with", name = drawn.name, code = code),
+            Some(None) => t!("drawn.was_ended", name = drawn.name),
+            None => drawn.name.clone(),
+        };
+        let name = text(says).size(14).color(match drawn.ended {
+            Some(_) => look::cloud(),
+            None => look::faint(),
+        });
+        let close = button(text(t!("drawn.close")).size(13))
+            .padding(Padding::from([4, 12]))
+            .on_press(Message::CloseDrawn)
+            .style(|_, status| choice_style(false, status));
+        let top = row![name, space().width(Fill), close]
+            .spacing(12)
+            .align_y(iced::Center);
+        let sheet = container(drawn.view(Message::DrawnFits))
+            .width(Fill)
+            .height(Fill)
+            .padding(8)
+            .style(|_| container::Style {
+                background: Some(Background::Color(look::inset())),
+                border: border::rounded(10).width(1).color(look::line()),
+                ..container::Style::default()
+            });
+        column![self.strip(ends), top, sheet].spacing(6).into()
     }
 
     /// What was pressed or dropped and has to wait: it is seen right away.

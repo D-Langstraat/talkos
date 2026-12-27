@@ -77,6 +77,10 @@ mod tests {
                 "a terminal that they type in",
             ),
             ("talkos-overlay/src/main.rs", "fixed lines that look"),
+            (
+                "talkos-overlay/src/drawn.rs",
+                "its line went through the door in launch.rs",
+            ),
             ("talkos-overlay/src/toggle.rs", "a fixed line"),
         ];
         let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

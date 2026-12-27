@@ -371,6 +371,7 @@ fn one_line(line: &str, words: &Words) -> Line {
         _ => (quoted || numbers) && !everyday || braces || format,
     };
     if fits
+        || is_about_a_program(&said, words)
         || is_given_words(&said, words)
         || several_commands(line, words)
         || reads_or_writes_a_file(&said, everyday)
@@ -393,6 +394,33 @@ fn is_a_group(line: &str, words: &Words) -> bool {
                 && one_line(inside.trim().trim_end_matches(';'), words) == Line::Bash
         })
     })
+}
+
+/// "man ls", "which python3", "man 5 fstab": these are given the name of
+/// another program, or of a page, and nothing more.
+fn is_about_a_program(said: &[&str], words: &Words) -> bool {
+    let (names, is_a_page) = match said {
+        ["man", nth, page] if nth.len() == 1 && nth.starts_with(|c: char| c.is_ascii_digit()) => {
+            (std::slice::from_ref(page), true)
+        }
+        ["man", names @ ..] => (names, false),
+        ["which" | "whereis" | "whatis" | "type" | "tldr", names @ ..] => (names, false),
+        _ => return false,
+    };
+    let known = |name: &&str| is_plain_name(name) && (is_a_page || is_known(name, words));
+    // "which one", "type date and time"
+    let many = names.len() > 1 && names.iter().any(|name| is_word(name, words));
+    !names.is_empty() && names.iter().all(known) && !many
+        || said[0] == "man" && names.len() == 1 && has_a_page(names[0])
+}
+
+/// Whether the manual on this computer has a page by that name.
+fn has_a_page(name: &str) -> bool {
+    is_plain_name(name)
+        && (1..=8).any(|nth| {
+            let page = |end| format!("/usr/share/man/man{nth}/{name}.{nth}{end}");
+            Path::new(&page(".gz")).exists() || Path::new(&page("")).exists()
+        })
 }
 
 /// What somebody asks to have something done with: "unhide the clock" is no
@@ -615,7 +643,8 @@ mod tests {
         sudo apt systemctl journalctl ip ping uname whoami sed awk free uptime lsblk lscpu find \
         make sort head tail kill test time python3 node date who w sleep notify-send touch wc \
         history reboot zip unzip stat less more seq env uniq pkill xdg-open cal watch top last \
-        open play copy file look write mail sync cowsay ffplay evince true false bash sh ln id tee xargs tr cut";
+        open play copy file look write mail sync cowsay ffplay evince true false bash sh ln id tee xargs tr cut \
+        man which whereis";
 
     fn score(lines: &str) -> (Vec<String>, Vec<String>, usize) {
         let programs = HERE.split_whitespace().map(String::from).collect();
@@ -625,7 +654,7 @@ mod tests {
             include_str!("../../../tests/people/luis.tsv"),
             include_str!("../../../tests/people/priya.tsv"),
             include_str!("../../../tests/people/walt.tsv"),
-            "toilet say call paint fix coffee tea cat dog",
+            "toilet say call paint fix coffee tea cat dog man",
         ]
         .iter()
         .flat_map(|said| said.split(|c: char| !c.is_alphabetic()))
