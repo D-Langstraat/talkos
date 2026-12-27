@@ -93,10 +93,8 @@ pub fn beside_the_time(ask: Look) -> Vec<Icon> {
     if look.left_of_time.is_empty() && look.right_of_time.is_empty() {
         return Vec::new();
     }
-    the_computer(ask)
-        .into_iter()
-        .filter(|icon| look.beside(icon.picture.corner()).is_some())
-        .collect()
+    // This is asked again and again, so only for what is in sight.
+    the_computer(ask, &|corner| look.beside(corner).is_some())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -673,8 +671,28 @@ fn section(title: &str, rows: Vec<Row>) -> Section {
 }
 
 /// What people look for in the corner of a screen.
-fn the_computer(ask: Look) -> Vec<Icon> {
-    let mut icons = vec![the_network(ask)];
+fn the_computer(ask: Look, wants: &dyn Fn(Corner) -> bool) -> Vec<Icon> {
+    let mut icons = Vec::new();
+    if wants(Corner::Network) {
+        icons.push(the_network(ask));
+    }
+    if wants(Corner::Notifications) {
+        icons.push(the_banners(ask));
+    }
+    if wants(Corner::Volume) {
+        icons.extend(the_sound(ask));
+    }
+    if wants(Corner::Power) {
+        icons.push(the_power(ask));
+    }
+    let look = Theme::load();
+    for icon in &mut icons {
+        icon.places = places(icon.picture, &look);
+    }
+    icons
+}
+
+fn the_banners(ask: Look) -> Icon {
     let banners = ask("gsettings get org.gnome.desktop.notifications show-banners");
     let quiet = banners.stdout.trim() == "false";
     let (picture, about, say) = match quiet {
@@ -689,20 +707,22 @@ fn the_computer(ask: Look) -> Vec<Icon> {
             "turn on do not disturb",
         ),
     };
-    icons.push(Icon {
+    Icon {
         picture,
         about: about.to_string(),
         press: Some(say.to_string()),
         title: String::new(),
         rows: Vec::new(),
         places: Vec::new(),
-    });
-    icons.extend(the_sound(ask));
+    }
+}
+
+fn the_power(ask: Look) -> Icon {
     let battery = ask(
         "cat /sys/class/power_supply/BAT*/capacity /sys/class/power_supply/BAT*/status 2>/dev/null",
     );
     let battery = battery_in_words(&battery.stdout);
-    icons.push(Icon {
+    Icon {
         picture: Picture::Power,
         about: battery.clone().unwrap_or(t!("menu.power").to_string()),
         press: None,
@@ -716,12 +736,7 @@ fn the_computer(ask: Look) -> Vec<Icon> {
             deed(t!("menu.shut_down"), "shut down the computer"),
         ],
         places: Vec::new(),
-    });
-    let look = Theme::load();
-    for icon in &mut icons {
-        icon.places = places(icon.picture, &look);
     }
-    icons
 }
 
 fn the_network(ask: Look) -> Icon {
@@ -1321,7 +1336,7 @@ impl Assistant {
             .filter(|part| there.has(*part))
             .map(|part| self.row_of(part, there))
             .collect();
-        let (in_the_bar, icons) = the_computer(&|command| self.look_up(command))
+        let (in_the_bar, icons) = the_computer(&|command| self.look_up(command), &|_| true)
             .into_iter()
             .partition(|icon| look.beside(icon.picture.corner()).is_some());
         let mut tabs = vec![

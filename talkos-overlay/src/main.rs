@@ -404,6 +404,9 @@ struct App {
     settings: Option<menu::Open>,
     /// The part of it that was in sight last.
     last_tab: String,
+    /// What the menu had the last time, so that it opens at once. How things
+    /// are now is a moment behind.
+    last_menu: Option<Menu>,
     /// Counts what the wheel does over the volume.
     scrolled_at: u32,
     /// The answer to what was picked is shown there.
@@ -789,6 +792,7 @@ impl App {
             greeting: t!("window.one_moment").to_string(),
             unseen: false,
             early,
+            last_menu: None,
             settings_first: *press == Press::Settings,
             picked_next: None,
             landed: match press {
@@ -1534,8 +1538,16 @@ impl App {
                 Task::none()
             }
             Message::Settings | Message::OnlySettings => self.read_the_settings(),
+            // It is open with what was known before.
+            Message::SettingsAre(Ok(menu))
+                if self.settings.is_some() && self.shows_alone().is_none() =>
+            {
+                self.menu_comes = false;
+                self.update(Message::StillAre(menu))
+            }
             Message::SettingsAre(Ok(menu)) => {
                 self.menu_comes = false;
+                self.keep_the_menu(&menu);
                 self.settings = Some(menu::Open::new(menu, &self.last_tab));
                 // The arrows are for the menu now, and not for the line.
                 Task::batch([operation::focus(NOWHERE), self.show_the_menu()])
@@ -1558,6 +1570,7 @@ impl App {
                 })
             }
             Message::StillAre(menu) => {
+                self.keep_the_menu(&menu);
                 if let Some(open) = self.settings.as_mut().filter(|open| open.held.is_none()) {
                     if !self.busy {
                         open.take(menu);
@@ -2052,13 +2065,28 @@ impl App {
             return Task::none();
         };
         self.menu_comes = true;
-        in_background(move |send| {
+        let reads = in_background(move |send| {
             let menu = match client.0.lock() {
                 Ok(mut client) => client.menu().map_err(|e| e.to_string()),
                 Err(_) => Err(t!("window.i_lost_my_place_close_me").to_string()),
             };
             send(Message::SettingsAre(menu));
-        })
+        });
+        let Some(menu) = self.last_menu.clone() else {
+            return reads;
+        };
+        self.settings = Some(menu::Open::new(menu, &self.last_tab));
+        Task::batch([operation::focus(NOWHERE), self.show_the_menu(), reads])
+    }
+
+    /// The chats are read again before they are shown: one of them may be
+    /// deleted by then.
+    fn keep_the_menu(&mut self, menu: &Menu) {
+        let mut menu = menu.clone();
+        for tab in menu.tabs.iter_mut().filter(|tab| tab.name == "chats") {
+            tab.sections.clear();
+        }
+        self.last_menu = Some(menu);
     }
 
     fn close_the_settings(&mut self) -> Task<Message> {
