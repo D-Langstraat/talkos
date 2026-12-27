@@ -1338,6 +1338,20 @@ fn the_model_asks_for_what_it_needs_and_a_figure_never_comes_from_its_head() {
 }
 
 #[test]
+fn what_says_all_of_it_is_known_the_second_time() {
+    let mut s = setup(&[]);
+    s.assistant.goes_by(Way::Model);
+    s.say("what is 12 times 4?");
+    // Behind another line, and it still says everything by itself.
+    s.reads(&["do: open firefox"]);
+    assert_eq!(s.say("open firefox").text, "Opening Firefox.");
+    let read = s.model.readings.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(s.say("open firefox").text, "Opening Firefox.");
+    let now = s.model.readings.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(now, read, "it was read twice");
+}
+
+#[test]
 fn a_formula_is_shown_as_one_types_it() {
     let mut s = setup(&[]);
     s.model

@@ -593,8 +593,7 @@ mod terminal {
             };
             // It waits, but what it asks may still be on its way here.
             // On a busy computer that takes a while, also for a password.
-            let late = if hidden { 1200 } else { 2500 };
-            let waits = waits && (!line.is_empty() || long(late));
+            let waits = waits && (!line.is_empty() || long(2500));
             // One question at a time. Another command's goes first.
             if !waits || asked().is_some() {
                 return;

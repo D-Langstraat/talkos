@@ -575,7 +575,7 @@ impl Assistant {
             }
             // "Drop the needle" says nothing that anybody could try here, so
             // it is a way of theirs to say something.
-            let of_before = speaks_of_before(&request, text, &before_it);
+            let of_before = takes_from_before(&request, text, &before_it, 1);
             let gives_work = of_before || self.gives_work(text) || self.gives_work(&request);
             if orders.len() == 1 && !gives_work {
                 return Some(self.what_should_i_do(session, text, &request));
@@ -630,7 +630,10 @@ impl Assistant {
         }
         if let (Some(reply), true) = (&whole, one_order) {
             self.note_what_it_meant(text, orders[0], reply);
-            self.came_after = !before_it.is_empty();
+            // "Open Firefox" says all of it, whatever came before. "The
+            // cheaper one" only means something behind another line.
+            self.came_after = super::asking::leans_on_the_last(text)
+                || takes_from_before(orders[0], text, &before_it, 0);
         }
         whole
     }
@@ -784,7 +787,13 @@ impl Assistant {
         reply
     }
 
-    pub(super) fn reads_one_alone(&mut self) -> bool {
+    /// Whether something waits to be read by itself, so that it is known the
+    /// next time.
+    pub fn has_one_to_read(&self) -> bool {
+        !self.to_read_alone.is_empty()
+    }
+
+    pub fn reads_one_alone(&mut self) -> bool {
         let Some((said, meant)) = self.to_read_alone.pop() else {
             return false;
         };
@@ -845,16 +854,17 @@ impl Assistant {
 
 /// "Get rid of it", read as "delete the tmpfs", and that is what the lines
 /// before were about.
-fn speaks_of_before(request: &str, text: &str, before: &str) -> bool {
+/// The first `skip` words of the request say what to do with it.
+fn takes_from_before(request: &str, text: &str, before: &str, skip: usize) -> bool {
     let words = |text: &str| -> Vec<String> {
         let low = text.to_lowercase();
         let all = low.split(|c: char| !c.is_alphanumeric());
-        all.filter(|word| word.len() > 3 && !is_small(word))
+        all.filter(|word| word.len() > 2 && !is_small(word))
             .map(str::to_string)
             .collect()
     };
     let (said, before) = (words(text), words(before));
-    let mut last = words(request).into_iter().skip(1);
+    let mut last = words(request).into_iter().skip(skip);
     last.any(|word| !said.contains(&word) && before.contains(&word))
 }
 
@@ -865,17 +875,10 @@ mod tests {
     #[test]
     fn it_can_be_what_the_lines_before_were_about() {
         let before = "They wrote: make me a ramdisk\nYou: Done, the ramdisk is there.";
-        assert!(speaks_of_before(
-            "delete the ramdisk",
-            "get rid of it",
-            before
-        ));
-        assert!(!speaks_of_before(
-            "delete the needle",
-            "drop the needle",
-            before
-        ));
-        assert!(!speaks_of_before("delete it", "get rid of it", before));
+        let takes = |request, text| takes_from_before(request, text, before, 1);
+        assert!(takes("delete the ramdisk", "get rid of it"));
+        assert!(!takes("delete the needle", "drop the needle"));
+        assert!(!takes("delete it", "get rid of it"));
     }
 
     #[test]

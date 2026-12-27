@@ -50,6 +50,8 @@ const NOW_AND_THEN: Duration = Duration::from_secs(30);
 
 /// Quiet work starts after this long without a request.
 const QUIET_AFTER: Duration = Duration::from_secs(60);
+/// What they just said is learned sooner, so that it is quick the next time.
+const A_MOMENT: Duration = Duration::from_secs(6);
 /// And so long, that nobody is there.
 const AWAY_AFTER: Duration = Duration::from_secs(5 * 60);
 /// How long the names of apps and files count as fresh.
@@ -246,6 +248,9 @@ fn quiet_work(shared: &Shared) {
         let here = shared.quiet_for() < QUIET_AFTER;
         if here {
             more = true;
+            if shared.quiet_for() > A_MOMENT {
+                runner::quietly(|| shared.assistant().reads_one_alone());
+            }
         } else if more {
             more = one_piece(shared);
         } else if shared.quiet_for() > AWAY_AFTER {
@@ -266,6 +271,7 @@ fn quiet_work(shared: &Shared) {
         let ends_soon = shared.assistant().is_keeping_house();
         std::thread::sleep(match ends_soon || more && !here {
             true => SOON,
+            false if here => A_MOMENT,
             false => NOW_AND_THEN,
         });
     }
