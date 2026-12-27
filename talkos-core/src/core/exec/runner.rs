@@ -393,6 +393,7 @@ fn start(checked: &Checked, cwd: &Path, ends: Option<Ends>) -> std::io::Result<B
     bash.args(["--noprofile", "--norc", "-o", "pipefail", "-c"])
         .env_remove(crate::core::keys::IN_THE_ENVIRONMENT)
         .current_dir(cwd)
+        .env("PATH", super::their_shell::path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(unix)]

@@ -77,6 +77,7 @@ pub mod runner;
 pub mod safety;
 pub mod situation;
 pub mod syntax;
+pub mod their_shell;
 pub mod unwrap;
 pub mod whole_screen;
 pub mod witness;

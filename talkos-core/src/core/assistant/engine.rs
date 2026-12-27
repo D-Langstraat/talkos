@@ -173,6 +173,7 @@ use crate::core::exec::runner::{Outcome, Runner};
 use crate::core::exec::safety::{self, Risk};
 use crate::core::exec::situation::Situation;
 use crate::core::exec::syntax;
+use crate::core::exec::their_shell;
 use crate::core::exec::whole_screen;
 use crate::core::exec::{one_job, runner};
 use crate::core::files::find::{self, Hit, Kind, Query};
@@ -3360,7 +3361,14 @@ impl Assistant {
         if let Some(reply) = self.without_bash() {
             return reply;
         }
-        let as_text = whole_screen::as_text(script);
+        // A short name of theirs is judged by what it stands for.
+        let in_full = their_shell::theirs().in_full(script);
+        let script = in_full.as_deref().unwrap_or(script);
+        // Where its pages can be turned, it is what was asked for.
+        let as_text = match self.draws_here(session) {
+            true => None,
+            false => whole_screen::as_text(script),
+        };
         let script = as_text.as_deref().unwrap_or(script);
         let early = syntax::stops_early(script);
         let Some(wrong) = syntax::check(script) else {
