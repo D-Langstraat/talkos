@@ -495,6 +495,8 @@ struct App {
     /// A password was asked for, so whatever is typed until the command goes
     /// on may belong to it.
     after_a_secret: bool,
+    /// When that was answered, and what the command had printed by then.
+    answered_at: Option<(Instant, String)>,
     /// What was in the line when the question came.
     kept: String,
     focused: bool,
@@ -1195,7 +1197,9 @@ impl App {
                 self.ticks += 1;
                 let question = now.question.clone();
                 self.now = *now;
-                self.ask(question)
+                let asks = self.ask(question);
+                self.the_job_goes_on();
+                asks
             }
             Message::Focused(is) => {
                 // Nobody says so when Ctrl goes up over another window.
@@ -2761,7 +2765,10 @@ impl App {
         let Some(question) = question else {
             // Someone else answered, or it gave up waiting.
             let hidden = self.question.take().is_some_and(|(q, _)| q.hidden);
-            self.after_a_secret |= hidden && self.busy;
+            if hidden && self.busy {
+                self.after_a_secret = true;
+                self.answered_at = Some((Instant::now(), self.printed()));
+            }
             return Task::none();
         };
         // What was on its way into the line has nothing to do with it.
@@ -2800,10 +2807,36 @@ impl App {
         let id = question.id;
         self.answered = id;
         self.after_a_secret = question.hidden;
+        self.answered_at = Some((Instant::now(), self.printed()));
         self.question = None;
         keys::wipe(&mut self.input);
         let words = Secret::new(words);
         in_background(move |_| Client::answer(&paths::socket_path(), id, &words))
+    }
+
+    /// How long a click is enough. Not beside a box that asks for a password.
+    fn open_now(&self) -> Option<u64> {
+        let asks = self.question.as_ref().is_some_and(|(q, _)| q.password);
+        self.now.open_for.filter(|_| !asks)
+    }
+
+    fn printed(&self) -> String {
+        let job = self.now.job.as_ref();
+        job.map_or(String::new(), |job| job.output.clone())
+    }
+
+    /// The password was taken, and the rest of the job may take minutes. So
+    /// "how far is it?" can be typed again, and seen.
+    fn the_job_goes_on(&mut self) {
+        let goes_on = self.answered_at.as_ref().is_some_and(|(since, then)| {
+            // A wrong password is asked for again within that time.
+            since.elapsed() > Duration::from_secs(4) && self.printed() != *then
+        });
+        // Half a password stays hidden until it is gone.
+        if goes_on && self.question.is_none() && self.input.is_empty() {
+            self.after_a_secret = false;
+            self.answered_at = None;
+        }
     }
 
     /// The command is over. What is still in the line may be half a password,
@@ -2814,6 +2847,7 @@ impl App {
             keys::wipe(&mut self.input);
         }
         self.after_a_secret = false;
+        self.answered_at = None;
         if self.input.is_empty() {
             self.input = std::mem::take(&mut self.kept);
         }
@@ -3652,7 +3686,7 @@ impl App {
                 true => {
                     let [left, right] = ends;
                     column![row![left, line, going]
-                        .push(open_now::short(self.now.open_for))
+                        .push(open_now::short(self.open_now()))
                         .push(on_air::short(self.now.on_air.as_ref()))
                         .push(timers::first(&self.now.timers))
                         .push(row![self.time(), right].align_y(iced::Center))
@@ -3669,7 +3703,7 @@ impl App {
                 .push(self.waits_its_turn())
                 .push(timers::lines(&self.now.timers))
                 .push(on_air::line(self.now.on_air.as_ref()))
-                .push(open_now::line(self.now.open_for))
+                .push(open_now::line(self.open_now()))
                 .push(line)
                 .spacing(4)
         } else {

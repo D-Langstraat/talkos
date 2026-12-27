@@ -4187,7 +4187,7 @@ limited = "Ollama keeps at most 1 GB of old questions in memory now."
 
 [firewall]
 let_me_on = "Turn the firewall on"
-let_me_off = "Turn the firewall off? Then every computer in the same network can reach what runs here"
+let_me_off = "Turn the firewall off, and let every computer in the same network reach what runs here"
 let_me_get_it = "Get ufw, the usual firewall of Ubuntu, and turn it on"
 on = "The firewall is on. Nothing gets in that this computer didn't ask for."
 on_but = "The firewall is on. The only thing other computers can still reach is {what}."

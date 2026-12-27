@@ -3768,8 +3768,12 @@ impl Assistant {
         let always = !plan.raised
             && (self.covered_by_always(session, &plan, &rating, &cover)
                 || approved.covers(&rating, false, cover.is_safe()));
+        // What a password opened is only for lines they wrote or saw. So these
+        // are shown, and a click is enough where it would be the password.
+        let seen_first =
+            rating.sudo && !one_job::asks_for_these(&plan.commands) && !session.came_by_hand(&plan);
         // What is worth a look first is shown, whatever was agreed to before.
-        if (always || !ask) && !plan.show_first {
+        if (always || !ask) && !plan.show_first && !seen_first {
             let mut reply = self.run_plan(session, &plan, progress);
             reply.text.insert_str(0, &notes);
             return reply;

@@ -311,7 +311,7 @@ impl Session {
 
     fn next_news(&self) -> std::io::Result<String> {
         let news = self.news.lock().unwrap_or_else(|e| e.into_inner());
-        news.recv_timeout(Duration::from_secs(5))
+        news.recv_timeout(Duration::from_secs(10))
             .map_err(|_| std::io::Error::other("the session says nothing"))
     }
 
@@ -349,7 +349,9 @@ impl Session {
                 return false;
             }
         }
-        if !self.next_news().is_ok_and(|said| said == "open") {
+        let said = self.next_news();
+        if !said.as_ref().is_ok_and(|said| said == "open") {
+            log::info!("the password isn't kept open: {said:?}");
             return false;
         }
         let now = keeper::since_the_start().as_secs();
