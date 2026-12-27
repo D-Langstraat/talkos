@@ -28,6 +28,8 @@ pub(super) enum Wish {
     Where(String),
     /// Into which folder one press puts it from now on.
     Always(String),
+    /// It reads like that, and only a folder that is there makes it so.
+    Perhaps(String),
     /// They want to point at that one.
     Choose,
 }
@@ -96,8 +98,8 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
     if let Some(what) = asks_where(text) {
         return Some(Wish::Where(what.to_string()));
     }
-    if let Some(place) = from_now_on(text, &low) {
-        return Some(Wish::Always(place));
+    if let Some(wish) = from_now_on(text, &low) {
+        return Some(wish);
     }
     let polite = ["please ", "can you ", "could you ", "paco, ", "paco "];
     let mut rest = text;
@@ -110,22 +112,29 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         .find(|start| rest_low.starts_with(**start));
     let what = match copy {
         Some(start) => rest.get(start.len()..)?,
-        // "Save that as a note" is about words. A path is a file.
-        None => {
-            let what = rest
-                .get("save ".len()..)
-                .filter(|_| rest_low.starts_with("save "))?;
-            what.starts_with(['"', '~', '/']).then_some(what)?
-        }
+        None => rest
+            .get("save ".len()..)
+            .filter(|_| rest_low.starts_with("save "))?,
     };
+    // "Save that as a note" is about words, and "a copy of everything" is a
+    // backup. A path is a file.
+    let a_path = what.starts_with(['"', '~', '/']);
     let (what, place) = first_name(what)?;
+    if !a_path && !(copy.is_some() && at_hand(&what)) {
+        return None;
+    }
     let to = a_place(place.trim())?;
     (!what.is_empty()).then_some(Wish::Copy { what, to })
 }
 
+/// The file that was just dropped or shown.
+fn at_hand(what: &str) -> bool {
+    ["it", "that", "this", "that file", "this file"].contains(&what.to_lowercase().as_str())
+}
+
 /// "Make the save button put things in Documents", "one click save to
 /// ~/Music from now on".
-fn from_now_on(text: &str, low: &str) -> Option<String> {
+fn from_now_on(text: &str, low: &str) -> Option<Wish> {
     let has = |any: &[&str]| any.iter().any(|part| low.contains(part));
     let about_it = has(&[
         "save button",
@@ -140,9 +149,15 @@ fn from_now_on(text: &str, low: &str) -> Option<String> {
         low.split(|c: char| !c.is_alphanumeric() && c != '\'')
             .any(|w| any.contains(&w))
     };
+    // "Downloads folder is messy, you should sort it" says how one is, and
+    // puts nothing anywhere.
+    let puts = word(&["save", "saves", "put", "puts", "fetch", "get", "store"])
+        || has(&["you download", "always download", "paco download"]);
+    let names_it = has(&["folder should be ", "folder to be "]);
+    let lasts = has(&["from now on", "always", "by default"]);
     let his = word(&["you", "your", "yours", "paco", "paco's", "talkos"])
         && word(&["save", "saves", "download", "downloads", "fetch", "get"])
-        && has(&[" to ", " in ", " into ", " be ", " is "])
+        && (puts && has(&[" to ", " in ", " into "]) || names_it || lasts && has(&["folder is "]))
         && has(&[
             "from now on",
             "always",
@@ -185,20 +200,28 @@ fn from_now_on(text: &str, low: &str) -> Option<String> {
         .strip_prefix("use ")
         .and_then(|rest| rest.find(" for ").map(|at| (4, 4 + at)));
     if let Some((from, to)) = used {
-        return a_place(&format!("to {}", said.get(from..to)?));
+        return a_place(&format!("to {}", said.get(from..to)?)).map(Wish::Always);
     }
     let at = [" to ", " in ", " into ", " on ", " is ", " be "]
         .iter()
         .filter_map(|word| low.rfind(word))
         .max()?;
     let place = said.get(at + 1..)?;
-    match place
+    // Where another sentence starts is no name of a folder.
+    if place.contains([';', '?', '!']) || place.contains(", ") || place.contains(". ") {
+        return None;
+    }
+    let place = match place
         .strip_prefix("is ")
         .or_else(|| place.strip_prefix("be "))
     {
         Some(place) => a_place(&format!("to {place}")),
         None => a_place(place),
-    }
+    }?;
+    Some(match about_it || names_it {
+        true => Wish::Always(place),
+        false => Wish::Perhaps(place),
+    })
 }
 
 /// Beside what is there already, never over it: "photo (2).jpg".
@@ -239,6 +262,11 @@ impl Assistant {
     pub(super) fn save_a_copy(&mut self, wish: Wish) -> Option<Reply> {
         let (what, to) = match wish {
             Wish::Always(place) => return Some(self.saves_there_from_now_on(&place)),
+            // "You should put my downloads in order" names no folder.
+            Wish::Perhaps(place) => {
+                self.a_folder_to_save_in(&place)?;
+                return Some(self.saves_there_from_now_on(&place));
+            }
             Wish::Choose => return Some(Reply::say(t!("save_it.which_folder"))),
             Wish::Where(what) => {
                 return Some(Reply::say(t!("save_it.where_to", what = what)));
@@ -282,9 +310,9 @@ impl Assistant {
 
     /// A file they named in full, or the one that was dropped or shown.
     fn the_one_meant(&self, what: &str) -> Option<PathBuf> {
-        let path = match what.to_lowercase().as_str() {
-            "it" | "that" | "this" | "that file" | "this file" => self.the_file_at_hand()?,
-            _ => paths::expand_home(what),
+        let path = match at_hand(what) {
+            true => self.the_file_at_hand()?,
+            false => paths::expand_home(what),
         };
         (path.is_absolute() && path.is_file()).then_some(path)
     }
@@ -399,6 +427,7 @@ mod tests {
             })
         };
         let always = |to: &str| Some(Wish::Always(to.into()));
+        let perhaps = |to: &str| Some(Wish::Perhaps(to.into()));
         for (said, wish) in [
             (
                 "save a copy of \"~/Pictures/red barn.jpg\" to \"~/Desktop\"",
@@ -436,11 +465,11 @@ mod tests {
             ),
             (
                 "save whatever you download to my desktop",
-                always("desktop"),
+                perhaps("desktop"),
             ),
             (
                 "put the files you get me in ~/stuff from now on",
-                always("~/stuff"),
+                perhaps("~/stuff"),
             ),
             (
                 "your download folder should be Documents",
@@ -453,10 +482,14 @@ mod tests {
             ("what you said, save it to my notes", None),
             ("my browser should save to the desktop", None),
             ("save this as a note", None),
+            ("save a copy of everything to my usb stick", None),
             ("save that command to my notes", None),
             ("save downloads to my desktop", None),
             ("where does the save button save to?", None),
             ("save our chat to Documents", None),
+            ("the downloads folder is full, you should empty it", None),
+            ("you should tidy downloads; it is a mess", None),
+            ("your downloads folder is a mess", None),
         ] {
             assert_eq!(understand(said), wish, "{said}");
         }
