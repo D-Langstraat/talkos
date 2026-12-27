@@ -123,6 +123,56 @@ fn the_questions_share_no_telling_word_with_the_chat() {
     }
 }
 
+/// By words alone, on a store that has something in it.
+#[test]
+fn a_filled_store_answers_what_it_is_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("TALKOS_DATA_DIR", dir.path());
+    let memory = MemoryCache::at(dir.path().join("memory.db")).unwrap();
+    let search = SemanticSearchService::new();
+    let chats = SearchScope {
+        sources: Some(vec![SearchSource::Chat]),
+        ..SearchScope::default()
+    };
+    let up_to = |top_k: usize, min_score: Option<f32>| SearchOptions { top_k, min_score };
+    let asked = "how long do I bake a sourdough loaf";
+    assert!(search.find(asked, &chats, &up_to(5, None), None).is_empty());
+    write(&memory, &search);
+
+    // Each is found by its own words, and first of all.
+    let mut first = 0;
+    for (name, _) in rows(CHATS) {
+        let found = search.find(said(name), &chats, &up_to(5, None), None);
+        first += usize::from(found.first().is_some_and(|p| p.text.contains(said(name))));
+    }
+    let of = rows(CHATS).len();
+    assert!(first * 100 >= of * 95, "{first} of {of}");
+
+    let all = search.query(asked, &SearchScope::default(), &up_to(50, None));
+    assert!(all.len() > 3, "{}", all.len());
+    for (one, next) in all.iter().zip(&all[1..]) {
+        let in_order = (&one.path, one.start_line) <= (&next.path, next.start_line);
+        assert!(one.score > next.score || one.score == next.score && in_order);
+    }
+    // No more than was asked for, and the same ones.
+    let some = search.query(asked, &SearchScope::default(), &up_to(3, None));
+    let places = |of: &[talkos_core::interprocess_communication::messages::SearchResult]| {
+        of.iter()
+            .map(|one| (one.path.clone(), one.start_line))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(places(&some), places(&all)[..3]);
+    // Nothing below the score that was asked for, and nothing above it lost.
+    let middle = (all[0].score + all[all.len() - 1].score) / 2.0;
+    let good = search.query(asked, &SearchScope::default(), &up_to(50, Some(middle)));
+    let above = all.iter().filter(|one| one.score >= middle).count();
+    assert!(above > 0 && above < all.len());
+    assert_eq!(good.len(), above);
+    // Only from where it was asked for.
+    let some = search.query(asked, &chats, &up_to(50, None));
+    assert!(!some.is_empty() && some.iter().all(|one| one.source == SearchSource::Chat));
+}
+
 #[test]
 #[ignore = "needs the real model"]
 fn chats_are_found_by_what_they_were_about() {

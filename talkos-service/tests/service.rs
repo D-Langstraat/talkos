@@ -130,7 +130,7 @@ fn a_failure_in_a_plain_terminal_is_known_too() {
     // Only once it may be known.
     assert!(fails());
     let (_, said) = service.talkos(&["what", "went", "wrong"]);
-    assert!(said.contains("Can I see your terminal?"), "{said}");
+    assert!(said.contains("if I can see your terminal. Okay?"), "{said}");
     service.talkos(&["always see my terminal"]);
     assert!(fails());
     // The output wasn't seen, so the harmless command is looked at again.
@@ -248,7 +248,10 @@ fn ctrl_c_stops_the_command_and_not_the_service() {
 fn an_ordinary_terminal_needs_no_copying() {
     let service = Service::start("http://127.0.0.1:9");
     let (_, reply) = service.talkos(&["what were my last terminal commands"]);
-    assert!(reply.contains("Can I see your terminal?"), "{reply}");
+    assert!(
+        reply.contains("if I can see your terminal. Okay?"),
+        "{reply}"
+    );
     service.talkos(&["always see my terminal"]);
     let hook = service.talkos(&["--shell-hook"]).1;
     let rc = format!("HISTCONTROL=ignoreboth\nPS1='> '\n{hook}");
