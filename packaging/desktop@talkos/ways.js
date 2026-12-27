@@ -15,17 +15,14 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const COLOR = /^#[0-9a-f]{6}$/i;
 
-// "9:41 PM" with a color of its own for each part that has one.
-function inColors(text, [hours, colon, minutes, rest]) {
-    // In front of its colon stands a sign that says which way to read.
+// "9:41 PM" in its parts, each with a color of its own where it has one.
+function inParts(text, [hours, colon, minutes, rest]) {
     const found = text.match(/^(.*?)(\d{1,2})(\u200e?[:\u2236])(\d{2})(.*)$/s);
-    const safe = part => part.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-    const say = (part, color) => COLOR.test(color ?? '') && part
-        ? `<span foreground="${color}">${safe(part)}</span>` : safe(part);
     if (!found)
-        return say(text, rest);
+        return [[text, rest]];
     const [, before, h, c, m, after] = found;
-    return say(before, rest) + say(h, hours) + say(c, colon) + say(m, minutes) + say(after, rest);
+    return [[before, rest], [h, hours], [c, colon], [m, minutes], [after, rest]]
+        .filter(([part]) => part);
 }
 
 export class Ways {
@@ -152,15 +149,24 @@ export class Ways {
             COLOR.test(ink ?? '') ? `color: ${ink};` : ''].join(' ');
         Main.panel.set_style(this._ours && colors.trim() ? colors : null);
         const said = Main.panel.statusArea.dateMenu?._clockDisplay;
-        if (!said || this._dressing)
+        this._parts?.destroy();
+        this._parts = null;
+        if (!said)
             return;
-        this._dressing = true;
-        const text = said.text;
-        said.clutter_text.use_markup = false;
-        if (this._ours && time.some(color => COLOR.test(color)))
-            said.clutter_text.set_markup(inColors(text, time));
-        else
-            said.text = text;
-        this._dressing = false;
+        // The shell paints a line of text in one color, so each part of the
+        // time is a line of its own, in the place of the usual one.
+        const colored = this._ours && time.some(color => COLOR.test(color));
+        said.visible = !colored;
+        if (!colored)
+            return;
+        this._parts = new St.BoxLayout({style_class: said.style_class});
+        for (const [part, color] of inParts(said.text, time)) {
+            this._parts.add_child(new St.Label({
+                text: part,
+                style: COLOR.test(color ?? '') ? `color: ${color};` : null,
+                y_align: Clutter.ActorAlign.CENTER,
+            }));
+        }
+        said.get_parent()?.insert_child_above(this._parts, said);
     }
 }
