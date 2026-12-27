@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::engine::Assistant;
+use super::engine::{pick, Assistant};
 use super::reply::{Choice, Reply};
 use super::the_file::Wanted;
 use crate::core::exec::plan::quote;
@@ -40,6 +40,12 @@ pub(super) enum Wish {
 pub fn asks_where(say: &str) -> Option<&str> {
     let what = say.strip_prefix(START)?.strip_suffix(WHERE)?;
     Some(what.trim().trim_matches('"'))
+}
+
+/// "2", or "save as", with that button in sight. The window that shows the
+/// buttons opens the one that asks where, however the button is meant.
+pub fn picks_where(said: &str, choices: &[Choice]) -> Option<String> {
+    pick(said, choices).filter(|say| asks_where(say).is_some())
 }
 
 /// What is said once they chose.
@@ -509,6 +515,20 @@ mod tests {
         ] {
             assert_eq!(understand(said), wish, "{said}");
         }
+    }
+
+    #[test]
+    fn the_button_that_asks_where_can_be_named_too() {
+        let choices = [
+            Choice::new("Open it", "open ~/plum.txt"),
+            Choice::new("Save as…", format!("{START}\"~/plum.txt\"{WHERE}")),
+        ];
+        for said in ["2", "the second one", "save as…"] {
+            let picked = picks_where(said, &choices);
+            assert_eq!(picked.as_deref().and_then(asks_where), Some("~/plum.txt"));
+        }
+        assert_eq!(picks_where("1", &choices), None);
+        assert_eq!(picks_where("where is it", &choices), None);
     }
 
     #[test]

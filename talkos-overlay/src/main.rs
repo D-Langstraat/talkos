@@ -20,7 +20,7 @@ mod toggle;
 mod words;
 
 use pictures::Which;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use talkos_core::t;
@@ -413,6 +413,9 @@ struct App {
     /// real move takes the window along, or a double click would never come.
     held: Option<Option<Point>>,
     fills: bool,
+    /// The question whether it fills the screen is out, and whether the size
+    /// changed again since. Pulled at a side, it does with every picture.
+    asks_the_size: Option<bool>,
     around: Around,
     menu_window: Option<window::Id>,
     /// How big the menu was asked to be, and with which size of the letters.
@@ -933,7 +936,7 @@ impl App {
         });
         let time = Subscription::run(minutes);
         let again = match self.settings.is_some() {
-            true => Subscription::run(every_other_second),
+            true => Subscription::run(now_and_then),
             false => Subscription::none(),
         };
         let swells = match self.swell() > 0.0 {
@@ -1207,7 +1210,10 @@ impl App {
             }),
             Message::Fills(fills, around) => {
                 (self.fills, self.around) = (fills, around);
-                Task::none()
+                match self.asks_the_size.take() {
+                    Some(true) => self.ask_whether_it_fills(),
+                    _ => Task::none(),
+                }
             }
             Message::Pull(direction) => match self.window {
                 Some(id) => window::drag_resize(id, direction),
@@ -1347,9 +1353,9 @@ impl App {
                     true => Task::none(),
                     false => self.open_for_an_answer(),
                 };
-                let open = match self.around.beside_him.iter().all(String::is_empty) {
-                    true => open,
-                    false => Task::batch([open, self.ask_whether_it_fills()]),
+                let open = match self.around.has_his_own {
+                    true => Task::batch([open, self.ask_whether_it_fills()]),
+                    false => open,
                 };
                 let copy = reply.copy.take().map_or_else(Task::none, to_the_clipboard);
                 let menu = reply.menu.take();
@@ -1666,8 +1672,11 @@ impl App {
                 };
                 in_background(move |send| {
                     // Whoever has the line to the service goes first.
+                    let since = Instant::now();
                     let menu = client.0.try_lock().ok().and_then(|mut c| c.menu().ok());
                     if let Some(menu) = menu {
+                        let took = u64::try_from(since.elapsed().as_millis());
+                        LOOK_TOOK.store(took.unwrap_or(u64::MAX), Ordering::Relaxed);
                         send(Message::StillAre(menu));
                     }
                 })
@@ -1958,9 +1967,7 @@ impl App {
                 self.slim_again()
             }
             // On his own desktop Esc brings them back to theirs.
-            Message::Key(keyboard::Key::Named(key::Named::Escape))
-                if self.around.beside_him.iter().any(|name| !name.is_empty()) =>
-            {
+            Message::Key(keyboard::Key::Named(key::Named::Escape)) if self.around.has_his_own => {
                 in_background(|_| place("away"))
             }
             Message::Key(keyboard::Key::Named(key::Named::Escape)) | Message::Close => iced::exit(),
@@ -2094,10 +2101,15 @@ impl App {
         Some((Instant::now(), self.shows_alone()))
     }
 
-    fn ask_whether_it_fills(&self) -> Task<Message> {
+    fn ask_whether_it_fills(&mut self) -> Task<Message> {
         let Some(id) = self.window else {
             return Task::none();
         };
+        if let Some(again) = &mut self.asks_the_size {
+            *again = true;
+            return Task::none();
+        }
+        self.asks_the_size = Some(false);
         let fills = window::is_maximized(id).then(move |maximized| {
             window::mode(id).map(move |mode| maximized || mode == window::Mode::Fullscreen)
         });
@@ -3074,7 +3086,9 @@ impl App {
         if [read_in::CHOOSE, save_it::CHOOSE].contains(&words.as_str()) {
             return self.choose_a_folder(&words, false);
         }
-        if let Some(what) = save_it::asks_where(&words) {
+        let buttons = self.reply.as_ref().map_or(&[][..], |reply| &reply.choices);
+        let picked = save_it::picks_where(&words, buttons);
+        if let Some(what) = save_it::asks_where(picked.as_ref().unwrap_or(&words)) {
             keys::wipe(&mut self.input);
             return self.choose_a_name(what);
         }
@@ -4606,10 +4620,19 @@ fn many_moments() -> impl iced::futures::Stream<Item = Message> {
     receiver
 }
 
-fn every_other_second() -> impl iced::futures::Stream<Item = Message> {
+/// How long the last look at everything in the menu took, in milliseconds.
+static LOOK_TOOK: AtomicU64 = AtomicU64::new(0);
+
+/// Until the next look. A computer that is slow or busy is asked less often,
+/// so that this never takes more than a small part of it.
+fn rests(took: u64) -> Duration {
+    Duration::from_millis(took.saturating_mul(20).clamp(2_000, 60_000))
+}
+
+fn now_and_then() -> impl iced::futures::Stream<Item = Message> {
     let (sender, receiver) = mpsc::unbounded();
     std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(rests(LOOK_TOOK.load(Ordering::Relaxed)));
         if sender.unbounded_send(Message::LookAgain).is_err() {
             return;
         }
@@ -4722,6 +4745,8 @@ struct Around {
     /// The bar at the top is on every desktop. It has the time and the ways to
     /// the other ones, so there is no row like it in here.
     one_bar: bool,
+    /// He has a desktop to himself, and is no window among others.
+    has_his_own: bool,
 }
 
 impl Around {
@@ -4749,6 +4774,7 @@ impl Around {
                 .then(|| says("desktop-arrow-side") != Some("'left'")),
             beside_him: two_names(says("beside-him").unwrap_or_default()),
             one_bar: says("one-bar") == Some("true"),
+            has_his_own: says("own-desktop") == Some("'own'"),
         }
     }
 }
@@ -4975,15 +5001,25 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_computer_is_asked_less_often() {
+        for (took, seconds) in [(0, 2), (80, 2), (500, 10), (9_000, 60)] {
+            assert_eq!(rests(took), Duration::from_secs(seconds));
+        }
+    }
+
+    #[test]
     fn the_settings_of_the_desktop_are_read_in_one_go() {
         let all = "org.talkos.desktop beside-him ['Web', \"Bob's\"]\n\
                    org.talkos.desktop desktop-arrow true\n\
                    org.talkos.desktop desktop-arrow-side 'left'\n\
-                   org.talkos.desktop one-bar true\n";
+                   org.talkos.desktop one-bar true\n\
+                   org.talkos.desktop own-desktop 'own'\n";
         let around = Around::read(all, true);
         assert_eq!(around.beside_him, ["Web", "Bob's"]);
         assert_eq!(around.arrow_at_the_right, Some(false));
         assert!(around.one_bar && !Around::read("", true).one_bar);
+        // Esc goes by this, also where the bar has the names.
+        assert!(around.has_his_own && !Around::read("", true).has_his_own);
         assert_eq!(Around::read(all, false).arrow_at_the_right, None);
     }
 

@@ -289,7 +289,7 @@ impl Assistant {
         self.look_up(&asked).success()
     }
 
-    fn has_the_permission(&self) -> bool {
+    pub(super) fn has_the_permission(&self) -> bool {
         self.may_start(SERVICE)
     }
 
@@ -386,7 +386,7 @@ impl Assistant {
                 return Reply::sorry(t!("housekeeping.not_saved"));
             }
             let reply = Reply::say(now);
-            let gives_back = how == Housekeeping::Off && self.runs_while_away(there).is_empty();
+            let gives_back = !away && self.runs_while_away(there).is_empty();
             return match gives_back && self.has_the_permission() {
                 true => reply.choice(
                     t!("housekeeping.the_permission_too"),

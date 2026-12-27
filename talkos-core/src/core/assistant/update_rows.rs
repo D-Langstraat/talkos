@@ -240,13 +240,17 @@ pub(super) struct There {
     pub firmware: bool,
 }
 
+// The folders of both kinds say whether there is any. Asking the programs
+// themselves takes seconds, and the settings menu waits for this.
 pub(super) const LOOK: &str = "# what gets updated
+some() { for one in \"$@\"; do [ -e \"$one\" ] && echo 1 && return; done; echo 0; }
 if command -v snap >/dev/null 2>&1; then
-    echo \"snaps $(snap list 2>/dev/null | tail -n +2 | wc -l)\"
-    snap refresh --time 2>/dev/null | grep -q '^hold:' && echo held
+    snaps=$(some /snap/*/current)
+    echo \"snaps $snaps\"
+    [ \"$snaps\" = 1 ] && snap refresh --time 2>/dev/null | grep -q '^hold:' && echo held
 fi
 command -v flatpak >/dev/null 2>&1 &&
-    echo \"flatpaks $(flatpak list --app --columns=application 2>/dev/null | wc -l)\"
+    echo \"flatpaks $(some /var/lib/flatpak/app/* ~/.local/share/flatpak/app/*)\"
 command -v fwupdmgr >/dev/null 2>&1 && echo fwupd
 true";
 

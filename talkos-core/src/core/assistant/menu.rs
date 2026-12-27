@@ -1206,6 +1206,14 @@ impl Assistant {
         rows.push(self.row_of(Part::CleanUp, there));
         if !self.runs_while_away(there).is_empty() {
             rows.push(away_means(self.settings.paco.away_minutes));
+        } else if self.has_the_permission() {
+            // Given once and not used any more. It stays until they say so,
+            // and here they can see that.
+            let take_back = deed(
+                t!("housekeeping.take_it_back"),
+                "take back the permission for updates",
+            );
+            rows.push(take_back.about(t!("menu.nothing_uses_it")));
         }
         rows
     }

@@ -6783,9 +6783,17 @@ fn one_press_in_the_menu_is_enough() {
     }
     println!("asks after a press: {asks:#?}");
     let may = |say: &String| {
-        ["delete", "away", "back up", "for good", "read my", "cloud"]
-            .iter()
-            .any(|w| say.contains(w))
+        // A permission is given and taken back with the password.
+        let asks = [
+            "delete",
+            "away",
+            "back up",
+            "for good",
+            "read my",
+            "cloud",
+            "take back the permission",
+        ];
+        asks.iter().any(|w| say.contains(w))
     };
     assert!(asks.iter().all(may), "{asks:#?}");
 }
@@ -8995,6 +9003,24 @@ fn a_no_leaves_the_updates_as_they_were() {
     s.say("take back the permission for updates");
     s.say("yes");
     assert_eq!(rows()[0], Housekeeping::AskFirst);
+}
+
+/// A permission that nothing uses any more isn't forgotten: the page with the
+/// updates shows it until it's gone.
+#[test]
+fn a_permission_that_is_left_over_stays_in_sight() {
+    let s = setup(&[]);
+    s.write(".gets-updated", "snaps 3\n");
+    s.write(".housekeeping", "inactive\n");
+    let takes_back = |s: &Setup| {
+        let menu = s.assistant.menu();
+        let page = menu.tabs.iter().find(|tab| tab.name == "permission");
+        let mut rows = page.unwrap().sections.iter().flat_map(|part| &part.rows);
+        rows.any(|row| row.choices[0].say == "take back the permission for updates")
+    };
+    assert!(takes_back(&s));
+    s.write(".may-not", "");
+    assert!(!takes_back(&s));
 }
 
 /// A list that got damaged isn't an empty one, and the next thing that is kept
