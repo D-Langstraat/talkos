@@ -17,7 +17,8 @@ const COLOR = /^#[0-9a-f]{6}$/i;
 
 // "9:41 PM" with a color of its own for each part that has one.
 function inColors(text, [hours, colon, minutes, rest]) {
-    const found = text.match(/^(.*?)(\d{1,2})([:\u2236])(\d{2})(.*)$/s);
+    // In front of its colon stands a sign that says which way to read.
+    const found = text.match(/^(.*?)(\d{1,2})(\u200e?[:\u2236])(\d{2})(.*)$/s);
     const safe = part => part.replace(/&/g, '&amp;').replace(/</g, '&lt;');
     const say = (part, color) => COLOR.test(color ?? '') && part
         ? `<span foreground="${color}">${safe(part)}</span>` : safe(part);

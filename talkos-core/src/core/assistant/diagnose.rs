@@ -8,6 +8,7 @@
 use crate::t;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::bash_or_talk;
@@ -57,16 +58,32 @@ impl Diagnosis {
     }
 }
 
-/// Every program that can be started by name.
-pub fn programs() -> BTreeSet<String> {
-    std::env::var_os("PATH")
-        .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-        .unwrap_or_default()
+/// The folders with programs, and when something last came or went there.
+type Places = Vec<(PathBuf, Option<std::time::SystemTime>)>;
+
+/// Every program that can be started by name. One sentence asks for them many
+/// times, so the folders are only read again when something in them changed.
+pub fn programs() -> Arc<BTreeSet<String>> {
+    static LAST: Mutex<Option<(Places, Arc<BTreeSet<String>>)>> = Mutex::new(None);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let places: Places = std::env::split_paths(&path)
+        .map(|folder| {
+            let changed = folder.metadata().and_then(|m| m.modified()).ok();
+            (folder, changed)
+        })
+        .collect();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, all)) = last.as_ref().filter(|(before, _)| *before == places) {
+        return all.clone();
+    }
+    let entries = places
         .iter()
-        .filter_map(|folder| std::fs::read_dir(folder).ok())
-        .flat_map(|entries| entries.flatten())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect()
+        .filter_map(|(folder, _)| std::fs::read_dir(folder).ok());
+    let names = entries.flatten().flatten().map(|entry| entry.file_name());
+    let all = names.map(|name| name.to_string_lossy().into_owned());
+    let all: Arc<BTreeSet<String>> = Arc::new(all.collect());
+    *last = Some((places, all.clone()));
+    all
 }
 
 /// Where the program with this name is.
