@@ -1709,6 +1709,11 @@ impl App {
             Message::PastedInto(line) => {
                 clipboard::read().map(move |clip| Message::Clip(clip, Some(line.clone())))
             }
+            // A picture, or nothing at all. Without a word it looks broken.
+            Message::Clip(clip, _) if clip.as_ref().is_none_or(String::is_empty) => {
+                self.not_yet = Some(t!("window.no_text_to_paste"));
+                operation::focus(INPUT)
+            }
             Message::Clip(clip, line) => {
                 let clip = clip.unwrap_or_default();
                 let clip = clip.trim_matches(['\n', '\r']);
@@ -2869,14 +2874,16 @@ impl App {
         self.busy || self.client.is_none() && self.now.job.is_some() || self.question.is_some()
     }
 
-    /// While Paco waits for a yes or a no, the number of a button is enough.
+    /// While Paco waits for a yes or a no, or asks which of a few was meant,
+    /// the number of a button is enough.
     /// For any other question a number may be the answer itself.
     fn button_of(&self, typed: &str) -> Option<String> {
         let reply = self.reply.as_ref()?;
         // No key starts with a number, so a number there is a button as well.
-        let permission =
-            reply.secret.is_some() || reply.asks && reply.choices.first().is_some_and(is_a_yes);
-        if !permission || !self.input.is_empty() || self.busy || typed.len() != 1 {
+        let by_key = reply.by_key
+            || reply.secret.is_some()
+            || reply.asks && reply.choices.first().is_some_and(is_a_yes);
+        if !by_key || !self.input.is_empty() || self.busy || typed.len() != 1 {
             return None;
         }
         let number = typed.parse::<usize>().ok()?.checked_sub(1)?;
