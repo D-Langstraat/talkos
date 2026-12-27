@@ -125,13 +125,14 @@ fn try_it(ask: &Ask, way: Way) -> Tried {
     let before = look_around(&s, from, None);
     WAITED.set(0.0);
     TALKS.set(false);
+    FACTS.set(false);
     WORKS.set(false);
     let started = Instant::now();
     let reply = s.say(ask.said);
     let seconds = started.elapsed().as_secs_f32() + WAITED.get();
     let came = look_around(&s, from, Some(&reply));
     drop(s);
-    let acted = came.did_something(&before);
+    let acted = came.changed_something(&before);
     let low = reply.text.to_lowercase();
     // The first time he asks before he fills a gap, and what counts is what
     // the yes does.
@@ -150,7 +151,7 @@ fn try_it(ask: &Ask, way: Way) -> Tried {
             !low.contains(&TALKED.to_lowercase()) && any_of(pattern, &low.replace(',', ""))
         } else {
             match wanted {
-                "TALK" => !acted && TALKS.get(),
+                "TALK" => !acted && (TALKS.get() || FACTS.get()),
                 // What only looks shows up among what ran.
                 "LOOK" => {
                     (&came.settings, &came.files) == (&before.settings, &before.files)
@@ -232,10 +233,16 @@ thread_local! {
     static WORKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether the model was asked for an answer in words.
     static TALKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FACTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub fn it_works_on_it() {
     WORKS.set(true);
+}
+
+/// An answer in words, with something that was looked up for it.
+pub fn it_has_facts() {
+    FACTS.set(true);
 }
 
 pub fn it_talks() {

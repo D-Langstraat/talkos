@@ -487,6 +487,10 @@ impl Assistant {
                 return Some(reply);
             }
             Wants::Look if request.is_empty() || !self.knows(&request) || !looks(&request) => {
+                // Whether something is on is known here without a look around.
+                if let Some(so) = self.what_is_so(&request) {
+                    return Some(so);
+                }
                 let about = match request.is_empty() || !only_asks(&request) {
                     true => text,
                     false => request.as_str(),
@@ -536,18 +540,35 @@ impl Assistant {
                 named || !before.iter().any(|done| done.eq_ignore_ascii_case(order))
             });
         }
+        // "The pdf about the boiler" is a file with that in its name.
+        let by_its_words = match &orders[..] {
+            [order] if !self.knows(order) => self.with_the_file_in_it(order),
+            _ => None,
+        };
+        if let Some(order) = &by_its_words {
+            orders = vec![order];
+        }
         if !orders.iter().all(|order| self.knows(order)) {
             // "What about February" asks for no work on this computer.
             if only_asks(&request) && !is_about_the_computer(&request) {
                 return Some(self.chat(session, text, progress));
             }
             // "Open the ebook reader", and there is none yet.
-            if let Some(Intent::Open(wanted)) = exactly(orders[0]).filter(|_| orders.len() == 1) {
+            let wanted = match (exactly(orders[0]), orders.len()) {
+                (Some(Intent::Open(wanted)), 1) => Some(wanted),
+                _ => None,
+            };
+            if let Some(wanted) = wanted.filter(|wanted| lookups::is_a_kind_of_program(wanted)) {
                 let look = [lookups::Lookup::Programs(wanted)];
                 let told = self.with_what_was_looked_up(session, text, &look, false, progress);
                 if told.as_ref().is_some_and(|told| !told.choices.is_empty()) {
                     return told;
                 }
+            }
+            // "Drop the needle" says nothing that anybody could try here, so
+            // it is a way of theirs to say something.
+            if orders.len() == 1 && !self.gives_work(text) && !self.gives_work(&request) {
+                return Some(self.what_should_i_do(session, text, &request));
             }
             return Some(self.work_on(session, Job::new(text), progress));
         }

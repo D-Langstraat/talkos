@@ -218,6 +218,15 @@ const ANY_PROGRAM: &[&str] = &[
     "software", "app", "tool", "file", "files",
 ];
 
+/// "The ebook reader", and not "the window".
+pub(super) fn is_a_kind_of_program(wanted: &str) -> bool {
+    let low = wanted.to_lowercase();
+    let last = low
+        .split(|c: char| !c.is_alphanumeric())
+        .rfind(|w| !w.is_empty());
+    last.is_some_and(|last| ANY_PROGRAM.contains(&last) && !last.starts_with("file"))
+}
+
 /// Whether a program says of itself that it is for this.
 fn is_for(app: &App, words: &[String]) -> bool {
     let says = [&app.name, &app.generic_name].into_iter();

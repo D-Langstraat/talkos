@@ -170,6 +170,15 @@ impl Came {
             || self.files != before.files
     }
 
+    /// More than a look at how this computer is.
+    pub fn changed_something(&self, before: &Came) -> bool {
+        use talkos_core::core::exec::safety::{assess, Risk};
+        let mut ran = self.ran.iter();
+        ran.any(|one| assess(one).risk != Risk::ReadOnly && !one.contains("Desktop.State"))
+            || self.settings != before.settings
+            || self.files != before.files
+    }
+
     /// The same thing happened. Where nothing had to happen, it was said.
     pub fn is(&self, other: &Came, before: &Came) -> bool {
         if other.settings != before.settings || other.files != before.files {
@@ -694,6 +703,9 @@ pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmEr
         .iter()
         .flatten()
         .any(|m| m.content.contains("[Looked up just now]"));
+    if from_facts {
+        super::asks::it_has_facts();
+    }
     if std::env::var("WAY").is_ok() && !one_line && !from_facts {
         let steps =
             r#"{"about":"This would be worked out step by step.","command":"","finished":true}"#;

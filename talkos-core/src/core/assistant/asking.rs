@@ -7,10 +7,11 @@
 
 use super::ambiguity::{self, Area, Case, Decision, Gap};
 use super::brain::{Carries, Question, Task};
-use super::engine::{might_be_an_order, Assistant};
+use super::engine::{is_about_the_computer, might_be_an_order, Assistant};
 use super::everyday::{self, Everyday};
 use super::front::is_small;
 use super::intent::{FileChange, Intent};
+use super::learned::Way;
 use super::places;
 use super::reading;
 use super::reply::Reply;
@@ -337,9 +338,91 @@ impl Assistant {
             .choice(t!("asking.something_else"), NOT_THAT)
     }
 
+    /// The same order with the name of the file that it is about, when only
+    /// one has these words in its name.
+    pub(super) fn with_the_file_in_it(&self, order: &str) -> Option<String> {
+        let (deed, about) = match exactly(order)? {
+            Intent::Open(about) => ("open", about),
+            Intent::Files(FileChange::Trash {
+                what, folder: None, ..
+            }) => ("delete", what),
+            _ => return None,
+        };
+        let says: Vec<String> = words(&about)
+            .filter(|word| word.len() > 2 && !sense::is_filler(word) && !is_small(word))
+            .filter(|word| !FORM.contains(&word.as_str()) && word != "about")
+            .collect();
+        // "Pdf" is what it ends in, and the rest is in its name.
+        let mut fits: Option<Vec<std::path::PathBuf>> = None;
+        for word in &says {
+            let hits = self.files_with_words(word);
+            let with: Vec<_> = hits.into_iter().map(|hit| hit.path).collect();
+            fits = Some(match fits {
+                None if with.is_empty() => continue,
+                None => with,
+                Some(all) if with.is_empty() => all,
+                Some(all) => all.into_iter().filter(|one| with.contains(one)).collect(),
+            });
+        }
+        match &fits?[..] {
+            [one] if one.is_file() => {
+                let name = one.file_name()?.to_string_lossy();
+                Some([deed, &name].join(" "))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a sentence names something that work can be done on: a part of
+    /// this computer, a program or a file.
+    pub(super) fn gives_work(&self, text: &str) -> bool {
+        const MADE_HERE: &[&str] = &[
+            "project", "code", "script", "command", "server", "site", "website", "database",
+            "picture", "pictures", "photo", "photos", "image", "images", "video", "videos",
+            "music", "song", "songs", "text", "list", "note", "notes", "mail", "backup",
+        ];
+        let apps = (self.parts.apps)();
+        let named = |word: &str| {
+            let mut names = apps.iter().flat_map(|app| words(&app.name));
+            word.len() > 3 && names.any(|name| name == word)
+        };
+        is_about_the_computer(text)
+            || text
+                .chars()
+                .any(|c| c.is_ascii_digit() || matches!(c, '/' | '~' | '_'))
+            // "Notes.txt", and not the end of a sentence.
+            || text
+                .split_whitespace()
+                .any(|word| word.split_once('.').is_some_and(|(_, end)| !end.is_empty()))
+            || words(text).any(|word| {
+                MADE_HERE.contains(&word.as_str())
+                    || named(&word)
+                    || word.len() > 3 && !self.files_with_words(&word).is_empty()
+            })
+    }
+
+    /// The same in other words, when the model that knows meanings is there.
+    fn what_they_said_nearly(&self, text: &str) -> Vec<Way> {
+        let model = self.parts.embedder.as_ref();
+        let Some(model) = model.filter(|_| self.no_meaning.is_none()) else {
+            return Vec::new();
+        };
+        if self.learned.how_many_ways() == 0 {
+            return Vec::new();
+        }
+        let vector = model.embed(&[text.to_string()]).unwrap_or_default().pop();
+        vector.map_or_else(Vec::new, |vector| self.learned.said_nearly(&vector, MOST))
+    }
+
     /// What their words meant before, for the model that reads the next ones.
     pub(super) fn what_their_words_meant(&self, text: &str) -> String {
-        let like = self.learned.said_like(text);
+        let mut like = self.learned.said_like(text);
+        if like.len() < MOST {
+            let known = |said: &str| like.iter().any(|(one, _, _)| one == said);
+            let near = self.what_they_said_nearly(text);
+            let near: Vec<_> = near.into_iter().filter(|way| !known(&way.said)).collect();
+            like.extend(near.into_iter().map(|way| (way.said, way.meant, way.works)));
+        }
         let line = |(said, meant, was): &(String, String, bool)| match was {
             true => t!("asking.meant_before", said = said, meant = meant),
             false => t!("asking.didnt_mean", said = said, meant = meant),

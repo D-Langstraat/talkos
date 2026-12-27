@@ -208,6 +208,10 @@ impl Assistant {
             return Quiet::More(true);
         }
         match self.reads_meaning() {
+            // How they say things comes first, and takes a moment.
+            Some(model) if self.learned.place_some(model.as_ref()).is_ok_and(|n| n > 0) => {
+                Quiet::More(true)
+            }
             Some(model) => Quiet::Meaning(model),
             None => Quiet::More(self.sum_up_long_chat() || self.sum_up_old_chat()),
         }

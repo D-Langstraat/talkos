@@ -46,6 +46,7 @@ struct Count {
     asked: usize,
     wrong: usize,
     reads: usize,
+    were_read: Vec<String>,
     /// What a word of theirs stood for went along.
     with_theirs: usize,
     seconds: Vec<f64>,
@@ -129,6 +130,9 @@ fn say(kept: &Path, wish: &str, said: &str, count: &mut Count) -> (bool, bool) {
     count.all += 1;
     let was_read = s.readings() > read;
     count.reads += usize::from(was_read);
+    if was_read {
+        count.were_read.push(said.to_string());
+    }
     let came = look_around(&s, from, Some(&reply));
     if std::env::var("REAL_MODEL").is_err() && was_read && kept.join("memory.db").exists() {
         count.with_theirs += usize::from(s.last_question().contains("they meant"));
@@ -206,7 +210,11 @@ fn learns(table: &'static str, tell: bool) {
         }
         assert_eq!(same.wrong, 0);
         assert!(100 * same.right >= 95 * same.all, "{who}: {same}");
-        assert_eq!(same.reads, 0, "{who}: words from last week were read again");
+        let again = if tell { &same.were_read[..] } else { &[] };
+        assert_eq!(
+            same.reads, 0,
+            "{who}: words from last week were read again {again:?}"
+        );
         if std::env::var("REAL_MODEL").is_err() {
             assert_eq!(
                 new.with_theirs, new.all,

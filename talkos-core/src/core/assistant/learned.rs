@@ -15,6 +15,7 @@ use super::order_about;
 use super::speaking_up::Topic;
 use super::told;
 use crate::core::memory::MemoryCache;
+use crate::core::semantic_search::meaning::Embedder;
 use crate::core::ways::{tidy, How, New, Ways};
 pub(super) use crate::core::ways::{Questions, Way};
 
@@ -879,6 +880,39 @@ impl Learned {
             .take(MOST)
             .map(|way| (way.said, way.meant, way.works))
             .collect()
+    }
+
+    /// What they said that means nearly this in other words, the nearest
+    /// first. Only as an example for whoever reads the sentence.
+    pub fn said_nearly(&self, vector: &[f32], most: usize) -> Vec<Way> {
+        /// Below this it is only about the same kind of thing.
+        const NEAR: f32 = 0.78;
+        let ways = self.ways.as_ref();
+        let near = ways.map_or_else(Vec::new, |ways| ways.nearest(vector, most));
+        near.into_iter()
+            .filter(|(way, near)| *near >= NEAR && way.is_their_own())
+            .map(|(way, _)| way)
+            .collect()
+    }
+
+    /// Give some of the newest phrases their place among those that mean
+    /// nearly the same. How many got one.
+    pub fn place_some(&self, model: &dyn Embedder) -> Result<usize, String> {
+        const AT_A_TIME: usize = 16;
+        let Some(ways) = &self.ways else {
+            return Ok(0);
+        };
+        let waiting = ways.without_a_place(AT_A_TIME);
+        if waiting.is_empty() {
+            return Ok(0);
+        }
+        ways.is_placed_by(model.model())?;
+        let texts: Vec<String> = waiting.iter().map(|(_, said)| said.clone()).collect();
+        let vectors = model.embed(&texts)?;
+        for ((id, _), vector) in waiting.iter().zip(&vectors) {
+            ways.place(*id, vector)?;
+        }
+        Ok(waiting.len())
     }
 
     /// What something said nearly like this turned out to mean, the newest
