@@ -526,7 +526,6 @@ impl Assistant {
             .format(&by_the_clock("%A, %B %-d, %Y, %-I:%M %p"))
             .to_string();
         let mut told_off = false;
-        let mut nudged = false;
         let mut sums = 0;
         loop {
             let known = looked_up.facts.join("\n\n");
@@ -609,17 +608,16 @@ impl Assistant {
                 told_off = true;
                 continue;
             }
-            // "Yes, you can do that", and not with what.
-            if for_a_program && !nudged && !gives_up(said) && !self.says_with_what(said, &looked_up)
-            {
-                nudged = true;
-                looked_up.facts.push(t!("lookups.with_what").to_string());
-                continue;
-            }
-            // It can't say which, so the one that people know best is named.
+            // "Yes, you can do that", and not with what: then the one that people
+            // know best is named. To ask the model again takes as long as the
+            // whole answer did.
             let first = looked_up.here.first().or(looked_up.to_be_had.first());
             let with_it = match first {
-                Some(name) if nudged && !self.says_with_what(said, &looked_up) => {
+                Some(name)
+                    if for_a_program
+                        && !gives_up(said)
+                        && !self.says_with_what(said, &looked_up) =>
+                {
                     [said, " ", &t!("lookups.try_this", name = name)].concat()
                 }
                 _ => said.to_string(),
