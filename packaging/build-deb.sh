@@ -63,6 +63,7 @@ install -D -m 755 -s "$target/release/talkos-lock" "$stage/usr/lib/talkos/lock"
 for unit in talkos-lock.socket talkos-lock@.service; do
     install -D -m 644 "packaging/$unit" "$stage/usr/lib/systemd/system/$unit"
 done
+install -D -m 440 packaging/sudoers "$stage/etc/sudoers.d/talkos"
 for file in housekeeping.conf housekeeping.rules ollama.conf; do
     install -D -m 644 "packaging/$file" "$stage/usr/share/talkos/$file"
 done

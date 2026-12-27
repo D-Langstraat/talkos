@@ -396,6 +396,9 @@ fn start(order: Order) -> std::io::Result<Child> {
         .stderr(Stdio::from(err));
     let writes = trace.as_raw_fd();
     let rules = order.inside.then(|| lock::For::AModel.mine()).flatten();
+    if rules.is_some() {
+        bash.env(lock::OPEN_LINE.0, lock::OPEN_LINE.1);
+    }
     // SAFETY: only a system call that is allowed between fork and exec, on a
     // descriptor that is open at that point.
     unsafe {

@@ -1,0 +1,4 @@
+# TalkOS keeps commands that an AI wrote out of the folders that somebody
+# closed. For that, systemctl has to take the way that these rules can read,
+# also behind sudo. This lets it be told so, and allows nobody anything.
+Defaults env_keep += "SYSTEMCTL_FORCE_BUS"

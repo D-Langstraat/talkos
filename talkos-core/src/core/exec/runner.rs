@@ -457,6 +457,8 @@ fn start(checked: &Checked, cwd: &Path, ends: Option<Ends>) -> std::io::Result<B
     #[cfg(unix)]
     if let Some(rules) = super::lock::wanted() {
         use std::os::unix::process::CommandExt;
+        let (name, value) = super::lock::OPEN_LINE;
+        bash.env(name, value);
         // SAFETY: only system calls that are allowed between fork and exec.
         unsafe { bash.pre_exec(move || super::lock::enter(&rules)) };
     }

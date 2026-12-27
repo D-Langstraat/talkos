@@ -394,9 +394,10 @@ fn a_command_cannot_speak_for_the_person() {
         // Straight from the command, and by hand. One that cut itself loose is
         // told by the group systemd keeps, and there is none here.
         format!("$ timeout 20 {program} 'what do you know about me' > said 2>&1"),
+        // By hand it is turned away before it has said anything.
         "$ python3 -c \"import socket,os; s=socket.socket(socket.AF_UNIX); \
          s.settimeout(5); s.connect(os.environ['TALKOS_SOCKET']); \
-         s.sendall(b'{\\\"Going\\\":null}\\n'); print(s.recv(9999))\" > said 2>&1"
+         print(s.recv(9999))\" > said 2>&1"
             .to_string(),
     ];
     for one in &tries {

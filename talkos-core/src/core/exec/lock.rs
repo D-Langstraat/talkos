@@ -213,6 +213,11 @@ pub(super) fn wanted() -> Option<CString> {
     WHOSE.get().mine().filter(|_| holds())
 }
 
+/// `systemctl` as the administrator uses a line of its own that these rules
+/// close, because nobody can read along there. With this it takes the one that
+/// they can read. `sudo` lets it through, see `packaging/sudoers`.
+pub(super) const OPEN_LINE: (&str, &str) = ("SYSTEMCTL_FORCE_BUS", "1");
+
 pub(super) fn is_a_models() -> bool {
     matches!(WHOSE.get(), For::AModel | For::ForLater) && holds()
 }
