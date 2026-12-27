@@ -43,6 +43,27 @@ const KINDS: &[(&str, &str)] = &[
     ("git commit", "always.git_commit"),
 ];
 
+/// All that a "don't ask again" could be about.
+pub fn every_kind() -> Vec<Allowed> {
+    let kinds = KINDS
+        .iter()
+        .map(|(kind, _)| Allowed::Kind((*kind).to_string()));
+    kinds.collect()
+}
+
+/// What "Yes, always" to an update stands for, whatever there is to update.
+pub fn updates() -> BTreeSet<Allowed> {
+    const UPDATES: &[&str] = &[
+        "always.looking_for_updates",
+        "always.updating",
+        "always.snapshots",
+    ];
+    let kinds = KINDS.iter().filter(|(_, about)| UPDATES.contains(about));
+    kinds
+        .map(|(kind, _)| Allowed::Kind((*kind).to_string()))
+        .collect()
+}
+
 /// Work on files. It counts only for files the user sees: what starts with a
 /// dot can start programs or hold passwords.
 const ON_FILES: &[&str] = &["cp", "mv", "mkdir", "touch", "gio trash"];

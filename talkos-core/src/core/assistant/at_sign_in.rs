@@ -6,6 +6,7 @@
 //! program without any conditions goes to the desktop's own list instead, see
 //! `defaults.rs`, and "what starts by itself?" shows both.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Datelike, Local};
@@ -435,21 +436,36 @@ impl Assistant {
         match self.parts.todos.mark("sign_in", &this) {
             // The first time ever is the middle of someone's day.
             Ok(Some(before)) if before != this => {
-                self.start_the_day(Local::now());
+                self.opens_next = self.planned_for(Local::now());
             }
             Ok(_) => {}
             Err(e) => self.log("WARN", &format!("this sign-in isn't noted: {e}")),
         }
     }
 
+    fn planned_for(&self, now: DateTime<Local>) -> VecDeque<Todo> {
+        let fits = |todo: &Todo| todo.repeat.as_ref().is_some_and(|when| when.is_now(now));
+        self.at_sign_in().into_iter().filter(fits).collect()
+    }
+
     /// Open what is planned for now, and say what didn't open.
     pub fn start_the_day(&mut self, now: DateTime<Local>) -> usize {
-        let all = self.at_sign_in();
-        let fits = |todo: &Todo| todo.repeat.as_ref().is_some_and(|when| when.is_now(now));
+        self.opens_next = self.planned_for(now);
         let mut opened = 0;
-        for todo in all.into_iter().filter(fits) {
+        while let Some(ok) = self.open_the_next() {
+            opened += usize::from(ok);
+        }
+        opened
+    }
+
+    /// One of what is planned for this sign-in. Right after it every app takes
+    /// its time, and whoever types something meanwhile shouldn't wait for all
+    /// of them. `None` when nothing is left.
+    pub fn open_the_next(&mut self) -> Option<bool> {
+        let mut opened = false;
+        if let Some(todo) = self.opens_next.pop_front() {
             if self.is_open_already(thing_of(&todo)) {
-                continue;
+                return Some(false);
             }
             let reply = self.do_alone(&todo.text);
             let ok = reply.ok && !reply.asks;
@@ -461,7 +477,7 @@ impl Assistant {
             match ok {
                 true => {
                     self.note_run(&done, ok, "");
-                    opened += 1;
+                    opened = true;
                 }
                 // With everything starting at once it may only be late.
                 false => {
@@ -472,8 +488,9 @@ impl Assistant {
             if let Err(e) = self.parts.todos.change(todo, State::Open, &reply.text) {
                 self.log("WARN", &format!("what came of a to-do wasn't kept: {e}"));
             }
+            return Some(opened);
         }
-        opened
+        None
     }
 
     /// What wasn't open right after the sign-in gets some time. Then it either

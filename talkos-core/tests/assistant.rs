@@ -8717,6 +8717,16 @@ fn the_system_can_go_back_to_a_snapshot() {
     assert!(reply.ok && !reply.asks, "{reply:?}");
     let did = s.pretended()[from..].join("\n");
     assert!(did.contains("snapshot make updates 1"), "{did}");
+    // Taking it back names updates, and starts none.
+    let from = s.pretended().len();
+    let reply = s.say("ask me again before updates");
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    let did = s.pretended()[from..].join("\n");
+    assert!(!did.contains("apt-get"), "{did}");
+    assert!(s.say("update everything").asks);
+    s.say("no");
+    assert!(s.say("don't ask me before updates").ok);
+    assert!(!s.say("update everything").asks);
     s.say("ask me again");
     assert!(s.say("update everything").asks);
     s.say("no");

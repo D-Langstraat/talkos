@@ -159,8 +159,12 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
     let clock = Arc::clone(&shared);
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(5));
+        clock.assistant().greet_a_sign_in();
+        // One at a time, and whoever waits for an answer comes between.
+        while clock.assistant().open_the_next().is_some() {
+            std::thread::sleep(Duration::from_millis(300));
+        }
         let mut assistant = clock.assistant();
-        assistant.greet_a_sign_in();
         assistant.do_what_is_due_now();
         assistant.finish_leaving(false);
     });

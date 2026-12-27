@@ -138,7 +138,7 @@ use super::workspaces;
 use super::yes_or_no::{self, Answer};
 pub(super) use super::yes_or_no::{confirmation, Confirmation};
 use super::{after_drop, close_button, save_it};
-use super::{beside_time, go_ahead, going};
+use super::{asked_first, beside_time, go_ahead, going};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::canon::resolver::CanonResolver;
 use crate::core::capture::RuntimeLogCapture;
@@ -514,6 +514,8 @@ pub struct Assistant {
     /// Started at the sign-in, and no window was there yet: what, why and
     /// since when.
     pub(super) late: Vec<(Todo, String, Instant)>,
+    /// Planned for this sign-in and not open yet.
+    pub(super) opens_next: VecDeque<Todo>,
     /// When someone said something last, and since when they were away before.
     pub(super) last_here: Option<chrono::DateTime<chrono::Local>>,
     /// Words in the window that got others, and at which question that was.
@@ -739,6 +741,7 @@ impl Assistant {
             reads_for: None,
             signed_in: false,
             late: Vec::new(),
+            opens_next: VecDeque::new(),
             last_here: None,
             relabelled: None,
             asked_so_far: 0,
@@ -2302,6 +2305,9 @@ impl Assistant {
         }
         if let Some((action, asks)) = going::understand(text) {
             return self.go_without_asking(action, asks);
+        }
+        if let Some(wish) = asked_first::understand(text) {
+            return self.asked_first(&wish);
         }
         if let Some(wish) = beside_time::understand(text) {
             return self.set_beside_time(wish);
@@ -9258,6 +9264,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || clock::understand(text).is_some()
         || beside_time::understand(text).is_some()
         || going::understand(text).is_some()
+        || asked_first::understand(text).is_some()
         || runs_on::understand(text).is_some()
         || players::understand(text).is_some()
         || suggest::understand(text).is_some()

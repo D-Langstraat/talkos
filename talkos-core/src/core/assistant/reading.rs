@@ -69,6 +69,7 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false clock::understand(bare);
         false beside_time::understand(text);
         false going::understand(text);
+        false asked_first::understand(text);
         true runs_on::understand(text);
         false players::understand(text);
         true suggest::understand(text);

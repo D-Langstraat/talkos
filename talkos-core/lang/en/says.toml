@@ -3853,9 +3853,9 @@ the_x = "\"Hide the x in the settings menu\", and \"put it back\""
 after_a_drop = "\"When I drop something on the taco, stay here\" leaves you where you are"
 a_number = "\"1\" is always the button you see, also right after you moved or resized my window"
 your_window = "\"Make your window fill the whole screen\" is about my window, no other"
-yes_always = "Updates have a \"Yes, always\" now. After that I back up and update as soon as you ask, and only your password is left. \"Ask me again\" takes it back."
-only_when_new = "A snapshot is made only when there's something new to install, and cleaning up is a job of its own again."
-one_bar = "One bar for a whole job. It keeps room for the last part, so it's done before the bar is."
+yes_always = "Updates have a \"Yes, always\" now. After that only your password is left, and \"ask me again\" takes it back"
+only_when_new = "A snapshot is made only when something new comes, and cleaning up is a job of its own"
+one_bar = "One bar for a whole job. It keeps room for the last part, so the job is done before the bar is full"
 just_printed = "Ask about what was just printed: \"which one is the biggest?\", \"why did that fail?\". I answer from the newest output, and from an older one when you name it"
 one_yes = "\"Update everything\" is one yes and at most one password. A backup before it is part of the same yes, and I say what can be undone"
 in_the_answer = "A picture you ask for shows small in my answer, with who made it. \"Always open the pictures you get\" opens them right away"
@@ -4144,6 +4144,9 @@ not_written_there = " Check {numbers}: it isn't written there like that, so I ma
 
 # What "don't ask again" covers, after "before".
 [always]
+i_ask_anyway = "I ask before that. \"What do you run without asking?\" shows the rest."
+the_button_does_it = "The next time I ask, press the button that says I don't have to ask again. It stands beside what it's for."
+updates_at_once = "Okay. From now on I update as soon as you ask, and only your password is left."
 logging_out = "logging out"
 restarting = "a restart"
 shutting_down = "shutting down"
