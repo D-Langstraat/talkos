@@ -14,6 +14,7 @@ use talkos_core::core::assistant::{Assistant, Progress, Reply, Session, Status};
 use talkos_core::core::exec::answers::{self, Question};
 use talkos_core::core::exec::runner;
 use talkos_core::core::keys::{wipe, Secret};
+use talkos_core::t;
 
 use crate::protocol::{FromService, OnPlayer, OnTimer, ToService};
 use talkos_core::core::desktop::players::OnAir;
@@ -55,7 +56,10 @@ impl Now {
     pub fn here() -> Self {
         Self {
             job: runner::live().map(|live| Going {
-                text: live.line,
+                text: match runner::finishes_a_package() {
+                    true => t!("runner.finishing_a_package").to_string(),
+                    false => live.line,
+                },
                 command: live.command,
                 output: live.output,
                 share: live.bar,
@@ -114,6 +118,34 @@ impl std::fmt::Display for PrivateOver {
 }
 
 impl std::error::Error for PrivateOver {}
+
+/// It never reached the service, so asking once more does nothing twice.
+#[derive(Debug)]
+pub struct NeverHeard(std::io::Error);
+
+impl NeverHeard {
+    pub fn is(error: &std::io::Error) -> bool {
+        error
+            .get_ref()
+            .is_some_and(|inner| inner.is::<NeverHeard>())
+    }
+
+    /// Those two say more than this one, and stay what they are.
+    fn of(error: std::io::Error) -> std::io::Error {
+        match Updated::is(&error) || PrivateOver::is(&error) {
+            true => error,
+            false => std::io::Error::other(Self(error)),
+        }
+    }
+}
+
+impl std::fmt::Display for NeverHeard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for NeverHeard {}
 
 #[derive(Debug)]
 pub struct Welcome {
@@ -183,6 +215,11 @@ impl Client {
                     news,
                 },
             )),
+            // It doesn't want to hear from this one, and says why.
+            FromService::Reply(no) => Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                no.text,
+            )),
             _ => Err(std::io::Error::other("the service gave an odd answer")),
         }
     }
@@ -191,6 +228,30 @@ impl Client {
     /// back to an assistant inside this process.
     pub fn open(socket: &Path, cwd: Option<PathBuf>) -> Result<(Self, Welcome), String> {
         Self::open_as(socket, cwd, false)
+    }
+
+    /// Finds the service again after it went away. The work is never done in
+    /// this process instead: the other one may only be slow to start.
+    pub fn come_back(socket: &Path, cwd: Option<PathBuf>) -> std::io::Result<(Self, Welcome)> {
+        let mut last = std::io::Error::other("not connected");
+        for attempt in 0..300 {
+            match Self::greet(socket, cwd.clone(), true) {
+                Ok((_, welcome)) if welcome.version != env!("CARGO_PKG_VERSION") => {
+                    return Err(std::io::Error::other(Updated));
+                }
+                Ok(connected) => return Ok(connected),
+                Err(e) if Updated::is(&e) => return Err(std::io::Error::other(Updated)),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err(e),
+                Err(e) => last = e,
+            }
+            // It comes back by itself after a restart. When it was stopped,
+            // it has to be asked.
+            if attempt == 30 {
+                wake();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Err(last)
     }
 
     /// For one thing only. The hello is empty, because nobody sees it.
@@ -207,8 +268,14 @@ impl Client {
             if attempt > 0 {
                 std::thread::sleep(Duration::from_millis(150));
             }
-            if let Ok(connected) = Self::greet(socket, cwd.clone(), in_passing) {
-                return Ok(connected);
+            match Self::greet(socket, cwd.clone(), in_passing) {
+                Ok(connected) => return Ok(connected),
+                // It is there and says no. Doing the work here instead would
+                // be a way around that.
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    return Err(e.to_string());
+                }
+                Err(_) => {}
             }
             if !socket.exists() {
                 break;
@@ -444,8 +511,8 @@ impl Client {
         // The service may have been restarted since. What couldn't be sent was
         // never heard, so saying it again is safe.
         if self.send(&message).is_err() {
-            self.reconnect()?;
-            self.send(&message)?;
+            self.reconnect().map_err(NeverHeard::of)?;
+            self.send(&message).map_err(NeverHeard::of)?;
         }
         let mut now = Status::default();
         loop {
@@ -514,7 +581,11 @@ impl Client {
         };
         let mut line = serde_json::to_string(message)?;
         line.push('\n');
-        writer.write_all(line.as_bytes())
+        let sent = writer.write_all(line.as_bytes());
+        if matches!(message, ToService::Secret(_) | ToService::Answer { .. }) {
+            wipe(&mut line);
+        }
+        sent
     }
 
     fn receive(&mut self) -> std::io::Result<FromService> {

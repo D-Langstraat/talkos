@@ -346,6 +346,68 @@ fn an_open_window_survives_a_restart_of_the_service() {
     assert_eq!(say("2 + 3"), "5");
 }
 
+/// The way the window finds it again: nothing is said twice, and what never
+/// got there is told apart from what may have been done.
+#[test]
+fn a_service_that_dies_in_the_middle_is_found_again() {
+    use talkos_service::client::{Client, NeverHeard};
+    let mut service = Service::start("http://127.0.0.1:9");
+    let socket = service.socket();
+    let (mut client, _) = Client::connect(&socket, None).unwrap();
+    let ask = "$ echo once >> times; sleep 30";
+    let work = std::thread::spawn(move || client.say(ask, &mut |_| {}));
+    let times = service.home().join("times");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !times.exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    service.stop();
+    let error = work.join().unwrap().unwrap_err();
+    assert!(!NeverHeard::is(&error), "{error}");
+
+    let back = {
+        let socket = socket.clone();
+        std::thread::spawn(move || Client::come_back(&socket, None))
+    };
+    std::thread::sleep(Duration::from_millis(400));
+    service.run();
+    let (mut client, _) = back.join().unwrap().unwrap();
+    assert_eq!(client.say("2 + 2", &mut |_| {}).unwrap().0.text, "4");
+    assert_eq!(std::fs::read_to_string(times).unwrap(), "once\n");
+}
+
+/// A command that he runs can't be the person: not with a yes, not with an
+/// answer to a question, not with a look at the chat.
+#[test]
+fn a_command_cannot_speak_for_the_person() {
+    use talkos_service::client::Client;
+    let service = Service::start("http://127.0.0.1:9");
+    let (mut client, _) = Client::connect(&service.socket(), None).unwrap();
+    let mut say = |text: &str| client.say(text, &mut |_| {}).unwrap().0;
+    say("remember that the parrot is called Kiwi");
+    let program = Path::new(env!("CARGO_BIN_EXE_talkos")).display();
+    let tries = [
+        // Straight from the command, and by hand. One that cut itself loose is
+        // told by the group systemd keeps, and there is none here.
+        format!("$ timeout 20 {program} 'what do you know about me' > said 2>&1"),
+        "$ python3 -c \"import socket,os; s=socket.socket(socket.AF_UNIX); \
+         s.settimeout(5); s.connect(os.environ['TALKOS_SOCKET']); \
+         s.sendall(b'{\\\"Going\\\":null}\\n'); print(s.recv(9999))\" > said 2>&1"
+            .to_string(),
+    ];
+    for one in &tries {
+        let mut reply = say(one);
+        if reply.asks {
+            reply = say("yes");
+        }
+        let said = std::fs::read_to_string(service.home().join("said"))
+            .unwrap_or_else(|e| panic!("{one}: {e} {}", reply.text));
+        assert!(!said.contains("Kiwi"), "{one}: {said}");
+        assert!(said.contains("command"), "{one}: {said}");
+    }
+}
+
 /// A command in a terminal shows no hello, so nothing counts as said there.
 #[test]
 fn a_hello_that_nobody_sees_is_not_used_up() {
@@ -517,6 +579,57 @@ fn stopping_at_a_question_says_what_ran() {
     let (said, _) = with_answers(&service, command, &["y"]);
     assert!(!said.starts_with("Stopped."), "{said}");
     assert!(service.home().join("c").exists());
+}
+
+/// Told to stop while a program called dpkg is at work: what it asks can still
+/// be answered, it gets to its end, and nothing after it starts.
+#[test]
+fn half_a_package_is_finished_before_it_stops() {
+    use talkos_core::core::keys::Secret;
+    use talkos_service::client::Client;
+    let service = Service::start("http://127.0.0.1:9");
+    let home = service.home();
+    let socket = service.socket();
+    std::fs::copy("/bin/bash", home.join("dpkg")).unwrap();
+    std::fs::write(
+        home.join("package"),
+        "echo > begun; sleep 3; read -r -p 'Keep your file? [Y/n] ' a; echo \"$a\" > end",
+    )
+    .unwrap();
+    let command = "$ ./dpkg package; sleep 30; echo > after";
+    let (mut client, _) = Client::connect(&socket, None).unwrap();
+    let work = std::thread::spawn(move || {
+        let (mut reply, _) = client.say(command, &mut |_| {}).unwrap();
+        if reply.asks {
+            reply = client.say("yes", &mut |_| {}).unwrap().0;
+        }
+        reply.text
+    });
+    let mut line = Client::for_typing(&socket).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let (mut stopped, mut told, mut asked) = (false, false, false);
+    while !work.is_finished() {
+        assert!(Instant::now() < deadline, "{stopped} {told} {asked}");
+        let now = line.going().unwrap();
+        told |= now.job.is_some_and(|job| job.text.contains("Finishing"));
+        if let Some(question) = now.question {
+            assert!(stopped);
+            asked = true;
+            Client::answer(&socket, question.id, &Secret::new("y"));
+        }
+        if !stopped && home.join("begun").exists() {
+            stopped = true;
+            Client::stop(&socket);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let said = work.join().unwrap();
+    assert!(
+        told && asked && said.starts_with("Stopped."),
+        "{told} {asked} {said}"
+    );
+    assert_eq!(std::fs::read_to_string(home.join("end")).unwrap(), "y\n");
+    assert!(!home.join("after").exists());
 }
 
 /// The window went away while a command waited. The next one still gets to

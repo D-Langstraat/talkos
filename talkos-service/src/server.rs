@@ -8,9 +8,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
+use talkos_core::core::assistant::reply::Reply;
 use talkos_core::t;
 
 use talkos_core::core::assistant::commands::this_time_is_over;
+use talkos_core::core::assistant::conversation::{read_meaning, Quiet};
 use talkos_core::core::assistant::get_model::Download;
 use talkos_core::core::assistant::matches::Matcher;
 use talkos_core::core::assistant::schedule::notification;
@@ -19,6 +21,7 @@ use talkos_core::core::assistant::while_it_runs;
 use talkos_core::core::assistant::{Assistant, Session};
 use talkos_core::core::desktop::apps;
 use talkos_core::core::exec::answers;
+use talkos_core::core::exec::right_name::clear_leftovers;
 use talkos_core::core::exec::runner::{self, BashRunner, Runner};
 use talkos_core::core::keys::wipe;
 use talkos_core::core::system_record::SystemRecord;
@@ -28,10 +31,17 @@ use talkos_core::core::{paths, stores};
 
 use crate::client::Now;
 use crate::corner::Corner;
-use crate::off_disk::{who_is, OffDisk};
+use crate::off_disk::OffDisk;
 use crate::on_air::Air;
 use crate::protocol::{FromService, OnTimer, ToService};
 use crate::ring::ring;
+use crate::who::Caller;
+
+const FIRST_AFTER: Duration = Duration::from_secs(5);
+
+/// Between two pieces of work, and between two looks at the house.
+const SOON: Duration = Duration::from_secs(2);
+const NOW_AND_THEN: Duration = Duration::from_secs(30);
 
 /// Quiet work starts after this long without a request.
 const QUIET_AFTER: Duration = Duration::from_secs(60);
@@ -49,6 +59,8 @@ struct Shared {
     assistant: Mutex<Assistant>,
     /// Holds the words of a private chat in memory.
     off_disk: Mutex<OffDisk>,
+    /// The window that a private chat is in.
+    private_with: Mutex<Option<i32>>,
     /// Not behind the assistant: typing goes on while it works.
     matcher: RwLock<Matcher>,
     /// Not behind it either, because time doesn't wait for an answer.
@@ -69,7 +81,23 @@ impl Shared {
         self.assistant.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The one that turned a private chat on, or came first while it was.
+    fn may_see(&self, private: bool, who: Option<i32>) -> bool {
+        let with = self.private_with.lock().unwrap_or_else(|e| e.into_inner());
+        !private || with.is_some() && *with == who
+    }
+
     fn keep_off_disk(&self, private: bool, who: Option<i32>) {
+        {
+            let mut with = self.private_with.lock().unwrap_or_else(|e| e.into_inner());
+            *with = match private {
+                // Closed and opened again, it is another program and the same person.
+                true => with
+                    .filter(|pid| Path::new(&format!("/proc/{pid}")).exists())
+                    .or(who),
+                false => None,
+            };
+        }
         let mut off_disk = self.off_disk.lock().unwrap_or_else(|e| e.into_inner());
         off_disk.set(private, who);
     }
@@ -132,6 +160,7 @@ pub fn listen(path: &Path) -> std::io::Result<UnixListener> {
 /// Serve until the process ends.
 pub fn serve(listener: UnixListener, assistant: Assistant) {
     this_time_is_over();
+    clear_leftovers();
     assistant.note_the_version();
     let shared = Arc::new(Shared {
         timers: assistant.kept_timers(),
@@ -140,6 +169,7 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
         download: assistant.download(),
         assistant: Mutex::new(assistant),
         off_disk: Mutex::default(),
+        private_with: Mutex::default(),
         matcher: RwLock::default(),
         looked: AtomicU64::new(0),
         started: Instant::now(),
@@ -195,23 +225,51 @@ pub fn serve(listener: UnixListener, assistant: Assistant) {
 
 fn quiet_work(shared: &Shared) {
     // Once soon after start, so the indexes are ready for the first question.
-    std::thread::sleep(Duration::from_secs(5));
-    let mut more = runner::quietly(|| shared.assistant().quiet_work());
+    std::thread::sleep(FIRST_AFTER);
+    let mut more = true;
+    if shared.last_request.load(Ordering::Relaxed) == 0 {
+        more = one_piece(shared);
+    }
+    let mut upkeep = Instant::now();
     loop {
-        let pause = if more { 2 } else { 30 };
-        std::thread::sleep(Duration::from_secs(pause));
-        if shared.quiet_for() < QUIET_AFTER {
+        let here = shared.quiet_for() < QUIET_AFTER;
+        if here {
             more = true;
         } else if more {
-            more = runner::quietly(|| shared.assistant().quiet_work());
+            more = one_piece(shared);
         } else if shared.quiet_for() > AWAY_AFTER {
             // One at a time, so that whoever comes back doesn't wait.
             runner::quietly(|| shared.assistant().do_one_while_away());
         }
-        // Also when someone is back, so that it ends.
-        runner::quietly(|| shared.assistant().keep_house());
-        runner::quietly(|| shared.assistant().back_up_when_its_time());
+        // Also when someone is back, so that it ends. That is the only thing
+        // that can't wait, and someone who is here shouldn't notice the rest.
+        let ends_soon = shared.assistant().is_keeping_house();
+        if upkeep.elapsed() >= if ends_soon { SOON } else { NOW_AND_THEN } {
+            runner::quietly(|| shared.assistant().keep_house());
+            runner::quietly(|| shared.assistant().back_up_when_its_time());
+            upkeep = Instant::now();
+        }
+        let ends_soon = shared.assistant().is_keeping_house();
+        std::thread::sleep(match ends_soon || more && !here {
+            true => SOON,
+            false => NOW_AND_THEN,
+        });
     }
+}
+
+/// One piece of work for later. What takes long is done without holding on to
+/// the assistant.
+fn one_piece(shared: &Shared) -> bool {
+    runner::quietly(|| {
+        let next = shared.assistant().begin_quiet_work();
+        match next {
+            Quiet::Meaning(model) => {
+                let read = read_meaning(model.as_ref());
+                shared.assistant().end_quiet_work(read)
+            }
+            Quiet::More(more) => more,
+        }
+    })
 }
 
 fn notify(text: &str) {
@@ -334,7 +392,17 @@ impl Drop for UntilOver {
 }
 
 fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
-    let who = who_is(&stream);
+    let caller = Caller::of(&stream);
+    // Whatever a command of his says here, it isn't the person.
+    if caller.is_none_or(Caller::comes_from_a_command) {
+        let mut line = serde_json::to_string(&FromService::Reply(Box::new(Reply::sorry(t!(
+            "service.not_from_a_command"
+        )))))?;
+        line.push('\n');
+        return (&stream).write_all(line.as_bytes());
+    }
+    let is_ours = caller.is_some_and(Caller::is_ours);
+    let who = caller.map(|caller| caller.pid);
     let line_out = stream.try_clone()?;
     // From a terminal, for one sentence. The window comes back for its answer.
     let mut for_one = false;
@@ -375,12 +443,17 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                     }
                     false => assistant.hello(),
                 };
+                let status = assistant.status_in(&session);
                 send(&FromService::Hello {
                     greeting,
                     news,
                     suggestions: assistant.suggestions(),
-                    so_far: assistant.so_far(SHOWN_BEFORE),
-                    status: assistant.status_in(&session),
+                    // A private chat is only for the window that it is in.
+                    so_far: match is_ours && shared.may_see(status.private, who) {
+                        true => assistant.so_far(SHOWN_BEFORE),
+                        false => Vec::new(),
+                    },
+                    status,
                     version: env!("CARGO_PKG_VERSION").to_string(),
                 })?;
                 assistant.get_ready();
@@ -392,7 +465,7 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 send(&FromService::Going {
                     job: now.job,
                     download: shared.download.going(),
-                    question: now.question,
+                    question: now.question.filter(|_| is_ours),
                     timers: shared.timers.all(),
                     on_air: shared.air.on(),
                     beside: shared.corner.now(),
@@ -408,8 +481,11 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 });
             }
             ToService::Player(what) => shared.air.press(what),
+            // Only what shows a question can bring its answer.
             ToService::Answer { id, text } => {
-                answers::answer(id, &text);
+                if is_ours {
+                    answers::answer(id, &text);
+                }
             }
             ToService::Typing(text) => {
                 let matcher = shared.matcher.read().unwrap_or_else(|e| e.into_inner());

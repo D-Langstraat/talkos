@@ -10,6 +10,7 @@ mod ring;
 pub mod server;
 pub mod setup;
 pub mod terminal;
+pub mod who;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -112,6 +113,7 @@ pub fn assistant() -> Result<Assistant, String> {
         looked_up: talkos_core::core::assistant::looked_up::LookedUp::at(stores::at(
             "looked_up.json",
         )),
+        manuals: talkos_core::core::assistant::in_manuals::Manuals::usual(),
         models_from: Places::usual(&paths::home_dir(), &settings.local),
         gate: Gate::default(),
         cloud_from: Box::new(cloud_from),
