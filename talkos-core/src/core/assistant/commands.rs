@@ -427,6 +427,11 @@ impl Assistant {
         }
     }
 
+    /// A program that had the window ended.
+    pub fn had_the_window(&mut self, record: &Record) {
+        self.parts.journal.append(record);
+    }
+
     /// Everything on the list, oldest first.
     pub(super) fn commands_that_ran(&self) -> Vec<Record> {
         let mut all = self.parts.journal.read();

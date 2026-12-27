@@ -33,6 +33,9 @@ pub const KEYS: &[(&str, &str)] = &[
     ("<Control>c", "own_keys.copy"),
     ("<Control>v", "own_keys.paste"),
     ("<Control>a", "own_keys.all"),
+    ("<Control>r", "own_keys.search_back"),
+    ("<Control>w", "own_keys.rub_word"),
+    ("<Control>u", "own_keys.rub_line"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

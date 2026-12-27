@@ -8,6 +8,7 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use alacritty_terminal::event::{Event as Told, EventListener};
 use alacritty_terminal::grid::Dimensions;
@@ -19,6 +20,9 @@ use iced::keyboard::{key::Named, Key, Modifiers};
 use iced::widget::canvas::{self, Canvas, Frame, Text};
 use iced::{mouse, Color, Element, Event, Fill, Font, Point, Rectangle, Renderer, Size, Theme};
 use talkos_core::core::assistant::reply::OnScreen;
+use talkos_core::core::exec::journal::Record;
+use talkos_core::core::exec::runner::Outcome;
+use talkos_core::core::exec::their_shell;
 
 use crate::look;
 
@@ -70,6 +74,8 @@ fn lock<T>(one: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub struct Drawn {
     pub name: String,
+    ran: OnScreen,
+    began: Instant,
     term: Arc<Mutex<Term<Answers>>>,
     ours: Arc<Mutex<File>>,
     child: Arc<Mutex<Child>>,
@@ -122,6 +128,7 @@ impl Drawn {
         let mut bash = Command::new("bash");
         bash.args(["-c", &what.line])
             .current_dir(&what.folder)
+            .env("PATH", their_shell::path())
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")
             .stdin(theirs.try_clone()?)
@@ -147,6 +154,8 @@ impl Drawn {
         let term = Term::new(config, &cells, Answers(Arc::clone(&ours)));
         let drawn = Self {
             name: what.name.clone(),
+            ran: what.clone(),
+            began: Instant::now(),
             term: Arc::new(Mutex::new(term)),
             ours,
             child,
@@ -184,6 +193,19 @@ impl Drawn {
             let _ = tells.unbounded_send(News::Ended(code));
         });
         drop(waits);
+    }
+
+    /// For the list of commands. None of what it drew goes there.
+    pub fn as_a_command(&self, code: Option<i32>) -> Record {
+        let done = Outcome {
+            exit_code: code,
+            duration_ms: u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX),
+            ..Outcome::default()
+        };
+        Record {
+            by_hand: self.ran.typed.clone(),
+            ..Record::new(&self.ran.line, &self.ran.folder, &done)
+        }
     }
 
     pub fn types(&self, bytes: &[u8]) {
@@ -642,6 +664,7 @@ mod tests {
         let what = OnScreen {
             name: "it".into(),
             line: line.into(),
+            typed: None,
             folder: "/tmp".into(),
         };
         Drawn::start(&what).unwrap()

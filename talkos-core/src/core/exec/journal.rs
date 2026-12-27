@@ -64,6 +64,10 @@ pub struct Record {
     /// What was typed, when a slip in it was put right before it ran.
     #[serde(default)]
     pub typed: Option<String>,
+    /// They wrote this line themselves, and this is how: with their own short
+    /// names in it.
+    #[serde(default)]
+    pub by_hand: Option<String>,
 }
 
 /// Noted with a command that waited for the password and never got it.
@@ -85,6 +89,17 @@ impl Record {
             },
             place: Place::Here,
             typed: None,
+            by_hand: None,
+        }
+    }
+
+    fn with(self, details: Option<String>) -> Self {
+        let read = details.and_then(|details| serde_json::from_str::<Details>(&details).ok());
+        let Details { typed, by_hand } = read.unwrap_or_default();
+        Self {
+            typed,
+            by_hand,
+            ..self
         }
     }
 
@@ -346,11 +361,10 @@ impl Journal {
                     duration_ms: row.get::<_, i64>(6)?.max(0) as u64,
                     stdout_tail: row.get(7)?,
                     stderr_tail: row.get(8)?,
-                    typed: row
-                        .get::<_, Option<String>>(9)?
-                        .and_then(|details| serde_json::from_str::<Details>(&details).ok())
-                        .and_then(|details| details.typed),
-                })
+                    typed: None,
+                    by_hand: None,
+                }
+                .with(row.get(9)?))
             })?;
             rows.collect()
         };
@@ -403,9 +417,11 @@ impl Journal {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Details {
     typed: Option<String>,
+    #[serde(default)]
+    by_hand: Option<String>,
 }
 
 /// "What" is a command, or in a few words what TalkOS did to itself. With the
@@ -448,10 +464,13 @@ fn write(conn: &Connection, record: &Record, chat: Option<i64>) -> rusqlite::Res
             i64::try_from(record.duration_ms).unwrap_or(i64::MAX),
             record.stdout_tail,
             record.stderr_tail,
-            record.typed.as_ref().and_then(|typed| {
-                let typed = Some(without_secrets(typed));
-                serde_json::to_string(&Details { typed }).ok()
-            }),
+            Some((&record.typed, &record.by_hand))
+                .filter(|(typed, by_hand)| typed.is_some() || by_hand.is_some())
+                .and_then(|(typed, by_hand)| {
+                    let clean = |line: &Option<String>| line.as_deref().map(without_secrets);
+                    let (typed, by_hand) = (clean(typed), clean(by_hand));
+                    serde_json::to_string(&Details { typed, by_hand }).ok()
+                }),
             // What runs in a terminal belongs to no chat.
             chat.filter(|_| record.place == Place::Here),
             match record.place {

@@ -12,6 +12,7 @@ use talkos_core::core::assistant::menu::{Icon, Menu};
 use talkos_core::core::assistant::said_at::Said;
 use talkos_core::core::assistant::{Assistant, Progress, Reply, Session, Status};
 use talkos_core::core::exec::answers::{self, Question};
+use talkos_core::core::exec::journal::Record;
 use talkos_core::core::exec::runner;
 use talkos_core::core::keys::{wipe, Secret};
 use talkos_core::t;
@@ -336,6 +337,15 @@ impl Client {
         }
     }
 
+    /// Commands that ran before and fit these words, the newest first.
+    pub fn earlier(&mut self, text: &str, counts_to_24: bool) -> std::io::Result<Matches> {
+        self.send(&ToService::Earlier(text.to_string(), counts_to_24))?;
+        match self.receive()? {
+            FromService::Matches(matches) => Ok(matches),
+            _ => Err(std::io::Error::other("the service gave an odd answer")),
+        }
+    }
+
     /// How far things are, and what a command asks. Needs a client of its own,
     /// like typing.
     pub fn going(&mut self) -> std::io::Result<Now> {
@@ -404,6 +414,14 @@ impl Client {
     pub fn lock_now(socket: &Path) {
         if let Ok(mut stream) = UnixStream::connect(socket) {
             let line = serde_json::to_string(&ToService::LockNow).unwrap_or_default();
+            let _ = stream.write_all(format!("{line}\n").as_bytes());
+        }
+    }
+
+    /// What ran in the window goes on the list of commands.
+    pub fn had_the_window(socket: &Path, record: Record) {
+        if let Ok(mut stream) = UnixStream::connect(socket) {
+            let line = serde_json::to_string(&ToService::HadTheWindow(record)).unwrap_or_default();
             let _ = stream.write_all(format!("{line}\n").as_bytes());
         }
     }

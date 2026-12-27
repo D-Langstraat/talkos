@@ -39,6 +39,7 @@ mod documents;
 mod drawn_here;
 mod dress;
 pub mod dropped;
+pub mod earlier;
 mod elsewhere;
 pub mod engine;
 pub mod episodes;

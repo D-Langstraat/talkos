@@ -270,6 +270,10 @@ enum Message {
     /// All of a long output, and only its end again.
     ShowAll(i64),
     SelectAll,
+    /// Ctrl+R, for a command that ran before. Once more goes further back.
+    SearchBack,
+    /// One of them into the line, to be changed first.
+    TakeInTheLine(String),
     /// Ctrl+V outside the line, or from the menu.
     Paste,
     /// What was copied, from the menu of the taco in the dock.
@@ -393,7 +397,9 @@ struct App {
     lines: usize,
     unfolded: bool,
     /// Where the text goes while it is typed, to be matched.
-    typing: Option<std::sync::mpsc::Sender<String>>,
+    typing: Option<std::sync::mpsc::Sender<Typed>>,
+    /// Ctrl+R: the line looks for a command that ran before.
+    searches: bool,
     matches: Matches,
     /// The match that Enter takes. None means the text itself.
     picked: Option<usize>,
@@ -674,9 +680,28 @@ fn keys_in_the_box(press: text_editor::KeyPress) -> Option<text_editor::Binding<
             Some(Binding::Custom(Message::Paste))
         }
         keyboard::Key::Character("0" | "+" | "=" | "-") if held.command() => None,
+        // As in any terminal.
+        keyboard::Key::Character("r" | "R") if held.control() => {
+            Some(Binding::Custom(Message::SearchBack))
+        }
+        keyboard::Key::Character("w") if held.control() => Some(Binding::Sequence(vec![
+            Binding::Select(text_editor::Motion::WordLeft),
+            Binding::Backspace,
+        ])),
+        keyboard::Key::Character("u") if held.control() => Some(Binding::Sequence(vec![
+            Binding::Select(text_editor::Motion::Home),
+            Binding::Backspace,
+        ])),
         _ if held.logo() => None,
         _ => Binding::from_key_press(press),
     }
+}
+
+/// What is looked up while somebody types.
+enum Typed {
+    New(String),
+    /// Among the commands that ran, and whether the clock counts to 24.
+    Earlier(String, bool),
 }
 
 /// Something said, and what came back.
@@ -788,6 +813,7 @@ fn typed_or_moved(event: Event, status: event::Status) -> Option<Message> {
                     "-" => Some(Message::Zoom(false)),
                     "c" | "C" => Some(Message::CopySelected),
                     "a" if own => Some(Message::SelectAll),
+                    "r" if own => Some(Message::SearchBack),
                     "v" | "V" if own => Some(Message::Paste),
                     _ => None,
                 },
@@ -820,7 +846,7 @@ impl App {
         });
         // Typing has a line of its own to the service, and only the newest text
         // is worth an answer.
-        let (typing, typed) = std::sync::mpsc::channel::<String>();
+        let (typing, typed) = std::sync::mpsc::channel::<Typed>();
         let matching = in_background(move |send| {
             let mut client = None;
             while let Ok(mut text) = typed.recv() {
@@ -830,7 +856,11 @@ impl App {
                 if client.is_none() {
                     client = Client::for_typing(&paths::socket_path()).ok();
                 }
-                match client.as_mut().map(|client| client.typing(&text)) {
+                let found = client.as_mut().map(|client| match &text {
+                    Typed::New(text) => client.typing(text),
+                    Typed::Earlier(text, to_24) => client.earlier(text, *to_24),
+                });
+                match found {
                     Some(Ok(matches)) => send(Message::Matched(matches)),
                     _ => client = None,
                 }
@@ -879,6 +909,7 @@ impl App {
                 _ => None,
             },
             typing: Some(typing),
+            searches: false,
             waiting,
             voice,
             drawn: None,
@@ -1208,6 +1239,8 @@ impl App {
             Message::FromDrawn(news) => {
                 if let (Some(drawn), drawn::News::Ended(code)) = (&mut self.drawn, news) {
                     drawn.ended = Some(code);
+                    let record = drawn.as_a_command(code);
+                    std::thread::spawn(|| Client::had_the_window(&paths::socket_path(), record));
                     // Why it couldn't begin is read before it goes.
                     if code == Some(0) {
                         return self.close_drawn();
@@ -1368,10 +1401,33 @@ impl App {
             Message::Matched(matches) => {
                 // An answer to what has been typed over since is no use.
                 if matches.typed == self.input {
-                    self.picked = matches.sure.then_some(0);
+                    self.picked = (matches.sure || self.searches).then_some(0);
                     self.matches = matches;
                 }
                 Task::none()
+            }
+            Message::SearchBack => {
+                if self.question.is_some() || self.after_a_secret || self.is_tall() {
+                    return Task::none();
+                }
+                match self.searches {
+                    true => self.step_in_matches(true),
+                    false => {
+                        self.searches = true;
+                        self.matches = Matches::default();
+                        self.match_input();
+                    }
+                }
+                Task::none()
+            }
+            Message::TakeInTheLine(command) => self.take_in_the_line(command),
+            Message::Send if self.searches => {
+                let Some(found) = self.picked.and_then(|i| self.shown_matches().get(i)) else {
+                    return Task::none();
+                };
+                let command = found.say.clone();
+                self.stop_searching();
+                self.say_or_run(command, true)
             }
             Message::Send if self.question.is_some() => {
                 let words = std::mem::take(&mut self.input);
@@ -2032,6 +2088,17 @@ impl App {
                 self.last_tab = open.name().to_string();
                 Task::none()
             }
+            Message::Key(keyboard::Key::Named(key::Named::Escape)) if self.searches => {
+                self.stop_searching();
+                self.match_input();
+                Task::none()
+            }
+            Message::Key(keyboard::Key::Named(key::Named::Tab)) if self.searches => {
+                match self.picked.and_then(|i| self.shown_matches().get(i)) {
+                    Some(found) => self.take_in_the_line(found.say.clone()),
+                    None => Task::none(),
+                }
+            }
             // Tab goes to the time and back, and Enter there opens the menu.
             Message::Key(keyboard::Key::Named(key::Named::Tab)) => {
                 self.on_the_time = !self.on_the_time;
@@ -2076,13 +2143,7 @@ impl App {
             Message::Key(keyboard::Key::Named(
                 named @ (key::Named::ArrowUp | key::Named::ArrowDown),
             )) if !self.shown_matches().is_empty() => {
-                let count = self.shown_matches().len();
-                self.picked = match (named, self.picked) {
-                    (key::Named::ArrowDown, None) => Some(0),
-                    (key::Named::ArrowDown, Some(i)) => Some((i + 1).min(count - 1)),
-                    (_, Some(i)) => i.checked_sub(1),
-                    (_, None) => None,
-                };
+                self.step_in_matches(named == key::Named::ArrowDown);
                 Task::none()
             }
             // In several lines these go up and down in the text.
@@ -3138,23 +3199,58 @@ impl App {
         if self.is_secret(&self.input) {
             return;
         }
-        if self.input.trim().is_empty() || self.input.contains('\n') {
+        let text = self.input.clone();
+        if self.searches {
+            let to_24 = self.status.counts_to_24;
+            self.ask_while_typing(Typed::Earlier(text, to_24));
+        } else if text.trim().is_empty() || text.contains('\n') {
             self.matches = Matches::default();
-        } else if let Some(typing) = &self.typing {
-            let _ = typing.send(self.input.clone());
+        } else {
+            self.ask_while_typing(Typed::New(text));
         }
+    }
+
+    fn ask_while_typing(&self, what: Typed) {
+        if let Some(typing) = &self.typing {
+            let _ = typing.send(what);
+        }
+    }
+
+    fn stop_searching(&mut self) {
+        self.searches = false;
+        self.picked = None;
+        self.matches = Matches::default();
+    }
+
+    /// To be changed first. Nothing runs before Enter.
+    fn take_in_the_line(&mut self, command: String) -> Task<Message> {
+        self.stop_searching();
+        self.input = command;
+        operation::focus(INPUT).chain(operation::move_cursor_to_end(INPUT))
+    }
+
+    fn step_in_matches(&mut self, down: bool) {
+        let last = self.shown_matches().len().saturating_sub(1);
+        self.picked = match (down, self.picked) {
+            (true, None) => Some(0),
+            (true, Some(i)) => Some((i + 1).min(last)),
+            (false, Some(i)) => i.checked_sub(1),
+            (false, None) => None,
+        };
     }
 
     /// Matches are for something new. While a question waits, the text is the
     /// answer to it.
     fn shown_matches(&self) -> &[Match] {
         let asked = self.reply.as_ref().is_some_and(|reply| reply.asks);
-        if self.input.trim().is_empty() || self.busy || asked {
+        let for_something_new = !self.input.trim().is_empty() && !asked;
+        if self.busy || !for_something_new && !self.searches {
             return &[];
         }
         // A few, so that the talk keeps most of the room.
+        let (part, up_to) = if self.searches { (0.7, 12) } else { (0.4, 5) };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let most = ((self.height() * 0.4 / 38.0) as usize).clamp(2, 5);
+        let most = ((self.height() * part / 38.0) as usize).clamp(2, up_to);
         let found = &self.matches.found;
         &found[..found.len().min(most)]
     }
@@ -3436,6 +3532,9 @@ impl App {
         };
         let ends = self.at_the_ends();
         let mut usual = look::word(t!("window.say_what_you_want"));
+        if self.searches {
+            usual = t!("window.search_earlier").into();
+        }
         if self.status.private {
             // That part is a promise, so it stays.
             let ends = usual.is_empty() || usual.ends_with(['.', '!', '?']);
@@ -3595,7 +3694,10 @@ impl App {
 
     /// The program is gone, or goes now, and the talk is back.
     fn close_drawn(&mut self) -> Task<Message> {
-        self.drawn = None;
+        if let Some(drawn) = self.drawn.take().filter(|drawn| drawn.ended.is_none()) {
+            let record = drawn.as_a_command(None);
+            std::thread::spawn(|| Client::had_the_window(&paths::socket_path(), record));
+        }
         DRAWN.store(false, Ordering::Relaxed);
         operation::focus(INPUT)
     }
@@ -3843,7 +3945,7 @@ impl App {
 
     /// Matches while something is typed, and otherwise the conversation.
     fn middle(&self) -> Element<'_, Message> {
-        if self.shown_matches().is_empty() {
+        if self.shown_matches().is_empty() && !self.searches {
             return self.talk();
         }
         // Right at the line to type in, and what was said stays in sight.
@@ -3857,30 +3959,44 @@ impl App {
 
     /// Apps, files and more that fit what is being typed.
     fn offers(&self) -> Element<'_, Message> {
-        let rows = self.shown_matches().iter().enumerate().map(|(i, found)| {
-            let picked = self.picked == Some(i);
-            button(
-                row![
-                    text(&found.label).size(16).width(Fill),
-                    text(&found.kind).size(12).color(look::faint()),
-                ]
-                .align_y(iced::Center),
-            )
-            .width(Fill)
-            .padding(Padding::from([9, 12]))
-            .on_press(Message::Say(found.say.clone()))
-            .style(move |_, status| {
-                let lit = picked || matches!(status, button::Status::Hovered);
-                button::Style {
-                    background: lit.then_some(Background::Color(look::line())),
-                    text_color: look::ink(),
-                    border: border::rounded(8),
-                    ..button::Style::default()
-                }
-            })
-            .into()
-        });
+        let (font, size) = match self.searches {
+            true => (look::code(), 14.0),
+            false => (look::font(), 16.0),
+        };
+        let rows = self
+            .shown_matches()
+            .iter()
+            .enumerate()
+            .map(move |(i, found)| {
+                let picked = self.picked == Some(i);
+                button(
+                    row![
+                        text(&found.label).font(font).size(size).width(Fill),
+                        text(&found.kind).size(12).color(look::faint()),
+                    ]
+                    .spacing(12)
+                    .align_y(iced::Center),
+                )
+                .width(Fill)
+                .padding(Padding::from([9, 12]))
+                .on_press(match self.searches {
+                    true => Message::TakeInTheLine(found.say.clone()),
+                    false => Message::Say(found.say.clone()),
+                })
+                .style(move |_, status| {
+                    let lit = picked || matches!(status, button::Status::Hovered);
+                    button::Style {
+                        background: lit.then_some(Background::Color(look::line())),
+                        text_color: look::ink(),
+                        border: border::rounded(8),
+                        ..button::Style::default()
+                    }
+                })
+                .into()
+            });
         let hint = match self.picked {
+            Some(_) if self.searches => t!("window.enter_runs_it"),
+            None if self.searches => t!("window.no_such_command"),
             Some(_) => t!("window.enter_opens_it_down_and_up"),
             None => t!("window.enter_says_it_as_it_is"),
         };

@@ -55,8 +55,13 @@ pub enum ToService {
     /// What the user has typed so far. Answered with
     /// [`FromService::Matches`], whatever else is going on.
     Typing(String),
+    /// The same among the commands that ran before, and whether the clock counts
+    /// to 24.
+    Earlier(String, bool),
     /// A command ended in one of the user's terminals. Not answered.
     Saw(Record),
+    /// A program that had the window ended.
+    HadTheWindow(Record),
     /// How far is what is going on? Answered with [`FromService::Going`],
     /// whatever else is going on.
     Going,

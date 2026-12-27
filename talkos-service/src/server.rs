@@ -13,6 +13,7 @@ use talkos_core::t;
 
 use talkos_core::core::assistant::commands::this_time_is_over;
 use talkos_core::core::assistant::conversation::{read_meaning, Quiet};
+use talkos_core::core::assistant::earlier;
 use talkos_core::core::assistant::get_model::Download;
 use talkos_core::core::assistant::matches::Matcher;
 use talkos_core::core::assistant::schedule::notification;
@@ -22,6 +23,7 @@ use talkos_core::core::assistant::{Assistant, Session};
 use talkos_core::core::day_by_day::{watch::Watch, Area};
 use talkos_core::core::desktop::apps;
 use talkos_core::core::exec::answers;
+use talkos_core::core::exec::journal::Journal;
 use talkos_core::core::exec::one_job;
 use talkos_core::core::exec::right_name::clear_leftovers;
 use talkos_core::core::exec::runner::{self, BashRunner, Runner};
@@ -440,6 +442,8 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
     let mut session = Session::default();
+    // While somebody looks for a command that ran.
+    let mut ran_before = None;
     let mut send = |message: &FromService| -> std::io::Result<()> {
         let mut line = serde_json::to_string(message)?;
         line.push('\n');
@@ -529,7 +533,23 @@ fn talk(shared: &Arc<Shared>, stream: UnixStream) -> std::io::Result<()> {
                 drop(matcher);
                 send(&FromService::Matches(matches))?;
             }
+            // What ran is nobody's business but theirs.
+            ToService::Earlier(text, counts_to_24) => {
+                // Not again for every letter.
+                let is_old = |(read, _): &(Instant, _)| read.elapsed() > Duration::from_secs(2);
+                if is_ours && ran_before.as_ref().is_none_or(is_old) {
+                    ran_before = Some((Instant::now(), Journal::default().read()));
+                }
+                let ran = ran_before.as_ref().map_or(&[][..], |(_, ran)| ran);
+                let found = earlier::find(&text, ran, chrono::Local::now(), counts_to_24);
+                send(&FromService::Matches(found))?;
+            }
             ToService::Saw(record) => shared.assistant().saw(record),
+            ToService::HadTheWindow(record) => {
+                if is_ours {
+                    shared.assistant().had_the_window(&record);
+                }
+            }
             ToService::Menu => {
                 let menu = shared.assistant().menu();
                 send(&FromService::Menu(menu))?;

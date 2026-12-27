@@ -176,6 +176,7 @@ impl Assistant {
                 screen: Some(OnScreen {
                     name: program.to_string(),
                     line: checked.command().to_string(),
+                    typed: None,
                     folder: folder.to_path_buf(),
                 }),
                 ..Reply::say(t!("drawn.was_here", name = program))

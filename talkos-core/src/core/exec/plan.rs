@@ -31,6 +31,8 @@ pub struct Plan {
     /// They wrote it or picked it as it stands and pressed Enter, and that is a
     /// yes. Not so for a line that was worked out from what they wrote.
     pub by_enter: bool,
+    /// That line, as it was typed.
+    pub line: Option<String>,
     /// They chose that nothing stays of it, so there is no copy either.
     pub for_good: bool,
     /// What the user typed, when this is the same with a slip put right.
@@ -118,6 +120,7 @@ impl Plan {
             instead_of: None,
             typed: false,
             by_enter: false,
+            line: None,
             raised: false,
             over_the_floor: false,
             own_idea: false,
@@ -220,6 +223,7 @@ impl Plan {
             };
             journal.append(&Record {
                 typed: self.instead_of.clone(),
+                by_hand: self.line.clone().filter(|_| steps.is_empty()),
                 ..Record::new(command, cwd, &outcome)
             });
             let failed = !outcome.success();

@@ -2750,6 +2750,9 @@ copy_what_i_said = "Copy what I said"
 copy_this_answer = "Copy this answer"
 copy_this = "Copy this"
 select_all = "Select all"
+search_earlier = "which command? A few letters, its folder or the month"
+no_such_command = "No command like that on my list."
+enter_runs_it = "Enter runs it. Tab puts it in the line. Down, or Ctrl+R again, goes further back. Esc closes this."
 enter_opens_it_down_and_up = "Enter opens it. Down and up choose."
 enter_says_it_as_it_is = "Enter says it as it is. Down chooses one of these."
 new_answer_below = "New answer below"
@@ -2962,6 +2965,9 @@ smaller = "makes everything in my window smaller"
 usual = "makes everything in my window its usual size"
 copy = "copies what you selected"
 paste = "pastes"
+search_back = "finds a command that ran before, from a few letters, its folder or the month"
+rub_word = "deletes the word before the cursor"
+rub_line = "deletes the line up to the cursor"
 all = "selects the whole conversation"
 
 [runs_on]
@@ -4592,6 +4598,10 @@ name_zip = "zip file"
 still_comes = "{name} is still downloading. Try again when that's done."
 text = "plain text"
 zip = "a zip file"
+
+[earlier]
+failed = "failed, in {folder}, {when}"
+went_well = "in {folder}, {when}"
 
 [drawn]
 was_here = "That was {name}."

@@ -119,6 +119,9 @@ pub struct Reply {
 pub struct OnScreen {
     pub name: String,
     pub line: String,
+    /// The same as it was typed.
+    #[serde(default)]
+    pub typed: Option<String>,
     pub folder: std::path::PathBuf,
 }
 

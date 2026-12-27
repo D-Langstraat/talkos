@@ -310,6 +310,8 @@ pub struct Session {
     pub(super) episodes: std::collections::BTreeMap<String, episodes::ShowList>,
     /// What a password opened for this window, for a while.
     open: one_job::Kept,
+    /// What was typed as Bash, before a short name in it was put in full.
+    line: Option<String>,
     /// Someone sits at it, for as long as it goes on.
     pub is_a_window: bool,
     /// It came over a line that isn't the window's.
@@ -3361,6 +3363,7 @@ impl Assistant {
         if let Some(reply) = self.without_bash() {
             return reply;
         }
+        session.line = Some(script.trim().to_string());
         // A short name of theirs is judged by what it stands for.
         let in_full = their_shell::theirs().in_full(script);
         let script = in_full.as_deref().unwrap_or(script);
@@ -3435,6 +3438,7 @@ impl Assistant {
         let mut plan = Plan::new(t!("engine.run_this_command"), vec![command.to_string()]);
         plan.typed = true;
         plan.by_enter = true;
+        plan.line = session.line.clone();
         // What comes before it and changes something runs here, where it can be
         // looked at, asked and taken back. Only the last part needs a terminal.
         let parts = whole_screen::before_the_last(command);
@@ -3560,6 +3564,7 @@ impl Assistant {
         let mut plan = Plan::new(t!("engine.run_this_command"), vec![command.to_string()]);
         plan.typed = true;
         plan.by_enter = true;
+        plan.line = session.line.take();
         // Said a second time, or picked: as it was typed.
         let again = session.as_typed.take().is_some_and(|c| c == command);
         if let Some((why, better)) = better_form(command).filter(|_| !again) {
@@ -3885,7 +3890,12 @@ impl Assistant {
             // Only a window of mine can be drawn on.
             let in_the_window = session.is_a_window && !session.is_from_elsewhere;
             let agreed = plan.over_the_floor;
-            return self.launch_in_a_terminal(program, &command, &folder, agreed, in_the_window);
+            let mut reply =
+                self.launch_in_a_terminal(program, &command, &folder, agreed, in_the_window);
+            if let Some(screen) = &mut reply.screen {
+                screen.typed.clone_from(&plan.line);
+            }
+            return reply;
         }
         // Only once it is here can be seen whether it needs a terminal.
         if let [install, line] = plan.commands.as_slice() {
