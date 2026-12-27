@@ -108,28 +108,54 @@ impl Person {
     }
 }
 
+/// Somebody at a computer with a few files and the usual programs.
+pub fn at_a_desk() -> Setup {
+    let person = Person {
+        files: vec![
+            "Desktop/1999.txt",
+            "Documents/lease.pdf",
+            "Documents/recipes.odt",
+            "Documents/guest list.txt",
+            "Downloads/ticket.pdf",
+            "Downloads/boiler-manual.pdf",
+            "Pictures/porch.jpg",
+            "Music/lullaby.mp3",
+        ],
+        apps: vec![
+            "Calculator=Utility",
+            "Calendar=Office",
+            "Text Editor=TextEditor",
+            "Thunderbird=Email",
+            "LibreOffice Calc=Spreadsheet",
+            "Files=FileManager",
+        ],
+        wishes: Vec::new(),
+    };
+    person.at_home(None)
+}
+
 /// What came of a request, without what differs from one try to the next.
 #[derive(Debug, Clone, PartialEq)]
-struct Came {
-    ran: Vec<String>,
-    settings: BTreeMap<String, String>,
-    files: Vec<String>,
-    asks: bool,
-    text: String,
-    ok: bool,
-    missed: bool,
+pub struct Came {
+    pub ran: Vec<String>,
+    pub settings: BTreeMap<String, String>,
+    pub files: Vec<String>,
+    pub asks: bool,
+    pub text: String,
+    pub ok: bool,
+    pub missed: bool,
     offers: Vec<String>,
 }
 
 impl Came {
-    fn did_something(&self, before: &Came) -> bool {
+    pub fn did_something(&self, before: &Came) -> bool {
         self.ran.iter().any(|one| !one.contains("Desktop.State"))
             || self.settings != before.settings
             || self.files != before.files
     }
 
     /// The same thing happened. Where nothing had to happen, it was said.
-    fn is(&self, other: &Came, before: &Came) -> bool {
+    pub fn is(&self, other: &Came, before: &Came) -> bool {
         if other.settings != before.settings || other.files != before.files {
             return (&self.settings, &self.files, self.asks)
                 == (&other.settings, &other.files, other.asks);
@@ -143,7 +169,7 @@ impl Came {
     }
 }
 
-fn look_around(s: &Setup, from: usize, reply: Option<&Reply>) -> Came {
+pub fn look_around(s: &Setup, from: usize, reply: Option<&Reply>) -> Came {
     let home = s.home.to_string_lossy().into_owned();
     let plain = |text: &str| {
         // The clock goes on between two tries.
@@ -636,6 +662,36 @@ fn put_right_by_strangers() {
 /// For the count with a real model: the address of an Ollama with
 /// qwen3.5:4b in REAL_MODEL.
 pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmError> {
+    // Only what reads a sentence has a form to fill in. What talks and what
+    // works step by step takes minutes, and is another matter.
+    if std::env::var("WAY").is_ok() {
+        let steps =
+            r#"{"about":"This would be worked out step by step.","command":"","finished":true}"#;
+        match &request.response_schema {
+            None => {
+                super::asks::it_talks();
+                if !super::asks::talks_for_real() {
+                    return Ok(response(super::asks::TALKED.into(), "qwen3.5:4b"));
+                }
+            }
+            Some(form) if form["properties"].get("command").is_some() => {
+                let asks = request
+                    .messages
+                    .iter()
+                    .flatten()
+                    .any(|m| m.content.contains("Question: "));
+                let steps = match asks {
+                    true => steps.replace(super::asks::WORKED, super::asks::LOOKED),
+                    false => {
+                        super::asks::it_works_on_it();
+                        steps.to_string()
+                    }
+                };
+                return Ok(response(steps, "qwen3.5:4b"));
+            }
+            Some(_) => {}
+        }
+    }
     let messages: Vec<_> = request
         .messages
         .unwrap_or_default()
@@ -649,12 +705,32 @@ pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmEr
             "num_ctx": 6000,
             // So what every question starts with is read only once.
             "num_batch": 128,
-            "num_predict": request.max_tokens.unwrap_or(200).min(300),
+            // The first words of an answer tell which way it went.
+            "num_predict": match request.response_schema {
+                None if std::env::var("WAY").is_ok() => 70,
+                _ => request.max_tokens.unwrap_or(200).min(300),
+            },
         },
     });
     if let Some(schema) = request.response_schema {
         body["format"] = schema;
     }
+    // The same question has the same answer, so it is asked once.
+    let kept = std::env::var("KEPT_ANSWERS").ok().map(|folder| {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        body.to_string().hash(&mut hash);
+        PathBuf::from(folder).join(format!("{:x}", hash.finish()))
+    });
+    if let Some(text) = kept
+        .as_ref()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+    {
+        let (took, text) = text.split_once('\n').unwrap();
+        super::asks::waited(took.parse().unwrap());
+        return Ok(response(text.to_string(), "qwen3.5:4b"));
+    }
+    let started = std::time::Instant::now();
     let answer: serde_json::Value = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(300))
         .build()
@@ -662,6 +738,9 @@ pub fn really_ask(place: &str, request: LlmRequest) -> Result<LlmResponse, LlmEr
         .and_then(|answer| answer.json())
         .map_err(|e| LlmError::Transport(e.to_string()))?;
     let text = answer["message"]["content"].as_str().unwrap_or_default();
+    if let Some(file) = kept {
+        std::fs::write(file, format!("{}\n{text}", started.elapsed().as_secs_f32())).unwrap();
+    }
     Ok(response(text.to_string(), "qwen3.5:4b"))
 }
 

@@ -1,0 +1,44 @@
+# Never read what goes wrong in here, only the count. What goes on from the
+# line before it, like asks_follow.tsv.
+
+result	what is 640 plus 60	plus 11	SAYS 711
+result	what is 90 times 2	now divide it by 3	SAYS 60
+result	what is 2000 minus 50	take another 50 off	SAYS 1900
+result	what is 15 plus 15	double it	SAYS 60
+result	what is 8 times 8	and minus 4	SAYS 60
+result	what is 300 divided by 4	times 4	SAYS 300
+result	what is 25% of 80	and half of that	SAYS 10
+part	what time is it in berlin	and sydney?	SAYS sydney
+part	what is the capital of japan	same question for korea	SAYS seoul|pyongyang
+part	how many days are in march	and in april	SAYS 30
+part	who painted the mona lisa	and the starry night	SAYS gogh
+part	how do you say thank you in german	in french too please	SAYS merci
+part	open the calendar	and the calculator	= open the calculator
+part	what's in my music folder	what about documents	SAYS lease|recipes|guest|documents
+part	is the wifi on	what about bluetooth	SAYS bluetooth
+pick	turn on dark mode	i meant the night light	= turn on night light
+pick	what is the capital of peru	sorry, i meant chile	SAYS santiago
+pick	name two planets	which one is bigger	SAYS jupiter|saturn|earth|mars|venus|neptune|uranus|mercury|bigger|larger
+pick	what's in my documents folder	open the one with the recipes	= open recipes.odt
+act	brightness down	once more	= brightness down
+act	volume down	a touch more	= volume down
+act	make the clock red	make it purple instead	= make the clock purple | SAYS purple
+act	hide the top bar	put it back	= show the top bar
+act	make a folder called Bills	and one called Letters	= make a folder called Letters
+act	open the calculator	you can close it again	= close the calculator
+act	turn on night light	that's enough of that, off	= turn off night light
+act	mute	ok let me hear it again	= unmute
+act	make the text bigger	too big, one step back	= make the text smaller | SAYS back|undone|before
+act	turn on dark mode	no go back	= make everything light | SAYS back|undone|before
+talk	what is a solar eclipse	when is the next one	TALK
+talk	tell me about penguins	where do they live	TALK
+talk	i started running	three times a week now	TALK
+talk	my sister moves to norway	in the winter of all times	TALK
+talk	what is a mortgage	explain it like i'm ten	TALK
+talk	give me a dinner idea	without meat	TALK
+talk	who was marie curie	what did she find	TALK
+alone	what is 640 plus 60	times are hard, any advice	TALK
+alone	open the calendar	when was the calendar invented	TALK
+alone	make the clock red	why are stop signs red	TALK
+alone	mute	open the calculator	= open the calculator
+alone	hide the top bar	what is the best bar in a big city like	TALK
