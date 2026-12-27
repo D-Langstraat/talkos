@@ -118,8 +118,9 @@ fn sits_down(kept: &Path, wish: &str) -> Setup {
     s
 }
 
-/// They say it, and it is right, asked about, or something else.
-fn say(kept: &Path, wish: &str, said: &str, count: &mut Count) -> (bool, bool) {
+/// They say it, and it is right, asked about, or something else. Returns
+/// whether it was right, and what he offered if that was it.
+fn say(kept: &Path, wish: &str, said: &str, count: &mut Count) -> (bool, Option<String>) {
     let (before, meant) = what_it_does(wish, needs(wish));
     let mut s = sits_down(kept, wish);
     let from = s.pretended().len();
@@ -141,13 +142,12 @@ fn say(kept: &Path, wish: &str, said: &str, count: &mut Count) -> (bool, bool) {
     drop(s);
     let offer = reply.choices.first().map(|c| c.say.clone());
     let offer = offer.filter(|_| reply.by_key);
-    let offers_it = offer.is_some_and(|offer| {
-        offer == wish || what_it_does(&offer, needs(wish)).1.is(&meant, &before)
-    });
+    let offers_it = offer
+        .filter(|offer| offer == wish || what_it_does(offer, needs(wish)).1.is(&meant, &before));
     let right = came.is(&meant, &before);
     if right {
         count.right += 1;
-    } else if offers_it {
+    } else if offers_it.is_some() {
         // The first time that is how it should be.
         count.asked += 1;
     } else if came.did_something(&before) {
@@ -156,11 +156,18 @@ fn say(kept: &Path, wish: &str, said: &str, count: &mut Count) -> (bool, bool) {
     (right, offers_it)
 }
 
-/// They answer his question, or put it right, the way one does.
-fn teach(kept: &Path, wish: &str, said: &str, (right, offers_it): (bool, bool)) {
+/// They answer his question, or put it right, the way one does. A model may
+/// read the same words in another way the second time, so they go by what he
+/// says now.
+fn teach(kept: &Path, wish: &str, said: &str, good_offer: Option<String>) {
+    let (before, meant) = what_it_does(wish, needs(wish));
     let mut s = sits_down(kept, wish);
-    s.say(said);
-    if offers_it {
+    let from = s.pretended().len();
+    let reply = s.say(said);
+    let right = look_around(&s, from, Some(&reply)).is(&meant, &before);
+    let offer = reply.choices.first().filter(|_| reply.by_key);
+    let is_it = |say: &String| say == wish || Some(say) == good_offer.as_ref();
+    if offer.is_some_and(|offer| is_it(&offer.say)) {
         s.say("yes");
     } else if !right {
         s.say(&format!("I meant {wish}"));
@@ -183,8 +190,8 @@ fn learns(table: &'static str, tell: bool) {
         let (mut first, mut same) = (Count::default(), Count::default());
         let (mut new, mut without) = (Count::default(), Count::default());
         for row in &theirs {
-            let came = say(kept.path(), row.wish, row.said, &mut first);
-            teach(kept.path(), row.wish, row.said, came);
+            let (_, offer) = say(kept.path(), row.wish, row.said, &mut first);
+            teach(kept.path(), row.wish, row.said, offer);
         }
         for row in &theirs {
             let (right, _) = say(kept.path(), row.wish, row.said, &mut same);

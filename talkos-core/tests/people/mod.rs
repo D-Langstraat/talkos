@@ -270,6 +270,19 @@ impl Score {
     }
 }
 
+/// What was reached before stays reached. The numbers are what it did when
+/// they were written down: when it does better, they move with it.
+fn not_worse(what: &str, good: usize, wrong: usize, floor: (usize, usize)) {
+    assert!(
+        good >= floor.0,
+        "{what}: {good} went well, and it was {floor:?}"
+    );
+    assert!(
+        wrong <= floor.1,
+        "{what}: {wrong} went wrong, and it was {floor:?}"
+    );
+}
+
 impl std::fmt::Display for Score {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let all = self.of().max(1);
@@ -459,6 +472,7 @@ fn strangers_on_their_first_day() {
         all.wrong += score.wrong;
     }
     println!("People never looked at: {all}");
+    not_worse("strangers", all.right + all.offered, all.wrong, (196, 20));
 }
 
 /// Nine do it about the same way, and the tenth in a way of their own. They
@@ -467,8 +481,15 @@ fn strangers_on_their_first_day() {
 fn the_tenth_does_it_differently() {
     let score = first_day(&person(include_str!("tenth.tsv")), true);
     println!("the tenth: {score}");
+    not_worse(
+        "the tenth",
+        score.right + score.offered,
+        score.wrong,
+        (9, 1),
+    );
     let score = first_day(&person(include_str!("tenth_unseen.tsv")), false);
     println!("a tenth never looked at: {score}");
+    not_worse("a tenth", score.right + score.offered, score.wrong, (10, 3));
 }
 
 /// One person's words, how they put it right, and the same wish later on.
@@ -551,7 +572,7 @@ fn and_see(s: &mut Setup, meant: &Came, said: &str) -> (usize, String) {
     (2, reply.text)
 }
 
-fn put_right(file: &str, tell: bool) {
+fn put_right(file: &str, tell: bool) -> (Tries, Tries, usize) {
     let mut person = person(SEEN[0].1);
     person.apps.push("Calculator=Utility");
     let (mut now, mut later, mut knew) = (Tries::default(), Tries::default(), 0);
@@ -622,16 +643,35 @@ fn put_right(file: &str, tell: bool) {
         println!("{group}: {now}; later {later}");
     }
     println!("put right: {now}\n  the next time: {later}\n  known before: {knew}, of {others} others {taken} taken for one");
+    (now, later, taken)
+}
+
+/// The first time and the next, each with what went well and what went wrong.
+/// With a model every run comes out a bit different, so that is only looked at.
+fn stays_put_right(got: (Tries, Tries, usize), now: (usize, usize), later: (usize, usize)) {
+    let ([right, asked, _, wrong], [right_later, asked_later, _, wrong_later]) =
+        (got.0 .0, got.1 .0);
+    assert_eq!(got.2, 0, "taken for a correction");
+    if std::env::var("REAL_MODEL").is_err() {
+        not_worse("put right", right + asked, wrong, now);
+        not_worse(
+            "the next time",
+            right_later + asked_later,
+            wrong_later,
+            later,
+        );
+    }
 }
 
 #[test]
 fn put_right_in_their_own_words() {
-    put_right(include_str!("corrections.tsv"), true);
+    let got = put_right(include_str!("corrections.tsv"), true);
+    stays_put_right(got, (23, 0), (20, 2));
 }
 
 /// Somebody plays with what is on the screen, on a whim. The first try has to
 /// work, and what can't be done gets one honest line.
-fn play(file: &str, tell: bool) -> Tries {
+fn play(file: &str, tell: bool, floor: (usize, usize)) {
     let person = person(SEEN[0].1);
     let real = std::env::var("REAL_MODEL").ok();
     let mut score = Tries::default();
@@ -671,24 +711,28 @@ fn play(file: &str, tell: bool) -> Tries {
         }
     }
     println!("playing around: {score}");
-    score
+    if std::env::var("REAL_MODEL").is_err() {
+        let [right, asked, _, wrong] = score.0;
+        not_worse("playing around", right + asked, wrong, floor);
+    }
 }
 
 #[test]
 fn playing_around() {
-    play(include_str!("playful.tsv"), true);
+    play(include_str!("playful.tsv"), true, (29, 0));
 }
 
 #[test]
 fn strangers_playing_around() {
-    play(include_str!("playful_unseen.tsv"), false);
+    play(include_str!("playful_unseen.tsv"), false, (17, 1));
 }
 
 /// Only the counts. With a model: REAL_MODEL=http://127.0.0.1:11434 and
 /// --test-threads 1
 #[test]
 fn put_right_by_strangers() {
-    put_right(include_str!("corrections_unseen.tsv"), false);
+    let got = put_right(include_str!("corrections_unseen.tsv"), false);
+    stays_put_right(got, (18, 1), (14, 2));
 }
 
 /// For the count with a real model: the address of an Ollama with
