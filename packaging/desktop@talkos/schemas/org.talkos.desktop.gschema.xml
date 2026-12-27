@@ -142,11 +142,11 @@
     </key>
     <key name="dock-before" type="as">
       <default>[]</default>
-      <summary>The apps on the dock before the taco went to the middle</summary>
+      <summary>The apps on the dock before they were put in the order of the desktops</summary>
     </key>
     <key name="dock-after" type="as">
       <default>[]</default>
-      <summary>And with it there, to see whether someone changed them since</summary>
+      <summary>And in that order, to see whether someone changed it since</summary>
     </key>
     <key name="drop-goes" type="b">
       <default>true</default>

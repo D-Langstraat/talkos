@@ -74,6 +74,13 @@ function middleOf(names) {
     return Math.min(names.length - 1, Math.floor((names.length + 2) / 2));
 }
 
+// Whether what is in both lists stands in the same order. An app that came or
+// went since says nothing about the others.
+function sameOrder(some, others) {
+    const both = some.filter(name => others.includes(name));
+    return both.length > 1 && both.join() === others.filter(name => both.includes(name)).join();
+}
+
 export class OwnDesktop {
     // `ours` finds our window, `open` starts it, `awaits` says whether a new
     // window has a place that somebody asked for.
@@ -127,7 +134,11 @@ export class OwnDesktop {
             'changed::bare-desktops', () => this._soon(),
             'changed::way-buttons', () => this._soon(),
             'changed::hide-top-bar', () => this._soon(),
-            'changed::kept-desktops', () => this._soon(), this);
+            'changed::kept-desktops', () => {
+                if (this.on)
+                    this._dockLikeTheDesktops(false);
+                this._soon();
+            }, this);
         this._here = manager().get_active_workspace();
         this._apply();
     }
@@ -175,9 +186,7 @@ export class OwnDesktop {
             this._desktops.layOut(this._settings.get_strv('own-names'));
         if (on !== loaded) {
             this._swap(on);
-            if (on)
-                this._tacoInTheMiddle();
-            else
+            if (!on)
                 this._leave();
         }
         const window = this._ours();
@@ -186,6 +195,8 @@ export class OwnDesktop {
             if (!loaded)
                 this.comes();
         }
+        if (on)
+            this._dockLikeTheDesktops(!loaded);
         this._soon();
     }
 
@@ -227,17 +238,41 @@ export class OwnDesktop {
             dock.set_string('dock-position', 'BOTTOM');
     }
 
-    _tacoInTheMiddle() {
+    // The dock reads like the desktops: with the web on the left, the browser
+    // stands right before the taco and all others after it. Whoever put the
+    // icons in another order keeps that.
+    _dockLikeTheDesktops(first) {
         const shell = new Gio.Settings({schema_id: 'org.gnome.shell'});
-        const before = shell.get_strv('favorite-apps');
-        const others = before.filter(name => name !== OUR_APP);
-        if (others.length === before.length || before.length < 3)
+        const now = shell.get_strv('favorite-apps');
+        const wanted = this._likeTheDesktops(now);
+        const ours = this._settings.get_strv('dock-after');
+        if (!wanted || !first && !sameOrder(now, ours) && now.join() !== wanted.join())
             return;
-        const after = [...others];
-        after.splice(middleOf(before), 0, OUR_APP);
-        this._settings.set_strv('dock-before', before);
-        this._settings.set_strv('dock-after', after);
-        shell.set_strv('favorite-apps', after);
+        if (ours.join() !== wanted.join()) {
+            if (first)
+                this._settings.set_strv('dock-before', now);
+            this._settings.set_strv('dock-after', wanted);
+        }
+        if (now.join() !== wanted.join())
+            shell.set_strv('favorite-apps', wanted);
+    }
+
+    // Null when there is nothing to say about it.
+    _likeTheDesktops(names) {
+        if (!names.includes(OUR_APP))
+            return null;
+        const browser = Gio.AppInfo.get_default_for_uri_scheme('https')?.get_id();
+        const [web, paco, work] = ['web', 'paco', 'work'].map(role => this._desktops.withRole(role));
+        if (!web || !paco || !names.includes(browser)) {
+            const others = names.filter(name => name !== OUR_APP);
+            if (others.length > 1)
+                others.splice(middleOf(names), 0, OUR_APP);
+            return others.length > 1 ? others : null;
+        }
+        const others = names.filter(name => name !== OUR_APP && name !== browser);
+        return [[web, [browser]], [paco, [OUR_APP]], [work, others]]
+            .sort(([a], [b]) => (a?.index() ?? Infinity) - (b?.index() ?? Infinity))
+            .flatMap(([, there]) => there);
     }
 
     // Back to a window among the others. The desktops that were made for this

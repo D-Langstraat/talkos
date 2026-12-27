@@ -18,7 +18,21 @@ pub(super) enum Wish {
     IconsLeft,
     /// Apps to keep on the dock, or to take off it, as they were said.
     Keep(Vec<String>, bool),
+    /// An icon to another place on it.
+    Beside(String, Spot),
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Spot {
+    First,
+    Last,
+    Before(String),
+    After(String),
+}
+
+/// How the icon of TalkOS looks, and so what it is called there.
+const OURS: &str = "taco";
+const OUR_APP: &str = "talkos.desktop";
 
 const DOCK: &[&str] = &["dock", "taskbar", "launcher", "sidebar"];
 const MIDDLE: &[&str] = &[
@@ -117,6 +131,102 @@ pub(super) fn understand(words: &[&str], desktop: bool) -> Option<Wish> {
         return Some(Wish::Change(Change::Long(!has(NOT))));
     }
     apps_to_keep(words)
+}
+
+/// "Put Firefox left of the taco", "move Files to the end of the dock". A
+/// window can be left of another too, so it takes the dock, an icon or the
+/// taco to be about these.
+pub(super) fn beside(words: &[&str]) -> Option<Wish> {
+    const SMALL: &[&str] = &[
+        "the", "my", "a", "icon", "icons", "app", "apps", "logo", "of", "to", "back",
+    ];
+    const POLITE: &[&str] = &[
+        "please", "hey", "paco", "can", "could", "would", "you", "i", "want", "i'd", "like",
+        "just", "now",
+    ];
+    // The longest first, so that nothing of it is left lying.
+    const WHERE: &[(&str, bool)] = &[
+        ("on the left side of", true),
+        ("to the left side of", true),
+        ("on the right side of", false),
+        ("to the right side of", false),
+        ("to the left of", true),
+        ("to the right of", false),
+        ("on the left of", true),
+        ("on the right of", false),
+        ("left of", true),
+        ("right of", false),
+        ("in front of", true),
+        ("next to", false),
+        ("beside", false),
+        ("before", true),
+        ("after", false),
+        ("behind", false),
+    ];
+    const ENDS: &[(&str, bool)] = &[
+        ("to the start of", true),
+        ("at the start of", true),
+        ("to the beginning of", true),
+        ("at the beginning of", true),
+        ("to the front of", true),
+        ("to the end of", false),
+        ("at the end of", false),
+        ("first on", true),
+        ("first in", true),
+        ("last on", false),
+        ("last in", false),
+    ];
+    let start = words.iter().position(|w| !POLITE.contains(w))?;
+    let words = &words[start..];
+    let verbs = ["put", "move", "place", "drag", "pin", "shift"];
+    if !verbs.contains(words.first()?) {
+        return None;
+    }
+    let about = words.iter().any(|w| DOCK.contains(w) || *w == OURS)
+        || words.iter().any(|w| ["icon", "logo"].contains(w)) && !words.contains(&"desktop");
+    if !about {
+        return None;
+    }
+    let mut line = format!("{} ", words[1..].join(" "));
+    line = line.trim_end_matches("please ").to_string();
+    let name = |said: &str| {
+        let kept: Vec<&str> = said
+            .split_whitespace()
+            .filter(|w| !SMALL.contains(w))
+            .collect();
+        (!kept.is_empty() && !kept.iter().any(|w| DOCK.contains(w))).then(|| kept.join(" "))
+    };
+    for (end, first) in ENDS {
+        let Some((what, dock)) = line.split_once(&format!(" {end} ")) else {
+            continue;
+        };
+        let is_it = dock
+            .split_whitespace()
+            .all(|w| DOCK.contains(&w) || SMALL.contains(&w));
+        let spot = if *first { Spot::First } else { Spot::Last };
+        return name(what)
+            .filter(|_| is_it)
+            .map(|what| Wish::Beside(what, spot));
+    }
+    // "On the dock" at the end says where all of this is.
+    for dock in DOCK {
+        for there in ["on", "in"] {
+            for whose in ["the", "my"] {
+                let end = [" ", there, " ", whose, " ", dock, " "].concat();
+                line = line.replace(&end, " ");
+            }
+        }
+    }
+    let (what, other, left) = WHERE.iter().find_map(|(at, left)| {
+        let (what, other) = line.split_once(&format!(" {at} "))?;
+        Some((name(what)?, name(other)?, *left))
+    })?;
+    let spot = if left {
+        Spot::Before(other)
+    } else {
+        Spot::After(other)
+    };
+    Some(Wish::Beside(what, spot))
 }
 
 /// "Pin Firefox and Files to the taskbar", "take the help icon off the dock".
@@ -220,7 +330,73 @@ impl Assistant {
                 }))
             }
             Wish::Keep(names, on) => self.keep_on_the_dock(&names, on),
+            Wish::Beside(what, spot) => self.beside_on_the_dock(&what, &spot),
         }
+    }
+
+    fn beside_on_the_dock(&mut self, what: &str, spot: &Spot) -> Reply {
+        let before = self.look_up("gsettings get org.gnome.shell favorite-apps");
+        if !before.success() {
+            return Reply::sorry(t!("dock.this_desktop_has_no_dock_that"));
+        }
+        let before = before.stdout.trim().to_string();
+        let mut ids = read_list(&before);
+        let all = (self.parts.apps)();
+        let find = |said: &str, ids: &[String]| -> Option<(String, String)> {
+            if [OURS, "talkos", "paco"].contains(&said) {
+                return Some((OUR_APP.into(), t!("dock.the_taco").into()));
+            }
+            // One that is there already comes first.
+            let there = all
+                .iter()
+                .filter(|app| ids.contains(&format!("{}.desktop", app.id)));
+            let there: Vec<App> = there.cloned().collect();
+            let found = match apps::find(&there, said) {
+                Found::One(app) => Some(app),
+                _ => match apps::find(&all, said) {
+                    Found::One(app) => Some(app),
+                    _ => None,
+                },
+            };
+            found.map(|app| (format!("{}.desktop", app.id), app.name))
+        };
+        let Some((id, name)) = find(what, &ids) else {
+            return Reply::sorry(t!("dock.i_cant_find_an_app_called", name = what));
+        };
+        let (at, says) = match spot {
+            Spot::First => (0, t!("dock.is_first", name = name)),
+            Spot::Last => (usize::MAX, t!("dock.is_last", name = name)),
+            Spot::Before(other) | Spot::After(other) => {
+                let beside = find(other, &ids).filter(|(there, _)| ids.contains(there));
+                let Some((there, other)) = beside.filter(|(there, _)| *there != id) else {
+                    return Reply::sorry(t!("dock.theres_no_pinned_to_the_dock", name = other));
+                };
+                let rest = ids.iter().filter(|one| **one != id);
+                let at = rest.into_iter().position(|one| *one == there);
+                let at = at.unwrap_or_default();
+                match spot {
+                    Spot::Before(_) => (at, t!("dock.is_left_of", name = name, other = other)),
+                    _ => (at + 1, t!("dock.is_right_of", name = name, other = other)),
+                }
+            }
+        };
+        ids.retain(|one| *one != id);
+        ids.insert(at.min(ids.len()), id);
+        let ids = write_list(&ids);
+        if ids == before {
+            return Reply::say(t!("dock.is_there_already"));
+        }
+        let set = |value: &str| {
+            format!(
+                "gsettings set org.gnome.shell favorite-apps {}",
+                quote(value)
+            )
+        };
+        let outcome = self.run_quietly(&set(&ids));
+        if !outcome.success() {
+            return Reply::sorry(t!("dock.that_didnt_change")).details(outcome.stderr);
+        }
+        self.remember_change(&says, "the dock".into(), Vec::new(), vec![set(&before)])
     }
 
     fn keep_on_the_dock(&mut self, names: &[String], on: bool) -> Reply {
@@ -388,6 +564,47 @@ mod tests {
             ("take help off the taskbar", keep(&["help"], false)),
             ("get rid of the cd in the dock", keep(&["cd"], false)),
             ("unpin files from my task bar", keep(&["files"], false)),
+        ] {
+            assert_eq!(said(text), wish, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_icon_goes_beside_another() {
+        let before =
+            |what: &str, other: &str| Some(Wish::Beside(what.into(), Spot::Before(other.into())));
+        let after =
+            |what: &str, other: &str| Some(Wish::Beside(what.into(), Spot::After(other.into())));
+        for (text, wish) in [
+            ("put firefox left of the taco", before("firefox", "taco")),
+            (
+                "can you move the firefox icon to the right of files",
+                after("firefox", "files"),
+            ),
+            (
+                "move text editor next to files on the dock",
+                after("text editor", "files"),
+            ),
+            (
+                "put the taco before firefox in the taskbar please",
+                before("taco", "firefox"),
+            ),
+            (
+                "move files to the end of the dock",
+                Some(Wish::Beside("files".into(), Spot::Last)),
+            ),
+            (
+                "put spotify first on the taskbar",
+                Some(Wish::Beside("spotify".into(), Spot::First)),
+            ),
+            // Windows stand beside each other too.
+            ("put firefox left of files", None),
+            ("move the dock to the left of the screen", None),
+            (
+                "move the icons to the start of the dock",
+                Some(Wish::Change(Change::Centered(false))),
+            ),
+            ("put the icon on the desktop next to the trash", None),
         ] {
             assert_eq!(said(text), wish, "{text}");
         }
