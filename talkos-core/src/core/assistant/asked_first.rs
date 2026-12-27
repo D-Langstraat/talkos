@@ -141,7 +141,14 @@ impl Assistant {
         if wish.about.is_empty() {
             return self.ask_again();
         }
-        let fits = |one: &Allowed| wish.about.iter().any(|word| is_about(one, word));
+        // An update may bring its snapshot along, and that went with it.
+        let with_it = match wish.about.iter().any(|word| word == UPDATES) {
+            true => always::updates(),
+            false => BTreeSet::new(),
+        };
+        let fits = |one: &Allowed| {
+            with_it.contains(one) || wish.about.iter().any(|word| is_about(one, word))
+        };
         if wish.asks {
             let gone: Vec<Allowed> = self.parts.always.all().into_iter().filter(fits).collect();
             let what: BTreeSet<String> = gone.iter().map(Allowed::in_words).collect();
