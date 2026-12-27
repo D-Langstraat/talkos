@@ -1,7 +1,7 @@
 //! One window at a time: the quick key opens it, and closes it again.
 
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 
 use std::time::Duration;
@@ -12,6 +12,7 @@ use talkos_core::core::paths;
 use talkos_core::core::text::shorten;
 use talkos_core::t;
 use talkos_service::client::Client;
+use talkos_service::who::Caller;
 
 /// For the window that takes the place of this one.
 pub fn make_room() {
@@ -21,6 +22,8 @@ pub fn make_room() {
 /// What the window is called for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Press {
+    /// From someone who has no say here.
+    Nothing,
     /// The quick key.
     Key,
     /// "TalkOS settings" in the list of apps.
@@ -53,7 +56,7 @@ pub enum Then {
 pub fn first_or_tell(press: &Press) -> Option<mpsc::UnboundedReceiver<Press>> {
     let path = paths::socket_path().with_file_name("talkos-overlay.sock");
     let tells = match press {
-        Press::Key => None,
+        Press::Key | Press::Nothing => None,
         Press::Settings => Some(SETTINGS.to_string()),
         Press::Here(files) => Some(format!("{HERE}\n{}", files.join("\n"))),
         Press::Say(words) => Some(format!("{SAY}\n{words}")),
@@ -65,13 +68,16 @@ pub fn first_or_tell(press: &Press) -> Option<mpsc::UnboundedReceiver<Press>> {
             let _ = open.write_all(tells.as_bytes());
             // It reads until nothing more comes, and shows it only then.
             let _ = open.shutdown(std::net::Shutdown::Write);
-            to_the_front();
+            match press {
+                Press::Settings => is_heard(&windows::place_command("settings")),
+                _ => to_the_front(),
+            };
             return None;
         }
     }
     // Behind another window or on another workspace, it is wanted, not in the
     // way.
-    if path.exists() && to_the_front() {
+    if path.exists() && (to_the_front() || is_heard(&windows::place_command("back"))) {
         return None;
     }
     if UnixStream::connect(&path).is_ok() {
@@ -82,6 +88,9 @@ pub fn first_or_tell(press: &Press) -> Option<mpsc::UnboundedReceiver<Press>> {
     let _ = std::fs::remove_file(&path);
     match UnixListener::bind(&path) {
         Ok(listener) => {
+            // The folder is theirs alone already. This holds wherever it is.
+            let only_mine = std::fs::Permissions::from_mode(0o600);
+            let _ = std::fs::set_permissions(&path, only_mine);
             std::thread::spawn(move || {
                 for caller in listener.incoming() {
                     if sender.unbounded_send(wanted(caller)).is_err() {
@@ -98,10 +107,19 @@ pub fn first_or_tell(press: &Press) -> Option<mpsc::UnboundedReceiver<Press>> {
 
 /// Says whether it had to come from somewhere.
 fn to_the_front() -> bool {
+    is_heard(&windows::front_command())
+}
+
+fn is_heard(command: &str) -> bool {
     std::process::Command::new("sh")
-        .args(["-c", &windows::front_command()])
+        .args(["-c", command])
         .output()
-        .is_ok_and(|said| said.stdout.starts_with(b"(true"))
+        .is_ok_and(|said| {
+            // A desktop that is too busy to answer hasn't said no, and closing
+            // his window is not what they asked for.
+            let busy = String::from_utf8_lossy(&said.stderr).contains("Timeout was reached");
+            busy || said.stdout.starts_with(b"(true")
+        })
 }
 
 /// "Restart" on the icon in the dock: the service and the window, both in the
@@ -198,8 +216,14 @@ fn wanted(caller: std::io::Result<UnixStream>) -> Press {
     // Only someone's own press may run what was pasted, and the desktop is
     // where that press is made.
     let mut is_the_desktop = false;
+    // Words come from the desktop as well, or from a key of theirs, which
+    // starts this program once more.
+    let mut is_theirs = false;
     if let Ok(caller) = caller {
-        is_the_desktop = caller_of(&caller).is_some_and(|name| name.starts_with("gnome-shell"));
+        if let Some(who) = Caller::of(&caller).filter(|who| !who.comes_from_a_command()) {
+            is_the_desktop = who.is_the_desktop();
+            is_theirs = is_the_desktop || who.is_ours();
+        }
         // Nobody holds the window up.
         let _ = caller.set_read_timeout(Some(std::time::Duration::from_millis(300)));
         let _ = caller.take(MOST).read_to_end(&mut said);
@@ -207,6 +231,7 @@ fn wanted(caller: std::io::Result<UnixStream>) -> Press {
     let said = String::from_utf8_lossy(&said);
     let mut lines = said.lines();
     match lines.next() {
+        Some(_) if !is_theirs => Press::Nothing,
         Some(SETTINGS) => Press::Settings,
         Some(HERE) => Press::Here(lines.map(str::to_string).collect()),
         Some(OVER) => Press::Over(Some(lines.map(str::to_string).collect())),
@@ -221,28 +246,6 @@ fn wanted(caller: std::io::Result<UnixStream>) -> Press {
         Some(SAY) => Press::Say(lines.collect::<Vec<_>>().join(" ")),
         _ => Press::Key,
     }
-}
-
-/// The program at the other end, as the system names it.
-fn caller_of(line: &UnixStream) -> Option<String> {
-    let mut who = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: both point to what is ours, and the size is that of `who`.
-    let asked = unsafe {
-        libc::getsockopt(
-            line.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            std::ptr::from_mut(&mut who).cast(),
-            &mut size,
-        )
-    };
-    let name = std::fs::read_to_string(format!("/proc/{}/comm", who.pid));
-    (asked == 0 && who.pid > 0).then(|| name.ok()).flatten()
 }
 
 #[cfg(test)]

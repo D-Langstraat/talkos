@@ -66,3 +66,21 @@
 .talkos-arrow:focus {
     background-color: rgba(70, 82, 98, 0.95);
 }
+
+.talkos-bar {
+    background-color: #171b22;
+    color: #eceff4;
+}
+
+.talkos-way {
+    background-color: rgba(236, 239, 244, 0.12);
+    border-radius: 14px;
+    font-size: 13px;
+    margin: 3px 8px;
+    padding: 0 14px;
+}
+
+.talkos-way:hover,
+.talkos-way:focus {
+    background-color: rgba(236, 239, 244, 0.26);
+}

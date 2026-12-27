@@ -128,6 +128,18 @@
       <default>['', '']</default>
       <summary>The desktops left and right of the one of TalkOS, for the two arrows in its window</summary>
     </key>
+    <key name="one-bar" type="b">
+      <default>false</default>
+      <summary>Written here: the bar at the top is on every desktop now, and his window needs none</summary>
+    </key>
+    <key name="bar-look" type="as">
+      <default>[]</default>
+      <summary>Written by his window: the colors of the bar, of its letters, the hours, the colon, the minutes and the rest of the time</summary>
+    </key>
+    <key name="way-buttons" type="b">
+      <default>true</default>
+      <summary>Buttons at the top of each desktop that lead to the ones beside it</summary>
+    </key>
     <key name="dock-before" type="as">
       <default>[]</default>
       <summary>The apps on the dock before the taco went to the middle</summary>

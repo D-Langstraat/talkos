@@ -366,6 +366,27 @@ const SETTINGS: &[Setting] = &[
         kind: Kind::Choice(&[("right", "'right'"), ("left", "'left'")]),
     },
     Setting {
+        name: "same bar on every desktop",
+        said: &[
+            "same bar on every desktop",
+            "same bar on all desktops",
+            "same bar everywhere",
+            "one bar on every desktop",
+            "one bar on all desktops",
+            "bar on every desktop",
+            "bar on all desktops",
+            "buttons to the other desktops",
+            "buttons to the next desktops",
+            "buttons to the next desktop",
+            "desktop buttons",
+            "buttons at the top of the desktops",
+            "buttons between desktops",
+            "buttons between the desktops",
+        ],
+        places: &[(OURS, "way-buttons")],
+        kind: Kind::Switch("true", "false"),
+    },
+    Setting {
         name: "coming to me after a drop on the taco",
         said: &["coming to me after a drop on the taco"],
         places: &[(OURS, "drop-goes")],
@@ -1750,7 +1771,12 @@ impl Hand<'_> {
         if before.as_deref() == Some(after.as_str()) {
             return;
         }
-        match self.write(&place, Some(&after)) {
+        // Some take a value and leave everything as it was.
+        let took = |()| match self.read(&place) {
+            Some(now) if now == before => Err("it stays as it was".to_string()),
+            _ => Ok(()),
+        };
+        match self.write(&place, Some(&after)).and_then(took) {
             Ok(()) => done.set.push(Set {
                 what: what.to_string(),
                 place,
@@ -1825,6 +1851,9 @@ impl Hand<'_> {
         if was_dark != dark {
             let value = if dark { "'prefer-dark'" } else { "'default'" };
             self.set("the desktop", scheme, value.to_string(), &mut done);
+            if !done.failed.is_empty() {
+                return Err(t!("preferences.the_didnt_change", name = SHADE));
+            }
         }
         for (key, folder) in [("gtk-theme", "themes"), ("icon-theme", "icons")] {
             let place = interface(key);

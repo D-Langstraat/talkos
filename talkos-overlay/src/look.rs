@@ -8,7 +8,7 @@ use iced::{Color, Font};
 
 use talkos_core::core::lang;
 use talkos_core::core::settings::Settings;
-use talkos_core::core::theme::{Clock, Corner, Rgb, Theme, BIGGEST, SMALLEST};
+use talkos_core::core::theme::{Clock, Corner, Rgb, Theme, TimePart, BIGGEST, SMALLEST};
 
 struct Now {
     /// As the person set it.
@@ -258,15 +258,29 @@ pub fn clock_when_lit() -> Color {
             Clock::Color(own) => own,
             Clock::Usual | Clock::Gone => look.colors.text,
         };
-        let nearer = |share: u8| own.mix(look.colors.text, f64::from(share) / 10.0);
-        let reads = |c: &Rgb| c.contrast(look.colors.line) >= 4.5;
-        (0..=10).map(nearer).find(reads).unwrap_or(look.colors.text)
+        on_what_is_lit(own, look)
     })
 }
 
 /// Which pictures stand on which side of the time.
 pub fn beside_the_time() -> (Vec<Corner>, Vec<Corner>) {
     with(|look| (look.left_of_time.clone(), look.right_of_time.clone()))
+}
+
+/// The color of one piece of it, when that has its own.
+pub fn time_part(part: TimePart, lit: bool) -> Option<Color> {
+    let own = with(|look| look.time_parts.of(part))?;
+    Some(color(|look| match lit {
+        true => on_what_is_lit(own, look),
+        false => own,
+    }))
+}
+
+/// The nearest to it that can be read on what is lit.
+fn on_what_is_lit(own: Rgb, look: &Theme) -> Rgb {
+    let nearer = |share: u8| own.mix(look.colors.text, f64::from(share) / 10.0);
+    let reads = |c: &Rgb| c.contrast(look.colors.line) >= 4.5;
+    (0..=10).map(nearer).find(reads).unwrap_or(look.colors.text)
 }
 
 pub fn is_clock_gone() -> bool {

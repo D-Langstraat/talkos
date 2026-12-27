@@ -1,6 +1,6 @@
 //! GNOME, as shipped with Ubuntu LTS.
 
-use super::{detached, Desktop, Level, Plain, PowerAction, SystemAction};
+use super::{begun, Desktop, Level, Plain, PowerAction, SystemAction};
 use crate::core::exec::plan::quote;
 
 pub struct Gnome;
@@ -135,7 +135,7 @@ impl Desktop for Gnome {
 
     fn settings_command(&self, page: Option<&str>) -> Option<String> {
         let page = page.and_then(settings_page).unwrap_or_default();
-        Some(detached(format!("gnome-control-center {page}").trim_end()))
+        Some(begun(format!("gnome-control-center {page}").trim_end()))
     }
 
     fn has_preferences(&self) -> bool {

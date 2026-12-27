@@ -13,7 +13,10 @@ import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 
+import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+import {Ways} from './ways.js';
 
 const DOCK_NAME = 'dashtodockContainer';
 const DOCK_SCHEMA = 'org.gnome.shell.extensions.dash-to-dock';
@@ -74,11 +77,20 @@ function middleOf(names) {
 export class OwnDesktop {
     // `ours` finds our window, `open` starts it, `awaits` says whether a new
     // window has a place that somebody asked for.
-    constructor(settings, desktops, {ours, isOurs, open, awaits, maximize}) {
+    constructor(settings, desktops, {ours, isOurs, open, openSettings, awaits, maximize}) {
         Object.assign(this, {_settings: settings, _desktops: desktops, _ours: ours,
             _isOurs: isOurs, _openOurs: open, _awaits: awaits, _maximize: maximize});
         this._since = GLib.get_monotonic_time();
         this._bared = new Map();
+        this._ways = new Ways(settings, {
+            besides: () => this._besides(manager().get_active_workspace()),
+            // Every name that can stand there.
+            names: () => ['paco', 'web', 'work'].map(role => this.role(role))
+                .filter(one => one).map(one => this._desktops.label(one.index())),
+            go: right => this.aside(right),
+            openSettings,
+        });
+        this._goRound();
         const look = () => this._look(true);
         manager().connectObject('active-workspace-changed', () => this._went(), this);
         // The dock has ideas of its own about when the overview is over, so once
@@ -111,6 +123,8 @@ export class OwnDesktop {
                     desktops.webApart(settings.get_boolean('web-apart'), settings.get_strv('own-names')[0]);
             },
             'changed::bare-desktops', () => this._soon(),
+            'changed::way-buttons', () => this._soon(),
+            'changed::hide-top-bar', () => this._soon(),
             'changed::kept-desktops', () => this._soon(), this);
         this._here = manager().get_active_workspace();
         this._apply();
@@ -128,12 +142,19 @@ export class OwnDesktop {
             GLib.source_remove(this._later);
         this._later = 0;
         this._watched?.forEach(piece => piece.disconnectObject(this));
+        this._injected.clear();
+        this._ways.destroy();
         this._cover([]);
         this._show();
     }
 
     get on() {
         return this._settings.get_string('own-desktop') === 'own';
+    }
+
+    // The bar is on every desktop, with the time and the ways to the others.
+    get hasTheBar() {
+        return this.on && this._ways.on;
     }
 
     // His desktop, the one for the web, and the usual one. Without one for the
@@ -247,7 +268,8 @@ export class OwnDesktop {
     }
 
     _came(window) {
-        if (this.on && window && this._isOurs(window))
+        // The settings open where someone is, and he stays where he is.
+        if (this.on && window && window === this._ours())
             this.home(window);
         if (!this.on || !window || window.get_window_type() !== Meta.WindowType.NORMAL ||
             window.get_transient_for() || window.is_skip_taskbar() ||
@@ -317,28 +339,57 @@ export class OwnDesktop {
     // To the desktop on that side of his. The one for the web starts the
     // browser when none is there yet, and never before someone goes there.
     aside(right) {
-        // Beside his, also when a second press comes in on the way there.
-        const paco = this.role('paco') ?? manager().get_active_workspace();
-        const at = paco.index() + (right ? 1 : -1);
+        // Where a second press comes in on the way there, that counts.
+        const at = this._beside(manager().get_active_workspace(), right);
         const there = at >= 0 ? manager().get_workspace_by_index(at) : null;
         if (!there)
             return false;
+        this._turnsTo = right ? Meta.MotionDirection.RIGHT : Meta.MotionDirection.LEFT;
         there.activate(global.get_current_time());
+        this._turnsTo = null;
         if (there === this._desktops.withRole('web') && !there.list_windows().some(window =>
             window.get_window_type() === Meta.WindowType.NORMAL && !window.is_on_all_workspaces()))
             this._startTheBrowser();
         return true;
     }
 
-    // What the two arrows in his window say, from left to right. Empty for a
-    // side where there is nothing.
-    _besides() {
-        const paco = this.role('paco');
-        if (!this.on || !paco)
+    // The desktop beside one, and -1 for none. They go round, so that every way
+    // leads somewhere. With two of them, one way is enough.
+    _beside(workspace, right) {
+        const at = workspace?.index() ?? -1;
+        const all = this._desktops.list().map((one, i) => one.spare && i !== at ? -1 : i)
+            .filter(i => i >= 0);
+        const place = all.indexOf(at);
+        if (place < 0 || all.length < 2)
+            return -1;
+        const to = place + (right ? 1 : -1);
+        if (all.length === 2)
+            return all[to] ?? -1;
+        return all.at(to % all.length);
+    }
+
+    // What the two buttons on top of a desktop say, from left to right. Empty
+    // for a side where there is nothing.
+    _besides(workspace) {
+        if (!this.on || !this._settings.get_boolean('way-buttons'))
             return ['', ''];
-        const all = this._desktops.list();
-        const at = paco.index();
-        return [at - 1, at + 1].map(i => all[i] && !all[i].spare ? this._desktops.label(i) : '');
+        return [false, true].map(right => {
+            const at = this._beside(workspace, right);
+            return at >= 0 ? this._desktops.label(at) : '';
+        });
+    }
+
+    // From the last one to the first, the picture still slides the way that
+    // the button points.
+    _goRound() {
+        const moves = Object.getPrototypeOf(Main.wm._workspaceAnimation ?? {});
+        this._injected = new InjectionManager();
+        if (!moves?.animateSwitch)
+            return;
+        const ours = this;
+        this._injected.overrideMethod(moves, 'animateSwitch', usual => function (from, to, way, ...rest) {
+            return usual.call(this, from, to, ours._turnsTo ?? way, ...rest);
+        });
     }
 
     _startTheBrowser() {
@@ -377,27 +428,44 @@ export class OwnDesktop {
         });
     }
 
-    _pieces() {
+    // The bar with the ways is there on all of them.
+    _pieces(all) {
         const dock = Main.layoutManager.uiGroup.get_children().find(a => a.get_name() === DOCK_NAME);
-        return [dock, Main.layoutManager.panelBox].filter(piece => piece);
+        const bar = all || !this._ways.on ? Main.layoutManager.panelBox : null;
+        return [dock, bar].filter(piece => piece);
     }
 
-    // On his desktop and the one for the web neither is there, and windows get
-    // all of the screen. Nothing in the settings of either is changed, so a
-    // crash or taking this out leaves them as they were.
+    // On his desktop and the one for the web there is no dock, and windows get
+    // its room. Nothing in its settings is changed, so a crash or taking this
+    // out leaves it as it was.
     look() {
         this._look(true);
     }
 
-    _look(slowly) {
-        // With him put away his is one like any other, and the taco is there
-        // to bring him back.
+    // With him put away his is one like any other, and the taco is there to
+    // bring him back.
+    _bareOnes() {
         const down = this._ours()?.minimized;
-        const bare = !this.on ? [] : this._settings.get_strv('bare-desktops')
+        const all = !this.on ? [] : this._settings.get_strv('bare-desktops')
             .filter(name => name !== 'paco' || !down)
             .map(name => this._desktops.withRole(name)).filter(one => one);
+        const paco = this.on ? this._desktops.withRole('paco') : null;
+        return {all, paco: all.includes(paco) ? paco : null};
+    }
+
+    _look(slowly) {
+        const {all: bare} = this._bareOnes();
+        const one = this.hasTheBar;
+        if (one !== this._one) {
+            // What isn't hidden any more has to come back first.
+            this._show(false);
+            this._one = one;
+            // His window has no row of its own under it.
+            this._settings.set_boolean('one-bar', one);
+        }
         this._cover(bare);
-        const beside = this._besides();
+        this._ways.look(this.on);
+        const beside = one ? ['', ''] : this._besides(this.role('paco'));
         if (beside.join('\n') !== this._settings.get_strv('beside-him').join('\n'))
             this._settings.set_strv('beside-him', beside);
         const hide = bare.includes(manager().get_active_workspace()) && !overviewIsUp();
@@ -438,7 +506,7 @@ export class OwnDesktop {
         if (!this._hidden)
             return;
         this._hidden = false;
-        for (const piece of this._pieces()) {
+        for (const piece of this._pieces(true)) {
             piece.remove_transition('opacity');
             // The top bar may be switched off for every desktop.
             if (piece !== Main.layoutManager.panelBox || !this._settings.get_boolean('hide-top-bar'))
@@ -453,7 +521,8 @@ export class OwnDesktop {
 
     // The room that the two take is only taken where they are.
     _cover(bare) {
-        let changed = false;
+        let changed = this._covered !== this._one;
+        this._covered = this._one;
         for (const [workspace] of this._bared) {
             if (bare.includes(workspace))
                 continue;
@@ -472,8 +541,8 @@ export class OwnDesktop {
                     return r => r.x <= x + 1 && r.y <= y + 1 &&
                         r.x + r.width >= x + w - 1 && r.y + r.height >= y + h - 1;
                 });
-                Meta.Workspace.prototype.set_builtin_struts.call(workspace,
-                    struts.filter(strut => !taken.some(by => by(strut.rect))));
+                const left = struts.filter(strut => !taken.some(by => by(strut.rect)));
+                Meta.Workspace.prototype.set_builtin_struts.call(workspace, left);
             };
             changed = true;
         }

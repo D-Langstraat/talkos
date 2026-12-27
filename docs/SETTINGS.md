@@ -50,6 +50,7 @@ Made from the code by a test. TalkOS changes these by itself, and "undo" puts th
 | pointer size | make the mouse pointer bigger |
 | pointer speed | make the mouse speed faster |
 | power button | set power button to ask |
+| same bar on every desktop | turn same bar on every desktop on |
 | screen reader | turn screen reader on |
 | screen rotation | turn automatic screen rotation on |
 | screen size | i want the screen bigger |

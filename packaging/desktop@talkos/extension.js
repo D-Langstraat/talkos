@@ -198,6 +198,7 @@ export default class TalkosDesktop extends Extension {
             ours: () => this._ours(),
             isOurs: window => isOurs(window) || isMenu(window),
             open: () => this._openTalkos(),
+            openSettings: () => this._openSettings(),
             awaits: window => this._arrivals.awaits(window),
             maximize,
         });
@@ -325,13 +326,28 @@ export default class TalkosDesktop extends Extension {
         // A window that is open and can't be typed in right now comes here.
         if (this._toFront() && !files)
             return;
+        this._start(files ? ['--here', ...files] : []);
+    }
+
+    // The menu with everything that can be set, wherever someone is.
+    _openSettings() {
+        // The second press puts them away.
+        const menu = global.display.list_all_windows().find(isMenu);
+        if (menu) {
+            menu.delete(global.get_current_time());
+            return;
+        }
+        this._start(['--settings']);
+    }
+
+    _start(asked) {
         Main.overview.hide();
         try {
             const context = global.create_app_launch_context(0, -1);
             const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});
             launcher.setenv('XDG_ACTIVATION_TOKEN',
                 context.get_startup_notify_id(null, []) ?? '', true);
-            const process = launcher.spawnv(files ? [PROGRAM, '--here', ...files] : [PROGRAM]);
+            const process = launcher.spawnv([PROGRAM, ...asked]);
             process.wait_check_async(null, (_, result) => {
                 try {
                     process.wait_check_finish(result);
@@ -1439,6 +1455,14 @@ export default class TalkosDesktop extends Extension {
         const window = this._ours();
         if (how === 'front')
             return this._toFront();
+        // They were asked for from the bar, or by their own icon. Whatever
+        // comes in front after them would close them.
+        if (how === 'settings') {
+            const menu = global.display.list_all_windows().find(isMenu);
+            if (menu && !menu.has_focus())
+                Main.activateWindow(menu);
+            return !!menu || this._own.hasTheBar || this._toFront();
+        }
         // Something that was picked there moved a window, and that took the
         // keys. False when the menu isn't there any more.
         if (how === 'menu') {
@@ -1459,6 +1483,10 @@ export default class TalkosDesktop extends Extension {
         // The desktops beside his, by the arrows in his window.
         if (how === 'to-the-left' || how === 'to-the-right')
             return this._own.aside(how === 'to-the-right');
+        // The key that brought him, pressed once more. With a desktop of his
+        // own he stays there, and they go back to where they were.
+        if (how === 'back')
+            return this._own.on && !!this._ours() && (this._own.goesBack() || true);
         if (how === 'away' && this._own.on)
             return this._own.goesBack();
         if (how === 'away' || how === 'down') {

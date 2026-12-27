@@ -182,7 +182,8 @@ pub fn handed_over(command: &str) -> String {
     format!("timeout 8 setsid -w {command} >/dev/null 2>&1; s=$?; [ $s = 124 ] || (exit $s)")
 }
 
-/// Start a program without waiting for it or tying its life to TalkOS.
-pub fn detached(command: &str) -> String {
-    format!("setsid -f {command} >/dev/null 2>&1")
+/// Start a program that stays, and fail when it isn't there or falls over at
+/// once. A second is enough to tell.
+pub fn begun(command: &str) -> String {
+    format!("timeout 1 setsid -w {command} >/dev/null 2>&1; s=$?; [ $s = 124 ] || (exit $s)")
 }

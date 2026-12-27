@@ -6,6 +6,7 @@
 //! service, so closing the window loses nothing.
 
 mod aloud;
+mod ask_where;
 mod fences;
 mod in_sight;
 mod look;
@@ -52,10 +53,11 @@ use talkos_core::core::assistant::{windows, Choice, InSight, Link, Progress, Rep
 use talkos_core::core::exec::answers::Question;
 use talkos_core::core::exec::one_bar;
 use talkos_core::core::keys::{self, Secret};
+use talkos_core::core::numbers::Marks;
 use talkos_core::core::paths;
 use talkos_core::core::settings::Settings;
-use talkos_core::core::theme::{next_size, Corner, Notches};
-use talkos_service::client::{Client, Now, PrivateOver, Updated, Welcome};
+use talkos_core::core::theme::{next_size, Corner, Notches, TimePart};
+use talkos_service::client::{Client, NeverHeard, Now, PrivateOver, Updated, Welcome};
 use talkos_service::off_disk::no_crash_report;
 use talkos_service::protocol::{OnPlayer, OnTimer};
 use toggle::{Press, Then};
@@ -231,9 +233,8 @@ enum Message {
     /// Pressed on an edge.
     Pull(window::Direction),
     Resized(Size),
-    /// Whether it fills the screen, and the end of the top row that the
-    /// desktop's arrow is at then.
-    Fills(bool, Option<bool>, [String; 2]),
+    /// Whether it fills the screen, and what the desktop has around it then.
+    Fills(bool, Around),
     /// To the desktop right of his own, or left of it.
     ToASide(bool),
     /// F11, and a double click on the top line.
@@ -291,6 +292,14 @@ enum Message {
     /// One of its sentences, to be done right there.
     Pick(String),
     Picked(Result<(Box<Reply>, Status, Menu), String>),
+    /// The service went away in the middle of it.
+    CutOff {
+        /// The words to ask with once more.
+        again: Option<String>,
+        /// It may have done something with it.
+        heard: bool,
+    },
+    FoundAgain(Result<(Shared, Arc<Welcome>), Gone>),
     /// The same, and the answer is read right there.
     Show(String),
     /// Said in the chat, so the menu gets out of its way.
@@ -404,10 +413,7 @@ struct App {
     /// real move takes the window along, or a double click would never come.
     held: Option<Option<Point>>,
     fills: bool,
-    /// Room for the arrow to the next desktop: at the right end, or the left.
-    arrow_at_the_right: Option<bool>,
-    /// What the desktops left and right of his own are called, when he has one.
-    beside_him: [String; 2],
+    around: Around,
     menu_window: Option<window::Id>,
     /// How big the menu was asked to be, and with which size of the letters.
     menu_size: Option<(iced::Size, f32)>,
@@ -469,6 +475,8 @@ struct App {
     pictures: in_sight::Pictures,
     /// Said while the window was still opening. It goes first.
     early: Option<String>,
+    /// The service is being looked for.
+    finding: bool,
     /// Let go over TalkOS before it could take it.
     landed: Option<Vec<String>>,
     /// Held over the window right now.
@@ -548,6 +556,14 @@ fn open_again(words: Option<String>) {
         .env(OPENED_AGAIN, MINE)
         .exec();
     eprintln!("talkos-overlay: can't open the new version: {error}");
+}
+
+/// Why the service can't be found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gone {
+    /// This window is of the version before.
+    Updated,
+    Lost,
 }
 
 /// "Yes", or "keep" for something that is there already to be looked at.
@@ -799,6 +815,7 @@ impl App {
                 Press::Over(files) => Message::Over(files),
                 Press::Say(words) => Message::Say(words),
                 Press::Paste(text, then) => Message::FromTheTaco(text, then),
+                Press::Nothing => Message::Opened,
             })
         });
         // From the window before the update, which couldn't do it any more.
@@ -815,6 +832,7 @@ impl App {
             greeting: t!("window.one_moment").to_string(),
             unseen: false,
             early,
+            finding: true,
             last_menu: None,
             helps_with: None,
             asked_there: false,
@@ -843,6 +861,7 @@ impl App {
                 matching,
                 watching,
                 ask_for_the_side(),
+                dress_the_bar(),
                 ask_whether_to_keep_still(),
                 operation::focus(INPUT),
             ]),
@@ -863,6 +882,8 @@ impl App {
                 let (across, below) = match size.height {
                     high if high < TIME_ABOVE => (size.width - 52.0 - right, high),
                     high if high < SLIM => (middle, high),
+                    // The time is in the bar above the window.
+                    _ if self.around.one_bar => (middle, 0.0),
                     _ => (middle, BELOW_THE_TIME),
                 };
                 let [across, below] = [across, below].map(|at| (at * look::size()).round());
@@ -927,7 +948,10 @@ impl App {
         // its file.
         let was = look::size();
         let before = self.size.now();
-        look::read();
+        let dress = match look::read() {
+            true => dress_the_bar(),
+            false => Task::none(),
+        };
         let secure = self.is_secure();
         let only_seen = matches!(message, Message::Seen(_));
         self.turned ^= matches!(
@@ -941,7 +965,7 @@ impl App {
         );
         let next = self.take(message);
         let same = self.same_in_the_box(secure);
-        let next = Task::batch([next, same, self.is_told(only_seen)]);
+        let next = Task::batch([next, same, dress, self.is_told(only_seen)]);
         if (look::size() - was).abs() < 0.01 {
             return next;
         }
@@ -965,6 +989,7 @@ impl App {
             Message::Connected(Ok((client, welcome))) => {
                 no_crash_report(welcome.status.private);
                 self.client = Some(client);
+                self.finding = false;
                 if !self.busy {
                     self.waiting.store(false, Ordering::Relaxed);
                 }
@@ -995,8 +1020,42 @@ impl App {
                 Task::batch([first, reads])
             }
             Message::Connected(Err(e)) => {
+                self.finding = false;
                 self.reply = Some(Reply::sorry(t!("window.i_cant_start", e = e)));
                 Task::none()
+            }
+            Message::CutOff { again, heard } => self.is_cut_off(again, heard),
+            Message::FoundAgain(Ok((client, welcome))) => {
+                self.finding = false;
+                self.client = Some(client);
+                let was_private = self.status.private;
+                self.now.timers = welcome.status.timers.clone();
+                self.status = welcome.status.clone();
+                no_crash_report(self.status.private);
+                keep_clock(self.status.counts_to_24);
+                if was_private && !self.status.private {
+                    // It was meant for a chat that is gone. It stays in the
+                    // line, and Enter is theirs.
+                    self.back_in_the_line();
+                    self.said.clear();
+                    self.reply = Some(Reply::sorry(format!("{PrivateOver}.")));
+                    return self.show_newest();
+                }
+                match self.early.take() {
+                    Some(words) => self.say(words),
+                    None => self.take_what_landed(),
+                }
+            }
+            Message::FoundAgain(Err(Gone::Updated)) => {
+                self.finding = false;
+                let words = self.early.take();
+                self.take(Message::Outdated(words))
+            }
+            Message::FoundAgain(Err(Gone::Lost)) => {
+                self.finding = false;
+                self.back_in_the_line();
+                self.reply = Some(Reply::sorry(t!("window.i_cant_find_the_rest")));
+                self.show_newest()
             }
             Message::Opened => Task::none(),
             Message::Heard(aloud::Wants::Hear(listens)) => {
@@ -1146,9 +1205,8 @@ impl App {
             Message::ToASide(right) => in_background(move |_| {
                 place(if right { "to-the-right" } else { "to-the-left" });
             }),
-            Message::Fills(fills, arrow, beside) => {
-                (self.fills, self.arrow_at_the_right) = (fills, arrow);
-                self.beside_him = beside;
+            Message::Fills(fills, around) => {
+                (self.fills, self.around) = (fills, around);
                 Task::none()
             }
             Message::Pull(direction) => match self.window {
@@ -1181,6 +1239,7 @@ impl App {
                 match self.choice_of(&typed) {
                     Some(answer) => self.answer(answer),
                     None => {
+                        keys::wipe(&mut self.input);
                         self.input = typed;
                         Task::none()
                     }
@@ -1191,6 +1250,7 @@ impl App {
                 if let Some(answer) = self.button_of(&typed) {
                     return self.say(answer);
                 }
+                keys::wipe(&mut self.input);
                 self.input = typed;
                 self.matches = Matches::default();
                 Task::none()
@@ -1201,6 +1261,8 @@ impl App {
                 }
                 self.selection.borrow_mut().clear();
                 self.input = typed;
+                // What changed since isn't what they sent.
+                self.early = None;
                 self.back = 0;
                 self.match_input();
                 // A line has no room for a second one.
@@ -1273,12 +1335,7 @@ impl App {
                         }
                         reply
                     }
-                    Err(e) => {
-                        // The service may have restarted; the next press
-                        // connects again.
-                        self.client = None;
-                        Reply::sorry(e)
-                    }
+                    Err(e) => Reply::sorry(e),
                 };
                 let aside = reply.step_aside && reply.ok && !reply.asks;
                 // One that belongs to a side of the screen stays there, and
@@ -1290,7 +1347,7 @@ impl App {
                     true => Task::none(),
                     false => self.open_for_an_answer(),
                 };
-                let open = match self.beside_him.iter().all(String::is_empty) {
+                let open = match self.around.beside_him.iter().all(String::is_empty) {
                     true => open,
                     false => Task::batch([open, self.ask_whether_it_fills()]),
                 };
@@ -1578,6 +1635,7 @@ impl App {
             Message::OnlySettings if self.settings.is_some() && self.shows_alone().is_none() => {
                 Task::none()
             }
+            Message::OnlySettings if self.was_just_closed(None) => Task::none(),
             Message::Settings | Message::OnlySettings => self.read_the_settings(),
             // It is open with what was known before.
             Message::SettingsAre(Ok(menu))
@@ -1698,7 +1756,7 @@ impl App {
                     }
                 }
                 if types {
-                    self.input.clear();
+                    keys::wipe(&mut self.input);
                     return Task::batch([self.show_the_menu(), operation::focus(MENU_LINE)]);
                 }
                 // The letters may have another size now.
@@ -1713,12 +1771,13 @@ impl App {
                 self.busy = false;
                 self.waiting.store(false, Ordering::Relaxed);
                 self.client = None;
+                let find = self.find_him();
                 // What was pressed before it failed was about something else.
                 self.picked_next = None;
                 self.shows = false;
                 self.no_more_questions();
                 self.reply = Some(Reply::sorry(e));
-                self.hide_the_menu()
+                Task::batch([self.hide_the_menu(), find])
             }
             Message::TypedThere(text) => {
                 if let Some(open) = &mut self.settings {
@@ -1900,7 +1959,7 @@ impl App {
             }
             // On his own desktop Esc brings them back to theirs.
             Message::Key(keyboard::Key::Named(key::Named::Escape))
-                if self.beside_him.iter().any(|name| !name.is_empty()) =>
+                if self.around.beside_him.iter().any(|name| !name.is_empty()) =>
             {
                 in_background(|_| place("away"))
             }
@@ -2016,7 +2075,11 @@ impl App {
         };
         let (left, right) = (shown(left), shown(right));
         let at = |side: &[Corner]| side.iter().position(|c| *c == corner);
-        let [before, after] = self.beside_him.each_ref().map(|name| to_a_side(name));
+        let [before, after] = self
+            .around
+            .beside_him
+            .each_ref()
+            .map(|name| to_a_side(name));
         let from_left = |n: usize| EDGE + before + (n as f32 + 0.5) * BESIDE;
         let from_right = |n: usize| wide - EDGE - after - ((right.len() - n) as f32 - 0.5) * BESIDE;
         at(&left).map(from_left).or(at(&right).map(from_right))
@@ -2039,7 +2102,7 @@ impl App {
             window::mode(id).map(move |mode| maximized || mode == window::Mode::Fullscreen)
         });
         fills.then(|fills| {
-            in_background(move |send| send(Message::Fills(fills, arrow(fills), beside_him())))
+            in_background(move |send| send(Message::Fills(fills, Around::now(fills))))
         })
     }
 
@@ -2063,6 +2126,9 @@ impl App {
     /// The top line. Both sides are as wide, so the time stays in the middle
     /// whatever stands at the ends. The rest of it is what to hold on to.
     fn strip<'a>(&'a self, [left, right]: [Element<'a, Message>; 2]) -> Element<'a, Message> {
+        if self.around.one_bar {
+            return space().height(6).into();
+        }
         let hold = || {
             mouse_area(container(space().width(Fill)).height(Fill).width(Fill))
                 .on_press(Message::Hold(true))
@@ -2074,7 +2140,7 @@ impl App {
         };
         // The desktop draws its arrow there, over this window.
         let room = |at_the_right: bool| {
-            let there = self.arrow_at_the_right == Some(at_the_right);
+            let there = self.around.arrow_at_the_right == Some(at_the_right);
             space().width(if there { ARROW } else { 0.0 })
         };
         let ends = [
@@ -2090,7 +2156,7 @@ impl App {
 
     /// To the desktop beside his own, with what it is called.
     fn arrow_to(&self, right: bool) -> Option<Element<'_, Message>> {
-        let name = &self.beside_him[usize::from(right)];
+        let name = &self.around.beside_him[usize::from(right)];
         if name.is_empty() {
             return None;
         }
@@ -2303,8 +2369,17 @@ impl App {
             t!("window.save_where").to_string(),
             format!("--filename={}", name.to_string_lossy()),
         ];
-        let what = what.to_string();
-        self.choose(how, false, move |to| save_it::put_there(&what, to))
+        let (what, name) = (what.to_string(), name.to_string_lossy().into_owned());
+        self.menu_stays = Some(Instant::now() + Duration::from_secs(600));
+        in_background(move |send| {
+            let asked = ask_where::to_save(t!("window.save_where"), t!("window.save_there"), &name);
+            let place = asked.map_or_else(
+                |_| chosen_with(how),
+                |place| place.map(|place| place.to_string_lossy().into_owned()),
+            );
+            let says = place.map(|place| save_it::put_there(&what, &place));
+            send(Message::Chosen(says, false));
+        })
     }
 
     fn choose(
@@ -2315,13 +2390,7 @@ impl App {
     ) -> Task<Message> {
         self.menu_stays = Some(Instant::now() + Duration::from_secs(600));
         in_background(move |send| {
-            let chosen = std::process::Command::new("zenity")
-                .args(how)
-                .current_dir(paths::home_dir())
-                .output();
-            let chosen = chosen.ok().filter(|out| out.status.success());
-            let place = chosen.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
-            let place = place.filter(|place| !place.is_empty());
+            let place = chosen_with(how);
             send(Message::Chosen(
                 place.map(|place| says(&place)),
                 in_the_menu,
@@ -2392,9 +2461,16 @@ impl App {
                     .padding(Padding::from([4, 0]))
                     .into()
             }
-            false => text(said_at::now().format(clock).to_string())
-                .size(14)
-                .into(),
+            // A piece with a color of its own is a text of its own.
+            false => row(in_pieces(&said_at::now().format(clock).to_string()).map(
+                |(part, said)| {
+                    text(said)
+                        .size(14)
+                        .color_maybe(look::time_part(part, open))
+                        .into()
+                },
+            ))
+            .into(),
         };
         let time = said_at::now().format(clock).to_string();
         button(shows)
@@ -2531,7 +2607,7 @@ impl App {
         self.answered = id;
         self.after_a_secret = question.hidden;
         self.question = None;
-        self.input.clear();
+        keys::wipe(&mut self.input);
         let words = Secret::new(words);
         in_background(move |_| Client::answer(&paths::socket_path(), id, &words))
     }
@@ -2980,7 +3056,7 @@ impl App {
             return Task::none();
         }
         if self.busy {
-            self.input.clear();
+            keys::wipe(&mut self.input);
             self.matches = Matches::default();
             self.picked = None;
             // "How far is it?" is no use when it is over. The rest waits.
@@ -2989,16 +3065,17 @@ impl App {
                 send(Message::Aside(words, answer.map(Box::new)));
             });
         }
+        // It stays in the line until it can go, so that nobody wonders where
+        // it went.
         if self.client.is_none() {
-            self.input.clear();
             self.early = Some(words);
-            return Task::none();
+            return self.find_him();
         }
         if [read_in::CHOOSE, save_it::CHOOSE].contains(&words.as_str()) {
             return self.choose_a_folder(&words, false);
         }
         if let Some(what) = save_it::asks_where(&words) {
-            self.input.clear();
+            keys::wipe(&mut self.input);
             return self.choose_a_name(what);
         }
         self.said.push(words.clone());
@@ -3027,9 +3104,76 @@ impl App {
         )
     }
 
+    /// The service went away before it answered. The window finds it again by
+    /// itself. What was asked isn't done once more by itself, because it may
+    /// have been done.
+    fn is_cut_off(&mut self, again: Option<String>, heard: bool) -> Task<Message> {
+        self.busy = false;
+        self.client = None;
+        self.not_yet = None;
+        self.no_more_questions();
+        self.now.job = None;
+        self.waiting.store(false, Ordering::Relaxed);
+        self.doing = None;
+        if !heard {
+            if let Some(words) = again {
+                self.early = Some(words);
+                return self.find_him();
+            }
+        }
+        let so_far = std::mem::take(&mut self.streaming);
+        let mut reply = Reply::sorry(match (heard, so_far.trim().is_empty()) {
+            (false, _) => t!("window.i_was_away").to_string(),
+            (true, true) => t!("window.i_was_cut_off").to_string(),
+            (true, false) => {
+                let so_far = so_far.trim_end();
+                t!("window.i_was_cut_off_here", so_far = so_far)
+            }
+        });
+        if let Some(words) = again {
+            reply
+                .choices
+                .push(Choice::new(t!("window.ask_that_once_more"), words));
+        }
+        self.reply = Some(reply);
+        // Typed for later, and it may have leaned on what was cut off.
+        self.early = self.then.take();
+        self.back_in_the_line();
+        Task::batch([self.show_newest(), self.find_him()])
+    }
+
+    /// Looks for the service until it is there again.
+    fn find_him(&mut self) -> Task<Message> {
+        if std::mem::replace(&mut self.finding, true) {
+            return Task::none();
+        }
+        in_background(|send| {
+            let found = Client::come_back(&paths::socket_path(), Some(paths::home_dir()));
+            send(Message::FoundAgain(match found {
+                Ok((client, welcome)) => {
+                    Ok((Shared(Arc::new(Mutex::new(client))), Arc::new(welcome)))
+                }
+                Err(e) if Updated::is(&e) => Err(Gone::Updated),
+                Err(_) => Err(Gone::Lost),
+            }));
+        })
+    }
+
+    /// What couldn't be sent goes back to where it was typed.
+    fn back_in_the_line(&mut self) {
+        if let Some(words) = self.early.take() {
+            if self.input.trim().is_empty() {
+                self.input = words;
+            }
+        }
+    }
+
     /// What was let go over TalkOS, once nothing else is going on.
     fn take_what_landed(&mut self) -> Task<Message> {
-        if self.busy || self.client.is_none() {
+        if self.landed.is_some() && self.client.is_none() {
+            return self.find_him();
+        }
+        if self.busy {
             return Task::none();
         }
         let Some(files) = self.landed.take() else {
@@ -3054,14 +3198,17 @@ impl App {
         let Some(Shared(client)) = self.client.clone() else {
             return Task::none();
         };
+        let answers_something = self.reply.as_ref().is_some_and(|reply| reply.asks);
         self.make_room_for(shown);
         self.back = 0;
-        self.input.clear();
+        keys::wipe(&mut self.input);
         self.matches = Matches::default();
         self.picked = None;
         self.streaming.clear();
         self.busy = true;
         self.waiting.store(true, Ordering::Relaxed);
+        // After a restart nobody remembers what a "yes" was for.
+        let again = again.filter(|_| !answers_something);
         let ask = in_background(move |send| {
             let mut client = client.lock().unwrap_or_else(|e| e.into_inner());
             let answer = ask(&mut client, &mut |progress| {
@@ -3074,9 +3221,10 @@ impl App {
                     let reply = Reply::sorry(format!("{PrivateOver}."));
                     Message::Answered(Ok((Box::new(reply), Status::default())))
                 }
-                Err(_) => {
-                    Message::Answered(Err(t!("window.i_lost_the_connection_to_the").to_string()))
-                }
+                Err(e) => Message::CutOff {
+                    again,
+                    heard: !NeverHeard::is(&e),
+                },
             });
         });
         Task::batch([ask, self.show_newest()])
@@ -4119,7 +4267,7 @@ impl App {
         if there && !exchange.choices.is_empty() {
             let each = exchange.choices.iter().map(|choice| {
                 let say = Message::Say(choice.say.clone());
-                small_button(look::word(&choice.label), say).into()
+                small_button(look::word(&choice.label), say)
             });
             body = body.push(row(each).spacing(8).wrap());
         }
@@ -4563,31 +4711,97 @@ fn place(how: &str) {
         .output();
 }
 
-/// The end of the top row where the desktop has its arrow, if it has one now.
-fn arrow(fills: bool) -> Option<bool> {
-    let says = |key: &str| {
-        let out = std::process::Command::new("gsettings")
-            .args(["get", "org.talkos.desktop", key])
-            .output();
-        let out = out.ok().filter(|out| out.status.success())?;
-        let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        Some(text.trim().trim_matches('\'').to_string())
-    };
-    (fills && windows::extension_runs() && says("desktop-arrow")? == "true")
-        .then(|| says("desktop-arrow-side").as_deref() != Some("left"))
+/// What the desktop has around this window right now.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Around {
+    /// The end of the top row where the desktop has its arrow, if it has one.
+    arrow_at_the_right: Option<bool>,
+    /// The desktops beside his own, from left to right. Two empty names
+    /// without one.
+    beside_him: [String; 2],
+    /// The bar at the top is on every desktop. It has the time and the ways to
+    /// the other ones, so there is no row like it in here.
+    one_bar: bool,
 }
 
-/// The desktops beside his own, from left to right. Two empty names without
-/// one.
-fn beside_him() -> [String; 2] {
-    let out = windows::extension_runs().then(|| {
-        std::process::Command::new("gsettings")
-            .args(["get", "org.talkos.desktop", "beside-him"])
-            .output()
-    });
-    let out = out.and_then(Result::ok).filter(|out| out.status.success());
-    let text = out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
-    two_names(&text.unwrap_or_default())
+impl Around {
+    fn now(fills: bool) -> Self {
+        if !windows::extension_runs() {
+            return Self::default();
+        }
+        let out = std::process::Command::new("gsettings")
+            .args(["list-recursively", "org.talkos.desktop"])
+            .output();
+        let out = out.ok().filter(|out| out.status.success());
+        let all = out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+        Self::read(&all.unwrap_or_default(), fills)
+    }
+
+    fn read(all: &str, fills: bool) -> Self {
+        let says = |key: &str| {
+            all.lines().find_map(|line| {
+                let (name, value) = line.strip_prefix("org.talkos.desktop ")?.split_once(' ')?;
+                (name == key).then_some(value)
+            })
+        };
+        Self {
+            arrow_at_the_right: (fills && says("desktop-arrow") == Some("true"))
+                .then(|| says("desktop-arrow-side") != Some("'left'")),
+            beside_him: two_names(says("beside-him").unwrap_or_default()),
+            one_bar: says("one-bar") == Some("true"),
+        }
+    }
+}
+
+/// The bar at the top wears what this window wears.
+fn dress_the_bar() -> Task<Message> {
+    let hex = |color: Color| {
+        let [red, green, blue, _] = color.into_rgba8();
+        format!("'#{red:02x}{green:02x}{blue:02x}'")
+    };
+    let of_the_time = [
+        TimePart::Hours,
+        TimePart::Colon,
+        TimePart::Minutes,
+        TimePart::Half,
+    ];
+    let mut colors = vec![hex(look::paper()), hex(look::ink())];
+    colors.extend(of_the_time.map(|part| match look::time_part(part, false) {
+        Some(color) => hex(color),
+        None => hex(look::clock()),
+    }));
+    let colors = format!("[{}]", colors.join(", "));
+    in_background(move |_| {
+        if windows::extension_runs() {
+            let _ = std::process::Command::new("gsettings")
+                .args(["set", "org.talkos.desktop", "bar-look", &colors])
+                .status();
+        }
+    })
+}
+
+/// The usual window that asks for a file or a folder.
+fn chosen_with(how: Vec<String>) -> Option<String> {
+    let chosen = std::process::Command::new("zenity")
+        .args(how)
+        .current_dir(paths::home_dir())
+        .output();
+    let chosen = chosen.ok().filter(|out| out.status.success())?;
+    let place = String::from_utf8_lossy(&chosen.stdout).trim().to_string();
+    (!place.is_empty()).then_some(place)
+}
+
+/// "8:41 PM" as its hours, the colon, its minutes, and which half of the day.
+fn in_pieces(time: &str) -> [(TimePart, String); 4] {
+    let (hours, rest) = time.split_once(':').unwrap_or((time, ""));
+    let end = rest.find(' ').unwrap_or(rest.len());
+    let (minutes, half) = rest.split_at(end);
+    [
+        (TimePart::Hours, hours.to_string()),
+        (TimePart::Colon, ":".to_string()),
+        (TimePart::Minutes, minutes.to_string()),
+        (TimePart::Half, half.to_string()),
+    ]
 }
 
 /// `['Web', "Bob's"]` as gsettings writes it.
@@ -4622,6 +4836,8 @@ fn to_a_side(name: &str) -> f32 {
 }
 
 fn to_the_clipboard(text: String) -> Task<Message> {
+    // A number alone goes along as a calculator or a table reads it.
+    let text = Marks::here().plain(&text).unwrap_or(text);
     // Also as what was selected last. A virtual machine that shares its
     // clipboard, like VMware's, passes that on when it can't tell which of the
     // two is newer.
@@ -4702,7 +4918,74 @@ fn in_background(work: impl FnOnce(&dyn Fn(Message)) + Send + 'static) -> Task<M
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use talkos_core::core::assistant::own_keys::KEYS;
+
+    fn busy_with(words: &str) -> App {
+        App {
+            busy: true,
+            streaming: "The moon is".into(),
+            input: "and then".into(),
+            said: vec![words.to_string()],
+            ..App::default()
+        }
+    }
+
+    /// Nothing is done once more by itself, and nothing they typed is gone.
+    #[test]
+    fn a_cut_off_answer_says_so_and_offers_it_again() {
+        let mut app = busy_with("tell me about the moon");
+        let again = Some("tell me about the moon".to_string());
+        let _ = app.is_cut_off(again, true);
+        let reply = app.reply.as_ref().unwrap();
+        assert!(
+            !reply.ok && reply.text.starts_with("The moon is"),
+            "{reply:?}"
+        );
+        assert_eq!(reply.choices[0].say, "tell me about the moon");
+        assert!(app.finding && !app.busy && app.early.is_none());
+        assert_eq!(app.input, "and then");
+
+        // Typed meanwhile, it stays in the line and goes when he is back.
+        app.input = "2 + 2".into();
+        let _ = app.say("2 + 2".into());
+        assert_eq!(
+            (app.input.as_str(), app.early.as_deref()),
+            ("2 + 2", Some("2 + 2"))
+        );
+        // Until they change it: then it isn't what they sent.
+        let _ = app.take(Message::Typed("2 + 23".into()));
+        assert_eq!(app.early, None);
+
+        let _ = app.take(Message::FoundAgain(Err(Gone::Lost)));
+        assert!(!app.finding && !app.reply.as_ref().unwrap().ok);
+        assert_eq!(app.input, "2 + 23");
+    }
+
+    #[test]
+    fn what_never_got_there_is_sent_again() {
+        let mut app = busy_with("open my notes");
+        let _ = app.is_cut_off(Some("open my notes".into()), false);
+        assert_eq!(app.early.as_deref(), Some("open my notes"));
+        assert!(app.finding && app.reply.is_none());
+        // What was hidden is never kept, so it has to be typed again.
+        let mut app = busy_with("");
+        let _ = app.is_cut_off(None, false);
+        assert!(app.reply.as_ref().unwrap().choices.is_empty() && app.early.is_none());
+    }
+
+    #[test]
+    fn the_settings_of_the_desktop_are_read_in_one_go() {
+        let all = "org.talkos.desktop beside-him ['Web', \"Bob's\"]\n\
+                   org.talkos.desktop desktop-arrow true\n\
+                   org.talkos.desktop desktop-arrow-side 'left'\n\
+                   org.talkos.desktop one-bar true\n";
+        let around = Around::read(all, true);
+        assert_eq!(around.beside_him, ["Web", "Bob's"]);
+        assert_eq!(around.arrow_at_the_right, Some(false));
+        assert!(around.one_bar && !Around::read("", true).one_bar);
+        assert_eq!(Around::read(all, false).arrow_at_the_right, None);
+    }
 
     /// He can only tell what a key does when it's in his list.
     #[test]
@@ -4712,6 +4995,10 @@ mod tests {
         let known = |key: &str| KEYS.iter().any(|(one, _)| *one == key);
         for part in code.split("key::Named::").skip(1) {
             let name: String = part.chars().take_while(|c| c.is_alphanumeric()).collect();
+            // Someone who writes rubs out, as everywhere.
+            if name == "Backspace" {
+                continue;
+            }
             let key = match name.as_str() {
                 "Enter" => "Return",
                 "Space" => "space",
