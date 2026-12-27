@@ -7,6 +7,11 @@ if [ "$1" = configure ] && command -v systemctl >/dev/null; then
     # nothing is going on. The update itself may have been started from
     # TalkOS, and restarting it now would cut that off halfway.
     if [ -n "$2" ]; then
+        # Who gave this permission gave it for what it says now, or for more.
+        rule=/etc/polkit-1/rules.d/50-talkos-housekeeping.rules
+        if [ -f "$rule" ]; then
+            install -m 644 /usr/share/talkos/housekeeping.rules "$rule" || true
+        fi
         restart=true
         for dir in /run/user/*/systemd; do
             who=$(id -un "$(basename "$(dirname "$dir")")" 2>/dev/null) || continue
