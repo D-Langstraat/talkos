@@ -126,6 +126,11 @@ profile @NAME flags=(attach_disconnected,mediate_deleted) {
     dbus receive bus=session,
     audit deny dbus send interface=org.freedesktop.systemd1.Manager member={StartTransientUnit,LinkUnitFiles,EnableUnitFiles,EnableUnitFilesWithFlags,SetEnvironment,UnsetAndSetEnvironment},
     audit deny /run/user/*/systemd/** rw,
+    # As the administrator it has a line of its own that nobody could read
+    # along on. Without it, it takes the one above.
+    audit deny /run/systemd/{private,io.systemd.Manager} rw,
+    audit deny /{etc,run,usr/lib,usr/local/lib}/systemd/** w,
+    audit deny "@OWN_HOME/.config/systemd/{,**}" w,
     signal,
     ptrace,
     /** px -> @NAME,
