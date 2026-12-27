@@ -391,7 +391,7 @@ fn used(place: &str) -> Option<f64> {
     }?;
     let used = stat.f_blocks.checked_sub(stat.f_bfree)? as f64;
     let whole = used + stat.f_bavail as f64;
-    (whole > 0.0).then(|| 100.0 * used / whole)
+    (whole > 0.0).then_some(100.0 * used / whole)
 }
 
 #[cfg(test)]
