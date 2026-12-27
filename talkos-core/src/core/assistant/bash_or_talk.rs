@@ -169,6 +169,13 @@ pub(super) fn read(text: &str, words: &Words) -> Read {
     Read::Talk
 }
 
+/// Part of Bash too, and words that sentences start with. Inside a line that is
+/// Bash already, they are no program that is missing.
+const BASH_ONLY: &[&str] = &[
+    "bg", "bind", "break", "caller", "continue", "enable", "fg", "hash", "help", "history", "jobs",
+    "kill", "let", "local", "logout", "return", "shift", "suspend", "time", "times", "until",
+];
+
 /// Bash for sure, unless a program in it is missing.
 fn whole(script: &str, words: &Words, certain: bool) -> Read {
     let missing = match lexer::parse(script) {
@@ -182,6 +189,7 @@ fn whole(script: &str, words: &Words, certain: bool) -> Read {
             })
             .filter(|word| !word.expands)
             .map(|word| word.text.clone())
+            .filter(|name| !BASH_ONLY.contains(&name.as_str()))
             .find(|name| is_plain_name(name) && !is_known(name, words)),
         _ => None,
     };
@@ -236,7 +244,7 @@ fn is_plain_name(name: &str) -> bool {
 
 /// Several lines. A sentence in between makes it something else.
 fn is_a_script(text: &str, words: &Words) -> bool {
-    let (mut bash, mut talk) = (0, 0);
+    let (mut bash, mut talk, mut maybe) = (0, 0, 0);
     let mut until: Option<String> = None;
     let mut goes_on = false;
     let mut functions: Vec<String> = Vec::new();
@@ -262,12 +270,15 @@ fn is_a_script(text: &str, words: &Words) -> bool {
                 Line::Bash => bash += 1,
                 Line::Either => {}
                 Line::Talk if one_to_get(line, words).is_some() => bash += 1,
+                // "touch a b c" alone is hardly a sentence among commands.
+                Line::Talk if is_known(name, words) => maybe += 1,
                 Line::Talk => talk += 1,
             }
         }
         until = here_document(line);
         goes_on = line.ends_with(['\\', '|']) || line.ends_with("&&") || has_open_quote(line);
     }
+    talk += if maybe < bash { 0 } else { maybe };
     let programs_only = talk == 0
         && text
             .lines()
@@ -315,7 +326,7 @@ fn one_line(line: &str, words: &Words) -> Line {
             Line::Talk
         };
     }
-    if opens_a_block(line, words) {
+    if opens_a_block(line, words) || is_a_group(line, words) {
         return Line::Bash;
     }
     if line.starts_with(|c: char| c.is_uppercase()) || line.ends_with(['?', '!']) {
@@ -350,6 +361,7 @@ fn one_line(line: &str, words: &Words) -> Line {
             w.contains('=') || name.chars().all(|c| c.is_ascii_uppercase() || c == '_')
         }),
         "source" | "." => second.contains(['/', '.']),
+        "set" => second.starts_with(['-', '+']),
         "[" | "[[" => line.contains(']'),
         "kill" | "sleep" => numbers,
         // Named after what they do to a file, and hardly ever said with one.
@@ -367,6 +379,20 @@ fn one_line(line: &str, words: &Words) -> Line {
     } else {
         Line::Talk
     }
+}
+
+/// "{ echo a; echo b; } > x" and "( cd /tmp; ls )"
+fn is_a_group(line: &str, words: &Words) -> bool {
+    [("{ ", '}'), ("(", ')')].iter().any(|(opens, closes)| {
+        let inside = line
+            .strip_prefix(opens)
+            .and_then(|rest| rest.rsplit_once(*closes));
+        inside.is_some_and(|(inside, after)| {
+            let after = after.trim_start();
+            (after.is_empty() || after.starts_with(['>', '<', '|', '&', ';', '2']))
+                && one_line(inside.trim().trim_end_matches(';'), words) == Line::Bash
+        })
+    })
 }
 
 /// What somebody asks to have something done with: "unhide the clock" is no

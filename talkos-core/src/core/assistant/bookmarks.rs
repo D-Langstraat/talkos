@@ -586,7 +586,7 @@ impl Assistant {
         if !text.is_empty() {
             text.push('\n');
         }
-        if let Err(e) = std::fs::write(&file, text) {
+        if let Err(e) = crate::core::keep::write(&file, text) {
             return Reply::sorry(t!("bookmarks.couldnt_write", e = e));
         }
         let undo = write_command(&file, was);
@@ -620,12 +620,8 @@ impl Assistant {
             Some(name) => format!("bookmark {said} as {name}"),
             None => format!("bookmark {said}"),
         };
-        let reply = ask_permission(
-            t!("bookmarks.connect_it_first"),
-            &plan,
-            &self.where_i_am(session),
-        )
-        .details(plan.commands.join("\n"));
+        let reply = ask_permission(t!("bookmarks.connect_it_first"), &plan, &self.here(session))
+            .details(plan.commands.join("\n"));
         session.pending = Some(Pending::First(plan, then));
         reply
     }
@@ -679,7 +675,7 @@ impl Assistant {
             let reply = ask_permission(
                 t!("bookmarks.connect_it_always_question"),
                 &plan,
-                &self.where_i_am(session),
+                &self.here(session),
             )
             .details(plan.commands.join("\n"));
             session.pending = Some(Pending::Plan(plan));
@@ -692,7 +688,7 @@ impl Assistant {
             return Reply::sorry(t!("bookmarks.no_share_here"));
         }
         let plan = Self::connect_plan();
-        let reply = ask_permission(t!("bookmarks.connect_it"), &plan, &self.where_i_am(session))
+        let reply = ask_permission(t!("bookmarks.connect_it"), &plan, &self.here(session))
             .details(plan.commands.join("\n"));
         session.pending = Some(Pending::First(plan, "open the shared folder".into()));
         reply

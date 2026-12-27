@@ -12,7 +12,7 @@ use crate::core::settings::Housekeeping;
 use crate::t;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Part {
+pub enum Part {
     /// Ubuntu, TalkOS and every app that came as a package.
     System,
     Snaps,
@@ -316,10 +316,15 @@ impl Assistant {
     /// Can take a while, so nobody waits for it: this happens while nobody is
     /// there, or when someone asks about exactly this.
     pub(super) fn look_at_the_hardware(&self) {
-        if self.hardware_has_updates().is_some() || !self.look_up("command -v fwupdmgr").success() {
+        if self.hardware_has_updates().is_some() {
             return;
         }
-        let said = self.look_up(CAN_FIRMWARE).stdout;
+        // Without that program there is no answer, and that is written down
+        // too. Otherwise it would be asked for all day.
+        let said = match self.look_up("command -v fwupdmgr").success() {
+            true => self.look_up(CAN_FIRMWARE).stdout,
+            false => String::new(),
+        };
         let can = said.contains("\"updatable\"");
         // No answer isn't a no. It gets another try the next day.
         let days = if said.contains("\"Devices\"") { 30 } else { 1 };

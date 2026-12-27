@@ -70,19 +70,62 @@ fn with_the_rule(task: Task, mut messages: Vec<LlmChatMessage>) -> Vec<LlmChatMe
     messages
 }
 
+/// What of theirs goes along with a question. There is no default: whoever
+/// asks a model has to say it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Carries {
+    /// Nothing but what they just wrote, and words of ours.
+    OnlyTheirWords,
+    /// This as well, in plain words. It goes out after a yes.
+    Theirs(Vec<Personal>),
+    /// More of theirs, for a step that is too small to ask about. It is
+    /// answered on this computer or not at all, unless they share such things.
+    StaysHere(&'static str),
+}
+
+impl Carries {
+    pub fn these(items: Vec<Personal>) -> Self {
+        match items.is_empty() {
+            true => Self::OnlyTheirWords,
+            false => Self::Theirs(items),
+        }
+    }
+
+    pub fn personal(&self) -> Vec<Personal> {
+        match self {
+            Self::OnlyTheirWords => Vec::new(),
+            Self::Theirs(items) => items.clone(),
+            Self::StaysHere(what) => vec![Personal((*what).to_string())],
+        }
+    }
+}
+
 /// A question for a model.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Question {
     pub task: Task,
     pub messages: Vec<LlmChatMessage>,
-    /// What of the user's own material is in there, in plain words.
-    pub personal: Vec<Personal>,
+    pub carries: Carries,
     pub schema: Option<Value>,
     pub max_tokens: Option<u32>,
     /// The same question without what is theirs, for the cloud.
     pub out: Option<Vec<LlmChatMessage>>,
     /// Better answered here, because it is about their own life.
     pub here: bool,
+}
+
+impl Question {
+    pub fn with(carries: Carries) -> Self {
+        Self {
+            task: Task::default(),
+            messages: Vec::new(),
+            carries,
+            schema: None,
+            max_tokens: None,
+            out: None,
+            here: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -218,6 +261,9 @@ pub struct Brain {
     /// What went wrong in the words of whoever said it, for the log.
     pub(super) said_wrong: Mutex<Option<String>>,
     pub(super) share_personal: bool,
+    /// The last answer from the cloud was to a question with nothing of theirs
+    /// in it but their words.
+    pub(super) nothing_went_along: bool,
     context_tokens: u32,
     max_answer_tokens: u32,
     pub models: LocalSettings,
@@ -241,6 +287,7 @@ impl Brain {
             beyond: Mutex::default(),
             said_wrong: Mutex::default(),
             share_personal: settings.cloud.share_personal_context,
+            nothing_went_along: false,
             context_tokens: settings.local.context_tokens,
             max_answer_tokens: settings.ai.max_answer_tokens,
             models: settings.local.clone(),
@@ -343,9 +390,12 @@ impl Brain {
             ..LlmRequest::default()
         };
 
+        let stays = matches!(question.carries, Carries::StaysHere(_)) && !self.share_personal;
+        let personal = question.carries.personal();
         let mut why_not_local = None;
         // In a private chat a yes was for the cloud, after this one couldn't.
         let here_first = match self.private {
+            _ if stays => true,
             _ if self.cloud_this_time => false,
             true => !agreed || self.cloud.is_none(),
             false => self.mode != AiMode::Cloud || (question.here && self.local.is_some()),
@@ -364,7 +414,7 @@ impl Brain {
                         took_ms: started.elapsed().as_millis() as u64,
                     });
                 }
-                Err(reason) if self.mode == AiMode::Local => {
+                Err(reason) if self.mode == AiMode::Local || stays => {
                     return Err(NoAnswer::Unavailable(reason))
                 }
                 Err(reason) => why_not_local = Some(reason),
@@ -378,7 +428,7 @@ impl Brain {
         };
         if self.private && !agreed {
             let mut items = vec![Personal("what you said in this private chat".into())];
-            items.extend(question.personal.iter().cloned());
+            items.extend(personal);
             return Err(NoAnswer::NeedsConsent(items));
         }
         let agreed = agreed || self.share_personal;
@@ -389,15 +439,15 @@ impl Brain {
             },
             ..request
         };
-        match self
-            .gate
-            .send(&cloud, request, &question.personal, agreed, on_text)
-        {
-            Ok(answer) => Ok(Answer {
-                text: without_marks(answer.text.trim()),
-                source: Source::Cloud(cloud.model().to_string()),
-                took_ms: started.elapsed().as_millis() as u64,
-            }),
+        match self.gate.send(&cloud, request, &personal, agreed, on_text) {
+            Ok(answer) => {
+                self.nothing_went_along = personal.is_empty();
+                Ok(Answer {
+                    text: without_marks(answer.text.trim()),
+                    source: Source::Cloud(cloud.model().to_string()),
+                    took_ms: started.elapsed().as_millis() as u64,
+                })
+            }
             Err(Refused::NeedsConsent(items)) => Err(NoAnswer::NeedsConsent(items)),
             Err(Refused::Failed(error)) => Err(NoAnswer::Unavailable(t!(
                 "brain.the_cloud_model_didnt_answer",
@@ -864,11 +914,15 @@ pub(crate) mod tests {
             *count.lock().unwrap() += 1;
             Ok(())
         }));
-        let answer = brain.ask(&Question::default(), false, &mut |_| {}).unwrap();
+        let answer = brain
+            .ask(&Question::with(Carries::OnlyTheirWords), false, &mut |_| {})
+            .unwrap();
         assert_eq!(answer.text, "Here I am.");
         assert_eq!(*woken.lock().unwrap(), 1);
         // Down again at once: said, and not tried for ever.
-        assert!(brain.ask(&Question::default(), false, &mut |_| {}).is_err());
+        assert!(brain
+            .ask(&Question::with(Carries::OnlyTheirWords), false, &mut |_| {})
+            .is_err());
         assert_eq!(*woken.lock().unwrap(), 2);
     }
 
@@ -883,7 +937,9 @@ pub(crate) mod tests {
             *woken.lock().unwrap() = false;
             Ok(())
         }));
-        let answer = brain.ask(&Question::default(), false, &mut |_| {}).unwrap();
+        let answer = brain
+            .ask(&Question::with(Carries::OnlyTheirWords), false, &mut |_| {})
+            .unwrap();
         assert_eq!(answer.text, "Here I am.");
         assert!(!*stuck.lock().unwrap());
     }
@@ -907,7 +963,7 @@ pub(crate) mod tests {
     pub(super) fn question(text: &str) -> Question {
         Question {
             messages: vec![LlmChatMessage::new("user", text)],
-            ..Question::default()
+            ..Question::with(Carries::OnlyTheirWords)
         }
     }
 
@@ -947,7 +1003,7 @@ pub(crate) mod tests {
         assert_eq!(answer.source, Source::Cloud("big-model".into()));
 
         let mut private = question("three");
-        private.personal = vec![Personal("a file".into())];
+        private.carries = Carries::Theirs(vec![Personal("a file".into())]);
         assert!(matches!(
             brain.ask(&private, false, &mut |_| {}),
             Err(NoAnswer::NeedsConsent(_))

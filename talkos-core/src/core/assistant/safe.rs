@@ -12,7 +12,9 @@ use crate::core::exec::copies::{self, Targets, Without};
 use crate::core::exec::floor::Reach;
 use crate::core::exec::plan::Plan;
 use crate::core::exec::safety::{Assessment, Risk};
+use crate::core::exec::unwrap;
 use crate::core::exec::witness::{Traces, Witness};
+use crate::core::paths;
 use crate::core::undo::COPY;
 
 /// How well a command is covered.
@@ -90,6 +92,37 @@ impl Assistant {
         }
     }
 
+    /// `python3 tidy.py`: he reads what is in it, as he does with a script for
+    /// Bash, and says so when it deletes whole folders.
+    pub(super) fn a_program_that_takes_folders(
+        &self,
+        session: &Session,
+        plan: &Plan,
+    ) -> Option<String> {
+        const MOST: u64 = 256 * 1024;
+        let cwd = self.cwd(session);
+        let programs = plan.commands.iter().filter_map(|line| {
+            let script = crate::core::exec::lexer::parse(line).ok()?;
+            Some(script.commands.into_iter().map(|one| one.words))
+        });
+        programs.flatten().find_map(|mut words| {
+            while let Some(off) = unwrap::off(&words) {
+                match off.inside {
+                    unwrap::Inside::Words(inner) => words = inner,
+                    unwrap::Inside::Text(_) => return None,
+                }
+            }
+            let file = unwrap::code_file(&words)?;
+            let path = cwd.join(paths::expand_home(&file.text));
+            let about = std::fs::metadata(&path).ok()?;
+            if !about.is_file() || about.len() > MOST {
+                return None;
+            }
+            let text = std::fs::read_to_string(&path).ok()?;
+            unwrap::takes_folders_away(&text).then(|| file.text.clone())
+        })
+    }
+
     /// Paco never touches the copies, whatever a model comes up with.
     pub(super) fn reaches_the_copies(&self, session: &Session, plan: &Plan) -> bool {
         if plan.typed || plan.assess().risk <= Risk::ReadOnly {
@@ -109,24 +142,25 @@ impl Assistant {
         commands: &[String],
         cwd: &Path,
         rating: &Assessment,
-    ) -> Before {
+    ) -> Result<Before, Box<(Without, Before)>> {
         if rating.risk <= Risk::Build || rating.sudo {
-            return Before {
+            return Ok(Before {
                 witness: None,
                 copy: None,
-            };
+            });
         }
         let targets = self.targets(commands, cwd);
         let files = targets.all();
         let witness = Witness::of(&commands.join(" && "), cwd, &self.parts.home, &files);
-        let copy = match self.parts.copies.keep(&targets, self.is_private()) {
-            Ok(copy) => copy,
+        match self.parts.copies.keep(&targets, self.is_private()) {
+            Ok(copy) => Ok(Before { witness, copy }),
+            // Whoever relied on it has to hear about that before it runs.
             Err(why) => {
                 self.log("INFO", &format!("no copy first: {why:?}"));
-                None
+                let copy = None;
+                Err(Box::new((why, Before { witness, copy })))
             }
-        };
-        Before { witness, copy }
+        }
     }
 
     pub(super) fn look_after(&self, before: Before) -> After {

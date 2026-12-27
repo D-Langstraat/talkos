@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::brain::{Question, Task};
+use super::brain::{Carries, Question, Task};
 use super::engine::{Assistant, Pending, Session};
 use super::reply::{Progress, Reply};
 use crate::core::ai_router::LlmChatMessage;
@@ -879,7 +879,7 @@ impl Assistant {
                 "required": ["layers", "place"]
             })),
             max_tokens: Some(400),
-            ..Question::default()
+            ..Question::with(Carries::OnlyTheirWords)
         };
         let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
         tree_from(&super::brain::json_in(&answer.text), text)

@@ -293,7 +293,7 @@ impl Profile {
             .collect();
         let _ = match rest.trim().is_empty() {
             true => fs::remove_file(file),
-            false => fs::write(file, rest),
+            false => crate::core::keep::write(&file, rest),
         };
     }
 }

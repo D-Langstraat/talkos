@@ -62,6 +62,19 @@ fn kind_said(word: &str) -> Option<Option<Kind>> {
     })
 }
 
+/// "The recital clip" and "open recital.mp4": the word is in the ending.
+pub(super) fn says_its_kind(word: &str, request: &str) -> bool {
+    let ending = request
+        .strip_prefix("open ")
+        .and_then(|file| file.rsplit_once('.'))
+        .and_then(|(_, ending)| kind_said(&ending.to_lowercase()));
+    match (kind_said(&word.to_lowercase()), ending) {
+        (Some(None), Some(_)) => true,
+        (Some(said), Some(is)) => said == is,
+        _ => false,
+    }
+}
+
 fn is_small(word: &str) -> bool {
     AROUND.contains(&word)
 }
@@ -198,7 +211,8 @@ const MOST: usize = 6;
 impl Assistant {
     pub(super) fn wanted_file(&self, said: &str) -> Wanted {
         Wanted::read(said, &|place| {
-            self.known_folder(place).or_else(|| self.folder_meant(place))
+            self.known_folder(place)
+                .or_else(|| self.folder_meant(place))
         })
     }
 
@@ -220,9 +234,16 @@ impl Assistant {
             }
             // In the order they fit, so the others stay behind.
             hits.sort_by_key(|hit| (!is_typed(hit, wanted), !wanted.is(hit)));
-            let the_one = |fits: &dyn Fn(&Hit) -> bool| hits.iter().filter(|h| fits(h)).count() == 1;
+            let the_one =
+                |fits: &dyn Fn(&Hit) -> bool| hits.iter().filter(|h| fits(h)).count() == 1;
+            // A folder never has an ending, so its bare name says no more about
+            // it than about a file that is called the same.
+            let a_folder_of_the_same_name = hits
+                .iter()
+                .any(|hit| hit.is_folder && is_typed(hit, wanted))
+                && hits.iter().any(|hit| !hit.is_folder && wanted.is(hit));
             let sure = hits.len() == 1
-                || the_one(&|hit| is_typed(hit, wanted))
+                || !a_folder_of_the_same_name && the_one(&|hit| is_typed(hit, wanted))
                 || the_one(&|hit| wanted.is(hit));
             hits.truncate(MOST);
             return Found { hits, sure };
@@ -253,7 +274,10 @@ impl Assistant {
 pub(super) fn newest_like(folder: &Path, wanted: &Wanted) -> Option<PathBuf> {
     let mut found = find::first_of(folder, &wanted.tries(), 50);
     found.sort_by_key(|hit| std::cmp::Reverse(hit.changed));
-    found.into_iter().find(|hit| !hit.is_folder).map(|hit| hit.path)
+    found
+        .into_iter()
+        .find(|hit| !hit.is_folder)
+        .map(|hit| hit.path)
 }
 
 /// The newest few in a folder.
@@ -278,9 +302,19 @@ mod tests {
         let place = |name: &str| ["desktop", "usb stick"].contains(&name).then(PathBuf::new);
         for (said, name, kind, there) in [
             ("boiler doc", "boiler", Some(Kind::Document), None),
-            ("the boiler note on my desktop", "boiler", Some(Kind::Document), Some("desktop")),
+            (
+                "the boiler note on my desktop",
+                "boiler",
+                Some(Kind::Document),
+                Some("desktop"),
+            ),
             ("boiler.doc", "boiler.doc", None, None),
-            ("the porch pic from the usb stick", "porch", Some(Kind::Picture), Some("usb stick")),
+            (
+                "the porch pic from the usb stick",
+                "porch",
+                Some(Kind::Picture),
+                Some("usb stick"),
+            ),
             // No place is called Spain, so it is a part of the name.
             ("notes on spain", "on spain", Some(Kind::Document), None),
             ("the document", "document", Some(Kind::Document), None),
@@ -289,7 +323,11 @@ mod tests {
             let wanted = Wanted::read(said, &place);
             assert_eq!(wanted.name.join(" "), name, "{said}");
             assert_eq!(wanted.kind, kind, "{said}");
-            assert_eq!(wanted.place.map(|(name, _)| name).as_deref(), there, "{said}");
+            assert_eq!(
+                wanted.place.map(|(name, _)| name).as_deref(),
+                there,
+                "{said}"
+            );
         }
     }
 }

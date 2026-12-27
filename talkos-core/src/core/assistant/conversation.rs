@@ -1,18 +1,19 @@
 //! The running conversation: what is kept, what is summed up, and the quiet
 //! work done between questions.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::brain::Question;
+use super::brain::{Carries, Question};
 use super::engine::{confirmation, is_housekeeping, tokens, Assistant, Turn};
+use super::in_manuals::Manuals;
 use super::reply::Reply;
 use super::said_at::Things;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::chat_name::{self, NamedBy};
 use crate::core::exec::runner::stopping;
 use crate::core::memory::ConversationMessage;
-use crate::core::semantic_search::{database, meaning};
-use crate::core::settings::AiMode;
+use crate::core::semantic_search::{database, meaning, meaning::Embedder};
 use crate::core::text::shorten;
 use crate::t;
 
@@ -22,6 +23,23 @@ const KEEP_AFTER_SUMMARY: usize = 4;
 const WORTH_SUMMING_UP: usize = 6;
 /// Texts embedded per quiet moment, so a new question never waits long.
 const EMBED_AT_A_TIME: usize = 4;
+
+/// What background work comes to next.
+pub enum Quiet {
+    /// Read what was said for what it means, with this. It can take minutes on
+    /// a slow computer, and needs nothing of him.
+    Meaning(Arc<dyn Embedder>),
+    /// Done for now, and whether there may be more.
+    More(bool),
+}
+
+pub fn read_meaning(model: &dyn Embedder) -> Result<usize, String> {
+    let conn = database::open_database().map_err(|e| e.to_string())?;
+    let read = meaning::catch_up(&conn, model, EMBED_AT_A_TIME)?;
+    // Their own things first, and then the manuals.
+    let goes_on = read < EMBED_AT_A_TIME && Manuals::usual().read_on(Some(model))?;
+    Ok(if goes_on { EMBED_AT_A_TIME } else { read })
+}
 
 /// Fewer messages than this keep the first guess as their name.
 const WORTH_A_NAME: i64 = 6;
@@ -67,7 +85,8 @@ impl Assistant {
             role,
             text: text.to_string(),
             private,
-            stayed: self.brain.mode == AiMode::Local,
+            // Until the cloud has read it itself.
+            stayed: true,
             sent: None,
             at: chrono::Utc::now().timestamp(),
             cloud: None,
@@ -97,6 +116,12 @@ impl Assistant {
             return;
         };
         turn.cloud = Some(model.to_string());
+        // With something of theirs in it, one yes was for one question.
+        if self.brain.nothing_went_along {
+            for turn in self.turns.iter_mut().rev().take(2) {
+                turn.stayed = false;
+            }
+        }
         if let Some(id) = message {
             if let Err(e) = self.parts.memory.came_from_the_cloud(id, model) {
                 self.log("WARN", &format!("not marked as from the cloud: {e}"));
@@ -153,13 +178,53 @@ impl Assistant {
     /// Do one piece of background work. Returns whether there may be more.
     /// Called when nobody is waiting for an answer.
     pub fn quiet_work(&mut self) -> bool {
+        match self.begin_quiet_work() {
+            Quiet::Meaning(model) => {
+                let read = read_meaning(model.as_ref());
+                self.end_quiet_work(read)
+            }
+            Quiet::More(more) => more,
+        }
+    }
+
+    /// The part of it that needs him. What takes long and doesn't is handed
+    /// back, so that whoever asks something meanwhile gets an answer.
+    pub fn begin_quiet_work(&mut self) -> Quiet {
+        use crate::core::exec::runner::gives_way;
+        self.look_after_what_he_keeps();
+        if gives_way() {
+            return Quiet::More(true);
+        }
+        self.no_button_for_a_name();
+        // A name takes a moment and is seen at once. The rest can take a while.
+        if self.name_a_chat() || gives_way() {
+            return Quiet::More(true);
+        }
+        match self.reads_meaning() {
+            Some(model) => Quiet::Meaning(model),
+            None => Quiet::More(self.sum_up_long_chat() || self.sum_up_old_chat()),
+        }
+    }
+
+    /// What came of [`read_meaning`], and the rest.
+    pub fn end_quiet_work(&mut self, read: Result<usize, String>) -> bool {
+        use crate::core::exec::runner::gives_way;
+        self.has_read(read) || gives_way() || self.sum_up_long_chat() || self.sum_up_old_chat()
+    }
+
+    /// Each of these takes a moment, and someone may come after any of them.
+    fn look_after_what_he_keeps(&mut self) {
+        use crate::core::exec::runner::gives_way;
         if let Err(e) = self.search.index_chats(&self.parts.memory) {
             self.log("WARN", &format!("chat index update failed: {e:?}"));
         }
-        if !self.settings.files.indexed_folders.is_empty() {
+        if !gives_way() && !self.settings.files.indexed_folders.is_empty() {
             if let Err(e) = self.update_files() {
                 self.log("WARN", &format!("file index update failed: {e}"));
             }
+        }
+        if gives_way() {
+            return;
         }
         self.index_own_code();
         if let Err(e) = self.parts.system.look_now_and_then() {
@@ -170,27 +235,21 @@ impl Assistant {
         }
         self.look_after_settings();
         self.tidy_after_firefox();
-        self.look_for_trouble();
-        if crate::core::exec::runner::gives_way() {
-            return true;
+        if !gives_way() {
+            self.look_for_trouble();
         }
-        self.no_button_for_a_name();
-        // A name takes a moment and is seen at once. The rest can take a while.
-        self.name_a_chat() || self.embed_some() || self.sum_up_long_chat() || self.sum_up_old_chat()
     }
 
-    fn embed_some(&mut self) -> bool {
+    fn reads_meaning(&self) -> Option<Arc<dyn Embedder>> {
         const TRY_AGAIN_AFTER: Duration = Duration::from_secs(300);
-        let Some(model) = self.parts.embedder.clone() else {
-            return false;
-        };
         let lately = |(at, _): &(Instant, String)| at.elapsed() < TRY_AGAIN_AFTER;
         if self.no_meaning.as_ref().is_some_and(lately) {
-            return false;
+            return None;
         }
-        let done = database::open_database()
-            .map_err(|e| e.to_string())
-            .and_then(|conn| meaning::catch_up(&conn, model.as_ref(), EMBED_AT_A_TIME));
+        self.parts.embedder.clone()
+    }
+
+    fn has_read(&mut self, done: Result<usize, String>) -> bool {
         match done {
             Ok(count) => {
                 self.no_meaning = None;
@@ -314,7 +373,7 @@ impl Assistant {
                 LlmChatMessage::new("user", lines.join("\n")),
             ],
             max_tokens: Some(20),
-            ..Question::default()
+            ..Question::with(Carries::StaysHere("a whole chat"))
         };
         let name = chat_name::tidy(&self.brain.ask_here(&question)?)?;
         // Only from what was said, and nothing long.
@@ -414,7 +473,7 @@ impl Assistant {
                 LlmChatMessage::new("system", SUMMARY_REQUEST),
                 LlmChatMessage::new("user", recent),
             ],
-            ..Question::default()
+            ..Question::with(Carries::StaysHere("a whole chat"))
         };
         self.brain.ask_here(&question)
     }

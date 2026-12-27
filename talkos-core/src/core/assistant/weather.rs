@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::engine::{Assistant, Pending, Session};
 use super::reply::Reply;
+use crate::core::settings::LookUp;
 use crate::core::skills::builtin::system_weather::{self, Day, Outlook, AHEAD};
 
 /// What someone wants to know about the weather.
@@ -407,12 +408,22 @@ impl Assistant {
         if ask.keep {
             return self.keep_town(&ask.town);
         }
+        // Someone who wants nothing looked up on the web means this too.
+        if self.settings.web.look_up == LookUp::Never {
+            return Reply::sorry(t!("weather.comes_from_the_web")).choice(
+                t!("weather.ask_me_before"),
+                "ask me before you look things up",
+            );
+        }
         let own = &self.settings.weather.town;
         let named = !ask.town.is_empty();
         let town = if named { ask.town.clone() } else { own.clone() };
         if town.is_empty() {
             session.pending = Some(Pending::Town(ask));
-            return Reply::ask_back(t!("weather.for_which_town_ill_remember_it"));
+            return Reply::ask_back(match self.is_private() {
+                true => t!("weather.for_which_town"),
+                false => t!("weather.for_which_town_ill_remember_it"),
+            });
         }
         let nothing_kept = own.is_empty();
         let mut reply = self.look_outside(&town, &ask);
@@ -439,6 +450,10 @@ impl Assistant {
             reply.asks = true;
             return reply;
         }
+        // It was only asked for, so nothing of it stays.
+        if self.is_private() {
+            return reply;
+        }
         self.settings.weather.town = town.to_string();
         if let Err(e) = self.settings.save() {
             self.log("WARN", &format!("town not kept: {e}"));
@@ -456,7 +471,7 @@ impl Assistant {
     }
 
     fn look_outside(&mut self, town: &str, ask: &Ask) -> Reply {
-        if let Some(metric) = ask.metric {
+        if let Some(metric) = ask.metric.filter(|_| !self.is_private()) {
             self.settings.weather.unit = if metric { "c" } else { "f" }.to_string();
             if let Err(e) = self.settings.save() {
                 self.log("WARN", &format!("unit not kept: {e}"));
@@ -467,6 +482,7 @@ impl Assistant {
             "f" => false,
             _ => !counts_in_fahrenheit(),
         };
+        let metric = ask.metric.unwrap_or(metric);
         match system_weather::outlook(town, metric) {
             Ok(seen) => Reply::say(in_words(&seen, ask)),
             Err(sorry) => Reply::sorry(sorry),

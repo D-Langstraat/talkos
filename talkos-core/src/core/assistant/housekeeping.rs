@@ -22,7 +22,7 @@ use super::speaking_up::{self, Topic};
 use super::update_rows::{self, Part, There, Which, UPDATES};
 use super::upkeep::{Act, Run};
 use crate::core::desktop::preferences::how_long;
-use crate::core::exec::plan::{Plan, Undo};
+use crate::core::exec::plan::{Plan, Undo, Upkeep};
 use crate::core::settings::{Housekeeping, Settings, Showing};
 use crate::core::todos::{Kind, Todo};
 use crate::t;
@@ -227,11 +227,15 @@ impl Assistant {
                         *how = Housekeeping::AskFirst;
                     }
                 }
-                self.keep_settings(settings);
-                let plan = Plan::new(
+                let mut plan = Plan::new(
                     t!("housekeeping.take_it_back"),
                     vec![format!("sudo rm -f {RULE}")],
                 );
+                plan.sets = Some(Box::new(Upkeep {
+                    paco: settings.paco,
+                    parts: Vec::new(),
+                    how: Housekeeping::AskFirst,
+                }));
                 self.propose(session, plan, progress)
             }
         }
@@ -243,6 +247,34 @@ impl Assistant {
             return false;
         }
         self.settings = settings;
+        true
+    }
+
+    /// The rows as they were picked, with what each of them brings along. The
+    /// rest of the settings may have changed since the question.
+    pub(super) fn keep_upkeep(&mut self, upkeep: &Upkeep) -> bool {
+        let mut settings = self.settings.clone();
+        let (now, picked) = (&mut settings.paco, &upkeep.paco);
+        now.housekeeping = picked.housekeeping;
+        now.snaps = picked.snaps;
+        now.flatpaks = picked.flatpaks;
+        now.clean_up = picked.clean_up;
+        now.firmware = picked.firmware;
+        if !self.keep_settings(settings) {
+            return false;
+        }
+        let away = upkeep.how == Housekeeping::EveryDay;
+        for part in &upkeep.parts {
+            match part {
+                Part::CleanUp => self.empties_the_trash(away),
+                part if !away => self.steps_aside(*part),
+                _ => {}
+            }
+            if away {
+                // From now on it counts how long it takes to get to them.
+                self.got_to(*part, Local::now());
+            }
+        }
         true
     }
 
@@ -320,14 +352,11 @@ impl Assistant {
             return Reply::sorry(t!("housekeeping.not_here"));
         }
         let lacks = services.iter().any(|unit| !self.may_start(unit));
-        if !self.keep_settings(settings) {
-            return Reply::sorry(t!("housekeeping.not_saved"));
-        }
-        if !away {
-            for part in parts.iter().filter(|part| **part != Part::CleanUp) {
-                self.steps_aside(*part);
-            }
-        }
+        let upkeep = Upkeep {
+            paco: settings.paco,
+            parts: parts.clone(),
+            how,
+        };
         let mut commands = Vec::new();
         let mut back = Vec::new();
         if lacks {
@@ -342,9 +371,6 @@ impl Assistant {
             back.push("sudo snap refresh --unhold".to_string());
             back.push(format!("sudo rm -f {HOLDS}"));
         }
-        if parts.contains(&Part::CleanUp) {
-            self.empties_the_trash(away);
-        }
         let mut now = match (which, parts.as_slice()) {
             (_, [Part::Firmware]) if away => t!("updates.firmware_only_asks").to_string(),
             _ => how_it_is_now(&update_rows::in_words(&parts), how),
@@ -355,13 +381,10 @@ impl Assistant {
         if how == Housekeeping::Off && parts.contains(&Part::System) {
             now.push_str(&self.what_comes_anyway());
         }
-        if away {
-            // From now on it counts how long it takes to get to them.
-            for part in &parts {
-                self.got_to(*part, Local::now());
-            }
-        }
         if commands.is_empty() {
+            if !self.keep_upkeep(&upkeep) {
+                return Reply::sorry(t!("housekeeping.not_saved"));
+            }
             let reply = Reply::say(now);
             let gives_back = how == Housekeeping::Off && self.runs_while_away(there).is_empty();
             return match gives_back && self.has_the_permission() {
@@ -372,7 +395,6 @@ impl Assistant {
                 false => reply,
             };
         }
-        // It is set right away, and does nothing without the permission.
         let mut plan = Plan::new(
             match lacks {
                 true => t!("housekeeping.let_me"),
@@ -381,6 +403,7 @@ impl Assistant {
             commands,
         );
         plan.show_first = true;
+        plan.sets = Some(Box::new(upkeep));
         plan.undo = Some(Undo {
             done: now,
             commands: back,
@@ -836,6 +859,11 @@ impl Assistant {
             .collect()
     }
 
+    /// Something of it runs, and may have to step aside soon.
+    pub fn is_keeping_house(&self) -> bool {
+        self.keeps_house
+    }
+
     /// Called now and then while nobody asks for anything. Begins, ends or
     /// says what came of it.
     pub fn keep_house(&mut self) {
@@ -852,7 +880,10 @@ impl Assistant {
         if untouched > BACK {
             self.look_at_the_hardware();
         }
-        if !any {
+        // Someone is at the keys. There is only something to end then, and
+        // what another run of the service began is seen the first time.
+        let first = !std::mem::replace(&mut self.has_seen_the_house, true);
+        if !any || untouched < BACK && !self.keeps_house && !first {
             return;
         }
         let runs = self.runs_while_away(self.what_gets_updated());

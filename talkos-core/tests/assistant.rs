@@ -4,6 +4,8 @@
 //! real computer are recorded instead of run; a few harmless ones run for real
 //! so that errors and their explanations are genuine.
 
+mod asks;
+mod doors;
 mod keys;
 mod people;
 mod playing;
@@ -195,6 +197,19 @@ impl CarefulRunner {
 
 impl Runner for CarefulRunner {
     fn run(&self, command: &str, cwd: &Path, timeout: Duration) -> Outcome {
+        // Some tests type what must never happen.
+        if self.home.join(".nothing-runs").exists() {
+            self.pretended.lock().unwrap().push(command.to_string());
+            // What is kept right now is what they would get back.
+            let kept = doors::kept(&self.home.join("../data/copies"));
+            let path = self.home.join("../kept-then");
+            let before = std::fs::read_to_string(&path).unwrap_or_default();
+            std::fs::write(path, before + &kept).unwrap();
+            return Outcome {
+                exit_code: Some(0),
+                ..Outcome::default()
+            };
+        }
         const REAL: &[&str] = &[
             "cat", "ls", "gti", "git", "echo", "false", "df", "du", "cp", "mv", "ps", "grep", "[",
             "rmdir", "touch", "mkdir", "n=0", "if", "for", "#", "printf",
@@ -742,6 +757,10 @@ fn start(
         reads_from: "http://127.0.0.1:9".into(),
         pictures_from: "http://127.0.0.1:9".into(),
         pictures_second: "http://127.0.0.1:9".into(),
+        manuals: talkos_core::core::assistant::in_manuals::Manuals::at(
+            home.join("../share"),
+            home.join("../manuals.db"),
+        ),
         looked_up: talkos_core::core::assistant::looked_up::LookedUp::at(
             home.join("../data/looked_up.json"),
         ),
@@ -1634,6 +1653,91 @@ fn the_cloud_never_hears_who_they_are_or_what_was_said_before() {
     assert_eq!(s.cloud.got.lock().unwrap().len(), 2);
 }
 
+/// Whole talks with the cloud on, through every place that asks a model. Not
+/// one word that only this computer knows may be in what goes out.
+#[test]
+fn nothing_personal_goes_along_from_any_place_that_asks() {
+    const THEIRS: &[&str] = &["marguerite", "ferryman", "sextant", "lighthouse"];
+    let talks: &[&[&str]] = &[
+        // A fact, answered here, and then something for anyone.
+        &[
+            "what is my sister's name",
+            "why is the sky blue",
+            "and at night?",
+        ],
+        &[
+            "what do you know about me",
+            "tell me something about whales",
+        ],
+        // Names of what they have, and a wish in their own words.
+        &[
+            "put on something for a slow evening",
+            "something else",
+            "why do people dream",
+        ],
+        &[
+            "suggest a movie like a quiet one",
+            "no, i meant something short",
+        ],
+        // What was read in a file, and what a command printed.
+        &[
+            "what does Documents/plan.txt say",
+            "is that a good idea",
+            "why is the sky blue",
+        ],
+        &[
+            "$ cat Documents/plan.txt",
+            "why is the sky blue",
+            "explain that",
+        ],
+        // It got something wrong, and they say what they meant.
+        &[
+            "find lighthouse",
+            "no that's not it",
+            "that's wrong, i meant the other one",
+        ],
+        &[
+            "show my chats",
+            "what did we say about my sister",
+            "how far is the moon",
+        ],
+        // Said to a page of the menu.
+        &["which folders may you read", "what's a good name for a cat"],
+    ];
+    let mut s = setup(&[]);
+    for folder in ["Videos", "Music"] {
+        std::fs::create_dir_all(s.home.join(folder)).unwrap();
+    }
+    s.write("Documents/plan.txt", "Bring the sextant to the lighthouse.");
+    s.write("Videos/The Ferryman (2019).mkv", "x");
+    s.write("Videos/Night at the Lighthouse (2021).mkv", "x");
+    s.write("Music/Ferryman - Sextant Song.mp3", "x");
+    s.say("my sister's name is Marguerite");
+    s.say("remember that marguerite sold the lighthouse");
+    s.say("use the cloud");
+    for talk in talks {
+        s.say("new chat");
+        for text in *talk {
+            let before = s.cloud.got.lock().unwrap().len();
+            s.say(text);
+            let typed = text.to_lowercase();
+            for sent in &s.cloud.got.lock().unwrap()[before..] {
+                let sent = sent.to_lowercase();
+                for word in THEIRS.iter().filter(|word| !typed.contains(*word)) {
+                    // What they typed themselves a moment ago in a question
+                    // that went there is known there.
+                    let typed_here = talk.iter().any(|t| t.to_lowercase().contains(word));
+                    assert!(
+                        !sent.contains(word) || typed_here,
+                        "{word} after {text:?}: {sent}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(!s.cloud.got.lock().unwrap().is_empty());
+}
+
 #[test]
 fn one_question_can_go_to_the_cloud_and_nothing_else_does() {
     let mut s = setup(&["A small answer.", "Another one."]);
@@ -2239,6 +2343,12 @@ fn nuke_leaves_nothing_about_the_user_anywhere() {
     s.say("$ cat Documents/ingrid.txt");
     s.say("do you think Ingrid is a pretty name");
     s.assistant.quiet_work();
+    s.assistant.with_a_log();
+    s.may_read("Documents");
+    std::fs::write(talkos_core::core::stores::at("cloud.key"), "ingrid-key").unwrap();
+    let kept = s.home.join("../config/config.toml");
+    let text = std::fs::read_to_string(&kept).unwrap_or_default();
+    assert!(text.contains("Documents"), "{text}");
     assert!(s
         .say("what do you store?")
         .details
@@ -2270,6 +2380,14 @@ fn nuke_leaves_nothing_about_the_user_anywhere() {
     }
     assert_eq!(left, Vec::<PathBuf>::new());
     assert!(!s.say("what's my sister's name").text.contains("Ingrid"));
+    // Nothing of it comes back by itself, and what is written now can be seen.
+    s.assistant.quiet_work();
+    assert!(!s.is_indexed("stays"));
+    assert!(talkos_core::core::keys::cloud_key().is_none());
+    let text = std::fs::read_to_string(&kept).unwrap_or_default();
+    assert!(!text.contains("Documents"), "{text}");
+    let logs = talkos_core::core::stores::at("logs");
+    assert!(everything_written(&logs).contains("sister"));
     assert!(s.home.join("Documents/plan.txt").exists());
 }
 
@@ -4268,6 +4386,10 @@ fn chats_can_be_seen_opened_and_deleted() {
     s.say("my sister's name is Ingrid");
     s.say("do you think Ingrid would like the zeppelin museum in the harbour");
     s.say("$ cat Documents/zeppelin.txt");
+    // Too short to go by its words, and with signs that logs write in another
+    // way.
+    s.say("zeppelin 48");
+    s.say("a\tzeppelin \"over\" the\nharbour");
     s.assistant.quiet_work();
     s.say("what did we say about the zeppelin museum");
     s.say("new chat");
@@ -6319,7 +6441,10 @@ fn every_choice_in_the_menu_does_what_it_says() {
     let names = ["chats", "paco", "look", "terminal", "permission", "privacy"];
     let menu = s.assistant.menu();
     let tabs: Vec<&str> = menu.tabs.iter().map(|tab| tab.name.as_str()).collect();
-    assert_eq!(tabs, [&names[..], &["os", "folders", "updates"]].concat());
+    assert_eq!(
+        tabs,
+        [&names[..], &["os", "folders", "always", "updates"]].concat()
+    );
     // The settings of the computer itself are Ubuntu's own.
     assert_eq!(menu.tabs[6].leads.as_deref(), Some("open settings"));
     let mut missed = Vec::new();
@@ -6791,7 +6916,7 @@ fn nothing_happens_without_a_way_back() {
     s.write("roses.txt", "red\n");
     std::fs::create_dir_all(s.home.join("Papers")).unwrap();
     // Something is in the way of writing it.
-    std::fs::create_dir_all(s.home.join("undo.new/x")).unwrap();
+    std::fs::create_dir_all(s.home.join("undo.json.new/x")).unwrap();
     for said in ["move roses.txt to Papers", "delete roses.txt"] {
         let reply = s.say(said);
         assert!(!reply.ok, "{said}: {reply:?}");
@@ -6801,7 +6926,7 @@ fn nothing_happens_without_a_way_back() {
     let reply = s.say("make a folder called tulips");
     assert!(reply.text.contains("put it back"), "{reply:?}");
     assert!(!s.home.join("tulips").exists());
-    std::fs::remove_dir_all(s.home.join("undo.new")).unwrap();
+    std::fs::remove_dir_all(s.home.join("undo.json.new")).unwrap();
     let reply = s.say("move roses.txt to Papers");
     assert!(reply.ok, "{reply:?}");
     let reply = s.say("undo");
@@ -8655,6 +8780,35 @@ fn the_house_is_kept_while_nobody_is_there() {
     );
 }
 
+/// He looks after the house while nobody is there. Someone at the keys only
+/// costs one look at how long the keys were still.
+#[test]
+fn the_house_can_wait_while_someone_is_there() {
+    let mut s = setup(&[]);
+    s.write(".housekeeping", "inactive\n");
+    s.say("update my computer when I'm away");
+    s.say("yes");
+    s.write(".untouched", "(uint64 900,)\n");
+    let looks = |s: &Setup| s.runner.pretended.lock().unwrap().len();
+    s.assistant.keep_house();
+    let first = looks(&s);
+    for _ in 0..5 {
+        s.assistant.keep_house();
+    }
+    let more = s.runner.pretended.lock().unwrap()[first..].to_vec();
+    assert!(more.iter().all(|c| c.contains("IdleMonitor")), "{more:?}");
+}
+
+#[test]
+fn nothing_from_the_web_means_no_weather_either() {
+    let mut s = setup(&[]);
+    s.say("never look anything up on the web");
+    let reply = s.say("what's the weather in Oslo");
+    assert!(!reply.ok && reply.text.contains("never"), "{reply:?}");
+    let reply = s.say(&reply.choices[0].say.clone());
+    assert!(reply.ok, "{reply:?}");
+}
+
 #[test]
 fn each_kind_of_update_has_its_own_setting() {
     let mut s = setup(&[]);
@@ -8809,6 +8963,65 @@ fn updates_that_never_get_their_turn_are_said() {
     assert!(said.contains("3 days") && said.contains("snap"), "{said}");
     // Once a day is enough.
     assert!(!hello(&mut s).contains("3 days"));
+}
+
+/// Until there is a yes, nothing is set, whichever row it is about.
+#[test]
+fn a_no_leaves_the_updates_as_they_were() {
+    use talkos_core::core::settings::Housekeeping;
+    let mut s = setup(&[]);
+    s.write(".gets-updated", "snaps 3\n");
+    s.write(".housekeeping", "inactive\n");
+    s.write(".may-not", "");
+    let rows = || {
+        let paco = Settings::load().unwrap().paco;
+        [paco.housekeeping, paco.snaps, paco.flatpaks, paco.clean_up]
+    };
+    let before = rows();
+    let reply = s.say("take care of my computer when I'm away");
+    assert!(reply.asks, "{reply:?}");
+    assert_eq!(rows(), before);
+    s.say("no");
+    assert_eq!(rows(), before);
+    s.say("take care of my computer when I'm away");
+    s.say("yes");
+    assert_eq!(rows()[0], Housekeeping::EveryDay);
+    // The same the other way round.
+    let on = rows();
+    assert!(s.say("take back the permission for updates").asks);
+    s.say("no");
+    assert_eq!(rows(), on);
+    s.say("take back the permission for updates");
+    s.say("yes");
+    assert_eq!(rows()[0], Housekeeping::AskFirst);
+}
+
+/// A list that got damaged isn't an empty one, and the next thing that is kept
+/// must not write over it.
+#[test]
+fn a_list_that_cannot_be_read_is_set_aside_and_said() {
+    let mut s = setup(&[]);
+    let list = s.home.join("setups.json");
+    std::fs::write(&list, "{\"work\": [").unwrap();
+    let reply = s.say("what are my work apps?");
+    assert!(
+        reply.text.contains("couldn't read my own list"),
+        "{reply:?}"
+    );
+    let aside = list.with_file_name("setups.json.unreadable");
+    assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{\"work\": [");
+    let reply = s.say("what are my work apps?");
+    assert!(
+        !reply.text.contains("couldn't read my own list"),
+        "{reply:?}"
+    );
+    // Clearing takes it along.
+    let ours =
+        talkos_core::core::stores::at("setups.json").with_file_name("setups.json.unreadable");
+    std::fs::create_dir_all(ours.parent().unwrap()).unwrap();
+    std::fs::write(&ours, "x").unwrap();
+    talkos_core::core::stores::clear_all().unwrap();
+    assert!(!ours.exists());
 }
 
 #[test]
@@ -9987,7 +10200,7 @@ fn a_pick_has_to_say_what_was_said() {
     let show = r#"{"request":"show the clock","action":"chat","target":""}"#;
     let mut s = setup(&[show; 6]);
     s.setting("org.gnome.desktop.interface clock-format", "'12h'");
-    let reply = s.say("make the hour in the clock green and the minutes red");
+    let reply = s.say("make the shadow in the clock green and the frame red");
     assert!(reply.asks, "{reply:?}");
     let says: Vec<&str> = reply.choices.iter().map(|c| c.say.as_str()).collect();
     assert_eq!(says, ["make the clock green", "make the clock red"]);
@@ -9996,6 +10209,13 @@ fn a_pick_has_to_say_what_was_said() {
         "{:?}",
         s.pretended()
     );
+    drop(s);
+
+    // Those two parts have a color of their own.
+    let mut s = setup(&[]);
+    let reply = s.say("make the hour in the clock green and the minutes red");
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    assert!(reply.text.contains("minutes are red"), "{reply:?}");
     drop(s);
 
     // The names that people have for it need no model.
@@ -10289,15 +10509,36 @@ fn a_kind_a_place_and_a_wrong_ending_still_find_the_file() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The help on the computer is read first, and he says which page it was.
 #[test]
-fn zz_try() {
-    let mut s = setup(&[]);
-    for f in ["Downloads/invoice-march.xlsx", "Pictures/porch.jpg"] { s.write(f, "x"); }
-    let Ok(t) = std::env::var("TRY") else { return };
-    for text in t.split('|') {
-        let r = s.say(text);
-        println!("{text} => {} {:?} {:?}", r.text, r.choices, s.pretended());
-    }
-    let log = s.home.parent().unwrap().join("data");
-    println!("{}", std::process::Command::new("sh").arg("-c").arg(format!("cat {}/*.log {}/logs/* 2>/dev/null | cut -c1-300", log.display(), log.display())).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap());
+fn an_answer_can_come_from_the_help_on_this_computer() {
+    let page = |title: &str, text: &str| {
+        format!("<page id=\"x\"><title>{title}</title><p>{text}</p></page>")
+    };
+    let with_help = |answers: &[&str]| {
+        let s = setup(answers);
+        let book = s.home.join("../share/help/C/gnome-help");
+        std::fs::create_dir_all(&book).unwrap();
+        let print = page("Print on both sides", "Open Print and pick Long Edge.");
+        std::fs::write(book.join("printing-2sided.page"), print).unwrap();
+        s
+    };
+    let mut s = with_help(&[r#"{"page": 1, "answer": "Open Print and pick Long Edge."}"#]);
+    let reply = s.say("how do I print on both sides?");
+    assert_eq!(reply.text, "Open Print and pick Long Edge.", "{reply:?}");
+    assert!(reply.credit.unwrap().contains("Print on both sides"));
+    assert_eq!(
+        reply.choices[0].say,
+        "gio open help:gnome-help/printing-2sided"
+    );
+
+    drop(s);
+
+    // What isn't on the page is made up, and then the talk goes on without it.
+    let mut s = with_help(&[
+        r#"{"page": 1, "answer": "Run lpadmin and pick Duplex 47."}"#,
+        "Look for it where you print.",
+    ]);
+    let reply = s.say("how do I print on both sides?");
+    assert!(!reply.text.contains("47"), "{reply:?}");
 }

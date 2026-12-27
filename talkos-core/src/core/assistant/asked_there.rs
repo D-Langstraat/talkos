@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::again::{CHATTER, IT};
-use super::brain::{NoAnswer, Question, Task};
+use super::brain::{Carries, NoAnswer, Question, Task};
 use super::engine::{Assistant, OnProgress, Session};
 use super::just_happened::NOT_THERE;
 use super::menu::{Choice, Kind, Menu, Row, Tab};
@@ -288,7 +288,7 @@ impl Assistant {
                 LlmChatMessage::new("user", asked),
             ],
             max_tokens: Some(120),
-            ..Question::default()
+            ..Question::with(Carries::StaysHere("what is on a page of the settings"))
         };
         let answer = match self.brain.ask(&question, false, &mut |_| {}) {
             Ok(answer) => answer,

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::paths;
+use crate::core::keep;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,18 +54,12 @@ impl Setups {
     }
 
     pub fn all(&self) -> BTreeMap<String, Vec<Item>> {
-        std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        keep::read(&self.path)
     }
 
     pub fn save(&self, all: &BTreeMap<String, Vec<Item>>) -> Result<(), String> {
         let text = serde_json::to_string_pretty(all).map_err(|e| e.to_string())?;
-        if let Some(folder) = self.path.parent() {
-            paths::create_private_dir(folder).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&self.path, text).map_err(|e| e.to_string())
+        keep::write_ours(&self.path, text)
     }
 }
 

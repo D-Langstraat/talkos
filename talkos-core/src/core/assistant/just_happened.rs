@@ -3,10 +3,11 @@
 //! right above the question, the one before it in a few lines, and older ones
 //! in a line each. What came last counts the most.
 
-use super::brain::{NoAnswer, Question, Task};
+use super::brain::{Carries, NoAnswer, Question, Task};
 use super::engine::{last_lines, tokens, Assistant, OnProgress, Session, LOOK};
 use super::explain::Evidence;
 use super::gate::Personal;
+use super::how_full;
 use super::intent::Intent;
 use super::reply::{Progress, Reply};
 use super::understand::understand;
@@ -294,9 +295,10 @@ impl Assistant {
                 LlmChatMessage::new("system", self.how_to_talk()),
                 LlmChatMessage::new("user", asked),
             ],
-            personal: vec![Personal(t!("engine.what_just_ran").into())],
             max_tokens: Some(160),
-            ..Question::default()
+            ..Question::with(Carries::Theirs(vec![Personal(
+                t!("engine.what_just_ran").into(),
+            )]))
         };
         let answer = match self.brain.ask(&question, false, &mut |_| {}) {
             Ok(answer) => answer,
@@ -424,6 +426,7 @@ impl Assistant {
             };
             let when = ago(now - at(record));
             parts.push(format!("{when}:\n{}", nearly_whole(&whole, lines, share)));
+            parts.extend(how_full::what_it_comes_to(&record.stdout_tail));
         }
         if let Some((said, shown)) = shown {
             parts.push(format!(

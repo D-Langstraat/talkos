@@ -58,9 +58,12 @@ pub mod undo;
 // records stored in a local SQLite database. Used heavily by routing,
 // conversation tracking, and system skills.
 pub mod chat_name;
+pub mod keep;
 pub mod keys;
 pub mod lang;
+pub mod manual;
 pub mod memory;
+pub mod numbers;
 
 // ----------------------------------------------------------------------------
 // Skills Subsystem

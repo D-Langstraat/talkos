@@ -22,7 +22,7 @@ use crate::core::desktop::apps::{self, App};
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::files::media::{self, Item, Kind, Look, Match, Wanted};
 use crate::core::files::tags;
-use crate::core::paths;
+use crate::core::{keep, paths};
 
 /// What someone wants to hear or see.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -97,10 +97,7 @@ impl Shelf {
     }
 
     fn read(&self) -> Kept {
-        std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        keep::read(&self.path)
     }
 
     /// Keeps how big things usually are on this screen, and says what that was
@@ -116,10 +113,7 @@ impl Shelf {
 
     fn save(&self, kept: &Kept) -> Result<(), String> {
         let text = serde_json::to_string_pretty(kept).map_err(|e| e.to_string())?;
-        if let Some(folder) = self.path.parent() {
-            paths::create_private_dir(folder).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&self.path, text).map_err(|e| e.to_string())
+        keep::write_ours(&self.path, text)
     }
 }
 
@@ -1147,7 +1141,7 @@ impl Assistant {
             Err((_, problem)) => return Reply::sorry(problem.meaning),
         };
         let text = format!("{text} {notes}");
-        let reply = ask_permission(text.trim_end(), &plan, &self.where_i_am(session))
+        let reply = ask_permission(text.trim_end(), &plan, &self.here(session))
             .details(plan.commands.join("\n"));
         session.pending = Some(Pending::PlayAfter(plan, Box::new(play.clone())));
         reply
@@ -1469,9 +1463,7 @@ impl Assistant {
         if let Some(command) = apps::own_command_for(app, targets) {
             return self.launch_own(name, app, &command);
         }
-        let list = std::env::var_os("XDG_RUNTIME_DIR")
-            .map_or_else(std::env::temp_dir, Into::into)
-            .join("talkos-playing.m3u");
+        let list = paths::runtime_dir().join("talkos-playing.m3u");
         match std::fs::write(&list, targets.join("\n")) {
             Ok(()) => self.launch_target(name, &list.to_string_lossy()),
             Err(e) => Reply::sorry(t!("playing.i_couldnt_make_a_list_of", e = e)),

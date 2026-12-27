@@ -33,23 +33,34 @@ pub(super) fn understand(text: &str) -> Option<String> {
     let at = words.iter().position(|w| BACKGROUND.contains(w))?;
     let last = words.iter().rposition(|w| {
         ![
-            "please",
-            "paco",
-            "now",
-            "then",
-            "again",
-            "thanks",
-            "image",
-            "picture",
+            "please", "paco", "now", "then", "again", "thanks", "image", "picture",
         ]
         .contains(w)
     })?;
-    if words.len() > 16 || words.iter().any(|w| ["don't", "not", "why", "how"].contains(w)) {
+    if words.len() > 16
+        || words
+            .iter()
+            .any(|w| ["don't", "not", "why", "how"].contains(w))
+    {
         return None;
     }
     let around = [
-        "my", "the", "a", "as", "into", "in", "to", "be", "for", "on", "your", "desktop",
-        "computer", "new", "computer's", "screen",
+        "my",
+        "the",
+        "a",
+        "as",
+        "into",
+        "in",
+        "to",
+        "be",
+        "for",
+        "on",
+        "your",
+        "desktop",
+        "computer",
+        "new",
+        "computer's",
+        "screen",
     ];
     let named = if at == last {
         // "Make the barn picture my background".
@@ -75,13 +86,51 @@ pub(super) fn understand(text: &str) -> Option<String> {
         }
         words[to + 1..=last.max(to + 1).min(words.len() - 1)].to_vec()
     };
-    let small = ["the", "my", "that", "this", "a", "an", "picture", "pic", "photo", "image", "one"];
-    let bare: Vec<&str> = named.iter().filter(|w| !small.contains(w)).copied().collect();
+    let small = [
+        "the", "my", "that", "this", "a", "an", "picture", "pic", "photo", "image", "one",
+    ];
+    let bare: Vec<&str> = named
+        .iter()
+        .filter(|w| !small.contains(w))
+        .copied()
+        .collect();
     let shades = [
-        "plain", "solid", "dark", "light", "deep", "bright", "pale", "all", "color", "colour",
-        "darker", "lighter", "brighter", "just", "single", "something", "different", "else",
-        "blank", "nothing", "transparent", "bigger", "smaller", "off", "on", "gone", "normal",
-        "default", "random", "change", "very", "really", "more", "less", "and", "nice",
+        "plain",
+        "solid",
+        "dark",
+        "light",
+        "deep",
+        "bright",
+        "pale",
+        "all",
+        "color",
+        "colour",
+        "darker",
+        "lighter",
+        "brighter",
+        "just",
+        "single",
+        "something",
+        "different",
+        "else",
+        "blank",
+        "nothing",
+        "transparent",
+        "bigger",
+        "smaller",
+        "off",
+        "on",
+        "gone",
+        "normal",
+        "default",
+        "random",
+        "change",
+        "very",
+        "really",
+        "more",
+        "less",
+        "and",
+        "nice",
     ];
     let only_a_color = !bare.is_empty()
         && bare
@@ -92,7 +141,11 @@ pub(super) fn understand(text: &str) -> Option<String> {
     }
     let it = bare.is_empty() || bare == ["it"];
     // "Make a background" alone points at nothing.
-    if it && !named.iter().any(|w| ["it", "that", "this", "the"].contains(w)) {
+    if it
+        && !named
+            .iter()
+            .any(|w| ["it", "that", "this", "the"].contains(w))
+    {
         return None;
     }
     Some(match it {
@@ -177,7 +230,10 @@ mod tests {
             ("set my background to the lake photo", "the lake photo"),
             ("change the wallpaper to porch.jpg", "porch.jpg"),
             ("i want the red barn as my background", "the red barn"),
-            ("can you put the old mill on my desktop as the background", "the old mill"),
+            (
+                "can you put the old mill on my desktop as the background",
+                "the old mill",
+            ),
         ] {
             assert_eq!(understand(said).as_deref(), Some(named), "{said}");
         }

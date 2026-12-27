@@ -11,7 +11,7 @@ use rand::seq::SliceRandom;
 use serde_json::json;
 
 use super::again::CHATTER;
-use super::brain::{json_in, Question, Task};
+use super::brain::{json_in, Carries, Question, Task};
 use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::playing::{in_full, Play};
 use super::reply::{Progress, Reply};
@@ -742,7 +742,7 @@ impl Assistant {
                 "required": ["number"]
             })),
             max_tokens: Some(20),
-            ..Question::default()
+            ..Question::with(Carries::StaysHere("the names of films and music"))
         };
         let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
         let number = json_in(&answer.text)["number"].as_u64()?;

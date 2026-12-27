@@ -15,6 +15,7 @@ use super::everyday;
 use super::reply::Reply;
 use super::windows::{self, Window};
 use crate::core::desktop::apps::{self, App};
+use crate::core::exec::door;
 use crate::core::exec::journal::Record;
 use crate::core::exec::plan::quote;
 use crate::core::exec::runner::{self, Outcome};
@@ -45,8 +46,7 @@ struct Notes(PathBuf);
 impl Notes {
     fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let folder =
-            std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, Into::into);
+        let folder = crate::core::paths::runtime_dir();
         let number = NEXT.fetch_add(1, Ordering::Relaxed);
         Self(folder.join(format!("talkos-start-{}-{number}", std::process::id())))
     }
@@ -162,10 +162,17 @@ impl Assistant {
         program: &str,
         command: &str,
         folder: &Path,
+        agreed: bool,
     ) -> Reply {
+        // In there nothing of mine looks at it any more.
+        let home = self.parts.home.clone();
+        let checked = match door::check(command, folder, &home, agreed) {
+            Ok(checked) => checked,
+            Err(fallen) => return Reply::sorry(fallen.why()).details(command.to_string()),
+        };
         let before = self.window_list();
         let started = Instant::now();
-        let line = in_a_terminal(command, folder);
+        let line = in_a_terminal(&checked, folder);
         let seen = self.start(program, &line, before.as_deref(), None, PATIENCE);
         // They see the command, and not how a terminal is opened.
         if let Some(last) = self.ran.borrow_mut().last_mut() {

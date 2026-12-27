@@ -2616,7 +2616,7 @@ impl Assistant {
         says: &str,
     ) -> Reply {
         let wrote = match before {
-            Some(_) => std::fs::write(path, now),
+            Some(_) => crate::core::keep::write(path, now),
             None => write_new(path, now),
         };
         if let Err(e) = wrote {

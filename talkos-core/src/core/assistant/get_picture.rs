@@ -678,7 +678,12 @@ impl Assistant {
             count = kept.len(),
             folder = folder
         );
-        self.remember_change(&says, format!("saved pictures in {folder}"), Vec::new(), undo)
+        self.remember_change(
+            &says,
+            format!("saved pictures in {folder}"),
+            Vec::new(),
+            undo,
+        )
     }
 
     pub(super) fn set_open_pictures(&mut self, open: bool) -> Reply {
@@ -743,7 +748,7 @@ fn tidy(all: &Path, days: u64, most: u64) {
             Some((entry.metadata().ok()?.modified().ok()?, size, entry.path()))
         })
         .collect();
-    folders.sort_by(|a, b| b.0.cmp(&a.0));
+    folders.sort_by_key(|folder| std::cmp::Reverse(folder.0));
     let mut together = 0;
     for (when, size, folder) in folders {
         together += size;

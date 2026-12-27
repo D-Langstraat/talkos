@@ -573,8 +573,15 @@ impl Getter {
             let why = out.stderr.trim().lines().last().unwrap_or("it was damaged");
             return Err(t!("get_model.i_couldnt_unpack_ollama", why = why));
         }
-        let _ = std::fs::remove_dir_all(&place);
-        std::fs::rename(&new, &place).map_err(|e| e.to_string())?;
+        // The one that is there goes only once the new one has its place.
+        let before = place.with_extension("before");
+        let _ = std::fs::remove_dir_all(&before);
+        let _ = std::fs::rename(&place, &before);
+        if let Err(e) = std::fs::rename(&new, &place) {
+            let _ = std::fs::rename(&before, &place);
+            return Err(e.to_string());
+        }
+        let _ = std::fs::remove_dir_all(&before);
         let _ = std::fs::remove_file(packed);
         Ok(())
     }
@@ -586,7 +593,8 @@ impl Getter {
                 "systemctl --user daemon-reload && systemctl --user enable {SERVICE} \
                  && systemctl --user restart {SERVICE}"
             ),
-            Start::Systems => "sudo systemctl start ollama".to_string(),
+            // It was started in front, where the password can be asked for.
+            Start::Systems => "systemctl is-active --quiet ollama".to_string(),
         };
         let out = self
             .runner
@@ -974,6 +982,26 @@ impl Assistant {
         let list = needs.list();
         session.pending = Some(Pending::GetModel(needs));
         Reply::ask(text, "yes").details(list)
+    }
+
+    /// After the yes. Starting the one for the whole computer takes a password,
+    /// so that comes first, while they are looking: a job in the background has
+    /// nobody to ask.
+    pub(super) fn get_the_model(
+        &mut self,
+        session: &mut Session,
+        needs: Needs,
+        progress: OnProgress,
+    ) -> Reply {
+        if needs.start == Some(Start::Systems) {
+            let start = vec!["sudo systemctl start ollama".to_string()];
+            let plan = Plan::new(t!("get_model.start_the_program"), start);
+            let started = self.run_plan(session, &plan, progress);
+            if !started.ok {
+                return started;
+            }
+        }
+        self.start_download(needs)
     }
 
     /// Part of setting TalkOS up, right after the name: what it thinks with.

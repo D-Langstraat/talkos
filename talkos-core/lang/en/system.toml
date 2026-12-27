@@ -1307,7 +1307,7 @@ asks = ["why do you ask for my password", "why do you need my password", "do you
 says = "Ubuntu lets only an administrator do some things, like installing, updating or backing up the system, and your password shows that it's you. I say what it's for, and it goes straight to Ubuntu's own check. One job asks once, and when the job is over that's forgotten too. I never keep it, write it down or give it to the AI."
 words = "password passwords sudo administrator admin root type ask asks often again twice keep store see"
 checks = [
-    ["talkos-core/src/core/exec/one_job.rs", "sudo -k"],
+    ["talkos-core/src/core/exec/keeper.rs", "sudo(&[\"-k\"])"],
     ["talkos-core/src/core/exec/answers.rs", "what_for"],
 ]
 

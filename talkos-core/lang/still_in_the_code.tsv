@@ -61,6 +61,7 @@
 12	talkos-core/src/core/exec/situation.rs
 4	talkos-core/src/core/fs/repo_root.rs
 9	talkos-core/src/core/inference_router.rs
+1	talkos-core/src/core/keep.rs
 5	talkos-core/src/core/memory.rs
 1	talkos-core/src/core/prompt_builder.rs
 4	talkos-core/src/core/semantic_search/ast_chunker.rs
@@ -106,6 +107,7 @@
 1	talkos-core/src/testing.rs
 2	talkos-overlay/src/main.rs
 1	talkos-overlay/src/menu.rs
+1	talkos-overlay/src/toggle.rs
 1	talkos-service/src/bin/talkos.rs
 2	talkos-service/src/client.rs
 2	talkos-service/src/setup.rs

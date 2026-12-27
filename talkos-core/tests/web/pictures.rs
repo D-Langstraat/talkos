@@ -86,7 +86,10 @@ fn a_free_picture_comes_after_one_yes_and_says_where_from() {
     // Something else in between, and it still knows which picture.
     s.say("volume up");
     let reply = s.say("another picture");
-    assert!(reply.all_details.clone().unwrap().contains("Old red barn"), "{reply:?}");
+    assert!(
+        reply.all_details.clone().unwrap().contains("Old red barn"),
+        "{reply:?}"
+    );
     assert_eq!(in_theirs(&s), ["red barn.png"]);
 }
 
@@ -113,11 +116,18 @@ fn a_shown_picture_becomes_the_background_by_asking() {
         assert!(reply.text.contains("red barn.png"), "{said}: {reply:?}");
         let back = s.say("undo");
         assert!(back.ok, "{said}: {back:?}");
-        assert!(s.pretended().join("\n").contains("gio trash") || !kept.exists(), "{said}: {back:?} {:?}", s.pretended().last());
+        assert!(
+            s.pretended().join("\n").contains("gio trash") || !kept.exists(),
+            "{said}: {back:?} {:?}",
+            s.pretended().last()
+        );
     }
     let (mut s, _server) = with_pictures();
     let reply = s.say("make the blue barn picture my background");
-    assert!(reply.text.contains("no picture called blue barn"), "{reply:?}");
+    assert!(
+        reply.text.contains("no picture called blue barn"),
+        "{reply:?}"
+    );
     assert!(reply.choices[0].say.contains("as my background"));
 }
 
@@ -128,10 +138,16 @@ fn several_are_saved_with_one_press() {
     let reply = s.say("show me two pictures of a red barn");
     assert_eq!(reply.pictures.len(), 2, "{reply:?}");
     assert_eq!(reply.choices[0].label, "Save all to Desktop");
-    assert_eq!(std::fs::read_dir(s.home.join("Desktop")).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read_dir(s.home.join("Desktop")).unwrap().count(),
+        0
+    );
     let press = reply.choices[0].say.clone();
     assert!(s.say(&press).ok);
-    assert_eq!(std::fs::read_dir(s.home.join("Desktop")).unwrap().count(), 2);
+    assert_eq!(
+        std::fs::read_dir(s.home.join("Desktop")).unwrap().count(),
+        2
+    );
 }
 
 #[test]
@@ -256,7 +272,10 @@ fn a_second_site_helps_out() {
     assert!(asks.text.contains("Openverse"), "{asks:?}");
     assert!(second.requests().is_empty());
     let reply = s.say("1");
-    assert!(reply.pictures[0].path.ends_with("red barn.jpg"), "{reply:?}");
+    assert!(
+        reply.pictures[0].path.ends_with("red barn.jpg"),
+        "{reply:?}"
+    );
     let whose = reply.credit.as_deref().unwrap_or_default();
     assert_eq!(whose, "Openverse · Bo Hill, CC BY-SA 2.0");
     assert_eq!(reply.pictures[0].what, "Red barn at dawn");

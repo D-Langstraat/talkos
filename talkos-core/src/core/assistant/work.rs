@@ -11,19 +11,22 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use super::brain::{NoAnswer, Question, Task};
+use super::brain::{Carries, NoAnswer, Question, Task};
 use super::claims;
 use super::diagnose;
-use super::engine::{ask_permission, last_lines, Assistant, OnProgress, Pending, Session};
+use super::engine::{
+    ask_permission, last_lines, without_a_copy, Assistant, OnProgress, Pending, Session,
+};
 use super::explain::Evidence;
 use super::gate::Personal;
 use super::machine;
 use super::reply::{Progress, Reply};
-use super::safe::After;
+use super::safe::{After, Cover};
 use super::said_as;
 use super::windows;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::exec::consent::{must_ask, Agreed, Asking, Author};
+use crate::core::exec::copies::Without;
 use crate::core::exec::fetching::{self, Fetch};
 use crate::core::exec::harmless;
 use crate::core::exec::how_far::how_far;
@@ -582,7 +585,15 @@ impl Assistant {
             job.may_look_there |=
                 fetching::only_fetches(&command, &self.cwd(session), &self.parts.home).is_some();
             job.allowed.add(&command);
-            self.do_step(session, &mut job, &plan, progress);
+            if let Err(why) = self.do_step(session, &mut job, &plan, progress) {
+                let shown = plan.commands.join("\n");
+                let mut plan = plan.clone();
+                plan.leans_on_a_copy = false;
+                plan.for_good = true;
+                job.next = Some(plan);
+                session.pending = Some(Pending::Job(Box::new(job)));
+                return without_a_copy(&why).details(shown);
+            }
             if let Some(says) = self.cut_off.clone() {
                 return self.wrap_up(&job, &says, false);
             }
@@ -795,6 +806,7 @@ impl Assistant {
             // more. The names of files are no text to follow.
             let read_something = job.has_read;
             let cover = self.cover(session, &plan, &rating);
+            plan.leans_on_a_copy = cover == Cover::Copy;
             let approved =
                 self.settings
                     .commands
@@ -805,11 +817,7 @@ impl Assistant {
                 && !(asking != Asking::More && self.may_fetch(&job, &there))
                 && (read_something
                     || plan.own_idea
-                    || !self.parts.always.covers(
-                        &plan.commands,
-                        Author::Paco,
-                        &self.where_i_am(session),
-                    ));
+                    || !self.covered_by_always(session, &plan, &rating, &cover));
             if ask || plan.raised && !job.allowed.covers(&command) {
                 job.next = Some(plan.clone());
                 session.pending = Some(Pending::Job(Box::new(job)));
@@ -825,7 +833,7 @@ impl Assistant {
                             back = back
                         ),
                         &plan,
-                        &self.where_i_am(session),
+                        &self.here(session),
                     )
                 } else {
                     // Names and new files can be put back. Anything else can't
@@ -854,13 +862,21 @@ impl Assistant {
                     ask_permission(
                         t!("work.go_ahead", notes = notes, say = say, undo = undo),
                         &plan,
-                        &self.where_i_am(session),
+                        &self.here(session),
                     )
                 };
                 reply.source = answer.source;
                 return reply.details(command);
             }
-            self.do_step(session, &mut job, &plan, progress);
+            if let Err(why) = self.do_step(session, &mut job, &plan, progress) {
+                let shown = plan.commands.join("\n");
+                let mut plan = plan.clone();
+                plan.leans_on_a_copy = false;
+                plan.for_good = true;
+                job.next = Some(plan);
+                session.pending = Some(Pending::Job(Box::new(job)));
+                return without_a_copy(&why).details(shown);
+            }
             if let Some(says) = self.cut_off.clone() {
                 return self.wrap_up(&job, &says, false);
             }
@@ -939,10 +955,9 @@ impl Assistant {
                     format!("Asked: {goal}\n\n{seen}", goal = job.goal, seen = redact(&seen.join("\n\n"))),
                 ),
             ],
-            personal: vec![Personal("your goal and what the commands printed".into())],
             schema: None,
             max_tokens: Some(160),
-            ..Question::default()
+            ..Question::with(Carries::Theirs(vec![Personal("your goal and what the commands printed".into())]))
         };
         let answer = self.brain.ask(&question, job.agreed, &mut |_| {}).ok()?;
         let text = answer.text.trim().to_string();
@@ -1073,12 +1088,24 @@ impl Assistant {
         all
     }
 
-    fn do_step(&mut self, session: &mut Session, job: &mut Job, plan: &Plan, progress: OnProgress) {
+    /// It fails before anything has run when a copy was promised and there is
+    /// none.
+    fn do_step(
+        &mut self,
+        session: &mut Session,
+        job: &mut Job,
+        plan: &Plan,
+        progress: OnProgress,
+    ) -> Result<(), Without> {
         let command = plan.commands.join(" && ");
         progress(Progress::Doing(t!("work.running", command = command)));
         let mut cwd = self.cwd(session);
         let rating = plan.assess();
-        let before = self.look_first(&plan.commands, &cwd, &rating);
+        let before = match self.look_first(&plan.commands, &cwd, &rating) {
+            Ok(before) => before,
+            Err(none) if plan.leans_on_a_copy => return Err(none.0),
+            Err(none) => none.1,
+        };
         self.ran.borrow_mut().extend(plan.commands.iter().cloned());
         let result = self.run_noted(plan, &mut cwd);
         // A step that changes something prints as well, whatever it likes.
@@ -1152,6 +1179,7 @@ impl Assistant {
             });
         }
         job.ran.push(command);
+        Ok(())
     }
 
     fn next_step(&self, session: &Session, job: &Job) -> Question {
@@ -1200,9 +1228,6 @@ impl Assistant {
                 LlmChatMessage::new("system", if job.is_question { TO_FIND_OUT } else { TO_DO }),
                 LlmChatMessage::new("user", user),
             ],
-            personal: vec![Personal(
-                "your goal, the kind of system this is, and what the commands print".into(),
-            )],
             schema: Some(json!({
                 "type": "object",
                 "properties": {
@@ -1213,7 +1238,9 @@ impl Assistant {
                 "required": ["about", "command", "finished"]
             })),
             max_tokens: Some(300),
-            ..Question::default()
+            ..Question::with(Carries::Theirs(vec![Personal(
+                "your goal, the kind of system this is, and what the commands print".into(),
+            )]))
         }
     }
 
@@ -1241,9 +1268,6 @@ impl Assistant {
                     ),
                 ),
             ],
-            personal: vec![Personal(
-                "your question and the kind of system this is".into(),
-            )],
             schema: Some(json!({
                 "type": "object",
                 "properties": {
@@ -1253,7 +1277,7 @@ impl Assistant {
                 "required": ["about", "command"]
             })),
             max_tokens: Some(300),
-            ..Question::default()
+            ..Question::with(Carries::Theirs(vec![Personal("your question and the kind of system this is".into())]))
         };
         for _ in 0..2 {
             let answer = self.brain.ask(&asked, false, &mut |_| {}).ok()?;

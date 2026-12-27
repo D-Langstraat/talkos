@@ -18,7 +18,7 @@ use super::said_at::{self, Said, Things};
 use crate::core::chat_name::{self, NamedBy};
 use crate::core::memory::{Conversation, ConversationMessage};
 use crate::core::semantic_search::chat_indexer;
-use crate::core::stores;
+use crate::core::stores::{self, Went};
 
 /// More than this many are in the list only as a number.
 const LISTED: usize = 40;
@@ -693,9 +693,18 @@ impl Assistant {
         doomed: &Doomed,
         with_facts: bool,
     ) -> Result<(), String> {
-        let mut said: Vec<String> = Vec::new();
+        let mut went = Went::default();
         for id in &doomed.ids {
-            said.extend(self.messages(*id).into_iter().map(|m| m.message));
+            let all = self.messages(*id);
+            let times: Vec<Option<i64>> = all.iter().map(|m| in_ms(&m.timestamp)).collect();
+            for (at, message) in all.into_iter().enumerate() {
+                if let Some(from) = times[at].filter(|_| message.role == "user") {
+                    // Until the answer, which is written down last.
+                    let to = times.get(at + 1).copied().flatten().unwrap_or(from);
+                    went.when.push((from - 100, to.max(from) + 500));
+                }
+                went.said.push(message.message);
+            }
         }
         if with_facts {
             for id in &doomed.ids {
@@ -707,8 +716,9 @@ impl Assistant {
             .delete_conversations(&doomed.ids)
             .map_err(|e| e.to_string())?;
         chat_indexer::erase_chats(&doomed.ids)?;
-        stores::scrub_said(&said).map_err(|e| e.to_string())?;
-        self.parts.undo.forget_words(&said)?;
+        stores::scrub_said(&went).map_err(|e| e.to_string())?;
+        self.parts.undo.forget_words(&went)?;
+        self.parts.looked_up.forget(&went)?;
         self.brain.forget_answers();
         if let Some(before) = &mut self.private {
             before.forget(&doomed.ids);
@@ -724,6 +734,11 @@ impl Assistant {
         }
         Ok(())
     }
+}
+
+fn in_ms(time: &str) -> Option<i64> {
+    let time = chrono::DateTime::parse_from_rfc3339(time).ok()?;
+    Some(time.timestamp_millis())
 }
 
 /// What was said and what was answered, side by side.

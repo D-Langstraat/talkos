@@ -1,0 +1,133 @@
+//! Numbers the way this person writes them: 13,000 here is 13.000 somewhere
+//! else. It goes by the region that is set on this computer.
+
+use std::sync::OnceLock;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marks {
+    /// Between the thousands.
+    pub thousands: String,
+    pub decimal: char,
+}
+
+impl Marks {
+    /// What `locale thousands_sep decimal_point` says, a line each. Without a
+    /// region there is no mark for thousands, and then it's as in English.
+    fn read(said: &str) -> Self {
+        let mut lines = said.lines();
+        let thousands = lines.next().unwrap_or("").to_string();
+        let decimal = lines.next().and_then(|line| line.chars().next());
+        match (thousands.is_empty(), decimal) {
+            (false, Some(decimal)) => Self { thousands, decimal },
+            (true, Some(',')) => Self {
+                thousands: ".".into(),
+                decimal: ',',
+            },
+            _ => Self {
+                thousands: ",".into(),
+                decimal: '.',
+            },
+        }
+    }
+
+    pub fn here() -> &'static Self {
+        static HERE: OnceLock<Marks> = OnceLock::new();
+        HERE.get_or_init(|| {
+            let out = std::process::Command::new("locale")
+                .args(["thousands_sep", "decimal_point"])
+                .output();
+            Self::read(&out.map_or(String::new(), |out| {
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            }))
+        })
+    }
+
+    /// Up to six places behind the point, and none that say nothing.
+    pub fn write(&self, value: f64) -> String {
+        let plain = format!("{}", ((value * 1e6).round() / 1e6).abs());
+        let (whole, places) = plain.split_once('.').unwrap_or((&plain, ""));
+        let mut out = String::new();
+        for (at, digit) in whole.chars().enumerate() {
+            if at > 0 && (whole.len() - at) % 3 == 0 {
+                out.push_str(&self.thousands);
+            }
+            out.push(digit);
+        }
+        if !places.is_empty() {
+            out.push(self.decimal);
+            out.push_str(places);
+        }
+        // Nothing is less than nothing, but not less than zero after rounding.
+        match value < 0.0 && out != "0" {
+            true => format!("-{out}"),
+            false => out,
+        }
+    }
+
+    /// "13,000" for a calculator: 13000. Anything that isn't only a number
+    /// stays as it is.
+    pub fn plain(&self, text: &str) -> Option<String> {
+        let bare = text.trim();
+        let digits = bare.strip_prefix('-').unwrap_or(bare);
+        let (whole, places) = match digits.split_once(self.decimal) {
+            Some((whole, places)) => (whole, Some(places)),
+            None => (digits, None),
+        };
+        let mut groups = whole.split(self.thousands.as_str());
+        let first = groups.next()?;
+        let all_digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+        let rest: Vec<&str> = groups.collect();
+        let fits = all_digits(first)
+            && (rest.is_empty() || first.len() <= 3)
+            && rest.iter().all(|g| g.len() == 3 && all_digits(g))
+            && places.is_none_or(all_digits);
+        fits.then(|| {
+            let sign = if bare.starts_with('-') { "-" } else { "" };
+            let places = places.map_or(String::new(), |p| format!(".{p}"));
+            format!("{sign}{first}{}{places}", rest.concat())
+        })
+    }
+
+    /// The numbers in what someone typed, as a calculator reads them.
+    pub fn as_typed(&self, text: &str) -> String {
+        let words = text.split(' ');
+        words
+            .map(|word| self.plain(word).unwrap_or_else(|| word.to_string()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_look_the_way_they_do_there() {
+        let here = Marks::read(",\n.\n");
+        let there = Marks::read(".\n,\n");
+        let bare = Marks::read("\n.\n");
+        assert_eq!(bare, here);
+        for (value, one, other) in [
+            (13000.0, "13,000", "13.000"),
+            (-1234567.5, "-1,234,567.5", "-1.234.567,5"),
+            (999.0, "999", "999"),
+            (0.25, "0.25", "0,25"),
+            (-0.0, "0", "0"),
+            (-0.0000001, "0", "0"),
+            (1e15, "1,000,000,000,000,000", "1.000.000.000.000.000"),
+        ] {
+            assert_eq!(here.write(value), one);
+            assert_eq!(there.write(value), other);
+            // And back again.
+            let again: f64 = here.plain(one).unwrap().parse().unwrap();
+            assert!((again - value).abs() < 1e-3, "{value}");
+        }
+        assert_eq!(there.as_typed("1.500,5 plus 2"), "1500.5 plus 2");
+        assert_eq!(here.as_typed("1,500 plus 2.5"), "1500 plus 2.5");
+        // No number: a date, a version, a list, words.
+        for text in ["12,5", "2026-12-24", "1,2,3", "", "about 3", "1.2.3"] {
+            assert_eq!(here.plain(text), None, "{text}");
+        }
+    }
+}

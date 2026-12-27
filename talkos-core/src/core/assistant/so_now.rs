@@ -328,7 +328,7 @@ pub(super) fn state_command() -> String {
     call("State", "")
 }
 
-fn listed(names: &[String]) -> String {
+pub(super) fn listed(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),

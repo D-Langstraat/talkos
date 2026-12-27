@@ -10,7 +10,7 @@ use crate::core::exec::journal::{redact, Record};
 use crate::core::text::shorten;
 use crate::t;
 
-use super::brain::{Question, Task};
+use super::brain::{Carries, Question, Task};
 use super::gate::Personal;
 
 /// Most of one piece of evidence that is shown to a model. Small models get
@@ -105,12 +105,13 @@ pub fn question(ask: &str, evidence: &[Evidence], persona: &str) -> Question {
             LlmChatMessage::new("system", persona),
             LlmChatMessage::new("user", prompt),
         ],
-        personal: evidence
-            .iter()
-            .filter(|item| item.personal)
-            .map(|item| Personal(item.origin.clone()))
-            .collect(),
-        ..Question::default()
+        ..Question::with(Carries::these(
+            evidence
+                .iter()
+                .filter(|item| item.personal)
+                .map(|item| Personal(item.origin.clone()))
+                .collect(),
+        ))
     }
 }
 
@@ -252,7 +253,7 @@ mod tests {
         let prompt = &question.messages[1].content;
         assert!(!prompt.contains("hunter2"));
         assert!(prompt.contains("Explain only using this evidence"));
-        assert_eq!(question.personal, [Personal("notes.txt".into())]);
+        assert_eq!(question.carries.personal(), [Personal("notes.txt".into())]);
     }
 
     #[test]

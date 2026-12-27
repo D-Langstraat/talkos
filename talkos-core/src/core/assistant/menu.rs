@@ -493,6 +493,8 @@ struct Window {
     goes_along: bool,
     /// The web has a desktop of its own, too.
     web_apart: bool,
+    /// The buttons to the desktops beside each.
+    ways: bool,
 }
 
 const SIDES: &[(&str, &str, &str)] = &[
@@ -550,6 +552,7 @@ impl Window {
             own: value("own-desktop").map(|way| way == "own"),
             goes_along: value("own-goes-along").as_deref() != Some("false"),
             web_apart: value("web-apart").as_deref() != Some("false"),
+            ways: value("way-buttons").as_deref() != Some("false"),
         }
     }
 
@@ -607,7 +610,14 @@ impl Window {
                 self.web_apart,
             );
             let web = web.more(t!("menu_more.web_apart"));
-            let rows = own.into_iter().chain([web, along]).chain(bar);
+            let ways = switch(
+                t!("own_desktop.buttons_on_top"),
+                "turn off the same bar on every desktop",
+                "turn on the same bar on every desktop",
+                self.ways,
+            );
+            let ways = ways.more(t!("menu_more.buttons_on_top"));
+            let rows = own.into_iter().chain([web, along, ways]).chain(bar);
             return section(t!("menu.where_things_sit"), rows.collect());
         }
         let sides: Vec<(&str, &str)> = SIDES
@@ -677,6 +687,7 @@ fn example(tab: &str) -> Option<&'static str> {
         "privacy" => t!("menu.say_for_privacy"),
         EACH => t!("menu.say_for_updates"),
         FOLDERS => t!("menu.say_for_folders"),
+        permissions::ALWAYS => t!("menu.say_for_always"),
         _ => return None,
     })
 }
@@ -1493,6 +1504,7 @@ mod tests {
                 "Paco has",
                 "The web has its own desktop",
                 "Take me to what opens",
+                "The same bar on every desktop",
                 "Task bar"
             ]
         );

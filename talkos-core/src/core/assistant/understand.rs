@@ -14,6 +14,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::abilities;
+use super::again::CHATTER;
 use super::cloud_voice::{cloud_wish, key_wish, voice_wish};
 use super::diagnose;
 use super::intent::Approval;
@@ -1826,9 +1827,47 @@ fn calculate(said: &Said) -> Option<Intent> {
     arithmetic(&rest.low.join(" ")).map(Intent::Calculate)
 }
 
+/// "Minus 100" right after a sum goes on from what came out. Only when it
+/// begins with what to do and holds nothing else.
+pub(super) fn sum_goes_on(text: &str, last: f64) -> Option<String> {
+    let low = text
+        .trim()
+        .trim_end_matches(['?', '.', '!', '='])
+        .to_lowercase();
+    let mut rest = low.trim();
+    while let Some((first, after)) = rest.split_once(' ') {
+        if !CHATTER.contains(&first.trim_end_matches(',')) {
+            break;
+        }
+        rest = after.trim_start();
+    }
+    const SIGNS: &[&str] = &[
+        "plus ",
+        "minus ",
+        "times ",
+        "multiplied by ",
+        "divided by ",
+        "over ",
+        "x ",
+        "squared",
+        "to the power of ",
+        "+",
+        "-",
+        "*",
+        "/",
+        "×",
+        "÷",
+        "^",
+    ];
+    let goes_on = SIGNS.iter().any(|sign| rest.starts_with(sign));
+    goes_on
+        .then(|| arithmetic(&format!("({last}) {rest}")))
+        .flatten()
+}
+
 /// Turn spoken arithmetic into an expression, or `None` if it is anything else.
 fn arithmetic(text: &str) -> Option<String> {
-    let mut text = format!(" {text} ");
+    let mut text = format!(" {} ", crate::core::numbers::Marks::here().as_typed(text));
     for (words, sign) in [
         ("% of", "*0.01*"),
         (" percent of", "*0.01*"),
@@ -2129,7 +2168,10 @@ fn find_files(said: &Said) -> Option<Intent> {
             && (rest.has_any(&["all", "every"])
                 || rest.low.last().is_some_and(|word| word.ends_with('s')))
     };
-    let weak = weak.or_else(|| said.after_any(&["print out", "print", "pull up"]).filter(many));
+    let weak = weak.or_else(|| {
+        said.after_any(&["print out", "print", "pull up"])
+            .filter(many)
+    });
     let (rest, certain) = match (strong, weak) {
         (Some(rest), _) => (rest, true),
         (None, Some(rest)) => (rest, false),
@@ -2307,8 +2349,45 @@ pub(super) const PROGRAMS: &[&str] = &[
 
 /// Built into Bash, so there is no file by that name.
 pub(super) const BUILT_IN: &[&str] = &[
-    "cd", "echo", "export", "source", ".", "[", "test", "true", "false", "read", "set", "unset",
-    "alias", "exit", "printf", "type", "ulimit", "umask", "wait", "eval", "exec", "command", ":",
+    "cd",
+    "echo",
+    "export",
+    "source",
+    ".",
+    "[",
+    "test",
+    "true",
+    "false",
+    "read",
+    "set",
+    "unset",
+    "alias",
+    "exit",
+    "printf",
+    "type",
+    "ulimit",
+    "umask",
+    "wait",
+    "eval",
+    "exec",
+    "command",
+    ":",
+    "trap",
+    "shopt",
+    "builtin",
+    "declare",
+    "typeset",
+    "readonly",
+    "pushd",
+    "popd",
+    "dirs",
+    "getopts",
+    "mapfile",
+    "readarray",
+    "disown",
+    "unalias",
+    "compgen",
+    "fc",
 ];
 
 /// A line of Bash with programs that nobody listed here, like one copied from
@@ -2320,7 +2399,9 @@ pub(super) fn is_a_line_of_bash(text: &str) -> bool {
 
 fn is_line_of_bash(text: &str, here: &BTreeSet<String>) -> bool {
     let line = text.trim();
-    let signs = ["&&", "||", " | ", "$(", " > ", " >> ", "2>"];
+    let signs = [
+        "&&", "||", " | ", "$(", " > ", " >> ", "2>", "<<", "<(", ">|",
+    ];
     let is_option = |w: &str| {
         // A dash or two on their own are a pause in a sentence.
         w.strip_prefix("--")
@@ -2349,7 +2430,7 @@ fn is_line_of_bash(text: &str, here: &BTreeSet<String>) -> bool {
     let signed = signed || named;
     let written = signed || has_option;
     // A sentence starts with a capital letter and ends like one.
-    let starts = line.starts_with(|c: char| c.is_ascii_lowercase() || "./~{([$_".contains(c));
+    let starts = line.starts_with(|c: char| c.is_ascii_lowercase() || "./~{([$_\\>".contains(c));
     if !written || !starts || line.ends_with(['?', '!']) {
         return false;
     }
@@ -2358,7 +2439,16 @@ fn is_line_of_bash(text: &str, here: &BTreeSet<String>) -> bool {
     };
     let names: Vec<&str> = script.commands.iter().filter_map(|c| c.name()).collect();
     // Most of these are English words too, so alone they need more to go by.
-    let certain = signed && (has_option || line.contains(['$', '"', '\'']));
+    // "set -e", "command rm -r box": an option right behind it, or a program.
+    let second = line.split_whitespace().nth(1).unwrap_or_default();
+    let short = second.strip_prefix(['-', '+']).unwrap_or_default();
+    let switch = (1..4).contains(&short.len()) && short.chars().all(|c| c.is_ascii_alphabetic());
+    let starts_one = ["command", "builtin", "exec", "eval"].contains(names.first().unwrap_or(&""))
+        && has_option
+        && here.contains(second);
+    let certain = signed && (has_option || line.contains(['$', '"', '\'']) || line.contains("<<"))
+        || switch
+        || starts_one;
     if names.is_empty() || !certain && names.iter().all(|n| BUILT_IN.contains(n)) {
         return false;
     }
@@ -3137,6 +3227,26 @@ mod tests {
 
     fn powers(text: &str, action: PowerAction) {
         assert_eq!(u(text), Some(Intent::Power(action)), "{text}");
+    }
+
+    #[test]
+    fn a_sum_goes_on_from_the_last_one() {
+        for (text, sum) in [
+            ("minus 100", Some("(13000)-100")),
+            ("and then times 3?", Some("(13000)*3")),
+            ("divided by 2 plus 1", Some("(13000)/2+1")),
+            ("squared", Some("(13000)^2")),
+            ("- 5", Some("(13000) - 5")),
+            // Words on their own, or a sum of its own.
+            ("minus sign on a keyboard", None),
+            ("times square", None),
+            ("plus size clothes", None),
+            ("what is 5 plus 5", None),
+            ("100", None),
+            ("no", None),
+        ] {
+            assert_eq!(sum_goes_on(text, 13000.0).as_deref(), sum, "{text}");
+        }
     }
 
     #[test]

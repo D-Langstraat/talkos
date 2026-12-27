@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, Duration, Local, TimeZone};
 use serde::{Deserialize, Serialize};
 
-use super::brain::{json_in, Question, Task};
+use super::brain::{json_in, Carries, Question, Task};
 use super::claims;
 use super::engine::{asks_what_was, Assistant, OnProgress, Session};
 use super::reply::{Progress, Reply};
@@ -22,8 +22,9 @@ use super::schedule::same;
 use super::sure;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::encyclopedia::{self, Found, Page, Trouble};
-use crate::core::paths;
+use crate::core::keep;
 use crate::core::settings::LookUp;
+use crate::core::stores::Went;
 use crate::core::web_page;
 use crate::t;
 
@@ -69,10 +70,7 @@ impl LookedUp {
     }
 
     fn all(&self) -> Vec<Kept> {
-        std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        keep::read(&self.path)
     }
 
     fn save(&self, all: &[Kept]) -> Result<(), String> {
@@ -83,10 +81,18 @@ impl LookedUp {
             };
         }
         let text = serde_json::to_string_pretty(all).map_err(|e| e.to_string())?;
-        if let Some(folder) = self.path.parent() {
-            paths::create_private_dir(folder).map_err(|e| e.to_string())?;
+        keep::write_ours(&self.path, text)
+    }
+
+    /// What was looked up in a chat goes with it.
+    pub(super) fn forget(&self, went: &Went) -> Result<(), String> {
+        let mut all = self.all();
+        let before = all.len();
+        all.retain(|one| !went.was_that_second(one.at) && !went.said.contains(&one.question));
+        match all.len() < before {
+            true => self.save(&all),
+            false => Ok(()),
         }
-        std::fs::write(&self.path, text).map_err(|e| e.to_string())
     }
 
     fn add(&self, new: Kept) -> Result<(), String> {
@@ -789,7 +795,11 @@ fn lines_with(text: &str, said: &str) -> String {
 
 /// Whether the names and numbers of an answer are really on the page.
 fn is_on_the_page(answer: &str, page: &Page, question: &str) -> bool {
-    let there = format!("{} {} {question}", page.title, page.text).to_lowercase();
+    is_said_in(answer, &format!("{} {}", page.title, page.text), question)
+}
+
+pub(super) fn is_said_in(answer: &str, text: &str, question: &str) -> bool {
+    let there = [text, question].join(" ").to_lowercase();
     let there: std::collections::BTreeSet<&str> = there
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -1111,7 +1121,7 @@ impl Assistant {
                 "required": ["subject", "search"]
             })),
             max_tokens: Some(60),
-            ..Question::default()
+            ..Question::with(Carries::OnlyTheirWords)
         };
         let Ok(said) = self.brain.ask_once(&whole, false, &mut |_| {}) else {
             return Vec::new();
@@ -1441,7 +1451,7 @@ impl Assistant {
                 "required": ["found", "words", "answer"]
             })),
             max_tokens: Some(320),
-            ..Question::default()
+            ..Question::with(Carries::OnlyTheirWords)
         };
         let said = self.brain.ask_once(&whole, false, &mut |_| {}).ok();
         let Some(said) = said else {

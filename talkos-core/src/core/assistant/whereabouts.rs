@@ -20,6 +20,7 @@ use crate::core::exec::lexer;
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::exec::runner::Outcome;
 use crate::core::exec::safety::{self, Risk};
+use crate::core::exec::unwrap::{self, ForShell};
 use crate::core::files::find::{self, Query};
 use crate::core::paths;
 
@@ -151,6 +152,7 @@ fn missing_from(command: &str, here: &Path) -> Option<String> {
         .filter(|w| !w.text.starts_with('-') && !w.expands)
         .collect();
     let says = |what: &str| words.first().is_some_and(|w| w.text == what);
+    let mut file = Vec::new();
     let things = match name {
         "rm" | "rmdir" | "unlink" => things.as_slice(),
         // The last one is where it goes, and may be new.
@@ -164,7 +166,16 @@ fn missing_from(command: &str, here: &Path) -> Option<String> {
             things.get(flags..=flags)?
         }
         "tar" => return None,
-        "unzip" | "bash" | "sh" | "python3" => things.get(..1)?,
+        "unzip" => things.get(..1)?,
+        // Only a script by its name. A line after "-c" is no file.
+        "bash" | "sh" | "dash" | "zsh" => {
+            match unwrap::for_a_shell(name, &one.words[1 + usize::from(by_root)..]) {
+                ForShell::File(script) => file.extend(things.iter().find(|w| **w == &script)),
+                _ => return None,
+            }
+            file.as_slice()
+        }
+        "python3" if words.first().is_some_and(|w| !w.text.starts_with('-')) => things.get(..1)?,
         // Only what the person themselves couldn't read is behind a password.
         "cat" | "less" | "head" | "tail" | "nano" if !by_root => return None,
         "cat" | "less" => things.as_slice(),
@@ -179,7 +190,8 @@ fn missing_from(command: &str, here: &Path) -> Option<String> {
             let there = here.join(name).symlink_metadata();
             there.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
         })
-        .filter(|_| !forced)
+        // `bash <(curl x)`: a name that Bash makes when it runs.
+        .filter(|name| !forced && !name.starts_with("/dev/"))
         .map(str::to_string)
 }
 

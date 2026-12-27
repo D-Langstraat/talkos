@@ -25,7 +25,7 @@ use super::asks;
 use super::backup;
 use super::bash_or_talk::{self, Read};
 use super::bookmarks;
-use super::brain::{Brain, NoAnswer, Question, Source, StillDown, Task, Trouble};
+use super::brain::{Brain, Carries, NoAnswer, Question, Source, StillDown, Task, Trouble};
 use super::browser;
 use super::changed;
 use super::chats;
@@ -53,6 +53,7 @@ use super::hot_keys;
 use super::housekeeping;
 use super::icon_sizes;
 use super::icons;
+use super::in_manuals;
 use super::in_use;
 use super::installers;
 use super::intent::Approval;
@@ -125,7 +126,9 @@ use super::timer;
 use super::to_do;
 use super::told;
 use super::typed_in;
-use super::understand::{all_of_a_kind, exactly, is_a_line_of_bash, kind_of, understand};
+use super::understand::{
+    all_of_a_kind, exactly, is_a_line_of_bash, kind_of, sum_goes_on, understand,
+};
 use super::update_rows::{self, Which};
 use super::voice;
 use super::was_busy;
@@ -148,13 +151,15 @@ use crate::core::desktop::apps::{self, App, Found};
 use crate::core::desktop::panels;
 use crate::core::desktop::preferences::{self, Ask, To};
 use crate::core::desktop::spoken_key;
-use crate::core::desktop::{detached, Desktop, Level, PowerAction, SystemAction};
-use crate::core::exec::always::{self, Allowed, Always};
-use crate::core::exec::consent::{must_ask, Agreed, Approved, Asking, Author};
+use crate::core::desktop::{begun, Desktop, Level, PowerAction, SystemAction};
+use crate::core::exec::always::{self, Allowed, Always, Spot};
+use crate::core::exec::consent::{must_ask, Agreed, Approved, Asking};
 use crate::core::exec::copies::{Copies, Without};
 use crate::core::exec::journal::{self, Journal, Record};
+use crate::core::exec::lexer;
 use crate::core::exec::mistakes::{better_form, known_mistake};
 use crate::core::hands_off;
+use crate::core::numbers::Marks;
 
 use crate::core::exec::floor::{Fallen, Floor};
 use crate::core::exec::how_far::how_far;
@@ -170,6 +175,7 @@ use crate::core::exec::whole_screen;
 use crate::core::exec::{one_job, runner};
 use crate::core::files::find::{self, Hit, Kind, Query};
 use crate::core::files::index::FileIndex;
+use crate::core::keep;
 use crate::core::keys::{self, Secret};
 use crate::core::memory::MemoryCache;
 use crate::core::paths;
@@ -179,7 +185,7 @@ use crate::core::semantic_search::{chat_indexer, SemanticSearchService};
 use crate::core::settings::{
     AiMode, CloudSettings, Housekeeping, Keep, Settings, Showing, Typos, VoiceSettings,
 };
-use crate::core::stores::{self, Part};
+use crate::core::stores;
 use crate::core::system_record::SystemRecord;
 use crate::core::text::shorten;
 use crate::core::theme::Theme;
@@ -241,6 +247,8 @@ pub struct Parts {
     pub pictures_second: String,
     /// What was found there.
     pub looked_up: super::looked_up::LookedUp,
+    /// The help and the manuals of this computer.
+    pub manuals: super::in_manuals::Manuals,
     pub gate: Gate,
     /// Makes the way to the cloud model from the settings and the key.
     pub cloud_from: Box<CloudFrom>,
@@ -415,7 +423,7 @@ pub(super) struct Turn {
     pub text: String,
     /// Holds something read from the user's files, logs or chats.
     pub private: bool,
-    /// Said while everything stayed on this computer, so it still does.
+    /// The cloud hasn't read it, so it doesn't go there with a later question.
     pub stayed: bool,
     /// How it was put to the model, when that was more than the text. The next
     /// question has to begin the same way, or the model reads it all again.
@@ -511,6 +519,8 @@ pub struct Assistant {
     pub(super) has_read: bool,
     /// The question that something was read for.
     pub(super) reads_for: Option<String>,
+    /// A question that no manual answered.
+    pub(super) not_in_manuals: Option<String>,
     /// This sign-in was looked at.
     pub(super) signed_in: bool,
     /// Started at the sign-in, and no window was there yet: what, why and
@@ -520,6 +530,14 @@ pub struct Assistant {
     pub(super) opens_next: VecDeque<Todo>,
     /// When someone said something last, and since when they were away before.
     pub(super) last_here: Option<chrono::DateTime<chrono::Local>>,
+    pub(super) way: super::front::Way,
+    /// The model read it already, and this is what it made of it.
+    pub(super) settled: bool,
+    /// Whether an answer in words gets a few words up front instead of the whole
+    /// list.
+    pub(super) lean: bool,
+    /// What came out of the sum that was just asked.
+    last_sum: Option<f64>,
     /// Words in the window that got others, and at which question that was.
     pub(super) relabelled: Option<(&'static crate::core::theme::Shown, usize)>,
     pub(super) asked_so_far: usize,
@@ -606,6 +624,7 @@ pub struct Assistant {
     pub(super) may_look_up: Option<looked_up::Wanted>,
     /// The updates run, or did a moment ago.
     pub(super) keeps_house: bool,
+    pub(super) has_seen_the_house: bool,
     /// The hello said that there is a new version.
     pub(super) said_its_new: std::cell::Cell<bool>,
     /// The hello told which folders he reads, from before that was asked.
@@ -743,11 +762,16 @@ impl Assistant {
             read_in_part: false,
             has_read: false,
             reads_for: None,
+            not_in_manuals: None,
             signed_in: false,
             late: Vec::new(),
             opens_next: VecDeque::new(),
             last_here: None,
             relabelled: None,
+            way: Default::default(),
+            settled: false,
+            lean: false,
+            last_sum: None,
             asked_so_far: 0,
             in_a_shortcut: false,
             no_meaning: None,
@@ -764,6 +788,7 @@ impl Assistant {
             page_read: None,
             may_look_up: None,
             keeps_house: false,
+            has_seen_the_house: false,
             said_its_new: std::cell::Cell::new(false),
             says_what_he_reads: std::cell::Cell::new(false),
             needs_a_new_sign_in: std::cell::Cell::new(false),
@@ -1372,6 +1397,12 @@ impl Assistant {
                 ..Reply::say(self.cut_off.take().unwrap_or(t!("engine.stopped").into()))
             };
         }
+        for file in keep::set_aside() {
+            let what = stores::what_is_in(&file);
+            let file = paths::friendly(&file);
+            let told = t!("engine.set_aside", what = what, file = file);
+            reply.text = format!("{}\n\n{told}", reply.text);
+        }
         if reply.took_ms == 0 {
             reply.took_ms = started.elapsed().as_millis() as u64;
         }
@@ -1607,12 +1638,28 @@ impl Assistant {
 
     /// What I know by heart comes first. When that finds nothing, it isn't
     /// the end: a model may understand what was meant, and can look further.
+    fn calculate(&mut self, expression: &str) -> Reply {
+        match meval::eval_str(expression) {
+            Ok(value) if value.is_finite() => {
+                self.last_sum = Some(value);
+                Reply::say(Marks::here().write(value))
+            }
+            Ok(_) => Reply::sorry(t!("engine.that_has_no_answer_something_is")),
+            Err(_) => Reply::sorry(t!("engine.i_couldnt_make_sense_of_that")),
+        }
+    }
+
     pub(super) fn answer(
         &mut self,
         session: &mut Session,
         text: &str,
         progress: OnProgress,
     ) -> Reply {
+        // Only right after it. Later the model sees what was said.
+        let last = self.last_sum.take().filter(|_| session.pending.is_none());
+        if let Some(sum) = last.and_then(|last| sum_goes_on(text, last)) {
+            return self.calculate(&sum);
+        }
         if let Some(reply) = self.by_shortcut(session, text, progress) {
             return reply;
         }
@@ -1698,6 +1745,9 @@ impl Assistant {
             if let Some(reply) = self.desktops(session, text, progress) {
                 return reply;
             }
+        }
+        if let Some(reply) = self.read_whole(session, text, progress) {
+            return reply;
         }
         if !answers_a_question && !self.pressed && pick(text, &session.choices).is_none() {
             // Slips of the finger go first, so everything below reads what
@@ -2811,6 +2861,11 @@ impl Assistant {
                 return reply;
             }
         }
+        if in_manuals::may_be_in_them(text) {
+            if let Some(reply) = self.ask_the_manuals(text, progress) {
+                return reply;
+            }
+        }
         // A question about this computer is answered by looking.
         if asks_about_this_computer(text) {
             return self.work_on(session, Job::question(text), progress);
@@ -3017,7 +3072,7 @@ impl Assistant {
             Intent::WhatWasSent => self.what_was_sent(),
             Intent::ReadFolder(folder) => self.read_folder(session, &folder, None),
             Intent::ForgetFolder(folder) => self.forget_folder(session, &folder, progress),
-            Intent::Calculate(expression) => calculate(&expression),
+            Intent::Calculate(expression) => self.calculate(&expression),
             Intent::Weather(place) => self.weather(session, place),
             Intent::Play(wish) => self.playing(session, wish, progress),
             Intent::TakeOut(name) => self.take_out(&name),
@@ -3095,7 +3150,7 @@ impl Assistant {
             },
             Pending::Plan(plan) => {
                 // Said about the folder it was asked in, wherever it goes.
-                let may = may_go_unasked(&plan, &self.where_i_am(session));
+                let may = may_go_unasked(&plan, &self.here(session));
                 let mut reply = self.run_plan(session, &plan, progress);
                 if reply.ok {
                     reply.text.push_str(&self.dont_ask_again(may, answer));
@@ -3145,7 +3200,9 @@ impl Assistant {
                 let reply = self.run_plan(session, &plan, progress);
                 self.more_room(before, reply)
             }
-            Pending::GetModel(needs) | Pending::FirstModel(needs) => self.start_download(needs),
+            Pending::GetModel(needs) | Pending::FirstModel(needs) => {
+                self.get_the_model(session, needs, progress)
+            }
             Pending::Power(action) => {
                 // Written down first: right after this, nobody is here.
                 let says = match (answer, always::going(action)) {
@@ -3219,7 +3276,7 @@ impl Assistant {
                 Reply::ask_back(t!("engine.which_one_say_it_in_other"))
             }
             Pending::Job(job) => {
-                let here = self.where_i_am(session);
+                let here = self.here(session);
                 let waiting = job.waiting().map(|plan| may_go_unasked(plan, &here));
                 let mut reply = self.work_on(session, *job, progress);
                 // Only for what came to something. A step that led nowhere is
@@ -3279,7 +3336,7 @@ impl Assistant {
         let reply = ask_permission(
             t!("engine.did_you_mean_this", meaning = wrong.meaning),
             &plan,
-            &self.where_i_am(session),
+            &self.here(session),
         );
         session.pending = Some(Pending::Plan(plan));
         Reply {
@@ -3297,11 +3354,29 @@ impl Assistant {
         progress: OnProgress,
     ) -> Option<Reply> {
         let needs = whole_screen::needed(command, &diagnose::program_file)?;
-        if safety::assess(command).is_forbidden() {
-            return None;
+        let mut plan = Plan::new(t!("engine.run_this_command"), vec![command.to_string()]);
+        plan.typed = true;
+        plan.by_enter = true;
+        // What comes before it and changes something runs here, where it can be
+        // looked at, asked and taken back. Only the last part needs a terminal.
+        let parts = whole_screen::before_the_last(command);
+        let changes =
+            |(before, _): &(String, String)| before.lines().any(|line| !only_moves_around(line));
+        if let Some((before, last)) = parts.filter(changes) {
+            let mut then = plan.clone();
+            then.commands = vec![last];
+            then.on_a_screen = Some(needs.program);
+            plan.commands = vec![before.clone()];
+            plan.then = Some(Box::new(then));
+            if let Some(mistake) = known_mistake(&before) {
+                plan.summary = t!("engine.run_it_anyway", mistake = mistake);
+                plan.show_first = true;
+            }
+            return Some(self.propose(session, plan, progress));
         }
         let live = session.as_typed.take().is_some_and(|c| c == command);
-        if let Some(once) = needs.once.filter(|_| !live) {
+        let alone = whole_screen::before_the_last(command).is_none();
+        if let Some(once) = needs.once.filter(|_| !live && alone) {
             let mut plan = Plan::new(t!("engine.look_at_what_runs"), vec![once]);
             plan.instead_of = Some(command.to_string());
             let mut reply = self.run_plan(session, &plan, progress);
@@ -3311,8 +3386,8 @@ impl Assistant {
                 return Some(reply.choice(t!("engine.watch_it_live"), format!("$ {command}")));
             }
         }
-        let folder = self.cwd(session);
-        Some(self.launch_in_a_terminal(&needs.program, command, &folder))
+        plan.on_a_screen = Some(needs.program);
+        Some(self.propose(session, plan, progress))
     }
 
     /// A command with a slip of the finger that was put right. One that only
@@ -3330,34 +3405,36 @@ impl Assistant {
         let [command] = found.fix.as_ref()?.commands.as_slice() else {
             return None;
         };
-        let rating = safety::assess(command);
+        let mut plan = Plan::new(t!("engine.run_this_command"), vec![command.clone()]);
+        plan.typed = true;
+        plan.instead_of = Some(typed.to_string());
+        // First how it would run here, and then what to think of that.
+        let (mut plan, _) = self.fit(session, plan).ok()?;
+        if plan.raised || self.under_the_floor(session, &plan).is_some() {
+            return None;
+        }
+        let rating = plan.assess();
         let looks = rating.risk == Risk::ReadOnly && !rating.unsure && !rating.sudo;
         // It is a guess at what was meant, so what goes for good is asked.
         if rating.is_forbidden() || rating.is_destructive() {
             return None;
         }
-        let mut plan = Plan::new(t!("engine.run_this_command"), vec![command.clone()]);
-        plan.typed = true;
-        plan.instead_of = Some(typed.to_string());
-        let safe = self.cover(session, &plan, &rating).is_safe();
-        let agreed = self.parts.always.covers(
-            std::slice::from_ref(command),
-            Author::User,
-            &self.where_i_am(session),
-        );
+        let cover = self.cover(session, &plan, &rating);
+        // Changes to files need the way back. What isn't about files has none.
+        let safe = cover.is_safe() || cover == Cover::NotTheirs;
+        let agreed = self.covered_by_always(session, &plan, &rating, &cover);
+        let more = self.settings.commands.ask == Asking::More;
         let approved = self.settings.commands.approved;
         let runs = match self.settings.commands.typos {
             Typos::Ask => agreed,
-            Typos::Looks => looks || agreed || approved.covers(&rating, false, safe),
-            Typos::Always => agreed || !rating.unsure && !rating.sudo && !rating.leaves,
+            _ if more => looks || agreed,
+            Typos::Looks => looks || agreed || approved.covers(&rating, false, cover.is_safe()),
+            Typos::Always => agreed || safe && !rating.unsure && !rating.sudo && !rating.leaves,
         };
         if !runs {
             return None;
         }
-        let (mut plan, _) = self.fit(session, plan).ok()?;
-        if plan.raised || self.under_the_floor(session, &plan).is_some() {
-            return None;
-        }
+        plan.leans_on_a_copy = cover == Cover::Copy;
         plan.typed = true;
         let mut reply = self.run_plan(session, &plan, &mut |_| {});
         reply.ran = Some(command.clone());
@@ -3438,7 +3515,10 @@ impl Assistant {
             }
             Err((command, problem)) => return Reply::sorry(problem.meaning).details(command),
         };
-        let rating = plan.assess();
+        let mut rating = plan.assess();
+        if let Some(name) = self.a_program_that_takes_folders(session, &plan) {
+            rating.takes_away(t!("safe.its_script_takes_folders", name = name));
+        }
         if rating.is_forbidden() {
             return Reply::sorry(t!(
                 "engine.i_wont_run_that_one",
@@ -3476,8 +3556,14 @@ impl Assistant {
         let asking = self.settings.commands.ask;
         let cover = match plan.undo {
             Some(_) => Cover::NothingToLose,
+            // In a terminal it goes on for as long as they like, and what it
+            // did there isn't seen from here.
+            None if plan.on_a_screen.is_some() && rating.is_destructive() => {
+                Cover::None(Without::Unknown)
+            }
             None => self.cover(session, &plan, &rating),
         };
+        plan.leans_on_a_copy = cover == Cover::Copy && !plan.for_good;
         let way_back = plan.undo.is_some() && !rating.is_destructive() && asking != Asking::More;
         // Whoever writes a command and presses Enter has said yes to it. Only
         // what would be gone for good is worth a second look.
@@ -3507,12 +3593,10 @@ impl Assistant {
         // without one.
         let ask = ask || plan.raised;
         let always = !plan.raised
-            && (self
-                .parts
-                .always
-                .covers(&plan.commands, author, &self.where_i_am(session))
+            && (self.covered_by_always(session, &plan, &rating, &cover)
                 || approved.covers(&rating, false, cover.is_safe()));
-        if always || (!ask && !plan.show_first) {
+        // What is worth a look first is shown, whatever was agreed to before.
+        if (always || !ask) && !plan.show_first {
             let mut reply = self.run_plan(session, &plan, progress);
             reply.text.insert_str(0, &notes);
             return reply;
@@ -3547,11 +3631,36 @@ impl Assistant {
         if plan.undo.is_none() {
             text.push_str(cover.in_words());
         }
-        let mut reply = ask_permission(text, &plan, &self.where_i_am(session));
+        let mut reply = ask_permission(text, &plan, &self.here(session));
         reply.careful = rating.is_destructive();
         let preview = plan.commands.join("\n");
         session.pending = Some(Pending::Plan(plan));
         reply.details(preview)
+    }
+
+    /// "Yes, always" to a kind of work on files counts while there is a way
+    /// back. What would be written over for good is a question again.
+    pub(super) fn covered_by_always(
+        &self,
+        session: &Session,
+        plan: &Plan,
+        rating: &safety::Assessment,
+        cover: &Cover,
+    ) -> bool {
+        // A program of its own may touch anything, and they said yes to that
+        // very line. That these files can't be kept is news.
+        let lost = !rating.unsure && matches!(cover, Cover::None(why) if *why != Without::Unknown);
+        !lost
+            && self.parts.always.covers(
+                &plan.commands,
+                plan.author(),
+                &Spot {
+                    folder: &self.where_i_am(session),
+                    home: &self.parts.home,
+                    // A new folder touches nothing that is there.
+                    kept: !matches!(cover, Cover::None(_)),
+                },
+            )
     }
 
     /// Fit a plan to this computer before anyone sees it: the rights this
@@ -3563,6 +3672,7 @@ impl Assistant {
     ) -> Result<(Plan, String), (String, Problem)> {
         let situation = (self.parts.situation)();
         let cwd = self.cwd(session);
+        plan.folder = Some(cwd.clone());
         let mut notes = String::new();
         for (i, command) in plan.commands.iter_mut().enumerate() {
             if let Some(fitted) = right_name::fit(command, &cwd, &self.parts.home) {
@@ -3610,6 +3720,13 @@ impl Assistant {
         match folder.strip_prefix(&self.parts.home) {
             Ok(rest) => Path::new("~").join(rest),
             Err(_) => folder,
+        }
+    }
+
+    pub(super) fn here(&self, session: &Session) -> Here {
+        Here {
+            folder: self.where_i_am(session),
+            home: self.parts.home.clone(),
         }
     }
 
@@ -3682,6 +3799,12 @@ impl Assistant {
         if let Some(reply) = self.without_bash().filter(|_| plan.typed || plan.by_enter) {
             return reply;
         }
+        if let Some(program) = &plan.on_a_screen {
+            let folder = self.cwd(session);
+            let command = plan.commands.join(" && ");
+            self.ran.borrow_mut().push(command.clone());
+            return self.launch_in_a_terminal(program, &command, &folder, plan.over_the_floor);
+        }
         // Only once it is here can be seen whether it needs a terminal.
         if let [install, line] = plan.commands.as_slice() {
             if plan.undo.is_none() && install.starts_with("sudo apt-get install -y ") {
@@ -3717,8 +3840,16 @@ impl Assistant {
         }));
         let mut cwd = self.cwd(session);
         self.ran.borrow_mut().extend(plan.commands.iter().cloned());
-        let before = (plan.undo.is_none() && !plan.for_good)
-            .then(|| self.look_first(&plan.commands, &cwd, &plan.assess()));
+        let before = match plan.undo.is_none() && !plan.for_good {
+            true => match self.look_first(&plan.commands, &cwd, &plan.assess()) {
+                Ok(before) => Some(before),
+                Err(none) if plan.leans_on_a_copy => {
+                    return self.without_a_copy(session, plan, &none.0)
+                }
+                Err(none) => Some(none.1),
+            },
+            false => None,
+        };
         let comes_back = before.as_ref().is_some_and(super::safe::Before::comes_back);
         if let (true, Err(why)) = (comes_back && !plan.typed, self.parts.undo.can_write()) {
             return Reply::sorry(t!("floor.not_without_a_way_back", why = why));
@@ -3757,7 +3888,33 @@ impl Assistant {
             let noted = self.remember_change("", about, Vec::new(), after.back);
             reply.choices.extend(noted.choices);
         }
+        if let Some(upkeep) = plan.sets.as_deref().filter(|_| result.success()) {
+            if !self.keep_upkeep(upkeep) {
+                reply.text.push_str(t!("housekeeping.but_not_saved"));
+            }
+        }
+        if let Some(then) = plan.then.as_deref().filter(|_| result.success()) {
+            let next = self.propose(session, then.clone(), progress);
+            let said = [reply.text.trim(), next.text.trim()].join(" ");
+            let choices = [reply.choices, next.choices.clone()].concat();
+            return Reply {
+                text: said.trim().to_string(),
+                choices,
+                ..next
+            };
+        }
         reply
+    }
+
+    /// There was going to be a copy, and that's why it could run. Without one
+    /// nothing has happened yet, and it is theirs to say.
+    fn without_a_copy(&mut self, session: &mut Session, plan: &Plan, why: &Without) -> Reply {
+        let mut plan = plan.clone();
+        plan.leans_on_a_copy = false;
+        plan.for_good = true;
+        let shown = plan.commands.join("\n");
+        session.pending = Some(Pending::Plan(plan));
+        without_a_copy(why).details(shown)
     }
 
     fn report(&mut self, session: &mut Session, plan: &Plan, result: &PlanResult) -> Reply {
@@ -3859,8 +4016,12 @@ impl Assistant {
         let mut reply = match self.diagnose(&record) {
             _ if whole_screen::wanted_one(&format!("{}{}", outcome.stdout, outcome.stderr)) => {
                 session.as_typed = Some(command.clone());
-                let folder = self.cwd(session);
-                return self.launch_in_a_terminal(t!("engine.that_program"), command, &folder);
+                // What came before it is done.
+                let mut there = Plan::new(plan.summary.clone(), vec![part.to_string()]);
+                there.typed = plan.typed;
+                there.by_enter = plan.by_enter;
+                there.on_a_screen = Some(t!("engine.that_program").to_string());
+                return self.propose(session, there, &mut |_| {});
             }
             _ if plan.typed => match self.find_it_and_go_on(session, &record) {
                 Some(reply) => return reply,
@@ -3980,7 +4141,7 @@ impl Assistant {
                 session.pending = Some(Pending::Plan(plan.clone()));
                 Reply {
                     ok: false,
-                    ..ask_permission(text, &plan, &self.where_i_am(session))
+                    ..ask_permission(text, &plan, &self.here(session))
                 }
                 .choice(t!("engine.explain_more"), "explain that")
             }
@@ -5219,7 +5380,7 @@ impl Assistant {
                 });
             }
         };
-        let command = detached(&panel.command);
+        let command = begun(&panel.command);
         match self.bring_up(&format!("the {name} page"), &command) {
             Ok(true) => Reply::say(says).stepping_aside(),
             Ok(false) => Reply::say(t!("engine.its_on_its_way", says = says)).stepping_aside(),
@@ -6864,8 +7025,21 @@ impl Assistant {
     fn nuke(&mut self, session: &mut Session) -> Reply {
         self.forget_private();
         self.parts.files = None;
-        let parts = [Part::Chats, Part::Search, Part::Records, Part::Changes];
-        let cleared = stores::clear(&parts);
+        // It would go on writing to a file that nobody sees any more.
+        let logs = self.parts.log.take().is_some();
+        let cleared = stores::clear_all().and_then(|()| {
+            // Looked at, and not taken for granted.
+            let left = [stores::left_over(), stores::strays()].concat();
+            match left.is_empty() && crate::core::keys::cloud_key().is_none() {
+                true => Ok(()),
+                false if left.is_empty() => Err(t!("engine.the_key_is_set_outside").into()),
+                false => Err(t!("engine.still_there", names = left.join(", "))),
+            }
+        });
+        let settings = self.forget_in_the_settings();
+        if logs {
+            self.parts.log = RuntimeLogCapture::new();
+        }
         match MemoryCache::new() {
             Ok(memory) => self.parts.memory = memory,
             Err(e) => return Reply::sorry(t!("engine.i_couldnt_start_over_restart_me", e = e)),
@@ -6878,10 +7052,28 @@ impl Assistant {
         self.search = SemanticSearchService::new();
         self.brain.forget_answers();
         *session = Session::in_folder(session.start.take());
-        match cleared {
+        match cleared.and(settings) {
             Ok(()) => Reply::say(t!("engine.gone_all_of_it_nice_to")),
             Err(e) => Reply::sorry(t!("engine.not_all_of_it_is_gone", e = e)),
         }
+    }
+
+    /// What the settings hold about someone and their data: folders, a town, a
+    /// service in the cloud. How it looks and behaves stays as they made it,
+    /// and the question says so.
+    fn forget_in_the_settings(&mut self) -> Result<(), String> {
+        let fresh = Settings::default();
+        self.has_to_read = false;
+        self.settings.files = fresh.files;
+        self.settings.weather = fresh.weather;
+        self.settings.web = fresh.web;
+        self.settings.cloud = fresh.cloud;
+        self.settings.ai.mode = fresh.ai.mode;
+        self.settings.voice.cloud = false;
+        self.settings.voice.cloud_says_everything = false;
+        self.brain.mode = self.settings.ai.mode;
+        self.brain.cloud = None;
+        self.settings.save()
     }
 
     /// Forgetting a fact means the chats that mention it lose it too, or
@@ -7581,7 +7773,7 @@ impl Assistant {
                 "required": ["request", "action", "target"]
             })),
             max_tokens: Some(160),
-            ..Question::default()
+            ..Question::with(Carries::OnlyTheirWords)
         };
         let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
         let choice: serde_json::Value = super::brain::json_in(&answer.text);
@@ -7690,7 +7882,7 @@ impl Assistant {
         let shown = plan.commands.join("\n");
         let text = t!("engine.should_i_do_that_for_you_2", said = said);
         session.pending = Some(Pending::Plan(plan.clone()));
-        Some(ask_permission(text.trim(), &plan, &self.where_i_am(session)).details(shown))
+        Some(ask_permission(text.trim(), &plan, &self.here(session)).details(shown))
     }
 
     /// Without a model there was no answer. What would bring one is offered.
@@ -7719,7 +7911,7 @@ impl Assistant {
                     verb = verb
                 );
                 session.pending = Some(Pending::Then(plan.clone(), asked.to_string()));
-                ask_permission(text, &plan, &self.where_i_am(session))
+                ask_permission(text, &plan, &self.here(session))
             }
             Some(StillDown::Missing) if reply.choices.is_empty() && !self.download.is_going() => {
                 reply.choice(t!("engine.get_a_model"), "get a model")
@@ -7752,7 +7944,7 @@ impl Assistant {
 
     /// The question with the conversation before it, newest first as far as it
     /// fits. What is theirs is only in there when it `stays` here.
-    fn with_what_was_said(
+    pub(super) fn with_what_was_said(
         &self,
         system: &str,
         extra: &str,
@@ -7767,7 +7959,8 @@ impl Assistant {
         // The question that comes before it names what is said in there.
         let private = self.is_private();
         for turn in self.turns.iter().rev().skip(1) {
-            if !stays && (turn.private && !private || turn.stayed) {
+            // Only what was said to the cloud itself is known over there.
+            if !stays && !private && (turn.private || turn.stayed && !self.brain.share_personal) {
                 continue;
             }
             let said = match &turn.sent {
@@ -7865,9 +8058,16 @@ impl Assistant {
         progress: OnProgress,
     ) -> Reply {
         progress(Progress::Doing("Thinking".into()));
-        if about.is_none() && !is_about_the_computer(text) {
-            if let Some(reply) = self.read_first(text, progress) {
-                return reply;
+        if about.is_none() {
+            if in_manuals::may_be_in_them(text) {
+                if let Some(reply) = self.ask_the_manuals(text, progress) {
+                    return reply;
+                }
+            }
+            if !is_about_the_computer(text) {
+                if let Some(reply) = self.read_first(text, progress) {
+                    return reply;
+                }
             }
         }
         if let Some(reply) = self.does_not_know(text) {
@@ -7939,7 +8139,10 @@ impl Assistant {
         if let Some(last) = &last {
             extra.push_str(&journal::redact(&last.text));
         }
-        let messages = self.with_what_was_said(&system, &extra, text, true);
+        let messages = match self.lean {
+            true => self.few_words_first(&facts, text),
+            false => self.with_what_was_said(&system, &extra, text, true),
+        };
         // To the cloud it goes only when the question is about it, and after a
         // yes.
         let meant = last.filter(|last| last.is_meant);
@@ -7963,11 +8166,10 @@ impl Assistant {
             messages,
             out,
             here: !recalled.is_empty() || self.learned.knows_about(text),
-            personal: match goes {
-                true => vec![Personal(t!("engine.what_just_ran").into())],
-                false => Vec::new(),
-            },
-            ..Question::default()
+            ..Question::with(match goes {
+                true => Carries::Theirs(vec![Personal(t!("engine.what_just_ran").into())]),
+                false => Carries::OnlyTheirWords,
+            })
         };
         let checks = about.is_none()
             && question.out.is_none()
@@ -8175,7 +8377,12 @@ impl Assistant {
         match result {
             Ok(answer) => {
                 let evidence = if private {
-                    question.personal.iter().map(|p| p.0.clone()).collect()
+                    question
+                        .carries
+                        .personal()
+                        .into_iter()
+                        .map(|p| p.0)
+                        .collect()
                 } else {
                     Vec::new()
                 };
@@ -8234,9 +8441,15 @@ fn ask_again(session: &mut Session, pending: Pending) -> Reply {
 }
 
 /// A question with a button for each answer. Pressing its number is enough.
-pub(super) fn ask_permission(text: impl Into<String>, plan: &Plan, folder: &Path) -> Reply {
+/// The folder a command starts in, and whose home it is.
+pub(super) struct Here {
+    folder: PathBuf,
+    home: PathBuf,
+}
+
+pub(super) fn ask_permission(text: impl Into<String>, plan: &Plan, here: &Here) -> Reply {
     let mut reply = Reply::ask(text, "yes");
-    if let Some(allowed) = may_go_unasked(plan, folder) {
+    if let Some(allowed) = may_go_unasked(plan, here) {
         // An update is several of them, and what is covered is said after it.
         let label = match snapshots::is_an_update(plan) {
             true => t!("engine.yes_always").to_string(),
@@ -8253,9 +8466,15 @@ pub(super) fn ask_permission(text: impl Into<String>, plan: &Plan, folder: &Path
 /// What "don't ask again" would allow, where it means something. A setup that
 /// runs once and a step a model came up with won't come back word for word, so
 /// there it is no choice. A program nobody asked for is a question every time.
-pub(super) fn may_go_unasked(plan: &Plan, folder: &Path) -> Option<BTreeSet<Allowed>> {
+pub(super) fn may_go_unasked(plan: &Plan, here: &Here) -> Option<BTreeSet<Allowed>> {
     let by_kind = |all: &BTreeSet<Allowed>| all.iter().all(|a| matches!(a, Allowed::Kind(_)));
-    always::meaning(&plan.commands, plan.author(), folder).filter(|all| {
+    // What it covers is looked at again each time, with the copy in mind.
+    let place = Spot {
+        folder: &here.folder,
+        home: &here.home,
+        kept: true,
+    };
+    always::meaning(&plan.commands, plan.author(), &place).filter(|all| {
         !plan.over_the_floor && !plan.raised && !plan.own_idea && (plan.typed || by_kind(all))
     })
 }
@@ -9733,15 +9952,30 @@ fn names(items: &[Item]) -> String {
     }
 }
 
-fn calculate(expression: &str) -> Reply {
-    match meval::eval_str(expression) {
-        Ok(value) if value.is_finite() => {
-            let rounded = (value * 1e6).round() / 1e6;
-            Reply::say(format!("{rounded}"))
-        }
-        Ok(_) => Reply::sorry(t!("engine.that_has_no_answer_something_is")),
-        Err(_) => Reply::sorry(t!("engine.i_couldnt_make_sense_of_that")),
-    }
+pub(super) fn without_a_copy(why: &Without) -> Reply {
+    let why = match why {
+        Without::TooBig => t!("safe.its_too_much_to_keep_a").trim().to_string(),
+        Without::Failed(what) => t!("safe.no_copy_of", what = what),
+        _ => t!("safe.i_cant_undo_this_one").trim().to_string(),
+    };
+    let mut reply = Reply::ask(t!("safe.stopped_without_a_copy", why = why), "yes");
+    reply.careful = true;
+    reply
+}
+
+/// `cd box`, `x=1`, `ls`: nothing is changed by it, and it only counts for what
+/// comes after.
+fn only_moves_around(line: &str) -> bool {
+    let around = |one: &lexer::Command| {
+        matches!(
+            one.name(),
+            None | Some("cd" | "pushd" | "popd" | "export" | "set")
+        ) && one.redirects.is_empty()
+    };
+    lexer::parse(line).is_ok_and(|script| {
+        let fine = script.substitutions.is_empty() && script.commands.iter().all(around);
+        fine || safety::assess(line).risk == Risk::ReadOnly
+    })
 }
 
 /// A command has an option, a path or a file in it. A sentence hasn't.

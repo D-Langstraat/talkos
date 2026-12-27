@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::chats::Doomed;
 use super::engine::Assistant;
 use super::reply::Reply;
-use crate::core::stores;
+use crate::core::{keep, stores};
 
 /// How long "undo" works.
 const SECONDS: i64 = 10;
@@ -29,10 +29,7 @@ fn file() -> PathBuf {
 }
 
 fn all() -> Vec<Leaving> {
-    std::fs::read_to_string(file())
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    keep::read(&file())
 }
 
 fn save(all: &[Leaving]) -> Result<(), String> {
@@ -43,7 +40,7 @@ fn save(all: &[Leaving]) -> Result<(), String> {
         };
     }
     let text = serde_json::to_string(all).map_err(|e| e.to_string())?;
-    std::fs::write(file(), text).map_err(|e| e.to_string())
+    keep::write_ours(&file(), text)
 }
 
 /// The chats that are on their way out, which no list shows any more.

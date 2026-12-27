@@ -6,7 +6,7 @@
 //! not everything was read, that is said. What a document says is something
 //! to read, and never something to do.
 
-use super::brain::{NoAnswer, Question, Source, Task};
+use super::brain::{Carries, NoAnswer, Question, Source, Task};
 use super::engine::{last_or_first, Assistant, OnProgress, Session};
 use super::explain::Evidence;
 use super::gate::Personal;
@@ -783,12 +783,13 @@ fn question(system: String, prompt: String, evidence: &[Evidence]) -> Question {
             LlmChatMessage::new("system", system),
             LlmChatMessage::new("user", prompt),
         ],
-        personal: evidence
-            .iter()
-            .filter(|item| item.personal)
-            .map(|item| Personal(item.origin.clone()))
-            .collect(),
-        ..Question::default()
+        ..Question::with(Carries::these(
+            evidence
+                .iter()
+                .filter(|item| item.personal)
+                .map(|item| Personal(item.origin.clone()))
+                .collect(),
+        ))
     }
 }
 

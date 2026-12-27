@@ -10,7 +10,7 @@
 //!
 //! No rule has to know about this, and nothing here knows any rule.
 
-use super::brain::{json_in, Question, Task};
+use super::brain::{json_in, Carries, Question, Task};
 use super::engine::{
     might_be_an_order, only_tells, pick, talks_or_asks, Assistant, OnProgress, Session,
 };
@@ -348,7 +348,7 @@ impl Assistant {
                 "required": ["is"]
             })),
             max_tokens: Some(20),
-            ..Question::default()
+            ..Question::with(Carries::OnlyTheirWords)
         };
         let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
         json_in(&answer.text)["is"].as_str()?.chars().next()

@@ -31,6 +31,7 @@ use super::schedule;
 use super::sense;
 use super::settings;
 use super::slips;
+use super::the_file::says_its_kind;
 use super::to_do::{self, Ask};
 use super::understand::{exactly, understand as built_in};
 use super::whereis;
@@ -612,7 +613,10 @@ impl Assistant {
     /// to this.
     fn leaves_lying(&self, text: &str, request: &str) -> usize {
         let same = |said: &str| self.sense_of(said).is_some_and(|s| s.request == request);
-        reading::unused(text, request, &same).len()
+        let left = reading::unused(text, request, &same);
+        left.iter()
+            .filter(|word| !says_its_kind(word, request))
+            .count()
     }
 
     /// A model worked out what was meant. Whether it was right shows in what
@@ -990,7 +994,7 @@ impl Assistant {
         text: &str,
         progress: OnProgress,
     ) -> Option<Putting> {
-        use super::brain::{json_in, Question, Task};
+        use super::brain::{json_in, Carries, Question, Task};
         use crate::core::ai_router::LlmChatMessage;
         progress(Progress::Doing(
             t!("engine.working_out_what_you_mean").into(),
@@ -1020,7 +1024,7 @@ impl Assistant {
                 "required": ["is", "wish"]
             })),
             max_tokens: Some(80),
-            ..Question::default()
+            ..Question::with(Carries::StaysHere("what was said before"))
         };
         let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
         let answer = json_in(&answer.text);
@@ -1176,7 +1180,7 @@ impl Assistant {
 
     /// For corrections that need an understanding of the language.
     fn put_right_by_model(&mut self, last: &str, meant: &str) -> Option<String> {
-        use super::brain::{json_in, Question, Task};
+        use super::brain::{json_in, Carries, Question, Task};
         use crate::core::ai_router::LlmChatMessage;
         let question = Question {
             task: Task::Understand,
@@ -1196,7 +1200,7 @@ impl Assistant {
                 "required": ["request"]
             })),
             max_tokens: Some(80),
-            ..Question::default()
+            ..Question::with(Carries::StaysHere("what was said before"))
         };
         let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
         let whole = json_in(&answer.text)["request"]

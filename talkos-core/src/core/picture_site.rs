@@ -167,7 +167,10 @@ const THEN: &[&str] = &[
 fn fits(title: &str, shows: &[String], words: &str) -> i32 {
     let asked = plain_words(words);
     let small = ["a", "an", "the", "some"];
-    let asked: Vec<&String> = asked.iter().filter(|w| !small.contains(&w.as_str())).collect();
+    let asked: Vec<&String> = asked
+        .iter()
+        .filter(|w| !small.contains(&w.as_str()))
+        .collect();
     let end = asked.iter().position(|w| THEN.contains(&w.as_str()));
     let thing = &asked[..end.filter(|end| *end > 0).unwrap_or(asked.len())];
     let Some(head) = thing.last() else {
@@ -236,7 +239,10 @@ impl Said {
 
     /// The last word before the place begins: "red wooden houses in Bergen".
     fn subject(&self) -> Option<&String> {
-        let end = self.words.iter().position(|(w, ..)| THEN.contains(&w.as_str()));
+        let end = self
+            .words
+            .iter()
+            .position(|(w, ..)| THEN.contains(&w.as_str()));
         let front = &self.words[..end.unwrap_or(self.words.len())];
         // "Red barn 2", "Red barn (12345678)".
         let is_word = |w: &&(String, bool, bool)| w.0.chars().all(char::is_alphabetic);
@@ -265,11 +271,54 @@ impl Said {
 /// Words that say how something is, and that are no name with a capital.
 fn is_plain(word: &str) -> bool {
     const PLAIN: &[&str] = &[
-        "red", "blue", "green", "yellow", "white", "black", "brown", "orange", "pink", "purple",
-        "gray", "grey", "gold", "golden", "silver", "old", "new", "big", "small", "little", "wild",
-        "wooden", "stone", "young", "tall", "long", "dark", "bright", "beautiful", "abandoned",
-        "the", "a", "an", "two", "three", "fresh", "ripe", "baked", "sleeping", "empty", "snowy",
-        "sandy", "rusty", "hot", "cold", "fried", "flying", "domestic",
+        "red",
+        "blue",
+        "green",
+        "yellow",
+        "white",
+        "black",
+        "brown",
+        "orange",
+        "pink",
+        "purple",
+        "gray",
+        "grey",
+        "gold",
+        "golden",
+        "silver",
+        "old",
+        "new",
+        "big",
+        "small",
+        "little",
+        "wild",
+        "wooden",
+        "stone",
+        "young",
+        "tall",
+        "long",
+        "dark",
+        "bright",
+        "beautiful",
+        "abandoned",
+        "the",
+        "a",
+        "an",
+        "two",
+        "three",
+        "fresh",
+        "ripe",
+        "baked",
+        "sleeping",
+        "empty",
+        "snowy",
+        "sandy",
+        "rusty",
+        "hot",
+        "cold",
+        "fried",
+        "flying",
+        "domestic",
     ];
     PLAIN.contains(&word)
 }
@@ -414,7 +463,9 @@ fn root(word: &str) -> String {
         return word[..word.len() - 2].to_string();
     }
     let one = word.strip_suffix('s').filter(long);
-    one.filter(|w| !w.ends_with('s')).unwrap_or(word).to_string()
+    one.filter(|w| !w.ends_with('s'))
+        .unwrap_or(word)
+        .to_string()
 }
 
 /// Or why it can't be used.
@@ -437,7 +488,9 @@ fn picture(one: One, site: &str) -> Result<Picture, &'static str> {
         plain(value.and_then(|v| v.as_str()).unwrap_or_default())
     };
     let categories = info.extmetadata.get("Categories");
-    let categories = categories.and_then(|v| v.value.as_str()).unwrap_or_default();
+    let categories = categories
+        .and_then(|v| v.value.as_str())
+        .unwrap_or_default();
     let categories = categories.split('|').map(plain).collect();
     let title = one.title.trim_start_matches("File:");
     let title = title.rsplit_once('.').map_or(title, |(name, _)| name);
@@ -502,7 +555,10 @@ mod tests {
     /// first is the one that fits.
     fn wrong_first(table: &str) -> Vec<String> {
         let mut wrong = Vec::new();
-        for line in table.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        for line in table
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
             let mut parts = line.split('\t');
             let words = parts.next().unwrap();
             let score = |one: &str| {

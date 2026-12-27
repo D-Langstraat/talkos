@@ -14,7 +14,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde_json::json;
 
 use super::about;
-use super::brain::{json_in, Question, Task};
+use super::brain::{json_in, Carries, Question, Task};
 use super::did_that;
 use super::engine::{
     asks_how, asks_how_it_is, asks_what_was, is_about_the_computer, is_writing, Assistant,
@@ -433,7 +433,7 @@ impl Assistant {
                 "required": ["number"]
             })),
             max_tokens: Some(20),
-            ..Question::default()
+            ..Question::with(Carries::OnlyTheirWords)
         };
         let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
         let choice = json_in(&answer.text);
@@ -562,7 +562,7 @@ impl Assistant {
                     "required": ["words"]
                 })),
                 max_tokens: Some(40),
-                ..Question::default()
+                ..Question::with(Carries::OnlyTheirWords)
             };
             let answer = self.brain.ask_once(&question, false, &mut |_| {}).ok()?;
             let word = json_in(&answer.text);

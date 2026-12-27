@@ -306,7 +306,7 @@ fn make(root: &Path, edit: &Edit) -> Result<(), String> {
     let text = std::fs::read_to_string(&full).map_err(|e| e.to_string())?;
     match text.matches(&edit.find).count() {
         _ if edit.find.trim().is_empty() => Err("the edit names nothing to replace".to_string()),
-        1 => std::fs::write(&full, text.replacen(&edit.find, &edit.replace, 1))
+        1 => crate::core::keep::write(&full, text.replacen(&edit.find, &edit.replace, 1))
             .map_err(|e| e.to_string()),
         0 => Err(format!("the text to replace isn't in {}", edit.file)),
         n => Err(format!("the text to replace is in {} {n} times", edit.file)),
