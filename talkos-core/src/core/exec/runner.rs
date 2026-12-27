@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use super::answers::{is_changing_packages, Conversation, Terminal};
 use super::answers::{From, Screen};
 use super::floor;
+use super::one_bar;
 #[cfg(unix)]
 use super::one_job;
 use super::packages::without_noise;
@@ -134,6 +135,11 @@ pub(super) fn over_the_floor<T>(yes: bool, run: impl FnOnce() -> T) -> T {
     outcome
 }
 
+/// Whether what this thread runs is shown to somebody.
+pub(super) fn someone_waits() -> bool {
+    !ON_MY_OWN.get() && !UNSHOWN.get()
+}
+
 /// Looks something up without showing it to whoever waits. Esc still ends it.
 pub fn without_showing<T>(look: impl FnOnce() -> T) -> T {
     let before = UNSHOWN.replace(true);
@@ -158,6 +164,8 @@ pub struct Live {
     pub output: String,
     /// From 0 to 1, when the last line has a percentage in it.
     pub share: Option<f32>,
+    /// What the bar of the whole job shows.
+    pub bar: Option<f32>,
 }
 
 struct Running {
@@ -179,9 +187,11 @@ pub fn live() -> Option<Live> {
     let screen = running.screen.lock().unwrap_or_else(|e| e.into_inner());
     let line = screen.newest();
     let packages = &screen.packages;
+    let share = packages.share().or_else(|| percentage(&line));
     Some(Live {
         command: running.command.clone(),
-        share: packages.share().or_else(|| percentage(&line)),
+        share,
+        bar: one_bar::shows(share),
         line: packages
             .in_words()
             .unwrap_or_else(|| line.chars().take(120).collect()),
@@ -403,7 +413,7 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
         Err(e) => return failed(e),
     };
     let screen = Arc::new(Mutex::new(Screen::default()));
-    let watched = !ON_MY_OWN.get() && !UNSHOWN.get();
+    let watched = someone_waits();
     if watched {
         set_live(Some(Running {
             since: started,

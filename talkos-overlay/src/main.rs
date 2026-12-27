@@ -49,6 +49,7 @@ use talkos_core::core::assistant::schedule::notification;
 use talkos_core::core::assistant::{read_in, save_it};
 use talkos_core::core::assistant::{windows, InSight, Link, Progress, Reply, Status};
 use talkos_core::core::exec::answers::Question;
+use talkos_core::core::exec::one_bar;
 use talkos_core::core::keys::{self, Secret};
 use talkos_core::core::paths;
 use talkos_core::core::settings::Settings;
@@ -3440,7 +3441,7 @@ impl App {
         if going.over {
             return line.into();
         }
-        column![line, bar(going.share, self.ticks)]
+        column![line, bar(going.share.map(one_bar::behind), self.ticks)]
             .spacing(6)
             .into()
     }

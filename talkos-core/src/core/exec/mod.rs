@@ -23,6 +23,7 @@ pub mod how_far;
 pub mod journal;
 pub mod lexer;
 pub mod mistakes;
+pub mod one_bar;
 #[cfg(unix)]
 pub mod one_job;
 /// Where nothing asks for a password at a terminal.

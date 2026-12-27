@@ -57,7 +57,7 @@ impl Now {
                 text: live.line,
                 command: live.command,
                 output: live.output,
-                share: live.share,
+                share: live.bar,
                 over: false,
             }),
             download: None,

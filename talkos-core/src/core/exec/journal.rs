@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -261,6 +262,17 @@ impl Journal {
                 .filter(|r| there.contains(&r.time_utc_ms)),
         );
         all
+    }
+
+    /// How long this very command took the last few times it went through.
+    pub fn how_long(&self, command: &str, times: usize) -> Vec<Duration> {
+        let command = without_secrets(command);
+        let mut all = self.select("command = ?1 AND kind = 'command'", [&command]);
+        let in_memory = self.only_in_memory().into_iter();
+        all.extend(in_memory.filter(|r| r.command == command));
+        all.retain(|r| r.exit_code == Some(0));
+        let last = all.iter().rev().take(times);
+        last.map(|r| Duration::from_millis(r.duration_ms)).collect()
     }
 
     fn only_in_memory(&self) -> Vec<Record> {

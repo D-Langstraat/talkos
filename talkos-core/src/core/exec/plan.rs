@@ -6,6 +6,7 @@ use std::time::Duration;
 use super::consent::Author;
 use super::floor;
 use super::journal::{Journal, Record};
+use super::one_bar;
 use super::packages::without_noise;
 use super::right_name;
 use super::runner::{self, Outcome, Runner};
@@ -69,7 +70,11 @@ impl PlanResult {
         let parts: Vec<&str> = self
             .steps
             .iter()
-            .map(|(_, o)| o.stdout.trim_end())
+            // "All snaps up to date." comes where others put their errors.
+            .map(|(_, o)| match (o.stdout.trim_end(), o.success()) {
+                ("", true) => o.stderr.trim_end(),
+                (text, _) => text,
+            })
             .filter(|text| !text.is_empty())
             .collect();
         without_noise(&parts.join("\n"))
@@ -153,7 +158,9 @@ impl Plan {
         let mut steps: Vec<(String, Outcome)> = Vec::new();
         let mut meant = Vec::new();
         let mut left: std::collections::VecDeque<String> = self.commands.iter().cloned().collect();
+        let bar = one_bar::starts(&self.commands, journal);
         while let Some(command) = left.pop_front() {
+            bar.step(self.commands.len().saturating_sub(left.len() + 1));
             // A step before this one may have brought the file.
             let fitted = right_name::fit(&command, cwd, &crate::core::paths::home_dir());
             let command = &match fitted {

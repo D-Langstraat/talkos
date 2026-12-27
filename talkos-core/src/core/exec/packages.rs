@@ -195,7 +195,10 @@ impl Updated {
                 (Some("snap"), Some("refresh")) => snaps = true,
                 (Some("flatpak"), Some("update")) => flatpaks = true,
                 (Some("timeshift"), _) if part.contains("--create") => snapshot = true,
-                (Some(tool), Some("make")) if tool.ends_with("/snapshot") => snapshot = true,
+                // With nothing new there was nothing to make one for.
+                (Some(tool), Some("make")) if tool.ends_with("/snapshot") => {
+                    snapshot = output.contains("snapshot 2") || output.contains("snapshot from 2");
+                }
                 (Some(tool), Some("on")) if tool.ends_with("/snapshot") => always = true,
                 (Some("apt" | "apt-get"), what) => match what {
                     Some("upgrade" | "full-upgrade" | "dist-upgrade") => told.push(true),
