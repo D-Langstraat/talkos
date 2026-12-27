@@ -11,11 +11,13 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 use super::answers::{is_changing_packages, Conversation, Terminal};
 use super::answers::{From, Screen};
+use super::door::{self, Checked};
 use super::floor;
 use super::one_bar;
 #[cfg(unix)]
 use super::one_job;
 use super::packages::without_noise;
+use crate::t;
 
 /// Output beyond this is dropped, so a runaway command cannot fill memory.
 const OUTPUT_LIMIT: usize = 256 * 1024;
@@ -55,6 +57,75 @@ pub trait Runner: Send + Sync {
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
+
+/// It was told to stop, and a package is being finished first.
+static FINISHING: AtomicBool = AtomicBool::new(false);
+
+pub fn finishes_a_package() -> bool {
+    FINISHING.load(Ordering::Relaxed)
+}
+
+/// Told to stop in the middle of a package.
+#[cfg(unix)]
+#[derive(Default)]
+struct HalfAPackage {
+    /// What had come in, and since when nothing new did.
+    seen: Option<(u64, Instant)>,
+    question: Option<u64>,
+}
+
+#[cfg(unix)]
+impl HalfAPackage {
+    /// This long without a word is long for a package, and no proof of
+    /// anything. That's why it is only a question.
+    const QUIET: Duration = Duration::from_secs(5 * 60);
+
+    /// Whether they said to stop it anyway.
+    fn is_given_up(&mut self, screen: &Mutex<Screen>) -> bool {
+        FINISHING.store(true, Ordering::Relaxed);
+        let changes = screen.lock().unwrap_or_else(|e| e.into_inner()).changes;
+        let since = match self.seen {
+            Some((seen, since)) if seen == changes => since,
+            _ => {
+                let now = Instant::now();
+                self.seen = Some((changes, now));
+                if let Some(id) = self.question.take() {
+                    super::answers::never_mind(id);
+                }
+                now
+            }
+        };
+        if let Some(id) = self.question {
+            match super::answers::said_to(id).as_deref() {
+                Some("stop") => return true,
+                Some(_) => {
+                    self.question = None;
+                    self.seen = Some((changes, Instant::now()));
+                }
+                None => {}
+            }
+        } else if since.elapsed() > Self::QUIET {
+            self.question = super::answers::ask_about_it(
+                t!("runner.a_package_hangs").to_string(),
+                vec![
+                    (t!("runner.keep_waiting").to_string(), "wait".into()),
+                    (t!("runner.stop_it_anyway").to_string(), "stop".into()),
+                ],
+            );
+        }
+        false
+    }
+}
+
+#[cfg(unix)]
+impl Drop for HalfAPackage {
+    fn drop(&mut self) {
+        FINISHING.store(false, Ordering::Relaxed);
+        if let Some(id) = self.question {
+            super::answers::never_mind(id);
+        }
+    }
+}
 
 /// Stop what is running for the user, from any thread. It stays stopped until
 /// [`carry_on`], so the next step of a job doesn't start either.
@@ -316,9 +387,11 @@ type Begun = (Bash, Option<std::io::PipeReader>, Option<Terminal>);
 type Begun = (Bash, Option<std::fs::File>, Option<Ends>);
 
 #[cfg_attr(not(unix), allow(unused_variables))]
-fn start(command: &str, cwd: &Path, ends: Option<Ends>) -> std::io::Result<Begun> {
+fn start(checked: &Checked, cwd: &Path, ends: Option<Ends>) -> std::io::Result<Begun> {
+    let command = checked.command();
     let mut bash = Command::new("bash");
     bash.args(["--noprofile", "--norc", "-o", "pipefail", "-c"])
+        .env_remove(crate::core::keys::IN_THE_ENVIRONMENT)
         .current_dir(cwd)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -391,12 +464,11 @@ fn start(command: &str, cwd: &Path, ends: Option<Ends>) -> std::io::Result<Begun
 
 #[cfg_attr(not(unix), allow(unused_variables))]
 fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outcome {
-    if !OVER_THE_FLOOR.get() {
-        if let Some(fallen) = floor::under(command, cwd, &crate::core::paths::home_dir()) {
-            log::warn!("refused: it takes {} away", fallen.path.display());
-            return floor::refused(&fallen);
-        }
-    }
+    let home = crate::core::paths::home_dir();
+    let checked = match door::check(command, cwd, &home, OVER_THE_FLOOR.get()) {
+        Ok(checked) => checked,
+        Err(fallen) => return floor::refused(&fallen),
+    };
     let started = Instant::now();
     let failed = |e: std::io::Error| Outcome {
         stderr: format!("could not start bash: {e}"),
@@ -408,7 +480,7 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
         _ => None,
     };
     #[cfg_attr(not(unix), allow(unused_variables))]
-    let (mut bash, trace, own) = match start(command, cwd, ends) {
+    let (mut bash, trace, own) = match start(&checked, cwd, ends) {
         Ok(started) => started,
         Err(e) => return failed(e),
     };
@@ -469,6 +541,8 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
     let deadline = started + timeout;
     let mut pause = Duration::from_millis(2);
     let mut interrupted: Option<Instant> = None;
+    #[cfg(unix)]
+    let mut package = HalfAPackage::default();
     let mut stopped = false;
     let mut waited_for_password = false;
     let (exit_code, timed_out) = loop {
@@ -487,9 +561,25 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
         let late = Instant::now() >= deadline;
         #[cfg(unix)]
         if let Some(terminal) = terminal {
-            talk.go_on(terminal, &screen, bash.id());
+            // What a terminal shows for Ctrl+C is no question.
+            if interrupted.is_none() {
+                talk.go_on(terminal, &screen, bash.id());
+            }
             stopped |= stopping() || super::answers::unseen_for().is_some_and(|(_, t)| t > UNSEEN);
+            // Half a package leaves a computer that doesn't work. So it is
+            // finished first, what it asks can still be answered, and only the
+            // person decides otherwise.
+            if (stopped || late) && is_changing_packages(bash.id()) {
+                if package.is_given_up(&screen) {
+                    bash.kill();
+                    break (None, late);
+                }
+                // Between two packages there is only a moment.
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
             if stopped || late {
+                package = HalfAPackage::default();
                 waited_for_password |= talk.is_at_the_password();
                 talk.close();
                 match interrupted {
@@ -500,8 +590,6 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
                         interrupted = Some(Instant::now());
                     }
                     Some(at) if at.elapsed() < TO_END => {}
-                    // Half a package is worse than waiting a little longer.
-                    Some(_) if is_changing_packages(bash.id()) => {}
                     Some(_) => {
                         bash.kill();
                         break (None, late);

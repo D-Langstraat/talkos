@@ -11,6 +11,8 @@ use super::packages::without_noise;
 use super::right_name;
 use super::runner::{self, Outcome, Runner};
 use super::safety::{self, Assessment, Risk};
+use crate::core::assistant::Part;
+use crate::core::settings::{Housekeeping, PacoSettings};
 
 /// Long enough for a big copy, short enough that a stuck command ends.
 const STEP_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -40,6 +42,26 @@ pub struct Plan {
     pub over_the_floor: bool,
     /// It installs something that wasn't asked for.
     pub own_idea: bool,
+    /// There will be a copy, and that is why nobody asked, or what they were
+    /// told. Without the copy it doesn't run.
+    pub leans_on_a_copy: bool,
+    /// Where it will run, so that the scripts it starts can be read.
+    pub folder: Option<PathBuf>,
+    /// It draws on a whole screen, so it opens in a terminal: the name of the
+    /// program.
+    pub on_a_screen: Option<String>,
+    /// What opens there once this is done.
+    pub then: Option<Box<Plan>>,
+    /// How updates are set once it has run. A no leaves them as they were.
+    pub sets: Option<Box<Upkeep>>,
+}
+
+/// Which updates come by themselves, and what else goes with that.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Upkeep {
+    pub paco: PacoSettings,
+    pub parts: Vec<Part>,
+    pub how: Housekeeping,
 }
 
 /// The way back from a plan. A plan that has one needs no question first.
@@ -99,6 +121,11 @@ impl Plan {
             raised: false,
             over_the_floor: false,
             own_idea: false,
+            leans_on_a_copy: false,
+            folder: None,
+            on_a_screen: None,
+            then: None,
+            sets: None,
         }
     }
 
@@ -130,7 +157,7 @@ impl Plan {
             grave: 0,
         };
         for command in &self.commands {
-            let one = safety::assess(command);
+            let one = safety::assess_in(command, self.folder.as_deref());
             total.risk = total.risk.max(one.risk);
             total.sudo |= one.sudo;
             total.leaves |= one.leaves;
@@ -209,6 +236,9 @@ impl Plan {
             if failed {
                 break;
             }
+        }
+        for command in self.commands.iter().chain(steps.iter().map(|(c, _)| c)) {
+            right_name::clear_away(command);
         }
         PlanResult {
             skipped: left.len(),

@@ -7,7 +7,8 @@
 
 use std::path::PathBuf;
 
-use super::lexer;
+use super::door::Checked;
+use super::lexer::{self, After};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WholeScreen {
@@ -53,10 +54,10 @@ pub fn needed(command: &str, find: &dyn Fn(&str) -> Option<PathBuf>) -> Option<W
         return None;
     }
     let draws = if TALK_WHEN_ALONE.contains(&name) {
-        rest.is_empty() && !last.piped_into
+        rest.is_empty() && !last.piped_into && last.fed.is_empty() && last.comes_from.is_none()
     } else if name == "ssh" {
         // "ssh garden uptime" answers and is done.
-        rest.iter().filter(|w| !w.starts_with('-')).count() <= 1
+        rest.iter().filter(|w| !w.starts_with('-')).count() <= 1 && last.fed.is_empty()
     } else {
         ALSO.contains(&name) || find(name).is_some_and(|file| is_made_to_draw(&file))
     };
@@ -66,6 +67,27 @@ pub fn needed(command: &str, find: &dyn Fn(&str) -> Option<PathBuf>) -> Option<W
             .contains(&name)
             .then(|| "top -b -n 1 -w 100 | head -n 15".to_string()),
     })
+}
+
+/// `mv a b && nano b`: what comes before the program that draws, and that
+/// program alone. `None` when it stands alone, or when the parts can't go one
+/// by one.
+pub fn before_the_last(command: &str) -> Option<(String, String)> {
+    let script = lexer::parse(command).ok()?;
+    let [.., _, last] = script.commands.as_slice() else {
+        return None;
+    };
+    let from = command.char_indices().nth(last.starts)?.0;
+    let (before, last_one) = command.split_at(from);
+    let before = match last.after {
+        After::Success => before.trim_end().strip_suffix("&&")?,
+        After::Whatever => before.trim_end().trim_end_matches(';'),
+        After::Failure | After::Pipe => return None,
+    };
+    // Out of brackets or a loop it is no command any more.
+    let whole = |part: &str| super::syntax::check(part).is_none();
+    let parts = (before.trim().to_string(), last_one.trim().to_string());
+    (!parts.0.is_empty() && whole(&parts.0) && whole(&parts.1)).then_some(parts)
 }
 
 /// `less notes.txt` only wants to be read, and the box for answers scrolls.
@@ -155,8 +177,9 @@ pub fn typed_in_a_terminal(text: &str, folder: &std::path::Path) -> String {
 
 /// A line that opens a terminal and runs the command there. The window stays
 /// when it went wrong, so the reason can be read.
-pub fn in_a_terminal(command: &str, folder: &std::path::Path) -> String {
+pub fn in_a_terminal(checked: &Checked, folder: &std::path::Path) -> String {
     use super::plan::quote;
+    let command = checked.command();
     let inside = format!(
         "cd {} && {{ {command}\n}} || {{ echo; read -rsn1 -p 'Press a key to close this.'; }}",
         quote(&folder.to_string_lossy())

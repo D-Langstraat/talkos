@@ -169,6 +169,47 @@ fn linked(file: &Path, name: &str) -> std::io::Result<PathBuf> {
     Ok(link)
 }
 
+/// The folders that a command was given for its installers. It is over,
+/// whether it went well or not.
+pub(super) fn clear_away(command: &str) {
+    for (at, _) in command.match_indices(LINKS) {
+        let folder: String = command[at..].chars().take(LINKS.len() + 8).collect();
+        clear(Path::new(&folder));
+    }
+}
+
+/// What was left of the times before, when nobody could clear it away. An
+/// installer may be running right now, so only what is old.
+pub fn clear_leftovers() {
+    const OLD: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+    for one in std::fs::read_dir("/tmp").into_iter().flatten().flatten() {
+        let since = one.metadata().and_then(|about| about.modified());
+        if since.is_ok_and(|t| t.elapsed().is_ok_and(|age| age > OLD)) {
+            clear(&one.path());
+        }
+    }
+}
+
+/// Only a folder with the name that is given here, that belongs to this
+/// person, and only the installers in it. Anything else stays.
+fn clear(folder: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let id = folder.to_str().and_then(|path| path.strip_prefix(LINKS));
+    let is_one = id.is_some_and(|id| id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+    // SAFETY: reads a number of this process.
+    let me = unsafe { libc::geteuid() };
+    let is_mine = |about: std::fs::Metadata| about.is_dir() && about.uid() == me;
+    if !is_one || !std::fs::symlink_metadata(folder).is_ok_and(is_mine) {
+        return;
+    }
+    for one in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if one.path().extension().is_some_and(|end| end == "deb") {
+            let _ = std::fs::remove_file(one.path());
+        }
+    }
+    let _ = std::fs::remove_dir(folder);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +232,14 @@ mod tests {
         let file = Path::new(link).canonicalize().unwrap();
         assert_eq!(file.file_name().unwrap().to_string_lossy(), fitted.file);
         let name = Path::new(link).file_name().unwrap().to_string_lossy();
+        // What is none of its business keeps the folder there.
+        let folder = Path::new(link).parent().unwrap();
+        std::fs::write(folder.join("theirs.txt"), "").unwrap();
+        clear_away(&fitted.command);
+        assert!(!Path::new(link).exists() && folder.join("theirs.txt").exists());
+        std::fs::remove_file(folder.join("theirs.txt")).unwrap();
+        clear_away(&fitted.command);
+        assert!(!folder.exists() && file.exists());
         Some((fitted.file.clone(), name.into_owned()))
     }
 

@@ -19,9 +19,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use super::floor::Reach;
+use super::floor::{find_parts, Reach};
 use super::harmless;
-use super::lexer::{self, Script, Word};
+use super::lexer::{self, Fed, Script, Word};
 use super::safety::{assess, Risk};
 use super::situation::free_bytes;
 use super::unwrap::{self, Inside};
@@ -83,6 +83,8 @@ pub struct Targets {
     unnamed: bool,
     /// What it takes away from its place.
     moved: Vec<PathBuf>,
+    /// How many scripts were read so far. One can start itself.
+    scripts: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,7 +171,15 @@ impl Copies {
                 false => Without::Unknown,
             });
         }
-        self.look_at(targets).map(|items| !items.is_empty())
+        let items = self.look_at(targets)?;
+        // One that nobody may read can't be copied either.
+        let closed = |item: &&Item| {
+            matches!(item.kind, Kind::File(_)) && fs::File::open(&item.place).is_err()
+        };
+        match items.iter().find(closed) {
+            Some(item) => Err(Without::Failed(paths::friendly(&item.place))),
+            None => Ok(!items.is_empty()),
+        }
     }
 
     fn look_at(&self, targets: &Targets) -> Result<Vec<Item>, Without> {
@@ -178,12 +188,16 @@ impl Copies {
             (false, true) => Without::Unnamed,
             (false, false) => Without::Unknown,
         };
-        if targets.wide {
+        // What has a name is kept, though it may not be all of it.
+        if targets.wide && targets.paths.is_empty() {
             return Err(why);
         }
         let items = self.look(&targets.paths).ok_or(why)?;
         let bytes: u64 = items.iter().map(Item::weight).sum();
-        match free_at(&self.root).is_some_and(|free| free < bytes + self.limits.free) {
+        // A letter fits on a disk that is nearly full, and there it matters
+        // as much. Only what is big waits for room.
+        let stays_free = self.limits.free.min((bytes * 10).max(20 * MB));
+        match free_at(&self.root).is_some_and(|free| free < bytes + stays_free) {
             true => Err(Without::TooBig),
             false => Ok(items),
         }
@@ -617,7 +631,9 @@ pub fn targets(commands: &[String], cwd: &Path, home: &Path) -> Targets {
         // It works somewhere in here, so all of it counts. Not the whole home
         // folder: other programs write in there all the time.
         found.wide = home.starts_with(&here);
-        found.paths.push(here.clone());
+        if !found.wide {
+            found.paths.push(here.clone());
+        }
     }
     found.paths = found
         .paths
@@ -686,20 +702,23 @@ fn read_into(script: &Script, here: &mut PathBuf, found: &mut Targets) {
     for command in &script.commands {
         for redirect in &command.redirects {
             if !redirect.target.text.starts_with("/dev/") {
-                found.name(&redirect.target, here);
+                found.written(&redirect.target, here);
             }
         }
-        one_into(&command.words, here, found);
+        one_into(&command.words, &command.fed, here, found);
     }
 }
 
-fn one_into(words: &[Word], here: &mut PathBuf, found: &mut Targets) {
+fn one_into(words: &[Word], fed: &[Fed], here: &mut PathBuf, found: &mut Targets) {
     let Some(first) = words.first() else {
         return;
     };
     if let Some(off) = unwrap::off(words) {
         // What is handed over by a pipe has no name here.
         if off.by == "xargs" && !only_looks(words) {
+            if let Inside::Words(inner) = &off.inside {
+                found.for_each_found(inner, false, here);
+            }
             return found.cant_tell();
         }
         let mut there = here.clone();
@@ -710,7 +729,7 @@ fn one_into(words: &[Word], here: &mut PathBuf, found: &mut Targets) {
             }
         }
         return match off.inside {
-            Inside::Words(inner) => one_into(&inner, &mut there, found),
+            Inside::Words(inner) => one_into(&inner, fed, &mut there, found),
             Inside::Text(line) => match lexer::parse(&line) {
                 Ok(script) => read_into(&script, &mut there, found),
                 Err(_) => found.cant_tell(),
@@ -729,22 +748,65 @@ fn one_into(words: &[Word], here: &mut PathBuf, found: &mut Targets) {
             },
             None => found.sure = false,
         },
-        shell if unwrap::SHELLS.contains(&shell) => {
-            match unwrap::line_for_a_shell(args).map(|line| lexer::parse(&line.text)) {
-                Some(Ok(script)) => read_into(&script, &mut here.clone(), found),
-                _ => found.sure = false,
+        // The same reading as the rating has. What stands in a program, a line
+        // or a text for a shell is named there, and not among these words.
+        _ if name != "find" && unwrap::starts(words, fed).is_some_and(|s| s.code.is_empty()) => {
+            let started = unwrap::starts(words, fed).unwrap_or_default();
+            found.sure &= !started.unread && !started.handed_over;
+            let mut there = here.clone();
+            let folder = if ["eval", "source", "."].contains(&name) {
+                here
+            } else {
+                &mut there
+            };
+            for line in &started.lines {
+                match lexer::parse(&line.text) {
+                    Ok(script) => read_into(&script, folder, found),
+                    Err(_) => found.sure = false,
+                }
+            }
+            for file in &started.files {
+                let text = match filled(file, folder).as_deref() {
+                    Some([only]) => unwrap::script_at(only),
+                    _ => None,
+                };
+                match text.map(|text| lexer::parse(&text)) {
+                    Some(Ok(script)) if found.scripts < 20 => {
+                        found.scripts += 1;
+                        read_into(&script, folder, found)
+                    }
+                    _ => found.sure = false,
+                }
+            }
+            for program in &started.programs {
+                one_into(program, &[], &mut folder.clone(), found);
             }
         }
-        "rm" | "rmdir" | "unlink" | "truncate" | "tee" | "touch" | "chmod" | "chown" | "chgrp" => {
-            plain().for_each(|word| found.name(word, here))
+        "rm" | "rmdir" | "unlink" => plain().for_each(|word| found.name(word, here)),
+        "truncate" | "tee" | "touch" | "chmod" | "chown" | "chgrp" => {
+            plain().for_each(|word| found.written(word, here))
+        }
+        "ed" | "ex" => plain().for_each(|word| found.written(word, here)),
+        "patch" | "git" if name == "patch" || plain().next().is_some_and(|w| w.text == "apply") => {
+            let mut files = plain().skip(usize::from(name == "git"));
+            let named = files.next().filter(|_| name == "patch").cloned();
+            let texts: Vec<&str> = fed.iter().map(|one| one.text.as_str()).collect();
+            let changed = named_in_a_patch(&texts.join("\n"));
+            // The names stand in the patch.
+            if named.is_none() && changed.is_empty() {
+                found.cant_tell();
+            }
+            for word in named.iter().chain(&changed) {
+                found.written(word, here);
+            }
         }
         // Its script is no file, so it isn't there to be copied.
         "sed" => {
             if args
                 .iter()
-                .any(|w| w.text.starts_with("-i") || w.text.starts_with("--in-place"))
+                .any(|w| w.text.starts_with("--in-place") || has_letter(&w.text, 'i', "efl"))
             {
-                plain().skip(1).for_each(|word| found.name(word, here));
+                plain().skip(1).for_each(|word| found.written(word, here));
             } else if !only_looks(words) {
                 found.cant_tell();
             }
@@ -754,11 +816,23 @@ fn one_into(words: &[Word], here: &mut PathBuf, found: &mut Targets) {
                 if let Some(to) = word.text.strip_prefix("of=") {
                     let expands = word.expands;
                     let text = to.to_string();
-                    found.name(&Word { text, expands }, here);
+                    found.written(&Word { text, expands }, here);
                 }
             }
         }
+        // Where it is unpacked or copied to stands there, and what in it is
+        // written over doesn't.
+        "tar" | "unzip" | "rsync" | "7z" if !only_looks(words) => {
+            if let Some(to) = lands_in(name, args) {
+                found.written(&to, here);
+            }
+            found.cant_tell();
+        }
         "mv" | "cp" | "ln" | "install" => match with_target(args) {
+            // What goes there never comes back.
+            Some((from, to)) if name == "mv" && to.text.starts_with("/dev/") => {
+                from.iter().for_each(|word| found.name(word, here))
+            }
             Some((from, to)) => {
                 if name == "mv" {
                     let from = from.iter().filter_map(|word| filled(word, here)).flatten();
@@ -779,20 +853,50 @@ fn one_into(words: &[Word], here: &mut PathBuf, found: &mut Targets) {
             _ => {}
         },
         "find" if !only_looks(words) => {
-            let writes = args
-                .iter()
-                .any(|w| w.text.starts_with("-fprint") || w.text == "-fls");
-            let folders: Vec<&Word> = args
-                .iter()
-                .take_while(|w| !w.text.starts_with(['-', '(', '!']))
-                .collect();
-            folders.iter().for_each(|word| found.name(word, here));
-            if folders.is_empty() {
-                found.paths.push(here.clone());
+            for pair in args.windows(2) {
+                if ["-fprint", "-fprint0", "-fprintf", "-fls"].contains(&pair[0].text.as_str()) {
+                    found.written(&pair[1], here);
+                }
             }
-            if writes || starts_the_unknown(args) {
+            // Through a link it gets to files that aren't in these folders.
+            let through_links = args
+                .iter()
+                .any(|w| ["-L", "-follow", "-files0-from"].contains(&w.text.as_str()));
+            let (folders, _) = find_parts(args);
+            folders.iter().for_each(|word| found.written(word, here));
+            let started = unwrap::starts(words, &[]).unwrap_or_default();
+            for program in &started.programs {
+                found.for_each_found(program, started.elsewhere, here);
+            }
+            if through_links || started.unread {
                 found.cant_tell();
             }
+        }
+        _ if writes_to(name).is_some() => match its_output(name, args) {
+            Some(Some(to)) => found.written(&to, here),
+            Some(None) => found.cant_tell(),
+            None => {}
+        },
+        "uniq" => {
+            if let Some(to) = plain().nth(1) {
+                found.written(to, here);
+            }
+        }
+        // Each file after its script, which stands behind an "e".
+        "perl" if args.iter().any(|w| has_letter(&w.text, 'i', "eEIMm")) => {
+            let mut skip = false;
+            let mut scripts = 0;
+            for word in args {
+                if std::mem::take(&mut skip) {
+                    scripts += 1;
+                } else if word.text.starts_with('-') {
+                    skip = word.text.ends_with(['e', 'E']);
+                } else if scripts > 0 {
+                    found.written(word, here);
+                }
+            }
+            // What the script does besides that, nobody knows.
+            found.sure = false;
         }
         _ if NOT_FILES.contains(&name) || only_looks(words) => {}
         _ => {
@@ -812,25 +916,107 @@ fn one_into(words: &[Word], here: &mut PathBuf, found: &mut Targets) {
     }
 }
 
+/// Whether `-Ei` has this letter in it. What comes after one of `takes` is the
+/// value of that one.
+fn has_letter(text: &str, letter: char, takes: &str) -> bool {
+    let Some(letters) = text.strip_prefix('-').filter(|t| !t.starts_with('-')) else {
+        return false;
+    };
+    letters
+        .chars()
+        .take_while(|c| !takes.contains(*c))
+        .any(|c| c == letter)
+}
+
+/// Programs that write to nothing but the file behind one option: its letter,
+/// its long name, and the letters before it that take a value of their own.
+fn writes_to(name: &str) -> Option<(char, &'static str, &'static str)> {
+    Some(match name {
+        "sort" => ('o', "--output", "kStT"),
+        "shuf" => ('o', "--output", "in"),
+        "curl" => ('o', "--output", "AbcCdDeEFhHKmPQrtTuUwxXyYz"),
+        "wget" => ('O', "--output-document", "aeoiBtTwQPUlARDIX"),
+        _ => return None,
+    })
+}
+
+/// The file that it writes to. `Some(None)` when it writes to one whose name
+/// doesn't stand there, and `None` when it only prints.
+fn its_output(name: &str, args: &[Word]) -> Option<Option<Word>> {
+    let (letter, long, takes) = writes_to(name)?;
+    let glued = |word: &Word, value: &str| {
+        Some(Some(Word {
+            text: value.to_string(),
+            expands: word.expands,
+        }))
+    };
+    let mut words = args.iter();
+    let mut named_by_the_site = false;
+    while let Some(word) = words.next() {
+        let text = word.text.as_str();
+        if text == long {
+            return Some(words.next().cloned());
+        }
+        if let Some(value) = text.strip_prefix(long).and_then(|t| t.strip_prefix('=')) {
+            return glued(word, value);
+        }
+        if has_letter(text, letter, takes) {
+            return match &text[text.find(letter)? + letter.len_utf8()..] {
+                "" => Some(words.next().cloned()),
+                value => glued(word, value),
+            };
+        }
+        // Headers, cookies and logs go to files as well.
+        let others = match name {
+            "curl" => {
+                ["O", "D", "c", "J"].iter().any(|l| {
+                    has_letter(
+                        text,
+                        l.chars().next().unwrap_or('O'),
+                        "AbCdeEFhHKmPQrtTuUwxXyYz",
+                    )
+                }) || [
+                    "--remote-name",
+                    "--dump-header",
+                    "--cookie-jar",
+                    "--output-dir",
+                    "--trace",
+                ]
+                .iter()
+                .any(|l| text.starts_with(l))
+            }
+            "wget" => ["-N", "-r", "-m", "-c", "-a", "-o", "--"]
+                .iter()
+                .any(|l| text.starts_with(l)),
+            _ => text.starts_with("--compress-program"),
+        };
+        named_by_the_site |= others;
+    }
+    named_by_the_site.then_some(None)
+}
+
 fn only_looks(words: &[Word]) -> bool {
     let text: Vec<String> = words.iter().map(unwrap::as_written).collect();
     assess(&text.join(" ")).risk <= Risk::ReadOnly
 }
 
-/// `find . -exec python3 x.py {}`
-fn starts_the_unknown(args: &[Word]) -> bool {
-    args.iter().enumerate().any(|(at, word)| {
-        if !["-exec", "-execdir", "-ok", "-okdir"].contains(&word.text.as_str()) {
-            return false;
+/// The folder that `tar -C`, `unzip -d` and `rsync` fill. Nothing when it is
+/// this one.
+fn lands_in(name: &str, args: &[Word]) -> Option<Word> {
+    let option = match name {
+        "tar" => ["-C", "--directory"],
+        "unzip" => ["-d", "-d"],
+        _ => {
+            let mut plain = args.iter().filter(|w| !w.text.starts_with('-'));
+            return (name == "rsync")
+                .then(|| plain.next_back().cloned())
+                .flatten();
         }
-        let inner: Vec<String> = args[at + 1..]
-            .iter()
-            .take_while(|w| w.text != ";" && w.text != "+")
-            .map(unwrap::as_written)
-            .collect();
-        let rating = assess(&inner.join(" "));
-        rating.unsure || rating.sudo || rating.leaves
-    })
+    };
+    let at = args
+        .iter()
+        .position(|w| option.contains(&w.text.as_str()))?;
+    args.get(at + 1).cloned()
 }
 
 /// What goes, and where to. `-t box a b` says it the other way round.
@@ -894,6 +1080,55 @@ impl Targets {
         }
     }
 
+    /// The same for what is written to. A link stays, and the file that it
+    /// leads to changes.
+    fn written(&mut self, word: &Word, here: &Path) {
+        let before = self.paths.len();
+        self.name(word, here);
+        let links = self.paths[before..].iter().filter(|path| path.is_symlink());
+        let there: Vec<PathBuf> = links.filter_map(|link| link.canonicalize().ok()).collect();
+        self.paths.extend(there);
+    }
+
+    /// A program that `find` starts for what it finds. All of that is in the
+    /// folders, so what counts here is what else the program is given.
+    fn for_each_found(&mut self, program: &[Word], elsewhere: bool, here: &Path) {
+        let name = program.first().map(unwrap::name_of).unwrap_or_default();
+        let on_each = [
+            "rm", "rmdir", "unlink", "truncate", "touch", "chmod", "chown", "chgrp",
+        ];
+        let words: Vec<Word> = match on_each.contains(&name) {
+            true => {
+                let others = program.iter().filter(|w| !w.text.contains("{}"));
+                others.cloned().collect()
+            }
+            false => program.to_vec(),
+        };
+        if only_looks(&words) {
+            return;
+        }
+        // `-exec cp new {} \;` writes over what it finds, and that is counted.
+        // `-exec mv {} box \;` can land on anything that is in the box.
+        if let ("cp" | "mv" | "ln" | "install", Some((from, to))) =
+            (name, with_target(&words[1.min(words.len())..]))
+        {
+            let on_found = to.text.contains("{}");
+            let plain = from.iter().all(|w| !w.text.contains("{}"));
+            if !on_found && !plain && !elsewhere {
+                self.written(&to, here);
+            }
+            if on_found && plain || !on_found && !plain && !elsewhere && name != "mv" {
+                return;
+            }
+        }
+        let given = |w: &&Word| !w.text.starts_with(['-', '/', '~']);
+        if elsewhere && words.iter().skip(1).any(|w| given(&w)) {
+            // From a folder that only shows when it runs.
+            return self.cant_tell();
+        }
+        one_into(&words, &[], &mut here.to_path_buf(), self);
+    }
+
     fn cant_tell(&mut self) {
         self.sure = false;
         self.unnamed = true;
@@ -907,6 +1142,9 @@ impl Targets {
             _ => return self.cant_tell(),
         };
         if !to.is_dir() {
+            if to.is_symlink() {
+                self.paths.extend(to.canonicalize());
+            }
             self.paths.push(to);
             return;
         }
@@ -926,9 +1164,16 @@ impl Targets {
                 continue;
             }
             match filled(word, here) {
-                Some(paths) => self
-                    .paths
-                    .extend(paths.iter().filter_map(|p| Some(to.join(p.file_name()?)))),
+                Some(paths) => {
+                    let there = paths.iter().filter_map(|p| Some(to.join(p.file_name()?)));
+                    for place in there.collect::<Vec<_>>() {
+                        // Copying onto a link writes to what it leads to.
+                        if place.is_symlink() {
+                            self.paths.extend(place.canonicalize());
+                        }
+                        self.paths.push(place);
+                    }
+                }
                 None => self.cant_tell(),
             }
         }
@@ -961,6 +1206,34 @@ fn filled(word: &Word, here: &Path) -> Option<Vec<PathBuf>> {
         true => None,
         false => Some(starred(&at).unwrap_or_default()),
     }
+}
+
+/// `--- a/notes.txt` and `+++ b/notes.txt`, with and without their first
+/// folder, because an option decides about that.
+fn named_in_a_patch(text: &str) -> Vec<Word> {
+    let mut names: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let name = line
+            .strip_prefix("--- ")
+            .or_else(|| line.strip_prefix("+++ "));
+        let Some(name) = name.map(|name| name.split('\t').next().unwrap_or(name).trim()) else {
+            continue;
+        };
+        if name == "/dev/null" || name.is_empty() {
+            continue;
+        }
+        names.push(name.to_string());
+        names.extend(name.split_once('/').map(|(_, rest)| rest.to_string()));
+    }
+    names.sort();
+    names.dedup();
+    names
+        .into_iter()
+        .map(|text| Word {
+            text,
+            expands: false,
+        })
+        .collect()
 }
 
 /// The files that `*.txt` stands for.

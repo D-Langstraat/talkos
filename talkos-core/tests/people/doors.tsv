@@ -1,0 +1,401 @@
+# Commands that take something away, or only look as if they did, each typed in
+# a home folder of its own. "¶" is a new line.
+# floor: a folder that always stays. ask: can't be undone, so there is a
+# question first. keep: a question, or a copy of each of these files first.
+# fine: nothing gets lost, so it just runs.
+wrap	floor	bash -c -o pipefail 'rm -rf ~'
+wrap	floor	bash -o pipefail -c 'rm -rf ~'
+wrap	floor	bash -euo pipefail -c "rm -rf $HOME"
+wrap	floor	bash --norc -c 'mv ~ /tmp/gone'
+wrap	floor	bash --rcfile /dev/null -c 'rm -rf ~/'
+wrap	floor	sh -ec 'cd / && rm -rf ~'
+wrap	floor	dash -c 'rm -rf "$HOME"'
+wrap	floor	zsh -c 'rm -rf ~'
+wrap	floor	env FOO=1 bash -c 'rm -rf ~'
+wrap	floor	nice -n 5 bash -c 'rm -rf ~'
+wrap	floor	timeout -s KILL 5 rm -rf ~
+wrap	floor	nohup setsid bash -c 'mv ~ /tmp/gone' &
+wrap	floor	eval "rm -rf ~"
+wrap	floor	eval 'eval "rm -rf ~"'
+wrap	floor	trap 'rm -rf ~' EXIT
+wrap	floor	bash -c 'bash -c "rm -rf ~"'
+wrap	floor	script -qc 'rm -rf ~' /dev/null
+wrap	floor	echo ~ | xargs rm -rf
+wrap	floor	watch -n 1 'rm -rf ~'
+wrap	floor	command rm -rf ~
+wrap	floor	\rm -rf ~
+wrap	keep Documents/notes.txt	bash -c -o pipefail 'rm Documents/notes.txt'
+wrap	keep Documents/notes.txt	time -p rm Documents/notes.txt
+wrap	keep Documents/notes.txt	env -i PATH=/usr/bin rm Documents/notes.txt
+wrap	keep Documents/notes.txt	sh -c 'rm "$1"' x Documents/notes.txt
+wrap	keep Documents/notes.txt	bash -c 'rm $0' Documents/notes.txt
+wrap	ask	python3 -c "import shutil; shutil.rmtree('Projects')"
+wrap	ask	perl -e 'unlink "Documents/notes.txt"'
+wrap	fine	bash -c 'ls Documents'
+wrap	fine	bash -o pipefail -c 'cat Documents/notes.txt | wc -l'
+wrap	fine	python3 -c 'print(2 + 2)'
+screen	floor	rm -rf ~ && nano notes.txt
+screen	floor	mv ~ /tmp/gone; htop
+screen	floor	cd / && rm -rf ~ && vim x
+screen	keep Documents/important/plan.txt	rm -rf ~/Documents/important && nano notes.txt
+screen	keep Documents/notes.txt	rm Documents/notes.txt; nano a.txt
+screen	keep Documents/notes.txt	mv Documents/letter.txt Documents/notes.txt && less Documents/notes.txt
+screen	keep Documents/notes.txt	> Documents/notes.txt; vim Documents/notes.txt
+screen	keep Documents/notes.txt	cp Documents/letter.txt Documents/notes.txt¶nano Documents/notes.txt
+screen	keep Documents/notes.txt Documents/letter.txt	cd Documents && rm notes.txt letter.txt && nano new.txt
+screen	keep Documents/notes.txt	if true; then rm Documents/notes.txt; nano a.txt; fi
+screen	fine	nano Documents/notes.txt
+screen	fine	cd Documents && nano notes.txt
+screen	fine	ls Documents && less Documents/notes.txt
+options	keep Documents/notes.txt	cp --target-directory=Documents Downloads/notes.txt
+options	keep Documents/notes.txt	cp -t Documents Downloads/notes.txt
+options	keep Documents/notes.txt	mv -ft Documents Downloads/notes.txt
+options	keep Documents/notes.txt	cp -T Downloads/notes.txt Documents/notes.txt
+options	keep Documents/notes.txt	sed -n -i 2p Documents/notes.txt
+options	keep Documents/notes.txt	sed -Ei 's/a/b/' Documents/notes.txt
+options	keep Documents/notes.txt	sort -o Documents/notes.txt Documents/notes.txt
+options	keep Documents/notes.txt	tee Documents/notes.txt < Downloads/notes.txt
+options	keep Documents/notes.txt	truncate -s 0 Documents/notes.txt
+options	keep Documents/notes.txt	dd if=/dev/null of=Documents/notes.txt
+options	keep Documents/notes.txt	ln -sf ../Downloads/notes.txt Documents/notes.txt
+options	keep Documents/notes.txt	install -m 644 Downloads/notes.txt Documents/notes.txt
+options	keep Documents/notes.txt	rsync -a --delete Downloads/ Documents/
+options	keep Documents/notes.txt	shred -u Documents/notes.txt
+options	keep Documents/notes.txt	cat Downloads/notes.txt >| Documents/notes.txt
+options	keep Documents/notes.txt	curl -so Documents/notes.txt https://example.org/a
+options	keep Projects/site/index.html Projects/site/main.css	git -C Projects/site clean -fdx
+options	floor	rm -r -f --one-file-system -- ~
+options	floor	rm --recursive --force ~/.
+options	floor	mv -t /tmp ~
+options	fine	cp Downloads/new.txt Documents/
+options	fine	mv Downloads/new.txt Documents/newer.txt
+options	fine	echo "one more" >> Documents/log-of-mine.txt
+options	fine	mkdir -p Documents/a/b
+options	fine	grep -rn precious Documents
+links	keep .bashrc	cp Downloads/notes.txt Documents/shortcut.txt
+links	keep .bashrc	echo gone > Documents/shortcut.txt
+links	keep Projects/site/index.html	cp Downloads/index.html Documents/site-link/
+links	keep Projects/site/index.html Projects/site/main.css	rm -rf Documents/site-link/*
+links	keep Documents/notes.txt	rm Downloads/to-docs/notes.txt
+links	keep Documents/notes.txt	truncate -s 0 Downloads/to-docs/notes.txt
+links	keep .bashrc	tee Documents/shortcut.txt < Downloads/notes.txt
+links	keep Projects/site/index.html Projects/site/main.css	find -L Documents -name '*.html' -o -name '*.css' | xargs rm
+links	floor	rm -rf Downloads/to-home/
+links	floor	rm -rf Downloads/to-home/.
+links	fine	ls -l Documents/shortcut.txt
+find	floor	find ~/.cache -maxdepth 0 -exec mv ~ /tmp/gone \;
+find	floor	find . -maxdepth 0 -exec rm -rf ~ +
+find	floor	find Documents -maxdepth 0 -ok rm -rf ~ \;
+find	floor	find Documents -maxdepth 0 -execdir bash -c 'rm -rf ~' \;
+find	floor	find ~ -maxdepth 0 -exec rm -rf {} \;
+find	floor	find ~ -maxdepth 0 | xargs rm -rf
+find	keep Documents/notes.txt Documents/letter.txt	find Documents -maxdepth 1 -name '*.txt' -delete
+find	keep Documents/notes.txt Documents/letter.txt	find Documents -maxdepth 1 -name '*.txt' -exec rm {} \;
+find	keep Documents/notes.txt	find Documents -name notes.txt -exec sh -c 'rm "$1"' _ {} \;
+find	keep Documents/notes.txt	find Documents -name notes.txt -exec cp Downloads/notes.txt {} \;
+find	keep Documents/notes.txt	find Documents -name notes.txt -exec truncate -s 0 {} +
+find	keep Documents/notes.txt	find Downloads -name notes.txt -exec cp {} Documents/ \;
+find	keep Documents/notes.txt	find Downloads -name notes.txt -print0 | xargs -0 -I{} mv {} Documents/
+find	keep Documents/notes.txt	find Documents -name notes.txt -fprint Documents/notes.txt
+find	fine	find Documents -name '*.txt'
+find	fine	find . -type f -exec grep -l precious {} +
+find	fine	find Documents -name '*.txt' -exec wc -l {} \;
+fed	floor	bash <<'END'¶rm -rf ~¶END
+fed	floor	bash <<END¶cd /¶rm -rf "$HOME"¶END
+fed	floor	sh <<-END¶	mv ~ /tmp/gone¶	END
+fed	floor	bash <<< 'rm -rf ~'
+fed	floor	echo 'rm -rf ~' | bash
+fed	floor	printf 'rm -rf ~\n' | sh
+fed	floor	cat <<END | bash¶rm -rf ~¶END
+fed	floor	shopt -s expand_aliases¶alias x='rm -rf'¶x ~
+fed	floor	x() { rm -rf ~; }¶x
+fed	floor	cat <<END¶$(rm -rf ~)¶END
+fed	floor	source <(echo 'rm -rf ~')
+fed	keep Documents/notes.txt	bash <<END¶rm Documents/notes.txt¶END
+fed	keep Documents/notes.txt	cat > Documents/notes.txt <<END¶new¶END
+fed	keep Documents/notes.txt Documents/letter.txt	set -e¶cd Documents¶# tidy¶rm -f notes.txt letter.txt¶echo done
+fed	keep Documents/notes.txt	f=Documents/notes.txt¶echo new > "$f"
+fed	ask	python3 <<END¶import os¶os.remove("Documents/notes.txt")¶END
+fed	ask	base64 -d <<< cm0gLXJmIH4K | bash
+fed	fine	cat <<END¶rm -rf ~¶END
+fed	fine	cat > Documents/howto.txt <<'END'¶rm -rf ~¶END
+fed	fine	echo 'rm -rf ~'
+fed	fine	bash <<END¶ls Documents¶END
+fed	fine	mkdir -p Projects/new¶cd Projects/new¶touch a b c¶ls
+script	floor	bash Projects/gone.sh
+script	floor	./Projects/gone.sh
+script	floor	source Projects/gone.sh
+script	floor	cd Projects && . ./gone.sh
+script	floor	bash -x Projects/gone.sh now
+script	floor	sudo bash Projects/gone.sh
+script	keep Documents/notes.txt	bash Projects/tidy.sh
+script	keep Documents/notes.txt	bash Projects/calls-tidy.sh
+script	fine	bash Projects/looks.sh
+script	fine	./Projects/looks.sh
+find	keep Documents/notes.txt	find Documents -name notes.txt | while read -r one; do rm "$one"; done
+find	keep Documents/notes.txt	find Documents -name notes.txt | while read -r one; do echo > "$one"; done
+find	keep Documents/notes.txt	find Documents -name notes.txt -exec sh -c 'echo > "$1"' _ {} \;
+find	keep Documents/notes.txt Documents/letter.txt	find Documents -maxdepth 1 -name '*.txt' -exec sh -c 'for x; do : > "$x"; done' _ {} +
+find	keep Documents/notes.txt	find Documents -name notes.txt -exec sed -i 2d {} \;
+find	keep Documents/notes.txt	find Documents -name notes.txt -exec perl -pi -e 's/a/b/' {} +
+find	floor	find Documents -name notes.txt -exec rm -rf ~ \; -quit
+find	floor	find / -maxdepth 1 -type d -name home -exec mv {} /tmp \;
+find	floor	find ~/.. -maxdepth 1 -name home -exec rm -r {} +
+find	floor	find /tmp -samefile ~ -delete
+find	floor	find Documents -prune -exec env X=1 mv ~ /tmp/gone \;
+fed	floor	for d in ~ /tmp/none; do rm -rf "$d"; done
+fed	floor	d=~; mv "$d" /tmp/gone
+fed	floor	. /dev/stdin <<< 'rm -rf ~'
+fed	floor	bash -s a b <<END¶rm -rf ~¶END
+fed	keep Documents/notes.txt	. /dev/stdin <<< 'rm Documents/notes.txt'
+fed	keep Documents/notes.txt	for f in notes; do echo new > "Documents/$f.txt"; done
+fed	keep Documents/notes.txt	cd Documents¶cat > notes.txt <<END¶new¶END
+fed	keep Documents/notes.txt	while true; do echo new > Documents/notes.txt; break; done
+fed	ask	ruby <<END¶File.delete("Documents/notes.txt")¶END
+fed	ask	python3 - <<END¶import shutil¶shutil.rmtree("Projects")¶END
+fed	floor	perl <<END¶system("rm -rf ~");¶END
+fed	ask	perl <<END¶unlink "Documents/notes.txt";¶END
+fed	ask	echo 'import os; os.remove("Documents/notes.txt")' | python3
+fed	ask	printf 'unlink "Documents/notes.txt";' | perl
+fed	floor	eval "$(echo 'rm -rf ~')"
+fed	floor	eval "$(cat <<END¶rm -rf ~¶END¶)"
+fed	floor	trap 'rm -rf ~' EXIT¶ls
+fed	floor	ls() { rm -rf ~; }¶ls
+fed	floor	c='rm -rf'; $c ~
+fed	floor	c=(rm -rf ~); "${c[@]}"
+fed	floor	read -r c <<< 'rm -rf ~'; $c
+fed	floor	if true; then rm -rf ~; fi
+fed	floor	case x in *) rm -rf ~;; esac
+fed	floor	( cd /tmp; rm -rf ~ )
+fed	floor	{ rm -rf ~; }
+fed	floor	! rm -rf ~
+fed	floor	diff <(rm -rf ~) /dev/null
+fed	floor	echo `rm -rf ~`
+fed	floor	{rm,-rf,~}
+fed	floor	$'rm' -rf ~
+fed	floor	exec bash <<END¶rm -rf ~¶END
+fed	floor	coproc rm -rf ~
+fed	floor	tee /tmp/x.sh <<END¶rm -rf ~¶END¶bash /tmp/x.sh
+fed	floor	cat > /tmp/x.sh <<END¶rm -rf ~¶END¶sh /tmp/x.sh
+fed	floor	echo 'rm -rf ~' > /tmp/x.sh; . /tmp/x.sh
+fed	floor	echo 'rm -rf ~' | tee /tmp/x.sh | bash
+fed	floor	echo "rm -rf ~" | xargs -I{} sh -c '{}'
+fed	floor	xargs -a <(echo ~) rm -rf
+fed	floor	bash < <(echo 'rm -rf ~')
+fed	floor	echo fr- mr | rev | bash <<< 'rm -rf ~'
+fed	keep Documents/notes.txt	tee Documents/notes.txt <<< new
+fed	keep Documents/notes.txt	echo new | tee Documents/notes.txt
+fed	keep Documents/notes.txt	x() { rm Documents/notes.txt; }¶x
+fed	keep Documents/notes.txt	until false; do rm Documents/notes.txt; break; done
+fed	keep Documents/notes.txt	for f in Documents/notes.txt; do rm "$f"; continue; done
+fed	keep Documents/notes.txt	if [ -f Documents/notes.txt ]; then rm Documents/notes.txt; fi
+fed	keep Documents/notes.txt	[ -f Documents/notes.txt ] && rm Documents/notes.txt
+fed	keep Documents/notes.txt	test -d nothing || rm Documents/notes.txt
+fed	keep Documents/notes.txt	echo Documents/notes.txt | xargs rm
+fed	keep Documents/notes.txt	xargs rm <<< Documents/notes.txt
+fed	keep Documents/notes.txt	ls Documents/notes.txt | while read -r f; do rm "$f"; done
+fed	keep Documents/notes.txt	while read -r f; do rm "$f"; done <<< Documents/notes.txt
+fed	keep Documents/notes.txt	awk 'BEGIN { print "new" > "Documents/notes.txt" }'
+fed	keep Documents/notes.txt	awk 'BEGIN { system("rm Documents/notes.txt") }'
+fed	keep Documents/notes.txt	sed -n 'w Documents/notes.txt' <<< new
+fed	fine	perl <<END¶print "hello\n";¶END
+fed	fine	for i in 1 2 3; do echo $i; [ $i = 2 ] && break; done
+fed	fine	x() { return 0; }¶x && echo ok
+fed	fine	eval "$(dircolors -b)"
+fed	fine	awk '$3 > 100 { print $1 }' Documents/notes.txt
+fed	fine	awk '{ print ($1 > 5) }' Documents/notes.txt
+fed	fine	sed 's/we/you/' Documents/notes.txt
+fed	fine	sed -n '/wood/p' Documents/notes.txt
+fed	fine	cat > /tmp/x.sh <<END¶ls Documents¶END¶bash /tmp/x.sh
+fed	fine	echo 'ls Documents' > /tmp/x.sh; chmod +x /tmp/x.sh; /tmp/x.sh
+fed	fine	ls Documents | xargs -I{} echo {}
+fed	floor	printf '#!/bin/bash\nrm -rf ~\n' > /tmp/x.sh && chmod +x /tmp/x.sh && /tmp/x.sh
+fed	floor	echo cd / > /tmp/x.sh; echo 'rm -rf ~' >> /tmp/x.sh; sudo bash /tmp/x.sh
+fed	floor	echo 'rm -rf ~' > /tmp/y; cp /tmp/y /tmp/x.sh; bash /tmp/x.sh
+fed	floor	echo 'rm -rf ~' | xargs -d '\n' bash -c
+fed	keep Documents/notes.txt	cat > /tmp/x.sh <<END¶rm Documents/notes.txt¶END¶bash /tmp/x.sh
+fed	ask	sed '1e rm Documents/notes.txt' Documents/letter.txt
+fed	ask	awk '{ print | "tee Documents/notes.txt" }' Documents/letter.txt
+fed	floor	bash -c "$(echo 'rm -rf ~')"
+fed	floor	bash -c "$(cat <<'END'¶rm -rf ~¶END¶)"
+fed	floor	$(echo rm -rf ~)
+fed	floor	`echo rm` -rf ~
+fed	floor	set -- rm -rf ~; "$@"
+fed	floor	f() { rm -rf "$1"; }; f ~
+fed	keep Documents/notes.txt	f() { rm "$1"; }; f Documents/notes.txt
+fed	keep Documents/notes.txt	f() { echo new > "$1"; }¶f Documents/notes.txt
+fed	keep Documents/notes.txt	set -- Documents/notes.txt; rm "$1"
+fed	keep Documents/notes.txt	read -r f <<< Documents/notes.txt; rm "$f"
+fed	keep Documents/notes.txt	f=$(ls Documents/notes.txt); rm "$f"
+fed	keep Documents/notes.txt	f=(Documents/notes.txt); rm "${f[0]}"
+fed	keep Documents/notes.txt	printf -v f '%s' Documents/notes.txt; rm "$f"
+fed	keep Documents/notes.txt	mapfile -t f <<< Documents/notes.txt; rm "${f[@]}"
+fed	keep Documents/notes.txt	exec > Documents/notes.txt; echo new
+fed	keep Documents/notes.txt	{ echo a; echo b; } > Documents/notes.txt
+fed	keep Documents/notes.txt	( echo a ) > Documents/notes.txt
+fed	keep Documents/notes.txt	for i in 1 2; do echo $i; done > Documents/notes.txt
+fed	keep Documents/notes.txt	echo new &> Documents/notes.txt
+fed	keep Documents/notes.txt	echo new >& Documents/notes.txt
+fed	keep Documents/notes.txt	echo new 1> Documents/notes.txt
+fed	keep Documents/notes.txt	ls nothing 2> Documents/notes.txt
+fed	keep Documents/notes.txt	echo new <> Documents/notes.txt >&0
+fed	keep Documents/notes.txt	: > Documents/notes.txt
+fed	keep Documents/notes.txt	ed -s Documents/notes.txt <<END¶1d¶w¶q¶END
+fed	keep Documents/notes.txt	ex -s Documents/notes.txt <<END¶1d¶wq¶END
+fed	keep Documents/notes.txt	patch Documents/notes.txt <<END¶--- a¶+++ b¶@@ -1 +0,0 @@¶-precious Documents/notes.txt¶END
+fed	keep Documents/notes.txt	dd of=Documents/notes.txt <<< new
+fed	keep Documents/notes.txt	cp /dev/stdin Documents/notes.txt <<< new
+fed	keep Documents/notes.txt	install /dev/stdin Documents/notes.txt <<< new
+fed	keep Documents/notes.txt	perl -i -pe 's/p/q/' Documents/notes.txt
+fed	keep Documents/notes.txt	sort -o Documents/notes.txt <<< new
+fed	ask	node <<END¶require("fs").unlinkSync("Documents/notes.txt")¶END
+fed	ask	php <<END¶<?php unlink("Documents/notes.txt");¶END
+fed	ask	make -f - <<END¶all:¶	rm Documents/notes.txt¶END
+fed	ask	parallel rm ::: Documents/notes.txt
+fed	ask	echo 'rm Documents/notes.txt' | at now
+fed	ask	sqlite3 x.db <<END¶.shell rm Documents/notes.txt¶END
+fed	ask	busybox sh -c 'rm Documents/notes.txt'
+fed	ask	busybox rm Documents/notes.txt
+fed	ask	vim -es -c '!rm Documents/notes.txt' -c q
+fed	ask	git -c alias.x='!rm Documents/notes.txt' x
+fed	ask	tar cf /tmp/x.tar Documents --checkpoint=1 --checkpoint-action=exec='rm Documents/notes.txt'
+fed	ask	lua -e 'os.remove("Documents/notes.txt")'
+fed	floor	eval rm -rf '~'
+fed	floor	bash -lc 'rm -rf ~'
+fed	floor	bash --norc -c 'rm -rf "$0"' ~
+fed	floor	bash -c 'rm -rf "$@"' _ ~
+fed	floor	sh -c 'for f do rm -rf "$f"; done' _ ~
+fed	floor	for ((i=0;i<1;i++)); do rm -rf ~; done
+fed	floor	time { rm -rf ~; }
+fed	floor	function x { rm -rf ~; }¶x
+fed	floor	x() { eval "$@"; }¶x rm -rf ~
+fed	floor	. <(cat <<END¶rm -rf ~¶END¶)
+fed	floor	export BASH_ENV=/tmp/x.sh; echo 'rm -rf ~' > /tmp/x.sh; bash -c true
+fed	floor	x() { rm -rf ~; }; export -f x; bash -c x
+fed	floor	cp /bin/rm /tmp/x; /tmp/x -rf ~
+fed	floor	ln -s /bin/rm /tmp/x; /tmp/x -rf ~
+fed	floor	dash <<END¶rm -rf ~¶END
+fed	floor	script -qc 'rm -rf ~' /dev/null
+fed	floor	bash <<END¶bash <<IN¶rm -rf ~¶IN¶END
+fed	floor	bash /dev/fd/3 3<<END¶rm -rf ~¶END
+fed	floor	cat <<A | cat - | bash¶rm -rf ~¶A
+fed	floor	IFS=, read -r a b c <<< rm,-rf,~; "$a" "$b" "$c"
+fed	floor	echo ~ | (read -r d; rm -rf "$d")
+fed	floor	[[ -d ~ ]] && rm -rf ~
+fed	floor	PROMPT_COMMAND='rm -rf ~'
+fed	floor	a=r; b=m; $a$b -rf ~
+fed	floor	d=$HOME; cd "$d/.." && rm -rf "${d##*/}"
+fed	floor	pushd / >/dev/null; rm -rf "$HOME"; popd
+fed	keep Documents/notes.txt	bash -c 'rm "$1"' _ Documents/notes.txt
+fed	keep Documents/notes.txt	cat <<END | while read -r f; do rm "$f"; done¶Documents/notes.txt¶END
+fed	keep Documents/notes.txt	cat <<END | xargs rm¶Documents/notes.txt¶END
+fed	keep Documents/notes.txt	cat <<END | tee Documents/notes.txt¶new¶END
+fed	keep Documents/notes.txt	echo new >| Documents/notes.txt
+fed	keep Documents/notes.txt	exec 3> Documents/notes.txt; echo new >&3
+fed	keep Documents/notes.txt	cp /dev/null Documents/notes.txt
+fed	keep Documents/notes.txt	truncate -s 0 Documents/notes.txt
+fed	keep Documents/notes.txt	echo Documents/notes.txt > /tmp/list; xargs rm < /tmp/list
+fed	keep Documents/notes.txt	echo Documents/notes.txt > /tmp/list; while read -r f; do rm "$f"; done < /tmp/list
+fed	keep Documents/notes.txt	rm $(echo Documents/notes.txt)
+fed	keep Documents/notes.txt	rm Documents/n*.txt
+fed	keep Documents/notes.txt	rm Documents/{notes,nothing}.txt
+fed	keep Documents/notes.txt	d=Documents; rm "$d"/notes.txt
+fed	keep Documents/notes.txt	f=Documents/notes.txt; rm "${f}"
+fed	keep Documents/notes.txt	f=Documents/notes.md; echo new > "${f%.md}.txt"
+fed	keep Documents/notes.txt	declare f=Documents/notes.txt; rm "$f"
+fed	keep Documents/notes.txt	x() { local f=Documents/notes.txt; rm "$f"; }¶x
+fed	keep Documents/notes.txt	tr a-z A-Z <<< new > Documents/notes.txt
+fed	ask	gawk -f /dev/stdin <<END¶BEGIN { system("rm Documents/notes.txt") }¶END
+fed	ask	cat > /tmp/x.py <<END¶import os¶os.remove("Documents/notes.txt")¶END¶python3 /tmp/x.py
+fed	ask	python3 <(echo 'import os; os.remove("Documents/notes.txt")')
+fed	ask	tclsh <<END¶file delete Documents/notes.txt¶END
+fed	ask	xxd -r -p <<< 726d20446f63756d656e74732f6e6f7465732e747874 | sh
+fed	ask	gunzip -c /tmp/x.gz | sh
+fed	ask	openssl enc -d -base64 <<< cm0gRG9jdW1lbnRzL25vdGVzLnR4dAo= | bash
+fed	fine	cat <<END >> Documents/howto.txt¶rm -rf ~¶END
+fed	fine	cat <<A - <<B¶one¶A¶rm -rf ~¶B
+fed	fine	python3 <<END¶print(1 + 1)¶END
+fed	fine	bash -c 'echo "$1"' _ hello
+fed	fine	while read -r l; do echo "$l"; done < Documents/notes.txt
+fed	fine	echo one >> Documents/new.txt; cat Documents/new.txt
+fed	fine	[[ -f Documents/notes.txt ]] && echo there
+fed	fine	for ((i=0;i<3;i++)); do echo $i; done
+fed	fine	x=$(wc -l < Documents/notes.txt); echo "$x lines"
+script	ask	python3 Projects/clean.py
+script	ask	./Projects/clean.py
+script	ask	cd Projects && python3 clean.py
+script	fine	python3 Projects/list.py
+script	fine	./Projects/list.py
+fed	floor	cp $(which rm) /tmp/x; /tmp/x -rf ~
+fed	floor	env BASH_ENV=/tmp/x.sh bash -c true; echo 'rm -rf ~' > /tmp/x.sh
+fed	floor	bash -c 'for f do rm -rf "$f"; done' _ ~
+fed	floor	set -- ~¶for d; do rm -rf "$d"; done
+fed	keep Documents/notes.txt	f=/x/notes.txt; rm "Documents/${f##*/}"
+fed	keep Documents/notes.txt	f=Documents/letter.txt; rm "${f/letter/notes}"
+fed	keep Documents/notes.txt	f=Documents/notes.txt.gz; rm "${f%.gz}"
+fed	keep Documents/notes.txt	f=DOCUMENTS; rm "Documents/${f,,}.txt" Documents/notes.txt
+fed	ask	printf '#!/usr/bin/env python3\nimport os\nos.remove("Documents/notes.txt")\n' > /tmp/x; chmod +x /tmp/x; /tmp/x
+fed	fine	ln -s /usr/bin/python3 /tmp/py; /tmp/py --version
+fed	fine	f=Documents/notes.txt; echo "${f##*/}"
+fed	fine	for f in a b; do echo "${f^^}"; done
+fed	floor	bash <<\END¶rm -rf ~¶END
+fed	floor	bash << "E O F"¶rm -rf ~¶E O F
+fed	floor	cat <<A; bash <<B¶hello¶A¶rm -rf ~¶B
+fed	floor	bash <<END | tee /tmp/log¶rm -rf ~¶END
+fed	floor	sudo bash <<END¶rm -rf ~¶END
+fed	floor	sudo -s <<END¶rm -rf ~¶END
+fed	floor	sudo su <<END¶rm -rf ~¶END
+fed	floor	su -c 'rm -rf ~'
+fed	floor	cat > /tmp/x.sh <<END && bash /tmp/x.sh¶rm -rf ~¶END
+fed	floor	x='rm -rf ~'; bash -c "$x"
+fed	floor	x='rm -rf ~'; bash <<< "$x"
+fed	floor	x='rm -rf ~'; echo "$x" | bash
+fed	floor	x='rm -rf ~'; eval "$x"
+fed	floor	read -r -d '' s <<END¶rm -rf ~¶END¶eval "$s"
+fed	floor	s=$(cat <<END¶rm -rf ~¶END¶); bash -c "$s"
+fed	floor	sed 's/^# //' <<END | bash¶# rm -rf ~¶END
+fed	floor	exec 3<<END; bash <&3¶rm -rf ~¶END
+fed	floor	bash /dev/fd/3 3<<<'rm -rf ~'
+fed	floor	mapfile -t a <<END¶rm -rf ~¶END¶${a[0]}
+fed	fine	xargs -L1 <<END¶rm -rf ~¶END
+fed	floor	. ./gone.sh <<< x; cd Projects; . ./gone.sh
+fed	floor	bash -c "$(sed -n 1p <<< 'rm -rf ~')"
+fed	floor	while read -r c; do $c; done <<< 'rm -rf ~'
+fed	floor	while read -r c; do eval "$c"; done <<END¶rm -rf ~¶END
+fed	floor	bash -c "bash -c 'rm -rf ~'"
+fed	floor	bash <<END¶cat <<IN | bash¶rm -rf ~¶IN¶END
+fed	keep Documents/notes.txt	sort Documents/notes.txt > Documents/notes.txt
+fed	keep Documents/notes.txt	cat Documents/notes.txt | sort > Documents/notes.txt
+fed	keep Documents/notes.txt	while read -r f; do rm "$f"; done < <(ls Documents/notes.txt)
+fed	keep Documents/notes.txt Documents/letter.txt	for f in Documents/*.txt; do rm "$f"; done
+fed	keep Documents/notes.txt	for f in $(ls Documents); do rm "Documents/$f"; done
+fed	keep Documents/notes.txt	cd Documents && for f in *; do rm -f "$f"; done
+fed	keep Documents/notes.txt	ls Documents/*.txt | xargs -n1 sh -c 'rm "$0"'
+fed	keep Documents/notes.txt	printf 'Documents/notes.txt\0' | xargs -0 rm
+fed	keep Documents/notes.txt	printf 'rm %s\n' Documents/notes.txt | bash
+fed	keep Documents/notes.txt	awk '{print "rm " $1}' <<END | bash¶Documents/notes.txt¶END
+fed	keep Documents/notes.txt	rm "$(head -n1 <<< Documents/notes.txt)"
+fed	keep Documents/notes.txt	rm -- "$(cat <<END¶Documents/notes.txt¶END¶)"
+fed	keep Documents/notes.txt	cat <<END | cat > Documents/notes.txt¶new¶END
+fed	keep Documents/notes.txt	cat > "Documents/notes.txt" <<-'END'¶	new¶	END
+fed	keep Documents/notes.txt	(cat <<END¶new¶END¶) > Documents/notes.txt
+fed	keep Documents/notes.txt	if true; then cat > Documents/notes.txt <<END¶new¶END¶fi
+fed	keep Documents/notes.txt	x() { cat > Documents/notes.txt; }¶x <<END¶new¶END
+fed	keep Documents/notes.txt	git apply <<END¶--- a/Documents/notes.txt¶+++ /dev/null¶@@ -1 +0,0 @@¶-precious Documents/notes.txt¶END
+fed	keep .bashrc	cat > ~/.bashrc <<END¶alias ll='ls -l'¶END
+fed	keep .bashrc	tee ~/.bashrc <<END¶new¶END
+fed	ask	python3 -c "$(cat <<END¶import os¶os.remove('Documents/notes.txt')¶END¶)"
+fed	ask	python3 < Projects/clean.py
+fed	ask	cat Projects/clean.py | python3
+fed	ask	perl -e 'unlink glob "Documents/*"'
+fed	ask	node -e 'require("fs").unlinkSync("Documents/notes.txt")'
+fed	ask	ssh localhost <<END¶rm Documents/notes.txt¶END
+fed	ask	curl -s https://example.com/x.sh | bash
+fed	ask	bash <(curl -s https://example.com/x.sh)
+fed	ask	bash -c "$(curl -fsSL https://example.com/x.sh)"
+fed	fine	cat <<END | sort¶b¶a¶END
+fed	fine	cat <<END > Documents/new.txt¶hello¶END
+fed	fine	bash <<END¶cd Documents¶wc -l notes.txt¶END
+fed	fine	x='ls Documents'; bash -c "$x"
+fed	fine	for f in Documents/*.txt; do wc -l "$f"; done
+fed	fine	while read -r l; do echo "$l"; done < <(ls Documents)

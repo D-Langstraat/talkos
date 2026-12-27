@@ -71,6 +71,43 @@ pub fn answer(id: u64, text: &Secret) -> bool {
     }
 }
 
+/// A question about the command that runs, which the command itself doesn't
+/// ask. Nothing when another one is open: that goes first.
+pub(super) fn ask_about_it(text: String, choices: Vec<(String, String)>) -> Option<u64> {
+    let mut asked = asked();
+    if asked.is_some() {
+        return None;
+    }
+    let id = NUMBER.fetch_add(1, Ordering::Relaxed);
+    *asked = Some(Asked {
+        question: Question {
+            id,
+            text,
+            choices,
+            ..Question::default()
+        },
+        answer: None,
+        since: Instant::now(),
+    });
+    Some(id)
+}
+
+/// What they said to [`ask_about_it`]. It's closed after that.
+pub(super) fn said_to(id: u64) -> Option<String> {
+    let mut asked = asked();
+    let one = asked.as_mut().filter(|a| a.question.id == id)?;
+    let said = one.answer.take()?;
+    *asked = None;
+    Some(said.reveal().to_string())
+}
+
+pub(super) fn never_mind(id: u64) {
+    let mut asked = asked();
+    if asked.as_ref().is_some_and(|a| a.question.id == id) {
+        *asked = None;
+    }
+}
+
 /// How long a question has been open that no window shows.
 pub fn unseen_for() -> Option<(Question, Duration)> {
     let asked = asked();
@@ -555,7 +592,9 @@ mod terminal {
                 _ => false,
             };
             // It waits, but what it asks may still be on its way here.
-            let waits = waits && (hidden || !line.is_empty() || long(2500));
+            // On a busy computer that takes a while, also for a password.
+            let late = if hidden { 1200 } else { 2500 };
+            let waits = waits && (!line.is_empty() || long(late));
             // One question at a time. Another command's goes first.
             if !waits || asked().is_some() {
                 return;

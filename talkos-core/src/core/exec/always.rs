@@ -19,6 +19,7 @@ use super::lexer;
 use super::package_work;
 use super::safety;
 use crate::core::desktop::{preferences, PowerAction};
+use crate::core::keep;
 use crate::t;
 
 /// The kinds that say what they cover, and the key of the words for them.
@@ -186,9 +187,20 @@ fn program_of(kind: &str) -> &str {
     kind.split(' ').next().unwrap_or(kind)
 }
 
+/// Where a command is about to run.
+#[derive(Debug, Clone, Copy)]
+pub struct Spot<'a> {
+    pub folder: &'a Path,
+    pub home: &'a Path,
+    /// Nothing gets lost: there will be a copy of what is written over. Without
+    /// that, a kind of work on files covers nothing.
+    pub kept: bool,
+}
+
 /// What "don't ask again" would mean for these commands, run in this folder.
 /// `None` when they always ask.
-pub fn meaning(commands: &[String], author: Author, folder: &Path) -> Option<BTreeSet<Allowed>> {
+pub fn meaning(commands: &[String], author: Author, place: &Spot) -> Option<BTreeSet<Allowed>> {
+    let folder = place.folder;
     let mut all = BTreeSet::new();
     let mut folder = folder.to_path_buf();
     for command in commands {
@@ -207,11 +219,11 @@ pub fn meaning(commands: &[String], author: Author, folder: &Path) -> Option<BTr
         // A program that nobody knows could do anything. This one is known.
         let unsure = rating.unsure && !is_one_before_updates(command);
         let kinds = (!rating.is_destructive() && !rating.leaves && !unsure)
-            .then(|| kinds(command))
+            .then(|| kinds(command, &folder, place.home))
             .flatten()
             .filter(|kinds| {
                 let on_files = kinds.iter().any(|k| ON_FILES.contains(&k.as_str()));
-                !on_files || in_plain_sight(&folder)
+                !on_files || place.kept && in_plain_sight(&folder, &folder, place.home)
             });
         match kinds {
             Some(kinds) => all.extend(kinds.into_iter().map(Allowed::Kind)),
@@ -316,7 +328,7 @@ fn may_be_lost(rating: &safety::Assessment, author: Author) -> bool {
 
 /// `sudo apt-get install` for `sudo apt-get install -y vlc`. Nothing when any
 /// part of the command isn't on the list, or does more than its kind says.
-fn kinds(command: &str) -> Option<BTreeSet<String>> {
+fn kinds(command: &str, folder: &Path, home: &Path) -> Option<BTreeSet<String>> {
     let script = lexer::parse(command).ok()?;
     if script.defines_function || !script.substitutions.is_empty() {
         return None;
@@ -327,7 +339,7 @@ fn kinds(command: &str) -> Option<BTreeSet<String>> {
             return None;
         }
         let words: Vec<&str> = one.words.iter().map(|w| w.text.as_str()).collect();
-        kinds.insert(kind_of(&words)?);
+        kinds.insert(kind_of(&words, folder, home)?);
     }
     (!kinds.is_empty()).then_some(kinds)
 }
@@ -336,10 +348,10 @@ fn kinds(command: &str) -> Option<BTreeSet<String>> {
 #[cfg(test)]
 pub(super) fn covered_for_good(command: &str) -> bool {
     let words: Vec<&str> = command.split_whitespace().collect();
-    kind_of(&words).is_some()
+    kind_of(&words, Path::new("/tmp"), Path::new("/tmp")).is_some()
 }
 
-fn kind_of(words: &[&str]) -> Option<String> {
+fn kind_of(words: &[&str], folder: &Path, home: &Path) -> Option<String> {
     if let ["gsettings", "set", schema, key, _] = words {
         let kind = ["gsettings set", schema, key].join(" ");
         return words_for(&kind).is_some().then_some(kind);
@@ -367,7 +379,7 @@ fn kind_of(words: &[&str]) -> Option<String> {
                 false => PLAIN_OPTIONS.contains(word),
             }
         } else if on_files {
-            in_plain_sight(Path::new(word))
+            in_plain_sight(Path::new(word), folder, home)
         } else if packages {
             // A file or an address could hold anything.
             package_work::is_a_name(word)
@@ -381,19 +393,61 @@ fn kind_of(words: &[&str]) -> Option<String> {
     Some(kind)
 }
 
-/// A place where the user keeps things, and nothing hidden on the way.
-fn in_plain_sight(path: &Path) -> bool {
+/// A place where the user keeps things, and nothing hidden on the way: neither
+/// as it is written, nor where its links lead to.
+fn in_plain_sight(path: &Path, folder: &Path, home: &Path) -> bool {
     let text = path.to_string_lossy();
-    let path = path.strip_prefix("~").unwrap_or(path);
-    let theirs = ["/home", "/media", "/mnt", "/tmp", "/run/media"];
-    let hidden = path.components().any(|part| match part {
+    if text.contains(['$', '`']) {
+        return false;
+    }
+    // The folder can start with "~" as well.
+    let written = match path.starts_with("~") {
+        true => path.to_path_buf(),
+        false => folder.join(path),
+    };
+    let written = match written.strip_prefix("~") {
+        Ok(rest) => home.join(rest),
+        Err(_) => written,
+    };
+    // Each file that a star stands for can be a link of its own.
+    let all = match text.contains('*') {
+        true => super::copies::starred(&written).unwrap_or_else(|| vec![written.clone()]),
+        false => vec![written.clone()],
+    };
+    let given = path.strip_prefix("~").unwrap_or(path);
+    is_open(given, home) && all.iter().all(|one| is_open(&leads_to(one), home))
+}
+
+/// Where a path ends up, as far down as something is there.
+fn leads_to(path: &Path) -> PathBuf {
+    for above in path.ancestors() {
+        if let Ok(real) = above.canonicalize() {
+            let rest = path.strip_prefix(above).unwrap_or(Path::new(""));
+            return match rest.as_os_str().is_empty() {
+                true => real,
+                false => real.join(rest),
+            };
+        }
+    }
+    path.to_path_buf()
+}
+
+fn is_open(path: &Path, home: &Path) -> bool {
+    let real_home = home.canonicalize();
+    let homes = [Some(home), real_home.as_deref().ok()];
+    // How it goes on inside the home folder counts, not where that lies.
+    let inside = homes
+        .into_iter()
+        .flatten()
+        .find_map(|home| path.strip_prefix(home).ok());
+    let hidden = inside.unwrap_or(path).components().any(|part| match part {
         Component::Normal(name) => name.to_string_lossy().starts_with(['.', '~']),
         Component::ParentDir => true,
         _ => false,
     });
+    let theirs = ["/media", "/mnt", "/tmp", "/run/media"];
     !hidden
-        && !text.contains(['$', '`'])
-        && (path.is_relative() || theirs.iter().any(|start| path.starts_with(start)))
+        && (inside.is_some() || path.is_relative() || theirs.iter().any(|at| path.starts_with(at)))
 }
 
 /// One line of the file. The day is from later versions, and what an older one
@@ -423,10 +477,7 @@ impl Always {
 
     /// Each with the day that somebody said it.
     pub fn with_days(&self) -> BTreeMap<Allowed, Option<NaiveDate>> {
-        let lines: Vec<Line> = std::fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+        let lines: Vec<Line> = keep::read(&self.path);
         lines
             .into_iter()
             .map(|line| (line.allowed, line.since))
@@ -459,12 +510,12 @@ impl Always {
 
     /// `folder` is where the commands run: "cp a b" means something else in
     /// a hidden one.
-    pub fn covers(&self, commands: &[String], author: Author, folder: &Path) -> bool {
+    pub fn covers(&self, commands: &[String], author: Author, place: &Spot) -> bool {
         let known = self.all();
         if known.is_empty() {
             return false;
         }
-        meaning(commands, author, folder).is_some_and(|needed| needed.is_subset(&known))
+        meaning(commands, author, place).is_some_and(|needed| needed.is_subset(&known))
     }
 
     /// Up to 0.5.6, a yes could allow a whole program that can do anything.
@@ -501,7 +552,7 @@ impl Always {
             .map(|(allowed, since)| Line { allowed, since })
             .collect();
         let text = serde_json::to_string_pretty(&lines).map_err(|e| e.to_string())?;
-        std::fs::write(&self.path, text).map_err(|e| e.to_string())
+        keep::write_ours(&self.path, text)
     }
 }
 
@@ -509,13 +560,28 @@ impl Always {
 mod tests {
     use super::*;
 
+    const SAM: &str = "/home/sam";
+
+    fn sams(folder: &str) -> Spot<'static> {
+        let folder: &'static str = match folder {
+            "Music" => "/home/sam/Music",
+            ".config" => "/home/sam/.config",
+            _ => SAM,
+        };
+        Spot {
+            folder: Path::new(folder),
+            home: Path::new(SAM),
+            kept: true,
+        }
+    }
+
     fn covers(first: &str, by: Author, then: &str, also_by: Author) -> bool {
         let dir = tempfile::tempdir().unwrap();
         let always = Always::at(dir.path().join("always.json"));
-        if let Some(allowed) = meaning(&[first.to_string()], by, Path::new("/home/sam")) {
+        if let Some(allowed) = meaning(&[first.to_string()], by, &sams("")) {
             always.add(allowed).unwrap();
         }
-        always.covers(&[then.to_string()], also_by, Path::new("/home/sam"))
+        always.covers(&[then.to_string()], also_by, &sams(""))
     }
 
     #[test]
@@ -546,7 +612,7 @@ mod tests {
         let all = update.map(str::to_string);
         let dir = tempfile::tempdir().unwrap();
         let always = Always::at(dir.path().join("always.json"));
-        let home = Path::new("/home/sam");
+        let home = &sams("");
         let allowed = meaning(&all, Author::Paco, home).unwrap();
         assert!(
             allowed.iter().all(|a| matches!(a, Allowed::Kind(_))),
@@ -669,10 +735,10 @@ mod tests {
         let always = Always::at(dir.path().join("always.json"));
         let copy = ["cp a b".to_string()];
         always
-            .add(meaning(&copy, User, Path::new("/home/sam/Music")).unwrap())
+            .add(meaning(&copy, User, &sams("Music")).unwrap())
             .unwrap();
-        assert!(always.covers(&copy, User, Path::new("/home/sam/Music")));
-        assert!(!always.covers(&copy, User, Path::new("/home/sam/.config")));
+        assert!(always.covers(&copy, User, &sams("Music")));
+        assert!(!always.covers(&copy, User, &sams(".config")));
     }
 
     #[test]
@@ -688,7 +754,7 @@ mod tests {
         let always = Always::at(path);
         let lock = ["gsettings set org.gnome.desktop.screensaver lock-enabled false".to_string()];
         // Not even before anyone was told.
-        assert!(!always.covers(&lock, Author::User, Path::new("/home/sam")));
+        assert!(!always.covers(&lock, Author::User, &sams("")));
         let told: Vec<String> = always.narrow().into_iter().collect();
         assert_eq!(told, ["changing settings", "commands with docker"]);
         assert_eq!(always.all().len(), 2);
@@ -703,7 +769,7 @@ mod tests {
         let all = include_str!("../../../tests/people/always_unseen.tsv");
         let lines: Vec<&str> = all.lines().filter(|l| !l.trim().is_empty()).collect();
         let words = |line: &str| {
-            meaning(&[line.to_string()], Author::User, Path::new("/home/sam"))
+            meaning(&[line.to_string()], Author::User, &sams(""))
                 .map(|all| all.iter().map(Allowed::in_words).collect::<Vec<_>>())
         };
         let (mut by_kind, mut pairs) = (0, 0);
@@ -735,14 +801,8 @@ mod tests {
         assert!(!covers(script, User, script, User));
         assert!(!covers("rm a.txt", User, "rm a.txt", User));
         assert!(!covers("rm a.txt", User, "rm b.txt", User));
-        assert_eq!(
-            meaning(&["rm a.txt".to_string()], Paco, Path::new("/home/sam")),
-            None
-        );
-        assert_eq!(
-            meaning(&["rm -rf /".to_string()], User, Path::new("/home/sam")),
-            None
-        );
+        assert_eq!(meaning(&["rm a.txt".to_string()], Paco, &sams("")), None);
+        assert_eq!(meaning(&["rm -rf /".to_string()], User, &sams("")), None);
     }
 
     #[test]

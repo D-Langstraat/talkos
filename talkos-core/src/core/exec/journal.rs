@@ -243,6 +243,25 @@ impl Journal {
         scrub().map_err(|e| e.to_string())
     }
 
+    /// Take out what TalkOS ran and printed in these times, in milliseconds.
+    /// What someone typed in a terminal of their own is no part of a chat.
+    pub fn scrub_times(&self, when: &[(i64, i64)]) -> Result<(), String> {
+        if !self.path.exists() || when.is_empty() {
+            return Ok(());
+        }
+        let scrub = || -> rusqlite::Result<()> {
+            let conn = self.open()?;
+            for (from, to) in when {
+                conn.execute(
+                    "DELETE FROM timeline WHERE at_ms BETWEEN ?1 AND ?2 AND place != ?3",
+                    rusqlite::params![from, to, Place::Terminal.name()],
+                )?;
+            }
+            Ok(())
+        };
+        scrub().map_err(|e| e.to_string())
+    }
+
     /// Every command, oldest first.
     pub fn read(&self) -> Vec<Record> {
         let mut all = self.select("kind = 'command'", []);
@@ -470,9 +489,46 @@ fn tail(text: &str) -> &str {
     }
 }
 
-/// The same for a command, where secrets also stand in places of their own:
-/// "mysql -phunter2", "https://sam:hunter2@example.org", "echo hunter2 | sudo -S".
+/// For a command, where a long word that is no word is a key more often than in
+/// what a program prints.
 fn without_secrets(command: &str) -> String {
+    hidden(command, true)
+}
+
+/// Blank out values that look like secrets before anything is written down or
+/// shown to a model. There is one filter for commands, for what they print, for
+/// logs and for what a model reads.
+pub fn redact(text: &str) -> String {
+    hidden(text, false)
+}
+
+const HIDDEN: &str = "[hidden]";
+const KEY: &str = concat!("PRIVATE", " KEY");
+
+fn hidden(text: &str, is_command: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_a_key = false;
+    for line in text.split_inclusive('\n') {
+        // "-----BEGIN OPENSSH PRIVATE KEY-----", and all of it until the end.
+        if line.contains("-----BEGIN") && line.contains(KEY) {
+            in_a_key = !line.contains("-----END");
+            out.push_str(HIDDEN);
+            out.push_str(if line.ends_with('\n') { "\n" } else { "" });
+            continue;
+        }
+        if in_a_key {
+            in_a_key = !line.contains("-----END");
+            continue;
+        }
+        out.push_str(&hidden_in_a_line(line, is_command));
+    }
+    // A name can stand on one line and its value on the next.
+    by_their_names(&out)
+}
+
+/// Secrets that stand in places of their own: "mysql -phunter2",
+/// "https://sam:hunter2@example.org", "echo hunter2 | sudo -S".
+fn hidden_in_a_line(line: &str, is_command: bool) -> String {
     const PASSWORD_AFTER_P: &[&str] = &[
         "mysql",
         "mysqldump",
@@ -486,70 +542,126 @@ fn without_secrets(command: &str) -> String {
         "smbclient",
         "htpasswd",
     ];
-    const HIDDEN: &str = "[hidden]";
-    let command = redact(command);
-    let mut out = String::with_capacity(command.len());
+    let mut out = String::with_capacity(line.len());
     let mut program = "";
     let mut hide_next = false;
-    let for_sudo = command.contains("sudo -S") || command.contains("--stdin");
-    for piece in command.split_inclusive(char::is_whitespace) {
+    let mut hide_login = false;
+    let for_sudo = line.contains("sudo -S") || line.contains("--stdin");
+    for piece in line.split_inclusive(char::is_whitespace) {
         let word = piece.trim_end();
         let space = &piece[word.len()..];
-        let bare = word.trim_matches(['"', '\'']);
+        let bare = word.trim_matches(|c| "\"',;.()<>`".contains(c));
         let starts = program.is_empty();
-        if ["|", "||", "&&", ";", "&", "sudo", "env"].contains(&word) {
+        let called = bare.rsplit('/').next().unwrap_or(bare);
+        if ["|", "||", "&&", ";", "&", "sudo", "env", "$", "+", "#"].contains(&word) {
             program = "";
-        } else if starts && !word.is_empty() && !word.contains('=') {
-            program = word.rsplit('/').next().unwrap_or(word);
+        } else if PASSWORD_AFTER_P.contains(&called)
+            || starts && !word.is_empty() && !word.contains('=')
+        {
+            program = called;
         }
-        let asks_for_it = PASSWORD_AFTER_P.contains(&program);
-        // The login in a web address, and the one after "curl -u".
-        let login = bare.split_once("://").and_then(|(kind, rest)| {
-            let (login, place) = rest.split_once('@')?;
-            let (name, _) = login.split_once(':')?;
-            (!login.contains('/')).then(|| format!("{kind}://{name}:{HIDDEN}@{place}"))
-        });
-        let mixed = bare.len() >= 24
-            && bare
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
-            && bare.chars().any(|c| c.is_ascii_uppercase())
-            && bare.chars().any(|c| c.is_ascii_lowercase())
-            && bare.chars().any(|c| c.is_ascii_digit());
+        let asks_for_it = PASSWORD_AFTER_P.contains(&program) && called != program;
         if hide_next && !word.is_empty() {
-            match bare
-                .split_once(':')
-                .filter(|_| program == "curl" || program == "wget")
-            {
-                Some((name, _)) => out.push_str(&format!("{name}:{HIDDEN}")),
-                None => out.push_str(HIDDEN),
-            }
+            out.push_str(HIDDEN);
             hide_next = false;
-        } else if let Some(login) = login {
-            out.push_str(&login);
-        } else if mixed
-            || (for_sudo && ["echo", "printf"].contains(&program) && !starts && word != "|")
+        } else if let Some(name) = login_of(bare).filter(|_| hide_login) {
+            out.push_str(&format!("{name}:{HIDDEN}"));
+        } else if let Some(open) = without_its_login(word) {
+            out.push_str(&open);
+        } else if is_a_key(bare, is_command)
+            || (for_sudo
+                && ["echo", "printf"].contains(&program)
+                && called != program
+                && word != "|")
         {
             out.push_str(HIDDEN);
         } else if asks_for_it
-            && !starts
             && word.len() > 2
-            && (word.starts_with("-p") || word.starts_with("-P"))
+            && word.starts_with(['-'])
+            && word[1..].starts_with(['p', 'P'])
         {
             out.push_str(&format!("{}{HIDDEN}", &word[..2]));
         } else {
             out.push_str(word);
-            hide_next = (asks_for_it && ["-p", "-P"].contains(&word))
-                || (["curl", "wget"].contains(&program) && ["-u", "--user"].contains(&word));
+            hide_next = asks_for_it && ["-p", "-P"].contains(&word);
+        }
+        if !word.is_empty() {
+            hide_login = ["-u", "--user", "--proxy-user", "-U"].contains(&word);
         }
         out.push_str(space);
     }
     out
 }
 
-/// Blank out values that look like secrets before anything is written down or
-/// shown to a model.
-pub fn redact(text: &str) -> String {
+/// The name in "sam:hunter2". "1000:1000" is an account and a group.
+fn login_of(word: &str) -> Option<&str> {
+    let (name, rest) = word.split_once(':')?;
+    let numbers =
+        rest.chars().all(|c| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_digit());
+    (!rest.is_empty() && !numbers).then_some(name)
+}
+
+/// The same address without the password in it. There can be more than one in
+/// a word, as in a line of a log.
+fn without_its_login(word: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut left = word;
+    let mut found = false;
+    while let Some(at) = left.find("://") {
+        let (before, rest) = left.split_at(at + 3);
+        out.push_str(before);
+        left = rest;
+        let place = rest.split(|c| "/?#\"'<>".contains(c)).next().unwrap_or("");
+        if let Some((name, _)) = place
+            .rsplit_once('@')
+            .and_then(|(login, _)| login.split_once(':'))
+        {
+            let login = place.rfind('@').unwrap_or(0);
+            out.push_str(&format!("{name}:{HIDDEN}"));
+            left = &rest[login..];
+            found = true;
+        }
+    }
+    out.push_str(left);
+    found.then_some(out)
+}
+
+/// A long word that nobody chose: a token, a key or a signed pass.
+fn is_a_key(word: &str, is_command: bool) -> bool {
+    let word = word
+        .rsplit(['=', ':'])
+        .next()
+        .unwrap_or(word)
+        .trim_matches(|c| "\"'".contains(c));
+    // "eyJhbGciOi...": three parts, and the first says how it is signed.
+    if word.starts_with("eyJ") && word.len() > 30 {
+        return true;
+    }
+    let whole = word.len() >= 24
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
+    let has = |is: fn(&char) -> bool| word.chars().any(|c| is(&c));
+    let mixed =
+        has(char::is_ascii_uppercase) && has(char::is_ascii_lowercase) && has(char::is_ascii_digit);
+    if !whole || !mixed {
+        return false;
+    }
+    // "2024-Report-Final-Version" is made of words and years.
+    let parts = word.split(['-', '_']);
+    let made_up = |part: &str| {
+        let letters: Vec<char> = part.chars().collect();
+        let turns = letters
+            .windows(2)
+            .filter(|w| w[0].is_ascii_digit() != w[1].is_ascii_digit())
+            .count();
+        turns >= 3
+    };
+    is_command && !word.contains('-') || parts.into_iter().any(made_up)
+}
+
+/// "password: x", "API_KEY=x" and keys that say what they are.
+fn by_their_names(text: &str) -> String {
     const NAMES: [&str; 12] = [
         "access_key",
         "private_key",
@@ -635,6 +747,50 @@ mod tests {
         }
         let plain = "cp -r ~/Documents /media/backup\n  two  spaces: kept";
         assert_eq!(redact(plain), plain);
+    }
+
+    #[test]
+    fn what_a_program_prints_goes_through_the_same_filter() {
+        let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3Blbm\nNzaC1r\n-----END OPENSSH PRIVATE KEY-----";
+        let pass = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJwaSJ9.dozjgNryP4J3jVmNHl0w5N";
+        for (text, secret) in [
+            (
+                "fatal: unable to access 'https://sam:hunter2@example.org/x.git/': 403",
+                "hunter2",
+            ),
+            (
+                "origin\thttps://sam:hunter2@example.org/x.git (fetch)",
+                "hunter2",
+            ),
+            ("url=https://sam:p@ss-hunter2@example.org", "hunter2"),
+            ("+ curl -u sam:hunter2 https://example.org", "hunter2"),
+            (
+                "then run curl --user \"sam:hunter2\" example.org",
+                "hunter2",
+            ),
+            ("$ mysql -u root -phunter2 shop", "hunter2"),
+            ("echo hunter2 | sudo -S apt update", "hunter2"),
+            (key, "NzaC1r"),
+            (pass, "eyJ"),
+            (&format!("got {pass}, fine"), "eyJ"),
+            ("id_token = 4fXk29Bq7LmZ81TnVw30RsYd", "4fXk"),
+            ("the key is 4fXk29Bq7LmZ81TnVw30RsYd.", "4fXk"),
+        ] {
+            let shown = redact(text);
+            assert!(!shown.contains(secret), "{shown}");
+            assert!(shown.contains(HIDDEN), "{shown}");
+        }
+        for plain in [
+            "see https://example.org/a@b:c and https://example.org:8080/x",
+            "docker run -u 1000:1000 nginx",
+            "commit 3253869ab3253869ab3253869ab3253869ab3253",
+            "2024-Report-Final-Version-Of-The-Year.pdf",
+            "4c6b2a1e-93f0-4d0b-8b3e-1f2a3b4c5d6e",
+            "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----",
+            "at 10:30 Mia said: bring the plates\n\n  and two  bowls",
+        ] {
+            assert_eq!(redact(plain), plain);
+        }
     }
 
     #[test]

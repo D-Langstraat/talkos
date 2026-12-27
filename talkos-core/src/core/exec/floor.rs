@@ -15,7 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use super::harmless;
 use super::lexer::{self, Command, Word};
 use super::runner::Outcome;
-use super::unwrap::{self, Inside, SHELLS};
+use super::unwrap::{self, Inside, Starts};
 use crate::core::paths;
 use crate::t;
 
@@ -220,13 +220,33 @@ impl Floor {
             *cwd = to;
             return None;
         }
-        if name == "eval" {
-            let text: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
-            return self.read(&text.join(" "), cwd, depth + 1);
-        }
-        if SHELLS.contains(&name.as_str()) {
-            let line = unwrap::line_for_a_shell(args)?;
-            return self.read(&line.text, &mut here, depth + 1);
+        if let Some(started) = unwrap::starts(&words, &one.fed) {
+            // What `eval` does to the folder counts for the rest.
+            let mut there = here.clone();
+            let folder = if ["eval", "source", "."].contains(&name.as_str()) {
+                cwd
+            } else {
+                &mut there
+            };
+            let line = |line: &Word| self.read(&line.text, folder, depth + 1);
+            let found = started.lines.iter().find_map(line);
+            let found = found.or_else(|| self.in_code(&started.code, &here));
+            let found = found.or_else(|| {
+                started.files.iter().find_map(|file| {
+                    let text = unwrap::script_at(&self.place(file, &here))?;
+                    self.read(&text, folder, depth + 1)
+                })
+            });
+            if found.is_some() {
+                return found;
+            }
+            if name != "find" {
+                return self.any_program(&started.programs, whole, &here, depth);
+            }
+            let found = self.around_the_found(&started, args, whole, &here, depth);
+            if found.is_some() {
+                return found;
+            }
         }
         let gone = match self.gone(&name, args, &here) {
             Goes::All => return self.homes_go(),
@@ -254,6 +274,55 @@ impl Floor {
             .iter()
             .any(|w| w.expands && self.filled(&w.text).contains(SOMETHING) && w.text.contains('$'));
         known.or_else(|| self.mentioned(whole, &here).filter(|_| unknown))
+    }
+
+    fn any_program(
+        &self,
+        programs: &[Vec<Word>],
+        whole: &str,
+        here: &Path,
+        depth: usize,
+    ) -> Option<Fallen> {
+        if depth > 4 {
+            return None;
+        }
+        programs.iter().find_map(|words| {
+            let one = Command {
+                words: words.clone(),
+                ..Command::default()
+            };
+            self.one(&[one], whole, &mut here.to_path_buf(), depth + 1)
+        })
+    }
+
+    /// `find a -exec mv ~ b ;` takes the home folder away, whatever it looks
+    /// for. With `-execdir` it runs in the folder of what it found.
+    fn around_the_found(
+        &self,
+        started: &Starts,
+        args: &[Word],
+        whole: &str,
+        here: &Path,
+        depth: usize,
+    ) -> Option<Fallen> {
+        let mut from = vec![here.to_path_buf()];
+        if started.elsewhere {
+            for folder in find_parts(args).0 {
+                let folder = real(&self.place(&folder, here));
+                from.extend(folder.parent().map(Path::to_path_buf));
+                from.push(folder);
+            }
+        }
+        from.iter()
+            .find_map(|here| self.any_program(&started.programs, whole, here, depth))
+    }
+
+    /// A program in another language that names one of them, and takes things
+    /// away somewhere.
+    fn in_code(&self, code: &[String], here: &Path) -> Option<Fallen> {
+        code.iter()
+            .filter(|code| unwrap::may_take_away(code))
+            .find_map(|code| self.mentioned(code, here))
     }
 
     /// What this program would take away.
@@ -346,15 +415,24 @@ impl Floor {
         // TalkOS's memory stays, whatever name its files are found by.
         let from = |folder: &Word| Found::of(real(&self.place(folder, here)), tests);
         let found: Vec<Found> = folders.iter().map(from).collect();
-        let hit = self
+        let mut hit: Vec<&PathBuf> = self
             .own
             .iter()
-            .filter(|own| found.iter().any(|f| f.gets_to(own)));
-        hit.map(|own| Word {
-            text: own.to_string_lossy().into_owned(),
-            expands: false,
-        })
-        .collect()
+            .filter(|own| found.iter().any(|f| f.gets_to(own)))
+            .collect();
+        // `find / -maxdepth 1 -name home` looks for a name, and it is that of
+        // everybody's files. All of those are folders.
+        let folders = !tests
+            .windows(2)
+            .any(|w| w[0].text == "-type" && !w[1].text.contains('d'));
+        let stays = self.stays.iter().map(|one| &one.path);
+        hit.extend(stays.filter(|path| folders && found.iter().any(|f| f.comes_by(path))));
+        hit.into_iter()
+            .map(|path| Word {
+                text: path.to_string_lossy().into_owned(),
+                expands: false,
+            })
+            .collect()
     }
 
     /// `find ~ | xargs rm`, `echo ~ | xargs rm -r`
@@ -564,7 +642,7 @@ fn only_copies(name: &str, args: &[Word]) -> bool {
 }
 
 /// The folders that `find` goes through, and its tests.
-fn find_parts(args: &[Word]) -> (Vec<Word>, &[Word]) {
+pub(super) fn find_parts(args: &[Word]) -> (Vec<Word>, &[Word]) {
     let from = args
         .iter()
         .take_while(|w| ["-L", "-H", "-P"].contains(&w.text.as_str()) || w.text.starts_with("-O"))
@@ -602,8 +680,8 @@ fn deletes(tests: &[Word]) -> bool {
         }
         let name = words.first().map(unwrap::name_of).unwrap_or_default();
         TAKES.contains(&name)
-            || SHELLS.contains(&name)
-                && unwrap::line_for_a_shell(&words[1..]).is_some_and(|line| takes_away(&line.text))
+            || unwrap::starts(&words, &[])
+                .is_some_and(|s| s.unread || s.lines.iter().any(|line| takes_away(&line.text)))
     })
 }
 
@@ -793,6 +871,21 @@ impl Found {
         }
     }
 
+    /// Whether this folder, or one that it lies in, is what it looks for.
+    fn comes_by(&self, folder: &Path) -> bool {
+        // Where it starts is looked at too.
+        let at = self.from.components().count().saturating_sub(1);
+        folder.starts_with(&self.from)
+            && folder
+                .components()
+                .skip(at)
+                .take(self.deep + 1)
+                .any(|part| {
+                    let name = part.as_os_str().to_string_lossy().to_lowercase();
+                    self.names.is_empty() || self.names.iter().any(|n| wild(n, &name))
+                })
+    }
+
     /// Whether it comes by this folder, or by something in it.
     fn gets_to(&self, folder: &Path) -> bool {
         let fits_one = |name: &str| {
@@ -919,17 +1012,34 @@ impl Floor {
                     .map_or(self.home.clone(), |to| real(&self.place(to, cwd)));
                 continue;
             }
-            if name == "eval" {
-                let line: Vec<&str> = args.iter().map(|w| w.text.as_str()).collect();
-                self.collect(&line.join(" "), cwd, depth + 1, into);
-                continue;
-            }
-            let shell = SHELLS.contains(&name.as_str());
-            if let Some(line) = shell.then(|| unwrap::line_for_a_shell(args)).flatten() {
-                self.collect(&line.text, &mut here, depth + 1, into);
-                continue;
-            }
             into.programs.push(name.clone());
+            if let Some(started) = unwrap::starts(&words, &one.fed) {
+                let mut there = here.clone();
+                let own = ["eval", "source", "."].contains(&name.as_str());
+                let folder = if own { &mut *cwd } else { &mut there };
+                for line in &started.lines {
+                    self.collect(&line.text, folder, depth + 1, into);
+                }
+                for words in &started.programs {
+                    let words: Vec<String> = words.iter().map(unwrap::as_written).collect();
+                    self.collect(&words.join(" "), &mut here.clone(), depth + 1, into);
+                }
+                for code in &started.code {
+                    into.unread.get_or_insert_default().push_str(code);
+                }
+                for file in &started.files {
+                    match unwrap::script_at(&self.place(file, &here)) {
+                        Some(text) => self.collect(&text, folder, depth + 1, into),
+                        None => into.unread.get_or_insert_default().push_str(&text()),
+                    }
+                }
+                if started.unread || started.handed_over {
+                    into.unread.get_or_insert_default().push_str(&text());
+                }
+                if name != "find" && started.code.is_empty() && !started.unread {
+                    continue;
+                }
+            }
             if first.text.contains('/') {
                 into.named.push(self.place(first, &here));
             }

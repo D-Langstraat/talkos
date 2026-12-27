@@ -19,10 +19,13 @@
 // who confirms a command gets that command, with their own permissions.
 // ============================================================================
 
+use std::path::{Path, PathBuf};
+
 use super::harmless;
-use super::lexer::{parse, Command, Redirect, Word};
+use super::lexer::{parse, Command, Fed, Redirect, Word};
 use super::package_work;
 use super::unwrap::{self, Inside, SHELLS};
+use crate::core::paths;
 use crate::t;
 
 /// How risky a command is. Ordered from harmless to never.
@@ -103,6 +106,14 @@ pub struct Assessment {
 }
 
 impl Assessment {
+    /// Something was found that only shows on this computer, like what stands
+    /// in a script.
+    pub fn takes_away(&mut self, reason: String) {
+        self.risk = self.risk.max(Risk::Destructive);
+        self.reasons.insert(0, reason);
+        self.grave += 1;
+    }
+
     /// Changes anything at all.
     pub fn needs_confirmation(&self) -> bool {
         self.sudo || self.risk >= Risk::Undoable
@@ -124,6 +135,8 @@ struct Findings {
     sudo: bool,
     leaves: bool,
     unsure: bool,
+    /// The folder it starts in, where scripts are looked for.
+    here: Option<PathBuf>,
 }
 
 impl Findings {
@@ -149,7 +162,15 @@ const MAX_DEPTH: usize = 4;
 
 /// Classify a full bash command line.
 pub fn assess(command: &str) -> Assessment {
-    let mut findings = Findings::default();
+    assess_in(command, None)
+}
+
+/// The same, and scripts that it runs are read too, from this folder.
+pub fn assess_in(command: &str, here: Option<&Path>) -> Assessment {
+    let mut findings = Findings {
+        here: here.map(Path::to_path_buf),
+        ..Findings::default()
+    };
     assess_into(command, 0, &mut findings);
 
     let risk = findings
@@ -244,7 +265,12 @@ fn assess_into(command: &str, depth: usize, out: &mut Findings) {
                 },
             );
         }
-        assess_words(&cmd.words, depth, out);
+        assess_words(&cmd.words, &cmd.fed, depth, out);
+        if let ([cd, to], Some(here)) = (cmd.words.as_slice(), &out.here) {
+            if cd.text == "cd" {
+                out.here = Some(here.join(paths::expand_home(&to.text)));
+            }
+        }
     }
 }
 
@@ -269,6 +295,14 @@ fn assess_redirect(redirect: &Redirect, out: &mut Findings) {
     if target.starts_with("/dev/tcp/") || target.starts_with("/dev/udp/") {
         out.leaves("it talks to the internet");
     } else if redirect.target.expands && !only_home(target) {
+        // `> "$one"` writes over whatever that is, and so nothing of it can be
+        // kept. `> "$one.sorted"` makes something beside it.
+        if !redirect.append && is_only_a_variable(target) {
+            out.add(
+                Risk::Destructive,
+                "it writes over files that I can't name beforehand",
+            );
+        }
         out.unsure("the file it writes to depends on a variable");
     } else if is_disk_device(target) {
         out.add(
@@ -285,6 +319,18 @@ fn assess_redirect(redirect: &Redirect, out: &mut Findings) {
     }
 }
 
+/// `$one` and `${one}`, with nothing around it.
+fn is_only_a_variable(text: &str) -> bool {
+    let Some(name) = text.strip_prefix('$') else {
+        return false;
+    };
+    let name = name
+        .strip_prefix('{')
+        .and_then(|name| name.strip_suffix('}'))
+        .unwrap_or(name);
+    !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
 /// Shells and interpreters: feeding text into one of these runs that text.
 fn is_code_runner(cmd: &Command) -> bool {
     let runs = |words: &Vec<Word>| {
@@ -295,7 +341,7 @@ fn is_code_runner(cmd: &Command) -> bool {
 }
 
 /// What `sudo`, `env` and the like start.
-fn assess_inside(off: unwrap::Off, depth: usize, out: &mut Findings) {
+fn assess_inside(off: unwrap::Off, fed: &[Fed], depth: usize, out: &mut Findings) {
     match off.by.as_str() {
         "sudo" | "doas" | "pkexec" => {
             out.sudo = true;
@@ -313,13 +359,124 @@ fn assess_inside(off: unwrap::Off, depth: usize, out: &mut Findings) {
         out.unsure(t!("safety.an_unknown_option", name = off.by));
     }
     match off.inside {
-        Inside::Words(words) => assess_words(&words, depth, out),
+        Inside::Words(words) => assess_words(&words, fed, depth, out),
         Inside::Text(line) => assess_into(&line, depth + 1, out),
     }
 }
 
+/// What a shell, `find -exec` and the like run, as one reading for all.
+fn assess_started(started: &unwrap::Starts, depth: usize, out: &mut Findings) {
+    if depth > MAX_DEPTH {
+        out.unsure("it is nested too deeply to check");
+        return;
+    }
+    if started.unread {
+        out.unsure("it starts another shell or script");
+    }
+    for line in &started.lines {
+        if line.expands {
+            out.unsure("the command it runs depends on a variable");
+        }
+        assess_into(&line.text, depth + 1, out);
+    }
+    for words in &started.programs {
+        assess_words(words, &[], depth + 1, out);
+    }
+    if started.handed_over {
+        out.add(Risk::Destructive, "it runs whatever text is piped into it");
+    }
+    for file in &started.files {
+        let here = out
+            .here
+            .clone()
+            .filter(|_| !file.expands || only_home(&file.text));
+        let text = here.and_then(|h| unwrap::script_at(&h.join(paths::expand_home(&file.text))));
+        match text {
+            Some(text) => {
+                let here = out.here.clone();
+                assess_into(&text, depth + 1, out);
+                out.here = here;
+            }
+            None => out.unsure("it starts another shell or script"),
+        }
+    }
+    for code in &started.code {
+        out.unsure(t!("safety.code_in_another_language"));
+        if unwrap::may_take_away(code) {
+            out.add(Risk::Destructive, t!("safety.code_takes_files_away"));
+        }
+    }
+}
+
+/// `print > "x"`, `system("rm x")` and `"cmd" | getline`, but not `$3 > 100`.
+fn awk_reaches_out(script: &str) -> bool {
+    let prints_into = script.split("print").skip(1).any(|part| {
+        let one = part.split([';', '}', '\n']).next().unwrap_or_default();
+        // In brackets it compares.
+        let (mut deep, mut quoted) = (0, false);
+        one.chars().any(|c| {
+            match c {
+                '"' => quoted = !quoted,
+                '(' if !quoted => deep += 1,
+                ')' if !quoted => deep -= 1,
+                _ => {}
+            }
+            !quoted && deep <= 0 && (c == '>' || c == '|')
+        })
+    });
+    // A line that stands there whole can be read like any other.
+    let runs = script.split("system").skip(1).any(|part| {
+        let Some(inside) = part.trim_start().strip_prefix('(') else {
+            return false;
+        };
+        let line = inside.trim_start().strip_prefix('"');
+        let line = line.and_then(|line| line.split_once('"'));
+        match line {
+            Some((line, rest)) if rest.trim_start().starts_with(')') && !line.contains('\\') => {
+                assess(line).risk >= Risk::Destructive
+            }
+            _ => true,
+        }
+    });
+    prints_into || runs || script.contains("| getline") || script.contains("|getline")
+}
+
+/// The commands of sed that reach other files or run something: `w x`,
+/// `s/a/b/w x`, `s/a/b/e` and `1e rm x`.
+fn sed_reaches_out(script: &str) -> bool {
+    if script.starts_with('-') {
+        return false;
+    }
+    script.split([';', '\n', '{']).any(|one| {
+        let one = one
+            .trim_start()
+            .trim_start_matches(|c: char| c.is_ascii_digit() || " ,$!~+".contains(c));
+        let one = match one.strip_prefix('/') {
+            // An address: "/this/w file".
+            Some(rest) => rest
+                .split_once('/')
+                .map_or("", |(_, rest)| rest)
+                .trim_start(),
+            None => one,
+        };
+        if let Some(rest) = one.strip_prefix('s') {
+            let Some(mark) = rest.chars().next().filter(|c| !c.is_alphanumeric()) else {
+                return false;
+            };
+            let flags = rest.rsplit(mark).next().unwrap_or_default();
+            let written = rest.split(mark).nth(3).unwrap_or_default();
+            return flags.contains('e')
+                || written
+                    .trim_start_matches(|c: char| c.is_ascii_digit() || "gpiImM".contains(c))
+                    .starts_with(['w', 'e']);
+        }
+        let command = |c: char| one.starts_with(c) && one[1..].starts_with([' ', '/', '.', '~']);
+        command('w') || command('W') || one == "e" || command('e')
+    })
+}
+
 /// Classify one simple command, looking through wrappers like `sudo`.
-fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
+fn assess_words(words: &[Word], fed: &[Fed], depth: usize, out: &mut Findings) {
     let Some(first) = words.first() else {
         return;
     };
@@ -328,6 +485,11 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
             "the program it runs depends on a variable ({})",
             first.text
         ));
+        // The whole command is what something else printed.
+        let made = ["$(...)", "`...`", "$@", "$*", "${@", "${*"];
+        if made.iter().any(|sign| first.text.starts_with(sign)) {
+            out.add(Risk::Destructive, "it runs whatever text is piped into it");
+        }
         return;
     }
     let name = base_name(&first.text);
@@ -335,6 +497,9 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
     // it happens to be called.
     if first.text.contains('/') && !in_system_bin(&first.text) {
         out.unsure(format!("it runs the program {}", first.text));
+        if let Some(started) = unwrap::starts(words, fed).filter(|_| out.here.is_some()) {
+            assess_started(&started, depth, out);
+        }
         return;
     }
     let args = &words[1..];
@@ -350,7 +515,14 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
     }
     // --- Wrappers: judge what is inside -------------------------------------
     if let Some(off) = unwrap::off(words) {
-        return assess_inside(off, depth, out);
+        return assess_inside(off, fed, depth, out);
+    }
+    if let Some(started) = unwrap::starts(words, fed) {
+        assess_started(&started, depth, out);
+        // These do nothing else.
+        if ["eval", "source", "."].contains(&name) || SHELLS.contains(&name) {
+            return;
+        }
     }
 
     match name {
@@ -358,21 +530,6 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
             out.sudo = true;
             out.unsure("it switches to another user");
         }
-        "eval" => {
-            if args.iter().any(|w| w.expands) {
-                out.unsure("the command it runs depends on a variable");
-            }
-            assess_into(&texts.join(" "), depth + 1, out)
-        }
-        shell if SHELLS.contains(&shell) => match unwrap::line_for_a_shell(args) {
-            Some(line) => {
-                if line.expands {
-                    out.unsure("the command it runs depends on a variable");
-                }
-                assess_into(&line.text, depth + 1, out);
-            }
-            None => out.unsure("it starts another shell or script"),
-        },
 
         // --- Deleting and overwriting ----------------------------------------
         "rm" => assess_rm(args, out),
@@ -457,7 +614,7 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
         "kill" | "pkill" | "killall" => out.add(Risk::Modify, "it stops running programs"),
 
         // --- Commands that are read-only only in some forms --------------------
-        "find" => assess_find(args, depth, out),
+        "find" => assess_find(args, out),
         "git" => assess_git(args, &texts, out),
         "cargo" if package_work::removes(name, &texts) => out.add(Risk::Destructive, REMOVES),
         "cargo" => assess_cargo(&texts, out),
@@ -469,11 +626,29 @@ fn assess_words(words: &[Word], depth: usize, out: &mut Findings) {
                 out.add(Risk::Modify, "it edits files in place");
             } else if harmless::only_looks(name, args) != Some(true) {
                 out.unsure("it uses a sed script I can't fully check");
+                if texts.iter().any(|t| sed_reaches_out(t)) {
+                    out.add(
+                        Risk::Destructive,
+                        "its sed script writes files or runs commands",
+                    );
+                }
             }
         }
+        // They change the file without showing it.
+        "ed" | "ex" => out.add(Risk::Modify, "it edits files in place"),
+        "vi" | "vim" | "nvim" if has("-es") || has("-Es") => {
+            out.add(Risk::Modify, "it edits files in place")
+        }
+        "patch" if !has("--dry-run") => out.add(Risk::Modify, "it edits files in place"),
         "awk" | "gawk" | "mawk" => {
             if harmless::only_looks(name, args) != Some(true) {
                 out.unsure("it uses an awk script that can write or run things");
+                if texts.iter().any(|t| awk_reaches_out(t)) {
+                    out.add(
+                        Risk::Destructive,
+                        "its awk script writes files or runs commands",
+                    );
+                }
             }
         }
         "tar" => {
@@ -611,22 +786,11 @@ fn assess_rm(args: &[Word], out: &mut Findings) {
     );
 }
 
-fn assess_find(args: &[Word], depth: usize, out: &mut Findings) {
-    for (i, w) in args.iter().enumerate() {
+fn assess_find(args: &[Word], out: &mut Findings) {
+    // What it starts for each of them was looked at already.
+    for w in args {
         match w.text.as_str() {
             "-delete" => out.add(Risk::Destructive, "it deletes every file it finds"),
-            "-exec" | "-execdir" | "-ok" | "-okdir" => {
-                // A "+" ends it only right after the names.
-                let rest = &args[i + 1..];
-                let ends = |at: usize| match rest[at].text.as_str() {
-                    ";" => true,
-                    "+" => at > 0 && rest[at - 1].text == "{}",
-                    _ => false,
-                };
-                let end = (0..rest.len()).find(|at| ends(*at)).unwrap_or(rest.len());
-                let inner = rest[..end].to_vec();
-                assess_words(&inner, depth, out);
-            }
             t if t.starts_with("-fprint") || t == "-fls" => {
                 out.add(Risk::Modify, "it writes its result to a file")
             }
@@ -649,15 +813,24 @@ fn assess_git(args: &[Word], texts: &[&str], out: &mut Findings) {
         return;
     }
     // `git -c key=value` and friends can make git run other programs.
-    let Some((&sub, rest)) = texts.split_first() else {
-        return;
-    };
-    if sub.starts_with('-') {
-        if sub != "--version" {
+    let mut texts = texts;
+    let (sub, rest) = loop {
+        let Some((&first, rest)) = texts.split_first() else {
+            return;
+        };
+        let (skip, own) = match first {
+            "-C" => (1, false),
+            "--no-pager" | "-P" | "--paginate" | "-p" => (0, false),
+            "--version" => return,
+            "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env" => (1, true),
+            _ if first.starts_with('-') => (0, true),
+            _ => break (first, rest),
+        };
+        if own {
             out.unsure("it runs git with custom settings");
         }
-        return;
-    }
+        texts = rest.get(skip..).unwrap_or_default();
+    };
     let has = |flag: &str| rest.contains(&flag);
     match sub {
         "status" | "log" | "diff" | "show" | "blame" | "shortlog" | "describe" | "rev-parse"
@@ -817,7 +990,7 @@ fn base_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-fn in_system_bin(path: &str) -> bool {
+pub(super) fn in_system_bin(path: &str) -> bool {
     ["/bin/", "/usr/bin/", "/sbin/", "/usr/sbin/"]
         .iter()
         .any(|dir| {
@@ -883,12 +1056,7 @@ fn is_critical_path(word: &Word) -> bool {
 
 fn mentions_destructive_word(text: &str) -> bool {
     text.split(|c: char| !c.is_alphanumeric() && c != '-')
-        .any(|w| {
-            matches!(
-                w,
-                "rm" | "rmdir" | "shred" | "dd" | "truncate" | "-delete" | "mkfs" | "wipefs"
-            )
-        })
+        .any(|w| w != "mv" && unwrap::TAKE_AWAY.contains(&w))
 }
 
 // ============================================================================
@@ -961,7 +1129,6 @@ mod tests {
                 "echo hi > notes.txt",
                 "echo hi >> notes.txt",
                 "sed -i 's/a/b/' file",
-                "sed 's/a/b/w out' file",
                 "sort -o out in",
                 "uniq in out",
                 "PATH=/tmp ls",
@@ -1004,6 +1171,7 @@ mod tests {
         all(
             Risk::Destructive,
             &[
+                "sed 's/a/b/w out' file",
                 "rm notes.txt",
                 "rm -rf ./tmp",
                 "rm -- *.log",
@@ -1082,7 +1250,7 @@ mod tests {
     fn unreadable_input_asks() {
         assert_eq!(risk("echo 'unclosed"), Risk::Modify);
         assert_eq!(risk("rm 'unclosed"), Risk::Destructive);
-        assert_eq!(risk("cat <<EOF\nhi\nEOF"), Risk::Modify);
+        assert_eq!(risk("cat <<EOF\nhi\nEOF"), Risk::ReadOnly);
     }
 
     #[test]

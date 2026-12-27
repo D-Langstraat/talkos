@@ -46,7 +46,9 @@ pub(super) fn is_started_by(program: PathBuf, arguments: Vec<OsString>) {
 pub(super) fn command() -> Option<Command> {
     let (program, arguments) = STARTED_BY.get()?;
     let mut keeper = Command::new(program);
-    keeper.args(arguments);
+    keeper
+        .args(arguments)
+        .env_remove(crate::core::keys::IN_THE_ENVIRONMENT);
     for (name, _) in std::env::vars_os() {
         if slips_something_in(&name.to_string_lossy()) {
             keeper.env_remove(&name);
@@ -97,7 +99,7 @@ const ROOM: usize = 64;
 struct Room([u8; ROOM]);
 
 fn send_files(to: &UnixStream, files: [RawFd; 3]) -> std::io::Result<()> {
-    let mut byte = [b'o'];
+    let mut byte = *b"o";
     let mut part = libc::iovec {
         iov_base: byte.as_mut_ptr().cast(),
         iov_len: 1,
