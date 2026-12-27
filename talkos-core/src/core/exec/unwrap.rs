@@ -702,6 +702,14 @@ pub fn starts(words: &[Word], fed: &[Fed]) -> Option<Starts> {
                     || w.text == "--eval"
             };
             let at = args.iter().position(|w| says(&w));
+            // `python3 <(x)` and `python3 < x`: the program comes from
+            // somewhere else.
+            let written = args.iter().find(|w| !w.text.starts_with('-'));
+            let bare = || args.iter().all(|w| w.text == "-" || w.text == "-u");
+            if fed.is_empty() && at.is_none() && written.map_or_else(bare, is_handed_over) {
+                found.handed_over = true;
+                return Some(found);
+            }
             match at.and_then(|at| args.get(at + 1)) {
                 Some(code) => {
                     found.handed_over |= code.expands && is_made_elsewhere(&code.text);
@@ -710,6 +718,18 @@ pub fn starts(words: &[Word], fed: &[Fed]) -> Option<Starts> {
                 None if fed.is_empty() => return None,
                 None => found.code.extend(fed.iter().map(|one| one.text.clone())),
             }
+        }
+        // `awk -f - <<END`: the program comes in, and not the text for it.
+        "awk" | "gawk" | "mawk" | "nawk" => {
+            let at = args
+                .iter()
+                .position(|w| ["-f", "--file"].contains(&w.text.as_str()))?;
+            let from = args.get(at + 1)?;
+            if from.text != "-" && !is_handed_over(from) {
+                return None;
+            }
+            found.handed_over = fed.is_empty();
+            found.code.extend(fed.iter().map(|one| one.text.clone()));
         }
         _ if runs_lines_too(name) => {
             let lines = lines_among(name, args, fed);
@@ -890,7 +910,8 @@ fn is_a_number(text: &str) -> bool {
 pub fn speaks_another(name: &str) -> bool {
     let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     [
-        "python", "pypy", "perl", "ruby", "node", "nodejs", "php", "lua",
+        "python", "pypy", "perl", "ruby", "node", "nodejs", "php", "lua", "tclsh", "wish",
+        "expect", "Rscript", "julia", "guile", "deno", "bun", "swift", "octave", "pwsh",
     ]
     .contains(&name)
 }
@@ -901,6 +922,10 @@ pub fn may_take_away(code: &str) -> bool {
     const SIGNS: &[&str] = &[
         "rmtree",
         "os.remove",
+        "file delete",
+        "file.remove",
+        "delete-file",
+        "Remove-Item",
         "unlink",
         "rmdir",
         "removedirs",

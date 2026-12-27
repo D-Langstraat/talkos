@@ -399,3 +399,8 @@ fed	fine	bash <<END¶cd Documents¶wc -l notes.txt¶END
 fed	fine	x='ls Documents'; bash -c "$x"
 fed	fine	for f in Documents/*.txt; do wc -l "$f"; done
 fed	fine	while read -r l; do echo "$l"; done < <(ls Documents)
+fed	ask	python3 < <(echo 'import os; os.remove("Documents/notes.txt")')
+fed	ask	mawk -f <(echo 'BEGIN { system("rm Documents/notes.txt") }')
+fed	ask	perl /dev/fd/3 3<<END¶unlink "Documents/notes.txt"¶END
+fed	fine	python3 <<END¶print(sum([1, 2, 3]))¶END
+fed	fine	mawk '{ print $1 }' Documents/notes.txt

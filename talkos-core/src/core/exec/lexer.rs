@@ -717,6 +717,15 @@ impl Lexer {
         while matches!(self.peek(), Some(' ' | '\t')) {
             self.pos += 1;
         }
+        // `bash < <(x)`: what x prints comes in, as from a file.
+        if self.peek() == Some('<') && self.peek_at(1) == Some('(') {
+            self.pos += 2;
+            self.substitution(')')?;
+            return Ok(Word {
+                text: "/dev/fd/63".into(),
+                expands: false,
+            });
+        }
         let (word, _) = self.read_word()?;
         if word.text.is_empty() {
             return Err("a redirect has no file");

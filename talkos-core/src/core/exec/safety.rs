@@ -740,7 +740,13 @@ fn assess_words(words: &[Word], fed: &[Fed], depth: usize, out: &mut Findings) {
         other => match harmless::only_looks(other, args) {
             Some(true) => {}
             Some(false) => out.unsure(t!("safety.an_unknown_option", name = other)),
-            None => out.unsure(t!("safety.i_dont_know_what_does", other = other)),
+            None => {
+                out.unsure(t!("safety.i_dont_know_what_does", other = other));
+                // It may well do what that text says.
+                if fed.iter().any(|one| unwrap::may_take_away(&one.text)) {
+                    out.add(Risk::Destructive, t!("safety.code_takes_files_away"));
+                }
+            }
         },
     }
 }
