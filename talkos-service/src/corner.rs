@@ -8,15 +8,21 @@ use talkos_core::core::assistant::menu::{beside_the_time, Icon};
 use talkos_core::core::exec::runner::{self, BashRunner, Outcome, Runner};
 use talkos_core::core::paths;
 
+use crate::looked_at::LookedAt;
+
 const EVERY: Duration = Duration::from_secs(5);
 const TAKES: Duration = Duration::from_secs(4);
 
 #[derive(Default)]
-pub struct Corner(Mutex<Vec<Icon>>);
+pub struct Corner {
+    icons: Mutex<Vec<Icon>>,
+    looked_at: LookedAt,
+}
 
 impl Corner {
     pub fn now(&self) -> Vec<Icon> {
-        let now = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        self.looked_at.now();
+        let now = self.icons.lock().unwrap_or_else(PoisonError::into_inner);
         now.clone()
     }
 
@@ -26,8 +32,9 @@ impl Corner {
         let home = paths::home_dir();
         let ask = |command: &str| -> Outcome { BashRunner.run(command, &home, TAKES) };
         loop {
+            self.looked_at.wait();
             let now = beside_the_time(&ask);
-            *self.0.lock().unwrap_or_else(PoisonError::into_inner) = now;
+            *self.icons.lock().unwrap_or_else(PoisonError::into_inner) = now;
             std::thread::sleep(EVERY);
         }
     }

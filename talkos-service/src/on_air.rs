@@ -12,6 +12,7 @@ use talkos_core::core::assistant::players::unseen;
 use talkos_core::core::assistant::windows::list_command;
 use talkos_core::core::desktop::players::{OnAir, Player, LIST};
 
+use crate::looked_at::LookedAt;
 use crate::protocol::OnPlayer;
 
 const WHILE_ON: Duration = Duration::from_secs(3);
@@ -22,6 +23,7 @@ pub struct Air {
     now: Mutex<Option<(Player, OnAir)>>,
     /// Someone pressed a button, so it is worth a look at once.
     pressed: Condvar,
+    looked_at: LookedAt,
 }
 
 fn ask(command: &str) -> String {
@@ -47,6 +49,10 @@ fn command_for(player: &Player, what: OnPlayer) -> String {
 
 impl Air {
     pub fn on(&self) -> Option<OnAir> {
+        // It may have ended while nobody looked.
+        if !self.looked_at.now() {
+            return None;
+        }
         let now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
         now.as_ref().map(|(_, on_air)| on_air.clone())
     }
@@ -65,6 +71,7 @@ impl Air {
 
     pub fn watch(&self) {
         loop {
+            self.looked_at.wait();
             let printed = ask(LIST);
             // Which windows are open only matters when something is on.
             let on = match printed.trim().is_empty() {

@@ -3,6 +3,7 @@
 
 pub mod client;
 mod corner;
+mod looked_at;
 pub mod off_disk;
 mod on_air;
 pub mod protocol;
