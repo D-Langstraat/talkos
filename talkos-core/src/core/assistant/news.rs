@@ -125,6 +125,7 @@ fn all() -> [(&'static str, Vec<&'static str>); 12] {
         t!("news.one_bar"),
     ];
     let understood = vec![
+        t!("news.learns"),
         t!("news.goes_on"),
         t!("news.same_buttons"),
         t!("news.only_shown"),
