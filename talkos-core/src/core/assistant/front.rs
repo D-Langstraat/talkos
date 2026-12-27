@@ -488,14 +488,11 @@ impl Assistant {
                 let all = lookups::read(&request);
                 let helping = wants == Wants::Plan;
                 let told = self.with_what_was_looked_up(session, text, &all, helping, progress);
-                return Some(told.unwrap_or_else(|| self.chat(session, text, progress)));
+                return Some(told.unwrap_or_else(|| self.talk(session, text, helping, progress)));
             }
-            Wants::Talk => return Some(self.chat(session, text, progress)),
+            Wants::Talk => return Some(self.talk(session, text, false, progress)),
             Wants::Plan => {
-                self.helping = true;
-                let reply = self.chat(session, text, progress);
-                self.helping = false;
-                return Some(reply);
+                return Some(self.talk(session, text, true, progress));
             }
             Wants::Look if request.is_empty() || !self.knows(&request) || !looks(&request) => {
                 // Whether something is on is known here without a look around.
@@ -519,11 +516,11 @@ impl Assistant {
             }
             // Nothing that he does is any part of it, so it may be no order.
             Wants::Part if might_be_an_order(text) => return Some(self.not_yet("")),
-            Wants::Part => return Some(self.chat(session, text, progress)),
+            Wants::Part => return Some(self.talk(session, text, false, progress)),
             Wants::Look | Wants::Act => {}
         }
         if request.is_empty() {
-            return Some(self.chat(session, text, progress));
+            return Some(self.talk(session, text, false, progress));
         }
         // "Is it possible to hide the clock": yes, and it waits for the word.
         if whether_he_can(text) && self.knows(&request) && !looks(&request) {
@@ -562,7 +559,7 @@ impl Assistant {
         if !orders.iter().all(|order| self.knows(order)) {
             // "What about February" asks for no work on this computer.
             if only_asks(&request) && !is_about_the_computer(&request) {
-                return Some(self.chat(session, text, progress));
+                return Some(self.talk(session, text, false, progress));
             }
             // "Open the ebook reader", and there is none yet.
             let wanted = match (exactly(orders[0]), orders.len()) {
@@ -578,10 +575,14 @@ impl Assistant {
             }
             // "Drop the needle" says nothing that anybody could try here, so
             // it is a way of theirs to say something.
-            if orders.len() == 1 && !self.gives_work(text) && !self.gives_work(&request) {
+            let of_before = speaks_of_before(&request, text, &before_it);
+            let gives_work = of_before || self.gives_work(text) || self.gives_work(&request);
+            if orders.len() == 1 && !gives_work {
                 return Some(self.what_should_i_do(session, text, &request));
             }
-            return Some(self.work_on(session, Job::new(text), progress));
+            // "Make it 4 gigs" alone doesn't say what "it" is.
+            let goal = if of_before { request.as_str() } else { text };
+            return Some(self.work_on(session, Job::new(goal), progress));
         }
         // Whether to ask first is decided in one place, for every order.
         let named = match &orders[..] {
@@ -794,6 +795,20 @@ impl Assistant {
         true
     }
 
+    /// An answer in words, for what was read as talk.
+    fn talk(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        helping: bool,
+        progress: OnProgress,
+    ) -> Reply {
+        (self.helping, self.is_talk) = (helping, true);
+        let reply = self.chat(session, text, progress);
+        (self.helping, self.is_talk) = (false, false);
+        reply
+    }
+
     fn ask_what_they_want(&mut self, text: &str, before: &str) -> Option<Understood> {
         // What the cloud hasn't read doesn't go there with the next line. When
         // a model on this computer can read it, that one does.
@@ -828,9 +843,40 @@ impl Assistant {
     }
 }
 
+/// "Get rid of it", read as "delete the tmpfs", and that is what the lines
+/// before were about.
+fn speaks_of_before(request: &str, text: &str, before: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        let low = text.to_lowercase();
+        let all = low.split(|c: char| !c.is_alphanumeric());
+        all.filter(|word| word.len() > 3 && !is_small(word))
+            .map(str::to_string)
+            .collect()
+    };
+    let (said, before) = (words(text), words(before));
+    let mut last = words(request).into_iter().skip(1);
+    last.any(|word| !said.contains(&word) && before.contains(&word))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_can_be_what_the_lines_before_were_about() {
+        let before = "They wrote: make me a ramdisk\nYou: Done, the ramdisk is there.";
+        assert!(speaks_of_before(
+            "delete the ramdisk",
+            "get rid of it",
+            before
+        ));
+        assert!(!speaks_of_before(
+            "delete the needle",
+            "drop the needle",
+            before
+        ));
+        assert!(!speaks_of_before("delete it", "get rid of it", before));
+    }
 
     #[test]
     fn a_line_is_read_and_anything_else_is_not() {

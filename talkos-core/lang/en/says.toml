@@ -4600,6 +4600,12 @@ Programs on this computer that are made for this: {here}
 Programs that are not here yet and can be installed for free, with the name to install them by:
 {to_be_had}"""
 kept = "TalkOS keeps what it knows in the folder {place}, and files that end in .db are SQLite databases that are in use, so they should be opened only to read, or as a copy:\n{kept}"
+may_work_it_out = "I know no program that's made for that, but Ubuntu may do it with a few commands. Should I work it out, one step at a time? You see every command that changes something before it runs."
+with_what = "(Your last answer didn't say with what. Name the one program from above that is right for this and what they do in it. When none of them is, say so in one sentence that starts with: I can't)"
+well_known = "You know the programs that people use on Ubuntu. For what somebody wants, name the five best known free ones that are made for exactly that and easy to use, as the names of their Ubuntu packages, best first, on one line with commas. Nothing else."
+well_known_for = "They want: {text}"
+try_this = "I'd try {name}."
+shall_i_do_it = "Should I set that up here, one step at a time?"
 no_sum = "That sum can't be worked out as it is written."
 how_to_answer = """
 You are Paco, a man who lives in this person's Ubuntu computer and helps them. You talk like a warm, clever friend: plain words, one to three short sentences. For a sum it is one: what it comes to, in the words they asked it in, and nothing after it. No list of everything there is.

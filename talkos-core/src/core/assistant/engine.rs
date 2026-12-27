@@ -676,6 +676,8 @@ pub struct Assistant {
     /// They asked for help with something bigger, and this answer talks it
     /// through.
     pub(super) helping: bool,
+    /// What they said was read as talk, so no rule turns the answer around.
+    pub(super) is_talk: bool,
     /// What the model read last, so that nobody asks it twice.
     pub(super) was_read: Option<String>,
     /// What was taken for something was read together with what came before it.
@@ -934,6 +936,7 @@ impl Assistant {
             last_sum: None,
             did_before: None,
             helping: false,
+            is_talk: false,
             was_read: None,
             came_after: false,
             to_read_alone: Vec::new(),
@@ -8202,7 +8205,9 @@ impl Assistant {
             true => None,
             false => all.iter().find_map(|s| self.could_run(s)),
         };
-        let wrong = |s: &str| claims::sends_away(s, text) || self.names_what_i_cant_find(s, text);
+        // In a talk about Firefox "go to its settings" is what they asked for.
+        let away = |s: &str| !self.is_talk && claims::sends_away(s, text);
+        let wrong = |s: &str| away(s) || self.names_what_i_cant_find(s, text);
         if !acted && mine.is_none() && !all.iter().any(|s| wrong(s)) {
             return reply;
         }
@@ -8697,7 +8702,7 @@ impl Assistant {
                     .map(|e| e.origin.clone()),
             );
         }
-        if reply.ok {
+        if reply.ok && (!self.is_talk || self.knows(text)) {
             if let Some(ability) = abilities::denied(text, &reply.text) {
                 // Told to do it, so saying that I can is no answer.
                 if is_told_to(text) {

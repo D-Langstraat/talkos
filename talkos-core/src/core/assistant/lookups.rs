@@ -10,11 +10,12 @@
 //! somebody had said it.
 
 use super::brain::{Carries, Question, Source, Task};
-use super::engine::{Assistant, OnProgress, Session};
+use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::front::is_small;
 use super::reply::{Progress, Reply};
 use super::said_at::by_the_clock;
 use super::sense;
+use super::work::Job;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::desktop::apps::{App, Found};
 use crate::core::paths;
@@ -37,6 +38,8 @@ pub(super) enum Lookup {
 const MORE_SUMS: usize = 2;
 /// As many programs that could be had are named.
 const TO_BE_HAD: usize = 6;
+/// With so many that people know, there is no search by words as well.
+const ENOUGH_KNOWN: usize = 2;
 /// How it asks for a sum.
 const SUM: &str = "calc";
 
@@ -157,22 +160,85 @@ fn figures(text: &str) -> Vec<f64> {
     all
 }
 
+/// The commands in an answer, and the words around them.
+fn commands_and_words(answer: &str) -> (String, String) {
+    let (mut commands, mut words) = (String::new(), String::new());
+    for (nth, part) in answer.split('`').enumerate() {
+        // Three marks in a row leave two empty parts, so it stays in step.
+        let one = if nth % 2 == 1 {
+            &mut commands
+        } else {
+            &mut words
+        };
+        one.push_str(part);
+        one.push(' ');
+    }
+    (commands, words)
+}
+
 /// Figures in an answer that nobody worked out or read: those come from the
-/// model's own head. Small whole ones count things, and are fine.
-fn made_up(answer: &str, known: &str) -> Vec<f64> {
-    let known = figures(known);
+/// model's own head. Small whole ones count things, and are fine, but not
+/// where something was worked out. In a command a size has to be picked, and
+/// then it may be said too.
+fn made_up(answer: &str, known: &str, worked_out: bool) -> Vec<f64> {
+    let (commands, answer) = commands_and_words(answer);
+    let known = [figures(known), figures(&commands)].concat();
     // "About 7" is what "7.14" is, and "665.6" is no "672".
     let close = |said: f64, is: f64| {
         let places = [1.0, 10.0, 100.0];
         let as_it_is_said = places.iter().find(|p| (said * **p).fract().abs() < 1e-6);
         (said - is).abs() <= 0.5 / as_it_is_said.unwrap_or(&100.0) + 1e-6
     };
-    let mut all = figures(answer);
+    let mut all = figures(&answer);
     all.retain(|figure| {
-        let counts = figure.fract() == 0.0 && *figure <= 12.0;
+        let most = if worked_out { 1.0 } else { 12.0 };
+        let counts = figure.fract() == 0.0 && *figure <= most;
         !counts && !known.iter().any(|k| close(*figure, *k))
     });
     all
+}
+
+/// "I can't make one", said first: from a small model that is a guess.
+fn gives_up(answer: &str) -> bool {
+    let low = answer.to_lowercase().replace('\u{2019}', "'");
+    let first = low.split_inclusive(['.', '!', '?', '\n']).next();
+    let first = first.unwrap_or_default();
+    let ways = [
+        "can't",
+        "cannot",
+        "can not",
+        "not possible",
+        "isn't possible",
+        "impossible",
+        "not able to",
+        "no way to",
+        "doesn't have",
+        "don't have",
+        "doesn't support",
+        "don't support",
+    ];
+    ways.iter().any(|way| first.contains(way))
+}
+
+/// The answer without the sentences that have one of these figures in them.
+fn without_figures(answer: &str, wrong: &[f64]) -> String {
+    let mut kept = String::new();
+    let mut from = 0;
+    let ends: Vec<usize> = answer
+        .match_indices(['.', '!', '?', '\n'])
+        .map(|(at, end)| at + end.len())
+        // "665.60" goes on behind its dot.
+        .filter(|at| answer[*at..].chars().next().is_none_or(char::is_whitespace))
+        .chain([answer.len()])
+        .collect();
+    for end in ends {
+        let one = &answer[from..end.max(from)];
+        if !figures(one).iter().any(|figure| wrong.contains(figure)) {
+            kept.push_str(one);
+        }
+        from = end.max(from);
+    }
+    kept.trim().to_string()
 }
 
 /// Packages that nobody starts: parts, sources and manuals.
@@ -244,10 +310,56 @@ fn names(text: &str, name: &str) -> bool {
         .any(|(at, _)| !text[..at].ends_with(part) && !text[at + name.len()..].starts_with(part))
 }
 
+/// The names in "gimp, KeePassXC and `krita`", as Ubuntu writes them.
+fn package_names(line: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in line.split([',', '\n', ';']) {
+        let name = name.trim().trim_matches(['`', '*', '.', '"', '-', ' ']);
+        let name = name.to_lowercase();
+        let may_be = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '+' | '.');
+        let fits = name.starts_with(|c: char| c.is_ascii_alphanumeric());
+        if fits && name.chars().all(may_be) && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 impl Assistant {
+    /// What people use for this, best first, with what Ubuntu says about each.
+    /// The model knows those better than any search by words, and it also
+    /// makes some up, so only what Ubuntu really has is left.
+    fn well_known_for(&mut self, ask: &str) -> Vec<String> {
+        let question = Question {
+            task: Task::Chat,
+            messages: vec![
+                LlmChatMessage::new("system", t!("lookups.well_known")),
+                LlmChatMessage::new("user", t!("lookups.well_known_for", text = ask)),
+            ],
+            max_tokens: Some(60),
+            one_line: true,
+            ..Question::with(Carries::OnlyTheirWords)
+        };
+        let Ok(said) = self.brain.ask_once(&question, false, &mut |_| {}) else {
+            return Vec::new();
+        };
+        let names = package_names(&said.text);
+        if names.is_empty() {
+            return Vec::new();
+        }
+        let any_of = names.join("|").replace('.', "\\.").replace('+', "\\+");
+        let there = self.look_up(&format!("apt-cache search --names-only '^({any_of})$'"));
+        let says = |name: &String| {
+            let mut lines = there.stdout.lines();
+            lines.find(|line| line.split(' ').next() == Some(name))
+        };
+        names.iter().filter_map(says).map(str::to_string).collect()
+    }
+
     /// Programs for something: those here that are made for it, and what
     /// Ubuntu has.
-    fn programs_for(&self, words: &str, known: &mut Known) -> String {
+    fn programs_for(&mut self, words: &str, ask: &str, known: &mut Known) -> String {
+        let well_known = self.well_known_for(ask);
         let words: Vec<String> = words
             .split(|c: char| !c.is_alphanumeric())
             .map(str::to_lowercase)
@@ -267,7 +379,15 @@ impl Assistant {
             .cloned()
             .collect();
         let telling = if telling.is_empty() { &words } else { &telling };
-        apps.retain(|app| is_for(app, telling));
+        let is_known = |app: &App| {
+            let name = app.name.to_lowercase().replace(' ', "-");
+            let place = well_known
+                .iter()
+                .position(|line| line.split(' ').next() == Some(&name));
+            place.unwrap_or(usize::MAX)
+        };
+        apps.retain(|app| is_for(app, telling) || is_known(app) < usize::MAX);
+        apps.sort_by_key(is_known);
         known.here.extend(apps.iter().map(|app| app.name.clone()));
         let mut here: Vec<String> = apps
             .iter()
@@ -278,12 +398,12 @@ impl Assistant {
                 },
             )
             .collect();
-        here.sort_unstable();
-        here.dedup();
+        let mut twice = std::collections::HashSet::new();
+        here.retain(|name| twice.insert(name.clone()));
         if here.is_empty() {
             here.push(t!("lookups.none_here").to_string());
         }
-        let mut found: Vec<String> = Vec::new();
+        let mut found = well_known;
         // All of the words first, and then with one of them left out.
         let mut tries = vec![words.clone()];
         if words.len() > 1 {
@@ -294,7 +414,7 @@ impl Assistant {
             }));
         }
         for words in tries {
-            if found.len() >= TO_BE_HAD || words.is_empty() {
+            if found.len() >= ENOUGH_KNOWN || words.is_empty() {
                 break;
             }
             let out = self.look_up(&format!("apt-cache search {}", words.join(" ")));
@@ -325,6 +445,11 @@ impl Assistant {
         };
         let packages = packages.filter(|name| !is_here(name));
         let packages = packages.map(str::to_string).collect::<Vec<_>>();
+        found.retain(|line| {
+            packages
+                .iter()
+                .any(|name| line.split(' ').next() == Some(name))
+        });
         known.to_be_had.extend(packages);
         let to_be_had = match found.is_empty() {
             true => t!("lookups.nothing_to_be_had").to_string(),
@@ -351,8 +476,8 @@ impl Assistant {
                 let found: Vec<String> = found.into_iter().map(|(_, says)| says).collect();
                 (!found.is_empty()).then(|| found.join("\n"))?
             }
-            Lookup::Programs(words) if words.is_empty() => self.programs_for(ask, known),
-            Lookup::Programs(words) => self.programs_for(words, known),
+            Lookup::Programs(words) if words.is_empty() => self.programs_for(ask, ask, known),
+            Lookup::Programs(words) => self.programs_for(words, ask, known),
             Lookup::Kept => {
                 let place = paths::friendly(&paths::data_dir());
                 let kept = stores::list().join("\n");
@@ -381,9 +506,16 @@ impl Assistant {
         progress: OnProgress,
     ) -> Option<Reply> {
         progress(Progress::Doing(t!("lookups.looking").into()));
+        let for_a_program = lookups.iter().any(|l| matches!(l, Lookup::Programs(_)));
         let mut looked_up = Known::default();
         for lookup in lookups {
             self.look_one_up(session, lookup, text, &mut looked_up);
+        }
+        // They name the program themselves, so it is about how to use it, or
+        // which of two. That is a talk, and no search for programs.
+        let mut found = looked_up.here.iter().chain(&looked_up.to_be_had);
+        if for_a_program && found.any(|name| names(text, name)) {
+            return None;
         }
         if looked_up.facts.is_empty() {
             return None;
@@ -394,6 +526,7 @@ impl Assistant {
             .format(&by_the_clock("%A, %B %-d, %Y, %-I:%M %p"))
             .to_string();
         let mut told_off = false;
+        let mut nudged = false;
         let mut sums = 0;
         loop {
             let known = looked_up.facts.join("\n\n");
@@ -437,13 +570,33 @@ impl Assistant {
                 }
                 continue;
             }
-            let known = format!("{now}\n{known}\n{before}\n{text}");
-            let from_its_head = made_up(said, &known);
-            if !from_its_head.is_empty() && !told_off {
+            let mut sums = looked_up.facts.iter().filter(|fact| fact.contains(" = "));
+            let sum = sums.next_back().cloned();
+            // "8 cups" at eight o'clock is no figure that was looked up.
+            let clock = if sum.is_some() { "" } else { &now };
+            let known = format!("{clock}\n{known}\n{before}\n{text}");
+            let from_its_head = made_up(said, &known, sum.is_some());
+            if !from_its_head.is_empty() {
                 self.log("WARN", &format!("figures of its own: {from_its_head:?}"));
-                told_off = true;
-                continue;
+                if !told_off {
+                    told_off = true;
+                    continue;
+                }
             }
+            // A second time, and nobody gets to see them. What the calculator
+            // says is what there is then.
+            let clean = without_figures(said, &from_its_head);
+            let has_it = |sum: &String| {
+                let is = figures(sum.rsplit(" = ").next().unwrap_or_default());
+                is.iter()
+                    .any(|is| made_up(&short(*is), &clean, true).is_empty())
+            };
+            let clean = match sum {
+                Some(sum) if !from_its_head.is_empty() && !has_it(&sum) => sum,
+                _ if clean.is_empty() => return None,
+                _ => clean,
+            };
+            let said = clean.as_str();
             // "You already have it", and it isn't here.
             let low = said.to_lowercase();
             let says_its_here = ["already", "built-in", "you have"]
@@ -456,7 +609,60 @@ impl Assistant {
                 told_off = true;
                 continue;
             }
-            return Some(self.with_its_buttons(said, &looked_up, answer.source, answer.took_ms));
+            // "Yes, you can do that", and not with what.
+            if for_a_program && !nudged && !gives_up(said) && !self.says_with_what(said, &looked_up)
+            {
+                nudged = true;
+                looked_up.facts.push(t!("lookups.with_what").to_string());
+                continue;
+            }
+            // It can't say which, so the one that people know best is named.
+            let first = looked_up.here.first().or(looked_up.to_be_had.first());
+            let with_it = match first {
+                Some(name) if nudged && !self.says_with_what(said, &looked_up) => {
+                    [said, " ", &t!("lookups.try_this", name = name)].concat()
+                }
+                _ => said.to_string(),
+            };
+            let told = self.with_its_buttons(&with_it, &looked_up, answer.source, answer.took_ms);
+            if for_a_program && told.choices.is_empty() && self.gives_work(text) {
+                if gives_up(&told.text) {
+                    self.log("WARN", &format!("not sure of it, not said: {}", told.text));
+                    return Some(self.offer_to_work_on(session, text, None));
+                }
+                // It is done with commands, and those I can type.
+                return Some(self.offer_to_work_on(session, text, Some(told)));
+            }
+            return Some(told);
+        }
+    }
+
+    /// Whether an answer names something to do it with: a program that was
+    /// found for it, or a command.
+    fn says_with_what(&self, said: &str, looked_up: &Known) -> bool {
+        let mut found = looked_up.here.iter().chain(&looked_up.to_be_had);
+        said.contains('`') || said.contains(" command ") || found.any(|name| names(said, name))
+    }
+
+    /// No program that was found does it, and that is all the model knows. A
+    /// command may, and those are tried out and not remembered.
+    fn offer_to_work_on(
+        &mut self,
+        session: &mut Session,
+        text: &str,
+        told: Option<Reply>,
+    ) -> Reply {
+        session.pending = Some(Pending::Job(Box::new(Job::new(text))));
+        let Some(told) = told else {
+            return Reply::ask(t!("lookups.may_work_it_out"), "yes");
+        };
+        let offer = [&told.text, "\n", t!("lookups.shall_i_do_it")].concat();
+        let ask = Reply::ask(offer, "yes");
+        Reply {
+            text: ask.text,
+            asks: true,
+            choices: ask.choices,
+            ..told
         }
     }
 
@@ -487,11 +693,16 @@ impl Assistant {
                 None => words.push(line),
             }
         }
+        // "Try:", and what stood under it is a button now.
+        words.retain(|line| orders.is_empty() || !line.trim_end().ends_with(':'));
         // What is recommended can be done, whether it says so or not.
         let here = looked_up.here.iter().map(|name| ("open", name));
         let had = looked_up.to_be_had.iter().map(|name| ("install", name));
         let said = words.join("\n");
-        // A program that the answer says nothing about is no advice.
+        // A program that the answer says nothing about is no advice, when it
+        // talks of another one.
+        let mut all = looked_up.here.iter().chain(&looked_up.to_be_had);
+        let says_which = all.find(|name| names(&said, name));
         orders.retain(|order| {
             let low = order.to_lowercase();
             let name = ["open ", "install "]
@@ -501,8 +712,21 @@ impl Assistant {
                 let mut all = looked_up.here.iter().chain(&looked_up.to_be_had);
                 all.any(|own| own.eq_ignore_ascii_case(name))
             };
-            name.filter(|name| listed(name) || matches!(self.app_called(name), Found::One(_)))
-                .is_none_or(|name| names(&said, name))
+            let installs = low.starts_with("install ");
+            let program = |name: &&str| {
+                installs || listed(name) || matches!(self.app_called(name), Found::One(_))
+            };
+            // "The SQLite browser" is sqlitebrowser.
+            let bare = |text: &str| -> String {
+                let kept = text.chars().filter(|c| c.is_alphanumeric());
+                kept.collect::<String>().to_lowercase()
+            };
+            let named = |name: &str| names(&said, name) || bare(&said).contains(&bare(name));
+            // One that isn't here can't be opened.
+            let not_here = low.starts_with("open ")
+                && name.is_some_and(|name| looked_up.to_be_had.iter().any(|had| had == name));
+            let only_the_button = says_which.is_none() && !gives_up(&said);
+            !not_here && (only_the_button || name.filter(program).is_none_or(named))
         });
         for (deed, name) in here.chain(had) {
             let order = [deed, name.as_str()].join(" ");
@@ -551,6 +775,19 @@ mod tests {
     }
 
     #[test]
+    fn package_names_are_read_from_a_line() {
+        let line = "gimp, KeePassXC, `krita`, g++, $(rm x), a b.";
+        assert_eq!(package_names(line), ["gimp", "keepassxc", "krita", "g++"]);
+    }
+
+    #[test]
+    fn a_no_that_is_only_a_guess_is_heard() {
+        assert!(gives_up("I can\u{2019}t make that. Try ZFS."));
+        assert!(gives_up("Ubuntu doesn't have one."));
+        assert!(!gives_up("Use GIMP. It can't break your photo."));
+    }
+
+    #[test]
     fn sums_are_worked_out_and_so_are_days() {
         for (sum, comes_to) in [
             ("780 * 1.035", "807.3"),
@@ -576,10 +813,23 @@ mod tests {
     #[test]
     fn a_figure_from_nowhere_is_noticed() {
         let known = "Free: 142 GB\n142 / 20 = 7.1";
-        assert!(made_up("In about 7 weeks, with 142 GB free.", known).is_empty());
-        assert_eq!(made_up("In about 34 weeks.", known), [34.0]);
-        assert_eq!(made_up("That is 672.10.", "640 + 4% = 665.6"), [672.1]);
-        assert!(made_up("That is 666.", "640 + 4% = 665.6").is_empty());
-        assert!(made_up("I'd take one of these 3.", known).is_empty());
+        assert!(made_up("In about 7 weeks, with 142 GB free.", known, false).is_empty());
+        assert_eq!(made_up("In about 34 weeks.", known, false), [34.0]);
+        assert_eq!(
+            made_up("That is 672.10.", "640 + 4% = 665.6", true),
+            [672.1]
+        );
+        assert!(made_up("That is 666.", "640 + 4% = 665.6", true).is_empty());
+        assert!(made_up("I'd take one of these 3.", known, false).is_empty());
+        let command = "```\nsudo mount -t tmpfs -o size=64M tmpfs /mnt\n```\nI took 64 MB.";
+        assert_eq!(made_up("You need 8 cups.", "1200 / 125 = 9.6", true), [8.0]);
+        let answer = "It is 665.60 a month. That's 8 percent more! Ask them.";
+        let left = without_figures(answer, &[8.0]);
+        assert_eq!(left, "It is 665.60 a month. Ask them.");
+        assert!(made_up(command, known, false).is_empty());
+        assert_eq!(
+            made_up("Use `df -h`. You have 88 GB.", known, false),
+            [88.0]
+        );
     }
 }

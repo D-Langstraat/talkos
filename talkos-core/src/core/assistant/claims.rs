@@ -164,6 +164,8 @@ pub(super) fn sentences(text: &str) -> Vec<&str> {
         let end = at + c.len_utf8();
         let stops = matches!(c, '.' | '!' | '?')
             && bytes.get(end).is_none_or(|b| b.is_ascii_whitespace())
+            // The number of a step belongs to the step.
+            && !text[from..at].trim().bytes().all(|b| b.is_ascii_digit())
             || c == '\n';
         if stops {
             keep(from, end);
@@ -865,6 +867,16 @@ mod tests {
         assert_eq!(
             without(list, |s| s.contains("looked")),
             "Some ideas.\n\n- Rice with beans.\n- Fried rice.\n Soup."
+        );
+    }
+
+    #[test]
+    fn a_step_goes_with_its_number() {
+        let steps = "Do this:\n1. Open it.\n2. I did that.\n3. Close it.";
+        assert_eq!(without(steps, |_| false), steps);
+        assert_eq!(
+            without(steps, |s| s.contains("I did")),
+            "Do this:\n1. Open it.\n3. Close it."
         );
     }
 
