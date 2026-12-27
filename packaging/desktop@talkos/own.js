@@ -77,9 +77,11 @@ function middleOf(names) {
 export class OwnDesktop {
     // `ours` finds our window, `open` starts it, `awaits` says whether a new
     // window has a place that somebody asked for.
-    constructor(settings, desktops, {ours, isOurs, open, openSettings, awaits, maximize}) {
+    constructor(settings, desktops, {ours, isOurs, open, openSettings, awaits, maximize,
+        asWindow}) {
         Object.assign(this, {_settings: settings, _desktops: desktops, _ours: ours,
-            _isOurs: isOurs, _openOurs: open, _awaits: awaits, _maximize: maximize});
+            _isOurs: isOurs, _openOurs: open, _awaits: awaits, _maximize: maximize,
+            _asWindow: asWindow});
         this._since = GLib.get_monotonic_time();
         this._bared = new Map();
         this._ways = new Ways(settings, {
@@ -252,8 +254,10 @@ export class OwnDesktop {
             shell.set_strv('favorite-apps', this._settings.get_strv('dock-before'));
         this._settings.reset('dock-before');
         this._settings.reset('dock-after');
-        if (window)
-            Main.activateWindow(window);
+        if (!window)
+            return;
+        this._asWindow(window);
+        Main.activateWindow(window);
     }
 
     // -- windows -----------------------------------------------------------

@@ -201,6 +201,12 @@ export default class TalkosDesktop extends Extension {
             openSettings: () => this._openSettings(),
             awaits: window => this._arrivals.awaits(window),
             maximize,
+            // A window among the others again, where it stood as one.
+            asWindow: window => {
+                if (isMaximized(window))
+                    unmaximize(window);
+                this._applyPlace(window);
+            },
         });
     }
 
@@ -225,6 +231,10 @@ export default class TalkosDesktop extends Extension {
         this._injected = null;
         this._settings.disconnectObject(this);
         global.display.disconnectObject(this);
+        for (const window of global.display.list_all_windows()) {
+            window.disconnectObject(this);
+            window.get_compositor_private()?.disconnectObject(this);
+        }
         Main.overview.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
         Main.extensionManager.disconnectObject(this);
@@ -1161,36 +1171,14 @@ export default class TalkosDesktop extends Extension {
     // On Wayland a program can't place its own window or see where it is, so
     // the place is kept and given back here.
     _placeOurs() {
+        // Those that were open when the screen was locked are still here.
+        global.display.list_all_windows().forEach(window => this._follow(window));
         global.display.connectObject('window-created', (_, window) => {
             const actor = window.get_compositor_private();
             actor?.connectObject('first-frame', () => {
-                const follow = () => {
-                    const menu = global.display.list_all_windows().find(isMenu);
-                    if (menu)
-                        this._placeMenu(menu);
-                };
-                if (isOurs(window))
-                    window.connectObject('size-changed', () => {
-                        this._keepAtItsSideSoon(window);
-                        this._arrow?.update();
-                    }, 'notify::minimized', () => {
-                        this._arrow?.update();
-                        this._own?.look();
-                    }, 'workspace-changed', () => {
-                        // Another desktop may have more room, with no dock on it.
-                        if (this._own?.on && window.get_workspace())
-                            this._nextTurn(() => this._stayClear(window), window);
-                    }, this);
-                if (isMenu(window) || isOurs(window)) {
-                    window.connectObject(
-                        'size-changed', follow, 'position-changed', follow, this);
-                    follow();
-                }
+                this._follow(window);
                 if (!isOurs(window))
                     return;
-                // Whatever brings our window up leaves the open menu on top.
-                window.connectObject('raised', () =>
-                    global.display.list_all_windows().find(isMenu)?.raise(), this);
                 // A new window has no answer to show yet.
                 this._open = false;
                 this._applyPlace(window);
@@ -1223,6 +1211,35 @@ export default class TalkosDesktop extends Extension {
             const window = this._ours();
             if (window && !window.minimized && !window.fullscreen && !isMaximized(window))
                 this._stayClear(window);
+        }, this);
+    }
+
+    // Our window and its menu, for as long as they are open.
+    _follow(window) {
+        if (!isOurs(window) && !isMenu(window))
+            return;
+        const follow = () => {
+            const menu = global.display.list_all_windows().find(isMenu);
+            if (menu)
+                this._placeMenu(menu);
+        };
+        window.connectObject('size-changed', follow, 'position-changed', follow, this);
+        follow();
+        if (!isOurs(window))
+            return;
+        window.connectObject('size-changed', () => {
+            this._keepAtItsSideSoon(window);
+            this._arrow?.update();
+        }, 'notify::minimized', () => {
+            this._arrow?.update();
+            this._own?.look();
+        }, 'workspace-changed', () => {
+            // Another desktop may have more room, with no dock on it.
+            if (this._own?.on && window.get_workspace())
+                this._nextTurn(() => this._stayClear(window), window);
+        }, 'raised', () => {
+            // Whatever brings our window up leaves the open menu on top.
+            global.display.list_all_windows().find(isMenu)?.raise();
         }, this);
     }
 
