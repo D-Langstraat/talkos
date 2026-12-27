@@ -3,6 +3,7 @@
 
 use super::page::one_line;
 use super::{Kind, Page, Part};
+use crate::t;
 
 /// Parts of the system that nobody asks about by name.
 const NOT_ASKED_FOR: &[&str] = &[
@@ -50,7 +51,7 @@ pub fn packages(status: &str) -> Vec<(&str, i64)> {
 }
 
 pub fn package(status: &str, name: &str) -> Option<Page> {
-    let head = format!("Package: {name}\n");
+    let head = ["Package: ", name, "\n"].concat();
     let from = match status.starts_with(&head) {
         true => 0,
         false => status.find(&format!("\n{head}"))? + 1,
@@ -134,7 +135,7 @@ pub fn notes(package: &str, name: &str, text: &str) -> Page {
     let name = name.trim_end_matches(".gz").trim_end_matches(".md");
     Page {
         kind: Kind::Notes,
-        title: format!("{package}, {name}"),
+        title: [package, name].join(", "),
         about: String::new(),
         parts,
     }
@@ -165,12 +166,12 @@ pub fn settings(text: &str) -> Option<Page> {
                 continue;
             }
             parts.push(Part {
-                title: format!("{id} {name}"),
-                text: format!(
-                    "{}. {}\nFrom the start it is: {}",
-                    one_line(&short).trim_end_matches('.'),
-                    one_line(&long),
-                    one_line(&default)
+                title: [id.as_str(), &name].join(" "),
+                text: t!(
+                    "in_manuals.a_setting",
+                    short = one_line(&short).trim_end_matches('.'),
+                    long = one_line(&long),
+                    default = one_line(&default)
                 ),
             });
         }
