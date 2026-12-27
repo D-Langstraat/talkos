@@ -229,9 +229,27 @@ pub fn holds() -> bool {
 /// Have the helper put these in place. Until the next time, and also after a
 /// crash of this program.
 pub fn set(folders: &Folders) -> std::io::Result<()> {
-    let done = ask(folders);
+    let done = ask(folders).and_then(|()| try_them());
     HOLDS.store(done.is_ok(), Ordering::Relaxed);
     done
+}
+
+/// Whether a program really starts with them. When it doesn't, none would, and
+/// it is better to know that now.
+fn try_them() -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    for whose in [For::ALook, For::AModel, For::ForLater] {
+        let Some(rules) = whose.mine() else {
+            continue;
+        };
+        let mut nothing = Command::new("true");
+        // SAFETY: only system calls that are allowed between fork and exec.
+        unsafe { nothing.pre_exec(move || enter(&rules)) };
+        if !nothing.status()?.success() {
+            return Err(std::io::Error::other("the rules don't let anything start"));
+        }
+    }
+    Ok(())
 }
 
 fn ask(folders: &Folders) -> std::io::Result<()> {
@@ -249,6 +267,9 @@ fn ask(folders: &Folders) -> std::io::Result<()> {
         no => Err(std::io::Error::other(no.to_string())),
     }
 }
+
+/// They begin with the program that this process becomes.
+const FROM_THE_NEXT: &str = "exec ";
 
 /// Whom the rules are for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -280,10 +301,11 @@ impl For {
         Some(format!("talkos-{what}-{uid}"))
     }
 
+    /// What the system is told for them, with what it is about in front.
     pub(super) fn mine(self) -> Option<CString> {
         // SAFETY: plain system call.
         let name = self.name(unsafe { libc::getuid() })?;
-        CString::new(name).ok()
+        CString::new([FROM_THE_NEXT, &name].concat()).ok()
     }
 }
 
@@ -315,7 +337,7 @@ pub fn shut_himself_in(folders: &Folders) {
         .iter()
         .find_map(|file| std::fs::read(format!("/proc/self/attr/{file}")).ok())
         .unwrap_or_default();
-    let is_in = now.starts_with(name.as_bytes());
+    let is_in = now.starts_with(&name.as_bytes()[FROM_THE_NEXT.len()..]);
     if set(folders).is_err() || is_in {
         return;
     }
