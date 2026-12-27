@@ -17,12 +17,25 @@ export class Arrivals {
     constructor(put) {
         this._put = put;
         this._awaited = [];
+        this._later = new Set();
         global.display.connectObject('window-created', (_, window) => {
             const actor = window.get_compositor_private();
             // Before the first frame it has no size and no place yet, and the
             // desktop would put it in the middle after us.
-            actor?.connectObject('first-frame', () => this._came(window), this);
+            actor?.connectObject('first-frame', () => this._soon(window), this);
         }, this);
+    }
+
+    // Not while that frame is still being drawn. The desktop goes down when a
+    // window leaves for another workspace in the middle of it.
+    _soon(window) {
+        const id = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            this._later.delete(id);
+            if (window.get_compositor_private())
+                this._came(window);
+            return GLib.SOURCE_REMOVE;
+        });
+        this._later.add(id);
     }
 
     // The next window of an app, or of any app when it has no name.
@@ -32,7 +45,16 @@ export class Arrivals {
         this._awaited.push({app, desktop, how, until: now + PATIENCE});
     }
 
+    // Whether somebody asked for a place for this one.
+    awaits(window) {
+        const now = GLib.get_monotonic_time();
+        const app = Shell.WindowTracker.get_default().get_window_app(window)?.get_name() ?? '';
+        return this._awaited.some(one => one.until > now && (!one.app || !app || one.app === app));
+    }
+
     destroy() {
+        this._later.forEach(id => GLib.source_remove(id));
+        this._later.clear();
         global.display.disconnectObject(this);
         for (const actor of global.get_window_actors())
             actor.disconnectObject(this);

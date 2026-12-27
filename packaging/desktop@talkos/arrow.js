@@ -112,6 +112,9 @@ export class Arrow {
     }
 
     _wanted(window) {
+        // With a desktop of its own the window has two arrows of its own.
+        if (this._settings.get_string('own-desktop') === 'own')
+            return false;
         return this._settings.get_boolean('desktop-arrow') && !Main.overview.visible &&
             !!window && !window.minimized && this._isBig(window) && this._to() >= 0;
     }

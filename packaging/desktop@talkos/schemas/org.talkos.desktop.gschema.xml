@@ -12,6 +12,7 @@
     <value nick="bottom" value="2"/>
     <value nick="left" value="3"/>
     <value nick="right" value="4"/>
+    <value nick="whole" value="5"/>
   </enum>
   <enum id="org.talkos.desktop.TaskBar">
     <value nick="opposite" value="0"/>
@@ -89,6 +90,55 @@
     <key name="size-lines" type="i">
       <default>0</default>
       <summary>How many lines the screen had when they chose that</summary>
+    </key>
+    <key name="own-desktop" type="s">
+      <choices><choice value=""/><choice value="own"/><choice value="window"/></choices>
+      <default>''</default>
+      <summary>TalkOS has a desktop of its own, or is a window among the others. Empty until that is known</summary>
+    </key>
+    <key name="way-loaded" type="s">
+      <default>'window'</default>
+      <summary>Which of these two the keys here belong to now</summary>
+    </key>
+    <key name="other-way" type="a{sv}">
+      <default>{}</default>
+      <summary>The place, the size and the bars that the other one had</summary>
+    </key>
+    <key name="desktop-roles" type="a(usb)">
+      <default>[]</default>
+      <summary>What a desktop is for, by its number: paco, web or work, and whether it was made for that</summary>
+    </key>
+    <key name="own-names" type="as">
+      <default>['Web', 'TalkOS', 'Desktop']</default>
+      <summary>What these three are called when they are made</summary>
+    </key>
+    <key name="bare-desktops" type="as">
+      <default>['web', 'paco']</default>
+      <summary>Which of them have no dock and no top bar</summary>
+    </key>
+    <key name="web-apart" type="b">
+      <default>true</default>
+      <summary>The web has one of the desktops, and doesn't share the usual one</summary>
+    </key>
+    <key name="own-goes-along" type="b">
+      <default>true</default>
+      <summary>Whoever opens something goes to the desktop where it opens</summary>
+    </key>
+    <key name="beside-him" type="as">
+      <default>['', '']</default>
+      <summary>The desktops left and right of the one of TalkOS, for the two arrows in its window</summary>
+    </key>
+    <key name="dock-before" type="as">
+      <default>[]</default>
+      <summary>The apps on the dock before the taco went to the middle</summary>
+    </key>
+    <key name="dock-after" type="as">
+      <default>[]</default>
+      <summary>And with it there, to see whether someone changed them since</summary>
+    </key>
+    <key name="drop-goes" type="b">
+      <default>true</default>
+      <summary>A file that is let go over the taco brings someone to TalkOS</summary>
     </key>
     <key name="desktop-arrow" type="b">
       <default>true</default>

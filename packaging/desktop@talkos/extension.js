@@ -23,6 +23,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {Arrivals} from './arrivals.js';
 import {Arrow} from './arrow.js';
 import {Desktops} from './desktops.js';
+import {OwnDesktop} from './own.js';
 import {ScreenSize} from './size.js';
 
 const SIGTERM = 15;
@@ -193,9 +194,18 @@ export default class TalkosDesktop extends Extension {
                 halfOf(window, how);
         });
         this._arrow = new Arrow(this._settings, () => this._ours(), isBig, this._desktops);
+        this._own = new OwnDesktop(this._settings, this._desktops, {
+            ours: () => this._ours(),
+            isOurs: window => isOurs(window) || isMenu(window),
+            open: () => this._openTalkos(),
+            awaits: window => this._arrivals.awaits(window),
+            maximize,
+        });
     }
 
     disable() {
+        this._own.destroy();
+        this._own = null;
         this._arrow.destroy();
         this._arrow = null;
         this._desktops.destroy(!Main.sessionMode.isLocked);
@@ -256,8 +266,12 @@ export default class TalkosDesktop extends Extension {
 
     _takeSuper() {
         global.display.connectObject('overlay-key', () => {
-            if (this._superIsOurs)
-                this._openTalkos();
+            if (!this._superIsOurs)
+                return;
+            // The same key brings them back to where they were.
+            if (this._own.on && (this._own.comes() || this._own.goesBack()))
+                return;
+            this._openTalkos();
         }, this);
         const apply = () => this._super(this._settings.get_boolean('super-key'));
         this._settings.connectObject('changed::super-key', apply, this);
@@ -460,7 +474,8 @@ export default class TalkosDesktop extends Extension {
     // An open window gets it at once, and else a new one opens for it.
     _drop(files) {
         this._tellTalkos(['here', ...files].join('\n'), () => this._openTalkos(files));
-        this._toFront();
+        if (this._settings.get_boolean('drop-goes'))
+            this._toFront();
     }
 
     // To the window that is open, by the same way that its program uses.
@@ -549,6 +564,11 @@ export default class TalkosDesktop extends Extension {
             return;
         openedOnce = true;
         const open = () => {
+            // He is on his desktop when they come there first.
+            if (this._settings.get_string('own-desktop') === 'own') {
+                this._openTalkos();
+                return;
+            }
             const nowhereElse = this._settings.get_boolean('hide-top-bar') &&
                 !this._settings.get_boolean('show-clock');
             if (nowhereElse && this._settings.get_string('window-place') !== 'free')
@@ -644,6 +664,18 @@ export default class TalkosDesktop extends Extension {
         const place = this._settings.get_string('window-place');
         const at = this._ours()?.get_monitor() ?? Main.layoutManager.primaryIndex;
         const monitor = Main.layoutManager.monitors[at];
+        // The icons ask what is free on the first desktop, and that may be one
+        // without a dock and a top bar.
+        const usual = this._own?.on && monitor ? this._own.role('work') : null;
+        if (usual) {
+            const free = usual.get_work_area_for_monitor(at);
+            return {[at]: {
+                top: free.y - monitor.y,
+                bottom: monitor.y + monitor.height - free.y - free.height,
+                left: free.x - monitor.x,
+                right: monitor.x + monitor.width - free.x - free.width,
+            }};
+        }
         const area = monitor && Main.layoutManager.getWorkAreaForMonitor(at);
         if (!area || place === 'free')
             return {};
@@ -1049,6 +1081,7 @@ export default class TalkosDesktop extends Extension {
         const front = windows.find(w => seen(w) && w.get_workspace()?.index() === here);
         const spaces = this._desktops.list();
         return JSON.stringify({
+            own: this._own.on,
             desktops: spaces.length,
             here: spaces[here].number,
             spaces,
@@ -1124,7 +1157,10 @@ export default class TalkosDesktop extends Extension {
                     window.connectObject('size-changed', () => {
                         this._keepAtItsSideSoon(window);
                         this._arrow?.update();
-                    }, 'notify::minimized', () => this._arrow?.update(), this);
+                    }, 'notify::minimized', () => {
+                        this._arrow?.update();
+                        this._own?.look();
+                    }, this);
                 if (isMenu(window) || isOurs(window)) {
                     window.connectObject(
                         'size-changed', follow, 'position-changed', follow, this);
@@ -1143,7 +1179,7 @@ export default class TalkosDesktop extends Extension {
                 // is only right for someone who is typing there.
                 const waits = global.backend.get_core_idle_monitor().get_idletime() > 700;
                 if (waits && !window.has_focus())
-                    Main.activateWindow(window);
+                    this._nextTurn(() => Main.activateWindow(window), window);
             }, this);
         }, this);
         global.display.connectObject('grab-op-end', (_, window) => {
@@ -1170,9 +1206,23 @@ export default class TalkosDesktop extends Extension {
         }, this);
     }
 
+    // After the picture that is being drawn right now. What is on top must not
+    // change while it is.
+    _nextTurn(what, window) {
+        const id = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            settling.delete(id);
+            if (window.get_compositor_private())
+                what();
+            return GLib.SOURCE_REMOVE;
+        });
+        settling.add(id);
+    }
+
     // From behind other windows, from another workspace or out of the
     // overview. False when there is no window, or it has the keys already.
     _toFront() {
+        if (this._own?.on && this._own.role('paco'))
+            return this._own.comes();
         const window = this._ours();
         if (!window || (window.has_focus() && !Main.overview.visible))
             return false;
@@ -1272,7 +1322,9 @@ export default class TalkosDesktop extends Extension {
         const wide = near(width, area.width, area.width) && near(x, area.x, area.width);
         const tall = near(height, area.height, area.height) && near(y, area.y, area.height);
         let place = 'free';
-        if (wide && near(y, area.y, area.height))
+        if (this._own.on && wide && tall)
+            place = 'whole';
+        else if (wide && near(y, area.y, area.height))
             place = 'top';
         else if (wide && near(y + height, area.y + area.height, area.height))
             place = 'bottom';
@@ -1353,6 +1405,11 @@ export default class TalkosDesktop extends Extension {
             // a thin line in the middle of the screen.
             place = 'top';
         }
+        // On a desktop of his own he has all of it.
+        if (place === 'whole') {
+            window.move_resize_frame(true, area.x, area.y, area.width, area.height);
+            return;
+        }
         // A share of what the dock and the top bar leave free.
         const wide = place === 'top' || place === 'bottom';
         const share = this._settings.get_double(wide ? 'height-share' : 'width-share');
@@ -1371,7 +1428,7 @@ export default class TalkosDesktop extends Extension {
     // A side, "free", "middle", "bigger", "smaller", "slim", "usual", a number
     // of percent, "open" and "settle" for a slim one, "whole", "full" and
     // "as-it-was" for all of the screen, "is-big" to ask whether it has that,
-    // "double" for a double click on its top, "away", "above", "not-above" or
+    // "double" for a double click on its top, "away", "down", "above", "not-above" or
     // "front", or "overview" for all windows at once.
     Place(key, how) {
         this._check(key);
@@ -1395,13 +1452,19 @@ export default class TalkosDesktop extends Extension {
             return !!window && isBig(window);
         if (how === 'double')
             how = this._doubleClick(window);
-        if (how === 'away') {
+        // The desktops beside his, by the arrows in his window.
+        if (how === 'to-the-left' || how === 'to-the-right')
+            return this._own.aside(how === 'to-the-right');
+        if (how === 'away' && this._own.on)
+            return this._own.goesBack();
+        if (how === 'away' || how === 'down') {
             window?.minimize();
             return !!window;
         }
         if (how === 'nothing')
             return true;
-        if (how === 'whole' || how === 'full') {
+        const fills = how === 'full' || how === 'whole' && !this._own.on;
+        if (fills) {
             if (!window)
                 return false;
             if (how === 'full')
@@ -1411,6 +1474,10 @@ export default class TalkosDesktop extends Extension {
             Main.activateWindow(window);
             return true;
         }
+        // A place or a size is something for a window, and so he is one then.
+        if (this._own.on && (Number(how) < 100 || ['left', 'right', 'top', 'bottom', 'middle',
+            'free', 'slim', 'usual', 'smaller', 'above', 'everywhere'].includes(how)))
+            this._settings.set_string('own-desktop', 'window');
         const stays = ['above', 'not-above', 'everywhere', 'not-everywhere', 'open', 'settle'];
         if (window && !stays.includes(how)) {
             if (window.fullscreen)
@@ -1432,6 +1499,13 @@ export default class TalkosDesktop extends Extension {
             this._open = how === 'open';
             if (!window || !['top', 'bottom'].includes(this._settings.get_string('window-place')))
                 return false;
+        } else if (this._settings.get_string('window-place') === 'whole' &&
+            ['bigger', 'smaller', 'slim', 'usual'].includes(how)) {
+            // All of a desktop has no side yet to be smaller at.
+            if (how === 'smaller' || how === 'slim') {
+                this._settings.set_double('height-share', how === 'slim' ? 0 : 0.8);
+                this._settings.set_string('window-place', 'top');
+            }
         } else if (['bigger', 'smaller', 'slim', 'usual'].includes(how) &&
             this._settings.get_string('window-place') !== 'free') {
             const place = this._settings.get_string('window-place');
@@ -1445,7 +1519,7 @@ export default class TalkosDesktop extends Extension {
                     : Math.min(1, Math.max(0, now + (how === 'bigger' ? 0.15 : -0.15))));
         } else if (Number(how) >= 0 && Number(how) <= 100) {
             // So many percent of the screen.
-            if (this._settings.get_string('window-place') === 'free')
+            if (['free', 'whole'].includes(this._settings.get_string('window-place')))
                 this._settings.set_string('window-place', 'top');
             const place = this._settings.get_string('window-place');
             this._open = false;
@@ -1468,7 +1542,7 @@ export default class TalkosDesktop extends Extension {
             this._settings.set_string('window-place', 'free');
             this._settings.set_value('window-rect', new GLib.Variant('(iiii)',
                 [Math.round(x), Math.round(y), width, height]));
-        } else if (['free', 'top', 'bottom', 'left', 'right'].includes(how)) {
+        } else if (['free', 'top', 'bottom', 'left', 'right', 'whole'].includes(how)) {
             if (window && this._settings.get_string('window-place') === 'free')
                 this._keepRect(window);
             this._settings.set_string('window-place', how);

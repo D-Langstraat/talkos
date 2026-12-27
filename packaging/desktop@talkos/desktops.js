@@ -9,6 +9,8 @@ import Meta from 'gi://Meta';
 
 const KEPT = 'kept-desktops';
 const NAMES = 'workspace-names';
+// What a desktop is for: "paco", "web" or "work", and whether it was made for that.
+const ROLES = 'desktop-roles';
 const NOT_A_NAME = /^(Desktop|Workspace) \d+$/;
 const MOST = 36;
 const A_DAY = 86400;
@@ -82,12 +84,19 @@ export class Desktops {
         broughtBack = true;
         // What was only there for its windows has none now.
         const wanted = saved.filter(([, , kept, home]) => kept || home);
+        const roles = this._settings.get_value(ROLES).deepUnpack();
         while (manager().get_n_workspaces() < wanted.length)
             manager().append_new_workspace(false, global.get_current_time());
-        wanted.forEach(([number, name, kept, home], i) => {
+        const his = roles.find(([, role]) => role === 'paco')?.[0];
+        wanted.forEach(([number, name, kept, wasHome], i) => {
+            // One that he has to himself is where a day starts.
+            const home = his === undefined ? wasHome : number === his;
             const workspace = manager().get_workspace_by_index(i);
             workspace._talkosNumber = number;
             workspace._talkosName = name;
+            const role = roles.find(([of]) => of === number);
+            if (role)
+                [, workspace._talkosRole, workspace._talkosMade] = role;
             if (kept)
                 keep(workspace);
             if (home) {
@@ -116,7 +125,8 @@ export class Desktops {
     }
 
     _isPlain() {
-        return all().every(one => !one._talkosNumber && !one._talkosName && !one._talkosKept);
+        return all().every(one => !one._talkosNumber && !one._talkosName && !one._talkosKept &&
+            !one._talkosRole);
     }
 
     _save() {
@@ -126,6 +136,7 @@ export class Desktops {
         if (this._isPlain()) {
             if (this._settings.get_value(KEPT).n_children()) {
                 this._settings.reset(KEPT);
+                this._settings.reset(ROLES);
                 this._preferences.reset(NAMES);
             }
             return;
@@ -137,6 +148,9 @@ export class Desktops {
         const home = this._where() ?? all()[first.at];
         const row = one => [one.number, one.name, one.kept, all()[one.at] === home];
         this._settings.set_value(KEPT, new GLib.Variant('a(usbb)', desktops.map(row)));
+        const roles = desktops.filter(one => one.role)
+            .map(one => [one.number, one.role, !!all()[one.at]._talkosMade]);
+        this._settings.set_value(ROLES, new GLib.Variant('a(usb)', roles));
         this._preferences.set_strv(NAMES, desktops.map(one => one.name || `Desktop ${one.number}`));
     }
 
@@ -157,6 +171,7 @@ export class Desktops {
                 number: one._talkosNumber || next++,
                 name: one._talkosName || theirs,
                 kept: !!one._talkosKept,
+                role: one._talkosRole ?? '',
                 // There is always one more than is in use.
                 spare: Meta.prefs_get_dynamic_workspaces() && at === last && at > 0 &&
                     one !== here && !one._talkosKept && !windowsOn(one).length,
@@ -177,6 +192,121 @@ export class Desktops {
     label(at) {
         const one = this.list()[at];
         return one?.name || `Desktop ${one?.number ?? at + 1}`;
+    }
+
+    // -- what each one is for ----------------------------------------------
+
+    withRole(role) {
+        return all().find(one => one._talkosRole === role) ?? null;
+    }
+
+    // One desktop is for one thing. Another one that had it is a plain one now.
+    _give(workspace, role, made) {
+        const before = this.withRole(role);
+        if (before && before !== workspace) {
+            before._talkosRole = '';
+            before._talkosMade = false;
+        }
+        workspace._talkosRole = role;
+        workspace._talkosMade = made;
+        keep(workspace);
+    }
+
+    // His own beside the one with everything that is open, which stays where
+    // it is, and one for the web on his other side.
+    layOut([web, paco, work]) {
+        const plain = this._isPlain();
+        const here = this._where() ?? manager().get_active_workspace();
+        const usual = this.withRole('work') ?? here;
+        if (!this.withRole('work')) {
+            this._give(usual, 'work', !this.list()[usual.index()].name);
+            usual._talkosName ||= work;
+        }
+        const [his, newOne] = this._before(usual, paco);
+        if (!his)
+            return;
+        this._give(his, 'paco', newOne);
+        if (this._settings.get_boolean('web-apart'))
+            this._giveTheWebOne(web);
+        // Nobody has got used to a number yet, so they count from the left.
+        if (plain)
+            all().forEach(one => delete one._talkosNumber);
+        this._save();
+    }
+
+    _before(workspace, name) {
+        // Somebody may have made one with that name already.
+        const theirs = this.list().find(one => !one.role && !one.spare &&
+            one.name.toLowerCase() === name.toLowerCase());
+        if (theirs)
+            return [all()[theirs.at], false];
+        const number = this._make(`before ${this.number(workspace.index())}`, name, false);
+        return number ? [all()[this.at(number)], true] : [null, false];
+    }
+
+    _giveTheWebOne(name) {
+        const his = this.withRole('paco');
+        const [pages, isNew] = his ? this._before(his, name) : [null, false];
+        if (pages)
+            this._give(pages, 'web', isNew);
+    }
+
+    // The web gets a desktop, or goes back to where everything else is. What
+    // is open on it moves over.
+    webApart(apart, name) {
+        const web = this.withRole('web');
+        if (apart === !!web)
+            return;
+        if (apart) {
+            this._giveTheWebOne(name);
+        } else {
+            const made = web._talkosMade;
+            const work = this.withRole('work');
+            web._talkosRole = '';
+            web._talkosMade = false;
+            for (const window of work ? windowsOn(web) : [])
+                window.change_workspace(work);
+            if (made && work && web === manager().get_active_workspace())
+                work.activate(global.get_current_time());
+            if (made)
+                this._close(this.list()[web.index()]);
+        }
+        this._save();
+    }
+
+    // Whatever they call one of the three, it has that name the next time too.
+    _nameStays(role, name) {
+        const at = ['web', 'paco', 'work'].indexOf(role);
+        if (at < 0 || !name)
+            return;
+        const names = this._settings.get_strv('own-names');
+        names[at] = name;
+        this._settings.set_strv('own-names', names);
+    }
+
+    // Those that were made for it go, with their windows moved over, and what
+    // was there before is a plain desktop again.
+    takeDown() {
+        for (const role of ['web', 'paco', 'work']) {
+            const workspace = this.withRole(role);
+            if (!workspace)
+                continue;
+            const made = workspace._talkosMade;
+            workspace._talkosRole = '';
+            workspace._talkosMade = false;
+            if (made && role === 'work') {
+                workspace._talkosName = '';
+                workspace._talkosKept?.();
+            } else if (made) {
+                const work = this.withRole('work');
+                for (const window of work ? windowsOn(workspace) : [])
+                    window.change_workspace(work);
+                this._close(this.list()[workspace.index()]);
+            }
+        }
+        if (all().every(one => !one._talkosName && !one._talkosKept))
+            all().forEach(one => delete one._talkosNumber);
+        this._save();
     }
 
     // From here on every one keeps the number that it has now.
@@ -205,11 +335,31 @@ export class Desktops {
             all()[one.at]._talkosNumber = one.number;
             all()[one.at]._talkosName = value;
             keep(all()[one.at]);
+            this._nameStays(one.role, value);
             break;
         case 'close':
-            if (!one || !this._close(one))
+            if (!one)
+                return 0;
+            if (one.role === 'web') {
+                this._settings.set_boolean('web-apart', false);
+                break;
+            }
+            if (!this._close(one))
                 return 0;
             break;
+        case 'for': {
+            // "None" for the web means that pages open with everything else.
+            if (!['paco', 'web', 'work', 'none'].includes(value) || !one)
+                return 0;
+            this._settle();
+            if (value === 'none')
+                all()[one.at]._talkosRole = '';
+            else
+                this._give(all()[one.at], value, false);
+            if (value === 'web')
+                this._settings.set_boolean('web-apart', true);
+            break;
+        }
         case 'keep':
         case 'let-go':
             if (!one)
