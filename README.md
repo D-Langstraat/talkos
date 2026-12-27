@@ -53,7 +53,7 @@ Your own settings stay the way they are. Only two keys change: a tap of Super, t
 
 **2. Add a local model (optional)**
 
-Opening things, finding files, changing settings, running commands, explaining common errors and remembering facts all work without a model. For open conversation and unusual errors, install [Ollama](https://ollama.com/download) and get one:
+Opening things, finding files, changing settings, running commands, explaining common errors and remembering facts all work without a model. TalkOS then says what it took a sentence for and waits for your yes. With a model it reads whole sentences, whichever way you put them. For open conversation and unusual errors, install [Ollama](https://ollama.com/download) and get one:
 
 ```bash
 ollama pull qwen3.5:4b        # conversation and explaining, about 3.4 GB

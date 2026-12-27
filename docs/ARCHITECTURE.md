@@ -10,15 +10,16 @@ Everything TalkOS can do lives in one type, `Assistant`, in `talkos-core/src/cor
 
 ## The path of a request
 
-1. **A pending question.** "Yes" belongs to whatever was just asked in that window.
-2. **Rules** (`understand.rs`). Plain requests become an `Intent`. Slips of the finger are repaired first (`slips.rs`), for every part that recognises requests, and only when the repaired sentence is one that is known. What deletes then asks, and names what was understood. "It", "that" and "again" stand for what was done last (`again.rs`).
-3. **Sense** (`sense.rs`). A sentence that no rule fits is read word by word: what each word stands for, a thing (the sound, a file that is there) or a way (less, off). "Cut the noise" and "it's way too loud" both come out as less sound. What the person said before and what it meant is tried first (`manner.rs`).
-4. **Facts** (`learned.rs`). Something the user told Paco.
-5. **Written answers** (`canon`). Who Paco is, what TalkOS does.
-6. **A model picks an action.** Only from a fixed list; it can't invent one. What it worked out is kept as this person's way to say it, unless they object with the next thing they say.
-7. **Conversation** with the local model, or the cloud if that is on.
+1. **What needs no reading.** A command typed as Bash, a plain sum, a button, and the answer to a question that was just asked.
+2. **Their own words** (`ways/`). A sentence that was understood before, word for word, does the same again and no model is asked. TalkOS starts with none of these.
+3. **The model reads the whole sentence** (`front.rs`), with the lines before it and with what words of theirs stood for. It says what kind of sentence it is and puts an order in words that TalkOS knows. It can't invent one. No rule acts before it on a few words that it happens to know.
+4. **Whether to ask** (`ambiguity.rs`), decided in one function and by nothing else. The first that fits: what can't be undone is always asked about, what was taught is done, what was named is done, a small detail is picked and said, and anything else is asked about once, with a guess in the question. The model has no say in it. Three yeses in a row to one kind of question end that kind of question, and one correction brings it back.
+5. **The skills** do it, each with its own checks. What the sentence asks to know is answered from the computer, and the model may ask for facts first (`lookups.rs`): a sum, the programs that are here, what is known of this computer.
+6. **Conversation** with the local model, or the cloud if that is on.
 
-Each step is cheaper than the next, and the first that can answer does.
+What came of a guess is kept: a yes and what nobody objected to as this person's way to say it, a no as what it doesn't mean. "Why did you ask me that?" gets the reason that decided it.
+
+Without a model on the computer, the rules (`understand.rs`, `sense.rs`, `manner.rs`) make a guess, and it is only offered with a button.
 
 TalkOS learns people, and not the other way around. So a request that goes wrong is never fixed by adding its wording to a list. `talkos-core/tests/people` holds made-up people with their own words, files and apps, written by a language model that never saw the code. Most of them are for counting only: the test says how many of their requests come out right and shows none of them.
 
@@ -86,6 +87,7 @@ What runs in the user's own terminal reaches TalkOS through a line in `~/.bashrc
 | Now: the current conversation, word for word | `conversation.rs` |
 | Who you are: lasting facts, small enough for every prompt | `learned.rs`, `facts.rs` |
 | Your story: a summary of each longer conversation, written when the computer is idle | `conversation.rs` |
+| How you talk: phrases, what they meant, and how questions were answered, with no limit | `ways/` |
 | Everything: every chat, searched by words and by meaning | `semantic_search` |
 
 A search finds what sounds alike, not what is still true. So a fact has a subject, a kind and a value. "I moved to Bergen" closes "I live in Oslo" and keeps it as history. Questions about now go to facts first, and passages that a newer fact has overtaken are marked as out of date.
