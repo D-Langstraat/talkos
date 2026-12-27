@@ -457,7 +457,7 @@ impl Assistant {
 
     pub(super) fn newest(&self, part: Part) -> Vec<String> {
         match part {
-            Part::System => self.update_commands("sudo apt-get update && sudo apt-get upgrade -y"),
+            Part::System => self.update_commands(),
             Part::Snaps => vec!["sudo snap refresh".to_string()],
             Part::Flatpaks => vec!["flatpak update -y --noninteractive".to_string()],
             Part::CleanUp => vec![super::upkeep::CLEAN_UP.to_string()],

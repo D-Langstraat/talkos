@@ -28,6 +28,9 @@ const KINDS: &[(&str, &str)] = &[
     ("sudo apt-get update", "always.looking_for_updates"),
     ("sudo apt upgrade", "always.updating"),
     ("sudo apt-get upgrade", "always.updating"),
+    ("sudo snap refresh", "always.updating"),
+    ("flatpak update", "always.updating"),
+    ("sudo /usr/lib/talkos/snapshot make", "always.snapshots"),
     ("sudo snap install", "always.installing"),
     ("snap install", "always.installing"),
     ("flatpak install", "always.installing"),
@@ -76,6 +79,7 @@ const PACKAGE_OPTIONS: &[&str] = &[
     "-v",
     "--verbose",
     "--no-install-recommends",
+    "--noninteractive",
 ];
 
 /// How the desktop looks and feels. What locks the screen, starts programs or
@@ -178,7 +182,9 @@ pub fn meaning(commands: &[String], author: Author, folder: &Path) -> Option<BTr
         if !rating.needs_confirmation() {
             continue;
         }
-        let kinds = (!rating.is_destructive() && !rating.leaves && !rating.unsure)
+        // A program that nobody knows could do anything. This one is known.
+        let unsure = rating.unsure && !is_one_before_updates(command);
+        let kinds = (!rating.is_destructive() && !rating.leaves && !unsure)
             .then(|| kinds(command))
             .flatten()
             .filter(|kinds| {
@@ -193,6 +199,12 @@ pub fn meaning(commands: &[String], author: Author, folder: &Path) -> Option<BTr
         }
     }
     (!all.is_empty()).then_some(all)
+}
+
+/// The part that TalkOS brings along, word for word. Going back to one,
+/// deleting one and any other are a question every time.
+fn is_one_before_updates(command: &str) -> bool {
+    command.trim() == "sudo /usr/lib/talkos/snapshot make updates 1"
 }
 
 /// Where a `cd` on its own goes. `Some(None)` when that can't be told.
@@ -455,6 +467,43 @@ mod tests {
             always.add(allowed).unwrap();
         }
         always.covers(&[then.to_string()], also_by, Path::new("/home/sam"))
+    }
+
+    #[test]
+    fn a_yes_to_updates_covers_the_snapshot_before_them_and_no_other() {
+        let update = [
+            "sudo apt-get update",
+            "sudo /usr/lib/talkos/snapshot make updates 1",
+            "sudo apt-get upgrade -y",
+            "sudo snap refresh",
+            "flatpak update -y --noninteractive",
+        ];
+        let all = update.map(str::to_string);
+        let dir = tempfile::tempdir().unwrap();
+        let always = Always::at(dir.path().join("always.json"));
+        let home = Path::new("/home/sam");
+        let allowed = meaning(&all, Author::Paco, home).unwrap();
+        assert!(
+            allowed.iter().all(|a| matches!(a, Allowed::Kind(_))),
+            "{allowed:?}"
+        );
+        always.add(allowed).unwrap();
+        assert!(always.covers(&all, Author::Paco, home));
+        for other in [
+            "sudo /usr/lib/talkos/snapshot make asked",
+            "sudo /usr/lib/talkos/snapshot make updates 1; rm x",
+            "sudo /usr/lib/talkos/snapshot forget all",
+            "sudo /usr/lib/talkos/snapshot back 2026-12-24_10-00-00",
+            "sudo /usr/lib/talkos/snapshot off",
+            "sudo apt-get autoremove -y",
+            "sudo snap refresh --amend",
+            "sudo snap remove reader",
+        ] {
+            assert!(
+                !always.covers(&[other.to_string()], Author::Paco, home),
+                "{other}"
+            );
+        }
     }
 
     #[test]

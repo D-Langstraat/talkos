@@ -584,6 +584,9 @@ impl Assistant {
                 ),
             };
         }
+        if us && !wish.only_looks {
+            reply = reply.choice(t!("installers.update_the_rest"), "update everything");
+        }
         reply
     }
 
@@ -619,7 +622,7 @@ impl Assistant {
         let how = order(&one.version, &now);
         if !now.is_empty() && how != Ordering::Greater {
             let same = how == Ordering::Equal;
-            return Reply::say(match (us, same) {
+            let reply = Reply::say(match (us, same) {
                 (true, true) => t!("installers.i_am_that", version = now, folder = folder),
                 (true, false) => t!(
                     "installers.i_am_newer",
@@ -635,6 +638,10 @@ impl Assistant {
                     found = one.version
                 ),
             });
+            return match us && !only_looks {
+                true => reply.choice(t!("installers.update_the_rest"), "update everything"),
+                false => reply,
+            };
         }
         // The installer runs as another user, who may not look into a share
         // or a home folder. So it gets a copy, in a new folder that nobody

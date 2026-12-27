@@ -2113,6 +2113,15 @@ impl Assistant {
             session.choices.clear();
             return self.answer(session, &say, progress);
         }
+        let slipped = text.trim().parse().is_ok_and(|n: usize| n > 0 && n < 30);
+        let talking = self.asked_in_talk == Some(self.asked_so_far.saturating_sub(1));
+        if slipped && session.pending.is_none() && session.choices.len() > 1 && !talking {
+            let count = session.choices.len();
+            return Reply {
+                choices: std::mem::take(&mut session.choices),
+                ..Reply::ask_back(t!("engine.only_so_many", count = count))
+            };
+        }
         if session.pending.is_none() && !is_known_exactly(text) {
             if let Some(say) = session.earlier_button(text) {
                 return self.answer(session, &say, progress);
@@ -3852,6 +3861,14 @@ impl Assistant {
         if note.success() && !note.stdout.trim().is_empty() {
             reply.text.push_str(t!("engine.part_of_it_waits_for_a"));
             reply = reply.choice(t!("engine.restart_now"), "restart the computer");
+        }
+        // Another job, and theirs to start, unless it's done while they're away.
+        if self.settings.paco.clean_up == Housekeeping::AskFirst {
+            let left = self.left_over().ok().filter(|left| !left.names.is_empty());
+            if let Some(left) = left {
+                let what = left.count_in_words();
+                reply = reply.choice(t!("upkeep.clean_up_after", what = what), "clean up");
+            }
         }
         reply
     }
@@ -8143,10 +8160,14 @@ fn ask_again(session: &mut Session, pending: Pending) -> Reply {
 pub(super) fn ask_permission(text: impl Into<String>, plan: &Plan, folder: &Path) -> Reply {
     let mut reply = Reply::ask(text, "yes");
     if let Some(allowed) = may_go_unasked(plan, folder) {
-        let label = t!(
-            "engine.yes_and_dont_ask_again_for",
-            allowed = in_words(&allowed)
-        );
+        // An update is several of them, and what is covered is said after it.
+        let label = match snapshots::is_an_update(plan) {
+            true => t!("engine.yes_always").to_string(),
+            false => t!(
+                "engine.yes_and_dont_ask_again_for",
+                allowed = in_words(&allowed)
+            ),
+        };
         reply.choices.insert(1, Choice::new(label, "always"));
     }
     reply
@@ -9232,7 +9253,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || mic_button::understand(text).is_some()
         || close_button::understand(text, false).is_some()
         || after_drop::understand(text).is_some()
-        || save_it::understand(text).is_some()
+        || save_it::understand(text).is_some_and(|w| !matches!(w, save_it::Wish::Perhaps(_)))
         || own_desktop::understand(text).is_some()
         || clock::understand(text).is_some()
         || beside_time::understand(text).is_some()

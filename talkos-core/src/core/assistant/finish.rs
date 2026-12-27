@@ -4,7 +4,6 @@
 
 use super::engine::{Assistant, OnProgress, Pending, Session};
 use super::reply::Reply;
-use super::upkeep;
 use crate::core::desktop::PowerAction;
 use crate::core::exec::plan::Plan;
 use crate::t;
@@ -94,7 +93,7 @@ impl Assistant {
         if self.is_private() {
             text.push_str(t!("engine.this_private_chat_goes_too"));
         }
-        let plan = Plan::new(goes, self.update_commands(upkeep::UPDATE));
+        let plan = Plan::new(goes, self.update_commands());
         let (plan, notes) = match self.fit(session, plan) {
             Ok(fitting) => fitting,
             Err((_, problem)) => return Reply::sorry(problem.meaning),

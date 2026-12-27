@@ -7,7 +7,8 @@
 #   snapshot on                  one before every update from now on
 #   snapshot off                 no more of them, the ones there are stay
 #   snapshot make WHY [HOURS]    WHY is updates, asked, change or back. With
-#                                HOURS, one that new is good enough
+#                                HOURS, one that new is good enough. For
+#                                updates only when there are any
 #   snapshot before-updates      like "make updates", when that is switched on
 #   snapshot forget NAME|all
 #   snapshot back NAME           get ready to go back at the next start
@@ -124,6 +125,10 @@ how_far() {
     [ -z "$last" ] || printf '\r    \r' >&2
 }
 
+something_new() {
+    apt-get -s dist-upgrade 2>/dev/null | grep -q "^Inst "
+}
+
 make() {
     local why=${1:-asked} hours=${2:-} words last age
     case $why in
@@ -133,6 +138,11 @@ make() {
     asked) words="asked for" ;;
     *) fail "what for?" ;;
     esac
+    # Nothing to update, nothing to keep.
+    if [ "$why" = updates ] && ! something_new; then
+        echo "Nothing is new, so there is no snapshot to make."
+        return
+    fi
     is_there
     set_up
     if [[ $hours =~ ^[0-9]+$ ]]; then
@@ -254,8 +264,7 @@ make)
     ;;
 before-updates)
     [ -e "$state/on" ] || exit 0
-    # Nothing to update, nothing to keep.
-    apt-get -s dist-upgrade 2>/dev/null | grep -q "^Inst " || exit 0
+    something_new || exit 0
     before=$(own | tail -1 | cut -d' ' -f1)
     if said=$(make updates 12 2>&1); then
         rm -f "$state/problem"

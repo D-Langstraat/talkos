@@ -516,10 +516,9 @@ fn changes_the_core(commands: &[String]) -> bool {
         "do-release-upgrade",
     ];
     // Updates and what they leave behind have their own rule.
-    let own = [upkeep::UPDATE, upkeep::CLEAN_UP];
     commands.iter().any(|said| {
         let command = read(said);
-        !own.contains(&said.as_str())
+        said != upkeep::CLEAN_UP
             && command.contains("sudo ")
             && (PROGRAMS.iter().any(|p| command.contains(p))
                 || command
@@ -560,14 +559,16 @@ impl Assistant {
             .insert(0, format!("sudo {TOOL} make change 24"));
     }
 
-    /// The commands of an update, with a snapshot before them when that is
-    /// switched on.
-    pub(super) fn update_commands(&self, update: &str) -> Vec<String> {
-        let mut commands = vec![update.to_string()];
-        if self.snapshot_state().on {
-            commands.insert(0, before_updates());
-        }
-        commands
+    /// The commands of an update. Switched on, a snapshot is made as soon as
+    /// it's known that something is new, and before any of it is there.
+    pub(super) fn update_commands(&self) -> Vec<String> {
+        let one = self.snapshot_state().on.then(before_updates);
+        let all = [
+            Some(upkeep::LOOK.to_string()),
+            one,
+            Some(upkeep::GET.to_string()),
+        ];
+        all.into_iter().flatten().collect()
     }
 
     /// Offered beside an update, until there is an answer.
@@ -601,7 +602,7 @@ impl Assistant {
             Wish::UpdateWithout => {
                 let plan = Plan::new(
                     t!("snapshots.update_without"),
-                    vec![upkeep::UPDATE.to_string()],
+                    vec![upkeep::LOOK.to_string(), upkeep::GET.to_string()],
                 );
                 self.propose(session, plan, progress)
             }
@@ -626,8 +627,13 @@ impl Assistant {
             return reply.choice(t!("snapshots.update_without_one"), UPDATE_WITHOUT);
         }
         let mut commands = Self::ready_first(state, format!("sudo {TOOL} on"));
-        commands.push(before_updates());
-        commands.extend(update.commands);
+        for command in update.commands {
+            let looks = command == upkeep::LOOK;
+            commands.push(command);
+            if looks {
+                commands.push(before_updates());
+            }
+        }
         let summary = t!(
             "snapshots.first_and_then",
             what = super::engine::mid_sentence(&update.summary)
@@ -942,11 +948,9 @@ impl Assistant {
                 true => t!("snapshots.so_nothing_was_done", why = why.trim()),
                 false => t!("snapshots.didnt_work", why = why.trim()),
             });
-            return Some(match plan.commands.last().map(String::as_str) {
-                Some(upkeep::UPDATE) => {
-                    reply.choice(t!("snapshots.update_without_one"), UPDATE_WITHOUT)
-                }
-                _ => reply,
+            return Some(match plan.commands.iter().any(|c| c == upkeep::GET) {
+                true => reply.choice(t!("snapshots.update_without_one"), UPDATE_WITHOUT),
+                false => reply,
             });
         }
         // An update came after it, and tells of both.

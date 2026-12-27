@@ -161,7 +161,9 @@ fn only_shows(ask: &Everyday) -> bool {
             | AddToList { .. }
             | OffTheList { .. }
             | Tidy(_)
-            | Upkeep(upkeep::Upkeep::Update | upkeep::Upkeep::CleanUp)
+            | Upkeep(
+                upkeep::Upkeep::Update | upkeep::Upkeep::UpdateAndCleanUp | upkeep::Upkeep::CleanUp
+            )
             | MakeRoom(_)
             | GetModel
             | RemoveModel
@@ -554,6 +556,49 @@ mod tests {
             assert_eq!(acts, None, "{said}");
         }
         assert!(right >= 20 && other <= 2, "{right} of {all}, {other}");
+    }
+
+    /// A rule about one narrow thing takes nothing that people say about
+    /// others. None of the files looked at is about what these read.
+    #[test]
+    fn narrow_rules_leave_the_rest_alone() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/people");
+        // One that nobody has is left to the other rules.
+        let there = |wish: &save_it::Wish| match wish {
+            save_it::Wish::Perhaps(place) => {
+                let place = place.to_lowercase();
+                ["desktop", "documents", "downloads", "pictures", "music"].contains(&&*place)
+            }
+            _ => true,
+        };
+        let mut wrong = Vec::new();
+        for file in std::fs::read_dir(folder).unwrap() {
+            let path = file.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            // Some of it is about the x.
+            if name.starts_with("menu") {
+                continue;
+            }
+            // Those that nobody may look at show only which file it is.
+            let secret = ["unseen", "rosa", "tomasz", "priya", "walt"]
+                .iter()
+                .any(|part| name.contains(part));
+            let text = std::fs::read_to_string(&path).unwrap();
+            for said in text.lines().flat_map(|line| line.split('\t')) {
+                let taken = format!(
+                    "{:?} {:?} {:?} {:?}",
+                    save_it::understand(said).filter(there),
+                    after_drop::understand(said),
+                    close_button::understand(said, false),
+                    own_desktop::understand(said),
+                );
+                if taken != "None None None None" {
+                    let shown = if secret { "" } else { said };
+                    wrong.push(format!("{name}: {shown}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// What each line in a file leaves lying: SEE=file cargo test

@@ -55,6 +55,7 @@ impl Pretend {
         new.write("root/usr/bin/tool", "old");
         new.write("root/etc/hosts", "old");
         new.write("root/home/sam/letter", "dear");
+        new.write("waiting", "Inst cowsay [3.03] (3.04)\n");
         new.program("timeshift", TIMESHIFT);
         new.program("findmnt", "#!/bin/bash\necho 1234-abcd\n");
         new.program("plymouth", "#!/bin/bash\n");
@@ -174,6 +175,19 @@ fn without_room_or_with_a_broken_disk_it_says_so_and_stops() {
     let out = p.run(&["make", "updates"]);
     assert!(!out.status.success());
     assert!(said(&out).contains("disk is broken"), "{}", said(&out));
+}
+
+#[test]
+fn no_snapshot_for_an_update_that_brings_nothing() {
+    let p = Pretend::new();
+    p.write("waiting", "");
+    let out = p.run(&["make", "updates", "1"]);
+    assert!(out.status.success());
+    assert!(said(&out).contains("Nothing is new"), "{}", said(&out));
+    assert!(p.snapshots().is_empty());
+    // Asked for by itself, it's made all the same.
+    assert!(p.run(&["make", "asked"]).status.success());
+    assert_eq!(p.snapshots().len(), 1);
 }
 
 #[test]

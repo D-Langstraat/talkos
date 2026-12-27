@@ -14,12 +14,13 @@ use super::snapshots;
 use super::update_rows::Part;
 use crate::core::exec::plan::{quote, Plan};
 use crate::core::files::find::human_size;
-use crate::core::settings::Housekeeping;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Upkeep {
     /// "update apps"
     Update,
+    /// "update everything and clean up"
+    UpdateAndCleanUp,
     /// "clean old unneeded files"
     CleanUp,
     /// "was the update successful?"
@@ -192,7 +193,10 @@ pub fn understand(said: &str) -> Option<Upkeep> {
         .iter()
         .all(|w| of_everything(w) || cleans && of_files(w));
     (fits && (!rest.is_empty() || has("all") || all.len() == 1 || has("run") || has("do")))
-        .then_some(Upkeep::Update)
+        .then_some(match cleans {
+            true => Upkeep::UpdateAndCleanUp,
+            false => Upkeep::Update,
+        })
 }
 
 /// What happened to a package.
@@ -379,9 +383,9 @@ impl LeftOver {
 pub(super) const WHOLE_LOG: &str =
     "zcat -f /var/log/apt/history.log* 2>/dev/null | tail -c 4000000";
 const LOG: &str = "tail -c 1000000 /var/log/apt/history.log";
-pub(super) const UPDATE: &str =
-    "sudo apt-get update && sudo apt-get upgrade -y && sudo apt-get autoremove -y";
-const NEWEST: &str = "sudo apt-get update && sudo apt-get upgrade -y";
+/// What is new, and then getting it. A snapshot goes between the two.
+pub(super) const LOOK: &str = "sudo apt-get update";
+pub(super) const GET: &str = "sudo apt-get upgrade -y";
 pub(super) const CLEAN_UP: &str = "sudo apt-get autoremove -y";
 
 impl Assistant {
@@ -393,7 +397,10 @@ impl Assistant {
     ) -> Reply {
         progress(Progress::Doing(
             match ask {
-                Upkeep::Update | Upkeep::CleanUp => t!("upkeep.looking_what_nothing_needs_anymore"),
+                Upkeep::Update => t!("upkeep.looking_what_can_be_updated"),
+                Upkeep::UpdateAndCleanUp | Upkeep::CleanUp => {
+                    t!("upkeep.looking_what_nothing_needs_anymore")
+                }
                 Upkeep::DidItUpdate | Upkeep::DidItCleanUp => {
                     t!("upkeep.looking_in_the_log_of_updates")
                 }
@@ -401,7 +408,8 @@ impl Assistant {
             .into(),
         ));
         match ask {
-            Upkeep::Update => self.update_all(session, progress),
+            Upkeep::Update => self.update_all(session, false, progress),
+            Upkeep::UpdateAndCleanUp => self.update_all(session, true, progress),
             Upkeep::CleanUp => self.clean_up(session, progress),
             Upkeep::DidItUpdate => self.did_it_update(),
             Upkeep::DidItCleanUp => self.did_it_clean_up(session, progress),
@@ -438,36 +446,31 @@ impl Assistant {
         Ok(LeftOver { names, bytes })
     }
 
-    fn update_all(&mut self, session: &mut Session, progress: OnProgress) -> Reply {
-        let (then, command, names) = match self.left_over() {
-            Ok(left) if left.names.is_empty() => (
-                "then remove what nothing needs anymore".to_string(),
-                UPDATE,
-                left.names,
-            ),
-            Ok(left) => (
-                format!("then remove {}", left.in_words()),
-                UPDATE,
-                left.names,
-            ),
-            Err(_) => (String::new(), NEWEST, Vec::new()),
-        };
-        let (then, command, names) = match self.settings.paco.clean_up {
-            Housekeeping::Off => (String::new(), NEWEST, Vec::new()),
-            _ => (then, command, names),
+    /// Cleaning up is another job, and only part of this one when they said so.
+    fn update_all(&mut self, session: &mut Session, cleans: bool, progress: OnProgress) -> Reply {
+        let left = match cleans {
+            true => self.left_over().ok(),
+            false => None,
         };
         let mut summary = t!("upkeep.get_the_newest_version_of_everything").to_string();
-        if !then.is_empty() {
-            summary.push_str(&format!(", {then}"));
-        }
-        let mut commands = self.update_commands(command);
-        let with_one = commands.len() > 1;
+        let mut commands = self.update_commands();
+        let with_one = commands.iter().any(|c| snapshots::is_own(c));
         // Apps that came another way have a door of their own.
         let there = self.what_gets_updated();
         for part in [Part::Snaps, Part::Flatpaks] {
             if there.has(part) {
                 commands.extend(self.newest(part));
             }
+        }
+        let mut names = Vec::new();
+        if let Some(left) = left {
+            let what = match left.names.is_empty() {
+                true => t!("upkeep.what_nothing_needs").to_string(),
+                false => left.in_words(),
+            };
+            summary = t!("upkeep.then_remove", first = summary, what = what);
+            commands.push(CLEAN_UP.to_string());
+            names = left.names;
         }
         if with_one {
             summary = t!("snapshots.first_and_then", what = mid_sentence(&summary));
@@ -639,8 +642,8 @@ mod tests {
             ("update my system", Update),
             ("upgrade", Update),
             ("please update all my programs", Update),
-            ("update apps and clean up", Update),
-            ("update the system and clean up after", Update),
+            ("update apps and clean up", UpdateAndCleanUp),
+            ("update the system and clean up after", UpdateAndCleanUp),
             ("install updates", Update),
             ("install all the updates", Update),
             ("check for updates and install them", Update),

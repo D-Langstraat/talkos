@@ -466,6 +466,22 @@ fn the_three_change_places_by_asking() {
         one.map_or("", |space| space["name"].as_str().unwrap())
             .to_string()
     };
+    let numbers = |s: &Setup, role: &str| {
+        let now: Value =
+            serde_json::from_str(&std::fs::read_to_string(s.home.join(FILE)).unwrap()).unwrap();
+        let all = now["spaces"].as_array().unwrap().clone();
+        all.iter().position(|space| space["role"] == json!(role))
+    };
+    assert!(s.say("swap the web and my desktop").ok);
+    assert_eq!(
+        (numbers(&s, "work"), numbers(&s, "web")),
+        (Some(0), Some(2))
+    );
+    s.say("undo that");
+    assert_eq!(
+        (numbers(&s, "web"), numbers(&s, "work")),
+        (Some(0), Some(2))
+    );
     // The web beside the other work, for who needs both at once.
     let apart = "org.talkos.desktop web-apart";
     s.setting(apart, "true");

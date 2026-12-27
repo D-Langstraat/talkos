@@ -98,7 +98,7 @@ impl CarefulRunner {
             c if c.contains("reboot-required") => "restart-wanted",
             c if c.contains("-s autoremove") => "could-go",
             c if c.contains("Installed-Size") => "sizes",
-            c if c.contains("autoremove -y") => "apt-says",
+            c if c.contains("autoremove -y") => "apt-cleans",
             c if c.contains("apt/history.log") => "apt-log",
             "dpkg --audit" => "half-done",
             _ => return None,
@@ -5190,6 +5190,21 @@ fn a_command_that_ends_halfway_says_what_ran() {
 }
 
 #[test]
+fn a_number_without_a_button_asks_which_one() {
+    let mut s = lived_in(&[]);
+    s.write("Documents/plum.txt", "a");
+    s.write("Downloads/plum.txt", "b");
+    let reply = s.say("where is plum.txt");
+    let choices = reply.choices.len();
+    assert!(choices > 1, "{reply:?}");
+    let reply = s.say("9");
+    assert!(reply.text.contains(&format!("only {choices}")), "{reply:?}");
+    assert_eq!(reply.choices.len(), choices);
+    assert!(s.say("1").ok);
+    assert_eq!(s.questions_to_the_model(), 0);
+}
+
+#[test]
 fn an_update_cleans_up_and_ends_with_ubuntus_own_numbers() {
     const SAYS: &str = "WARNING: apt does not have a stable CLI interface. Use with caution in \
                         scripts.\n176 upgraded, 3 newly installed, 0 to remove and 2 not upgraded.\n\
@@ -5199,10 +5214,22 @@ fn an_update_cleans_up_and_ends_with_ubuntus_own_numbers() {
     const TOLD: &str = "Done. 176 packages have their newest version. 3 new ones came with them. \
                         2 more wait until they're ready for everyone.";
     let mut s = lived_in(&[]);
-    s.write("apt-says", &format!("{SAYS}{GONE}"));
     s.write("could-go", "Reading...\nRemv old [1]\nRemv older [2]\n");
     s.write("sizes", "100000\n105000\n");
+    // Cleaning up is a job of its own.
     let reply = s.say("update apps");
+    assert!(reply.asks, "{reply:?}");
+    assert!(
+        !reply.details.unwrap().contains("autoremove"),
+        "cleans up unasked"
+    );
+    s.write("apt-says", SAYS);
+    let reply = s.say("yes");
+    assert_eq!(reply.text, TOLD);
+    let more = reply.choices.iter().find(|c| c.say == "clean up");
+    assert_eq!(more.unwrap().label, "Clean up 2 packages");
+    s.write("apt-cleans", GONE);
+    let reply = s.say("update apps and clean up");
     assert!(reply.asks, "{reply:?}");
     assert!(
         reply.text.starts_with(
@@ -5250,7 +5277,7 @@ fn cleaning_up_alone_takes_only_what_ubuntu_lists() {
         .text
         .starts_with("Remove the 1 package that nothing needs anymore"));
     s.write(
-        "apt-says",
+        "apt-cleans",
         "0 upgraded, 0 newly installed, 1 to remove and 0 not upgraded.\n",
     );
     assert_eq!(s.say("yes").text, "1 package that nothing needed is gone.");
@@ -8671,6 +8698,27 @@ fn the_system_can_go_back_to_a_snapshot() {
         "{reply:?}"
     );
     assert!(reply.text.contains("snapshot"), "{reply:?}");
+    s.say("no");
+    // Someone who wants that once wants it every time.
+    let reply = s.say("update everything");
+    let always = reply.choices.iter().find(|c| c.say == "always");
+    assert_eq!(always.unwrap().label, "Yes, always", "{reply:?}");
+    let from = s.pretended().len();
+    let reply = s.say("yes, always");
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    assert!(reply.text.contains("won't ask again before"), "{reply:?}");
+    let did = s.pretended()[from..].join("\n");
+    let at = |what: &str| did.find(what).unwrap_or_else(|| panic!("{what}: {did}"));
+    assert!(at("apt-get update") < at("snapshot make updates 1"));
+    assert!(at("snapshot make updates 1") < at("apt-get upgrade -y"));
+    assert!(!did.contains("autoremove"), "{did}");
+    let from = s.pretended().len();
+    let reply = s.say("update everything");
+    assert!(reply.ok && !reply.asks, "{reply:?}");
+    let did = s.pretended()[from..].join("\n");
+    assert!(did.contains("snapshot make updates 1"), "{did}");
+    s.say("ask me again");
+    assert!(s.say("update everything").asks);
     s.say("no");
     let reply = s.say("update everything without a snapshot");
     let shown = reply.details.clone().unwrap_or_default();

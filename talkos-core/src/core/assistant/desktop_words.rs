@@ -1422,6 +1422,8 @@ pub(super) fn what_it_is_for(text: &str) -> Option<(&'static str, usize, usize)>
         let role = match () {
             () if is(at - 1, WORK) => "work",
             () if is(at - 1, WEB) => "web",
+            // "Swap the web and my desktop".
+            () if is(at - 1, &["my"]) && is(0, &["swap", "exchange", "trade"]) => "work",
             // "Go back to my desktop". A new one or another one is no such.
             () if at > 1
                 && is(at - 1, &["my", "the"])

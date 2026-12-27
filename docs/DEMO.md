@@ -35,7 +35,7 @@ If that lists nothing, leave the update out.
 
 4. **It knows the computer it is on.** Ask `am i admin?`, then `install cowsay`. It shows the exact command and waits. Press **No**.
 
-   With updates downloaded beforehand: `update apps`, **Yes**, the password in Paco's own line. He counts along, cleans up after it, and says in Ubuntu's own numbers what came of it. Then ask `was the update successful?`.
+   With updates downloaded beforehand: `update apps`, **Yes**, the password in Paco's own line. He counts along, says in Ubuntu's own numbers what came of it, and offers to clean up what nothing needs anymore. Then ask `was the update successful?`.
 
 5. **A whole job in one sentence.** `make folders for the last 25 years, each with q1 to q4, and the months of each quarter in them`. One yes makes all of them, and `undo` takes them away.
 
