@@ -218,7 +218,12 @@ fn about_approval(said: &Said) -> Option<(Approval, bool)> {
     } else if has(&[
         "edits", "edit", "change", "changes", "changing", "editing", "moves",
     ]) {
-        Approval::Changes
+        let files = has(&["file", "files", "folder", "folders", "documents"]);
+        match (files, has(&["setting", "settings"])) {
+            (true, false) => Approval::Files,
+            (false, true) => Approval::Settings,
+            _ => Approval::Changes,
+        }
     } else {
         return None;
     };

@@ -47,6 +47,45 @@ pub const TURNS_OFF: &str = "it turns off or restarts the computer";
 
 pub const REMOVES: &str = "it removes software";
 
+/// What a change is about, for who lets one of them happen without a question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum About {
+    Files,
+    Settings,
+    /// Programs, services, containers: more than either.
+    Else,
+}
+
+/// What a reason that isn't grave speaks of.
+pub fn about(reason: &str) -> About {
+    const FILES: &[&str] = &[
+        "it adds to ",
+        "it changes who can use a file",
+        "it copies files and can replace",
+        "it edits files in place",
+        "it makes a folder",
+        "it makes a link",
+        "it makes an empty file",
+        "it moves files",
+        "it moves things to the trash",
+        "it overwrites ",
+        "it packs or unpacks files",
+    ];
+    const SETTINGS: &[&str] = &[
+        "it changes a desktop setting",
+        "it changes how git works",
+        "it changes network settings",
+        "it changes the system clock",
+        "it renames this computer",
+    ];
+    let one_of = |all: &[&str]| all.iter().any(|start| reason.starts_with(start));
+    match () {
+        () if one_of(FILES) => About::Files,
+        () if one_of(SETTINGS) => About::Settings,
+        () => About::Else,
+    }
+}
+
 /// The verdict on one piece of bash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assessment {

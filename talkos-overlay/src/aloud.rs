@@ -848,6 +848,7 @@ mod tests {
             beside: None,
             about: None,
             more: None,
+            aside: None,
         }
     }
 
@@ -880,6 +881,7 @@ mod tests {
             }],
             leads: None,
             inside: None,
+            note: None,
             example: None,
         };
         let menu = Menu {

@@ -138,7 +138,7 @@ use super::workspaces;
 use super::yes_or_no::{self, Answer};
 pub(super) use super::yes_or_no::{confirmation, Confirmation};
 use super::{after_drop, close_button, save_it};
-use super::{asked_first, beside_time, go_ahead, going, help_menu};
+use super::{asked_first, beside_time, go_ahead, going, help_menu, permissions};
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::canon::resolver::CanonResolver;
 use crate::core::capture::RuntimeLogCapture;
@@ -658,6 +658,8 @@ pub struct Assistant {
     pub(super) data_subject: Option<my_data::What>,
     /// The same from the answer before this one.
     pub(super) data_before: Option<my_data::What>,
+    /// When the updates that run right now were last done before.
+    pub(super) cut_short: Option<chrono::DateTime<chrono::Local>>,
     /// Someone's own words for a request are being followed.
     pub(super) following: bool,
     /// The chat that is going on is a private one, and this was before it.
@@ -788,6 +790,7 @@ impl Assistant {
             data_before: None,
             noted: settings.clone(),
             following: false,
+            cut_short: None,
             private: None,
             settings,
             parts,
@@ -2093,6 +2096,10 @@ impl Assistant {
                         return reply;
                     }
                 }
+                // It is done, and they are glad: no reason to take it back.
+                Some(_) if matches!(&session.choices[..], [one] if takes_it_back(one)) => {
+                    return Reply::say(t!("engine.okay"));
+                }
                 // One button is an offer, and this takes it.
                 Some(_)
                     if session.choices.len() == 1
@@ -2305,6 +2312,9 @@ impl Assistant {
         }
         if let Some((action, asks)) = going::understand(text) {
             return self.go_without_asking(action, asks);
+        }
+        if let Some(wish) = permissions::understand(text) {
+            return self.set_bash(wish);
         }
         if let Some(wish) = asked_first::understand(text) {
             return self.asked_first(&wish);
@@ -3216,6 +3226,9 @@ impl Assistant {
     /// What was typed or pasted as Bash. None of its words mean anything to
     /// me: Bash reads it, and it runs as it stands.
     fn bash(&mut self, session: &mut Session, script: &str, progress: OnProgress) -> Reply {
+        if let Some(reply) = self.without_bash() {
+            return reply;
+        }
         let as_text = whole_screen::as_text(script);
         let script = as_text.as_deref().unwrap_or(script);
         let early = syntax::stops_early(script);
@@ -3250,6 +3263,7 @@ impl Assistant {
         if plan.assess().is_forbidden()
             || self.under_the_floor(session, &plan).is_some()
             || self.reaches_the_copies(session, &plan)
+            || self.reaches_his_rules(session, &plan)
         {
             return nothing_ran;
         }
@@ -3372,6 +3386,9 @@ impl Assistant {
         command: &str,
         progress: OnProgress,
     ) -> Reply {
+        if let Some(reply) = self.without_bash() {
+            return reply;
+        }
         if let Some(reply) = self.look_before_a_change(session, command) {
             return reply;
         }
@@ -3615,7 +3632,8 @@ impl Assistant {
     pub(super) fn what_needs_no_question(&self) -> Reply {
         let approved = self.settings.commands.approved;
         let mut lines: Vec<String> = [
-            (approved.changes, "changes to files and settings"),
+            (approved.files, "changes to files"),
+            (approved.settings, "changes to settings"),
             (approved.deletes, "deleting, with a way back"),
             (approved.for_good, "what can't come back"),
         ]
@@ -3651,6 +3669,10 @@ impl Assistant {
         plan: &Plan,
         progress: OnProgress,
     ) -> Reply {
+        // It was switched off while the question stood there.
+        if let Some(reply) = self.without_bash().filter(|_| plan.typed || plan.by_enter) {
+            return reply;
+        }
         // Only once it is here can be seen whether it needs a terminal.
         if let [install, line] = plan.commands.as_slice() {
             if plan.undo.is_none() && install.starts_with("sudo apt-get install -y ") {
@@ -6949,7 +6971,9 @@ impl Assistant {
         let mut settings = self.settings.clone();
         let approved = &mut settings.commands.approved;
         match kind {
-            Approval::Changes => approved.changes = on,
+            Approval::Files => approved.files = on,
+            Approval::Settings => approved.settings = on,
+            Approval::Changes => (approved.files, approved.settings) = (on, on),
             Approval::Deletes => approved.deletes = on,
             Approval::ForGood => approved.for_good = on,
         }
@@ -6958,6 +6982,20 @@ impl Assistant {
         }
         self.settings = settings;
         let (text, back) = match (kind, on) {
+            (Approval::Files, true) => (
+                t!("engine.ill_change_files_without"),
+                "ask before you change files",
+            ),
+            (Approval::Settings, true) => (
+                t!("engine.ill_change_settings_without"),
+                "ask before you change settings",
+            ),
+            (Approval::Files, false) => {
+                return Reply::say(t!("engine.ill_ask_before_i_change_files"))
+            }
+            (Approval::Settings, false) => {
+                return Reply::say(t!("engine.ill_ask_before_i_change_settings"))
+            }
             (Approval::Changes, true) => (
                 t!("engine.ill_change_files_and_settings_without"),
                 "ask before you change things",
@@ -8358,6 +8396,22 @@ pub(super) fn is_plain_undo(text: &str) -> bool {
     ["undo", "undo that", "undo it"].contains(&low.as_str())
 }
 
+/// A button that only takes back what was just done.
+fn takes_it_back(button: &Choice) -> bool {
+    [
+        t!("engine.undo"),
+        t!("engine.take_that_back"),
+        t!("leaving.undo"),
+        t!("mic_button.show_it"),
+        t!("clock.show_it"),
+        t!("temper.be_yourself_again"),
+        t!("dns.back_to_usual"),
+        t!("engine.back_to_local"),
+        t!("own_desktop.a_window_again"),
+    ]
+    .contains(&button.label.as_str())
+}
+
 /// "What did my aunt keep behind the mill?"
 fn asks_about_their_life(text: &str) -> bool {
     let low = text.trim().to_lowercase();
@@ -9275,6 +9329,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || beside_time::understand(text).is_some()
         || going::understand(text).is_some()
         || asked_first::understand(text).is_some()
+        || permissions::understand(text).is_some()
         || help_menu::understand(text).is_some()
         || runs_on::understand(text).is_some()
         || players::understand(text).is_some()

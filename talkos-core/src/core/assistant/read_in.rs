@@ -120,9 +120,13 @@ fn name_of(folder: &str) -> &str {
 
 /// "December 22", and the year when it was another one.
 fn day_in_words(day: &str) -> String {
-    let Ok(day) = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d") else {
-        return day.to_string();
-    };
+    match chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d") {
+        Ok(day) => date_in_words(day),
+        Err(_) => day.to_string(),
+    }
+}
+
+pub(super) fn date_in_words(day: chrono::NaiveDate) -> String {
     let this_year = chrono::Local::now().format("%Y").to_string();
     match day.format("%Y").to_string() == this_year {
         true => day.format("%B %-d").to_string(),

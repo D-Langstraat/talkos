@@ -8,9 +8,10 @@
 //! list here. Losing data is only allowed when the user typed it: a model that
 //! comes up with the same words still has to ask.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
 use super::consent::Author;
@@ -395,6 +396,16 @@ fn in_plain_sight(path: &Path) -> bool {
         && (path.is_relative() || theirs.iter().any(|start| path.starts_with(start)))
 }
 
+/// One line of the file. The day is from later versions, and what an older one
+/// wrote has none.
+#[derive(Serialize, Deserialize)]
+struct Line {
+    #[serde(flatten)]
+    allowed: Allowed,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    since: Option<NaiveDate>,
+}
+
 /// All of it, in one file the user can read.
 #[derive(Debug, Clone)]
 pub struct Always {
@@ -407,23 +418,35 @@ impl Always {
     }
 
     pub fn all(&self) -> BTreeSet<Allowed> {
-        std::fs::read_to_string(&self.path)
+        self.with_days().into_keys().collect()
+    }
+
+    /// Each with the day that somebody said it.
+    pub fn with_days(&self) -> BTreeMap<Allowed, Option<NaiveDate>> {
+        let lines: Vec<Line> = std::fs::read_to_string(&self.path)
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        lines
+            .into_iter()
+            .map(|line| (line.allowed, line.since))
+            .collect()
     }
 
     pub fn add(&self, more: BTreeSet<Allowed>) -> Result<(), String> {
-        let mut all = self.all();
-        all.extend(more);
-        self.write(&all)
+        let mut all = self.with_days();
+        let today = chrono::Local::now().date_naive();
+        for one in more {
+            all.entry(one).or_insert(Some(today));
+        }
+        self.write(all)
     }
 
     pub fn take_off(&self, one: &Allowed) -> Result<(), String> {
-        let mut all = self.all();
+        let mut all = self.with_days();
         match all.remove(one) {
-            true => self.write(&all),
-            false => Ok(()),
+            Some(_) => self.write(all),
+            None => Ok(()),
         }
     }
 
@@ -456,8 +479,9 @@ impl Always {
         if too_wide.is_empty() {
             return BTreeSet::new();
         }
-        let left: BTreeSet<Allowed> = all.difference(&too_wide).cloned().collect();
-        if self.write(&left).is_err() {
+        let mut left = self.with_days();
+        left.retain(|one, _| !too_wide.contains(one));
+        if self.write(left).is_err() {
             return BTreeSet::new();
         }
         too_wide
@@ -471,8 +495,12 @@ impl Always {
             .collect()
     }
 
-    fn write(&self, all: &BTreeSet<Allowed>) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(all).map_err(|e| e.to_string())?;
+    fn write(&self, all: BTreeMap<Allowed, Option<NaiveDate>>) -> Result<(), String> {
+        let lines: Vec<Line> = all
+            .into_iter()
+            .map(|(allowed, since)| Line { allowed, since })
+            .collect();
+        let text = serde_json::to_string_pretty(&lines).map_err(|e| e.to_string())?;
         std::fs::write(&self.path, text).map_err(|e| e.to_string())
     }
 }
@@ -488,6 +516,22 @@ mod tests {
             always.add(allowed).unwrap();
         }
         always.covers(&[then.to_string()], also_by, Path::new("/home/sam"))
+    }
+
+    #[test]
+    fn a_yes_has_its_day_and_an_older_one_still_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("always.json");
+        std::fs::write(&file, r#"[{"kind":"cp"},{"going":"restart"}]"#).unwrap();
+        let always = Always::at(file);
+        let (cp, mv) = (Allowed::Kind("cp".into()), Allowed::Kind("mv".into()));
+        always.add([cp.clone(), mv.clone()].into()).unwrap();
+        let days = always.with_days();
+        assert_eq!(days.len(), 3);
+        assert_eq!(days[&cp], None, "nobody knows when");
+        assert!(days[&mv].is_some());
+        always.take_off(&cp).unwrap();
+        assert_eq!(always.all().len(), 2);
     }
 
     #[test]

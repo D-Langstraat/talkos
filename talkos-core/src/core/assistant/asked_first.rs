@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use super::engine::Assistant;
 use super::everyday;
+use super::permissions;
 use super::reply::Reply;
 use crate::core::exec::always::{self, Allowed};
 use crate::t;
@@ -15,6 +16,8 @@ pub(super) struct Wish {
     /// The beginnings of the words for the work. None means all of it.
     about: Vec<String>,
     asks: bool,
+    /// Exactly the one with this name, from the list in the menu.
+    named: Option<String>,
 }
 
 const UPDATES: &str = "updat";
@@ -43,6 +46,13 @@ fn words_of(text: &str) -> Vec<String> {
 }
 
 pub(super) fn understand(text: &str) -> Option<Wish> {
+    if let Some(name) = permissions::named(text) {
+        return Some(Wish {
+            about: Vec::new(),
+            asks: true,
+            named: Some(name.to_string()),
+        });
+    }
     let words = words_of(text);
     if words.len() > 18 {
         return None;
@@ -124,12 +134,17 @@ pub(super) fn understand(text: &str) -> Option<Wish> {
         return asks.then_some(Wish {
             about: Vec::new(),
             asks,
+            named: None,
         });
     }
     // Something that I never do without a question isn't one of these.
     let kinds = always::every_kind();
     let known = |word: &String| kinds.iter().any(|kind| is_about(kind, word));
-    (about.len() <= 3 && about.iter().all(known)).then_some(Wish { about, asks })
+    (about.len() <= 3 && about.iter().all(known)).then_some(Wish {
+        about,
+        asks,
+        named: None,
+    })
 }
 
 fn is_about(one: &Allowed, word: &str) -> bool {
@@ -138,7 +153,7 @@ fn is_about(one: &Allowed, word: &str) -> bool {
 
 impl Assistant {
     pub(super) fn asked_first(&mut self, wish: &Wish) -> Reply {
-        if wish.about.is_empty() {
+        if wish.about.is_empty() && wish.named.is_none() {
             return self.ask_again();
         }
         // An update may bring its snapshot along, and that went with it.
@@ -147,6 +162,12 @@ impl Assistant {
             false => BTreeSet::new(),
         };
         let fits = |one: &Allowed| {
+            if let Some(name) = &wish.named {
+                return match one {
+                    Allowed::Exactly(command) => command == name,
+                    other => other.in_words() == *name,
+                };
+            }
             with_it.contains(one) || wish.about.iter().any(|word| is_about(one, word))
         };
         if wish.asks {
@@ -188,6 +209,7 @@ mod tests {
             Some(Wish {
                 about: about.split_whitespace().map(str::to_string).collect(),
                 asks,
+                named: None,
             })
         };
         for (text, read) in [

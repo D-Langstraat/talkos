@@ -597,10 +597,8 @@ impl Assistant {
         if !self.is_private() {
             self.log("INFO", &format!("taken as \"{}\"", sense.request));
         }
-        self.sensing = true;
         let request = sense.request;
-        let reply = self.as_mended(session, &request, progress);
-        self.sensing = false;
+        let reply = self.on_a_guess(|me| me.as_mended(session, &request, progress));
         if reply.choices.first().is_some_and(|c| c.say == request) {
             self.offered = Some((text.to_string(), request.clone()));
         }
@@ -719,9 +717,7 @@ impl Assistant {
             .filter(|request| only_looks(request) && !reply.ok && !reply.asks && !self.sensing)
             .filter(|request| !super::fits::leaves_most(text, request));
         if let Some(request) = looks {
-            self.sensing = true;
-            let mut shown = self.as_mended(session, &request, progress);
-            self.sensing = false;
+            let mut shown = self.on_a_guess(|me| me.as_mended(session, &request, progress));
             if shown.ok && !shown.missed && !shown.asks {
                 self.hunch = None;
                 shown.text = t!("meant.taken_as", request = request, answer = shown.text);

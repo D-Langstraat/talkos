@@ -565,6 +565,9 @@ impl Assistant {
         mut job: Job,
         progress: OnProgress,
     ) -> Reply {
+        if let Some(reply) = self.without_bash() {
+            return reply;
+        }
         if job.is_question && job.ran.is_empty() && job.next.is_none() {
             progress(Progress::Doing("Looking".into()));
             for (command, shows) in self.known_here(&job.goal, job.place) {
@@ -772,6 +775,9 @@ impl Assistant {
                 );
                 job.turned_down = None;
                 continue;
+            }
+            if self.reaches_his_rules(session, &plan) {
+                return Reply::sorry(t!("permissions.not_by_himself")).details(command);
             }
             if self.reaches_the_copies(session, &plan) {
                 return Reply::sorry(t!("safe.never_the_copies")).details(command);

@@ -2,10 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
+use talkos_core::core::exec::keeper;
 use talkos_core::core::paths;
 use talkos_service::server;
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some(keeper::KEEP) {
+        keeper::keep();
+    }
     if std::env::args().any(|a| a == "--version") {
         println!("talkosd {}", env!("CARGO_PKG_VERSION"));
         return;
@@ -15,6 +19,7 @@ fn main() {
     let changed = talkos_core::core::stores::at("self").join("bin/talkosd");
     switch_to_changed_version(&changed);
 
+    keeper::can_keep();
     let started = talkos_service::assistant().and_then(|assistant| {
         let listener = server::listen(&paths::socket_path()).map_err(|e| e.to_string())?;
         Ok((listener, assistant))

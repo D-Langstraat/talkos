@@ -401,6 +401,9 @@ impl Intent {
 /// What can be approved once and for all, each by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Approval {
+    Files,
+    Settings,
+    /// Both of these.
     Changes,
     Deletes,
     ForGood,

@@ -84,6 +84,8 @@ const MANY_LETTERS: usize = 1500;
 /// Nothing has this name, so giving it the keys takes them from the line.
 const NOWHERE: &str = "nowhere";
 const TALK: &str = "talk";
+/// How long after the start the menu is read, before anyone asks for it.
+const MENU_AHEAD: Duration = Duration::from_secs(3);
 /// Closer than this to the newest message is there.
 const NEAR: f32 = 24.0;
 /// The pieces of one exchange, in the order they are read.
@@ -219,6 +221,8 @@ enum Message {
     /// Whether this window has the keys.
     Focused(bool),
     Stray(String),
+    /// Backspace, likewise.
+    Rub,
     /// Pressed on the top line, and let go.
     Hold(bool),
     /// The pointer moves over it. While it's pressed, the window comes along.
@@ -737,6 +741,11 @@ fn typed_or_moved(event: Event, status: event::Status) -> Option<Message> {
                 (keyboard::Key::Character(_), Some(text)) if own => {
                     Some(Message::Stray(text.to_string()))
                 }
+                // No line has the keys, so one has to be found for these too.
+                (keyboard::Key::Named(key::Named::Space), _) if own => {
+                    Some(Message::Stray(" ".to_string()))
+                }
+                (keyboard::Key::Named(key::Named::Backspace), _) if own => Some(Message::Rub),
                 (key, _) => Some(Message::Key(key)),
             }
         }
@@ -965,16 +974,23 @@ impl App {
                 self.status = welcome.status.clone();
                 keep_clock(self.status.counts_to_24);
                 self.show_talk(&welcome.so_far);
+                // Once nobody waits for anything, so that the menu opens at
+                // once the first time too.
+                let reads = in_background(|send| {
+                    std::thread::sleep(MENU_AHEAD);
+                    send(Message::LookAgain);
+                });
                 if self.landed.is_some() {
-                    return Task::batch([self.show_newest(), self.take_what_landed()]);
+                    return Task::batch([self.show_newest(), self.take_what_landed(), reads]);
                 }
-                match self.early.take() {
+                let first = match self.early.take() {
                     Some(words) => self.say(words),
                     None if std::mem::take(&mut self.settings_first) => {
                         Task::batch([self.show_newest(), self.read_the_settings()])
                     }
                     None => Task::batch([self.show_newest(), self.show_the_news()]),
-                }
+                };
+                Task::batch([first, reads])
             }
             Message::Connected(Err(e)) => {
                 self.reply = Some(Reply::sorry(t!("window.i_cant_start", e = e)));
@@ -1393,6 +1409,12 @@ impl App {
                         send(Message::CopiedIsOld);
                     }),
                 ])
+            }
+            Message::ShowAll(_) if self.settings.is_some() => {
+                if let Some(open) = &mut self.settings {
+                    open.shows_all = !open.shows_all;
+                }
+                self.show_the_menu()
             }
             Message::ShowAll(place) => {
                 self.selection.borrow_mut().clear();
@@ -1918,6 +1940,31 @@ impl App {
                 operation::scroll_by(TALK, scrollable::AbsoluteOffset { x: 0.0, y: step })
             }
             Message::Key(_) => Task::none(),
+            // A button, when they are at one.
+            Message::Stray(text)
+                if text == " "
+                    && !self.types_in_the_menu()
+                    && self
+                        .settings
+                        .as_ref()
+                        .map_or(self.on_the_time, |open| !open.is_asking()) =>
+            {
+                self.update(Message::Key(keyboard::Key::Named(key::Named::Space)))
+            }
+            Message::Rub => {
+                let id = match &mut self.settings {
+                    Some(open) if open.is_asking() => {
+                        open.asks_here.pop();
+                        MENU_ASK
+                    }
+                    Some(_) => return Task::none(),
+                    None => {
+                        self.input.pop();
+                        INPUT
+                    }
+                };
+                operation::focus(id).chain(operation::move_cursor_to_end(id))
+            }
             Message::Stray(text) if self.question.is_some() || self.after_a_secret => {
                 if let Some(answer) = self.choice_of(&text) {
                     return self.answer(answer);
@@ -2203,6 +2250,7 @@ impl App {
             menu::Does::Pick(say) => self.pick(say, false),
             menu::Does::Show(say) => self.pick(say, true),
             menu::Does::Say(say) => self.update(Message::FromMenu(say)),
+            menu::Does::Ask => self.ask_there(),
             menu::Does::Write(say) => self.update(Message::Write(say)),
             menu::Does::Leave(say) => {
                 Task::batch([self.hide_the_menu(), operation::focus(INPUT), self.say(say)])
@@ -3701,7 +3749,8 @@ impl App {
         let details = reply
             .details
             .as_ref()
-            .map(|details| self.as_it_is(details, &reply.all_details, (place, DETAILS)));
+            .map(|details| self.as_it_is(details, &reply.all_details, (place, DETAILS)))
+            .or_else(|| self.put_away(&reply.all_details, (place, DETAILS)));
         let mut later = None;
         let alone = self.asked.is_empty();
         if !alone {
@@ -4048,10 +4097,11 @@ impl App {
             None => credit.map(|from| text(from).size(12).color(look::faint()).into()),
         };
         body = body.push(below);
-        if let Some(details) = &exchange.details {
-            let all = &exchange.all_details;
-            body = body.push(self.as_it_is(details, all, (place, DETAILS)));
-        }
+        let all = &exchange.all_details;
+        body = body.push(match &exchange.details {
+            Some(details) => Some(self.as_it_is(details, all, (place, DETAILS))),
+            None => self.put_away(all, (place, DETAILS)),
+        });
         let cloud = exchange.cloud.clone().map(|model| {
             let says = Source::Cloud(model).label();
             text(says).size(12).color(look::cloud())
@@ -4082,6 +4132,24 @@ impl App {
             .width(Fill)
             .style(inset)
             .into()
+    }
+
+    /// Commands that nobody has to read, behind a button.
+    fn put_away<'a>(
+        &'a self,
+        all: &'a Option<String>,
+        piece: Piece,
+    ) -> Option<Element<'a, Message>> {
+        let all = all.as_deref()?;
+        let open = self.all_shown == Some(piece.0);
+        let words = open.then(|| {
+            let words = self.piece(all, piece).size(13.0).font(look::code());
+            container(row![words, self.copy_button(piece)].spacing(12))
+                .padding(12)
+                .width(Fill)
+                .style(inset)
+        });
+        Some(column![behind(open, piece.0), words].spacing(8).into())
     }
 
     /// One chat in the list: a press opens it, and another one deletes it.
@@ -4180,6 +4248,15 @@ fn quiet<'a>(label: &'a str, name: &str, message: Message) -> Element<'a, Messag
 }
 
 /// Small, and still plain to see what it is. Without a word on it, it's gone.
+/// Opens and folds what a question would run.
+fn behind(open: bool, place: i64) -> Element<'static, Message> {
+    let says = match open {
+        true => t!("window.fold"),
+        false => t!("window.show_the_commands"),
+    };
+    small_button(look::word(says).to_string(), Message::ShowAll(place))
+}
+
 fn small_button(label: String, message: Message) -> Element<'static, Message> {
     if label.is_empty() {
         return space().into();

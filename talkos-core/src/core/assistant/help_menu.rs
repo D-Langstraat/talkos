@@ -48,6 +48,7 @@ fn row(label: &str, kind: Kind, choice: &str, say: &str) -> Row {
         beside: None,
         about: None,
         more: None,
+        aside: None,
     }
 }
 
@@ -57,6 +58,7 @@ fn page(name: &str, title: &str, inside: Option<&str>, sections: Vec<Section>) -
         title: title.to_string(),
         sections,
         leads: None,
+        note: None,
         inside: inside.map(str::to_string),
         example: None,
     }

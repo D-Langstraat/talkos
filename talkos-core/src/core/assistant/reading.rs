@@ -70,6 +70,7 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false beside_time::understand(text);
         false going::understand(text);
         false asked_first::understand(text);
+        false permissions::understand(text);
         true runs_on::understand(text);
         false players::understand(text);
         true suggest::understand(text);
@@ -254,9 +255,7 @@ impl Assistant {
         self.log("INFO", &format!("left over: {}", left.join(" ")));
         match self.weigh(text, &heard, left.len(), progress) {
             Verdict::Do => {
-                self.sensing = true;
-                let reply = self.as_mended(session, &heard, progress);
-                self.sensing = false;
+                let reply = self.on_a_guess(|me| me.as_mended(session, &heard, progress));
                 self.note_what_it_meant(text, &heard, &reply);
                 Some(reply)
             }

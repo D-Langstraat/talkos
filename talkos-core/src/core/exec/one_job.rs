@@ -8,18 +8,19 @@
 //! goes on afterwards can use it.
 
 use std::cell::{Cell, RefCell};
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::io::{BufRead, BufReader, PipeReader, Read};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
+use std::process::{Child, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::answers::{From as Source, Screen, Terminal};
-use crate::core::paths;
+use super::keeper;
 
 thread_local! {
     static DEEP: Cell<usize> = const { Cell::new(0) };
@@ -82,112 +83,61 @@ pub(super) fn session_for(command: &str) -> Option<Arc<Session>> {
     })
 }
 
-/// The first in the session. It starts one command after the other, says how
-/// each ended, and takes back the password at the end. Ctrl+C is for what it
-/// started. While it waits for that, the password would grow old, so it's
-/// made new now and then.
-const KEEPER: &str = r#"
-trap : INT
-fresh=
-while :; do
-  IFS= read -r -u 8 dir || { [ $? -gt 128 ] && continue; break; }
-  [ "$dir" = quit ] && break
-  if [ -z "$fresh" ]; then
-    # Told to end, or left alone, it takes the password back and goes.
-    ( trap - INT; exec 7>&- 8<&-
-      ends() { sudo -k; exit; }
-      trap ends TERM
-      count=0
-      while sleep 2 & wait $!; do
-        kill -0 $$ || ends
-        count=$((count + 1))
-        [ $((count % 120)) = 0 ] && sudo -n -v
-      done ) >/dev/null 2>&1 &
-    fresh=$!
-    echo "$fresh" > "${dir%/*}/fresh"
-  fi
-  ( echo "p $BASHPID" >&7; exec 7>&- 8<&-
-    trap - INT
-    # Each waits for its reader, who begins once the number is there.
-    exec > "$dir/out" 2> "$dir/err" 9> "$dir/trace"
-    cd -- "$(cat "$dir/cwd")" && exec bash --noprofile --norc -o pipefail -c "$(cat "$dir/run")"
-  )
-  echo "x $?" >&7
-done
-[ -n "$fresh" ] && kill "$fresh" 2>/dev/null
-sudo -k 2>/dev/null
-"#;
-
 pub(super) struct Session {
     keeper: Mutex<Child>,
     pub terminal: Terminal,
-    orders: Mutex<File>,
+    orders: Mutex<UnixStream>,
     news: Mutex<mpsc::Receiver<String>>,
-    folder: PathBuf,
     /// Where it shows what a program writes past its output.
     shows: Arc<Mutex<Option<Arc<Mutex<Screen>>>>>,
-    count: AtomicU64,
-}
-
-fn private_folder() -> std::io::Result<PathBuf> {
-    static NUMBER: AtomicU64 = AtomicU64::new(0);
-    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-    let name = format!("job-{}-{number}", std::process::id());
-    let place = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-    let place = place
-        .filter(|dir| dir.is_dir())
-        .unwrap_or_else(std::env::temp_dir);
-    let folder = place.join("talkos-jobs").join(name);
-    if let Some(all) = folder.parent() {
-        paths::create_private_dir(all)?;
-    }
-    paths::create_private_dir(&folder)?;
-    Ok(folder)
 }
 
 impl Session {
     fn open() -> std::io::Result<Self> {
         let (terminal, theirs) = Terminal::open()?;
-        let (reads_orders, orders) = std::io::pipe()?;
-        let (news, writes_news) = std::io::pipe()?;
-        let folder = private_folder()?;
-        let mut bash = Command::new("bash");
-        bash.args(["--noprofile", "--norc", "-c", KEEPER])
+        let (orders, its) = UnixStream::pair()?;
+        #[cfg(test)]
+        keeper::tests::set_up();
+        let mut keeper = keeper::command()
+            .ok_or_else(|| std::io::Error::other("nothing here can keep a session"))?;
+        keeper
             .stdin(Stdio::from(theirs))
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .env("TERM", "dumb");
+            .stderr(Stdio::null());
         #[cfg(test)]
-        if let Some(home) = PRETEND.with_borrow(Clone::clone) {
-            let path = std::env::var("PATH").unwrap_or_default();
-            bash.env("HOME", &home)
-                .env("PATH", format!("{}:{path}", home.display()));
+        {
+            keeper::tests::mark(&mut keeper);
+            if let Some(home) = PRETEND.with_borrow(Clone::clone) {
+                let path = std::env::var("PATH").unwrap_or_default();
+                keeper
+                    .env("HOME", &home)
+                    .env("PATH", format!("{}:{path}", home.display()));
+            }
         }
-        let (orders_fd, news_fd) = (reads_orders.as_raw_fd(), writes_news.as_raw_fd());
+        let socket = its.as_raw_fd();
         // SAFETY: only system calls that are allowed between fork and exec, on
-        // descriptors that are open at that point.
+        // a descriptor that is open at that point.
         unsafe {
-            bash.pre_exec(move || {
-                let failed = std::io::Error::last_os_error;
+            keeper.pre_exec(move || {
                 if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
-                    return Err(failed());
+                    return Err(std::io::Error::last_os_error());
                 }
                 // What a command leaves running goes on after the session.
                 libc::signal(libc::SIGHUP, libc::SIG_IGN);
-                // Above both numbers first, so that neither covers the other.
-                let orders = libc::fcntl(orders_fd, libc::F_DUPFD, 20);
-                let news = libc::fcntl(news_fd, libc::F_DUPFD, 20);
-                if orders < 0 || news < 0 || libc::dup2(orders, 8) < 0 || libc::dup2(news, 7) < 0 {
-                    return Err(failed());
+                let there = match socket {
+                    keeper::SOCKET => libc::fcntl(socket, libc::F_SETFD, 0),
+                    _ => libc::dup2(socket, keeper::SOCKET),
+                };
+                match there {
+                    -1 => Err(std::io::Error::last_os_error()),
+                    _ => Ok(()),
                 }
-                libc::close(orders);
-                libc::close(news);
-                Ok(())
             });
         }
-        let keeper = bash.spawn()?;
-        drop(bash);
-        drop((reads_orders, writes_news));
+        let started = keeper.spawn()?;
+        drop(keeper);
+        drop(its);
+        let news = orders.try_clone()?;
         let (tells, told) = mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(news).lines().map_while(Result::ok) {
@@ -210,15 +160,24 @@ impl Session {
                 }
             }
         });
-        Ok(Self {
-            keeper: Mutex::new(keeper),
+        let session = Self {
+            keeper: Mutex::new(started),
             terminal,
-            orders: Mutex::new(File::from(OwnedFd::from(orders))),
+            orders: Mutex::new(orders),
             news: Mutex::new(told),
-            folder,
             shows,
-            count: AtomicU64::new(0),
-        })
+        };
+        // Nothing goes to it before nobody can look into it any more.
+        match session.next_news()?.as_str() {
+            "ready" => Ok(session),
+            other => Err(std::io::Error::other(format!("it says {other}"))),
+        }
+    }
+
+    fn next_news(&self) -> std::io::Result<String> {
+        let news = self.news.lock().unwrap_or_else(|e| e.into_inner());
+        news.recv_timeout(Duration::from_secs(5))
+            .map_err(|_| std::io::Error::other("the session says nothing"))
     }
 
     pub fn show(&self, screen: Option<Arc<Mutex<Screen>>>) {
@@ -232,87 +191,49 @@ impl Session {
 
     /// Start one more command in it.
     pub fn start(self: &Arc<Self>, command: &str, cwd: &Path) -> std::io::Result<Started> {
-        let number = self.count.fetch_add(1, Ordering::Relaxed);
-        let folder = self.folder.join(number.to_string());
-        paths::create_private_dir(&folder)?;
-        std::fs::write(folder.join("run"), command)?;
-        std::fs::write(folder.join("cwd"), cwd.to_string_lossy().as_bytes())?;
-        let ends = ["out", "err", "trace"].map(|name| folder.join(name));
-        for end in &ends {
-            let name = std::ffi::CString::new(end.to_string_lossy().as_bytes())?;
-            // SAFETY: plain system call on a path that lives until it's back.
-            if unsafe { libc::mkfifo(name.as_ptr(), 0o600) } != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-        }
+        let (out, its_out) = std::io::pipe()?;
+        let (err, its_err) = std::io::pipe()?;
+        let (trace, its_trace) = std::io::pipe()?;
         {
-            let mut orders = self.orders.lock().unwrap_or_else(|e| e.into_inner());
-            writeln!(orders, "{}", folder.display())?;
+            let orders = self.orders.lock().unwrap_or_else(|e| e.into_inner());
+            let ends = [&its_out, &its_err, &its_trace].map(AsRawFd::as_raw_fd);
+            keeper::order(&orders, command, cwd, ends)?;
         }
-        let news = self.news.lock().unwrap_or_else(|e| e.into_inner());
-        let first = news.recv_timeout(Duration::from_secs(5));
-        drop(news);
-        let pid = first
-            .ok()
-            .and_then(|line| line.strip_prefix("p ")?.parse().ok())
-            .ok_or_else(|| std::io::Error::other("the session says nothing"));
+        let said = self.next_news()?;
+        let pid = said
+            .strip_prefix("p ")
+            .and_then(|pid| pid.parse().ok())
+            .ok_or_else(|| std::io::Error::other(said.trim_start_matches("n ").to_string()))?;
         Ok(Started {
-            pid: pid?,
+            pid,
             session: Arc::clone(self),
-            pipes: ends.map(Late::new),
-            folder,
+            pipes: Some([out, err, trace]),
         })
-    }
-}
-
-impl Session {
-    /// The session is about to be ended from outside. What keeps the password
-    /// fresh goes first and takes it back, as long as the session that it is
-    /// for is still there. What a command left running on purpose stays.
-    fn forget_the_password(&self) {
-        let fresh = std::fs::read_to_string(self.folder.join("fresh")).ok();
-        let Some(pid) = fresh.and_then(|text| text.trim().parse::<i32>().ok()) else {
-            return;
-        };
-        // SAFETY: plain system calls. It is a child of the keeper, which is
-        // still there, so the number is its own.
-        unsafe {
-            libc::kill(pid, libc::SIGTERM);
-        }
-        let since = Instant::now();
-        while since.elapsed() < Duration::from_secs(1) {
-            // Gone, or only waiting to be noticed by the keeper.
-            let state = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-            if state.is_empty() || state.contains(") Z ") {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Ok(orders) = self.orders.get_mut() {
-            let _ = writeln!(orders, "quit");
-        }
+        // The keeper hears that nobody is there any more, has the password
+        // forgotten and goes. What a command left running on purpose stays.
+        let orders = self.orders.get_mut().unwrap_or_else(|e| e.into_inner());
+        let _ = orders.shutdown(std::net::Shutdown::Both);
         let keeper = self.keeper.get_mut().unwrap_or_else(|e| e.into_inner());
-        let since = Instant::now();
-        let mut stuck = false;
-        while matches!(keeper.try_wait(), Ok(None)) {
-            if since.elapsed() > Duration::from_secs(3) {
-                stuck = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        if stuck {
-            self.forget_the_password();
-            let keeper = self.keeper.get_mut().unwrap_or_else(|e| e.into_inner());
+        wait_for(keeper);
+    }
+}
+
+/// Until it has gone by itself. When it takes too long it is ended, and what
+/// `sudo` remembers is worth nothing without it.
+fn wait_for(keeper: &mut Child) {
+    let since = Instant::now();
+    while matches!(keeper.try_wait(), Ok(None)) {
+        if since.elapsed() > Duration::from_secs(3) {
             let _ = keeper.kill();
             let _ = keeper.wait();
+            break;
         }
-        let _ = std::fs::remove_dir_all(&self.folder);
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -321,8 +242,7 @@ pub(super) struct Started {
     pub pid: u32,
     session: Arc<Session>,
     /// Its output, its errors, and what Bash started.
-    pub pipes: [Late; 3],
-    folder: PathBuf,
+    pub pipes: Option<[PipeReader; 3]>,
 }
 
 impl Started {
@@ -337,53 +257,30 @@ impl Started {
 
     /// Nothing helped: it goes, and the session with it.
     pub fn kill(&self) {
-        self.session.forget_the_password();
-        let mut keeper = self
-            .session
-            .keeper
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        // SAFETY: plain system call. The keeper leads the group and hasn't
-        // been waited for, so the number still belongs to it.
+        let orders = &self.session.orders;
+        let orders = orders.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = orders.shutdown(std::net::Shutdown::Both);
+        drop(orders);
+        let keeper = &self.session.keeper;
+        let mut keeper = keeper.lock().unwrap_or_else(|e| e.into_inner());
+        let group = keeper.id() as i32;
+        // It hasn't been waited for before the end of this, so the number
+        // still belongs to it.
+        let since = Instant::now();
+        while !has_ended(group) && since.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // SAFETY: plain system call.
         unsafe {
-            libc::kill(-(keeper.id() as i32), libc::SIGKILL);
+            libc::kill(-group, libc::SIGKILL);
         }
         let _ = keeper.wait();
     }
 }
 
-impl Drop for Started {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.folder);
-    }
-}
-
-/// A pipe with a name, opened when it is read. That waits for the other end.
-pub(super) enum Late {
-    Named(PathBuf),
-    Open(File),
-}
-
-impl Late {
-    fn new(path: PathBuf) -> Self {
-        Self::Named(path)
-    }
-
-    pub fn take(&mut self) -> Self {
-        std::mem::replace(self, Self::Named(PathBuf::new()))
-    }
-}
-
-impl Read for Late {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        if let Self::Named(path) = self {
-            *self = Self::Open(File::open(path)?);
-        }
-        match self {
-            Self::Open(file) => file.read(buffer),
-            Self::Named(_) => Ok(0),
-        }
-    }
+/// Ended, and only waiting to be noticed.
+fn has_ended(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|state| state.contains(") Z "))
 }
 
 #[cfg(test)]
@@ -399,60 +296,64 @@ mod tests {
             .is_ok_and(|state| !state.contains(") Z "))
     }
 
-    /// A command that never ends holds the session up. It is ended all the
-    /// same, the password is taken back, and what was left running stays.
+    fn a_session(home: &Path) -> Arc<Session> {
+        let sudo = home.join("sudo");
+        std::fs::write(&sudo, SUDO).unwrap();
+        std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
+        PRETEND.set(Some(home.to_path_buf()));
+        let session = Arc::new(Session::open().unwrap());
+        PRETEND.set(None);
+        session
+    }
+
+    /// A command that never ends holds nothing up. The password is taken back,
+    /// and what was left running stays.
     #[test]
     fn a_stuck_session_still_forgets_the_password() {
-        for ends_by_itself in [true, false] {
+        for from_outside in [true, false] {
             let home = tempfile::tempdir().unwrap();
-            let sudo = home.path().join("sudo");
-            std::fs::write(&sudo, SUDO).unwrap();
-            std::fs::set_permissions(&sudo, std::fs::Permissions::from_mode(0o755)).unwrap();
-            PRETEND.set(Some(home.path().to_path_buf()));
-            let session = Arc::new(Session::open().unwrap());
+            let session = a_session(home.path());
             let ask =
                 "sleep 60 > /dev/null 2>&1 & echo $! > left; sleep 50 & echo $! > stuck; wait";
-            let mut at_work = session.start(ask, home.path()).unwrap();
-            // It begins when someone reads.
-            let readers = [0, 1, 2]
-                .map(|n| Late::take(&mut at_work.pipes[n]))
-                .map(|mut pipe| {
-                    std::thread::spawn(move || {
-                        let mut all = String::new();
-                        let _ = pipe.read_to_string(&mut all);
-                    })
-                });
+            let at_work = session.start(ask, home.path()).unwrap();
             let read = |name: &str| std::fs::read_to_string(home.path().join(name));
             while read("stuck").is_err() {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            let fresh = std::fs::read_to_string(session.folder.join("fresh")).unwrap();
-            assert!(is_running(&fresh));
-            if ends_by_itself {
-                // The keeper goes without a word: the other one notices.
-                let mut keeper = session.keeper.lock().unwrap();
-                keeper.kill().unwrap();
-                keeper.wait().unwrap();
+            if from_outside {
+                at_work.kill();
             }
             drop(at_work);
             drop(session);
-            let since = Instant::now();
-            while is_running(&fresh) && since.elapsed() < Duration::from_secs(5) {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            assert!(!is_running(&fresh), "it goes on for ever");
             assert!(read("told").unwrap().contains("forgot"));
-            let left = read("left").unwrap();
-            assert!(is_running(&left), "left running on purpose");
             for name in ["left", "stuck"] {
-                let pid: i32 = read(name).unwrap().trim().parse().unwrap();
+                let pid = read(name).unwrap();
                 // SAFETY: started right here.
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
-            for reader in readers {
-                let _ = reader.join();
+                let there = unsafe { libc::kill(pid.trim().parse().unwrap(), libc::SIGKILL) };
+                assert!(from_outside || there == 0, "{name} is gone");
             }
         }
-        PRETEND.set(None);
+    }
+
+    /// Whoever could give it an order would have what the password opens.
+    #[test]
+    fn nobody_else_gives_it_orders() {
+        let home = tempfile::tempdir().unwrap();
+        let session = a_session(home.path());
+        let keeper = session.keeper.lock().unwrap().id();
+        let socket = format!("/proc/{keeper}/fd/{}", keeper::SOCKET);
+        assert!(std::fs::symlink_metadata(&socket).is_ok());
+        let opened = std::fs::OpenOptions::new().write(true).open(&socket);
+        assert!(opened.is_err());
+        // What it starts doesn't have it either, and it is still well.
+        let mut at_work = session
+            .start("ls /proc/self/fd; echo $PPID", home.path())
+            .unwrap();
+        let mut all = String::new();
+        let [mut out, ..] = at_work.pipes.take().unwrap();
+        out.read_to_string(&mut all).unwrap();
+        // `ls` itself has the folder open, as number 3.
+        assert_eq!(all, format!("0\n1\n2\n3\n9\n{keeper}\n"));
+        assert!(is_running(&keeper.to_string()));
     }
 }

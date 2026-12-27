@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::clock;
 use super::commands::{keep_in_words, See};
 use super::engine::{Assistant, OnProgress, Session};
+use super::permissions;
 use super::reads_at_once;
 use super::reply::Reply;
 use super::update_rows::{Part, There, UPDATES};
@@ -129,6 +130,9 @@ pub struct Tab {
     /// A page behind a line of this tab, which has no name of its own above.
     #[serde(default)]
     pub inside: Option<String>,
+    /// Above all of it, in a line of its own.
+    #[serde(default)]
+    pub note: Option<String>,
     /// Something of this page that can be said just as well.
     #[serde(default)]
     pub example: Option<String>,
@@ -153,6 +157,9 @@ pub struct Row {
     /// What it means the way it is set now, in a few words under it.
     #[serde(default)]
     pub about: Option<String>,
+    /// Beside its name, for something small like since when.
+    #[serde(default)]
+    pub aside: Option<String>,
     /// For people who want to know more, behind a small "i" beside the name.
     #[serde(default)]
     pub more: Option<String>,
@@ -291,7 +298,7 @@ fn has_it(menu: &Menu, about: &[String]) -> Option<String> {
 /// How many commands the slider can keep. Any other number by asking.
 const AMOUNTS: &[u32] = &[1, 10, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 50_000];
 
-fn row(label: &str, kind: Kind, choices: &[(&str, &str)], now: Option<usize>) -> Row {
+pub(super) fn row(label: &str, kind: Kind, choices: &[(&str, &str)], now: Option<usize>) -> Row {
     Row {
         label: label.to_string(),
         kind,
@@ -306,6 +313,7 @@ fn row(label: &str, kind: Kind, choices: &[(&str, &str)], now: Option<usize>) ->
         beside: None,
         about: None,
         more: None,
+        aside: None,
     }
 }
 
@@ -316,13 +324,13 @@ impl Row {
     }
 
     /// What it does and what each choice means, only for who asks.
-    fn more(mut self, says: &str) -> Self {
+    pub(super) fn more(mut self, says: &str) -> Self {
         self.more = Some(says.to_string());
         self
     }
 }
 
-fn switch(label: &str, off: &str, on: &str, now: bool) -> Row {
+pub(super) fn switch(label: &str, off: &str, on: &str, now: bool) -> Row {
     let choices = [(t!("menu.off"), off), (t!("menu.on"), on)];
     row(label, Kind::Switch, &choices, Some(usize::from(now)))
 }
@@ -387,6 +395,7 @@ fn commands_to_keep(keep: Keep) -> Row {
         beside: None,
         about: None,
         more: None,
+        aside: None,
     }
 }
 
@@ -411,6 +420,7 @@ fn percents(label: &str, now: Option<u8>, say: impl Fn(u8) -> String) -> Row {
         beside: None,
         about: None,
         more: None,
+        aside: None,
     }
 }
 
@@ -652,6 +662,7 @@ fn tab(name: &str, title: &str, sections: Vec<Section>) -> Tab {
         sections,
         leads: None,
         inside: None,
+        note: None,
         example: example(name).map(str::to_string),
     }
 }
@@ -670,7 +681,7 @@ fn example(tab: &str) -> Option<&'static str> {
     })
 }
 
-fn section(title: &str, rows: Vec<Row>) -> Section {
+pub(super) fn section(title: &str, rows: Vec<Row>) -> Section {
     Section {
         title: title.to_string(),
         rows,
@@ -1108,11 +1119,19 @@ impl Assistant {
         let approved = &self.settings.commands.approved;
         vec![
             switch(
-                t!("menu.change_files_and_settings"),
-                "ask before you change things",
-                "always approve changes",
-                approved.changes,
-            ),
+                t!("menu.change_files"),
+                "ask before you change files",
+                "always approve changes to files",
+                approved.files,
+            )
+            .more(t!("menu_more.change_files")),
+            switch(
+                t!("menu.change_settings"),
+                "ask before you change settings",
+                "always approve changes to settings",
+                approved.settings,
+            )
+            .more(t!("menu_more.change_settings")),
             switch(
                 t!("menu.delete_with_a_way_back"),
                 "ask before you delete",
@@ -1127,6 +1146,13 @@ impl Assistant {
                 approved.for_good,
             )
             .more(t!("menu_more.for_good")),
+            switch(
+                t!("menu.update_everything"),
+                "ask me again before updates",
+                "stop asking me before updates",
+                self.updates_go_ahead(),
+            )
+            .more(t!("menu_more.update_everything")),
         ]
     }
 
@@ -1238,9 +1264,10 @@ impl Assistant {
         }
     }
 
-    fn by_himself(&self, there: There) -> Vec<Row> {
+    /// What brings things back after something went wrong.
+    fn safety_copies(&self) -> Vec<Row> {
         let set = &self.settings;
-        let mut rows = self.what_gets_newer(there);
+        let mut rows = Vec::new();
         let snapshots = self.snapshot_state();
         if snapshots.helper {
             let mut row = pick(
@@ -1332,10 +1359,13 @@ impl Assistant {
         let desktop = pieces::now(&|c| self.look_up(c));
         let sits = Window::read(&kept.stdout).section(desktop.dock, desktop.opposite);
         let there = self.what_gets_updated();
-        let permission = vec![
+        let mut permission = vec![
             section(t!("menu.without_asking_first"), self.without_asking()),
-            section(t!("menu.by_itself"), self.by_himself(there)),
+            section(t!("permissions.bash"), self.about_bash()),
+            section(t!("menu.when_im_away_he_does"), self.what_gets_newer(there)),
+            section(t!("menu.safety_copies"), self.safety_copies()),
         ];
+        permission.retain(|part| !part.rows.is_empty());
         // Behind a line that is only there when there is more than one.
         let each: Vec<Row> = [UPDATES.as_slice(), &[Part::Firmware]]
             .concat()
@@ -1359,7 +1389,10 @@ impl Assistant {
                 t!("menu.terminal"),
                 vec![section("", self.about_commands())],
             ),
-            tab("permission", t!("menu.permission"), permission),
+            Tab {
+                note: Some(t!("permissions.in_control").to_string()),
+                ..tab("permission", t!("menu.permission"), permission)
+            },
             tab(
                 "privacy",
                 t!("menu.privacy"),
@@ -1378,6 +1411,15 @@ impl Assistant {
                 )
             },
         ];
+        tabs.push(Tab {
+            inside: Some("permission".to_string()),
+            note: Some(self.what_always_means().to_string()),
+            ..tab(
+                permissions::ALWAYS,
+                t!("permissions.always_allowed"),
+                self.list_of_always(),
+            )
+        });
         if each.len() > 1 {
             tabs.push(Tab {
                 inside: Some("permission".to_string()),

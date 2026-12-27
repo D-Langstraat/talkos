@@ -25,7 +25,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::safety::{self, Assessment, Risk};
+use super::safety::{self, About, Assessment, Risk};
 
 /// How often the user wants to be asked, within the second layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -42,17 +42,50 @@ pub enum Asking {
 
 /// What may happen without a question, because they said so.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[serde(from = "Written")]
 pub struct Approved {
-    /// Changes to files and settings.
-    pub changes: bool,
+    /// Changes to files.
+    pub files: bool,
+    /// Changes to settings. What is neither takes a yes to both.
+    pub settings: bool,
     /// Deleting, which goes to the trash.
     pub deletes: bool,
     /// What can't come back: deleting for good, wiping, overwriting.
     pub for_good: bool,
 }
 
+/// How it stands in the file. One switch was for files and settings before,
+/// and who had that on has both on now.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Written {
+    changes: bool,
+    files: Option<bool>,
+    settings: Option<bool>,
+    deletes: bool,
+    for_good: bool,
+}
+
+impl From<Written> for Approved {
+    fn from(written: Written) -> Self {
+        Self {
+            files: written.files.unwrap_or(written.changes),
+            settings: written.settings.unwrap_or(written.changes),
+            deletes: written.deletes,
+            for_good: written.for_good,
+        }
+    }
+}
+
 impl Approved {
+    fn covers_all_of(&self, reasons: &[String]) -> bool {
+        reasons.iter().all(|why| match safety::about(why) {
+            About::Files => self.files,
+            About::Settings => self.settings,
+            About::Else => self.files && self.settings,
+        })
+    }
+
     /// `after_reading` says that a model read what somebody wrote before it
     /// came up with this. `safe` says that all of it can come back.
     pub fn covers(&self, rating: &Assessment, after_reading: bool, safe: bool) -> bool {
@@ -61,8 +94,10 @@ impl Approved {
             return false;
         }
         // Each reason counts, and not only the first: `rm a && shutdown now`.
-        let grave = &rating.reasons[..rating.grave.min(rating.reasons.len())];
-        let the_rest = rating.grave == rating.reasons.len() || self.changes;
+        let (grave, the_rest) = rating
+            .reasons
+            .split_at(rating.grave.min(rating.reasons.len()));
+        let the_rest = self.covers_all_of(the_rest);
         let only_deletes = || grave.iter().all(|why| why.starts_with("it deletes files"));
         let turns_off = || grave.iter().any(|why| why == safety::TURNS_OFF);
         match rating.is_destructive() {
@@ -70,7 +105,12 @@ impl Approved {
                 let goes = self.for_good && !turns_off() || self.deletes && safe && only_deletes();
                 goes && the_rest
             }
-            false => self.changes && (safe || self.for_good),
+            // With no reason to go by, it takes both.
+            false => {
+                the_rest
+                    && (!rating.reasons.is_empty() || self.files && self.settings)
+                    && (safe || self.for_good)
+            }
         }
     }
 }
@@ -162,7 +202,8 @@ mod tests {
     #[test]
     fn what_was_approved_never_reaches_further() {
         let all = Approved {
-            changes: true,
+            files: true,
+            settings: true,
             deletes: true,
             for_good: true,
         };
@@ -183,7 +224,8 @@ mod tests {
             );
         }
         let changes = Approved {
-            changes: true,
+            files: true,
+            settings: true,
             ..Approved::default()
         };
         assert!(!changes.covers(&assess("rm a"), false, true));
@@ -199,11 +241,53 @@ mod tests {
         assert_eq!(
             Approved::default(),
             Approved {
-                changes: false,
+                files: false,
+                settings: false,
                 deletes: false,
                 for_good: false
             }
         );
+    }
+
+    #[test]
+    fn files_and_settings_are_two_things() {
+        let files = Approved {
+            files: true,
+            ..Approved::default()
+        };
+        let settings = Approved {
+            settings: true,
+            ..Approved::default()
+        };
+        let both = Approved {
+            files: true,
+            settings: true,
+            ..Approved::default()
+        };
+        let dark = "gsettings set org.gnome.desktop.interface color-scheme prefer-dark";
+        for (command, by_files, by_settings) in [
+            ("cp a b", true, false),
+            ("chmod 600 a", true, false),
+            (dark, false, true),
+            (&format!("cp a b && {dark}"), false, false),
+            ("docker stop web", false, false),
+        ] {
+            let covers = |by: Approved| by.covers(&assess(command), false, true);
+            assert_eq!(covers(files), by_files, "{command}");
+            assert_eq!(covers(settings), by_settings, "{command}");
+            assert!(covers(both), "{command}: {:?}", assess(command));
+        }
+        // The one switch from before is both of them now.
+        let old: Approved = toml::from_str("changes = true\ndeletes = true").unwrap();
+        assert_eq!(
+            old,
+            Approved {
+                deletes: true,
+                ..both
+            }
+        );
+        let kept = toml::to_string(&files).unwrap();
+        assert_eq!(toml::from_str::<Approved>(&kept).unwrap(), files);
     }
 
     #[test]

@@ -452,11 +452,14 @@ fn run(command: &str, cwd: &Path, timeout: Duration, ends: Option<Ends>) -> Outc
         ),
         #[cfg(unix)]
         Bash::Shared(started) => {
-            let [out, err, trace] = &mut started.pipes;
+            let [out, err, trace] = match started.pipes.take() {
+                Some(pipes) => pipes.map(Some),
+                None => [None, None, None],
+            };
             (
-                collect(Some(out.take()), shown(From::Output)),
-                collect(Some(err.take()), shown(From::Errors)),
-                Some(collect(Some(trace.take()), None)),
+                collect(out, shown(From::Output)),
+                collect(err, shown(From::Errors)),
+                Some(collect(trace, None)),
             )
         }
     };

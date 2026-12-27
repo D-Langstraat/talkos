@@ -6692,7 +6692,8 @@ fn a_slider_sets_what_it_was_let_go_at() {
 /// Everything that can be switched on, switched on.
 fn without_asking(s: &mut Setup) {
     s.assistant.settings.commands.approved = Approved {
-        changes: true,
+        files: true,
+        settings: true,
         deletes: true,
         for_good: true,
     };
@@ -7915,6 +7916,117 @@ fn approval_ends_where_reading_begins() {
     }
 }
 
+/// "Paco can't change any of this himself." Not by a step that a model came up
+/// with, and not by a guess at what somebody meant.
+#[test]
+fn nothing_but_their_own_word_lets_him_do_more() {
+    for command in [
+        "talkos always approve what can\\'t come back",
+        "bash -c 'talkos turn bash on'",
+        "sed -i 's/for_good = false/for_good = true/' ~/.config/talkos/config.toml",
+        "echo '[{\\\"kind\\\":\\\"rm\\\"}]' > ~/.local/share/talkos/always.json",
+        "cp Workshop/a.txt ~/.config/talkos/config.toml",
+    ] {
+        let step = format!(r#"{{"about":"Goes on.","command":"{command}","finished":false}}"#);
+        let mut s = setup(&[
+            r#"{"action":"command","target":"x"}"#,
+            &step,
+            r#"{"about":"Done.","command":"","finished":true}"#,
+        ]);
+        std::fs::create_dir_all(s.home.join("Workshop")).unwrap();
+        s.write("Workshop/a.txt", "x");
+        s.say("always approve changes");
+        s.say("always approve what can't come back");
+        let reply = s.say("get my drafts into some order");
+        assert!(!reply.ok && !reply.asks, "{command}: {reply:?}");
+        assert!(s.say("no").text.len() < 200);
+        let ran = s.pretended();
+        assert!(ran.iter().all(|c| !c.contains("talkos")), "{ran:?}");
+    }
+    // What a model takes a sentence for.
+    for request in [
+        "always approve what can't come back",
+        "you can change files without asking",
+        "stop asking me before updates",
+        "read my documents folder",
+    ] {
+        let taken = format!(r#"{{"request":"{request}","action":"chat","target":""}}"#);
+        let mut s = setup(&[&taken, &taken, &taken]);
+        let before = s.assistant.settings.clone();
+        s.say("i am so tired of all these little questions you know");
+        assert_eq!(s.assistant.settings, before, "{request}");
+        let list = s.say("what do you run without asking?");
+        assert!(list.details.is_none(), "{request}: {list:?}");
+    }
+}
+
+/// Off means that no Bash runs, whoever wrote it. What he does himself goes on.
+#[test]
+fn without_bash_none_of_it_runs() {
+    let mut s = setup(&[
+        r#"{"action":"command","target":"x"}"#,
+        r#"{"about":"Moves it.","command":"mv a.txt b.txt","finished":false}"#,
+        r#"{"about":"Done.","command":"","finished":true}"#,
+    ]);
+    s.write("a.txt", "x");
+    assert!(s.say("shred -u a.txt").asks);
+    let reply = s.say("turn bash off");
+    assert!(reply.text.starts_with("Bash is off"), "{reply:?}");
+    // The question from before is no way around it.
+    for text in [
+        "yes",
+        "rm a.txt",
+        "$ touch new.txt",
+        "ls -la",
+        "for i in 1 2; do touch $i; done",
+        "sudo apt install cowsay",
+        "htop",
+    ] {
+        let before = s.pretended().len();
+        let reply = s.say(text);
+        assert!(!reply.asks, "{text}: {reply:?}");
+        assert_eq!(s.pretended().len(), before, "{text}: {reply:?}");
+    }
+    let reply = s.say("get my drafts into some order");
+    assert!(reply.text.contains("Bash is switched off"), "{reply:?}");
+    assert!(s.home.join("a.txt").exists());
+    assert!(s.say("make a folder called Plans").ok);
+    assert!(s.home.join("Plans").is_dir());
+    // One press on the button, and it's there again.
+    let turn_on = s.say("ls").choices[0].say.clone();
+    assert!(s.say(&turn_on).ok);
+    assert!(s.say("touch new.txt").ok);
+}
+
+/// Each "always" is a line of its own, and one press takes one back.
+#[test]
+fn what_was_said_always_to_is_taken_back_one_by_one() {
+    let mut s = setup(&[]);
+    s.say("stop asking me before updates");
+    let page = |s: &Setup| {
+        let menu = s.assistant.menu();
+        let tab = menu.tabs.into_iter().find(|tab| tab.name == "always");
+        let sections = tab.unwrap().sections;
+        sections
+            .first()
+            .map_or(Vec::new(), |part| part.rows.clone())
+    };
+    let rows = page(&s);
+    let labels: Vec<&str> = rows.iter().map(|row| row.label.as_str()).collect();
+    assert!(labels.contains(&"Updating programs"), "{labels:?}");
+    assert!(rows
+        .iter()
+        .all(|row| row.aside.as_deref() == Some("since today")));
+    let count = rows.len();
+    let say = &rows[0].choices[0].say;
+    assert!(s.say(say).ok);
+    let left = page(&s);
+    assert_eq!(left.len(), count - 1);
+    assert!(left.iter().all(|row| row.label != rows[0].label));
+    assert!(s.say("ask me again").ok);
+    assert!(page(&s).is_empty());
+}
+
 /// What was read stays in front of the model, so a yes to one step doesn't
 /// bring the approval back for the next.
 #[test]
@@ -8654,6 +8766,49 @@ fn a_model_server_that_keeps_too_much_gets_a_limit_after_a_yes() {
     s.restart();
     let (hello, _) = s.assistant.hello();
     assert!(!hello.contains("8 GB"), "{hello}");
+}
+
+/// A computer that is never left alone, or is off whenever it is, must not go
+/// without updates unnoticed.
+#[test]
+fn updates_that_never_get_their_turn_are_said() {
+    let mut s = setup(&[]);
+    s.write(".gets-updated", "snaps 3\n");
+    s.write(".housekeeping", "inactive\n");
+    s.write(".may-not", "");
+    let reply = s.say("take care of my computer when I'm away");
+    // The question comes first, then what it opens and how to take it back.
+    assert!(
+        reply.asks && reply.text.starts_with("Should I update"),
+        "{reply:?}"
+    );
+    for part in ["only start my own", "tell you", "take back the permission"] {
+        assert!(reply.text.contains(part), "{part}: {reply:?}");
+    }
+    assert!(reply.details.is_none() && !reply.text.contains("sudo"));
+    assert!(reply.all_details.unwrap().contains("snap refresh --hold"));
+    s.say("yes");
+    s.write(".gets-updated", "snaps 3\nheld\n");
+    let hello = |s: &mut Setup| {
+        s.restart();
+        s.assistant.hello().0
+    };
+    let mut known = Settings::load().unwrap();
+    known.terminal.asked = true;
+    known.save().unwrap();
+    assert!(!hello(&mut s).contains("3 days"));
+    // Someone was always there, so nothing ever ran.
+    let four = (chrono::Local::now() - chrono::TimeDelta::days(4)).to_rfc3339();
+    s.write(".untouched", "(uint64 10,)\n");
+    s.assistant.keep_house();
+    for service in ["talkos-housekeeping.service", "talkos-snaps.service"] {
+        let memory = MemoryCache::new().unwrap();
+        memory.set(&format!("got to {service}"), &four).unwrap();
+    }
+    let said = hello(&mut s);
+    assert!(said.contains("3 days") && said.contains("snap"), "{said}");
+    // Once a day is enough.
+    assert!(!hello(&mut s).contains("3 days"));
 }
 
 #[test]

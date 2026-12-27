@@ -76,6 +76,8 @@ pub enum Does {
     Leave(String),
     /// Put it into the line, for them to change or send.
     Write(String),
+    /// Send what is in the line at the bottom.
+    Ask,
     /// Close what was shown here. True when it still waits for a yes.
     Back(bool),
 }
@@ -101,6 +103,8 @@ pub struct Open {
     pub says: Option<String>,
     /// An answer or a question that is read right here.
     pub page: Option<Box<Reply>>,
+    /// The commands behind it are open.
+    pub shows_all: bool,
     /// The slider while it is held: which one, and where.
     pub held: Option<(Slid, usize)>,
     /// It was let go there, and the computer hasn't answered yet.
@@ -209,6 +213,7 @@ impl Open {
         // On the first button, unless that would be a yes in passing.
         self.at = At::Page(usize::from(!reply.asks && !reply.choices.is_empty()));
         self.page = Some(Box::new(reply));
+        self.shows_all = false;
     }
 
     /// Whether a question here waits for a yes.
@@ -430,8 +435,7 @@ impl Open {
                 let leads = self.leads(self.tab).map(str::to_string);
                 return leads.map_or(Does::Nothing, Does::Leave);
             }
-            // The line sends what is in it by itself.
-            At::Ask(_) => return Does::Nothing,
+            At::Ask(_) => return Does::Ask,
             At::Page(0) => return self.back(),
             At::Page(button) => {
                 let choice = self.page.as_ref().and_then(|p| p.choices.get(button - 1));
@@ -476,6 +480,11 @@ impl Open {
     pub fn typed_there(&mut self, text: String) {
         self.asks_here = text;
         self.at = At::Ask(self.here().row);
+    }
+
+    /// Whether what they type goes there.
+    pub fn is_asking(&self) -> bool {
+        matches!(self.at, At::Ask(_))
     }
 
     /// Which page is open, and the setting they are on or read about.
@@ -636,7 +645,9 @@ impl Open {
         if self.alone.is_some() {
             return self.view_alone(asks);
         }
-        let mut sections = Column::new().spacing(BETWEEN_SECTIONS);
+        let note = self.part().and_then(|tab| tab.note.as_deref());
+        let note = note.map(|note| text(look::word(note)).size(13).color(look::faint()));
+        let mut sections = Column::new().push(note).spacing(BETWEEN_SECTIONS);
         let mut number = 0;
         for section in self.part().into_iter().flat_map(|tab| &tab.sections) {
             let title = (!section.title.is_empty()).then(|| {
@@ -760,7 +771,17 @@ impl Open {
             text(look::word(&page.text)).size(15)
         ]
         .spacing(BETWEEN_SECTIONS);
-        if let Some(details) = page.details.as_deref().filter(|d| !d.trim().is_empty()) {
+        // Commands that are put away open with a press.
+        let away = page
+            .all_details
+            .as_deref()
+            .filter(|_| page.details.is_none());
+        if away.is_some() {
+            all = all.push(super::behind(self.shows_all, 0));
+        }
+        let away = away.filter(|_| self.shows_all);
+        let details = page.details.as_deref().or(away);
+        if let Some(details) = details.filter(|d| !d.trim().is_empty()) {
             all = all.push(
                 container(text(details).size(13).color(look::faint()))
                     .width(Fill)
@@ -985,8 +1006,11 @@ impl Open {
             _ => None,
         };
         let label = (label.is_some() || more.is_some()).then(|| {
+            let aside = setting.aside.as_deref();
+            let aside = aside.map(|aside| text(aside).size(12).color(look::faint()));
             Row::new()
                 .push(label)
+                .push(aside)
                 .push(more)
                 .spacing(8)
                 .align_y(iced::Center)
@@ -1397,6 +1421,7 @@ mod tests {
             beside: None,
             about: None,
             more: None,
+            aside: None,
         }
     }
 
@@ -1415,6 +1440,7 @@ mod tests {
                 beside: None,
                 about: None,
                 more: None,
+                aside: None,
             }],
         }
     }
@@ -1429,6 +1455,7 @@ mod tests {
             }],
             leads: None,
             inside: None,
+            note: None,
             example: None,
         };
         let menu = Menu {

@@ -387,6 +387,9 @@ pub struct CommandSettings {
     /// "never", "asked" or "always": when to show the commands that carried
     /// out a request.
     pub show: Showing,
+    /// Nothing runs that is written in Bash, whoever wrote it. What he can do
+    /// without it goes on.
+    pub no_bash: bool,
 }
 
 /// What happens with a command that was typed with a slip in it.
@@ -760,6 +763,7 @@ mod tests {
             "commands.ask",
             "commands.typos",
             "commands.approved",
+            "commands.no_bash",
             "paco.brings_up",
             "paco.after_a_change",
             // Off until someone says yes, with their password.

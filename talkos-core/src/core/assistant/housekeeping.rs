@@ -23,7 +23,7 @@ use super::update_rows::{self, Part, There, Which, UPDATES};
 use super::upkeep::{Act, Run};
 use crate::core::desktop::preferences::how_long;
 use crate::core::exec::plan::{Plan, Undo};
-use crate::core::settings::{Housekeeping, Settings};
+use crate::core::settings::{Housekeeping, Settings, Showing};
 use crate::core::todos::{Kind, Todo};
 use crate::t;
 
@@ -41,6 +41,8 @@ const RULE_FROM: &str = "/usr/share/talkos/housekeeping.rules";
 /// Someone is back.
 const BACK: Duration = Duration::from_secs(60);
 const APART: i64 = 20;
+/// After so many days without a chance to run them, he says so.
+const LATE: i64 = 3;
 const LAST: &str = "housekeeping began";
 const NOTED: &str = "housekeeping told";
 const OFFERED: &str = "taking care of the computer";
@@ -353,6 +355,12 @@ impl Assistant {
         if how == Housekeeping::Off && parts.contains(&Part::System) {
             now.push_str(&self.what_comes_anyway());
         }
+        if away {
+            // From now on it counts how long it takes to get to them.
+            for part in &parts {
+                self.got_to(*part, Local::now());
+            }
+        }
         if commands.is_empty() {
             let reply = Reply::say(now);
             let gives_back = how == Housekeeping::Off && self.runs_while_away(there).is_empty();
@@ -379,16 +387,27 @@ impl Assistant {
         });
         let mut reply = self.propose(session, plan, progress);
         if reply.asks {
-            let why = match lacks {
-                true => t!("housekeeping.what_it_does"),
-                false => t!("updates.why_hold"),
+            let also = match holds {
+                true => t!("updates.also_holds", days = LATE),
+                false => String::new(),
             };
-            let also = if lacks && holds {
-                t!("updates.also_holds")
-            } else {
-                ""
+            reply.text = match lacks {
+                // The question first, and the way back on the same page.
+                true => [
+                    t!("housekeeping.shall_i_while_away"),
+                    "\n\n",
+                    t!("housekeeping.what_it_does"),
+                    &also,
+                    "\n\n",
+                    t!("housekeeping.taken_back_by"),
+                ]
+                .concat(),
+                false => [t!("updates.why_hold"), &also, "\n\n", &reply.text].concat(),
             };
-            reply.text = [why, also, "\n\n", &reply.text].concat();
+            // For who wants to see them. A yes covers them all the same.
+            if self.settings.commands.show != Showing::Always {
+                reply.all_details = reply.details.take();
+            }
         }
         reply
     }
@@ -612,6 +631,9 @@ impl Assistant {
             paco.clean_up,
             paco.firmware,
         ];
+        if let Some(says) = self.late_ones() {
+            return Some(says);
+        }
         // Nobody who left everything alone gets asked about tidying up.
         let chose = self.was_offered(OFFERED) && asks.contains(&Housekeeping::AskFirst);
         if !chose || self.is_private() {
@@ -621,6 +643,58 @@ impl Assistant {
         self.newer_ones(there)
             .or_else(|| self.left_over_ones())
             .or_else(|| self.newer_hardware(there))
+    }
+
+    /// Those that run while nobody is here, on a computer that is never left
+    /// alone, or is off whenever it is.
+    fn late_ones(&self) -> Option<String> {
+        const SAID: &str = "said that updates are late";
+        let paco = &self.settings.paco;
+        let on = [paco.housekeeping, paco.snaps, paco.flatpaks];
+        if self.is_private() || !on.contains(&Housekeeping::EveryDay) {
+            return None;
+        }
+        let there = self.what_gets_updated();
+        let late = self.late_parts(there);
+        let topic = about_updates("late");
+        if late.is_empty() || !self.may_ask_again(&topic, SAID, 1) || !self.asks_now(topic, SAID) {
+            return None;
+        }
+        let mut says = t!(
+            "updates.late",
+            what = update_rows::in_words(&late),
+            days = LATE
+        );
+        if late.contains(&Part::Snaps) && there.held {
+            says.push_str(t!("updates.or_the_snaps_themselves"));
+        }
+        Some(says)
+    }
+
+    fn late_parts(&self, there: There) -> Vec<Part> {
+        let now = Local::now();
+        let long_ago = |part: &Part| match self.got_there(*part) {
+            Some(when) => now - when >= TimeDelta::days(LATE),
+            // It was chosen before this was written down.
+            None => {
+                self.got_to(*part, now);
+                false
+            }
+        };
+        let mut parts = self.runs_while_away(there);
+        parts.retain(|part| *part != Part::CleanUp && long_ago(part));
+        parts
+    }
+
+    /// When a part was last looked after to the end, or chosen.
+    fn got_there(&self, part: Part) -> Option<DateTime<Local>> {
+        let kept = self.parts.memory.get_value(&got(part)).ok()??;
+        let when = DateTime::parse_from_rfc3339(&kept).ok()?;
+        Some(when.with_timezone(&Local))
+    }
+
+    fn got_to(&self, part: Part, when: DateTime<Local>) {
+        let _ = self.parts.memory.set(&got(part), &when.to_rfc3339());
     }
 
     fn newer_ones(&self, there: There) -> Option<String> {
@@ -694,6 +768,16 @@ impl Assistant {
         match about {
             "left over" => self.upkeep(session, super::upkeep::Upkeep::CleanUp, progress),
             "firmware" => self.newer_firmware(),
+            "late" => {
+                let parts = self.late_parts(self.what_gets_updated());
+                let reply = self.update_these(session, &parts, progress);
+                if reply.ok && !reply.asks {
+                    for part in parts {
+                        self.got_to(part, Local::now());
+                    }
+                }
+                reply
+            }
             _ => {
                 let there = self.what_gets_updated();
                 let parts = self.asks_first_about(there);
@@ -779,6 +863,10 @@ impl Assistant {
                 if untouched < BACK && !ends && part != Part::CleanUp {
                     self.steps_aside(part);
                     self.again_soon(part);
+                    // Halfway doesn't count.
+                    if let Some(when) = self.cut_short.take() {
+                        self.got_to(part, when);
+                    }
                 }
             }
             self.keeps_house = true;
@@ -798,11 +886,19 @@ impl Assistant {
                 .is_some_and(|began| now - began < TimeDelta::hours(APART) && began <= now);
             // Written down first. When it can't start, it isn't tried all
             // night.
-            if lately || !self.began_at(part, now) || !self.has_something_to_do(part) {
+            if lately || !self.began_at(part, now) {
+                continue;
+            }
+            if !self.has_something_to_do(part) {
+                if !self.is_metered() {
+                    self.got_to(part, now);
+                }
                 continue;
             }
             self.keeps_house = self.starts(part);
             if self.keeps_house {
+                self.cut_short = self.got_there(part);
+                self.got_to(part, now);
                 return;
             }
             self.log("WARN", &format!("not allowed to start {}", service(part)));
@@ -954,6 +1050,10 @@ fn last(part: Part) -> String {
         Part::System => LAST.to_string(),
         part => format!("{LAST}: {}", service(part)),
     }
+}
+
+fn got(part: Part) -> String {
+    format!("got to {}", service(part))
 }
 
 fn before(part: Part) -> String {

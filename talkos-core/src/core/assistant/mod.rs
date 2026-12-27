@@ -92,6 +92,7 @@ mod opposite;
 mod own_desktop;
 pub mod own_keys;
 mod own_parts;
+mod permissions;
 mod pictures;
 mod pieces;
 mod place;

@@ -21,6 +21,8 @@ pub mod floor;
 pub mod harmless;
 pub mod how_far;
 pub mod journal;
+#[cfg(unix)]
+pub mod keeper;
 pub mod lexer;
 pub mod mistakes;
 pub mod one_bar;
