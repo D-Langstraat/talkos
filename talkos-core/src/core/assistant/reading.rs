@@ -81,6 +81,8 @@ pub(super) fn of(text: &str) -> Option<Reading> {
         false get_picture::understand(text);
         true read_page::understand(text);
         false dns::understand(text);
+        true firewall::understand(text).filter(|w| *w == firewall::Wish::IsIt);
+        false firewall::understand(text);
         false finish::understand(text);
         true news::understand(text).then_some(());
         true wifi_password::understand(text).then_some(());

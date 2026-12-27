@@ -2146,6 +2146,26 @@ fn a_program_that_draws_gets_the_window() {
     assert!(s.say("top").screen.is_none());
 }
 
+/// Ctrl+R lists what somebody typed, and nothing that he ran on the way.
+#[test]
+fn only_their_own_commands_are_looked_through() {
+    use talkos_core::core::assistant::earlier;
+    use talkos_core::core::exec::journal::Journal;
+    let mut s = setup(&[]);
+    s.say("echo one");
+    s.say("make a folder called Plans");
+    s.say("is my firewall on?");
+    s.say("ls nothing-there.txt");
+    let find = |words: &str| {
+        let ran = Journal::default().read();
+        let found = earlier::find(words, &ran, chrono::Local::now(), true);
+        found.found.into_iter().map(|one| one.say)
+    };
+    let all: Vec<String> = find("").collect();
+    assert_eq!(all, ["ls nothing-there.txt", "echo one"]);
+    assert_eq!(find("failed").count(), 1);
+}
+
 #[test]
 fn several_requests_at_once() {
     let mut s = setup(&[]);

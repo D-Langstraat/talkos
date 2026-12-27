@@ -133,6 +133,8 @@ fn all() -> [(&'static str, Vec<&'static str>); 12] {
         t!("news.drawn_here"),
         t!("news.turned"),
         t!("news.short_names"),
+        t!("news.search_back"),
+        t!("news.firewall"),
         t!("news.help"),
         t!("news.found_by_kind"),
         t!("news.parts_of_the_time"),

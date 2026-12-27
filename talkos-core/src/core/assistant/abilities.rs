@@ -90,6 +90,7 @@ const ABILITIES: &[Ability] = &[
     can(MACHINE, "changed changes different new since happened update installed week", "what changed on this computer since yesterday"),
     can(MACHINE, "slow was earlier morning yesterday busy fan loud hot froze program processor", "why was my computer slow this morning"),
     can(MACHINE, "core system files changes explain etc config changed", "explain the changes to my core files since last week"),
+    can(MACHINE, "firewall ufw protect block network ports", "turn the firewall on"),
     can(MACHINE, "dns lookup lookups encrypted private provider cloudflare", "encrypt my DNS"),
     can(MYSELF, "update upgrade talkos newest version install installer deb file shared folder yourself", "update TalkOS from the shared folder"),
     can(APPS, "install deb installer file package downloads", "install the deb in my downloads"),

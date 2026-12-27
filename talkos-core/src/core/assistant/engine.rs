@@ -45,6 +45,7 @@ use super::everyday;
 use super::explain::{self, Evidence};
 use super::few_words;
 use super::finish;
+use super::firewall;
 use super::firmware;
 use super::gate::{CloudModel, Gate, Personal, ALOUD};
 use super::get_model::{Download, Places};
@@ -2472,6 +2473,9 @@ impl Assistant {
         }
         if let Some(wish) = suggest::understand(text) {
             return self.suggest(session, wish, progress);
+        }
+        if let Some(wish) = firewall::understand(text) {
+            return self.firewall(session, wish, progress);
         }
         if let Some(wish) = dns::understand(text) {
             return self.dns(wish);
@@ -9644,6 +9648,7 @@ pub(super) fn is_known_exactly(text: &str) -> bool {
         || icons::understand(text).is_some()
         || icon_sizes::understand(text).is_some()
         || dns::understand(text).is_some()
+        || firewall::understand(text).is_some()
         || was_busy::understand(text).is_some()
         || looked_up::understand(text).is_some()
         || changed::understand(text).is_some()
