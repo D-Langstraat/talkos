@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use super::brain::Question;
 use super::engine::{confirmation, is_housekeeping, tokens, Assistant, Turn};
 use super::reply::Reply;
+use super::said_at::Things;
 use crate::core::ai_router::LlmChatMessage;
 use crate::core::chat_name::{self, NamedBy};
 use crate::core::exec::runner::stopping;
@@ -70,8 +71,24 @@ impl Assistant {
             sent: None,
             at: chrono::Utc::now().timestamp(),
             cloud: None,
+            things: Things::default(),
         });
         message
+    }
+
+    /// What was shown with the last answer stays with it.
+    pub(super) fn it_showed(&mut self, message: Option<i64>, reply: &Reply) {
+        let things = Things::of(reply);
+        let Some(turn) = self.turns.last_mut().filter(|_| !things.is_empty()) else {
+            return;
+        };
+        turn.things = things.clone();
+        let kept = serde_json::to_string(&things).unwrap_or_default();
+        if let Some(id) = message {
+            if let Err(e) = self.parts.memory.showed(id, &kept) {
+                self.log("WARN", &format!("what was shown isn't kept: {e}"));
+            }
+        }
     }
 
     /// The last answer is from the cloud, and stays marked as that.
@@ -114,6 +131,7 @@ impl Assistant {
                 sent: None,
                 at: seconds(&m.timestamp).unwrap_or_default(),
                 cloud: m.cloud.clone(),
+                things: super::chats::things_in(m),
             })
             .collect();
     }
@@ -345,6 +363,7 @@ impl Assistant {
             stayed: true,
             sent: None,
             cloud: None,
+            things: Things::default(),
         }];
         self.turns.append(&mut kept);
         false

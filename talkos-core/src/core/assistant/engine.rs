@@ -97,7 +97,7 @@ use super::running;
 use super::runs_on;
 use super::safe::Cover;
 use super::said_as;
-use super::said_at::{self, Said};
+use super::said_at::{self, Said, Things};
 use super::said_before;
 use super::same_name;
 use super::schedule;
@@ -424,6 +424,7 @@ pub(super) struct Turn {
     pub at: i64,
     /// The model in the cloud that said it.
     pub cloud: Option<String>,
+    pub things: Things,
 }
 
 /// How TalkOS is set right now, for whatever shows it.
@@ -888,10 +889,12 @@ impl Assistant {
                     Some(said) if said.answer.is_empty() => {
                         said.answer.clone_from(&turn.text);
                         said.cloud.clone_from(&turn.cloud);
+                        said.things.clone_from(&turn.things);
                     }
                     _ => all.push(Said {
                         answer: turn.text.clone(),
                         cloud: turn.cloud.clone(),
+                        things: turn.things.clone(),
                         at,
                         ..Said::default()
                     }),
@@ -1413,6 +1416,7 @@ impl Assistant {
             if let Source::Cloud(model) = &reply.source {
                 self.it_was_the_cloud(message, model);
             }
+            self.it_showed(message, &reply);
         }
         if reply.copy.is_none() {
             self.last_answer = Some((reply.text.clone(), reply.details.clone()));

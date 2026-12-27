@@ -3,6 +3,8 @@
 use crate::t;
 use chrono::{DateTime, Datelike, Local, TimeZone};
 use serde::{Deserialize, Serialize};
+
+use super::reply::{Choice, InSight, Reply};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Something said, and what came back.
@@ -19,6 +21,44 @@ pub struct Said {
     /// The model in the cloud that answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<String>,
+    /// What was shown with it, and what can still be done with that.
+    #[serde(default, skip_serializing_if = "Things::is_empty")]
+    pub things: Things,
+}
+
+/// Pictures and files in an answer, with the buttons that belong to them and
+/// not to a question. Those stay as long as the chat does.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Things {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<InSight>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<Choice>,
+}
+
+impl Things {
+    pub fn is_empty(&self) -> bool {
+        self.pictures.is_empty() && self.choices.is_empty()
+    }
+
+    /// "Open it" and "Save as…" of a file with its whole place in it. "Yes"
+    /// and "Which one?" are over once they are answered.
+    pub fn of(reply: &Reply) -> Self {
+        let a_place = |rest: &str| rest.trim_start_matches('"').starts_with(['/', '~']);
+        let belongs = |choice: &&Choice| {
+            ["open ", "save a copy of "]
+                .iter()
+                .any(|start| choice.say.strip_prefix(start).is_some_and(a_place))
+        };
+        let choices = match reply.asks {
+            true => Vec::new(),
+            false => reply.choices.iter().filter(belongs).cloned().collect(),
+        };
+        Self {
+            pictures: reply.pictures.clone(),
+            choices,
+        }
+    }
 }
 
 /// How this desktop writes the time. One for the whole program, because it is

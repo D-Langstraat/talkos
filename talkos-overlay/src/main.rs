@@ -45,10 +45,10 @@ use talkos_core::core::assistant::dropped;
 use talkos_core::core::assistant::help_menu::{ABOUT, HELP};
 use talkos_core::core::assistant::matches::{Match, Matches};
 use talkos_core::core::assistant::menu::{Icon, Menu};
-use talkos_core::core::assistant::said_at::{self, Said};
+use talkos_core::core::assistant::said_at::{self, Said, Things};
 use talkos_core::core::assistant::schedule::notification;
 use talkos_core::core::assistant::{read_in, save_it};
-use talkos_core::core::assistant::{windows, InSight, Link, Progress, Reply, Status};
+use talkos_core::core::assistant::{windows, Choice, InSight, Link, Progress, Reply, Status};
 use talkos_core::core::exec::answers::Question;
 use talkos_core::core::exec::one_bar;
 use talkos_core::core::keys::{self, Secret};
@@ -662,6 +662,8 @@ struct Exchange {
     pictures: Vec<InSight>,
     /// Where it is from, which stays in sight too.
     credit: Option<String>,
+    /// What can still be done with the thing it showed.
+    choices: Vec<Choice>,
 }
 
 /// A line of his that nobody answered, and that the hello on top says too.
@@ -2687,8 +2689,9 @@ impl App {
                     bash: said.bash,
                     file: false,
                     cloud: said.cloud.clone(),
-                    pictures: Vec::new(),
+                    pictures: said.things.pictures.clone(),
                     credit: None,
+                    choices: said.things.choices.clone(),
                 }
             })
             .collect();
@@ -3100,6 +3103,7 @@ impl App {
     /// The newest exchange joins the ones before it, and another begins.
     fn make_room_for(&mut self, asked: String) {
         if let Some(reply) = self.reply.take() {
+            let things = Things::of(&reply);
             self.past.push(Exchange {
                 number: self.number,
                 at: self.at,
@@ -3115,6 +3119,7 @@ impl App {
                 },
                 pictures: reply.pictures,
                 credit: reply.credit,
+                choices: things.choices,
             });
             let extra = self.past.len().saturating_sub(SHOWN);
             self.past.drain(..extra);
@@ -3746,18 +3751,23 @@ impl App {
             .details
             .as_ref()
             .is_some_and(|details| details.lines().count() > 8);
+        let folds = folds(&reply.pictures, &reply.details, &reply.all_details).then_some(place);
         let details = reply
             .details
             .as_ref()
             .map(|details| self.as_it_is(details, &reply.all_details, (place, DETAILS)))
-            .or_else(|| self.put_away(&reply.all_details, (place, DETAILS)));
+            .or_else(|| self.put_away(&reply.all_details, (place, DETAILS), folds.is_some()));
         let mut later = None;
         let alone = self.asked.is_empty();
         if !alone {
             body = body.push(self.bubble(&self.asked, place, reply.to_bash, self.asked_is_a_file));
         }
         body = body.push(self.name(Some(place)));
-        let pictures = in_sight::all(&reply.pictures, &self.pictures, reply.credit.as_deref());
+        let pictures = in_sight::all(
+            &reply.pictures,
+            &self.pictures,
+            in_sight::Whose::new(reply.credit.as_deref(), folds),
+        );
         if together {
             body = body.push(answer).push(pictures);
             match details {
@@ -4091,17 +4101,28 @@ impl App {
             place,
             16.0,
         ));
-        let credit = exchange.credit.as_deref();
-        let below = match in_sight::all(&exchange.pictures, &self.pictures, credit) {
+        let all = &exchange.all_details;
+        let folds = folds(&exchange.pictures, &exchange.details, all).then_some(place);
+        let whose = in_sight::Whose::new(exchange.credit.as_deref(), folds);
+        let below = match in_sight::all(&exchange.pictures, &self.pictures, whose) {
             Some(pictures) => Some(pictures),
-            None => credit.map(|from| text(from).size(12).color(look::faint()).into()),
+            None => whose.line(),
         };
         body = body.push(below);
-        let all = &exchange.all_details;
         body = body.push(match &exchange.details {
             Some(details) => Some(self.as_it_is(details, all, (place, DETAILS))),
-            None => self.put_away(all, (place, DETAILS)),
+            None => self.put_away(all, (place, DETAILS), folds.is_some()),
         });
+        // Without numbers: those are for the newest answer.
+        let gone = |one: &InSight| matches!(self.pictures.get(&one.path), Some(None));
+        let there = !exchange.pictures.iter().any(gone);
+        if there && !exchange.choices.is_empty() {
+            let each = exchange.choices.iter().map(|choice| {
+                let say = Message::Say(choice.say.clone());
+                small_button(look::word(&choice.label), say).into()
+            });
+            body = body.push(row(each).spacing(8).wrap());
+        }
         let cloud = exchange.cloud.clone().map(|model| {
             let says = Source::Cloud(model).label();
             text(says).size(12).color(look::cloud())
@@ -4139,6 +4160,7 @@ impl App {
         &'a self,
         all: &'a Option<String>,
         piece: Piece,
+        has_its_own_button: bool,
     ) -> Option<Element<'a, Message>> {
         let all = all.as_deref()?;
         let open = self.all_shown == Some(piece.0);
@@ -4149,6 +4171,9 @@ impl App {
                 .width(Fill)
                 .style(inset)
         });
+        if has_its_own_button {
+            return words.map(Into::into);
+        }
         Some(column![behind(open, piece.0), words].spacing(8).into())
     }
 
@@ -4376,6 +4401,12 @@ fn inset(_: &Theme) -> container::Style {
 }
 
 /// "[20 lines above]", and what stands below it.
+/// Whether what there is to know about a picture stands behind the line that
+/// says whose it is.
+fn folds(pictures: &[InSight], details: &Option<String>, all: &Option<String>) -> bool {
+    !pictures.is_empty() && details.is_none() && all.is_some()
+}
+
 fn above(details: &str) -> Option<(usize, &str)> {
     let (count, rest) = details.strip_prefix('[')?.split_once(" lines above]\n")?;
     Some((count.parse().ok()?, rest))

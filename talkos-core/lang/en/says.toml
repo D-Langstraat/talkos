@@ -2649,6 +2649,8 @@ nothing_shows_while_you_type = " (nothing shows while you type)"
 some_of_it_needs_a_gnome = "Some of it needs a GNOME desktop to be running."
 
 [window]
+about_the_picture = "Where the picture is from"
+not_kept = "The picture isn't kept any more."
 lines_above = "Show the {count} lines above"
 show_the_commands = "Show the commands"
 picture_of = "Picture, {what}"

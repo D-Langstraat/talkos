@@ -14,7 +14,7 @@ use super::engine::{last_lines, Assistant, Pending, Session};
 use super::everyday::day_before;
 use super::leaving;
 use super::reply::{Choice, Reply};
-use super::said_at::{self, Said};
+use super::said_at::{self, Said, Things};
 use crate::core::chat_name::{self, NamedBy};
 use crate::core::memory::{Conversation, ConversationMessage};
 use crate::core::semantic_search::chat_indexer;
@@ -727,6 +727,12 @@ impl Assistant {
 }
 
 /// What was said and what was answered, side by side.
+pub(super) fn things_in(message: &ConversationMessage) -> Things {
+    let kept = message.things.as_deref();
+    kept.and_then(|kept| serde_json::from_str(kept).ok())
+        .unwrap_or_default()
+}
+
 fn in_pairs(messages: &[ConversationMessage]) -> Vec<Said> {
     let mut all: Vec<Said> = Vec::new();
     for message in messages {
@@ -738,9 +744,13 @@ fn in_pairs(messages: &[ConversationMessage]) -> Vec<Said> {
                 ..Said::default()
             }),
             "assistant" => match all.last_mut() {
-                Some(said) if said.answer.is_empty() => said.answer = message.message.clone(),
+                Some(said) if said.answer.is_empty() => {
+                    said.answer = message.message.clone();
+                    said.things = things_in(message);
+                }
                 _ => all.push(Said {
                     answer: message.message.clone(),
+                    things: things_in(message),
                     at,
                     ..Said::default()
                 }),

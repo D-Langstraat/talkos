@@ -10,7 +10,7 @@ use image_files::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use talkos_core::core::assistant::InSight;
 use talkos_core::t;
 
-use iced::widget::button::Style;
+use iced::widget::button::{Status, Style};
 
 use crate::aloud::button;
 use crate::{look, Message};
@@ -51,21 +51,56 @@ pub fn small(path: &str) -> Option<Handle> {
     ))
 }
 
+/// Whose they are, in one line. A press on it shows all there is to know, when
+/// there is more.
+#[derive(Clone, Copy)]
+pub struct Whose<'a> {
+    credit: Option<&'a str>,
+    /// Which answer opens and folds.
+    folds: Option<i64>,
+}
+
+impl<'a> Whose<'a> {
+    pub fn new(credit: Option<&'a str>, folds: Option<i64>) -> Self {
+        Self { credit, folds }
+    }
+
+    pub fn line(self) -> Option<Element<'a, Message>> {
+        let credit = self.credit?;
+        let Some(answer) = self.folds else {
+            return Some(text(credit).size(12).color(look::faint()).into());
+        };
+        let line = text(format!("{credit}  \u{203a}")).size(12);
+        let line = button(line)
+            .named(t!("window.about_the_picture"))
+            .padding(0)
+            .on_press(Message::ShowAll(answer))
+            .style(|_, status| Style {
+                text_color: match status {
+                    Status::Hovered | Status::Pressed => look::ink(),
+                    _ => look::faint(),
+                },
+                ..Style::default()
+            });
+        Some(line.into())
+    }
+}
+
 /// Side by side, and each one opens with a press. Whose they are stands right
 /// below.
 pub fn all<'a>(
     shown: &'a [InSight],
     read: &'a Pictures,
-    credit: Option<&'a str>,
+    whose: Whose<'a>,
 ) -> Option<Element<'a, Message>> {
-    // What can't be read has its name in the answer, and that is enough.
     let there = shown
         .iter()
         .filter(|one| !matches!(read.get(&one.path), Some(None)));
     let each: Vec<Element<'a, Message>> = there.map(|one| of(one, read)).collect();
-    let credit = credit.map(|from| text(from).size(12).color(look::faint()));
+    let credit = whose.line();
     if each.is_empty() {
-        return credit.filter(|_| !shown.is_empty()).map(Into::into);
+        let gone = text(t!("window.not_kept")).size(13).color(look::faint());
+        return (!shown.is_empty()).then(|| column![gone].push(credit).spacing(6).into());
     }
     Some(
         column![row(each).spacing(10).wrap()]
@@ -122,6 +157,9 @@ mod tests {
             path: path.clone(),
             what: "Nothing".into(),
         }];
-        assert!(all(&shown, &HashMap::from([(path, None)]), None).is_none());
+        let nobody = Whose::new(None, None);
+        assert!(all(&[], &HashMap::new(), nobody).is_none());
+        // Its place says that it was there once.
+        assert!(all(&shown, &HashMap::from([(path, None)]), nobody).is_some());
     }
 }

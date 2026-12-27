@@ -147,6 +147,8 @@ pub struct ConversationMessage {
     pub token_count: i64,
     /// Which model in the cloud wrote it, if one did.
     pub cloud: Option<String>,
+    /// What was shown with it, as the assistant wrote it down.
+    pub things: Option<String>,
 }
 
 // -------------------------------------------------------------
@@ -687,6 +689,17 @@ impl MemoryCache {
         Ok(message_id)
     }
 
+    /// Pictures and files that came with this message.
+    pub fn showed(&self, message: i64, things: &str) -> Result<(), MemoryError> {
+        self.open_conn()?
+            .execute(
+                "update conversation_messages set things = ?1 where id = ?2",
+                params![things, message],
+            )
+            .map(|_| ())
+            .map_err(|e| MemoryError::SqlFailed(e.to_string()))
+    }
+
     /// The cloud wrote this message.
     pub fn came_from_the_cloud(&self, message: i64, model: &str) -> Result<(), MemoryError> {
         self.open_conn()?
@@ -708,7 +721,7 @@ impl MemoryCache {
         let mut stmt = conn
             .prepare(
                 r#"
-                SELECT id, conversation_id, role, message, timestamp, token_count, cloud
+                SELECT id, conversation_id, role, message, timestamp, token_count, cloud, things
                 FROM conversation_messages
                 WHERE conversation_id = ?1
                 ORDER BY id ASC
@@ -726,6 +739,7 @@ impl MemoryCache {
                     timestamp: row.get(4)?,
                     token_count: row.get(5)?,
                     cloud: row.get(6)?,
+                    things: row.get(7)?,
                 })
             })
             .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
@@ -1577,6 +1591,13 @@ impl MemoryCache {
             .is_ok();
         if !has_it {
             conn.execute_batch("alter table conversation_messages add column cloud TEXT")
+                .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
+        }
+        let shows = conn
+            .prepare("SELECT things FROM conversation_messages LIMIT 0")
+            .is_ok();
+        if !shows {
+            conn.execute_batch("alter table conversation_messages add column things TEXT")
                 .map_err(|e| MemoryError::SqlFailed(e.to_string()))?;
         }
 
